@@ -146,7 +146,7 @@ CellOp + tab_insert | tab_duplicate | tab_rename | tab_move | tab_delete | tab_r
 the workbook again" and says nothing more. Rules of a table give no wire step at all (T10).
 
 ```sql
--- 0314 (or the next free number)
+-- 0316
 CREATE TABLE sheets.workbook_ops (
   workbook_id uuid NOT NULL REFERENCES sheets.workbooks(id) ON DELETE CASCADE,
   seq bigint NOT NULL,                 -- the workbook's rev after the write
@@ -316,10 +316,8 @@ Commands (only these forms):
 
 | PR | Task | Bot | Size | Starts after | In parallel with |
 |---|---|---|---|---|---|
-| CE-1a | T1a setting, mode, table | Egret Backend DS | S | G5 and conditional formatting on main | T1b |
-| CE-1b | T1b the write | Egret Backend | S | same day as T1a | T1a |
-| CE-1c | T1c stream, presence, read; client | Egret Backend | S | T1a, T1b | |
-| CE-2 | T2 steps of every op | Egret Backend DS 2 | M | T1b | T1c, T8, T12, T15 |
+| CE-1 | T1a setting, mode, table; T1b the write; T1c stream, presence, read, client | Egret Backend DS | M | #1378 | |
+| CE-2 | T2 steps of every op | Egret Backend DS 2 | M | T1 | T8, T12, T15 |
 | CE-3 | T3 transform: cells, lines, formulas | Egret Backend | M | T2 | T8, T12 |
 | CE-4 | T4 transform: merges, styles, rules, links, comments | Egret Backend DS 2 | M | T3 | T5, T7 |
 | CE-5 | T5 transform: objects, extracts, sheets | Egret Backend DS | M | T3, T8 | T4, T7 |
@@ -337,15 +335,16 @@ Commands (only these forms):
 | CE-17 | T17 live tests, load, docs | Egret QA, Egret Frontend DS | M | all | |
 
 Sizes: S up to 2 bot-days, M 3–5. About 50–60 bot-days in all, more than the spec's 36–44: the op set has doubled since.
-Until T16 is merged the setting is refused with `"on" is not available yet`; tests set the mode directly.
+Until T16 is merged the setting is refused with `"on" is not available yet`; tests set `coedit_ready` on the server.
 
 ---
 
-## T1 — the contract, in three PRs (S each)
+## T1 — the contract, in three commits of one PR (S each)
 
-No behaviour changes in T1: `coedit::READY` is false, so no workspace can be `on`. T1a and T1b start on the first day and touch
-different files, except `openapi.json` and the generated client: whoever merges second regenerates both. **After T1c the
-contract is frozen**; a later change needs Egret Lead and both frontend bots.
+**Built 2026-12-28** on `feat/r5-sheets-coedit-t1`, one commit per part. What the code made different from the first text of
+this plan is changed below and listed in *Changed while building T1*.
+
+No behaviour changes in T1: `coedit::READY` is false, so no workspace can be `on`. **After T1c the contract is frozen**; a later change needs Egret Lead and both frontend bots.
 
 Rules for all three: new request fields are optional; new response fields are left out when empty, so every answer with the
 setting off is byte-identical; ids are `uuid`, rows and columns are 0-based `u32`; every new struct in a request has
@@ -354,7 +353,7 @@ setting off is byte-identical; ids are `uuid`, rows and columns are 0-based `u32
 ### T1a — setting, mode, table (Egret Backend DS)
 
 **Files:** `settings.rs`, `dto.rs` (`SheetsSettingsResponse`, `SheetsSettingsUpdate`), `collab/{dto.rs,routes_edit.rs}`,
-new `coedit/mod.rs`, `migrations/0314_sheets_coedit.sql` (above), `openapi.json`, client, `tests/ce_contract_mode.rs`.
+new `coedit/mod.rs`, `migrations/0316_sheets_coedit.sql` (above), `openapi.json`, client, `tests/ce_contract_mode.rs`.
 
 ```rust
 // settings.rs
@@ -363,9 +362,9 @@ SettingSpec { key: "coedit", label: "Edit together",
     description: "`off`: one person edits a workbook at a time. `on`: up to 20 people do.",
     kind: Choice { default: COEDIT_OFF, choices: &[COEDIT_OFF, COEDIT_ON] } }
 // coedit/mod.rs
-pub const READY: bool = false;                 // T16 sets it
+pub const READY: bool = false;                 // T16 sets it; a server takes it as SheetService.coedit_ready
 pub const MAX_EDITORS: u32 = 20;
-pub fn mode(settings: &SheetsSettings, doc_schema: u32) -> EditMode   // Coedit only when on, READY and doc_schema == 2
+pub fn mode(settings: &SheetsSettings, ready: bool, doc_schema: u32) -> EditMode   // Coedit only when on, ready and doc_schema 2
 // collab/dto.rs
 #[serde(rename_all = "snake_case")] pub enum EditMode { #[default] Lease, Coedit }
 EditState + #[serde(default, skip_serializing_if = "is_lease")] pub mode: EditMode      // absent = lease
@@ -373,8 +372,8 @@ EditState + #[serde(default, skip_serializing_if = "is_lease")] pub mode: EditMo
 
 | Request | Answer |
 |---|---|
-| `PUT` settings `{"coedit":"on"}`, `READY` false | 400 `invalid_input`, field `coedit`: `"on" is not available yet` |
-| the same with `doc_schema = 1` | 400 `invalid_input`, field `coedit`: `Editing together needs document schema 2 (sheets.doc_schema)` |
+| `PUT` settings `{"coedit":"on"}`, `READY` false, schema 2 | 400 `invalid_input`, field `coedit`: `"on" is not available yet` |
+| the same with `doc_schema = 1`, `READY` or not | 400 `invalid_input`, field `coedit`: `Editing together needs document schema 2 (sheets.doc_schema)` |
 | `{"coedit":"yes"}` | 400 `invalid_input`, field `coedit`, as for every choice |
 
 Example of `GET …/{id}/edit` in co-edit mode, for a person who can write:
@@ -454,7 +453,7 @@ POST …/tabs/s1/cells        X-Egret-Sheet-Write: 6f0c…
 `frontend/src/components/sheets/collab/types.ts` (`LiveEvent`), `tests/ce_contract_stream.rs`.
 
 ```rust
-EditQuery (stream only) + from: Option<i64>          // replay the steps after this rev
+StreamQuery { client: Uuid, from: Option<i64> }      // replay the steps after this rev; ignored in lease mode
 pub struct EditsEvent { rev: i64, author: Person, client: Uuid, steps: Vec<WireStep>, refresh_min_ms: u64 }
 #[serde(tag = "step", rename_all = "snake_case")]
 pub enum WireStep { Lines { tab, axis: LineAxis, at: u32, count: u32, insert: bool }, Moved { from, src: CellRange, to, dst: CellAddr },
@@ -774,6 +773,27 @@ The shown sheet is always: the server's cells at `rev` R + my unanswered edits, 
 - **Acceptance:** all green, evidence pasted. After one week on our own workspace the owner decides on `on` as default (D-C10).
 
 ---
+
+## Changed while building T1
+
+| Was | Is | Why |
+|---|---|---|
+| Three PRs; whoever merges second regenerates | One PR, three commits | Owner: fewer CI runs |
+| Migration `0314` | `0316` | `0314` is on main, `0315` is taken by a branch in review |
+| `mode(settings, doc_schema)`; "tests set the mode directly" | `mode(settings, ready, doc_schema)`; tests set `SheetService.coedit_ready` | `READY` is a constant; T7, T10 and T11 need a server that can co-edit before T16 |
+| `READY` false is answered first | Schema 1 is answered first | Else that sentence could not be reached or tested before T16 |
+| Settings answers | `coedit` is absent when `off` | Byte-identical answers, and the same audit entries |
+| `If-Match` required in the API document | Optional there | A co-edit write has none. A write with neither still gets 428 |
+| `base_rev` with one editor at a time: `coedit_off` | Only without `If-Match`. With an equal `If-Match` it is written | Nothing can have changed in between, so `base_rev` and `undo` ask for nothing more |
+| `details` of `op_rejected` in prose | Schema `OpRejected`, enum `RejectReason` | The frontend gets the types |
+| `EditQuery` + `from` | New `StreamQuery { client, from }` | `GET …/edit` shares `EditQuery` and has no `from` |
+| `from` | Ignored with one editor at a time; 501 in co-edit mode until T10 | `hello` says everything there |
+| `presence`: order of the answers not said | 403/404, 400 for the shape, 409 `coedit_off`, 400 for `tab` and `sel`, then 501 until T10 | `sel` may be whole rows, columns or the whole sheet, over the 100,000 cells of a read |
+| The mode changes on the next stream check: T10 | T1a already sends `state` with the new `mode` then; T10 adds `resync {mode}` | The check reads it anyway |
+
+**Left for T7:** a co-edit write over about 1 MB. Such a body is read only after `If-Match` is checked, so without one it gets 428
+as today. **`off_is_byte_identical`** exists since T1a as `tests/ce_off_same.rs`: 108 answers, stream frames and audit entries
+recorded on the server before T1. T7 adds that no log row exists.
 
 ## Not verified in this plan
 
