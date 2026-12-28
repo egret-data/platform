@@ -123,14 +123,12 @@ async fn send_ops(
     (s, v)
 }
 
-#[track_caller]
 async fn ok_ops(f: &Fixture, wb: Uuid, tok: &str, rev: i64, ops: Value) -> Value {
     let (s, v) = send_ops(f, wb, "s1", tok, rev, ops).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     v
 }
 
-#[track_caller]
 async fn refused_ops(
     f: &Fixture,
     wb: Uuid,
@@ -536,7 +534,7 @@ async fn a_deleted_sheets_content_stays_for_a_day() {
     );
 
     let r = rev(&t.f, wb).await;
-    let v = ok_ops(
+    ok_ops(
         &t.f,
         wb,
         &t.f.owner_tok,
@@ -672,16 +670,18 @@ async fn tab_duplicate_gives_objects_new_ids_and_copies_no_extract_link() {
         .fetch_one(&t.f.db.pool)
         .await
         .unwrap();
-    let mut content = SheetContent::default();
-    content.cells = vec![(0, 0, "extracted".to_string(), 0)];
-    content.extracts = vec![StoredExtract {
-        at: Utc::now(),
-        columns: vec!["amount".into()],
-        header: true,
-        id: "ex1".into(),
-        object: "t1".into(),
-        range: [0, 0, 2, 1],
-    }];
+    let content = SheetContent {
+        cells: vec![(0, 0, "extracted".to_string(), 0)],
+        extracts: vec![StoredExtract {
+            at: Utc::now(),
+            columns: vec!["amount".into()],
+            header: true,
+            id: "ex1".into(),
+            object: "t1".into(),
+            range: [0, 0, 2, 1],
+        }],
+        ..SheetContent::default()
+    };
     let guard = WriteGuard::none(UserId(t.f.owner));
     let stored = store::put_import_content(&t.f.db, WorkspaceId(ws), wb, &guard, content, 1)
         .await
@@ -762,8 +762,10 @@ async fn an_import_adds_its_sheet_and_another_workbooks_content_is_refused() {
     let owner = t.f.owner;
     let db = t.f.db.clone();
     let put = |wb: Uuid, text: &str| {
-        let mut content = SheetContent::default();
-        content.cells = vec![(0, 0, text.to_string(), 0)];
+        let content = SheetContent {
+            cells: vec![(0, 0, text.to_string(), 0)],
+            ..SheetContent::default()
+        };
         let db = db.clone();
         async move {
             let guard = WriteGuard::none(UserId(owner));

@@ -414,7 +414,7 @@ fn apply_one(
                     break;
                 }
             }
-            let Some((host_idx, place, object)) = found else {
+            let Some((host_idx, _place, object)) = found else {
                 return Err(invalid(index, format!("No chart `{id}` in this workbook")));
             };
             let SheetObject::Chart {
