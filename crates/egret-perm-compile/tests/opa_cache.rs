@@ -1474,7 +1474,11 @@ async fn a_lapse_drops_rules_older_than_what_the_process_was_renamed_past() {
     let p = process(&db, TICK, Duration::from_secs(3));
     p.until(&st, true).await;
     let (status, v) = p.column_mask(&st, "salary").await;
-    assert_eq!((status, &v["result"]["expression"]), (200, &json!("NULL")), "{v}");
+    assert_eq!(
+        (status, &v["result"]["expression"]),
+        (200, &json!("NULL")),
+        "{v}"
+    );
 
     raw(&db, REFUSE_REPORTS).await;
     p.until(&st, false).await;
@@ -1514,6 +1518,74 @@ async fn a_lapse_drops_rules_older_than_what_the_process_was_renamed_past() {
     assert_eq!(status, 403, "answered the new name from the old rules: {v}");
     assert!(!p.allows(&st, &st.ann).await);
     // It says it holds nothing, so a later change does not wait for it.
-    assert_eq!(p.cache.held().iter().find(|(id, _)| *id == st.profile), Some(&(st.profile, None)));
+    assert_eq!(
+        p.cache.held().iter().find(|(id, _)| *id == st.profile),
+        Some(&(st.profile, None))
+    );
+    p.end().await;
+}
+
+const SLOW_RECORDS: [&str; 2] = [
+    "CREATE OR REPLACE FUNCTION perm.slow_record() RETURNS trigger LANGUAGE plpgsql \
+     AS $$ BEGIN PERFORM pg_sleep(1); RETURN NEW; END $$",
+    "CREATE TRIGGER slow_record BEFORE INSERT OR UPDATE ON perm.compile_runs \
+     FOR EACH ROW EXECUTE FUNCTION perm.slow_record()",
+];
+
+/// Each build here is well inside the time a report counts for, and all of
+/// them together are not: the report is renewed between builds.
+#[tokio::test]
+async fn a_long_refresh_of_healthy_builds_refuses_nothing() {
+    let _serial = SERIAL.lock().await;
+    let db = db().await;
+    let mut names = Names::default();
+    let st = opa_store(&db, "ra10", &mut names).await;
+    let p = process(&db, TICK, Duration::from_secs(3));
+    p.until(&st, true).await;
+
+    // Five more profiles whose build records a failure, a second each.
+    for sql in SLOW_RECORDS {
+        raw(&db, sql).await;
+    }
+    let mut slow = Vec::new();
+    for prefix in ["ra10a", "ra10b", "ra10c", "ra10d", "ra10e"] {
+        let other = store(&db, prefix, open(), &mut names).await;
+        let mut tx = db.pool.begin().await.expect("tx");
+        grant(
+            &mut tx,
+            &format!("{prefix}.bad"),
+            Effect::Allow,
+            &[Action::Read],
+            scope(other.catalog, None, None, None),
+            set(&[user_ref("bad@ref")], &[]),
+            &mut names,
+        )
+        .await;
+        tx.commit().await.expect("commit");
+        slow.push(other.profile);
+    }
+    let mut tx = db.pool.begin().await.expect("tx");
+    for profile in &slow {
+        sqlx::query("UPDATE policy.authz_services SET mechanism = 'opa' WHERE id = $1")
+            .bind(profile)
+            .execute(&mut *tx)
+            .await
+            .expect("mechanism");
+    }
+    tx.commit().await.expect("commit");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let mut refused = 0;
+    loop {
+        refused += u32::from(!p.allows(&st, &st.ann).await);
+        if compile_error(&db, slow[4]).await.is_some() {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "never built");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    raw(&db, "DROP TRIGGER slow_record ON perm.compile_runs").await;
+
+    assert_eq!(refused, 0, "a healthy server refused during a long refresh");
     p.end().await;
 }

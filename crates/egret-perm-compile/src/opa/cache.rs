@@ -433,7 +433,7 @@ impl SnapshotCache {
             Some(replica) => self.report_new_profiles(pool, replica, &ids).await,
             None => HashSet::new(),
         };
-        for (id, policy_version, tag_version) in listed {
+        for &(id, policy_version, tag_version) in &listed {
             if unreported.contains(&id) {
                 continue;
             }
@@ -470,8 +470,43 @@ impl SnapshotCache {
                     tracing::warn!(service_id = id, error = %e, "could not record the OPA snapshot failure");
                 }
             }
+            if let Some(replica) = replica {
+                self.renew_report(pool, replica, &ids).await;
+            }
         }
         Ok(report)
+    }
+
+    /// Between two builds: a refresh of many profiles can outlast a report,
+    /// so renew one that is [`REPORT_EVERY`] old with what is held now. Never
+    /// after a lapse, which only a whole refresh made after a report ends.
+    async fn renew_report(&self, pool: &PgPool, replica: uuid::Uuid, ids: &[i64]) {
+        let due = self
+            .reported_at
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some_and(|at| at.elapsed() >= self.report_every);
+        if !due || self.unreported_for().is_some() {
+            return;
+        }
+        let mut held = self.held();
+        {
+            let state = self.state.read().unwrap_or_else(|p| p.into_inner());
+            held.extend(
+                ids.iter()
+                    .filter(|id| !state.entries.contains_key(id))
+                    .map(|id| (*id, None)),
+            );
+        }
+        let at = Instant::now();
+        match egret_policy::report_opa_replica(pool, replica, &held, COUNTS_FOR).await {
+            // A lapse that began while this was being written stands.
+            Ok(()) if self.unreported_for().is_none() => self.reported(at),
+            Ok(()) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "could not renew the report during a refresh");
+            }
+        }
     }
 
     /// Report the profiles of `ids` held by no entry, with no rules (and every
