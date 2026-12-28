@@ -5803,6 +5803,36 @@ async fn moves_of_an_older_server_and_dropped_columns_are_found() {
     .expect("event");
     assert_eq!(run().await.expect("recorded").written, 1);
     assert!(env.rows().await.contains(&row(pii, "orders", "email")));
+
+    // An administrator removes it. The same move is still inside the time the
+    // next run looks back over.
+    let remove = || async {
+        sqlx::query(
+            "DELETE FROM catalog_tag_assignments WHERE tag_id = $1 AND column_name = 'email'",
+        )
+        .bind(pii)
+        .execute(&env.db.pool)
+        .await
+        .expect("removed");
+    };
+    remove().await;
+    assert_eq!(run().await.expect("after a removal").written, 0);
+
+    // The same when no run wrote it: only the removal is on record.
+    sqlx::query("DELETE FROM audit.audit_log WHERE action = 'tag:assign'")
+        .execute(&env.db.pool)
+        .await
+        .expect("forget");
+    sqlx::query(
+        "INSERT INTO audit.audit_log (kind, action, resource_type, resource_id, detail) \
+         VALUES ('mutation', 'tag:unassign', 'catalog', $1, $2)",
+    )
+    .bind(format!("{}:sales.orders.email", env.warehouse_id))
+    .bind(json!({ "tag_id": pii }))
+    .execute(&env.db.pool)
+    .await
+    .expect("event");
+    assert_eq!(run().await.expect("after a recorded removal").written, 0);
 }
 
 // ── engines on OPA ──────────────────────────────────────────────────────────

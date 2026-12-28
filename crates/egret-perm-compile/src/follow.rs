@@ -962,7 +962,7 @@ fn folded_scope(s: &Scope) -> Scope {
 
 /// D13's equivalence key of a grant: its canonical body (as a migration
 /// hashes it) with the id cleared and the scope folded.
-fn grant_key(g: &Grant) -> String {
+pub(crate) fn grant_key(g: &Grant) -> String {
     let mut g = g.clone();
     g.id = Uuid::nil();
     g.scope = folded_scope(&g.scope);
@@ -970,7 +970,7 @@ fn grant_key(g: &Grant) -> String {
 }
 
 /// D13's equivalence key of a path rule: as [`grant_key`], the name cleared.
-fn rule_key(r: &Rule) -> String {
+pub(crate) fn rule_key(r: &Rule) -> String {
     let mut r = r.clone();
     r.id = Uuid::nil();
     r.name = String::new();

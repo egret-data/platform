@@ -938,6 +938,14 @@ pub enum OlderNameOutcome {
     InUse,
     /// It has another mask, which stays.
     OtherMask,
+    /// The restriction was changed, and its copy on this name followed.
+    Updated,
+    /// The restriction was changed. This name does not carry it as it now
+    /// stands (its copy was edited or removed by hand) and was left as it is.
+    Differs,
+    /// The restriction was removed, or moved off the column. This name still
+    /// has this one.
+    Kept,
     /// The older versions could not be read. `column` is the name asked for.
     Unknown,
 }
@@ -947,6 +955,20 @@ pub enum OlderNameOutcome {
 pub struct OlderName {
     pub column: String,
     pub outcome: OlderNameOutcome,
+    /// The grant or rule on that name: the one changed, or left there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<Uuid>,
+}
+
+impl OlderName {
+    #[must_use]
+    pub fn new(column: impl Into<String>, outcome: OlderNameOutcome) -> Self {
+        Self {
+            column: column.into(),
+            outcome,
+            id: None,
+        }
+    }
 }
 
 /// The older names of `column` in kept snapshots, each with whether another
@@ -1017,10 +1039,7 @@ pub async fn restrict_older_names_in_tx(
         return Ok((Vec::new(), copies));
     };
     let Some(names) = older_names_via(tx, warehouse_id, schema, table, column).await? else {
-        let unknown = OlderName {
-            column: column.into(),
-            outcome: OlderNameOutcome::Unknown,
-        };
+        let unknown = OlderName::new(column, OlderNameOutcome::Unknown);
         return Ok((vec![unknown], copies));
     };
     let mut out = Vec::new();
@@ -1056,12 +1075,254 @@ pub async fn restrict_older_names_in_tx(
             copies.rules.extend(made.rules);
             OlderNameOutcome::Covered
         };
-        out.push(OlderName {
-            column: older,
-            outcome,
-        });
+        out.push(OlderName::new(older, outcome));
     }
     Ok((out, copies))
+}
+
+// ── a restriction changed or removed after a rename ────────────────────────
+
+/// The column a mask or a deny restricts, when `row` is one on a column by its
+/// plain name: `(catalog, schema, table, column)`.
+pub(crate) fn restricted_column(row: &PermRow) -> Option<(Uuid, &str, &str, &str)> {
+    let scope = match row {
+        PermRow::Grant(g) if g.effect == Effect::Deny => &g.scope,
+        PermRow::Rule(r) if matches!(r.kind, RuleKind::Mask { .. }) => match &r.selector {
+            Selector::Path(s) => s,
+            Selector::Tag { .. } => return None,
+        },
+        _ => return None,
+    };
+    let (schema, table, column) = literal_column(scope)?;
+    Some((scope.catalog_id, schema, table, column))
+}
+
+fn row_id(row: &PermRow) -> Uuid {
+    match row {
+        PermRow::Grant(g) => g.id,
+        PermRow::Rule(r) => r.id,
+    }
+}
+
+/// Equal in everything but the id and a rule's name.
+fn same_body(a: &PermRow, b: &PermRow) -> bool {
+    match (a, b) {
+        (PermRow::Grant(a), PermRow::Grant(b)) => follow::grant_key(a) == follow::grant_key(b),
+        (PermRow::Rule(a), PermRow::Rule(b)) => follow::rule_key(a) == follow::rule_key(b),
+        _ => false,
+    }
+}
+
+/// `row` as its copy on `mv.to` would be, under `id` and `name`.
+fn moved_row(row: &PermRow, mv: &Move, id: Uuid, name: Option<&str>) -> PermRow {
+    match row {
+        PermRow::Grant(g) => PermRow::Grant(egret_perm::Grant {
+            id,
+            scope: follow::moved_scope(&g.scope, mv),
+            ..g.clone()
+        }),
+        PermRow::Rule(r) => PermRow::Rule(Rule {
+            id,
+            name: name.unwrap_or(&r.name).to_string(),
+            selector: Selector::Path(follow::moved_scope(row.scope(), mv)),
+            ..r.clone()
+        }),
+    }
+}
+
+/// The catalog's deny grants or path mask rules, as `like` is one or the other,
+/// that name a column of `mv`'s table plainly: `(column, row)`, and every row
+/// read, for [`follow::cover`].
+struct Rows {
+    grants: Vec<egret_perm::Grant>,
+    rules: Vec<Rule>,
+}
+
+impl Rows {
+    async fn read(conn: &mut sqlx::PgConnection, catalog_id: Uuid) -> Result<Self, CompileError> {
+        let (grants, rules) = follow::rows_of_catalog_via(conn, catalog_id)
+            .await
+            .map_err(perm_error)?;
+        Ok(Self { grants, rules })
+    }
+
+    fn on(&self, like: &PermRow, schema: &str, table: &str, column: &str) -> Vec<PermRow> {
+        let all: Vec<PermRow> = match like {
+            PermRow::Grant(_) => self.grants.iter().cloned().map(PermRow::Grant).collect(),
+            PermRow::Rule(_) => self.rules.iter().cloned().map(PermRow::Rule).collect(),
+        };
+        all.into_iter()
+            .filter(|r| {
+                restricted_column(r).is_some_and(|(_, s, t, c)| {
+                    fold(s) == fold(schema) && fold(t) == fold(table) && fold(c) == fold(column)
+                })
+            })
+            .collect()
+    }
+
+    /// Whether what is on `mv.to`, leaving out `without`, restricts it at least
+    /// as `row` does. A NULL mask shows nothing, so it is as strict as any.
+    fn holds(&self, row: &PermRow, mv: &Move, without: Option<Uuid>) -> bool {
+        let grants: Vec<_> = self
+            .grants
+            .iter()
+            .filter(|g| Some(g.id) != without)
+            .cloned()
+            .collect();
+        let rules: Vec<_> = self
+            .rules
+            .iter()
+            .filter(|r| Some(r.id) != without)
+            .cloned()
+            .collect();
+        let pending = PermFollow::default();
+        if follow::cover(row, &grants, &rules, mv, &pending) == Cover::Full {
+            return true;
+        }
+        let PermRow::Rule(r) = row else { return false };
+        let null = PermRow::Rule(Rule {
+            kind: RuleKind::Mask {
+                mask_type: "MASK_NULL".into(),
+                value_expr: None,
+            },
+            ..r.clone()
+        });
+        follow::cover(&null, &grants, &rules, mv, &pending) == Cover::Full
+    }
+}
+
+/// A copy to rewrite: the row as it is and as it is to be.
+pub struct CopyUpdate {
+    pub before: PermRow,
+    pub after: PermRow,
+}
+
+/// What to do on the older names when the restriction `before` became `after`,
+/// both on the same column and already written. A copy still equal to `before`
+/// follows; anything else is left, and told unless it is at least as strict.
+/// On a name another column has today nothing is loosened.
+pub async fn follow_change_via(
+    conn: &mut sqlx::PgConnection,
+    before: &PermRow,
+    after: &PermRow,
+) -> Result<(Vec<OlderName>, Vec<CopyUpdate>), CompileError> {
+    let (mut out, mut updates) = (Vec::new(), Vec::new());
+    let Some((catalog_id, schema, table, column)) = restricted_column(after) else {
+        return Ok((out, updates));
+    };
+    let Some((_, warehouse_id)) = embedded(conn, catalog_id).await? else {
+        return Ok((out, updates));
+    };
+    let Some(names) = older_names_via(conn, warehouse_id, schema, table, column).await? else {
+        out.push(OlderName::new(column, OlderNameOutcome::Unknown));
+        return Ok((out, updates));
+    };
+    for (older, in_use) in names {
+        let mv = column_move(catalog_id, schema, table, column, &older);
+        let rows = Rows::read(conn, catalog_id).await?;
+        let there = rows.on(after, schema, table, &older);
+        let was = moved_row(before, &mv, row_id(before), None);
+        let copy = there.iter().find(|r| same_body(r, &was));
+        let holds = rows.holds(after, &mv, None);
+        if let Some(copy) = copy {
+            let name = match copy {
+                PermRow::Rule(r) => Some(r.name.as_str()),
+                PermRow::Grant(_) => None,
+            };
+            let next = moved_row(after, &mv, row_id(copy), name);
+            if same_body(copy, &next) {
+                continue;
+            }
+            // Another row on the column is still as `before` was: the copy
+            // stands for it too.
+            let shared = rows
+                .on(after, schema, table, column)
+                .iter()
+                .any(|r| row_id(r) != row_id(after) && same_body(r, before));
+            // A second mask that reaches the name would then differ from it.
+            let other_mask = matches!(after, PermRow::Rule(_))
+                && rows.rules.iter().any(|r| {
+                    r.id != row_id(copy)
+                        && matches!(r.kind, RuleKind::Mask { .. })
+                        && matches!(&r.selector, Selector::Path(s) if follow::reaches(s, &mv.to))
+                });
+            let stricter = || {
+                let alone = Rows {
+                    grants: match &next {
+                        PermRow::Grant(g) => vec![g.clone()],
+                        PermRow::Rule(_) => Vec::new(),
+                    },
+                    rules: match &next {
+                        PermRow::Rule(r) => vec![r.clone()],
+                        PermRow::Grant(_) => Vec::new(),
+                    },
+                };
+                alone.holds(before, &mv, None)
+            };
+            if !shared && !other_mask && (!in_use || stricter()) {
+                out.push(OlderName {
+                    column: older,
+                    outcome: OlderNameOutcome::Updated,
+                    id: Some(row_id(copy)),
+                });
+                updates.push(CopyUpdate {
+                    before: copy.clone(),
+                    after: next,
+                });
+                continue;
+            }
+        }
+        if holds {
+            continue;
+        }
+        out.push(OlderName {
+            column: older,
+            outcome: if in_use {
+                OlderNameOutcome::InUse
+            } else {
+                OlderNameOutcome::Differs
+            },
+            id: copy.or_else(|| there.first()).map(row_id),
+        });
+    }
+    Ok((out, updates))
+}
+
+/// The restrictions of `removed`'s kind that its column's older names still
+/// have, once `removed` is gone from the column. On a name another column has
+/// today, only its copy: anything else there is that column's.
+pub async fn left_on_older_names_via(
+    conn: &mut sqlx::PgConnection,
+    removed: &PermRow,
+) -> Result<Vec<OlderName>, CompileError> {
+    let Some((catalog_id, schema, table, column)) = restricted_column(removed) else {
+        return Ok(Vec::new());
+    };
+    let Some((_, warehouse_id)) = embedded(conn, catalog_id).await? else {
+        return Ok(Vec::new());
+    };
+    let Some(names) = older_names_via(conn, warehouse_id, schema, table, column).await? else {
+        return Ok(vec![OlderName::new(column, OlderNameOutcome::Unknown)]);
+    };
+    let mut out = Vec::new();
+    if names.is_empty() {
+        return Ok(out);
+    }
+    let rows = Rows::read(conn, catalog_id).await?;
+    for (older, in_use) in names {
+        let mv = column_move(catalog_id, schema, table, column, &older);
+        let was = moved_row(removed, &mv, row_id(removed), None);
+        for r in rows.on(removed, schema, table, &older) {
+            if row_id(&r) != row_id(removed) && (!in_use || same_body(&r, &was)) {
+                out.push(OlderName {
+                    column: older.clone(),
+                    outcome: OlderNameOutcome::Kept,
+                    id: Some(row_id(&r)),
+                });
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// What [`backfill_older_names`] did.
@@ -1166,13 +1427,15 @@ async fn backfill_locked(pool: &sqlx::PgPool) -> Result<Backfill, CompileError> 
 
 /// A server of an older version, still running while the new one started, moves
 /// a renamed column's classifications without leaving them on the old name. It
-/// records each move, so those since the list was last made are listed too.
+/// records each move, so those since the list was last made are listed too. A
+/// name that was classified or declassified after the move has been dealt with:
+/// listing it again could put back what an administrator removed.
 async fn list_moves_of_older_servers(conn: &mut sqlx::PgConnection) -> Result<(), CompileError> {
     // A move is recorded with the time its transaction began: look back a little.
     sqlx::query(
         "WITH was AS (SELECT listed_at FROM catalog_tag_older_names_listed FOR UPDATE), \
               moved AS ( \
-                SELECT split_part(l.resource_id, ':', 1)::uuid AS warehouse_id, l.detail \
+                SELECT split_part(l.resource_id, ':', 1)::uuid AS warehouse_id, l.detail, l.ts \
                   FROM audit.audit_log l, was \
                  WHERE l.kind = 'mutation' AND l.action = 'tag:move' \
                    AND l.resource_type = 'catalog' AND l.ts > was.listed_at - interval '5 minutes' \
@@ -1185,6 +1448,15 @@ async fn list_moves_of_older_servers(conn: &mut sqlx::PgConnection) -> Result<()
                 m.detail->'before'->>'table', m.detail->'before'->>'column' \
            FROM moved m CROSS JOIN LATERAL jsonb_array_elements(m.detail->'tags') AS g(tag) \
            JOIN tags t ON t.id = (g.tag->>'id')::uuid \
+          WHERE NOT EXISTS ( \
+                SELECT 1 FROM audit.audit_log d \
+                 WHERE d.kind = 'mutation' AND d.action IN ('tag:assign', 'tag:unassign') \
+                   AND d.resource_type = 'catalog' AND d.ts >= m.ts \
+                   AND d.detail->>'tag_id' = t.id::text \
+                   AND lower(d.resource_id) = lower(m.warehouse_id::text || ':' \
+                       || (m.detail->'before'->>'schema') || '.' \
+                       || (m.detail->'before'->>'table') || '.' \
+                       || (m.detail->'before'->>'column'))) \
          ON CONFLICT DO NOTHING",
     )
     .execute(&mut *conn)

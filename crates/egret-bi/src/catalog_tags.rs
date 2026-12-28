@@ -19,7 +19,7 @@ use axum::{Json, Router};
 use egret_auth::principal::Auth;
 use egret_metastore::Db;
 use egret_perm_compile::older_versions::{
-    of_columns_via, older_names_via, OlderVersionColumn, OlderVersions,
+    of_columns_via, older_names_via, OlderName, OlderNameOutcome, OlderVersionColumn, OlderVersions,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -234,7 +234,7 @@ impl CatalogTagRepo {
         schema: &str,
         table: &str,
         column: &str,
-    ) -> Result<OlderVersions, BiApiError> {
+    ) -> Result<(OlderVersions, Vec<OlderName>), BiApiError> {
         let mut tx = self
             .db
             .pool
@@ -265,8 +265,11 @@ impl CatalogTagRepo {
         let older = of_columns_via(&mut tx, warehouse_id, schema, table, &[column])
             .await
             .map_err(crate::error::BiError::from)?;
+        let kept = kept_older_names(&mut tx, tag_id, warehouse_id, schema, table, column)
+            .await
+            .map_err(crate::error::BiError::from)?;
         tx.commit().await.map_err(crate::error::BiError::from)?;
-        Ok(older)
+        Ok((older, kept))
     }
 
     /// The tags carried by one EXACT resource (`column = ""` ⇒ the table itself),
@@ -392,6 +395,40 @@ fn older_name_notices(
         ));
     }
     out
+}
+
+/// The older names of `column` that still carry `tag_id`.
+async fn kept_older_names(
+    conn: &mut sqlx::PgConnection,
+    tag_id: Uuid,
+    warehouse_id: Uuid,
+    schema: &str,
+    table: &str,
+    column: &str,
+) -> Result<Vec<OlderName>, egret_perm::CompileError> {
+    let Some(names) = older_names_via(conn, warehouse_id, schema, table, column).await? else {
+        return Ok(vec![OlderName::new(column, OlderNameOutcome::Unknown)]);
+    };
+    let mut out = Vec::new();
+    for (older, _) in names {
+        let there: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM catalog_tag_assignments \
+              WHERE tag_id = $1 AND warehouse_id = $2 AND schema_name = $3 \
+                AND table_name = $4 AND column_name = $5)",
+        )
+        .bind(tag_id)
+        .bind(warehouse_id)
+        .bind(schema)
+        .bind(table)
+        .bind(&older)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(egret_perm::CompileError::from_db)?;
+        if there {
+            out.push(OlderName::new(older, OlderNameOutcome::Kept));
+        }
+    }
+    Ok(out)
 }
 
 /// [`AssignNotice::code`] of KI-307's notice.
@@ -809,6 +846,10 @@ pub struct UnassignResourceTagResponse {
     /// The column, when kept snapshots of the table still have it under this
     /// name: time travel to them is no longer protected by the classification.
     pub older_versions: OlderVersions,
+    /// The names older versions of the table have for the column that still
+    /// carry this classification (`kept`), or `unknown`. Absent when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub older_names: Vec<OlderName>,
 }
 
 #[utoipa::path(
@@ -836,7 +877,7 @@ async fn unassign_resource_tag(
     egret_core::authz::require(&*st.pdp, &p, WAREHOUSE_WRITE).await?;
     require_warehouse_and_tag(&st.db, warehouse_id, b.tag_id).await?;
     let column = b.column.as_deref().unwrap_or("");
-    let older_versions = CatalogTagRepo::new(st.db.clone())
+    let (older_versions, older_names) = CatalogTagRepo::new(st.db.clone())
         .unassign_catalog(b.tag_id, warehouse_id, &b.schema, &b.table, column)
         .await?;
     st.audit.emit(egret_audit::mutation_for(
@@ -853,6 +894,7 @@ async fn unassign_resource_tag(
     Ok(Json(UnassignResourceTagResponse {
         ok: true,
         older_versions,
+        older_names,
     }))
 }
 

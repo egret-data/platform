@@ -995,7 +995,12 @@ async fn removing_a_classification_names_the_older_versions_it_protected() {
         gone["older_versions"],
         serde_json::json!({"checked": true, "total": 0, "columns": []})
     );
+    assert_eq!(
+        gone["older_names"],
+        serde_json::json!([{"column": "email", "outcome": "kept"}])
+    );
     let gone = send("DELETE", uri.clone(), Some(on("email"))).await;
+    assert!(gone.get("older_names").is_none(), "{gone}");
     assert_eq!(gone["older_versions"]["total"], 1);
     assert_eq!(gone["older_versions"]["columns"][0], *older);
 
