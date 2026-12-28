@@ -16,5 +16,8 @@ export const OlderNameOutcome = {
   covered: 'covered',
   in_use: 'in_use',
   other_mask: 'other_mask',
+  updated: 'updated',
+  differs: 'differs',
+  kept: 'kept',
   unknown: 'unknown',
 } as const;

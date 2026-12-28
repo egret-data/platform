@@ -92421,7 +92421,7 @@
             "items": {
               "$ref": "#/components/schemas/OlderName"
             },
-            "description": "A mask or a deny written on a column: the names older versions of the\ntable have for that column, and whether the restriction was put on each\ntoo. Absent when there are none."
+            "description": "A mask or a deny written, changed or removed on a column: what became\nof it on the names older versions of the table have for that column.\nAbsent when there is nothing to say."
           }
         }
       },
@@ -117988,6 +117988,14 @@
           },
           "outcome": {
             "$ref": "#/components/schemas/OlderNameOutcome"
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The grant or rule on that name: the one changed, or left there."
           }
         }
       },
@@ -117998,6 +118006,9 @@
           "covered",
           "in_use",
           "other_mask",
+          "updated",
+          "differs",
+          "kept",
           "unknown"
         ]
       },
@@ -128146,6 +128157,13 @@
           "older_versions": {
             "$ref": "#/components/schemas/OlderVersions",
             "description": "The column, when kept snapshots of the table still have it under this\nname: time travel to them is no longer protected by the classification."
+          },
+          "older_names": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OlderName"
+            },
+            "description": "The names older versions of the table have for the column that still\ncarry this classification (`kept`), or `unknown`. Absent when none."
           }
         }
       },

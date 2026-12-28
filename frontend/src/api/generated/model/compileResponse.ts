@@ -34,9 +34,9 @@ export interface CompileResponse {
      */
   older_versions: OlderVersions;
   /**
-     * A mask or a deny written on a column: the names older versions of the
-     * table have for that column, and whether the restriction was put on each
-     * too. Absent when there are none.
+     * A mask or a deny written, changed or removed on a column: what became
+     * of it on the names older versions of the table have for that column.
+     * Absent when there is nothing to say.
      */
   older_names?: OlderName[];
 }

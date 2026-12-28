@@ -13,4 +13,9 @@ import type { OlderNameOutcome } from './olderNameOutcome';
 export interface OlderName {
   column: string;
   outcome: OlderNameOutcome;
+  /**
+     * The grant or rule on that name: the one changed, or left there.
+     * @nullable
+     */
+  id?: string | null;
 }
