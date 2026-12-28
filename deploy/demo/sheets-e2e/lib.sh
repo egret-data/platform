@@ -14,9 +14,10 @@ set -a; . deploy/demo/demo.env; set +a
 BASE="${BASE:-http://${DEMO_HOST}:${DEMO_PORT}}"
 WS="${WS:-default}"
 COMPOSE=(docker compose --env-file deploy/demo/demo.env -f deploy/docker-compose.demo.yml)
+[ -z "${SHEETS_E2E_COMPOSE:-}" ] || read -ra COMPOSE <<<"$SHEETS_E2E_COMPOSE"   # another stack: deploy/sheets-e2e/older.sh
 
 # --- the fixture's names (the Playwright half reads them from README.md) -------------------
-ENGINE=sheets-e2e
+ENGINE="${SHEETS_E2E_ENGINE:-sheets-e2e}"
 CONTAINER=egret-engine-egret-engines-${ENGINE}-coordinator
 IMAGE_VERSION="483@sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534"
 CATALOG=demo_warehouse          # made by deploy/demo/seed.sh (step 5)

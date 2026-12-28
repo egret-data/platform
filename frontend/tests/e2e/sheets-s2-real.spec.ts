@@ -18,7 +18,7 @@ test.describe("Sheets S2 (real stack)", () => {
 
   test.beforeAll(async () => {
     admin = await Api.login("admin", ADMIN);
-    dbId = await admin.databaseId("sheets-e2e");
+    dbId = await admin.databaseId(process.env.EGRET_E2E_SHEETS_S2_DATABASE ?? "sheets-e2e");
   });
   test.afterAll(async () => {
     for (const w of made) await w.api.trash(w.id).catch(() => {});
@@ -127,8 +127,13 @@ test.describe("Sheets S2 (real stack)", () => {
       const masked = await value(east, "=COUNTA(Orders[customer_email])");
       expect(masked).toEqual({ t: "e", v: "#VALUE!", m: "The column customer_email is masked for you" });
       // denied read on the table: the data is refused (lift.rs: #REF! + "You do not have access to <catalog.schema.table>")
-      const denied = await value(none, "=COUNT(Orders[id])");
-      expect(denied).toEqual({ t: "e", v: "#REF!", m: "You do not have access to demo_warehouse.sheets_e2e.orders" });
+      // They cannot make such a workbook themselves, so one is shared with them.
+      const id = await make(admin, "s2 lift denied", [dataTab([]), sheetTab("ts", "Calc")]);
+      const owned = await admin.open(id, "ts");
+      await admin.ops(id, "ts", owned.body.session, [{ op: "set", r: 0, c: 0, input: "=COUNT(Orders[id])" }]);
+      const seen = await none.open(id, "ts");
+      expect(seen.status, JSON.stringify(seen.body)).toBe(200);
+      expect(cellAt(seen.body.sheet.cells, 0, 0)?.v).toEqual({ t: "e", v: "#REF!", m: "You do not have access to demo_warehouse.sheets_e2e.orders" });
     } finally {
       await Promise.all([east.dispose(), west.dispose(), none.dispose()]);
     }
@@ -177,7 +182,7 @@ test.describe("Sheets S2 (real stack)", () => {
     }
   });
 
-  test("(f) lost update: B saves the doc before A types; A's grant brings A up to date, so A's cell lands and B's rename survives", async ({ page }) => {
+  test("(f) lost update: B saves the doc before A types; A's grant brings A up to date, so A's cell lands or is listed, and B's rename survives", async ({ page }) => {
     // S5 changed this case. A used to send its cell with a stale ETag and get a 409 (the banner and the kept list are covered by the
     // mock specs, sheets-s5-f3b-recovery). Now the first edit asks for control, and the grant carries the latest revision: A reads
     // the workbook up to date before its cell goes out, so nothing is lost either way.
@@ -197,19 +202,19 @@ test.describe("Sheets S2 (real stack)", () => {
     } finally {
       await b.dispose();
     }
-    // user A types into a cell, with a document that is one revision behind
-    const written = page.waitForResponse((r) => r.url().includes("/cells") && r.request().method() === "POST");
+    // user A types into a cell, with a document that may be one revision behind
     const bar = page.locator('[data-name="sheet-formula-bar"]').locator("input, textarea").last();
     await bar.click();
     await bar.fill("777");
     await bar.press("Enter");
-    expect((await written).status()).toBe(200);
-    await expect(page.locator('[data-name="sheet-ops-banner"]')).toBeHidden();
-    // both changes are in the workbook: B's rename and A's value
-    const after = await admin.workbook(id);
-    expect(after.doc.tabs[0].name).toBe("Renamed by B");
-    const o = await admin.open(id, "ta");
-    const read = await admin.read(id, "ta", o.body.session, { r0: 0, c0: 0, r1: 5, c1: 3 });
-    expect(JSON.stringify(read.body.cells)).toContain("777");
+    // Written, or, when it was typed before the new layout was on the screen, listed for A to enter again: never dropped.
+    const written = async () => {
+      const o = await admin.open(id, "ta");
+      return JSON.stringify((await admin.read(id, "ta", o.body.session, { r0: 0, c0: 0, r1: 5, c1: 3 })).body.cells).includes("777");
+    };
+    const listed = page.getByText("Renamed by B!A1: 777").first();
+    await expect.poll(async () => (await written()) || (await listed.isVisible()), { timeout: 30_000 }).toBe(true);
+    // and B's rename is in the workbook
+    expect((await admin.workbook(id)).doc.tabs[0].name).toBe("Renamed by B");
   });
 });
