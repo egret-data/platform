@@ -2366,3 +2366,97 @@ async fn names_older_versions_still_have_are_no_finding() {
     let (_, body) = attention(&st, &policy_reader).await;
     assert_eq!(found(&body, RULES), Some(json!(1)), "{body}");
 }
+
+/// An older name that kept snapshots have and that lacks what its column has
+/// today is listed, with the reason when another column took the name; and a
+/// deny kept for one person is not taken for the deny of another.
+#[tokio::test]
+async fn older_names_without_their_restriction_are_findings() {
+    let _serial = SERIAL.lock().await;
+    let Some(f) = setup().await else { return };
+    let (warehouse, lk) = stub_warehouse(&f, "lake").await;
+    let field =
+        |id: i64, name: &str| json!({"id": id, "name": name, "type": "string", "required": false});
+    // `email` became `mail`, then a new `email` was added; `phone` became `tel`.
+    let orders =
+        lakekeeper_stub::add_table(&f.db, lk, &["sales"], "orders", &["id", "email", "phone"])
+            .await;
+    lakekeeper_stub::add_snapshot(&f.db, lk, orders, 1, 0).await;
+    lakekeeper_stub::set_schema(
+        &f.db,
+        lk,
+        orders,
+        1,
+        json!({"type": "struct", "schema-id": 1, "fields":
+               [field(1, "id"), field(2, "mail"), field(3, "tel"), field(4, "email")]}),
+    )
+    .await;
+    let pii: Uuid =
+        sqlx::query_scalar("INSERT INTO tags (key, name) VALUES ('k_left', 'Left') RETURNING id")
+            .fetch_one(&f.db.pool)
+            .await
+            .unwrap();
+    classify(&f, pii, warehouse, "orders", "mail").await;
+    let cat = catalog_id(&f, "lake").await;
+    let mask = path_mask(&f, cat, "left-tel", "orders", "tel").await;
+    let tag_reader = session(&f, &["tag:read"]).await;
+    let policy_reader = session(&f, &["policy:read"]).await;
+    let st = state(&f).await;
+
+    let (_, body) = attention(&st, &tag_reader).await;
+    let found = finding(&body, "older_names_without_classification").expect("classification");
+    assert_eq!(found["severity"], "warning");
+    assert_eq!(
+        found["sample"],
+        json!([{"label": "lake.sales.orders.email",
+                "detail": "an older name of mail; another column has it now",
+                "ref": {"type": "tag", "id": pii, "name": "Left"}}])
+    );
+    let (_, body) = attention(&st, &policy_reader).await;
+    let found = finding(&body, "older_names_without_permission").expect("permission");
+    assert_eq!(
+        found["sample"],
+        json!([{"label": "lake.sales.orders.phone",
+                "detail": "mask rule left-tel: an older name of tel",
+                "ref": {"type": "rule", "id": mask}}])
+    );
+
+    // The same mask on the older name: nothing is left to say.
+    path_mask(&f, cat, "left-phone", "orders", "phone").await;
+    let (_, body) = attention(&st, &policy_reader).await;
+    assert!(
+        finding(&body, "older_names_without_permission").is_none(),
+        "{body}"
+    );
+    assert!(
+        finding(&body, "permissions_on_missing_columns").is_none(),
+        "{body}"
+    );
+
+    // A deny on the older name, and one of somebody else on the new one.
+    let old = perm_grant(&f, cat, "deny", "orders", Some("phone")).await;
+    let new = perm_grant(&f, cat, "deny", "orders", Some("tel")).await;
+    for (grant, who) in [(old, "somebody"), (new, "somebody-else")] {
+        sqlx::query("DELETE FROM perm.grant_principals WHERE grant_id = $1")
+            .bind(grant)
+            .execute(&f.db.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO perm.grant_principals (grant_id, kind, ref, mode) \
+             VALUES ($1, 'user', $2, 'include')",
+        )
+        .bind(grant)
+        .bind(who)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    }
+    let (_, body) = attention(&st, &policy_reader).await;
+    let found = finding(&body, "permissions_on_missing_columns").expect("the deny of one person");
+    assert_eq!(found["count"], 1, "{found}");
+    assert_eq!(
+        found["sample"][0]["ref"],
+        json!({"type": "grant", "id": old})
+    );
+}

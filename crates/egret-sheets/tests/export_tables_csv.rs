@@ -286,6 +286,36 @@ async fn the_row_limit_cuts_a_table_that_runs_on() {
     assert_eq!(f.engine.calls()[0].max_rows, 999);
 }
 
+/// More cells of tables than a file keeps in memory: a table that does not fit has its name and its
+/// header, and one after it that does fit has its rows.
+#[tokio::test]
+async fn tables_past_the_limit_of_cells_have_no_rows() {
+    let f = fixture().await;
+    let wide: Vec<_> = (0..250).map(|i| col(&format!("c{i}"), "bigint")).collect();
+    *f.engine.columns.lock().unwrap() = wide;
+    f.engine
+        .set_rows_of("orders", None, vec![vec![json!(5); 250]; 500]);
+    let objects = vec![
+        f.table_object("t1", "One", "orders", (0, 0), (500, 250)),
+        f.table_object("t2", "Two", "orders", (600, 0), (500, 250)),
+        f.table_object("t3", "Three", "orders", (1200, 0), (10, 250)),
+    ];
+    let wb = f.sheet_with(&[(1300, 0, "end")], objects).await;
+    let (job, bytes) = f.exported(wb, &f.a_tok, whole()).await;
+    let lines = csv_lines(&bytes);
+    assert!(lines[502].starts_with("5,5,"), "the last row of the first");
+    assert!(lines[601].starts_with("Two: rows not in this file"));
+    assert!(lines[602].starts_with("c0,c1,"));
+    assert!(lines[603].starts_with(",,"), "{}", &lines[603][..20]);
+    assert!(lines[1203].starts_with("5,5,"));
+    let too_many = "table_rows_not_exported: The file has no rows of \"Two\": there are too many cells of tables. For all rows, export the sheet as Excel or download the table by itself.";
+    assert_eq!(
+        notices(&job),
+        [too_many.to_string(), first_rows("Three", "10")]
+    );
+    assert_eq!(job["rows_written"], 1301 + 510);
+}
+
 #[tokio::test]
 async fn a_selection_has_the_cells_selected() {
     let f = fixture().await;

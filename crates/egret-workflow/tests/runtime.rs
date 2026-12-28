@@ -95,6 +95,20 @@ fn a_lone_bounded_pause(id: &str, bound: &str) -> String {
     )
 }
 
+/// Let `ms` of `execution`'s own clock pass: `Tick` is ms since
+/// `executions.created_at`.
+async fn pass_clock(pool: &sqlx::PgPool, execution: Uuid, ms: i64) {
+    sqlx::query(
+        "UPDATE workflow.executions SET created_at = created_at - \
+         make_interval(secs => $1::double precision / 1000.0) WHERE id = $2",
+    )
+    .bind(ms)
+    .bind(execution)
+    .execute(pool)
+    .await
+    .expect("pass the clock");
+}
+
 /// Records `(execution, task, attempt)` for every run handed to it, and
 /// optionally sleeps before answering.
 ///
@@ -528,7 +542,7 @@ async fn a_tick_that_only_woke_something_returns_zero_so_a_drain_loop_would_neve
         &pool,
         ws,
         None,
-        &a_lone_bounded_pause("lone-pause", "PT1S"),
+        &a_lone_bounded_pause("lone-pause", "PT1M"),
         serde_json::json!({}),
     )
     .await
@@ -547,8 +561,10 @@ async fn a_tick_that_only_woke_something_returns_zero_so_a_drain_loop_would_neve
         execution_state(&pool, ex).await
     );
 
-    // The bound elapses in REAL time; nothing rewinds `executions.created_at`.
-    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    // The bound is a minute and the execution's own clock is moved past it. With
+    // a bound of a second, a server that stood still for one before the idle tick
+    // had that tick wake the pause.
+    pass_clock(&pool, ex, 61_000).await;
 
     let woke = egret_workflow::worker::tick(&pool, 8, &reg)
         .await

@@ -67,17 +67,32 @@
 //! neither overwrite a newer build with an older one nor re-insert an entry
 //! the other just dropped.
 //!
+//! **A process that has not reported for too long answers nothing.** A rename
+//! waits for the processes whose report still counts
+//! (`egret_policy::opa_replicas`), so a refresher that is stuck or failing
+//! would be renamed past while it still holds the old rules. Once the last
+//! report is [`ANSWERS_FOR`] old, by a monotonic clock, the surface refuses
+//! every request ([`SnapshotCache::unreported_for`]). It answers again after a
+//! new report AND a refresh made after that report: a rename that did not see
+//! the row committed before that refresh, and a later one waits for the row.
+//! A snapshot that refresh could not bring to the current versions is dropped.
+//! For the same reason a profile is reported, with no rules, before it is
+//! first built.
+//!
 //! **Which profiles** (open question (a)): those with `mechanism = 'opa'`, and
 //! those with a bound engine whose `applied_mechanism = 'opa'`. A switch back
 //! to Ranger is not atomic across engines; an engine not yet re-applied still
 //! runs the OPA plugin and keeps being answered until it is.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use egret_perm::CompileError;
 use egret_perm_eval::{Snapshot, SnapshotInput};
 use egret_perm_ir::statement::Statement;
+use egret_policy::opa_replicas::{COUNTS_FOR, REPORT_EVERY};
 use sqlx::PgPool;
 
 use super::build::{
@@ -117,6 +132,11 @@ pub const MAX_UNREAD: u32 = 30;
 /// production. [`MAX_UNREAD`] assumes it.
 pub const REFRESH_PERIOD: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// How old a process's last report may be for it still to answer: a report
+/// counts for [`COUNTS_FOR`], and a process stops one [`REPORT_EVERY`] before
+/// a rename would stop waiting for it.
+pub const ANSWERS_FOR: Duration = COUNTS_FOR.saturating_sub(REPORT_EVERY);
+
 struct CacheEntry {
     /// The key the last build read (authoritative for the refresh); None:
     /// the state could not be read, so the next refresh retries.
@@ -139,11 +159,30 @@ struct State {
     bindings: HashMap<uuid::Uuid, i64>,
 }
 
-#[derive(Default)]
 pub struct SnapshotCache {
     state: RwLock<State>,
     /// Held across [`Self::refresh_once`]: one refresh at a time.
     refreshing: tokio::sync::Mutex<()>,
+    report_every: Duration,
+    answers_for: Duration,
+    /// When the last report that lets this process answer was made; None:
+    /// none yet, and then no profile is held either.
+    reported_at: RwLock<Option<Instant>>,
+    /// Whether the current lapse has been logged.
+    lapse_logged: AtomicBool,
+}
+
+impl Default for SnapshotCache {
+    fn default() -> Self {
+        Self {
+            state: RwLock::default(),
+            refreshing: tokio::sync::Mutex::default(),
+            report_every: REPORT_EVERY,
+            answers_for: ANSWERS_FOR,
+            reported_at: RwLock::default(),
+            lapse_logged: AtomicBool::new(false),
+        }
+    }
 }
 
 /// What one [`SnapshotCache::refresh_once`] did, by profile id.
@@ -195,6 +234,59 @@ pub(crate) struct Built {
 }
 
 impl SnapshotCache {
+    /// A cache whose refresher renews its report every `every` and whose
+    /// process stops answering once that report is `answers_for` old.
+    pub fn with_report_times(every: Duration, answers_for: Duration) -> Self {
+        Self {
+            report_every: every,
+            answers_for,
+            ..Self::default()
+        }
+    }
+
+    /// How long ago this process last reported, when that is too long for it
+    /// to answer ([`ANSWERS_FOR`]); None: it may answer.
+    pub fn unreported_for(&self) -> Option<Duration> {
+        let at = (*self.reported_at.read().unwrap_or_else(|p| p.into_inner()))?;
+        let age = at.elapsed();
+        if age < self.answers_for {
+            return None;
+        }
+        if !self.lapse_logged.swap(true, Ordering::Relaxed) {
+            tracing::error!(
+                seconds = age.as_secs(),
+                "OPA requests are denied: this process has not reported which rules it answers \
+                 from for too long (its refresh or its report is failing or stuck), and a rename \
+                 may no longer wait for it"
+            );
+        }
+        Some(age)
+    }
+
+    /// A report made at `at` reached the store.
+    fn reported(&self, at: Instant) {
+        *self.reported_at.write().unwrap_or_else(|p| p.into_inner()) = Some(at);
+        if at.elapsed() < self.answers_for && self.lapse_logged.swap(false, Ordering::Relaxed) {
+            tracing::info!("OPA requests are answered again: this process has reported its rules");
+        }
+    }
+
+    /// After a lapse: the report made at `at` was followed by a refresh. A
+    /// held snapshot that is not at its entry's versions (the refresh could not
+    /// read it, or could not build its data and kept the previous one) may
+    /// predate a change that did not wait for this process, so it is dropped.
+    fn answers_again(&self, at: Instant) {
+        {
+            let mut state = self.state.write().unwrap_or_else(|p| p.into_inner());
+            for e in state.entries.values_mut() {
+                if e.snapshot.as_ref().is_some_and(|s| Some(s.key()) != e.key) {
+                    e.snapshot = None;
+                }
+            }
+        }
+        self.reported(at);
+    }
+
     pub fn get(&self, service_id: i64) -> Lookup {
         let state = self.state.read().unwrap_or_else(|p| p.into_inner());
         match state.entries.get(&service_id) {
@@ -220,6 +312,20 @@ impl SnapshotCache {
             .entries
             .get(&service_id)
             .and_then(|e| e.key.map(|k| (k, e.class)))
+    }
+
+    /// Every served profile and the versions its held snapshot's DATA was read
+    /// at ([`Snapshot::key`]: older than the entry's key after a splice); `None`
+    /// when no snapshot is held. What this process answers from, by profile.
+    pub fn held(&self) -> Vec<(i64, Option<(i64, i64)>)> {
+        let state = self.state.read().unwrap_or_else(|p| p.into_inner());
+        let mut out: Vec<_> = state
+            .entries
+            .iter()
+            .map(|(id, e)| (*id, e.snapshot.as_ref().map(|s| s.key())))
+            .collect();
+        out.sort_unstable();
+        out
     }
 
     /// The profile an engine is bound to, as of the last refresh; None: unknown or bound to no served profile.
@@ -274,6 +380,17 @@ impl SnapshotCache {
     }
 
     pub async fn refresh_once(&self, pool: &PgPool) -> Result<RefreshReport, sqlx::Error> {
+        self.refresh(pool, None).await
+    }
+
+    /// [`Self::refresh_once`], for the process `replica` when it reports what
+    /// it answers from: a profile it does not hold yet is reported, with no
+    /// rules, before it is built, and left for the next period if that fails.
+    async fn refresh(
+        &self,
+        pool: &PgPool,
+        replica: Option<uuid::Uuid>,
+    ) -> Result<RefreshReport, sqlx::Error> {
         let _one_at_a_time = self.refreshing.lock().await;
         let listed: Vec<(i64, i64, i64)> = sqlx::query_as(
             "SELECT s.id, s.policy_version, s.tag_version FROM policy.authz_services s \
@@ -312,7 +429,14 @@ impl SnapshotCache {
             }
         }
 
-        for (id, policy_version, tag_version) in listed {
+        let unreported = match replica {
+            Some(replica) => self.report_new_profiles(pool, replica, &ids).await,
+            None => HashSet::new(),
+        };
+        for &(id, policy_version, tag_version) in &listed {
+            if unreported.contains(&id) {
+                continue;
+            }
             let (cached, previous) = {
                 let state = self.state.read().unwrap_or_else(|p| p.into_inner());
                 match state.entries.get(&id) {
@@ -346,8 +470,83 @@ impl SnapshotCache {
                     tracing::warn!(service_id = id, error = %e, "could not record the OPA snapshot failure");
                 }
             }
+            if let Some(replica) = replica {
+                self.renew_report(pool, replica, &ids).await;
+            }
         }
         Ok(report)
+    }
+
+    /// Between two builds: a refresh of many profiles can outlast a report,
+    /// so renew one that is [`REPORT_EVERY`] old with what is held now. Never
+    /// after a lapse, which only a whole refresh made after a report ends.
+    async fn renew_report(&self, pool: &PgPool, replica: uuid::Uuid, ids: &[i64]) {
+        let due = self
+            .reported_at
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some_and(|at| at.elapsed() >= self.report_every);
+        if !due || self.unreported_for().is_some() {
+            return;
+        }
+        let mut held = self.held();
+        {
+            let state = self.state.read().unwrap_or_else(|p| p.into_inner());
+            held.extend(
+                ids.iter()
+                    .filter(|id| !state.entries.contains_key(id))
+                    .map(|id| (*id, None)),
+            );
+        }
+        let at = Instant::now();
+        match egret_policy::report_opa_replica(pool, replica, &held, COUNTS_FOR).await {
+            // A lapse that began while this was being written stands.
+            Ok(()) if self.unreported_for().is_none() => self.reported(at),
+            Ok(()) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "could not renew the report during a refresh");
+            }
+        }
+    }
+
+    /// Report the profiles of `ids` held by no entry, with no rules (and every
+    /// other with what is held). Returns those left unreported.
+    async fn report_new_profiles(
+        &self,
+        pool: &PgPool,
+        replica: uuid::Uuid,
+        ids: &[i64],
+    ) -> HashSet<i64> {
+        let mut held = self.held();
+        let new: HashSet<i64> = {
+            let state = self.state.read().unwrap_or_else(|p| p.into_inner());
+            ids.iter()
+                .copied()
+                .filter(|id| !state.entries.contains_key(id))
+                .collect()
+        };
+        if new.is_empty() {
+            return new;
+        }
+        held.extend(new.iter().map(|id| (*id, None)));
+        let at = Instant::now();
+        match egret_policy::report_opa_replica(pool, replica, &held, COUNTS_FOR).await {
+            Ok(()) => {
+                // The first row starts the clock: a refresh that hangs after
+                // it must not leave what it has built answering for ever. A
+                // later one does not move it: it says nothing of the others.
+                self.reported_at
+                    .write()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get_or_insert(at);
+                HashSet::new()
+            }
+            Err(e) => {
+                tracing::warn!(error = %e,
+                    "could not report a profile before serving it; retrying");
+                new
+            }
+        }
     }
 
     /// Store one build's outcome as `id`'s entry.
@@ -688,21 +887,103 @@ async fn stored_state_refusal(
 /// resolves. A refresh that cannot list the profiles leaves the cache as it
 /// was and is retried next period; a refresh that panics is logged at `error`
 /// and the loop goes on.
+///
+/// After each refresh the process reports what it now answers from
+/// (`egret_policy::opa_replicas`), when that changed or the last report is
+/// [`REPORT_EVERY`] old; a rename waits for that report, and a process whose
+/// report is [`ANSWERS_FOR`] old answers nothing. When `shutdown` resolves the
+/// refresher stops but requests may still be answered, so the report is only
+/// shortened, not withdrawn.
 pub fn spawn_snapshot_refresher(
     cache: Arc<SnapshotCache>,
     pool: PgPool,
     period: std::time::Duration,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> tokio::task::JoinHandle<()> {
-    spawn_ticker(period, shutdown, move || {
-        let cache = Arc::clone(&cache);
-        let pool = pool.clone();
-        async move {
-            if let Err(e) = cache.refresh_once(&pool).await {
-                tracing::warn!(error = %e, "OPA snapshot refresh failed");
-            }
+    let replica = uuid::Uuid::new_v4();
+    let reporter = Arc::new(Reporter {
+        cache,
+        pool: pool.clone(),
+        replica,
+        last: tokio::sync::Mutex::new(None),
+    });
+    let ticker = spawn_ticker(period, shutdown, move || {
+        let reporter = Arc::clone(&reporter);
+        async move { reporter.tick().await }
+    });
+    tokio::spawn(async move {
+        let _ = ticker.await;
+        if let Err(e) = egret_policy::opa_replica_stops(&pool, replica).await {
+            tracing::warn!(error = %e, "could not report that this process stops answering OPA");
         }
     })
+}
+
+/// What was last reported, and when.
+type Reported = (Vec<(i64, Option<(i64, i64)>)>, Instant);
+
+/// What one tick of the refresher works on.
+struct Reporter {
+    cache: Arc<SnapshotCache>,
+    pool: PgPool,
+    replica: uuid::Uuid,
+    last: tokio::sync::Mutex<Option<Reported>>,
+}
+
+impl Reporter {
+    async fn refresh(&self) -> Option<RefreshReport> {
+        self.cache
+            .refresh(&self.pool, Some(self.replica))
+            .await
+            .map_err(|e| tracing::warn!(error = %e, "OPA snapshot refresh failed"))
+            .ok()
+    }
+
+    /// Report what is held now; when it was made, if it reached the store.
+    async fn report(&self, last: &mut Option<Reported>) -> Option<Instant> {
+        let held = self.cache.held();
+        // Taken before the write, so the row outlives what is counted here.
+        let at = Instant::now();
+        match egret_policy::report_opa_replica(&self.pool, self.replica, &held, COUNTS_FOR).await {
+            Ok(()) => {
+                *last = Some((held, at));
+                Some(at)
+            }
+            Err(e) => {
+                tracing::warn!(error = %e,
+                    "could not report which rules this process answers OPA from; retrying");
+                None
+            }
+        }
+    }
+
+    async fn tick(&self) {
+        let mut last = self.last.lock().await;
+        if self.refresh().await.is_none() {
+            return;
+        }
+        if self.cache.unreported_for().is_some() {
+            // Report, then read again: only then is what is held known to
+            // be current (see the module docs).
+            let Some(at) = self.report(&mut last).await else {
+                return;
+            };
+            if self.refresh().await.is_some() {
+                self.cache.answers_again(at);
+            }
+            return;
+        }
+        let held = self.cache.held();
+        let fresh = last
+            .as_ref()
+            .is_some_and(|(was, at)| *was == held && at.elapsed() < self.cache.report_every);
+        if fresh || (held.is_empty() && last.is_none()) {
+            return;
+        }
+        if let Some(at) = self.report(&mut last).await {
+            self.cache.reported(at);
+        }
+    }
 }
 
 /// Runs `tick()` every `period` (the first at once) until `shutdown`
@@ -1159,6 +1440,55 @@ mod tests {
         }
         assert!(apply(&cache, blip()).is_some(), "the bound fires again");
         assert!(!is_ready(&cache));
+    }
+
+    #[test]
+    fn answering_again_drops_what_the_refresh_could_not_read() {
+        // Arrange: lapsed, and the snapshot kept through an unread refresh.
+        let cache = ready_cache();
+        cache.reported(Instant::now() - ANSWERS_FOR);
+        assert!(cache.unreported_for().is_some());
+        apply(&cache, unread(ID, None, "connection refused".into()));
+        assert!(is_ready(&cache));
+
+        // Act
+        cache.answers_again(Instant::now());
+
+        // Assert
+        assert!(cache.unreported_for().is_none());
+        assert!(!is_ready(&cache), "{:?}", cache.get(ID));
+    }
+
+    /// Only the refresh made after a new report ends a lapse.
+    #[tokio::test]
+    async fn renewing_between_builds_does_not_end_a_lapse() {
+        let url = egret_test_db::url().await.expect("a test database");
+        let db = egret_metastore::Db::connect(&url, 2)
+            .await
+            .expect("connect");
+        db.migrate().await.expect("migrate");
+        let cache = ready_cache();
+        cache.reported(Instant::now() - ANSWERS_FOR);
+
+        cache.renew_report(&db.pool, Uuid::new_v4(), &[]).await;
+
+        assert!(cache.unreported_for().is_some());
+    }
+
+    #[test]
+    fn a_process_answers_until_its_report_is_answers_for_old() {
+        let cache = SnapshotCache::default();
+        assert!(cache.unreported_for().is_none(), "nothing reported yet");
+        cache.reported(Instant::now() - ANSWERS_FOR + Duration::from_secs(5));
+        assert!(cache.unreported_for().is_none());
+        cache.reported(Instant::now() - ANSWERS_FOR);
+        assert!(cache.unreported_for().is_some());
+        // A rename stops waiting later than the process stops answering.
+        assert!(ANSWERS_FOR + REPORT_EVERY <= COUNTS_FOR);
+        assert!(
+            REPORT_EVERY * 3 < ANSWERS_FOR,
+            "a few failed reports refuse nothing"
+        );
     }
 
     #[test]

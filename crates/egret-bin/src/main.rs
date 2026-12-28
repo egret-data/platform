@@ -3528,17 +3528,22 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     {
         let pool = db.pool.clone();
         tokio::spawn(async move {
-            match egret_perm_compile::older_versions::backfill_older_names(&pool).await {
-                Ok(b) if b.written == 0 && b.refused == 0 => {}
-                Ok(b) => tracing::info!(
-                    written = b.written,
-                    refused = b.refused,
-                    "older names of renamed columns were given their classifications"
-                ),
-                Err(e) => tracing::warn!(
-                    error = %e,
-                    "the older names of renamed columns were not read; retried at the next boot"
-                ),
+            // Again when the servers this one replaces are gone: one of an older version may
+            // still move classifications the old way.
+            for wait in [0, 15 * 60] {
+                tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+                match egret_perm_compile::older_versions::backfill_older_names(&pool).await {
+                    Ok(b) if b.written == 0 && b.refused == 0 => {}
+                    Ok(b) => tracing::info!(
+                        written = b.written,
+                        refused = b.refused,
+                        "older names of renamed columns were given their classifications"
+                    ),
+                    Err(e) => tracing::warn!(
+                        error = %e,
+                        "the older names of renamed columns were not read; retried at the next boot"
+                    ),
+                }
             }
         });
     }

@@ -1113,6 +1113,8 @@ export * from './objectRef';
 export * from './objectTags';
 export * from './oidcOidcCallbackParams';
 export * from './oidcStepUp';
+export * from './olderName';
+export * from './olderNameOutcome';
 export * from './olderVersionColumn';
 export * from './olderVersionReason';
 export * from './olderVersions';

@@ -31,7 +31,10 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use egret_auth::principal::Auth;
 use egret_core::http::ErrorBody;
-use egret_perm_compile::older_versions::in_kept_snapshots_via;
+use egret_perm_compile::follow::{CatalogRows, PermRow};
+use egret_perm_compile::older_versions::{
+    in_kept_snapshots_via, unclassified_older_names_via, unrestricted_older_names_via,
+};
 use egret_perm_compile::table_columns::{
     missing_columns_via, table_states_ns_via, table_states_via, NsTableKey, TableKey, TableState,
 };
@@ -329,6 +332,18 @@ pub const SOURCES: &[Source] = &[
         what: "classified columns",
         requires: Requires::All(&[TAG_READ]),
         run: |c| Box::pin(classifications_on_missing_columns(c)),
+    },
+    Source {
+        kind: "older_names_without_classification",
+        what: "classified columns",
+        requires: Requires::All(&[TAG_READ]),
+        run: |c| Box::pin(older_names_without_classification(c)),
+    },
+    Source {
+        kind: "older_names_without_permission",
+        what: "columns named by grants and rules",
+        requires: POLICY,
+        run: |c| Box::pin(older_names_without_permission(c)),
     },
     Source {
         kind: "permissions_on_missing_tables",
@@ -1663,6 +1678,119 @@ async fn classifications_on_missing_columns(
     ))
 }
 
+/// The sentence and the severity the two older-name checks share.
+fn older_names_finding(
+    kind: &'static str,
+    what: (&str, &str),
+    sample: Vec<Sample>,
+    r#ref: Ref,
+) -> Option<Finding> {
+    let n = sample.len();
+    let sentence = if n == 1 {
+        format!(
+            "1 {} does not cover an older name of its column: older versions of the table have the \
+             column under that name without it.",
+            what.0
+        )
+    } else {
+        format!(
+            "{n} {} do not cover an older name of their column: older versions of the tables have \
+             the columns under those names without them.",
+            what.1
+        )
+    };
+    finding(kind, Severity::Warning, n, sentence, sample, Some(r#ref))
+}
+
+/// `was email`, and why nothing was put on that name.
+fn older_name_detail(classified: &str, in_use: bool) -> String {
+    if in_use {
+        format!("an older name of {classified}; another column has it now")
+    } else {
+        format!("an older name of {classified}")
+    }
+}
+
+/// Classified columns whose older names, which kept snapshots have, do not
+/// carry the classification: taken by another column, or taken off.
+async fn older_names_without_classification(
+    c: &mut PgConnection,
+) -> Result<Option<Finding>, SourceError> {
+    let tables = classified_tables(c).await?;
+    if tables.is_empty() {
+        return Ok(None);
+    }
+    let left = unclassified_older_names_via(c).await?;
+    let mut sample = Vec::new();
+    for o in left {
+        let Some(t) = tables.iter().find(|t| {
+            t.key.warehouse_id == o.warehouse_id
+                && t.key.schema.to_lowercase() == o.schema.to_lowercase()
+                && t.key.table.to_lowercase() == o.table.to_lowercase()
+        }) else {
+            continue;
+        };
+        let tag = t.tags.iter().find(|(id, _)| *id == o.tag_id);
+        sample.push(Sample {
+            label: format!("{}.{}", table_label(t), o.column),
+            detail: Some(older_name_detail(&o.classified, o.in_use)),
+            r#ref: tag.map(|(id, name)| Ref::Tag {
+                id: *id,
+                name: name.clone(),
+            }),
+        });
+    }
+    sample.sort_by(|a, b| a.label.cmp(&b.label));
+    Ok(older_names_finding(
+        "older_names_without_classification",
+        ("classification", "classifications"),
+        sample,
+        Ref::Tags,
+    ))
+}
+
+/// The same for masks and deny grants on a column.
+async fn older_names_without_permission(
+    c: &mut PgConnection,
+) -> Result<Option<Finding>, SourceError> {
+    let mut sample: Vec<Sample> = unrestricted_older_names_via(c)
+        .await?
+        .into_iter()
+        .map(|o| {
+            let scope = o.row.scope();
+            let level = |l: &Option<String>| l.clone().unwrap_or_default();
+            let what = match &o.row {
+                PermRow::Grant(_) => "deny grant".to_string(),
+                PermRow::Rule(r) => format!("mask rule {}", r.name),
+            };
+            Sample {
+                label: format!(
+                    "{}.{}.{}.{}",
+                    o.catalog,
+                    level(&scope.schema),
+                    level(&scope.table),
+                    o.column
+                ),
+                detail: Some(format!(
+                    "{what}: {}",
+                    older_name_detail(&level(&scope.column), o.in_use)
+                )),
+                r#ref: Some(match &o.row {
+                    PermRow::Grant(g) => Ref::Grant { id: g.id },
+                    PermRow::Rule(r) => Ref::Rule { id: r.id },
+                }),
+            }
+        })
+        .collect();
+    sample.sort_by(|a, b| (&a.label, &a.detail).cmp(&(&b.label, &b.detail)));
+    Ok(older_names_finding(
+        "older_names_without_permission",
+        ("mask or deny grant", "masks or deny grants"),
+        sample,
+        Ref::Data,
+    ))
+}
+
 /// Rename spec R10: a table renamed away took its classifications to its new
 /// name (R1), and a new table now holds the old name without them (the swap
 /// pattern `t -> t_old`, `t_new -> t`). Derived from each name's latest
@@ -2085,29 +2213,40 @@ async fn permissions_on_missing_columns(
         .map(|m| (m.key.clone(), m.column.clone()))
         .collect();
     let in_older = in_kept_snapshots_via(c, &names).await?;
-    // `deny grant`, `mask rule`: what a row is, without its name.
-    let kind = |r: &NamedTable| {
-        r.what
-            .split(' ')
-            .take(2)
-            .map(str::to_string)
-            .collect::<Vec<_>>()
-    };
     // As for classifications: a restriction on a name older versions still
-    // have is there on purpose, once the new name (if any) has one like it.
-    let on_purpose = |r: &NamedTable, i: usize| {
-        in_older[i]
-            && r.what != "allow grant"
-            && missing[i].renamed_to.as_deref().is_none_or(|to| {
-                live.iter().any(|o| {
-                    o.key == r.key
-                        && kind(o) == kind(r)
-                        && o.column
-                            .as_deref()
-                            .is_some_and(|c| c.to_lowercase() == to.to_lowercase())
-                })
-            })
-    };
+    // have is there on purpose, once the new name (if any) carries it in full:
+    // the same mask, or the deny of the same people.
+    let mut on_purpose = std::collections::HashSet::new();
+    let mut stored = std::collections::HashMap::new();
+    for r in &live {
+        let column = r.column.clone().unwrap_or_default();
+        let Some(i) = missing
+            .iter()
+            .position(|m| m.key == r.key && m.column == column)
+        else {
+            continue;
+        };
+        if !in_older[i] || r.what == "allow grant" {
+            continue;
+        }
+        let id = match &r.r#ref {
+            Ref::Grant { id } | Ref::Rule { id } => *id,
+            _ => continue,
+        };
+        let carried = match &missing[i].renamed_to {
+            None => true,
+            Some(to) => {
+                if !stored.contains_key(&r.catalog) {
+                    let rows = CatalogRows::load(c, &r.catalog).await?;
+                    stored.insert(r.catalog.clone(), rows);
+                }
+                stored[&r.catalog].carries(id, to)
+            }
+        };
+        if carried {
+            on_purpose.insert(id);
+        }
+    }
     let mut sample = Vec::new();
     let mut renamed = 0;
     for r in &live {
@@ -2118,7 +2257,7 @@ async fn permissions_on_missing_columns(
         else {
             continue;
         };
-        if on_purpose(r, i) {
+        if matches!(&r.r#ref, Ref::Grant { id } | Ref::Rule { id } if on_purpose.contains(id)) {
             continue;
         }
         let m = &missing[i];

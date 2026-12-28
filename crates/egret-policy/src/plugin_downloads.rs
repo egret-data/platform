@@ -12,6 +12,12 @@
 //! The download endpoints are anonymous to anyone who can reach egret, so a
 //! forged poll can end a hold early. It cannot change what the real plugin
 //! applies on its next poll.
+//!
+//! An engine on OPA polls nothing. Whether a version is in force there is asked
+//! of the egret processes that answer it ([`crate::opa_replicas`]), and
+//! [`plugins_hold_tag_version`] and [`plugins_hold_policy_version`] ask
+//! whichever side a profile's engines run, or both while they are changed over.
+use crate::opa_replicas::NO_OPA_REPLICA;
 use crate::{PolicyStore, PolicyStoreError};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -150,6 +156,73 @@ pub async fn plugins_hold_policy_version(
 }
 
 async fn plugins_hold_version(
+    store: &PolicyStore,
+    kind: DownloadKind,
+    service_id: i64,
+    version: i64,
+    recent: Duration,
+) -> Result<HoldState, PolicyStoreError> {
+    // What each bound engine was last applied with, else what the profile says
+    // (an external engine, or a profile with no engine).
+    let (ranger, opa): (bool, bool) = sqlx::query_as(
+        "SELECT COALESCE(bool_or(COALESCE(e.applied_mechanism, s.mechanism) = 'ranger'), true), \
+                COALESCE(bool_or(COALESCE(e.applied_mechanism, s.mechanism) = 'opa'), false) \
+           FROM policy.authz_services s \
+           LEFT JOIN engine_mgmt.engines e ON e.authz_service_id = s.id \
+          WHERE s.id = $1",
+    )
+    .bind(service_id)
+    .fetch_one(store.pool())
+    .await?;
+    let mut waiting_on = Vec::new();
+    // A Ranger plugin that polled lately counts even when no engine should run
+    // one: an engine changed over a moment ago, or an external one that was not.
+    let mut held = ranger_holds_version(store, kind, service_id, version, recent).await?;
+    if !ranger && held.waiting_on == [NO_PLUGIN_POLLED] {
+        held.waiting_on.clear();
+    }
+    waiting_on.extend(held.waiting_on);
+    if opa {
+        waiting_on.extend(opa_waiting_on(store, kind, service_id, version).await?);
+    }
+    Ok(HoldState {
+        confirmed: waiting_on.is_empty(),
+        waiting_on,
+    })
+}
+
+/// The egret processes that may answer the profile's OPA requests from rules
+/// older than `version`, or [`NO_OPA_REPLICA`].
+async fn opa_waiting_on(
+    store: &PolicyStore,
+    kind: DownloadKind,
+    service_id: i64,
+    version: i64,
+) -> Result<Vec<String>, PolicyStoreError> {
+    let rows: Vec<(uuid::Uuid, Option<i64>, Option<i64>)> = sqlx::query_as(
+        "SELECT replica, policy_version, tag_version FROM policy.opa_replicas \
+          WHERE service_id = $1 AND counts_until >= now() ORDER BY replica",
+    )
+    .bind(service_id)
+    .fetch_all(store.pool())
+    .await?;
+    if rows.is_empty() {
+        return Ok(vec![NO_OPA_REPLICA.to_owned()]);
+    }
+    Ok(rows
+        .into_iter()
+        .filter(|(_, policies, tags)| {
+            let held = match kind {
+                DownloadKind::Policies => policies,
+                DownloadKind::Tags => tags,
+            };
+            !held.is_some_and(|h| h >= version)
+        })
+        .map(|(replica, _, _)| format!("egret process {replica}"))
+        .collect())
+}
+
+async fn ranger_holds_version(
     store: &PolicyStore,
     kind: DownloadKind,
     service_id: i64,

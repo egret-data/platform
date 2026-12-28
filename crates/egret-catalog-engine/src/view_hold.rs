@@ -307,8 +307,8 @@ impl Refusal {
     }
     fn unconfirmed(limit: Duration, waiting_on: &[String]) -> Self {
         Self(format!(
-            "{UNCONFIRMED_REFUSAL} {} s: {}; check that the engines are running and polling \
-             egret's Ranger endpoint, then retry",
+            "{UNCONFIRMED_REFUSAL} {} s: {}; check that the engines are running and that \
+             egret serves them their rules, then retry",
             seconds(limit),
             waiting_on.join(", ")
         ))

@@ -2884,7 +2884,9 @@ pub(crate) async fn describe(
         .await
         .map_err(|e| match e {
             // Expired, or the table was dropped and made again: opening it again helps.
-            e if !pins.is_empty() && crate::refresh::point::snapshot_gone(&e) => {
+            e if crate::pin_guard::pinned(src, pins).is_some()
+                && crate::refresh::point::snapshot_gone(&e) =>
+            {
                 domain(SheetsHttpError::SessionExpired)
             }
             e => scrubbed_engine_error(e, src),

@@ -21986,7 +21986,7 @@
         },
         "responses": {
           "200": {
-            "description": "Tag assigned to the catalog resource (idempotent). `notices` lists what the author should know about an assignment that succeeded: `clearance_masks_pending_table` when a whole-table classification with a clearance is attached to a table a StarRocks engine serves but the catalog does not have yet (unknown, a staged create): the select deny is compiled, the column NULL masks only once the table exists, so a view over it shows the values until then; `clearance_on_view` when the name is a view in the catalog: only the select deny on its name is compiled, never column masks, so the message points at classifying the table the view reads",
+            "description": "Tag assigned to the catalog resource (idempotent). `notices` lists what the author should know about an assignment that succeeded: `clearance_masks_pending_table` when a whole-table classification with a clearance is attached to a table a StarRocks engine serves but the catalog does not have yet (unknown, a staged create): the select deny is compiled, the column NULL masks only once the table exists, so a view over it shows the values until then; `clearance_on_view` when the name is a view in the catalog: only the select deny on its name is compiled, never column masks, so the message points at classifying the table the view reads; `older_names_covered` and `older_name_in_use` when older versions of the table have the column under another name, which got the classification too or, being another column's today, did not; `older_names_unknown` when that could not be read",
             "content": {
               "application/json": {
                 "schema": {
@@ -87820,7 +87820,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Stable, for programs: `clearance_masks_pending_table` or `clearance_on_view`."
+            "description": "Stable, for programs: `clearance_masks_pending_table`, `clearance_on_view`,\n`older_names_covered`, `older_name_in_use` or `older_names_unknown`."
           },
           "message": {
             "type": "string",
@@ -92415,6 +92415,13 @@
           "older_versions": {
             "$ref": "#/components/schemas/OlderVersions",
             "description": "The columns this write stopped restricting (a mask or deny deleted, or\nmoved to another column) that kept snapshots of their tables still have\nunder that name, and the columns and fields a rule's own expression (a\nrow filter, a custom mask) names that are others there. Time travel to\nthose versions is not restricted as today's data is."
+          },
+          "older_names": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OlderName"
+            },
+            "description": "A mask or a deny written, changed or removed on a column: what became\nof it on the names older versions of the table have for that column.\nAbsent when there is nothing to say."
           }
         }
       },
@@ -117968,6 +117975,43 @@
           }
         }
       },
+      "OlderName": {
+        "type": "object",
+        "description": "An older name of a column that was just restricted.",
+        "required": [
+          "column",
+          "outcome"
+        ],
+        "properties": {
+          "column": {
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/OlderNameOutcome"
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The grant or rule on that name: the one changed, or left there."
+          }
+        }
+      },
+      "OlderNameOutcome": {
+        "type": "string",
+        "description": "What became of an older name when its column was restricted.",
+        "enum": [
+          "covered",
+          "in_use",
+          "other_mask",
+          "updated",
+          "differs",
+          "kept",
+          "unknown"
+        ]
+      },
       "OlderVersionColumn": {
         "type": "object",
         "description": "A column name that kept snapshots of a table have.",
@@ -121852,6 +121896,10 @@
                 "description": "Set when kept snapshots of the table have a column of this name: they\nlose the classification's protection when it is removed here. Absent for\na table-level tag, and when egret cannot tell."
               }
             ]
+          },
+          "checked": {
+            "type": "boolean",
+            "description": "`false`: egret could not tell what kept snapshots of the table have\n(the catalog is not one egret holds, or it could not be read), so an\nabsent `older_version` proves nothing. Sent by the warehouse's\nresource-tags list; a list that does not look omits it."
           }
         }
       },
@@ -128113,6 +128161,13 @@
           "older_versions": {
             "$ref": "#/components/schemas/OlderVersions",
             "description": "The column, when kept snapshots of the table still have it under this\nname: time travel to them is no longer protected by the classification."
+          },
+          "older_names": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OlderName"
+            },
+            "description": "The names older versions of the table have for the column that still\ncarry this classification (`kept`), or `unknown`. Absent when none."
           }
         }
       },
