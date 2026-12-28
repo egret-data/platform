@@ -47,7 +47,7 @@ test.describe("Sheets status bar, go to row, Ctrl+Arrow (real stack)", () => {
     expect(windows.some((w) => w.offset <= 499_999 && w.offset + w.limit > 499_999)).toBe(true);
   });
 
-  test("after a sort, Ctrl+Down lands on the last row and the count matches /count", async ({ page }) => {
+  test("after a sort, Ctrl+Down from within 32,000 rows of the end lands on the last row, and the count matches /count", async ({ page }) => {
     const { box } = await open(page);
     await page.mouse.click(box.x + GUTTER + 60, box.y + HEADER / 2, { button: "right" });
     await page.getByRole("menuitem", { name: "Sort Z → A" }).click();
@@ -55,6 +55,11 @@ test.describe("Sheets status bar, go to row, Ctrl+Arrow (real stack)", () => {
     await expect(page.locator('[data-name="edit-bar"]')).toContainText("You are editing");
     const now = (await page.locator('[data-name="sheet-grid"]').boundingBox())!;
     await page.mouse.click(now.x + GUTTER + 40, now.y + HEADER + ROW + 10);
+    // One press looks at 32,000 rows at most (`edge.rs`), so it starts near the end.
+    await page.getByRole("button", { name: "Go to row" }).click();
+    await page.getByRole("textbox", { name: "Row number" }).fill(String(TOTAL - 10_000));
+    await page.keyboard.press("Enter");
+    await expect(cell(page, 0, TOTAL - 10_001)).toHaveAttribute("aria-selected", "true", { timeout: 60_000 });
     const edge = page.waitForResponse((r) => r.url().endsWith("/edge") && r.status() === 200, { timeout: 120_000 });
     await page.keyboard.press("Control+ArrowDown");
     const { row } = (await (await edge).json()) as { row: number };

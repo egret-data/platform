@@ -182,7 +182,7 @@ test.describe("Sheets S2 (real stack)", () => {
     }
   });
 
-  test("(f) lost update: B saves the doc before A types; A's grant brings A up to date, so A's cell lands and B's rename survives", async ({ page }) => {
+  test("(f) lost update: B saves the doc before A types; A's grant brings A up to date, so A's cell lands or is listed, and B's rename survives", async ({ page }) => {
     // S5 changed this case. A used to send its cell with a stale ETag and get a 409 (the banner and the kept list are covered by the
     // mock specs, sheets-s5-f3b-recovery). Now the first edit asks for control, and the grant carries the latest revision: A reads
     // the workbook up to date before its cell goes out, so nothing is lost either way.
@@ -202,19 +202,19 @@ test.describe("Sheets S2 (real stack)", () => {
     } finally {
       await b.dispose();
     }
-    // user A types into a cell, with a document that is one revision behind
-    const written = page.waitForResponse((r) => r.url().includes("/cells") && r.request().method() === "POST");
+    // user A types into a cell, with a document that may be one revision behind
     const bar = page.locator('[data-name="sheet-formula-bar"]').locator("input, textarea").last();
     await bar.click();
     await bar.fill("777");
     await bar.press("Enter");
-    expect((await written).status()).toBe(200);
-    await expect(page.locator('[data-name="sheet-ops-banner"]')).toBeHidden();
-    // both changes are in the workbook: B's rename and A's value
-    const after = await admin.workbook(id);
-    expect(after.doc.tabs[0].name).toBe("Renamed by B");
-    const o = await admin.open(id, "ta");
-    const read = await admin.read(id, "ta", o.body.session, { r0: 0, c0: 0, r1: 5, c1: 3 });
-    expect(JSON.stringify(read.body.cells)).toContain("777");
+    // Written, or, when it was typed before the new layout was on the screen, listed for A to enter again: never dropped.
+    const written = async () => {
+      const o = await admin.open(id, "ta");
+      return JSON.stringify((await admin.read(id, "ta", o.body.session, { r0: 0, c0: 0, r1: 5, c1: 3 })).body.cells).includes("777");
+    };
+    const listed = page.getByText("Renamed by B!A1: 777").first();
+    await expect.poll(async () => (await written()) || (await listed.isVisible()), { timeout: 30_000 }).toBe(true);
+    // and B's rename is in the workbook
+    expect((await admin.workbook(id)).doc.tabs[0].name).toBe("Renamed by B");
   });
 });

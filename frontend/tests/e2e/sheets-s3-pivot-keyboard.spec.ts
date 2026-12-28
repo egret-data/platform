@@ -77,7 +77,7 @@ test.describe("Sheets S3 keyboard pivot (real stack)", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`/explore/${WS}/sheets/${id}`);
     await page.getByRole("tab", { name: "Orders", exact: true }).click();
-    await expect(page.locator('[data-object-id="tdata"] canvas').first()).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator('[data-name="sheet-grid"] canvas').first()).toBeVisible({ timeout: 60_000 });
   }
 
   test("keyboard build, aggregate + show-as, undo/redo, rows behind a value, kept after reopen", async ({ page }) => {

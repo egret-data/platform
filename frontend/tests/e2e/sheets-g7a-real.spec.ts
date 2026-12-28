@@ -320,28 +320,17 @@ test.describe("Sheets G7a formatting (real server)", () => {
     await openWorkbook(page, id);
     await expect.poll(async () => (await pixels(page, left(0) + 3, top(4) + 3, 4, 4)).length).toBeGreaterThan(0);
   });
-  test("a tab whose version is stale gets a 409, says so, and redoes the change after Reload", async ({ page }) => {
-    const { id, session } = await make("g7a forced conflict", { A1: "one", B1: "two" });
+  // A stale version answers 409 only when the live view is behind: `useSheetOps.test.tsx` has the message and what is kept.
+  test("a format another request made is on the server and stays when this tab formats next", async ({ page }) => {
+    const { id, session } = await make("g7a two writers", { A1: "one", B1: "two" });
     await loginLocalAdmin(page);
     await openWorkbook(page, id);
     await select(page, "A1");
-    // Someone else writes first, so this tab's version is stale before it sends anything.
     const other = await admin.ops(id, "t1", session, [{ op: "format", range: { r0: 0, c0: 1, r1: 0, c1: 1 }, style: { i: true } }]);
     expect(other.status, JSON.stringify(other.body)).toBe(200);
-    const conflict = page.waitForResponse(r => r.request().method() === "POST" && /\/tabs\/[^/]+\/cells/.test(r.url()));
-    await page.getByRole("button", { name: "Bold", exact: true }).click();
-    expect((await conflict).status(), "the stale write is refused").toBe(409);
-    await settled(page);
-    await expect(page.getByRole("alert"), "a lost save is announced").toContainText("changed by someone else");
-    expect((await snapshot(id)).style(0, 0).b ?? false, "the refused write did not land").toBe(false);
-    await page.getByRole("alert").getByRole("button", { name: "Reload" }).click();
-    await expect(page.locator(GRID).first()).toBeVisible({ timeout: 30_000 });
-    await page.waitForTimeout(600);
-    await select(page, "A1");
     await page.getByRole("button", { name: "Bold", exact: true }).click();
     await settled(page);
     await expect.poll(async () => (await snapshot(id)).style(0, 0).b, { timeout: 20_000 }).toBe(true);
     expect((await snapshot(id)).style(0, 1).i, "the other writer's change is kept").toBe(true);
   });
 });
-

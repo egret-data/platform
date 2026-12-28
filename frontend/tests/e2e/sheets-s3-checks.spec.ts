@@ -82,14 +82,15 @@ test.describe("Sheets S3 checks (real stack)", () => {
     const { page, close } = await asUser(browser, ADMIN);
     try {
       await page.goto(`/explore/${WS}/sheets/${id}`);
-      for (const [name, key, sentence] of [["Heavy pivot", "tpivot", PIVOT_TOO_HEAVY], ["Heavy chart", "tchart", CHART_TOO_HEAVY]] as const) {
-        const run = nextRunAny(page, key);
-        await page.getByRole("tab", { name, exact: true }).click();
-        const res = await run;
-        expect(res.status(), `${name}: ${await res.text()}`).toBe(422);
-        expect((await res.json()).code).toBe("viz_too_heavy");
-        await expect(page.getByText(sentence, { exact: true }), `${name} shows its sentence`).toBeVisible({ timeout: 30_000 });
-      }
+      // A pivot's reason comes with its sheet, a chart's with its own run.
+      await page.getByRole("tab", { name: "Heavy pivot", exact: true }).click();
+      await expect(page.getByText(PIVOT_TOO_HEAVY, { exact: true })).toBeVisible({ timeout: 120_000 });
+      const run = nextRunAny(page, "tchart");
+      await page.getByRole("tab", { name: "Heavy chart", exact: true }).click();
+      const res = await run;
+      expect(res.status(), await res.text()).toBe(422);
+      expect((await res.json()).code).toBe("viz_too_heavy");
+      await expect(page.getByText(CHART_TOO_HEAVY, { exact: true })).toBeVisible({ timeout: 30_000 });
     } finally {
       await close();
     }
