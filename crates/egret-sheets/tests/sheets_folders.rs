@@ -541,3 +541,53 @@ async fn moving_a_workbook_is_audited_with_its_version_and_folder() {
         .unwrap_or_else(|| panic!("missing sheet.folder audit out: {events:?}"));
     assert_eq!(detail["folder_id"], Value::Null);
 }
+
+#[tokio::test]
+async fn the_folder_fk_migration_clears_a_dangling_folder_and_runs_twice() {
+    let f = fixture().await;
+    let wb = f.workbook(&[("t1", "orders")]).await;
+    let orphan = Uuid::new_v4();
+    let migration = include_str!("../../../migrations/0317_sheets_folder_fk.sql");
+
+    let mut tx = f.db.pool.begin().await.expect("begin");
+    sqlx::query("ALTER TABLE sheets.workbooks DROP CONSTRAINT workbooks_folder_id_fkey")
+        .execute(&mut *tx)
+        .await
+        .expect("drop fk to recreate the pre-migration state");
+    sqlx::query("UPDATE sheets.workbooks SET folder_id = $1 WHERE id = $2")
+        .bind(orphan)
+        .bind(wb)
+        .execute(&mut *tx)
+        .await
+        .expect("point the workbook at a folder that is gone");
+
+    sqlx::raw_sql(migration)
+        .execute(&mut *tx)
+        .await
+        .expect("a dangling folder_id must not fail the constraint");
+    sqlx::raw_sql(migration)
+        .execute(&mut *tx)
+        .await
+        .expect("the migration runs twice");
+
+    let folder: Option<Uuid> =
+        sqlx::query_scalar("SELECT folder_id FROM sheets.workbooks WHERE id = $1")
+            .bind(wb)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("read folder_id");
+    assert_eq!(
+        folder, None,
+        "a workbook whose folder is gone becomes Uncategorized"
+    );
+    let on_delete: Option<String> = sqlx::query_scalar(
+        "SELECT confdeltype::text FROM pg_constraint \
+          WHERE conrelid = 'sheets.workbooks'::regclass \
+            AND conname = 'workbooks_folder_id_fkey'",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("the foreign key is back");
+    assert_eq!(on_delete.as_deref(), Some("n"), "ON DELETE SET NULL");
+    tx.rollback().await.expect("rollback");
+}
