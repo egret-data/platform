@@ -24,7 +24,7 @@ just sheets-e2e-stop        # removes all of it, the volumes included
 | `SHEETS_E2E_UI=0` | No web app: API tests, or your own Vite server |
 | `SHEETS_E2E_PORT`, `SHEETS_E2E_API_PORT` | Web app (28181) and API (28182), on 127.0.0.1 only |
 | `SHEETS_E2E_PROJECT`, `SHEETS_E2E_ENGINE` | Compose project (`egret-sheets-e2e`) and engine name (`sheets-e2e-rights`), for a second stack on one machine |
-| `SHEETS_E2E_ENGINE_MEMORY` | The engine's memory (`4Gi`). At 2Gi its heap ran out after a few runs of the specs |
+| `SHEETS_E2E_ENGINE_HEAP` | The engine's Java heap (`3G`). The 1G of a plain engine runs full after one or two runs of the specs |
 | `SHEETS_E2E_FIXTURE` | Where the ids go; default `/tmp/egret-sheets-e2e.json` |
 
 The images are built only when they are missing, through `egret-build` where that is installed. After a change of the code:
@@ -38,7 +38,7 @@ The server of this stack makes new workbooks in format 2 (`sheets.doc_schema`), 
 |---|---|
 | First start, nothing built | About 15 minutes; the backend release build is 12 of them |
 | Start when the images are there | About 2 minutes |
-| The tests (58, four at a time) | 1.5 to 2.5 minutes on an idle machine, 5 to 6 on a busy one |
+| The tests (58, four at a time) | About 1 minute on an idle machine, several on a busy one |
 
 ## A busy machine
 

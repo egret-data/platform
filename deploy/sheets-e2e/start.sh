@@ -5,7 +5,7 @@
 #   SHEETS_E2E_BIN=/path/egret       use this binary instead of building the backend image
 #   SHEETS_E2E_DIST=/path/dist       use this frontend build instead of building the image
 #   SHEETS_E2E_JOBS=4                compilers at a time when it builds the backend image
-#   SHEETS_E2E_ENGINE_MEMORY=4Gi     the engine's memory; at 2Gi its heap ran out after a few runs of the specs
+#   SHEETS_E2E_ENGINE_HEAP=3G        the engine's Java heap, in a pod of 4Gi; the 1G of a plain engine runs full after one or two runs of the specs
 #   SHEETS_E2E_UI=0                  no web app (API tests, or your own Vite server)
 . "$(dirname "$0")/stack.sh"
 
@@ -64,8 +64,8 @@ if [ -z "$EID" ]; then
   log "engine $ENGINE"
   EID=$(call POST /api/control-plane/engines "{
     \"name\":\"$ENGINE\",\"imageVersion\":\"$IMAGE_VERSION\",
-    \"coordinatorReplicas\":1,\"workerReplicas\":0,\"cpuMin\":\"500m\",\"cpuMax\":\"2\",\"memory\":\"${SHEETS_E2E_ENGINE_MEMORY:-4Gi}\",
-    \"trinoConfig\":{\"coordinator\":{},\"worker\":{\"replicas\":0},\"delegationMode\":\"impersonate\",\"auth\":{\"password\":{}}},
+    \"coordinatorReplicas\":1,\"workerReplicas\":0,\"cpuMin\":\"500m\",\"cpuMax\":\"2\",\"memory\":\"4Gi\",
+    \"trinoConfig\":{\"coordinator\":{\"heap\":{\"maxSize\":\"${SHEETS_E2E_ENGINE_HEAP:-3G}\"}},\"worker\":{\"replicas\":0},\"delegationMode\":\"impersonate\",\"auth\":{\"password\":{}}},
     \"catalogs\":[{\"catalogId\":\"$CAT_ID\",\"primary\":true}]}" | jget "d['id']")
 fi
 ready() { docker exec "$CONTAINER" curl -fsS http://127.0.0.1:8080/v1/info 2>/dev/null | grep '"starting":false' >/dev/null; }
