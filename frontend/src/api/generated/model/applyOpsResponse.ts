@@ -7,6 +7,7 @@
  */
 import type { CellOp } from './cellOp';
 import type { CellStyle } from './cellStyle';
+import type { Dropped } from './dropped';
 import type { ExtractReport } from './extractReport';
 import type { LinkedBlock } from './linkedBlock';
 import type { ObjectHeader } from './objectHeader';
@@ -61,4 +62,8 @@ export interface ApplyOpsResponse {
   extract?: null | ExtractReport;
   /** Every extract link of the path's sheet after the ops; absent when it has none (G6). */
   extracts?: LinkedBlock[];
+  /** What was left out because of others' changes since `base_rev`; absent when nothing was. */
+  dropped?: Dropped[];
+  /** The ops were moved, so `changed` is not where they were sent to. Absent when false. */
+  rebased?: boolean;
 }

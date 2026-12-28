@@ -4,10 +4,14 @@
 //! `sheets.coedit` turns it on per workspace. While it is off, the default, everything works as
 //! with one editor at a time and nothing here has an effect.
 
+pub mod dto;
+
 use egret_core::ids::WorkspaceId;
 
 use crate::collab::dto::EditMode;
-use crate::dto::{CoeditSetting, ValidationError};
+use crate::collab::lease::WriteGuard;
+use crate::dto::{ApplyOpsRequest, CoeditSetting, ValidationError};
+use crate::routes_workbook::{domain, SheetsHttpError, SheetsResult};
 use crate::settings::{self, SheetsSettings};
 use crate::sheet::SheetService;
 use crate::SheetsApiState;
@@ -48,4 +52,39 @@ pub(crate) fn can_turn_on(server: &SheetService) -> Result<(), ValidationError> 
         () => return Ok(()),
     };
     Err(ValidationError::new("coedit", why))
+}
+
+/// Checks what a write says about its base (`base_rev`, `client`, `undo`) and whether this server
+/// can take it. `if_match` is the request's `If-Match`, if it has one; `head` the workbook's rev.
+///
+/// `Ok` means: write it as with one editor at a time. A `base_rev` changes nothing there, because
+/// that write is only made when nothing has changed since its `If-Match`.
+pub(crate) async fn check_base(
+    st: &SheetsApiState,
+    ws: WorkspaceId,
+    req: &ApplyOpsRequest,
+    guard: &WriteGuard,
+    if_match: Option<i64>,
+    head: i64,
+) -> SheetsResult<()> {
+    let Some(base) = req.base_rev else {
+        return Ok(());
+    };
+    if guard.write_id.is_none() {
+        let why = "X-Egret-Sheet-Write is required with base_rev";
+        return Err(ValidationError::new("X-Egret-Sheet-Write", why).into());
+    }
+    if if_match.is_some_and(|rev| rev != base) {
+        return Err(ValidationError::new("base_rev", "base_rev and If-Match differ").into());
+    }
+    if base > head {
+        let why = "base_rev is newer than the workbook";
+        return Err(ValidationError::new("base_rev", why).into());
+    }
+    match (mode_of(st, ws).await?, if_match) {
+        // Built by T7.
+        (EditMode::Coedit, _) => Err(domain(SheetsHttpError::NotImplemented)),
+        (EditMode::Lease, None) => Err(domain(SheetsHttpError::CoeditOff)),
+        (EditMode::Lease, Some(_)) => Ok(()),
+    }
 }

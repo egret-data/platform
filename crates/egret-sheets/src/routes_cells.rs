@@ -709,6 +709,29 @@ async fn read_ops_body(
     Ok((read_json(body)?, Some(place)))
 }
 
+/// The answer to a write without `If-Match`: `None` when it has no `base_rev` either, or its body
+/// cannot be read, which is 428 as ever.
+async fn without_if_match(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    head: i64,
+    request: Request,
+) -> Option<ApiError<SheetsHttpError>> {
+    let headers = request.headers().clone();
+    let Json(body) = Json::<Value>::from_request(request, st).await.ok()?;
+    if body.get("base_rev").is_none_or(Value::is_null) {
+        return None;
+    }
+    let refused = async {
+        let guard = write_guard(ctx, &headers)?;
+        let req = ApplyOpsRequest::parse(body)?;
+        crate::coedit::check_base(st, ctx.workspace_id, &req, &guard, None, head).await
+    };
+    // `check_base` takes no write without `If-Match` until T7 builds them.
+    let refused = refused.await.err();
+    Some(refused.unwrap_or(domain(SheetsHttpError::NotImplemented)))
+}
+
 /// What the blocking part of an ops request produced. Moved once, never stored.
 #[allow(clippy::large_enum_variant)]
 enum OpsOutcome {
@@ -750,24 +773,58 @@ enum OpsOutcome {
         ("ws" = String, Path, description = "Workspace id or slug"),
         ("id" = Uuid, Path, description = "Workbook id"),
         ("tab" = String, Path, description = "Tab key"),
-        ("If-Match" = String, Header, description = "The workbook rev from the last ETag, quoted or bare"),
+        ("If-Match" = Option<String>, Header, description = "The workbook rev from the last ETag, quoted or bare. Required unless the body has `base_rev`"),
         ("X-Egret-Sheet-Lease" = Option<Uuid>, Header, description = "S5: the `lease_id` of this tab's edit lease, when it holds one. Malformed: `400 invalid_input`"),
-        ("X-Egret-Sheet-Write" = Option<Uuid>, Header, description = "S5: an id the client makes up per write, to tell a repeated write from a new one. Malformed: `400 invalid_input`"),
+        ("X-Egret-Sheet-Write" = Option<Uuid>, Header, description = "S5: an id the client makes up per write, to tell a repeated write from a new one. Required with `base_rev`. Malformed: `400 invalid_input`"),
     ),
-    request_body = ApplyOpsRequest,
+    request_body(content = ApplyOpsRequest, examples(
+        ("coedit" = (summary = "Edited together: on rev 4182, without If-Match", value = json!({
+            "session": "v1.abc.def", "base_rev": 4182, "client": "0b7e3c1d-52a4-4f0e-9d3b-6a1f2c8e7d90",
+            "ops": [{ "op": "set", "r": 11, "c": 2, "input": "=SUM(A1:A9)" },
+                    { "op": "clear", "range": { "r0": 4, "c0": 0, "r1": 4, "c1": 3 }, "what": "all" }] }))),
+        ("lease" = (summary = "One editor at a time, with If-Match", value = json!({
+            "session": "v1.abc.def", "ops": [{ "op": "set", "r": 0, "c": 0, "input": "42" }] }))),
+    )),
     responses(
         (status = 200, description = "New rev and version, changed cells and the inverse ops", body = ApplyOpsResponse,
-         headers(("ETag" = String, description = "Quoted new workbook rev"))),
+         headers(("ETag" = String, description = "Quoted new workbook rev")),
+         examples(
+            ("coedit" = (summary = "The example request, after two rows came above and one was deleted", value = json!({
+                "rev": 4190, "version": 96,
+                "changed": [{ "r": 13, "c": 2, "i": "=SUM(A1:A11)", "v": { "t": "n", "v": "42" }, "f": null, "s": 0 }],
+                "styles": [], "inverse": [{ "op": "set", "tab": "s1", "r": 13, "c": 2, "input": "" }],
+                "rows": 40, "cols": 6, "reload": false,
+                "dropped": [{ "index": 1, "cells": 4, "reason": "deleted",
+                              "by": { "id": "9a4c2f10-7b1e-4c7a-8f35-2d90b6e1a4c3", "name": "Lan" } }],
+                "rebased": true }))),
+         )),
         (status = 400, description = "`invalid_input` (malformed body, more than 500 ops, unknown op named as `ops[i].op`; a rule or alternating colours that break a limit or name a colour, number, range or formula that is not allowed, with the field such as `ops[i].rule.when.a` in `details.field`); `invalid_op` (op `index` cannot apply: `reason`, including a row past the workspace's `sheets.max_sheet_rows`, or a new cell past it on a tab already over a lowered limit; `details.field` names a style value that is not allowed, including a table `styles` entry with `borders` or `num_fmt`, an unknown column id, or `auto_cols` on a non-table or a source with no columns; an extract with nothing to write); `source_missing` (`auto_cols` on a table or query the engine cannot read, such as a table that does not exist; nothing is stored); `extract_not_alone` (`extract`, `extract_update` or `explode` beside another op); `merged_cell` (op `details.index` cuts through part of a merged area, or writes into a hidden cell of one: `details.reason`); `invalid_session`", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to the workbook; `source_forbidden` (an inserted or updated table reads a source the caller may not read, or SQL without `query:run`; nothing is stored and no column name or count is sent; or an extract of a table the caller may not read); `extract_forbidden` (an extract op without `sheet:export`); `extract_blocked` (an extract op while `sheets.paste_from_data = block`); `session_forbidden` (the session belongs to another user); `paste_blocked` (op `details.index` is a `set_range` with `from_data_tab` and the workspace has `sheets.paste_from_data = block`, or a `copy` of cells of a pivot, whose values are data too; nothing is written. Advisory for `set_range`: `from_data_tab` is declared by the client, the server does not detect where pasted values came from)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
-        (status = 409, description = "`extract_review_changed`: what the extract's preview showed is no longer true; `extract_target_not_empty` (`details.range`); `extract_source_gone`: the linked table is no longer in the workbook. `version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells, merged cells or other alternating colours are the cause, message equal to `reason`): an op or object would cut across a table or pivot (`That would overlap the pivot \"Pivot 1\" (A1:F40). Move the pivot or pick another place.`), a chart that fills its sheet, a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
+        (status = 409, description = "`extract_review_changed`: what the extract's preview showed is no longer true; `extract_target_not_empty` (`details.range`); `extract_source_gone`: the linked table is no longer in the workbook. `version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells, merged cells or other alternating colours are the cause, message equal to `reason`): an op or object would cut across a table or pivot (`That would overlap the pivot \"Pivot 1\" (A1:F40). Move the pivot or pick another place.`), a chart that fills its sheet, a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`). With `base_rev`: `op_rejected` (`details` is an `OpRejected`): the batch does not fit what others changed since, and none of it was made; `version_too_old` (`details.current_rev`): `base_rev` is too old, or a version was restored since; `coedit_full` (`details.limit`): that many people are editing; `coedit_off`: one person edits at a time here, so `If-Match` is needed", body = ErrorBody,
+         examples(
+            ("op_rejected" = (summary = "Someone changed the same object", value = json!({
+                "error": "Lan changed this at the same time. Your change was not made.",
+                "code": "op_rejected", "details": { "index": 2, "reason": "changed",
+                    "by": { "id": "9a4c2f10-7b1e-4c7a-8f35-2d90b6e1a4c3", "name": "Lan" } } }))),
+            ("version_too_old" = (summary = "base_rev is not in the log", value = json!({
+                "error": "This change is based on an old state of the workbook. Reload and enter it again.",
+                "code": "version_too_old", "details": { "current_rev": 9120 } }))),
+            ("coedit_full" = (summary = "20 people are editing", value = json!({
+                "error": "20 people are editing. You can read along; editing opens when someone stops.",
+                "code": "coedit_full", "details": { "limit": 20 } }))),
+            ("coedit_off" = (summary = "base_rev without If-Match, one editor at a time", value = json!({
+                "error": "Editing together is off. Reload the page to continue.",
+                "code": "coedit_off", "details": {} }))),
+         )),
         (status = 410, description = "Session expired (`session_expired`); open the tab again", body = ErrorBody),
         (status = 413, description = "`extract_too_large` (`details {cells, limit}`, or `details {max_bytes}` when its texts are over 16 MB together); `sheet_too_large` with `details.kind`, `limit` and `would`: `kind: filled` (over the workbook's filled-cell limit `sheets.max_cells`) or `kind: touched` (over 100,000 cells touched by one request); `payload_too_large`: a body over about 1 MB that does not say its size (`Content-Length`), or any over 20 MB", body = ErrorBody),
         (status = 408, description = "`body_timeout`: a body over about 1 MB took more than 2 minutes to arrive", body = ErrorBody),
-        (status = 428, description = "`precondition_required`: If-Match is missing", body = ErrorBody),
+        (status = 428, description = "`precondition_required`: If-Match is missing, and so is `base_rev`", body = ErrorBody),
         (status = 429, description = "`too_many_large_edits`: a body over about 1 MB while the caller's last one is not finished, or while the server has 2 going. It is read only after the permission, the lease and the rev are checked", body = ErrorBody),
+        (status = 501, description = "`not_implemented`: `base_rev` where the workbook is edited together, or an op on sheets (`tab_*`, `chart_own_sheet`, `chart_move_back`): part of the contract, not built yet", body = ErrorBody,
+         examples(("not_implemented" = (value = json!({ "error": "not implemented yet", "code": "not_implemented" }))))),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)", body = ErrorBody),
     ),
 )]
@@ -783,11 +840,23 @@ pub(crate) async fn apply_ops(
     if wb.deleted_at.is_some() {
         return Err(Error::NotFound("sheet".into()).into());
     }
-    let expected = if_match(request.headers())?;
+    let expected = match if_match(request.headers()) {
+        Err(ApiError::Domain(e @ SheetsHttpError::PreconditionRequired)) => {
+            return Err(without_if_match(&st, &ctx, wb.rev, request)
+                .await
+                .unwrap_or(domain(e)))
+        }
+        rev => rev?,
+    };
     let guard = write_guard(&ctx, request.headers())?;
     // `place` is held to the end of the request, whose own copy of the ops lives as long.
     let (body, place) = read_ops_body(&st, &ctx, &wb, expected, &guard, request).await?;
     let mut req = ApplyOpsRequest::parse(body)?;
+    let rev = Some(expected);
+    crate::coedit::check_base(&st, ctx.workspace_id, &req, &guard, rev, wb.rev).await?;
+    if req.ops.iter().any(CellOp::is_sheet_op) {
+        return Err(domain(SheetsHttpError::NotImplemented));
+    }
     if req.ops.len() > 1 && req.ops.iter().any(CellOp::reads_source) {
         return Err(domain(SheetsHttpError::Extract(ExtractRefused::NotAlone)));
     }
@@ -1293,6 +1362,8 @@ pub(crate) async fn apply_ops(
         extracts,
         cond_formats: cond.cond_formats,
         banding: cond.banding,
+        dropped: Vec::new(),
+        rebased: false,
     };
     Ok(([(ETAG, etag(saved.rev))], Json(body)).into_response())
 }

@@ -836,6 +836,14 @@ fn cell_op_is_one_of_by_op_with_every_spec_variant() {
         "cond_move",
         "band_set",
         "band_delete",
+        "tab_insert",
+        "tab_duplicate",
+        "tab_rename",
+        "tab_move",
+        "tab_delete",
+        "tab_restore",
+        "chart_own_sheet",
+        "chart_move_back",
     ];
     expected.sort();
     assert_eq!(tags, expected);
@@ -852,7 +860,9 @@ fn cells_declares_if_match_and_its_error_responses() {
         .iter()
         .find(|p| p["name"] == "If-Match" && p["in"] == "header")
         .unwrap_or_else(|| panic!("POST cells has no If-Match header: {params:?}"));
-    assert_eq!(if_match["required"], true, "{if_match}");
+    // A co-edit write has `base_rev` in its body instead.
+    assert_eq!(if_match["required"], false, "{if_match}");
+    assert!(if_match["description"].to_string().contains("`base_rev`"));
     let responses = &op["responses"];
     for (status, code) in [
         ("400", "invalid_op"),

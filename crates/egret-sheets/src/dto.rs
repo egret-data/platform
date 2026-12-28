@@ -13,6 +13,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::coedit::dto::Dropped;
+
 pub use crate::cond_dto::*;
 pub use crate::sheet::cond::{
     Banding, CondRule, CondStyle, CondTarget, CondWhen, NumOp, PointKind, ScalePoint, TextOp,
@@ -2135,6 +2137,57 @@ pub enum CellOp {
         tab: Option<String>,
         id: String,
     },
+    /// Add a sheet. The inverse is `tab_delete`. `key` is made by the client: `[a-z0-9]{1,16}`,
+    /// not used in the workbook. This op and the seven after it answer 501 `not_implemented` on a
+    /// server that cannot do them yet.
+    TabInsert {
+        key: String,
+        name: String,
+        /// Its place in the list of sheets; past the end is the end.
+        #[schema(minimum = 0)]
+        index: u32,
+        /// Stored content of this workbook, as an import gives it; absent: an empty sheet.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(nullable = false)]
+        content: Option<String>,
+    },
+    /// Copy sheet `from` to a new sheet right after it. The inverse is `tab_delete`.
+    TabDuplicate {
+        from: String,
+        /// As in `tab_insert`.
+        key: String,
+        name: String,
+        /// The new id of every object of `from`, by its id there; made by the client.
+        ids: BTreeMap<String, String>,
+    },
+    /// Rename a sheet; formulas follow. The inverse is `tab_rename`.
+    TabRename { key: String, name: String },
+    /// Move a sheet to `index` of the list without it; past the end is the end. The inverse is
+    /// `tab_move`.
+    TabMove {
+        key: String,
+        #[schema(minimum = 0)]
+        index: u32,
+    },
+    /// Delete a sheet. The inverse is `tab_restore`.
+    TabDelete { key: String },
+    /// Put back the sheet that the write with rev `seq` deleted. 403 `source_forbidden` when the
+    /// caller cannot read the source of one of its tables. The inverse is `tab_delete`.
+    TabRestore { key: String, seq: i64 },
+    /// Move a chart to a new sheet `key`, which it fills. The inverse is `chart_move_back`.
+    ChartOwnSheet {
+        id: String,
+        /// As in `tab_insert`.
+        key: String,
+        name: String,
+    },
+    /// Move a chart that fills its sheet to `anchor` of `to_tab` and delete the sheet it leaves.
+    /// The inverse is `chart_own_sheet`.
+    ChartMoveBack {
+        id: String,
+        to_tab: String,
+        anchor: Anchor,
+    },
 }
 
 impl CellOp {
@@ -2146,13 +2199,39 @@ impl CellOp {
             CellOp::Extract { .. } | CellOp::ExtractUpdate { .. } | CellOp::Explode { .. }
         )
     }
+
+    /// An op on the list of sheets, or one that moves a chart to a sheet of its own or back.
+    pub fn is_sheet_op(&self) -> bool {
+        matches!(
+            self,
+            CellOp::TabInsert { .. }
+                | CellOp::TabDuplicate { .. }
+                | CellOp::TabRename { .. }
+                | CellOp::TabMove { .. }
+                | CellOp::TabDelete { .. }
+                | CellOp::TabRestore { .. }
+                | CellOp::ChartOwnSheet { .. }
+                | CellOp::ChartMoveBack { .. }
+        )
+    }
+
+    /// The key of the sheet this op makes.
+    fn new_sheet_key(&self) -> Option<&str> {
+        match self {
+            CellOp::TabInsert { key, .. }
+            | CellOp::TabDuplicate { key, .. }
+            | CellOp::ChartOwnSheet { key, .. } => Some(key),
+            _ => None,
+        }
+    }
 }
 
 /// Columns `skip_columns` or `accept_unknown` may name.
 pub const MAX_EXTRACT_COLUMN_IDS: usize = 500;
 
-/// The fields of an extract op by its tag, all required (`tab` is optional where an op has it); `None` for every other op.
-fn extract_fields(tag: &str) -> Option<&'static [&'static str]> {
+/// The required fields of an op whose fields are checked by name (see [`optional_fields`]);
+/// `None` for an op that ignores a field it does not know.
+fn exact_fields(tag: &str) -> Option<&'static [&'static str]> {
     Some(match tag {
         "extract" => &[
             "object",
@@ -2181,19 +2260,35 @@ fn extract_fields(tag: &str) -> Option<&'static [&'static str]> {
             "skip_columns",
             "accept_unknown",
         ],
+        "tab_insert" => &["key", "name", "index"],
+        "tab_duplicate" => &["from", "key", "name", "ids"],
+        "tab_rename" => &["key", "name"],
+        "tab_move" => &["key", "index"],
+        "tab_delete" => &["key"],
+        "tab_restore" => &["key", "seq"],
+        "chart_own_sheet" => &["id", "key", "name"],
+        "chart_move_back" => &["id", "to_tab", "anchor"],
         _ => return None,
     })
 }
 
+/// The fields such an op may leave out.
+fn optional_fields(tag: &str) -> &'static [&'static str] {
+    match tag {
+        "extract_unlink" | "extract_relink" => &["tab"],
+        "tab_insert" => &["content"],
+        _ => &[],
+    }
+}
+
 /// An extract op carries exactly its fields: a misspelt or missing one could hide what the
-/// person was asked to accept.
-fn check_extract_json(tag: &str, op: &serde_json::Value, at: &str) -> Result<(), ValidationError> {
-    let (Some(fields), Some(op)) = (extract_fields(tag), op.as_object()) else {
+/// person was asked to accept. So does an op on sheets.
+fn check_exact_json(tag: &str, op: &serde_json::Value, at: &str) -> Result<(), ValidationError> {
+    let (Some(fields), Some(op)) = (exact_fields(tag), op.as_object()) else {
         return Ok(());
     };
     if let Some(k) = op.keys().find(|k| {
-        let optional = *k == "tab" && matches!(tag, "extract_unlink" | "extract_relink");
-        *k != "op" && !optional && !fields.contains(&k.as_str())
+        *k != "op" && !optional_fields(tag).contains(&k.as_str()) && !fields.contains(&k.as_str())
     }) {
         return Err(ValidationError::new(
             format!("{at}.{k}"),
@@ -2417,6 +2512,14 @@ pub const CELL_OP_TAGS: &[&str] = &[
     "cond_move",
     "band_set",
     "band_delete",
+    "tab_insert",
+    "tab_duplicate",
+    "tab_rename",
+    "tab_move",
+    "tab_delete",
+    "tab_restore",
+    "chart_own_sheet",
+    "chart_move_back",
 ];
 
 /// `POST …/tabs/{tab}/cells` (≤ 500 ops).
@@ -2426,6 +2529,20 @@ pub struct ApplyOpsRequest {
     pub session: Option<String>,
     #[schema(max_items = 500)]
     pub ops: Vec<CellOp>,
+    /// The rev the ops were made on, instead of `If-Match`, where the workbook is edited together
+    /// (`EditState.mode` is `coedit`): the server moves them past every later change. Needs
+    /// `client` and `X-Egret-Sheet-Write`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, minimum = 1)]
+    pub base_rev: Option<i64>,
+    /// The browser tab, as in `GET …/stream`; required with `base_rev`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub client: Option<Uuid>,
+    /// The ops take back an own write, whose rev is `base_rev`: cells that others changed since
+    /// are left as they are and listed in `dropped`. Needs `base_rev`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undo: bool,
 }
 
 impl ApplyOpsRequest {
@@ -2442,7 +2559,7 @@ impl ApplyOpsRequest {
                                 check_object_json(object, &format!("ops[{i}].object"))?;
                             }
                         }
-                        check_extract_json(tag, op, &format!("ops[{i}]"))?;
+                        check_exact_json(tag, op, &format!("ops[{i}]"))?;
                     }
                     Some(tag) => {
                         return Err(ValidationError::new(field, format!("unknown op `{tag}`")))
@@ -2477,7 +2594,38 @@ impl ApplyOpsRequest {
                 ),
             ));
         }
+        match (self.base_rev, self.client) {
+            (Some(rev), _) if rev < 1 => {
+                return Err(ValidationError::new("base_rev", "base_rev starts at 1"))
+            }
+            (Some(_), None) => {
+                let why = "client is required with base_rev";
+                return Err(ValidationError::new("client", why));
+            }
+            (None, _) if self.undo => {
+                let why = "base_rev is required with undo";
+                return Err(ValidationError::new("base_rev", why));
+            }
+            _ => {}
+        }
         for (i, op) in self.ops.iter().enumerate() {
+            if op
+                .new_sheet_key()
+                .is_some_and(|k| !crate::doc::valid_tab_key(k))
+            {
+                return Err(ValidationError::new(
+                    format!("ops[{i}].key"),
+                    "tab key must match [a-z0-9]{1,16}",
+                ));
+            }
+            if let CellOp::TabDuplicate { ids, .. } = op {
+                if let Some(old) = ids.iter().find(|(_, id)| !crate::doc::valid_tab_key(id)) {
+                    return Err(ValidationError::new(
+                        format!("ops[{i}].ids.{}", old.0),
+                        "object id must match [a-z0-9]{1,16}",
+                    ));
+                }
+            }
             if let CellOp::Borders {
                 preset, side: None, ..
             } = op
@@ -2549,6 +2697,12 @@ pub struct ApplyOpsResponse {
     /// Every extract link of the path's sheet after the ops; absent when it has none (G6).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extracts: Vec<LinkedBlock>,
+    /// What was left out because of others' changes since `base_rev`; absent when nothing was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dropped: Vec<Dropped>,
+    /// The ops were moved, so `changed` is not where they were sent to. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rebased: bool,
 }
 
 /// `POST …/tabs/{tab}/pivots/run` (G4): compute the pivots a sheet needs, for this viewer.

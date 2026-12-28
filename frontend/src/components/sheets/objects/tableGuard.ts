@@ -4,6 +4,7 @@ import type { CellOp } from "../grid/sheet/types";
 import { formatAddress } from "../shell/nameBoxParse";
 import { intersects, within } from "./pivot/pivotPlaces";
 import { writes } from "./pivot/pivotGuard";
+import { tabOf } from "../grid/sheet/opTab";
 
 /** The cells an op puts something in: blanks in a pasted block leave what they meet alone, so a block with a gap over a table is fine. */
 function filled(op: CellOp, tab: string): CellRange[] {
@@ -31,7 +32,7 @@ function unseen(op: CellOp): CellRange | null {
  */
 export function underTable(ops: readonly CellOp[], tables: readonly TableObject[], tab: string): string | null {
   for (const op of ops) {
-    if (op.tab != null && op.tab !== tab) continue;
+    if ((tabOf(op) ?? tab) !== tab) continue;
     const ranges = filled(op, tab);
     const hidden = unseen(op);
     for (const t of tables) {

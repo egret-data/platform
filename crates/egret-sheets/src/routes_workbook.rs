@@ -309,6 +309,17 @@ pub enum SheetsHttpError {
     RowKeyMissing,
     /// G6: an extract or its preview was refused.
     Extract(crate::routes_extract::ExtractRefused),
+    /// 409 `op_rejected`: a batch does not fit what others changed since its `base_rev`.
+    OpRejected(crate::coedit::dto::OpRejected),
+    /// 409 `version_too_old`: `base_rev` is not in the log any more, or a version was restored
+    /// since.
+    VersionTooOld { current_rev: i64 },
+    /// 409 `coedit_full`: [`crate::coedit::MAX_EDITORS`] people are editing.
+    CoeditFull,
+    /// 409 `coedit_active`: a document save where the workbook is edited together.
+    CoeditActive,
+    /// 409 `coedit_off`: a co-edit request where one person edits at a time.
+    CoeditOff,
 }
 
 /// `export_forbidden` (S4 spec §6.3).
@@ -354,6 +365,46 @@ impl IntoResponse for SheetsHttpError {
     fn into_response(self) -> Response {
         match self {
             Self::Extract(e) => e.into_response(),
+            Self::OpRejected(why) => {
+                let who = why.by.as_ref().map_or("Someone", |p| p.name.as_str());
+                s5_error(
+                    StatusCode::CONFLICT,
+                    "op_rejected",
+                    format!("{who} changed this at the same time. Your change was not made."),
+                    Some(serde_json::json!(why)),
+                )
+            }
+            Self::VersionTooOld { current_rev } => s5_error(
+                StatusCode::CONFLICT,
+                "version_too_old",
+                "This change is based on an old state of the workbook. Reload and enter it again."
+                    .into(),
+                Some(serde_json::json!({ "current_rev": current_rev })),
+            ),
+            Self::CoeditFull => {
+                let limit = crate::coedit::MAX_EDITORS;
+                s5_error(
+                    StatusCode::CONFLICT,
+                    "coedit_full",
+                    format!(
+                        "{limit} people are editing. You can read along; editing opens when \
+                         someone stops."
+                    ),
+                    Some(serde_json::json!({ "limit": limit })),
+                )
+            }
+            Self::CoeditActive => s5_error(
+                StatusCode::CONFLICT,
+                "coedit_active",
+                "This workbook is edited together. Reload the page to continue.".into(),
+                Some(serde_json::json!({})),
+            ),
+            Self::CoeditOff => s5_error(
+                StatusCode::CONFLICT,
+                "coedit_off",
+                "Editing together is off. Reload the page to continue.".into(),
+                Some(serde_json::json!({})),
+            ),
             Self::NotImplemented => (
                 StatusCode::NOT_IMPLEMENTED,
                 Json(ErrorBody {
@@ -1392,7 +1443,12 @@ pub(crate) async fn get_workbook(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No write access to this workbook", body = ErrorBody),
         (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
-        (status = 409, description = "Stale version (`version_conflict` (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot, a merge, or filled cells; nothing is stored; `doc_schema`: while the server keeps documents at schema 1, a body whose schema differs from the stored document's (a schema-1 body would drop its objects, a schema-2 body would start them); `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)", body = ErrorBody),
+        (status = 409, description = "Stale version (`version_conflict` (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot, a merge, or filled cells; nothing is stored; `doc_schema`: while the server keeps documents at schema 1, a body whose schema differs from the stored document's (a schema-1 body would drop its objects, a schema-2 body would start them); `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`); `coedit_active`: this workbook is edited together, where a save may change its name only (not answered yet)", body = ErrorBody,
+         examples(
+            ("coedit_active" = (summary = "Edited together: save changes as ops", value = json!({
+                "error": "This workbook is edited together. Reload the page to continue.",
+                "code": "coedit_active", "details": {} }))),
+         )),
         (status = 413, description = "Request body over the sheets body limit (`payload_too_large`); the sheet tabs would hold more filled cells than the workbook limit (`sheet_too_large`, `details.kind: filled`, `limit`, `would`); over a lowered `sheets.max_cells`, a save that does not add filled cells (a rename) still passes", body = ErrorBody),
         (status = 428, description = "If-Match is missing", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),

@@ -61,6 +61,7 @@ pub mod tab;
 pub mod viz;
 pub mod window;
 
+pub use coedit::dto::*;
 pub use collab::dto::*;
 pub use dto::*;
 pub use routes::{sheets_app, SheetsApi, SheetsApiState, SheetsHttpError};

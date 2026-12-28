@@ -69,6 +69,15 @@ fn every_op_literal() -> Vec<Value> {
         json!({ "op": "band_set", "band": { "id": "b1", "range": { "r0": 0, "c0": 0, "r1": 9, "c1": 3 },
                 "header": "#111827", "first": "#ffffff", "second": "#f3f4f6" } }),
         json!({ "op": "band_delete", "id": "b1" }),
+        // Co-editing (plan 2026-12-28-r5-sheets-coedit-plan.md, T1b).
+        json!({ "op": "tab_insert", "key": "s3", "name": "Sheet 3", "index": 2, "content": "sha256:00" }),
+        json!({ "op": "tab_duplicate", "from": "s1", "key": "s4", "name": "Copy", "ids": { "o1": "o9" } }),
+        json!({ "op": "tab_rename", "key": "s4", "name": "Costs" }),
+        json!({ "op": "tab_move", "key": "s4", "index": 0 }),
+        json!({ "op": "tab_delete", "key": "s4" }),
+        json!({ "op": "tab_restore", "key": "s4", "seq": 4182 }),
+        json!({ "op": "chart_own_sheet", "id": "o3", "key": "s5", "name": "Chart 1" }),
+        json!({ "op": "chart_move_back", "id": "o3", "to_tab": "s1", "anchor": { "r": 1, "c": 7 } }),
     ]
 }
 

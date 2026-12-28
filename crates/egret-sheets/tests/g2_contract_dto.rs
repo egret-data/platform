@@ -198,6 +198,8 @@ fn apply_response() -> ApplyOpsResponse {
         extracts: Vec::new(),
         cond_formats: Vec::new(),
         banding: Vec::new(),
+        dropped: Vec::new(),
+        rebased: false,
     }
 }
 
