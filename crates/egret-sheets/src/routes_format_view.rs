@@ -12,8 +12,8 @@ use uuid::Uuid;
 
 use crate::cond_dto::FORMAT_VIEW_MAX_CELLS;
 use crate::dto::{
-    CellRange, FormatViewRequest, FormatViewResponse, SheetObject, TabKind, ValidationError,
-    Workbook,
+    CellRange, FormatViewRequest, FormatViewResponse, SheetObject, SheetTab, TabKind,
+    ValidationError, Workbook,
 };
 use crate::pivot_engine::{self, Placed, Wait, Want};
 use crate::routes_cells::{check_session, moved_on, with_model, DATA_TAB};
@@ -87,6 +87,27 @@ fn check_area(r: &CellRange) -> Result<(), ValidationError> {
     Ok(())
 }
 
+/// The cells under the connected tables of sheet `t`.
+pub(crate) fn under_tables(t: &SheetTab) -> Vec<CellRange> {
+    let tables = t.objects.iter().filter_map(|o| match o {
+        SheetObject::Table { .. } => footprint(o, (MAX_ROWS, MAX_COLS)),
+        _ => None,
+    });
+    tables.collect()
+}
+
+/// What decides which rules of a sheet may run for the viewer `placed` is for.
+pub(crate) fn around(tables: Vec<CellRange>, placed: &Placed) -> Around {
+    let masked = placed
+        .iter()
+        .filter(|(_, p)| !p.view.masked_fields.is_empty());
+    Around {
+        tables,
+        masked_pivots: masked.map(|(id, _)| id.clone()).collect(),
+        ..Around::default()
+    }
+}
+
 async fn format_view_on(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
@@ -100,30 +121,20 @@ async fn format_view_on(
         return Err(ValidationError::new("tab", DATA_TAB).into());
     }
     check_area(&req.range)?;
-    let limits = (MAX_ROWS, MAX_COLS);
-    let tables = t.objects.iter().filter_map(|o| match o {
-        SheetObject::Table { .. } => footprint(o, limits),
-        _ => None,
-    });
-    let mut around = Around {
-        tables: tables.collect(),
-        ..Around::default()
-    };
+    let tables = under_tables(&t);
     let pins = crate::lift_engine::read_pins(st, ctx, wb, pins).await?;
     let viewer = ctx.principal.user_id.0;
     let key = CacheKey::new(wb.id, wb.rev, viewer, req.session.as_deref(), &pins);
     // As `cells/read`: the colours belong to the values that read gives.
     let want = Want::new(tab, Wait::UpTo(pivot_engine::EDIT_WAIT));
     let pivots = pivot_engine::prepare(st, ctx, wb, want, &pins, issued_at).await?;
-    around.slow_formulas = st.sheets.cache.has_slow_rules(&key, tab);
+    let slow = st.sheets.cache.has_slow_rules(&key, tab);
     let (on, range) = (tab.to_string(), req.range);
     // Rule formulas give up before the request does, so the other rules still answer.
     let deadline = std::time::Instant::now() + st.sheets.limits.rule_timeout;
     let job = move |m: SheetModel, placed: Placed| {
-        let masked = placed
-            .iter()
-            .filter(|(_, p)| !p.view.masked_fields.is_empty());
-        around.masked_pivots = masked.map(|(id, _)| id.clone()).collect();
+        let mut around = around(tables, &placed);
+        around.slow_formulas = slow;
         Ok(m.format_view(&on, range, &around, Some(deadline)))
     };
     let (model, painted) = with_model(st, ctx, wb, &key, &pins, issued_at, pivots, job).await?;

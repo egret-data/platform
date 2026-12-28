@@ -32,6 +32,7 @@ use crate::export::styled::{has_formats, rules_on, StyledSheet};
 use crate::export::{safe_file_name, ExportColumn, XLSX_MAX_DATA_ROWS};
 use crate::pivot_engine::{self, Wait, Want};
 use crate::routes_cells::{check_session, with_model};
+use crate::routes_format_view::{around, under_tables};
 use crate::routes_workbook::{
     domain, find_tab, readable_workbook, session_error, tab_context, SheetsApiState,
     SheetsHttpError, SheetsResult,
@@ -45,7 +46,7 @@ use crate::{seek, settings, window};
     post,
     path = "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/export",
     summary = "Export a tab as CSV or XLSX",
-    description = "Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. An XLSX of a sheet tab keeps its formats, merged cells and sizes, and every cell stays at its own address, in a selection too; a CSV holds values only. A pivot in the sheet is written as the caller sees it; one without a result leaves its error in the file and a `pivot_without_result` warning on the job. The rows of a connected table on the sheet are not in the file, which a `table_not_exported` warning says; export the table by its own id. Pivot and chart tabs export their flat result and offer no `selection`.",
+    description = "Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. An XLSX of a sheet tab keeps its formats, merged cells, sizes and conditional formatting rules (alternating colours as fills), and every cell stays at its own address, in a selection too; a CSV holds values only. A pivot in the sheet is written as the caller sees it; one without a result leaves its error in the file and a `pivot_without_result` warning on the job. The rows of a connected table on the sheet are not in the file, which a `table_not_exported` warning says; export the table by its own id. Pivot and chart tabs export their flat result and offer no `selection`.",
     tag = "sheets",
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
@@ -685,6 +686,7 @@ async fn sheet_plan(
     let of_pivots = pivots.clone();
     let gone = || Error::Internal(anyhow::anyhow!("export tab is not in the model"));
     if req.format == ExportFormat::Xlsx {
+        let tables = under_tables(tab);
         let (model, sheet, notices) = with_model(
             st,
             ctx,
@@ -694,8 +696,12 @@ async fn sheet_plan(
             issued_at,
             pivots,
             move |mut m, placed| {
+                // A rule the caller may not see run is not in their file either.
+                let hidden = m.hidden_rules(&tab_key, &around(tables.clone(), &placed));
                 let sheet = m.tab(&tab_key).map(|t| {
-                    StyledSheet::new(&m.grid_shown(t), |r, c| m.value(t, r, c), selection, cap)
+                    let value = |r, c| m.value(t, r, c);
+                    let grid = m.grid_shown(t);
+                    StyledSheet::new(&grid, value, selection, cap, &t.name, &hidden, &tables)
                 });
                 let notices = of_pivots.left_out(&mut m, &placed, &tab_key, &range);
                 Ok((m, sheet, notices))

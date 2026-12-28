@@ -63,6 +63,8 @@ pub enum Edit<'a> {
     },
     /// Unqualified refs get `tab!` (a formula moved away from `tab`).
     Qualify { tab: &'a str },
+    /// Refs to `tab!` lose the name (the formula lives on `tab`).
+    Unqualify { tab: &'a str },
     /// Names renamed `(old, new)`, all applied in one pass, so swaps work. `sheets` are sheet
     /// tabs (`Name!A1`); `tables` are data tabs and table objects (`Name[Col]`). A migrated
     /// sheet and its table share a name, so the two kinds never rewrite each other's refs.
@@ -585,6 +587,16 @@ fn transform(r: &Ref, here: &str, edit: &Edit<'_>) -> Outcome {
                 a,
                 b,
                 sheet: Some(Some(t.to_string())),
+            };
+        }
+        Edit::Unqualify { tab: t } => {
+            if !r.sheet.as_deref().is_some_and(|s| same_tab(s, t)) {
+                return Outcome::Same;
+            }
+            return Outcome::Changed {
+                a,
+                b,
+                sheet: Some(None),
             };
         }
         Edit::Rename { .. } => {
