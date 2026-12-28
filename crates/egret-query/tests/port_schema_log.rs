@@ -97,7 +97,6 @@ struct Fixture {
     st: EngineState,
     ws: Uuid,
     database_id: Uuid,
-    user: egret_core::UserId,
 }
 
 async fn fixture(port: u16) -> Fixture {
@@ -183,7 +182,6 @@ async fn fixture(port: u16) -> Fixture {
         st,
         ws,
         database_id,
-        user: egret_core::UserId(uid),
     }
 }
 
