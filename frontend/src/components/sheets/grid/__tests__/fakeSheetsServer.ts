@@ -214,6 +214,8 @@ export class FakeSheetsServer {
   /** Every PUT of the refresh policy, in order. */
   refreshPuts: RefreshPolicyUpdate[] = [];
   refreshRuns = 0;
+  /** The warnings of the import's final answer. */
+  importWarnings: { code: string; message: string; column: number | null; count: number | null }[] = [];
   /** Bodies of the import commits seen. */
   importCommits: unknown[] = [];
   /** Replaces the GET workbook reply (503 feature off, 404). */
@@ -472,7 +474,7 @@ export class FakeSheetsServer {
     if (importMatch !== null && path.startsWith(`${WB_URL}/imports/`)) {
       if (method === "POST" && importMatch[2] !== undefined) {
         this.importCommits.push(body);
-        return { status: 200, body: { tab: { key: "t1", name: (body as { tab_name: string }).tab_name, kind: "sheet", content: "c-imported" }, rows: 2, cols: 2, cells: 4, warnings: [] } };
+        return { status: 200, body: { tab: { key: "t1", name: (body as { tab_name: string }).tab_name, kind: "sheet", content: "c-imported" }, rows: 2, cols: 2, cells: 4, warnings: this.importWarnings } };
       }
       if (method === "DELETE") return { status: 204 };
     }

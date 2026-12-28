@@ -3,7 +3,7 @@ import type { Cell, CellSource } from "../source/CellSource";
 import type { EdgeGrid } from "./dataEdge";
 import { MergeIndex } from "./merges";
 import { columnLetter } from "../theme/sheetTheme";
-import type { ObjectHeader } from "@/api/generated/model";
+import type { Banding, CondRule, ObjectHeader } from "@/api/generated/model";
 import { cellKey as key, contains, holdPlace, moveHeld, placesOf, type HeldPivot, type PivotPlace, type PivotToggle } from "../../objects/pivot/pivotPlaces";
 import type { ApplyOpsResponse, CellOp, CellRange, CellStyle, SheetCell, SheetSnapshot } from "./types";
 
@@ -18,6 +18,18 @@ export interface SelectionStats {
   /** The exact sum as a plain decimal string (never a double). */
   sum: string;
   complete: boolean;
+}
+
+/** The rules of the sheet's cells and its alternating colours, and which values their colours are to be of. A new object each time one changes. */
+export interface SheetFormats {
+  rules: readonly CondRule[];
+  bands: readonly Banding[];
+  /** Goes up when cells, rules or ranges moved: the colour of an address is another's then. */
+  layout: number;
+  /** Goes up each time values changed or were read again. */
+  read: number;
+  /** The revision an edit's answer gave; null after a read, which does not say its own. */
+  rev: number | null;
 }
 
 type Listener = (rows: { from: number; to: number }) => void;
@@ -43,6 +55,8 @@ export class SheetCellSource implements CellSource {
   readonly tab: string;
   columns: CellSource["columns"] = [];
   frozen = { rows: 0, columns: 0 };
+  /** Conditional formats (G7b); the server works out what the rules set. */
+  formats: SheetFormats = { rules: [], bands: [], layout: 0, read: 0, rev: null };
 
   private readonly readCells: SheetCellSourceOptions["readCells"];
   private readonly listeners = new Set<Listener>();
@@ -81,6 +95,7 @@ export class SheetCellSource implements CellSource {
     this.inflight.clear();
     this.held = [];
     this.pivots = placesOf(headers);
+    this.formats = { rules: snapshot.cond_formats ?? [], bands: snapshot.banding ?? [], layout: this.formats.layout + 1, read: this.formats.read + 1, rev: null };
     this.rows = snapshot.rows;
     this.cols = snapshot.cols;
     this.cells = new Map(snapshot.cells.map(c => [key(c.r, c.c), c]));
@@ -229,15 +244,15 @@ export class SheetCellSource implements CellSource {
     return this.mergeIndex.list;
   }
 
-  /** The displayed text of every loaded, non-empty cell of one column, with its look (autofit). */
-  loadedTexts(col: number): { text: string; style: CellStyle }[] {
-    const out: { text: string; style: CellStyle }[] = [];
+  /** The displayed text of every loaded, non-empty cell of one column, with its row (autofit). */
+  loadedTexts(col: number): { row: number; text: string }[] {
+    const out: { row: number; text: string }[] = [];
     for (const cell of this.shownCells()) {
       if (cell.c !== col) continue;
       const text = this.display(cell.r, col);
       if (text === "") continue;
       // The open or close mark of a group is drawn before its label.
-      out.push({ text: this.toggleAt(cell.r, col) === undefined ? text : `▸ ${text}`, style: this.style(cell.r, col) });
+      out.push({ row: cell.r, text: this.toggleAt(cell.r, col) === undefined ? text : `▸ ${text}` });
     }
     return out;
   }
@@ -310,6 +325,7 @@ export class SheetCellSource implements CellSource {
   /** Applies one response. `reload: true` (too many changes to list) drops the cached cells when they can be read again; the caller then calls `reloadVisible`. */
   merge(response: ApplyOpsResponse): { reload: boolean } {
     this.takePivots(response);
+    this.takeFormats(response);
     this.applyShape(response);
     if (response.reload) {
       if (this.readCells !== undefined) {
@@ -336,6 +352,17 @@ export class SheetCellSource implements CellSource {
     }
     if (to >= 0) this.notify(from, to);
     return { reload: false };
+  }
+
+  private takeFormats(response: ApplyOpsResponse): void {
+    const rules = response.cond_formats?.find(c => c.tab === this.tab)?.rules;
+    const bands = response.banding?.find(b => b.tab === this.tab)?.bands;
+    const { formats: now } = this;
+    const moved = rules !== undefined || bands !== undefined;
+    // Without rules nobody asks for colours, so an edit changes nothing here.
+    if (!moved && now.rules.length === 0) return;
+    this.formats = { rules: rules ?? now.rules, bands: bands ?? now.bands, layout: moved ? now.layout + 1 : now.layout, read: now.read + 1, rev: response.rev };
+    this.notify(0, Math.max(0, this.rows - 1));
   }
 
   /**
@@ -435,6 +462,7 @@ export class SheetCellSource implements CellSource {
       if (c.s !== 0 && !this.styles.has(c.s)) unknownStyle = true;
     }
     this.extra.push({ from: first, to: last });
+    this.formats = { ...this.formats, read: this.formats.read + 1, rev: null };
     this.notify(first, last);
     return unknownStyle;
   }

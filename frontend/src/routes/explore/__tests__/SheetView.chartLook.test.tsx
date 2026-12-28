@@ -144,6 +144,25 @@ describe("a chart's own sheet, and the sheet each person has open", () => {
   });
 });
 
+describe("the panel of the conditional formats", () => {
+  it("says that a chart's own sheet has no rules, and has them again once the chart is back", async () => {
+    const u = user();
+    await open(doc("s1", sheet("s1", "Plan", [ORDERS, chart("a")])));
+    await u.click(screen.getByRole("menuitem", { name: "Format" }));
+    await u.click(await screen.findByRole("menuitemcheckbox", { name: "Conditional formatting" }).catch(() => screen.getByRole("menuitem", { name: "Conditional formatting" })));
+    await waitFor(() => expect(document.querySelector("[data-name='cond-host']")?.childElementCount).toBeGreaterThan(0));
+    await choose(u, "a", "Move to own sheet");
+    await waitFor(() => expect(document.querySelector("[data-name='chart-sheet']")).not.toBeNull());
+    expect(screen.getByText("Open a sheet with cells to see its rules.")).toBeInTheDocument();
+    expect(document.querySelector("[data-name='cond-host']")).toBeNull();
+    await pass(1700);
+    await press(u, "Undo");
+    await waitFor(() => expect(document.querySelector("[data-name='cond-host']")?.childElementCount).toBeGreaterThan(0));
+    // The chart is drawn over the cells beside it.
+    expect(frame("a")).not.toBeNull();
+  });
+});
+
 describe("a dashboard tile's link", () => {
   it.each(["?object=a", "?tab=s1&object=a"])("%s opens the sheet that holds the chart and no other, whatever was looked at or saved last; nothing is saved", async search => {
     localStorage.setItem("egret.sheets.viewed-tabs", JSON.stringify([[WORKBOOK, "s3"]]));

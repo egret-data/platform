@@ -49,6 +49,7 @@ import { useFocusAfterMenu } from "@/components/sheets/useFocusAfterMenu";
 import { ExportToast } from "@/components/sheets/export/ExportToast";
 import { useExportJobs } from "@/components/sheets/export/useExportJob";
 import { ImportPreviewDialog } from "@/components/sheets/import/ImportPreviewDialog";
+import { ImportToast, type ImportedFile } from "@/components/sheets/import/ImportToast";
 import { IMPORT_ACCEPT, useImport } from "@/components/sheets/import/useImport";
 import { isSaved } from "@/components/sheets/import/pendingImport";
 import { isTextEntry, tabStep } from "@/components/sheets/tabKeys";
@@ -549,6 +550,7 @@ function Workbench({
   const afterMenu = useFocusAfterMenu(giveFocusToGrid);
   const sidePanel = useSidePanel();
   const historyOpen = sidePanel.panel?.kind === "history";
+  const [condHost, setCondHost] = useState<HTMLElement | null>(null);
   const columnsOpen = sidePanel.panel?.kind === "columns";
   const vizPanelOpen = sidePanel.panel?.kind === "pivot" || sidePanel.panel?.kind === "chart";
   const togglePanel = (kind: PanelKind) => (sidePanel.panel?.kind === kind ? sidePanel.close() : sidePanel.open({ kind, tabKey: kind === "pivot" || kind === "chart" ? (sheetGridRef.current?.pivot?.id ?? (sheetGridRef.current?.object?.type === "chart" ? sheetGridRef.current.object.id : activeKey)) : undefined }));
@@ -1503,12 +1505,14 @@ function Workbench({
       ),
     [edit],
   );
-  const onImported = (tab: SheetTab) => {
+  const [importedFiles, setImportedFiles] = useState<readonly ImportedFile[]>([]);
+  const onImported = (tab: SheetTab, late: string[], fileName: string) => {
     pendingImport.current = { tab, key: tab.key, retried: false };
+    if (late.length > 0) setImportedFiles(all => [...all, { key: (all.at(-1)?.key ?? 0) + 1, fileName, notices: late }]);
     appendImported(tab);
   };
   const importMaxMb = useSheetsImportMaxMb(ws);
-  const importer = useImport(ws, id, { maxMb: importMaxMb, onImported });
+  const importer = useImport(ws, id, { maxMb: importMaxMb, onImported, gate: lease.gate });
   const importInput = useRef<HTMLInputElement>(null);
   const canImport = writable && importer.state.phase === "idle" && tabsNow.length < maxTabs;
   useEffect(() => {
@@ -2027,6 +2031,7 @@ function Workbench({
               commentMarks={tabMarks}
               onAddComment={canAddComment ? openCommentBox : undefined}
               charts={chartScreen}
+              condHost={condHost}
             />
           ) : forbidden !== null ? (
             <div className="p-4">
@@ -2286,6 +2291,7 @@ function Workbench({
               refresh={hasRefreshSettings ? <RefreshSection ws={ws} id={id} canWrite={writable} tabs={[...tableNames, ...tabsNow]} onRefreshed={onRefreshed} onReadAgain={sheetTab ? refreshSheet : retry} onSettings={() => setRefreshSettingsOpen(true)} /> : null}
             />
           )}
+          {sidePanel.panel?.kind === "cond" && (sheetTab && ownChart === null ? <div ref={setCondHost} data-name="cond-host" /> : <p className="p-3 text-sm text-muted-foreground">Open a sheet with cells to see its rules.</p>)}
           {columnsOpen && <ColumnsPanel columns={columns} sort={tab?.sort?.[0]} actions={actions} canWrite={writable} openId={optionsId} onOpenChange={setOptionsId} />}
         </SidePanel>
         {canShare && (
@@ -2330,7 +2336,10 @@ function Workbench({
         onOpenChange={setGoToOpen}
         onCloseFocus={() => (statusTable === null ? giveFocusToGrid() : void sheetGrid?.focusTable?.(statusTable))}
       />
-      <ExportToast entries={exportJobs.entries} onCancel={exportJobs.cancel} onDismiss={exportJobs.dismiss} />
+      <div className="fixed bottom-4 right-4 z-50 flex w-80 flex-col gap-2">
+        <ImportToast items={importedFiles} onDismiss={key => setImportedFiles(all => all.filter(f => f.key !== key))} />
+        <ExportToast entries={exportJobs.entries} onCancel={exportJobs.cancel} onDismiss={exportJobs.dismiss} />
+      </div>
       <input
         ref={importInput}
         type="file"

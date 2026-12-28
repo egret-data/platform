@@ -1201,6 +1201,8 @@ const DataGrid: React.ForwardRefRenderFunction<DataGridRef, DataGridProps> = (p,
         (ev: MouseEvent | TouchEvent) => {
             const canvas = ref.current;
             if (canvas === null) return;
+            // A plain `click` event, as a form control sends to tell of its change: it has no place on the page.
+            if (!(ev instanceof MouseEvent) && (ev as Partial<TouchEvent>).changedTouches === undefined) return;
             const eventTarget = eventTargetRef?.current;
 
             const isOutside = ev.target !== canvas && ev.target !== eventTarget;
