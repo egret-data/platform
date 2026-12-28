@@ -1620,13 +1620,15 @@ pub(crate) async fn set_folder(
     Path((_workspace, id)): Path<(String, Uuid)>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> SheetsResult<Json<Ack>> {
-    let (_obj, wb) = resolve(&st, &ctx, id).await?;
+    let (obj, wb) = resolve(&st, &ctx, id).await?;
+    require_object(&*st.pdp, &ctx, PERM_WRITE, obj).await?;
     require_owner_or_manage(&st, &ctx, &wb).await?;
     let raw = read_json(body)?;
     let folder_id = parse_folder_id(&raw)?;
     if let Some(fid) = folder_id {
         check_folder(&st, &ctx, fid).await?;
     }
+    let old_folder_id = wb.folder_id;
     if !store::set_folder(&st.db, ctx.workspace_id, id, folder_id).await? {
         return Err(Error::NotFound("sheet".into()).into());
     }
@@ -1636,7 +1638,7 @@ pub(crate) async fn set_folder(
         audit::FOLDER,
         wb.id,
         wb.version,
-        json!({ "folder_id": folder_id }),
+        json!({ "folder_id": folder_id, "old_folder_id": old_folder_id }),
     );
     Ok(Json(Ack::ok()))
 }

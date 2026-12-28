@@ -84,6 +84,18 @@ async fn grant_with(
     .expect("grant object");
 }
 
+async fn rebuild(f: &mut Fixture) {
+    let pdp = Arc::new(
+        CedarPdp::build(f.db.clone(), &EventBus::new())
+            .await
+            .expect("build CedarPdp"),
+    );
+    let mut st = f.state.clone();
+    st.pdp = pdp;
+    f.state = st.clone();
+    f.app = sheets_app(st);
+}
+
 async fn set_folder(
     f: &Fixture,
     wb: Uuid,
@@ -529,6 +541,11 @@ async fn moving_a_workbook_is_audited_with_its_version_and_folder() {
         .unwrap_or_else(|| panic!("missing sheet.folder audit for {wb}: {events:?}"));
     assert_eq!(detail["version"], 1);
     assert_eq!(detail["folder_id"], json!(folder));
+    assert_eq!(
+        detail.get("old_folder_id"),
+        Some(&Value::Null),
+        "the audit names the old folder too: {detail}"
+    );
     assert!(
         detail.get("doc").is_none(),
         "no document in audit: {detail}"
@@ -540,6 +557,85 @@ async fn moving_a_workbook_is_audited_with_its_version_and_folder() {
     let detail = sheet_mutation(&events, "sheet.folder", wb)
         .unwrap_or_else(|| panic!("missing sheet.folder audit out: {events:?}"));
     assert_eq!(detail["folder_id"], Value::Null);
+    assert_eq!(detail["old_folder_id"], json!(folder));
+}
+
+#[tokio::test]
+async fn a_creator_blocked_on_the_folder_cannot_move_the_workbook_out() {
+    let mut f = fixture().await;
+    let wb = f.workbook(&[("t1", "orders")]).await;
+    let folder = insert_folder(&f, "sheet", "Blocked for owner").await;
+    let (s, v) = set_folder(&f, wb, &f.owner_tok, Some(folder)).await;
+    assert_eq!(s, StatusCode::OK, "move in: {v}");
+
+    sqlx::query(
+        "INSERT INTO access_grants \
+           (principal_type, principal_id, role_id, scope_type, object_type, scope_id, \
+            effect, granted_by) \
+         SELECT 'user', $1, r.id, 'object', 'folder', $2, 'deny', $1 FROM roles r \
+          WHERE r.scope = 'workspace' AND r.name = 'ws_editor'",
+    )
+    .bind(f.owner)
+    .bind(folder)
+    .execute(&f.db.pool)
+    .await
+    .expect("deny the owner on the folder");
+    rebuild(&mut f).await;
+
+    let (s, v) = f.call("GET", &format!("/{wb}"), &f.owner_tok, None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "blocked from reading: {v}");
+    let (s, v) = set_folder(&f, wb, &f.owner_tok, None).await;
+    assert_eq!(
+        s,
+        StatusCode::FORBIDDEN,
+        "a blocked creator cannot move the workbook out: {v}"
+    );
+    assert_eq!(
+        folder_of(&f, wb).await,
+        Some(folder),
+        "the workbook stays in the folder"
+    );
+    let (s, v) = f.call("GET", &format!("/{wb}"), &f.owner_tok, None).await;
+    assert_eq!(
+        s,
+        StatusCode::FORBIDDEN,
+        "still blocked after the refused move: {v}"
+    );
+}
+
+#[tokio::test]
+async fn a_creator_demoted_to_viewer_cannot_move_into_a_folder_shared_as_editor() {
+    let mut f = fixture().await;
+    let wb = f.workbook(&[("t1", "orders")]).await;
+    let folder = insert_folder(&f, "sheet", "Shared as editor").await;
+    let ws = ws_id(&f).await;
+    sqlx::query(
+        "UPDATE access_grants SET role_id = \
+           (SELECT id FROM roles WHERE scope = 'workspace' AND name = 'ws_viewer') \
+         WHERE principal_type = 'user' AND principal_id = $1 \
+           AND scope_type = 'workspace' AND scope_id = $2",
+    )
+    .bind(f.owner)
+    .bind(ws)
+    .execute(&f.db.pool)
+    .await
+    .expect("demote the creator to viewer");
+    grant_object(&f, f.owner, "folder", folder, "ws_editor").await;
+    rebuild(&mut f).await;
+
+    let (s, v) = f.call("GET", &format!("/{wb}"), &f.owner_tok, None).await;
+    assert_eq!(s, StatusCode::OK, "a viewer still reads the workbook: {v}");
+    let (s, v) = set_folder(&f, wb, &f.owner_tok, Some(folder)).await;
+    assert_eq!(
+        s,
+        StatusCode::FORBIDDEN,
+        "a viewer creator cannot move the workbook into the folder shared as Editor: {v}"
+    );
+    assert_eq!(
+        folder_of(&f, wb).await,
+        None,
+        "the workbook stays Uncategorized"
+    );
 }
 
 #[tokio::test]
