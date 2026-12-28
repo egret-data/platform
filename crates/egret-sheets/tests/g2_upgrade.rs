@@ -199,3 +199,29 @@ fn a_document_without_data_tabs_is_only_bumped_to_schema_2() {
     assert_eq!(out.tabs.len(), 1);
     assert!(out.tabs[0].objects.is_empty());
 }
+
+/// A workbook at every limit of schema 1 (20 tabs, one document of 1 MiB) is still one that can
+/// be saved after the upgrade: the sheets and objects around its tabs do not count against it.
+#[test]
+fn a_document_at_the_schema_1_limits_is_valid_after_the_upgrade() {
+    let tabs: Vec<Value> = (0..doc::MAX_TABS)
+        .map(|i| {
+            let mut t = data(&format!("t{i}"), &"\u{1EC7}".repeat(31));
+            t["columns"] = (0..doc::MAX_COLUMNS_PER_TAB)
+                .map(|c| json!({ "id": format!("c{c}"), "width": 100 }))
+                .collect();
+            t
+        })
+        .collect();
+    let mut v = doc1(tabs);
+    // Filled up to the last byte through the query of the first tab.
+    let len = |v: &Value| {
+        let d: WorkbookDoc = serde_json::from_value(v.clone()).unwrap();
+        serde_json::to_vec(&d).unwrap().len()
+    };
+    let room = doc::MAX_DOC_BYTES - len(&v);
+    v["tabs"][0]["source"]["sql"] = json!(format!("SELECT 1{}", " ".repeat(room)));
+    assert_eq!(len(&v), doc::MAX_DOC_BYTES);
+    let out = up(v);
+    doc::validate(&out).expect("a workbook that could be saved before can be saved now");
+}
