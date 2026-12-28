@@ -149,6 +149,30 @@ describe("the menu of a table's column", () => {
     expect(screen.getByRole("menuitem", { name: "Sort A → Z" })).not.toHaveAttribute("aria-disabled");
   });
 
+  it.each([["another column", 1], ["the same column", 0]])("a sort refused while a filter for %s is being typed leaves the dialog and its text", async (_what, right) => {
+    const u = user();
+    const held: (() => void)[] = [];
+    server.onOpen = () => (now().sort?.[0]?.column === "order_id" ? { status: 400, body: { error: "cannot order", code: "invalid_input", details: { field: "sort[0].column" } } } : null);
+    await open();
+    server.delay = (_m, path) => (path.endsWith("/tabs/o1/open") ? new Promise<void>(resolve => held.push(resolve)) : null);
+    await openMenu();
+    await u.click(screen.getByRole("menuitem", { name: "Sort A → Z" }));
+    await waitFor(() => expect(held).toHaveLength(1));
+    await openMenu("o1", right);
+    await u.click(screen.getByRole("menuitem", { name: "Filter…" }));
+    const field = await screen.findByRole("textbox", { name: "Filter value" });
+    await u.type(field, "99");
+    server.delay = null;
+    await act(async () => held[0]!());
+    await waitFor(() => expect(now().sort).toEqual([]));
+    await pass(300);
+    expect(field).toBeInTheDocument();
+    expect(field).toHaveValue("99");
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await screen.findByText(/can't be sorted/)).toBeInTheDocument();
+  });
+
   it("somebody else has the edit control: nothing is changed, and it is said who", async () => {
     const u = user();
     const control: Control = { who: "free" };

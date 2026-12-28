@@ -556,6 +556,10 @@ function Workbench({
   const [editorHost, setEditorHost] = useState<HTMLElement | null>(null);
   const [optionsId, setOptionsId] = useState<string | null>(null);
   const [menu, setMenu] = useState<({ id: string } & MenuAnchor) | null>(null);
+  const menuNow = useRef(menu);
+  useLayoutEffect(() => {
+    menuNow.current = menu;
+  });
   // Why the last sort was undone, said inside the column menu it was picked from.
   const [menuNotice, setMenuNotice] = useState<{ column: string; text: string } | null>(null);
   // Said under the toolbar when an undone sort was not picked from a column menu (the Columns panel, a saved doc).
@@ -867,7 +871,11 @@ function Workbench({
 
   const rejection = editor.rejection;
   const rejected = useMemo(() => resolveCalcRejection(rejection, editor.value), [editor.value, rejection]);
-  const columns = useMemo(() => (tab !== undefined && meta !== null ? viewColumns(tab, meta) : []), [tab, meta]);
+  // While a sort or a filter opens the tab anew, the columns of the session before stay: a filter being typed is about one of them.
+  const [known, setKnown] = useState<{ key: string; meta: SheetColumnMeta[] } | null>(null);
+  if (meta !== null && (known?.meta !== meta || known.key !== dataKey)) setKnown({ key: dataKey, meta });
+  const shownMeta = meta ?? (known?.key === dataKey && forbidden === null ? known.meta : null);
+  const columns = useMemo(() => (tab !== undefined && shownMeta !== null ? viewColumns(tab, shownMeta) : []), [tab, shownMeta]);
   const visible = useMemo(() => columns.filter(c => !c.hidden), [columns]);
 
   // The row count follows the window replies; the status bar and Go to row read it.
@@ -1071,8 +1079,8 @@ function Workbench({
       addCalc: after => setAddCalcAfter({ after }),
       editFormula: focusFormula,
       renameCalc: (col, name) => {
-        if (tab === undefined || meta === null) return null;
-        const problem = calcNameError(name, tab, meta, col);
+        if (tab === undefined || shownMeta === null) return null;
+        const problem = calcNameError(name, tab, shownMeta, col);
         if (problem !== null) return problem;
         change(t => renameCalcColumn(t, col, name), true);
         return null;
@@ -1087,7 +1095,7 @@ function Workbench({
       freezeUpTo: col => change(t => setFrozen(t, visible.findIndex(c => c.id === col) + 1)),
       move: (col, delta) => {
         const at = columns.findIndex(c => c.id === col);
-        if (at >= 0 && meta !== null) change(t => moveColumn(t, meta, col, at + delta));
+        if (at >= 0 && shownMeta !== null) change(t => moveColumn(t, shownMeta, col, at + delta));
       },
       format: (col, choice) => {
         const picked = FORMAT_CHOICES[choice];
@@ -1095,7 +1103,7 @@ function Workbench({
       },
       filter: filter => change(t => addFilter(t, filter), true),
     }),
-    [change, columns, focusFormula, meta, startSort, tab, visible],
+    [change, columns, focusFormula, shownMeta, startSort, tab, visible],
   );
 
   // A refused sort column: put the sort back as it was before the pick, disable Sort for that column, and say why at the
@@ -1112,7 +1120,8 @@ function Workbench({
     const reverted = attempt !== null && attempt.column === column ? attempt.previous : (savedTab?.sort ?? []).filter(s => s.column !== column);
     change(t => ({ ...t, sort: reverted }), true);
     const text = unsortableText(titles.get(column) ?? column);
-    if (attempt?.anchor != null && attempt.column === column) {
+    // A menu or a filter being typed since then is not taken away.
+    if (attempt?.anchor != null && attempt.column === column && menuNow.current === null) {
       setMenu({ id: column, ...attempt.anchor });
       setMenuNotice({ column, text });
     } else {

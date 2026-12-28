@@ -95,6 +95,10 @@ for (const theme of ["light", "dark"] as const) {
       expect(server.puts[0]!.doc.tabs![0]!.calculated![0]!.formula).toBe(`${FORMULA}+1`);
       if (SHOTS) await page.screenshot({ path: `${SHOTS}/calc-${theme}-formula-bar.png` });
 
+      // The saved formula is read in a new session: until it is open a placeholder stands where the grid was, and a click there does nothing.
+      await expect.poll(() => server.opens).toBe(2);
+      await expect(grid.locator('canvas [role="gridcell"]').filter({ hasText: /\d/ }).first()).toBeAttached();
+
       // The column menu offers the calculated-column actions.
       await page.mouse.click(box.x + 56 + 60, box.y + 22, { button: "right" });
       await expect(page.getByRole("menuitem", { name: "Edit formula" })).toBeVisible();
