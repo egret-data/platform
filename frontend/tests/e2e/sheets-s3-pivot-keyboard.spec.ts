@@ -16,14 +16,18 @@ test.describe("Sheets S3 keyboard pivot (real stack)", () => {
   let id = "";
   test.beforeAll(async () => {
     admin = await Api.login("admin", ADMIN);
-    const dbId = await admin.databaseId(DATABASE);
+  });
+  // One each: the tab a test closed can hold control of the workbook for a moment.
+  test.beforeEach(async () => {
     id = await admin.createWorkbook("s3 keyboard", {
       schema: 1, active_tab: "tdata", // as a client from before sends it
-      tabs: [{ key: "tdata", name: "Orders", kind: "data", source: tableSource(dbId, S3_TABLE), calculated: [] }],
+      tabs: [{ key: "tdata", name: "Orders", kind: "data", source: tableSource(await admin.databaseId(DATABASE), S3_TABLE), calculated: [] }],
     });
   });
+  test.afterEach(async () => {
+    await admin.trash(id).catch(() => {});
+  });
   test.afterAll(async () => {
-    if (id) await admin.trash(id).catch(() => {});
     await admin.dispose();
   });
 
@@ -48,12 +52,18 @@ test.describe("Sheets S3 keyboard pivot (real stack)", () => {
   }
   /** Open a field's menu and pick "Add to <zone>" with the arrow keys and Enter. */
   async function addTo(page: Page, field: string, zone: "Rows" | "Columns" | "Values" | "Filters") {
-    await press(page.getByRole("button", { name: `Field menu for ${field}` }));
+    // The list is drawn again when the table's columns arrive, and an open menu goes with it: once more.
+    await expect(async () => {
+      await press(page.getByRole("button", { name: `Field menu for ${field}` }));
+      await expect(page.getByRole("menuitem", { name: `Add to ${zone}` })).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 30_000 });
     await arrowTo(page, page.getByRole("menuitem", { name: `Add to ${zone}` }));
     await page.keyboard.press("Enter");
   }
   /** Insert → Pivot table with the keyboard; resolves with the pivot's editor open. */
   async function insertPivot(page: Page) {
+    // The table takes the focus once it has its rows.
+    await expect(page.getByText(/^[\d,]+ rows$/).first()).toBeVisible({ timeout: 60_000 });
     await press(page.getByRole("menuitem", { name: "Insert", exact: true }));
     await arrowTo(page, page.getByRole("menuitem", { name: /^Pivot table/ }));
     await page.keyboard.press("Enter");
@@ -173,6 +183,8 @@ test.describe("Sheets S3 keyboard pivot (real stack)", () => {
     await insertPivot(page);
     await addTo(page, "region", "Rows");
     await addTo(page, "amount", "Values");
+    // An open menu goes when the panel is drawn again with the pivot's answer.
+    await expect.poll(async () => (await rows(page)).at(-1)?.[0], { timeout: 60_000 }).toBe("Grand totals");
     await press(zone(page, "Values").getByRole("button", { name: /^Options for Sum of amount/ }));
     const sumRadio = page.getByRole("radio", { name: "Sum" });
     await sumRadio.focus();
