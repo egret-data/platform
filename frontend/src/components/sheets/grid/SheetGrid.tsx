@@ -149,7 +149,7 @@ export function SheetGrid({
   const virtualScrollProps: Record<string, unknown> = { virtualScrollRef };
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
-  const [, setTick] = useState(0);
+  const [tick, setTick] = useState(0);
   const visibleRef = useRef({ y: 0, height: 40 });
   const abortRef = useRef<AbortController | null>(null);
   const [resizing, setResizing] = useState<Record<string, number>>({});
@@ -385,9 +385,10 @@ export function SheetGrid({
   const { drawCell } = commentGrid;
   const getCellContent = useCallback(
     (item: Item): GridCell => dataGridCell(source, shown, item, zoom),
-    // A new painter needs a new function here too: the grid repaints for one, not for the other.
+    // A new painter needs a new function here too: the grid repaints for one, not for the other. So do rows that arrive (`tick`): the
+    // cells that screen readers read are written anew only then.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [shown, source, zoom, drawCell],
+    [shown, source, zoom, drawCell, tick],
   );
 
   // The total arrives after the first window on a real stack: size by the provisional count meanwhile (never 0).
