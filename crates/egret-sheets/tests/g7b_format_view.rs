@@ -636,6 +636,7 @@ async fn no_rule_text_or_value_in_logs() {
     let sub = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::DEBUG)
         .with_ansi(false)
+        .without_time()
         .with_writer(move || to.clone())
         .finish();
     let _ = tracing::subscriber::set_global_default(sub);
@@ -645,7 +646,7 @@ async fn no_rule_text_or_value_in_logs() {
         &t.f.owner_tok,
         "s1",
         None,
-        json!([[0, 0, "48151623"], [0, 1, "tiger-lily"]]),
+        json!([[0, 0, "88008135481"], [0, 1, "tiger-lily"]]),
     )
     .await;
     let text = json!({ "kind": "text", "op": "equals", "value": "tiger-lily" });
@@ -653,9 +654,14 @@ async fn no_rule_text_or_value_in_logs() {
         &t,
         "s1",
         vec![
-            rule("a", range(0, 0, 0, 0), gt("48151622"), "#000001"),
+            rule("a", range(0, 0, 0, 0), gt("88008135480"), "#000001"),
             rule("b", range(0, 1, 0, 1), text, "#000002"),
-            rule("c", range(0, 0, 0, 1), formula("=1/0>31337777"), "#000003"),
+            rule(
+                "c",
+                range(0, 0, 0, 1),
+                formula("=1/0>99313377770"),
+                "#000003",
+            ),
         ],
     )
     .await;
@@ -666,7 +672,8 @@ async fn no_rule_text_or_value_in_logs() {
     assert!(log.contains("the log is read") || before > 0);
     let log = &log[before.saturating_sub(1)..];
     // SQL text of the metadata store is logged by sqlx; bound values are not.
-    for secret in ["4815162", "tiger-lily", "31337777"] {
+    // Ten digits and more: how long a statement took has as many as it likes, but not these.
+    for secret in ["8800813548", "tiger-lily", "99313377770"] {
         assert!(!log.contains(secret), "{secret} is logged");
     }
 }

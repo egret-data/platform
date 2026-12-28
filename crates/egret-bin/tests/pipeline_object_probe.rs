@@ -22,7 +22,7 @@ use uuid::Uuid;
 /// The platform's own bucket; its `query-results/`, `apps/` and `workflow/` are egret's.
 const PLATFORM: &str = "egret-platform-bucket";
 /// A message a real store may put in an error: it must never come out of the probe.
-const LEAK: &str = "bucket egret-secret-bucket at https://s3.internal.example:9000 denied";
+const LEAK: &str = "bucket egret-secret-bucket at https://s3.internal.example:59413 denied";
 
 #[derive(Default)]
 struct Store {
@@ -163,7 +163,7 @@ async fn connection(
     let (id,): (Uuid,) = sqlx::query_as(
         "INSERT INTO storage.storage_connections \
            (name, provider, region, bucket, key_prefix, access_key, secret_ref, path_style, endpoint) \
-         VALUES ($1, 's3', 'us-east-1', $2, $3, 'AK', $4, true, 'https://s3.internal.example:9000') \
+         VALUES ($1, 's3', 'us-east-1', $2, $3, 'AK', $4, true, 'https://s3.internal.example:59413') \
          RETURNING id",
     )
     .bind(name)
@@ -502,6 +502,7 @@ async fn a_store_that_fails_is_unavailable_and_nothing_it_said_comes_out() {
     let _guard = tracing::subscriber::set_default(
         tracing_subscriber::fmt()
             .with_writer(cap.clone())
+            .without_time()
             // Everything egret logs; not sqlx's own statement text and timings.
             .with_env_filter("trace,sqlx=off")
             .finish(),
@@ -521,7 +522,7 @@ async fn a_store_that_fails_is_unavailable_and_nothing_it_said_comes_out() {
     for secret in [
         "egret-secret-bucket",
         "s3.internal.example",
-        "9000",
+        "59413",
         "x/y.csv",
         "denied",
     ] {
