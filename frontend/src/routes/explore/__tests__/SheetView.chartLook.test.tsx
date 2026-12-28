@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SheetObject, SheetTab, WorkbookDoc } from "@/api/generated/model";
 import type { ChartObjectDoc } from "@/components/sheets/objects/chart/chartOps";
@@ -145,6 +145,67 @@ describe("a chart's own sheet, and the sheet each person has open", () => {
 });
 
 describe("the panel of the conditional formats", () => {
+  const rulesPanel = () => document.querySelector<HTMLElement>("[data-name='side-panel']");
+  const openRules = async (u: ReturnType<typeof user>) => {
+    await u.click(screen.getByRole("menuitem", { name: "Format" }));
+    await u.click(await screen.findByRole("menuitemcheckbox", { name: "Conditional formatting" }).catch(() => screen.getByRole("menuitem", { name: "Conditional formatting" })));
+    await waitFor(() => expect(document.querySelector("[data-name='cond-host'] [data-name='cond-panel']")).not.toBeNull());
+  };
+  const goToChart = async (u: ReturnType<typeof user>, name: string) => {
+    await u.click(screen.getByRole("textbox", { name: "Name box" }));
+    await u.keyboard("{Control>}a{/Control}");
+    await u.keyboard(`${name}{Enter}`);
+  };
+
+  it("a chart reached from the Name box keeps the keys while the rules panel is open", async () => {
+    const u = user();
+    await open(doc("s1", sheet("s1", "Plan", [ORDERS, chart("a"), chart("b", { anchor: { r: 10, c: 1 } })])));
+    await openRules(u);
+    expect(rulesPanel()).toBeInTheDocument();
+    expect(rulesPanel()!.querySelector("[data-name='cond-panel']")).not.toBeNull();
+    await goToChart(u, "chart a");
+    await waitFor(() => expect(document.activeElement).toBe(frame("a")));
+    expect(frame("a")!.dataset.selected).toBe("true");
+    expect(rulesPanel()!.querySelector("[data-name='cond-panel']")).not.toBeNull();
+    fireEvent.keyDown(frame("a")!, { key: "ArrowRight" });
+    await waitFor(() => expect(document.querySelector("[data-name='chart-live']")?.textContent).toBe("Moved to G10"));
+    // Tab goes on to the next chart, the rules panel still open.
+    fireEvent.keyDown(frame("a")!, { key: "Tab" });
+    expect(document.activeElement).toBe(frame("b"));
+    expect(frame("b")!.dataset.selected).toBe("true");
+    expect(rulesPanel()!.querySelector("[data-name='cond-panel']")).not.toBeNull();
+    expect(document.querySelector("[data-name='cond-host']")?.childElementCount ?? 0).toBeGreaterThan(0);
+  });
+
+  it("Escape closes one thing at a time while the rules panel is open", async () => {
+    const u = user();
+    await open(doc("s1", sheet("s1", "Plan", [ORDERS, chart("a")])));
+    await openRules(u);
+    await goToChart(u, "chart a");
+    await waitFor(() => expect(document.activeElement).toBe(frame("a")));
+    // The chart's menu closes first; the chart keeps the keys and the panel stays.
+    fireEvent.keyDown(frame("a")!, { key: "F10", shiftKey: true });
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(frame("a")));
+    expect(rulesPanel()).toBeInTheDocument();
+    // Then the chart gives the keys to the cell under its corner; the panel still stays.
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).not.toBe(frame("a")));
+    await waitFor(() => expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Name box" }).value).toBe("F10"));
+    expect(rulesPanel()!.querySelector("[data-name='cond-panel']")).not.toBeNull();
+    // Inside the panel, a list closes before the panel does.
+    await u.click(within(rulesPanel()!).getByRole("combobox", { name: "Rules for" }));
+    expect(await screen.findByRole("listbox")).toBeInTheDocument();
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    expect(rulesPanel()).toBeInTheDocument();
+    act(() => within(rulesPanel()!).getByRole("button", { name: "Close panel" }).focus());
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(rulesPanel()).toBeNull());
+  });
+
   it("says that a chart's own sheet has no rules, and has them again once the chart is back", async () => {
     const u = user();
     await open(doc("s1", sheet("s1", "Plan", [ORDERS, chart("a")])));
