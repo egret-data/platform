@@ -12,7 +12,7 @@ import { sheetDoc } from "../../grid/__tests__/fakeObjectsServer";
 import { TableObject, type TableHandle, type TableObjectProps } from "../TableObject";
 
 /** The grid's props as the table hands them over; the grid itself is the real one. */
-const grids = vi.hoisted(() => ({ last: new Map<string, Record<string, unknown>>() }));
+const grids = vi.hoisted(() => ({ last: new Map<string, Record<string, unknown>>(), visible: [] as number[] }));
 vi.mock("@glide-grid", async load => {
   const real = await load<typeof import("@glide-grid")>();
   const { createElement, forwardRef } = await import("react");
@@ -21,7 +21,12 @@ vi.mock("@glide-grid", async load => {
     DataEditor: forwardRef((props: Record<string, unknown>, ref) => {
       grids.last.set((props.columns as { id: string }[]).map(c => c.id).join(), props);
       grids.last.set("last", props);
-      return createElement(real.DataEditor as never, { ...props, ref } as never);
+      const heard = props.onVisibleRegionChanged as ((range: { y: number }, ...rest: unknown[]) => void) | undefined;
+      const onVisibleRegionChanged = (range: { y: number }, ...rest: unknown[]) => {
+        grids.visible.push(range.y);
+        heard?.(range, ...rest);
+      };
+      return createElement(real.DataEditor as never, { ...props, onVisibleRegionChanged, ref } as never);
     }),
   };
 });
@@ -44,6 +49,7 @@ beforeEach(() => {
   server = new FakeSheetsServer();
   server.installFetch(vi.stubGlobal);
   grids.last.clear();
+  grids.visible.length = 0;
   vi.stubGlobal("ResizeObserver", class {
     constructor(private readonly cb: ResizeObserverCallback) {}
     observe(target: Element) {
@@ -482,6 +488,29 @@ describe("TableObject: control, focus and zoom", () => {
     await loaded();
     act(() => ref.current!.scrollToRow(5_000_000));
     await waitFor(() => expect(sent("window").some(r => { const b = r.body as { offset: number; limit: number }; return b.offset <= 5_000_000 && b.offset + b.limit > 5_000_000; })).toBe(true));
+  });
+
+  it("a jump to a row before the first answer is kept, and the grid goes there once the rows are known", async () => {
+    server.total = 12_000_000;
+    const ref = createRef<TableHandle>();
+    const windows: (() => void)[] = [];
+    const counts: (() => void)[] = [];
+    server.windowReplyDelay = () => new Promise<void>(resolve => windows.push(resolve));
+    server.countReplyDelay = () => new Promise<void>(resolve => counts.push(resolve));
+    mount({ handleRef: ref });
+    await loaded();
+    act(() => ref.current!.scrollToRow(5_000_000));
+    const covers = (row: number) => sent("window").some(r => { const b = r.body as { offset: number; limit: number }; return b.offset <= row && b.offset + b.limit > row; });
+    await waitFor(() => expect(covers(5_000_000)).toBe(true));
+    expect(ref.current!.view().firstRow).toBeGreaterThan(4_990_000);
+    expect(grids.visible.some(y => y > 4_990_000)).toBe(false);
+    // Once the replies name the total, the grid can scroll that far; the jump is not taken away.
+    server.windowReplyDelay = null;
+    server.countReplyDelay = null;
+    await act(async () => { counts.splice(0).forEach(resolve => resolve()); windows.splice(0).forEach(resolve => resolve()); });
+    await waitFor(() => expect(grid().rows).toBe(12_000_000));
+    await waitFor(() => expect(grids.visible.some(y => y > 4_990_000)).toBe(true));
+    expect(covers(5_000_000)).toBe(true);
   });
 
   it.each([[0.5, 11, "6.5px", 50], [1, 21, "13px", 100], [2, 42, "26px", 200]])("at zoom %s: rows, font and widths are drawn scaled", async (zoom, row, font, width) => {

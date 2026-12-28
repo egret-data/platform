@@ -1,5 +1,5 @@
 import { CompactSelection, DataEditor, type DataEditorProps, type DataEditorRef, type GridSelection, type Item, type Rectangle } from "@glide-grid";
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { flushSync } from "react-dom";
 import { sourceForbiddenObject } from "@/api/sheets";
 import type { CondRule, CondSkip, EdgeDir, ObjectHeader, SheetColumnMeta } from "@/api/generated/model";
@@ -157,6 +157,7 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
   const read = source ?? EMPTY_SOURCE;
   const rows = useGridRows(read);
   const visible = useRef({ y: 0, height: Math.max(1, Math.ceil(height / rowHeight)) });
+  const pendingRow = useRef<number | null>(null);
   const reading = useRef<AbortController | null>(null);
   const request = useCallback(() => {
     if (source === null || !ready) return;
@@ -207,15 +208,31 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
 
   const [selection, setSelection] = useState<GridSelection>(NOTHING);
   useEffect(() => onSelection?.(active ? selection : null), [active, selection, onSelection]);
-  const scrollToRow = useCallback(
+  const scrollGridTo = useCallback(
     (row: number) => {
       const body = Math.max(rowHeight, height - headerHeight);
-      visible.current = { ...visible.current, y: Math.max(0, row - Math.floor(visible.current.height / 2)) };
-      request();
       virtualScrollRef.current?.scrollToVirtualPx(row * rowHeight + rowHeight / 2 - body / 2);
     },
-    [rowHeight, height, headerHeight, request],
+    [rowHeight, height, headerHeight],
   );
+  const scrollToRow = useCallback(
+    (row: number) => {
+      visible.current = { ...visible.current, y: Math.max(0, row - Math.floor(visible.current.height / 2)) };
+      request();
+      pendingRow.current = null;
+      if (rows > row) scrollGridTo(row);
+      else pendingRow.current = row;
+    },
+    [request, rows, scrollGridTo],
+  );
+  useLayoutEffect(() => {
+    const row = pendingRow.current;
+    if (row === null) return;
+    const total = read.rowCount();
+    if ((total !== null && row >= total) || rows <= row) return;
+    pendingRow.current = null;
+    scrollGridTo(row);
+  }, [read, rows, scrollGridTo]);
   const select = useCallback((row: number, col: number) => setSelection({ ...NOTHING, current: { cell: [col, row], range: { x: col, y: row, width: 1, height: 1 }, rangeStack: [] } }), []);
   const root = useRef<HTMLDivElement | null>(null);
   const focusTable = useCallback(() => (gridRef.current === null ? root.current?.focus() : gridRef.current.focus()), []);
@@ -497,6 +514,7 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
                 onGridSelectionChange={setSelection}
                 keybindings={KEYBINDINGS}
                 onVisibleRegionChanged={range => {
+                  if (pendingRow.current !== null) return;
                   visible.current = { y: range.y, height: range.height };
                   request();
                 }}
