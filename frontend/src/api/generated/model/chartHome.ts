@@ -9,7 +9,8 @@ import type { Anchor } from './anchor';
 
 /**
  * The place a chart had before it got a sheet of its own (G5). `tab` may name a sheet that was
- * deleted since.
+ * deleted since. `anchor` follows the rows and columns inserted or deleted on that sheet, like the
+ * corner of a floating chart.
  */
 export interface ChartHome {
   tab: string;

@@ -12,6 +12,7 @@ import type { BorderSide } from './borderSide';
 import type { CellAddr } from './cellAddr';
 import type { CellRange } from './cellRange';
 import type { CellSource } from './cellSource';
+import type { ChartHome } from './chartHome';
 import type { ChartPx } from './chartPx';
 import type { ClearWhat } from './clearWhat';
 import type { CommentAttachItem } from './commentAttachItem';
@@ -183,6 +184,7 @@ export type CellOp = {
      * @nullable
      */
   index?: number | null;
+  home?: null | ChartHome;
   op: 'object_move';
 } | {
   /** @nullable */

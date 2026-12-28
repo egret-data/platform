@@ -768,7 +768,6 @@ enum OpsOutcome {
         (status = 408, description = "`body_timeout`: a body over about 1 MB took more than 2 minutes to arrive", body = ErrorBody),
         (status = 428, description = "`precondition_required`: If-Match is missing", body = ErrorBody),
         (status = 429, description = "`too_many_large_edits`: a body over about 1 MB while the caller's last one is not finished, or while the server has 2 going. It is read only after the permission, the lease and the rev are checked", body = ErrorBody),
-        (status = 501, description = "`not_implemented`, nothing is stored: `object_order`, `index` of `object_move`, and object ops on a chart that fills its sheet (save the document instead)", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)", body = ErrorBody),
     ),
 )]
@@ -818,21 +817,6 @@ pub(crate) async fn apply_ops(
     {
         return Err(domain(SheetsHttpError::DocSchema));
     }
-    crate::sheet::charts::refuse(&wb.doc, &tab, &req.ops).map_err(|r| {
-        use crate::sheet::charts::Refused;
-        domain(match r {
-            Refused::NotBuilt => SheetsHttpError::NotImplemented,
-            Refused::Overlap {
-                index,
-                object,
-                reason,
-            } => SheetsHttpError::ObjectOverlap {
-                index,
-                object: Some(object),
-                reason,
-            },
-        })
-    })?;
     let mut forget = BTreeSet::new();
     let ruled = precheck_sources(&st, &ctx, &wb.doc, &mut req.ops, &mut forget).await?;
     let paste_allowed = ws_settings.paste_allowed();
@@ -1137,21 +1121,33 @@ pub(crate) async fn apply_ops(
             .map_err(|e| domain(SheetsHttpError::Validation(e)))?;
     }
     let new: Vec<NewContent> = contents.into_iter().map(|(_, c)| c).collect();
-    // S5 B6: the threads move in the same transaction; their undo ends the inverse.
-    let (saved, rewrote, attach) = store::update_contents_placed(
-        &st.db,
-        ctx.workspace_id,
-        id,
-        &guard,
-        &doc,
-        expected,
-        &new,
-        ops::moves_layout(&req.ops),
-        cond.changed(),
-        &req.ops,
-        &tab,
-    )
-    .await?;
+    // Objects that already have the place they are sent to (G5): nothing to save, no new version.
+    let orders = |op: &CellOp| matches!(op, CellOp::ObjectOrder { .. });
+    let unchanged = inverse.is_empty() && req.ops.iter().all(orders);
+    let (saved, rewrote, attach) = if unchanged {
+        let (check, row) = lease::peek(&st.db, wb.id, &guard).await?;
+        if !check.accepts() {
+            let lost = check == LeaseCheck::Lost;
+            return Err(lease_refused(&st, &ctx, id, row, lost).await);
+        }
+        (UpdateOutcome::Updated(wb.clone()), false, Vec::new())
+    } else {
+        // S5 B6: the threads move in the same transaction; their undo ends the inverse.
+        store::update_contents_placed(
+            &st.db,
+            ctx.workspace_id,
+            id,
+            &guard,
+            &doc,
+            expected,
+            &new,
+            ops::moves_layout(&req.ops),
+            cond.changed(),
+            &req.ops,
+            &tab,
+        )
+        .await?
+    };
     let mut inverse = inverse;
     inverse.extend(attach);
     hide_rules_put_back(&st, &ctx, &mut inverse).await;
@@ -1229,7 +1225,9 @@ pub(crate) async fn apply_ops(
             (audit::UPDATE, detail)
         }
     };
-    audit::emit(&st.audit, &ctx, action, saved.id, saved.version, detail);
+    if !unchanged {
+        audit::emit(&st.audit, &ctx, action, saved.id, saved.version, detail);
+    }
     let from_pivots = pivot_pastes
         .iter()
         .map(|p| (p.tab.as_str(), p.pivot.as_str(), p.cells));

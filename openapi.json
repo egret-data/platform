@@ -28247,16 +28247,6 @@
               }
             }
           },
-          "501": {
-            "description": "`not_implemented`, nothing is stored: `object_order`, `index` of `object_move`, and object ops on a chart that fills its sheet (save the document instead)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
           "503": {
             "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)",
             "content": {
@@ -90263,7 +90253,7 @@
           },
           {
             "type": "object",
-            "description": "Move an object to `anchor`, optionally to another sheet `to_tab`. `tab` names where it\nis now. `index` is its new place in the target sheet's `objects` (G5; clamped to the end),\nleft out: the end of another sheet, or the place it has. The inverse is `object_move` back,\nwith the old `index` after a move to another sheet. `index` is 501 `not_implemented` for\nnow.",
+            "description": "Move an object to `anchor`, optionally to another sheet `to_tab`. `tab` names where it\nis now. `index` is its new place in the target sheet's `objects` (G5; clamped to the end),\nleft out: the end of another sheet, or the place it has. The inverse is `object_move` back,\nwith the old `index` after a move to another sheet.\n`home` is the new way back of a chart that fills its sheet and has one; anything else is 400\n`invalid_op`. The inverse of inserted or deleted rows and columns holds it when undoing them\nalone would not bring the old `home` back.",
             "required": [
               "id",
               "anchor",
@@ -90300,6 +90290,16 @@
                 "format": "int32",
                 "minimum": 0
               },
+              "home": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ChartHome"
+                  }
+                ]
+              },
               "op": {
                 "type": "string",
                 "enum": [
@@ -90310,7 +90310,7 @@
           },
           {
             "type": "object",
-            "description": "Put an object at `index` of its sheet's `objects`, the stacking order (G5): 0 is the\nbottom, past the end is the top. The inverse is `object_order` to the old index. 501\n`not_implemented` for now.",
+            "description": "Put an object at `index` of its sheet's `objects`, the stacking order (G5): 0 is the\nbottom, past the end is the top. The inverse is `object_order` to the old index.",
             "required": [
               "id",
               "index",
@@ -91306,7 +91306,7 @@
       },
       "ChartHome": {
         "type": "object",
-        "description": "The place a chart had before it got a sheet of its own (G5). `tab` may name a sheet that was\ndeleted since.",
+        "description": "The place a chart had before it got a sheet of its own (G5). `tab` may name a sheet that was\ndeleted since. `anchor` follows the rows and columns inserted or deleted on that sheet, like the\ncorner of a floating chart.",
         "required": [
           "tab",
           "anchor"
