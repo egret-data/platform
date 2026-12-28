@@ -83,7 +83,9 @@
 //!    pre-commit compile; no dry run runs;
 //! 3. wait, within one deadline ([`crate::view_hold::default_hold_limit`]), for
 //!    the Trino plugins bound to the warehouse to report the new tag version
-//!    and the StarRocks plugins the new policy version. An engine type with
+//!    and the StarRocks plugins the new policy version. A Trino engine on OPA
+//!    reports nothing: the egret processes that answer it must hold the new
+//!    version (`egret_policy::opa_replicas`). An engine type with
 //!    nothing bound is not waited for; a bound one whose plugins stay silent
 //!    refuses the move at the deadline and undoes the copy;
 //! 4. forward. A non-2xx undoes exactly the rows the copy inserted; a 2xx
@@ -1893,7 +1895,7 @@ impl TableHook {
             Ok(()) => Ok(()),
             Err(WaitError::Timeout { waiting_on }) => Err(Refusal(format!(
                 "engines did not confirm the {} within {} s: {}; check that the engines are \
-                 running and polling egret's Ranger endpoint, then retry. Nothing was renamed.",
+                 running and that egret serves them their rules, then retry. Nothing was renamed.",
                 if copied.inserted.is_empty() && !copied.copies.iter().all(follow::Copies::is_empty)
                 {
                     "copied restrictions"

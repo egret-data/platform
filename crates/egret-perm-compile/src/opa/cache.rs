@@ -78,6 +78,7 @@ use std::sync::{Arc, RwLock};
 use egret_perm::CompileError;
 use egret_perm_eval::{Snapshot, SnapshotInput};
 use egret_perm_ir::statement::Statement;
+use egret_policy::opa_replicas::{COUNTS_FOR, REPORT_EVERY};
 use sqlx::PgPool;
 
 use super::build::{
@@ -220,6 +221,20 @@ impl SnapshotCache {
             .entries
             .get(&service_id)
             .and_then(|e| e.key.map(|k| (k, e.class)))
+    }
+
+    /// Every served profile and the versions its held snapshot's DATA was read
+    /// at ([`Snapshot::key`]: older than the entry's key after a splice); `None`
+    /// when no snapshot is held. What this process answers from, by profile.
+    pub fn held(&self) -> Vec<(i64, Option<(i64, i64)>)> {
+        let state = self.state.read().unwrap_or_else(|p| p.into_inner());
+        let mut out: Vec<_> = state
+            .entries
+            .iter()
+            .map(|(id, e)| (*id, e.snapshot.as_ref().map(|s| s.key())))
+            .collect();
+        out.sort_unstable();
+        out
     }
 
     /// The profile an engine is bound to, as of the last refresh; None: unknown or bound to no served profile.
@@ -688,22 +703,56 @@ async fn stored_state_refusal(
 /// resolves. A refresh that cannot list the profiles leaves the cache as it
 /// was and is retried next period; a refresh that panics is logged at `error`
 /// and the loop goes on.
+///
+/// After each refresh the process reports what it now answers from
+/// (`egret_policy::opa_replicas`), when that changed or the last report is
+/// [`REPORT_EVERY`] old; a rename waits for that report. When `shutdown`
+/// resolves the refresher stops but requests may still be answered, so the
+/// report is only shortened, not withdrawn.
 pub fn spawn_snapshot_refresher(
     cache: Arc<SnapshotCache>,
     pool: PgPool,
     period: std::time::Duration,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> tokio::task::JoinHandle<()> {
-    spawn_ticker(period, shutdown, move || {
+    let replica = uuid::Uuid::new_v4();
+    let reported: Arc<tokio::sync::Mutex<Option<Reported>>> = Arc::default();
+    let at_stop = pool.clone();
+    let ticker = spawn_ticker(period, shutdown, move || {
         let cache = Arc::clone(&cache);
         let pool = pool.clone();
+        let reported = Arc::clone(&reported);
         async move {
             if let Err(e) = cache.refresh_once(&pool).await {
                 tracing::warn!(error = %e, "OPA snapshot refresh failed");
+                return;
             }
+            let mut reported = reported.lock().await;
+            let held = cache.held();
+            let fresh = reported
+                .as_ref()
+                .is_some_and(|(was, at)| *was == held && at.elapsed() < REPORT_EVERY);
+            if fresh || (held.is_empty() && reported.is_none()) {
+                return;
+            }
+            let at = std::time::Instant::now();
+            match egret_policy::report_opa_replica(&pool, replica, &held, COUNTS_FOR).await {
+                Ok(()) => *reported = Some((held, at)),
+                Err(e) => tracing::warn!(error = %e,
+                    "could not report which rules this process answers OPA from; retrying"),
+            }
+        }
+    });
+    tokio::spawn(async move {
+        let _ = ticker.await;
+        if let Err(e) = egret_policy::opa_replica_stops(&at_stop, replica).await {
+            tracing::warn!(error = %e, "could not report that this process stops answering OPA");
         }
     })
 }
+
+/// What was last reported, and when.
+type Reported = (Vec<(i64, Option<(i64, i64)>)>, std::time::Instant);
 
 /// Runs `tick()` every `period` (the first at once) until `shutdown`
 /// resolves. Each tick runs as its own task and is awaited, so a panic in it
