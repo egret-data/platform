@@ -32,7 +32,9 @@ export function SourcePicker({ tabs, source, writable, onChange }: SourcePickerP
   const rangeSheet = pendingSheet ?? (exists && current.kind === "range" ? current.key : null);
   const savedRange = "range" in source && pendingSheet === null ? source.range : null;
 
-  const savedText = savedRange ? formatA1Range(savedRange.range) : "";
+  // Cells that were deleted have no address: the field is empty, and the old one may be typed again.
+  const gone = savedRange?.gone === true;
+  const savedText = savedRange && !gone ? formatA1Range(savedRange.range) : "";
 
   const data = tabs.filter(t => tabKind(t) === "data");
   const pivots = tabs.filter(t => tabKind(t) === "pivot");
@@ -86,7 +88,7 @@ export function SourcePicker({ tabs, source, writable, onChange }: SourcePickerP
         <RangeFields
           key={`${rangeSheet}:${savedText}:${pendingSheet ?? ""}`}
           savedText={savedText}
-          headers={savedRange === null ? null : (savedRange.headers ?? true)}
+          headers={savedRange === null || gone ? null : (savedRange.headers ?? true)}
           onRange={range => {
             setPendingSheet(null);
             onChange({ range: { tab: rangeSheet, range, headers: savedRange?.headers ?? true } });

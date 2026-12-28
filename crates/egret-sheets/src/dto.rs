@@ -761,6 +761,11 @@ pub struct RangeSource {
     #[serde(default = "default_true")]
     #[schema(default = true)]
     pub headers: bool,
+    /// The cells were deleted, or others were pasted over all of them: what a formula shows as
+    /// `#REF!`. `tab` and `range` say where they were; a run answers 400 `viz_source_missing`
+    /// until another source is picked. Set by the server; left out when `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
 }
 
 fn default_true() -> bool {
