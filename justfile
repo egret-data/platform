@@ -95,6 +95,22 @@ demo-sheets-e2e-api:
 demo-sheets-e2e-teardown:
     ./deploy/demo/sheets-e2e/teardown.sh
 
+# Sheets browser tests (E2E ONLY): own stack with a Trino that masks and filters, four people, one workbook (deploy/sheets-e2e/README.md)
+sheets-e2e-start:
+    ./deploy/sheets-e2e/start.sh
+
+# The browser tests of that stack: four people, tables, pivots, formulas, extracts, comments, files, two browsers at once
+sheets-e2e-test *args:
+    ./deploy/sheets-e2e/test.sh {{args}}
+
+# After the tests: no value of the seeded table in the audit log or the server log
+sheets-e2e-no-values:
+    ./deploy/sheets-e2e/check-no-values.sh
+
+# Remove the whole Sheets e2e stack, volumes included (idempotent)
+sheets-e2e-stop:
+    ./deploy/sheets-e2e/stop.sh
+
 # Follow the demo's logs (optionally one service: just demo-logs egret)
 demo-logs service="":
     {{demo_dbt_compose}} logs -f {{service}}
