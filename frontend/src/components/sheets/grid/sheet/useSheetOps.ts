@@ -885,6 +885,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
         optionsRef.current.onReply?.(response);
         if (batch.kind === "edit") steps.current = pushStep(steps.current, { kind: "cells", undo: response.inverse, redo: ops });
         else crossOver(batch.kind, ops, response.inverse);
+        source.applyLayout(ops);
         if (merged.reload) {
           source.clearPending();
           if (source.canRead) {
@@ -896,10 +897,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
               return;
             }
           } else void reopen();
-        } else {
-          source.applyLayout(ops);
-          if (queue.current.length === 0) source.clearPending();
-        }
+        } else if (queue.current.length === 0) source.clearPending();
         countPending();
         if (batch.kind === "edit") batch.ask?.resolve();
       }
