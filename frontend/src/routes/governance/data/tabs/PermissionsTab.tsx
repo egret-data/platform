@@ -25,6 +25,7 @@ import { HandWrittenPointer, LABELLED_ACTIONS_CELL, Section, TabError } from "@/
 import { HandWrittenSection } from "@/routes/governance/handwritten/HandWrittenSection";
 import { TERM } from "@/routes/governance/glossary";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { reportOlderVersions } from "@/components/access/reportOlderVersions";
 
 /**
  * What a viewer without `policy:read` reads instead of the grants. Also this
@@ -106,7 +107,8 @@ function Grants({
   const [deleting, setDeleting] = useState<GrantView | null>(null);
   const deleteGrant = usePermDeleteGrant({
     mutation: {
-      onSuccess: () => {
+      onSuccess: (answer) => {
+        reportOlderVersions(answer);
         void queryClient.invalidateQueries({ queryKey: getPermListGrantsQueryKey() });
         toast.success("Grant deleted.");
       },

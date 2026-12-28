@@ -52,6 +52,7 @@ function SelectContent({
   className,
   children,
   position = "popper",
+  onCloseAutoFocus,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Content>) {
   return (
@@ -65,6 +66,13 @@ function SelectContent({
           className,
         )}
         position={position}
+        // Radix gives the focus back to the select with a timer. A page that is busy hears the next press before its timers: whoever
+        // went on to another field by then keeps the focus, or what they type next would go to the select.
+        onCloseAutoFocus={event => {
+          onCloseAutoFocus?.(event);
+          const active = document.activeElement;
+          if (active instanceof HTMLElement && active.tabIndex >= 0) event.preventDefault();
+        }}
         {...props}
       >
         <SelectScrollUpButton />

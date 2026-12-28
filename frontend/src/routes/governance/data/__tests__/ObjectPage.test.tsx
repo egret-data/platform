@@ -1420,10 +1420,39 @@ describe("MasksFiltersTab", () => {
     // Enforcement reads (`GET /perm/rules/enforcement`) follow the list; this test is about the writes and the list.
     expect(permCalls.map((c) => c.call).filter((c) => c !== "GET /perm/rules/enforcement")).toEqual([
       "GET /perm/rules",
+      // What older versions would lose, read when the confirm opens.
+      "GET /perm/rules/us_only/effect",
       "DELETE /perm/rules/us_only",
       "GET /perm/rules",
     ]);
     expect(toast.success).toHaveBeenCalledWith("Rule us_only deleted.");
+  });
+
+  it("lists the older versions that lose the mask before it is deleted", async () => {
+    serveData(fixture({ rules: ok([R.tableFilter]), ruleEffect: ok({ olderVersions: {
+  checked: true,
+  total: 1,
+  columns: [
+    {
+      catalog: "wh",
+      schema: "sales",
+      table: "orders",
+      column: "email",
+      snapshots: 3,
+      newestSnapshotAt: "2026-12-20T10:00:00Z",
+      current_name: "email_address",
+      same_column_now: true,
+      named_in_expression: false,
+    },
+  ],
+} }) }));
+    const user = userEvent.setup();
+    renderPage("/governance/data/ice/sales/orders?tab=masks", EDITOR);
+    await user.click(await within(panel()).findByRole("button", { name: "Delete us_only" }));
+    const dialog = await screen.findByRole("alertdialog");
+
+    const notice = await within(dialog).findByRole("group", { name: "Older versions" });
+    expect(notice).toHaveTextContent("wh.sales.orders.email: 3 kept snapshots");
   });
 
   it("says how far a pattern rule reaches before deleting it", async () => {

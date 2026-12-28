@@ -12,7 +12,19 @@ import { X } from "lucide-react";
 import { toast } from "sonner";
 import { errorText } from "@/lib/errorText";
 
+import type { OlderVersionColumn } from "@/api/generated/model";
+import { OlderVersionsNotice } from "@/components/access/OlderVersionsNotice";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -167,21 +179,45 @@ export function CatalogTagEditor({ warehouseId, schema, table, column }: Resourc
   const resourceTagsQ = useResourceTags(warehouseId, schema, table);
   const catalogQ = useTags();
   const unassign = useUnassignResourceTag(warehouseId);
+  // The tag whose removal is asked about first: kept snapshots still have the column under this name.
+  const [asking, setAsking] = useState<{ tag: Tag; older: OlderVersionColumn } | null>(null);
 
   if (resourceTagsQ.isLoading || catalogQ.isLoading) {
     return <p className="text-sm text-muted-foreground">…</p>;
   }
 
   const key = column ?? "";
-  const tags = (resourceTagsQ.data ?? [])
-    .filter((a) => (a.column ?? "") === key)
-    .map((a) => a.tag);
+  const attached = (resourceTagsQ.data ?? []).filter((a) => (a.column ?? "") === key);
+  const tags = attached.map((a) => a.tag);
+  const remove = (tagId: string) => unassign.mutate({ schema, table, column: key, tag_id: tagId });
   const catalog = catalogQ.data ?? [];
   const assignedIds = new Set(tags.map((t) => t.id));
   const available = catalog.filter((t) => !assignedIds.has(t.id));
 
   return (
     <div className="space-y-3">
+      <AlertDialog open={asking !== null} onOpenChange={(open) => !open && setAsking(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="break-words">{`Remove ${asking?.tag.name} from ${schema}.${table}.${key}?`}</AlertDialogTitle>
+            <AlertDialogDescription>Older versions of the table still have this column.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <OlderVersionsNotice older={asking && { checked: true, total: 1, columns: [asking.older] }} />
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => {
+                if (asking) remove(asking.tag.id);
+                setAsking(null);
+              }}
+            >
+              Remove
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <div className="flex flex-wrap items-center gap-1.5" aria-label="Assigned tags">
         {tags.length === 0 ? (
           <span className="text-sm text-muted-foreground">No tags assigned.</span>
@@ -193,7 +229,11 @@ export function CatalogTagEditor({ warehouseId, schema, table, column }: Resourc
               <button
                 type="button"
                 aria-label={`Remove ${tag.name}`}
-                onClick={() => unassign.mutate({ schema, table, column: key, tag_id: tag.id })}
+                onClick={() => {
+                  const older = attached.find((a) => a.tag.id === tag.id)?.older_version;
+                  if (older) setAsking({ tag, older });
+                  else remove(tag.id);
+                }}
                 className="ml-0.5 rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
               >
                 <X className="h-3 w-3" />

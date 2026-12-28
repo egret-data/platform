@@ -13,9 +13,10 @@ import {
 } from "@/components/ui/alert-dialog";
 import { DEFAULT_MAX_TABS } from "@/api/sheets";
 import { tabKind, validateTabName, type TabKindName } from "@/components/sheets/doc/docOps";
+import { tablesOverCells } from "@/components/sheets/doc/objects";
 import { tabStep } from "@/components/sheets/tabKeys";
 import { DownloadItems } from "@/components/sheets/export/ExportMenu";
-import type { ExportFormat } from "@/api/generated/model";
+import type { ExportFormat, SheetObject } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -41,7 +42,7 @@ const KIND_ICON: Record<TabKindName, LucideIcon> = { data: Table2, sheet: Grid3x
 
 interface TabStripProps {
   /** `kind` is spec §7.2's "data" | "sheet" | "pivot" | "chart"; a tab without one is a data tab. */
-  tabs: readonly { key: string; name: string; kind?: string }[];
+  tabs: readonly { key: string; name: string; kind?: string; objects?: readonly SheetObject[] | null }[];
   activeKey: string;
   writable: boolean;
   onSelect: (key: string) => void;
@@ -392,7 +393,7 @@ export function TabStrip({
             {onDownload !== undefined && (
               <>
                 {writable && <DropdownMenuSeparator />}
-                <DownloadItems data={tabKind(menuTab) === "chart"} onDownload={format => onDownload(menuTab.key, format)} />
+                <DownloadItems data={tabKind(menuTab) === "chart"} tables={tablesOverCells(menuTab.objects).length > 0} onDownload={format => onDownload(menuTab.key, format)} />
               </>
             )}
           </DropdownMenuContent>

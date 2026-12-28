@@ -4,7 +4,7 @@ import { WB_URL } from "@/components/sheets/grid/__tests__/fakeSheetsServer";
 import { FakeObjectsServer, sheetDoc, table } from "@/components/sheets/grid/__tests__/fakeObjectsServer";
 import { pass, renderWorkbook, stubLayout, unstubLayout, user } from "./objectsHarness";
 
-/** A connected table over a sheet's cells is not in the sheet's file: it is exported by itself, from File and from its own menu. */
+/** What the file of a sheet has of its connected tables is said before the click, and a table is exported by itself from File and from its own menu. */
 const h = vi.hoisted(() => ({ perms: new Set<string>() }));
 vi.mock("@/hooks/useWorkspaceFeatures", () => ({
   useWorkspacePermission: () => (p: string | readonly string[] | undefined) => p === undefined || (typeof p === "string" ? h.perms.has(p) : p.some(x => h.perms.has(x))),
@@ -28,6 +28,8 @@ afterEach(() => {
 
 const ORDERS = table({ size: { rows: 4, cols: 5 } });
 const ITEMS = table({ id: "o2", name: "Items", anchor: { r: 12, c: 1 }, size: { rows: 4, cols: 5 } });
+const XLSX = "All rows of its tables, on their own sheets when they are long";
+const CSV = "Tables in place; a long one may have only its first rows";
 const box = (id: string) => document.querySelector<HTMLElement>(`[data-object-id="${id}"]`)!;
 const exports = () => server.requests.filter(r => r.method === "POST" && r.path.endsWith("/export"));
 async function open(...tables: (typeof ORDERS)[]) {
@@ -73,6 +75,51 @@ describe("workbook screen: export of a table on a sheet", () => {
     await u.click(await screen.findByRole("menuitem", { name: "Download as Excel (.xlsx)" }));
     await waitFor(() => expect(exports()).toHaveLength(1));
     expect(exports()[0]!.path).toBe(`${WB_URL}/tabs/o1/export`);
+  });
+
+  it("a reader downloads a table from its own menu, with its own session", async () => {
+    const u = user();
+    await open(ORDERS, ITEMS);
+    await u.click(screen.getByRole("button", { name: "Actions for Items" }));
+    expect((await screen.findAllByRole("menuitem")).map(i => i.textContent)).toEqual(["Download as CSV", "Download as Excel (.xlsx)"]);
+    await u.click(screen.getByRole("menuitem", { name: "Download as CSV" }));
+    await waitFor(() => expect(exports()).toHaveLength(1));
+    expect(exports()[0]!.path).toBe(`${WB_URL}/tabs/o2/export`);
+    const own = (exports()[0]!.body as { session: string }).session;
+    await u.click(screen.getByRole("button", { name: "Actions for Orders" }));
+    await u.click(await screen.findByRole("menuitem", { name: "Download as CSV" }));
+    await waitFor(() => expect(exports()).toHaveLength(2));
+    expect((exports()[1]!.body as { session: string }).session).not.toBe(own);
+  });
+
+  it("File says what each format holds of the sheet's tables", async () => {
+    const u = user();
+    await open(ORDERS);
+    await u.click(screen.getByRole("menuitem", { name: "File" }));
+    expect(await screen.findByRole("menuitem", { name: "Export tab as Excel (.xlsx)" })).toHaveAccessibleDescription(XLSX);
+    expect(screen.getByRole("menuitem", { name: "Export tab as CSV" })).toHaveAccessibleDescription(CSV);
+    for (const name of ["Export selection as CSV", "Export selection as Excel (.xlsx)", "Export table “Orders” as CSV", "Export table “Orders” as Excel (.xlsx)"]) expect(screen.getByRole("menuitem", { name })).not.toHaveAccessibleDescription();
+  });
+
+  it("so does the menu of the sheet's tab", async () => {
+    const u = user();
+    await open(ORDERS);
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Plan" }) });
+    expect(await screen.findByRole("menuitem", { name: "Download as Excel (.xlsx)" })).toHaveAccessibleDescription(XLSX);
+    expect(screen.getByRole("menuitem", { name: "Download as CSV" })).toHaveAccessibleDescription(CSV);
+  });
+
+  it.each([["without tables", []], ["that a table fills", [table({ fill_sheet: true })]]])("a sheet %s says nothing of tables", async (_what, objects) => {
+    const u = user();
+    server = new FakeObjectsServer(sheetDoc(objects));
+    renderWorkbook(server);
+    await screen.findByRole("tab", { name: "Plan" });
+    await pass(200);
+    await u.click(screen.getByRole("menuitem", { name: "File" }));
+    expect(await screen.findByRole("menuitem", { name: "Export tab as CSV" })).not.toHaveAccessibleDescription();
+    await u.keyboard("{Escape}");
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Plan" }) });
+    expect(await screen.findByRole("menuitem", { name: "Download as CSV" })).not.toHaveAccessibleDescription();
   });
 
   it("without the right to export there is no such item", async () => {

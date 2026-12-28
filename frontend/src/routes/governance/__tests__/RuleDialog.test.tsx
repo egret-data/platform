@@ -1468,3 +1468,37 @@ describe("RuleDialog — a classification row filter that filters nothing on Tri
     expect(screen.getByRole("button", { name: "Create" })).toHaveAttribute("aria-disabled", "false");
   });
 });
+
+describe("RuleDialog — older versions", () => {
+  test("the preview lists the older versions that lose the restriction", async () => {
+    previewMutateAsync.mockResolvedValueOnce({
+      status: 200,
+      data: {
+        ...OK_PREVIEW_ONE.data,
+        compile: { ...OK_PREVIEW_ONE.data.compile, older_versions: {
+  checked: true,
+  total: 1,
+  columns: [
+    {
+      catalog: "wh",
+      schema: "sales",
+      table: "orders",
+      column: "email",
+      snapshots: 3,
+      newestSnapshotAt: "2026-12-20T10:00:00Z",
+      current_name: "email_address",
+      same_column_now: true,
+      named_in_expression: false,
+    },
+  ],
+} },
+      },
+    });
+    const user = userEvent.setup();
+    renderDialog({ entry: { kind: "edit", rule: { id: "r1", name: "m", kind: { type: "mask", mask_type: "MASK" }, selector: { type: "tag", key: "pii_v2" }, exempt: { include: [], exclude: [] } } } });
+
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+    const notice = await screen.findByRole("group", { name: "Older versions" });
+    expect(notice).toHaveTextContent("wh.sales.orders.email: 3 kept snapshots");
+  });
+});

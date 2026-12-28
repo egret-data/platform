@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -24,6 +24,7 @@ vi.mock("@/routes/governance/GrantDialog", async () => {
   };
 });
 
+import { toast } from "sonner";
 import * as permApi from "@/api/generated/perm/perm";
 import * as registry from "@/api/generated/control-plane-catalog-registry/control-plane-catalog-registry";
 import * as govApi from "@/api/generated/control-plane-governance/control-plane-governance";
@@ -266,6 +267,17 @@ describe("GrantPage: Edit and Delete", () => {
     await userEvent.type(within(confirm).getByRole("textbox"), "delete");
     await userEvent.click(within(confirm).getByRole("button", { name: "Delete" }));
     expect(deleteMutate).toHaveBeenCalledWith({ id: "g1" });
+  });
+
+  test("after a delete, says which older versions the answer named", async () => {
+    const warning = vi.spyOn(toast, "warning");
+    serveGrants([grant()]);
+    renderPage("g1", WRITER);
+    const options = vi.mocked(permApi.usePermDeleteGrant).mock.calls[0]?.[0];
+    const answer = { status: 200, data: { older_versions: { checked: false, total: 0, columns: [] } } };
+    options?.mutation?.onSuccess?.(answer as never, { id: "g1" }, undefined as never, undefined as never);
+
+    await waitFor(() => expect(warning).toHaveBeenCalledWith("Older versions", expect.anything()));
   });
 });
 

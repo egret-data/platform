@@ -8,8 +8,8 @@ import { EXTRACT_FORBIDDEN_WHY } from "./extractErrors";
 import { MOVE_TABLE_LABEL } from "../objects/moveActions";
 import { TABLE_OPTIONS_LABEL } from "../objects/optionsAction";
 
-/** The menu of a connected table, in its caption; a right click anywhere on the caption opens it too. */
-export function TableMenu({ name, canExport, onPick, onMove, onFill, onOptions, onPivot, onDelete, onDownload }: { name: string; canExport: boolean; onPick: (mode: ExtractMode) => void; onMove?: () => void; onFill?: () => void; onOptions?: () => void; onPivot?: () => void; onDelete?: () => void; onDownload?: (format: ExportFormat) => void }) {
+/** The menu of a connected table, in its caption; a right click anywhere on the caption opens it too. Without `onPick` (a reader, a phone) it has only the downloads. */
+export function TableMenu({ name, canExport, onPick, onMove, onFill, onOptions, onPivot, onDelete, onDownload }: { name: string; canExport: boolean; onPick?: (mode: ExtractMode) => void; onMove?: () => void; onFill?: () => void; onOptions?: () => void; onPivot?: () => void; onDelete?: () => void; onDownload?: (format: ExportFormat) => void }) {
   const why = useId();
   const [open, setOpen] = useState(false);
   /** Where a right click was, from the button's own place: the button of a wide table is off the screen. Null: opened by the button. */
@@ -57,7 +57,7 @@ export function TableMenu({ name, canExport, onPick, onMove, onFill, onOptions, 
           picked.current = false;
         }}
       >
-        {(["extract", "explode"] as const).map(mode => (
+        {onPick !== undefined && (["extract", "explode"] as const).map(mode => (
           <DropdownMenuItem
             key={mode}
             // Still in the arrow order when it is off, so everyone reaches it and hears why.
@@ -95,7 +95,7 @@ export function TableMenu({ name, canExport, onPick, onMove, onFill, onOptions, 
         )}
         {canExport && onDownload !== undefined && (
           <>
-            <DropdownMenuSeparator />
+            {onPick !== undefined && <DropdownMenuSeparator />}
             {DOWNLOAD_CHOICES.map(c => (
               <DropdownMenuItem key={c.format} onSelect={() => onDownload(c.format)}>
                 {c.label}
@@ -103,7 +103,7 @@ export function TableMenu({ name, canExport, onPick, onMove, onFill, onOptions, 
             ))}
           </>
         )}
-        {!canExport && <p id={why} className="px-2 py-1.5 text-xs text-muted-foreground">{EXTRACT_FORBIDDEN_WHY}</p>}
+        {!canExport && onPick !== undefined && <p id={why} className="px-2 py-1.5 text-xs text-muted-foreground">{EXTRACT_FORBIDDEN_WHY}</p>}
         {(onPivot ?? onFill ?? onDelete) !== undefined && <DropdownMenuSeparator />}
         {onPivot !== undefined && (
           <DropdownMenuItem

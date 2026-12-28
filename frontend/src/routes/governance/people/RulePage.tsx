@@ -25,6 +25,9 @@ import { dataBackFrom } from "@/routes/governance/data/objectPath";
 import { TERM } from "@/routes/governance/glossary";
 import { effectSentence, notEnforcedWarning, PARTLY_ENFORCED, partlyEnforcedLines } from "@/routes/governance/ruleEffect";
 import { PageContainer } from "@/components/layout/PageContainer";
+import { OlderVersionsNotice } from "@/components/access/OlderVersionsNotice";
+import { reportOlderVersions } from "@/components/access/reportOlderVersions";
+import { useRuleOlderVersions } from "@/routes/governance/useRuleOlderVersions";
 
 /** What a reader without `policy:update` reads instead of Edit and Delete. Also this module's bundle marker. */
 export const RULE_NEEDS_UPDATE = "Editing or deleting a rule needs the policy:update permission.";
@@ -100,6 +103,7 @@ function DeleteRuleDialog({ rule, open, onOpenChange, tags }: DeleteRuleProps & 
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [search] = useSearchParams();
+  const older = useRuleOlderVersions(rule.id, open);
   const deleteRule = usePermDeleteRule({
     mutation: {
       onError: (e) => toast.error(refusalMessage(e, "policy:update", "The rule could not be deleted.")),
@@ -113,12 +117,14 @@ function DeleteRuleDialog({ rule, open, onOpenChange, tags }: DeleteRuleProps & 
       confirmLabel={TERM.delete}
       description={RULE_DELETE_DESCRIPTION}
       confirmText={rule.name}
+      confirmDisabled={older.checking}
       onConfirm={() => {
         const to = ruleDeletedTo(parseRuleFrom(search.get("from")), rule, tags);
         deleteRule.mutate(
           { id: rule.id },
           {
-            onSuccess: () => {
+            onSuccess: (answer) => {
+              reportOlderVersions(answer);
               // The cached list drops the rule before the page it returns to
               // mounts, so that page never shows it while the list refetches;
               // replace, so Back does not lead to the deleted rule's page.
@@ -137,7 +143,10 @@ function DeleteRuleDialog({ rule, open, onOpenChange, tags }: DeleteRuleProps & 
           },
         );
       }}
-    />
+    >
+      {older.checking ? <p>Checking older versions…</p> : null}
+      <OlderVersionsNotice older={older.older} />
+    </ConfirmDeleteDialog>
   );
 }
 
