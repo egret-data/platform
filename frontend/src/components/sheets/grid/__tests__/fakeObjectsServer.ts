@@ -158,6 +158,8 @@ export class FakeObjectsServer extends FakeSheetsServer {
       if ((headers.get("If-Match") ?? "").replace(/"/g, "") !== String(this.rev))
         return refuse(409, "version_conflict", "The workbook changed", { current_version: this.rev, applied: write !== null && write === this.lastWrite });
       const kept = this.workbook;
+      const host = kept.doc.tabs!.find(t => t.key === route[0])!;
+      const shownBefore = (host.objects ?? []).filter(o => o.type === "pivot").map(o => ({ id: o.id, cells: this.pivotCells({ ...host, objects: [o] }) }));
       const inverse: CellOp[] = [];
       for (const op of ops) {
         const done = this.apply(op, route[0]!);
@@ -172,11 +174,18 @@ export class FakeObjectsServer extends FakeSheetsServer {
       const changed = [...new Set(ops.map(op => op.tab ?? route[0]!))];
       const open = this.workbook.doc.tabs!.find(t => t.key === route[0])!;
       const pivots = (open.objects ?? []).filter((o): o is PivotObject => o.type === "pivot");
+      // The cells of a pivot that is gone or has nothing to show are cleared by the answer, as the server does.
+      const cleared = shownBefore.filter(({ id }) => {
+        const now = pivots.find(p => p.id === id);
+        return now === undefined || this.viewOf(now).state === "empty";
+      }).flatMap(({ cells }) => cells.map((c): SheetCell => ({ ...c, i: null, v: { t: "null" }, f: null, s: 0 })));
+      // One that has its values again (an undo) brings them along.
+      const back = pivots.filter(p => this.viewOf(p).state === "ok" && shownBefore.find(b => b.id === p.id)?.cells.length === 0).flatMap(p => this.pivotCells({ ...open, objects: [p] }));
       const waits = pivots.some(p => this.viewOf(p).state === "pending");
       return {
         status: 200,
         headers: { etag: `"${this.rev}"` },
-        body: { rev: this.rev, version: this.workbook.version, changed: [], styles: [], inverse, rows: 100, cols: 26, reload: false, objects: changed.map(tab => ({ tab, objects: this.workbook.doc.tabs!.find(t => t.key === tab)!.objects ?? [] })), ...(pivots.length > 0 ? { headers: this.headersOf(open), ...(waits ? { pivots_pending: true } : {}) } : {}) },
+        body: { rev: this.rev, version: this.workbook.version, changed: [...cleared, ...back], styles: [], inverse, rows: 100, cols: 26, reload: false, objects: changed.map(tab => ({ tab, objects: this.workbook.doc.tabs!.find(t => t.key === tab)!.objects ?? [] })), ...(pivots.length > 0 ? { headers: this.headersOf(open), ...(waits ? { pivots_pending: true } : {}) } : {}) },
       };
     }
     if (method === "POST" && route[1] === "pivots" && route[2] === "run") {

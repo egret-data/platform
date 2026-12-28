@@ -689,3 +689,29 @@ describe("SheetTabGrid: an open cell draft and what takes over from it (#1355)",
     }
   });
 });
+
+describe("SheetTabGrid: what screen readers read of the cells", () => {
+  // Only a grid that has a size writes them.
+  beforeEach(() => void Object.defineProperties(HTMLElement.prototype, { clientWidth: { configurable: true, value: 900 }, clientHeight: { configurable: true, value: 400 } }));
+  afterEach(() => ["clientWidth", "clientHeight"].forEach(side => Reflect.deleteProperty(HTMLElement.prototype, side)));
+
+  const read = (canvas: HTMLElement, row: number, col: number) => canvas.querySelector(`[role="row"][aria-rowindex="${row + 2}"] [role="gridcell"][aria-colindex="${col + 1}"]`)?.textContent;
+  const cells = (v: string): SheetSnapshot["cells"] => [
+    { r: 0, c: 0, i: "=1+1", v: { t: "n", v }, f: null, s: 0 },
+    { r: 1, c: 0, i: "'007", v: { t: "s", v: "007" }, f: null, s: 0 },
+  ];
+
+  it("a formula's value and a text as it shows, not what was typed", async () => {
+    const { canvas } = await mount({ ...snapshot, cells: cells("2") });
+    await vi.waitFor(() => expect(read(canvas, 0, 0)).toBe("2"));
+    expect(read(canvas, 1, 0)).toBe("007");
+  });
+
+  it("follow a change that comes from somebody else", async () => {
+    const { canvas, source } = await mount({ ...snapshot, cells: cells("2") });
+    await vi.waitFor(() => expect(read(canvas, 0, 0)).toBe("2"));
+    // As the live view and the answer to an edit bring it: into the cells there are, with no new opening of the sheet.
+    act(() => void source.merge({ rev: 2, version: 1, changed: cells("3"), styles: [], inverse: [], rows: 100, cols: 26, reload: false } as never));
+    await vi.waitFor(() => expect(read(canvas, 0, 0)).toBe("3"));
+  });
+});

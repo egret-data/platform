@@ -186,7 +186,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   const gridRef = useRef<DataEditorRef | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
-  const [, tick] = useState(0);
+  const [drawn, tick] = useState(0);
   // A selection holds a merged area whole, and its active cell is the merge's top-left.
   const [selection, setSelRaw] = useState<GridSelection>(() =>
     normaliseSelection(source.mergeLookup(), {
@@ -350,8 +350,8 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       const error = cell?.t === "e";
       return {
         kind: GridCellKind.Text,
-        // What a screen reader reads of the cell; nobody typed a pivot's cells, so theirs is what shows.
-        data: source.pivotAt(row, col) === undefined ? source.input(row, col) : paintGrid.display(row, col),
+        // What a screen reader reads of the cell: what it shows. The formula is in the formula bar.
+        data: paintGrid.display(row, col),
         displayData: text,
         allowOverlay: false,
         readonly: true,
@@ -359,7 +359,9 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         themeOverride: cellTheme(style, theme, error, zoom),
       };
     },
-    [source, theme, paintGrid, measure, zoom],
+    // `drawn`: the cells that screen readers read are written anew only for a new function.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [source, theme, paintGrid, measure, zoom, drawn],
   );
 
   // What the cells of one pass drew; `afterGrid` paints their borders, merges and planned text once the lines are down.
