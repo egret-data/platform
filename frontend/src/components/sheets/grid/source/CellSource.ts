@@ -12,6 +12,8 @@ export interface CellSource {
   ensure(offset: number, limit: number, signal?: AbortSignal): Promise<void>;
   /** Rows to size the grid by while `rowCount()` is null; a source that never counts lazily leaves it out. */
   rowEstimate?(): number;
+  /** `pending` until the count route answers; `unavailable` when it failed or timed out. */
+  countState?(): "pending" | "done" | "unavailable";
   /** Fires when the total or the estimate changes. */
   subscribeTotal?(onChange: () => void): () => void;
   subscribe(onChange: (rows: { from: number; to: number }) => void): () => void;

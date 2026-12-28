@@ -558,15 +558,52 @@ pub(super) async fn write_lines(
 /// What reading the first rows of a table found.
 enum Found {
     Refused,
-    /// Its first rows, and whether there are more than its place holds.
-    First(Vec<Vec<Value>>, bool),
+    First(First),
+}
+
+/// The first rows of a table, as much of them as its place shows.
+#[derive(Default)]
+struct First {
+    /// Empty when they do not fit in memory with those of the tables read before it.
+    rows: Vec<Vec<Value>>,
+    fits: bool,
+    /// How many there are, also when they do not fit.
+    there: u64,
+    /// The table has more than its place holds.
+    more: bool,
+}
+
+impl First {
+    /// Of `rows` those of `t` in its place, cut to their first `columns`, when `tally` has room for
+    /// them. What is cut off is given back: up to 500 wide rows of 50 tables would add up.
+    fn of(mut rows: Vec<Vec<Value>>, wanted: u64, columns: usize, tally: &mut Tally) -> Self {
+        rows.truncate(usize::try_from(wanted).unwrap_or(usize::MAX));
+        let there = rows.len() as u64;
+        let fits = tally.takes(rows.len(), columns);
+        if fits {
+            for r in &mut rows {
+                r.truncate(columns);
+                r.shrink_to_fit();
+            }
+            rows.shrink_to_fit();
+        } else {
+            rows = Vec::new();
+        }
+        Self {
+            rows,
+            fits,
+            there,
+            more: false,
+        }
+    }
 }
 
 /// Read the first rows of every table and place them. The one that runs on is left open: when it
 /// is the only one longer than its place, and nothing stands below it.
 ///
 /// The first rows of all tables count before the rest of the one that runs on, so the row limit
-/// cuts that one and no small table goes missing for it.
+/// cuts that one and no small table goes missing for it. Each table is cut and counted as soon as it
+/// is read: when their cells are too many, those read last have no rows.
 async fn line_tables<'a>(
     st: &SheetsApiState,
     input: &JobInput,
@@ -588,7 +625,10 @@ async fn line_tables<'a>(
         let Some(read) = &t.read else { continue };
         let wanted = part.wanted(t);
         if wanted == 0 || read.columns.is_empty() {
-            found[i] = Some(Found::First(Vec::new(), false));
+            found[i] = Some(Found::First(First {
+                fits: true,
+                ..First::default()
+            }));
             continue;
         }
         let max = match (whole, free[i]) {
@@ -596,7 +636,7 @@ async fn line_tables<'a>(
             (true, false) => wanted + 1,
             (false, _) => wanted,
         };
-        let Some(mut head) = head(st, input, read, wanted.min(max - 1), max).await? else {
+        let Some(head) = head(st, input, read, wanted.min(max - 1), max).await? else {
             found[i] = Some(Found::Refused);
             continue;
         };
@@ -604,24 +644,35 @@ async fn line_tables<'a>(
         longer += usize::from(more);
         if more && free[i] && longer == 1 {
             open = Some((i, head));
-        } else {
-            head.rows.truncate(wanted as usize);
-            found[i] = Some(Found::First(head.rows, more));
+            continue;
         }
-    }
-    if longer > 1 {
-        if let Some((i, mut head)) = open.take() {
-            head.rows.truncate(part.wanted(&tables[i]) as usize);
-            found[i] = Some(Found::First(head.rows, true));
+        let mut in_place = |i: usize, head: Head, more: bool| {
+            let t = &tables[i];
+            let columns = t
+                .read
+                .as_ref()
+                .map_or(0, |read| own.columns(tables, t, read, false));
+            let first = First::of(head.rows, part.wanted(t), columns, &mut tally);
+            Some(Found::First(First { more, ..first }))
+        };
+        // Two are longer than their place: neither runs on.
+        if let Some((o, head)) = open.take_if(|_| longer > 1) {
+            found[o] = in_place(o, head, true);
         }
+        found[i] = in_place(i, head, more);
     }
     for (t, found) in tables.iter().zip(found) {
         let Some(read) = &t.read else {
             tally.name_only(t, part);
             continue;
         };
-        let (mut rows, more) = match found {
-            Some(Found::First(rows, more)) => (rows, more),
+        let First {
+            mut rows,
+            fits,
+            there,
+            more,
+        } = match found {
+            Some(Found::First(first)) => first,
             Some(Found::Refused) => {
                 tally.refuse(t, part);
                 continue;
@@ -630,15 +681,11 @@ async fn line_tables<'a>(
             None => continue,
         };
         let columns = own.columns(tables, t, read, false);
-        let there = rows.len() as u64;
-        if whole {
+        let cut = whole && tally.left < there;
+        if cut {
             rows.truncate(usize::try_from(tally.left).unwrap_or(usize::MAX));
         }
-        let cut = (rows.len() as u64) < there;
-        let fits = tally.takes(rows.len(), columns);
-        let shown = if fits { rows.len() } else { 0 };
-        rows.truncate(shown);
-        rows.iter_mut().for_each(|r| r.truncate(columns));
+        let shown = rows.len();
         let narrow = whole && columns < read.columns.len();
         let partial = whole && more || !fits || narrow;
         let told = Told {

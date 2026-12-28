@@ -89,6 +89,9 @@ pub struct SheetService {
     /// Rollout switch `sheets.doc_schema` (G2): 2 upgrades documents to schema 2 on read and
     /// save; 0 (the default here) or 1 keeps schema 1 and answers object ops 409 `doc_schema`.
     pub doc_schema: u32,
+    /// Whether `sheets.coedit = on` is taken and obeyed: [`crate::coedit::READY`]. False here, so
+    /// a test that needs co-editing says so.
+    pub coedit_ready: bool,
 }
 
 impl SheetService {
@@ -112,6 +115,7 @@ impl SheetService {
             refresh_flow: None,
             notifier: None,
             doc_schema: 1,
+            coedit_ready: crate::coedit::READY,
         }
     }
 }

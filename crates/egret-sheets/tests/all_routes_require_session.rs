@@ -203,6 +203,10 @@ const ROUTES: &[(&str, &str)] = &[
         "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/edit/requests/00000000-0000-0000-0000-000000000002/answer",
     ),
     (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/presence",
+    ),
+    (
         "GET",
         "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/stream?client=00000000-0000-0000-0000-000000000002",
     ),
@@ -268,9 +272,9 @@ const ROUTES: &[(&str, &str)] = &[
 async fn every_sheets_route_without_a_session_returns_401() {
     assert_eq!(
         ROUTES.len(),
-        64,
+        65,
         "precondition: 18 S1 operations + 4 S2 operations + 3 S3 operations + 12 S4 operations \
-         + 24 S5 operations + 1 G4 operation + 1 G6 operation + the format view of G7b"
+         + 24 S5 operations + 1 G4 operation + 1 G6 operation + the format view of G7b + the presence of co-editing"
     );
     let app = sheets_app(SheetsApiState::default());
     let mut problems = Vec::new();

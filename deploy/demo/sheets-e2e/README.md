@@ -4,6 +4,9 @@ Seed and teardown for the R5 S1 rights e2e (Task E1): one table, three users, a 
 the demo stack. The Playwright half asserts what each user sees in a shared workbook against the
 numbers below. Public demo credentials only; never run this against a real deployment.
 
+These fixtures run on the demo stack. For tests with tables, pivots, extracts, rules and comments on a stack of their
+own, see `deploy/sheets-e2e`.
+
 ## Run
 
 With the demo stack up and seeded (`just demo-up`):

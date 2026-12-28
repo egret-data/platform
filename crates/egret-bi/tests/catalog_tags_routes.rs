@@ -957,8 +957,17 @@ async fn removing_a_classification_names_the_older_versions_it_protected() {
         }
     };
     let on = |column: &str| serde_json::json!({"schema": "sales", "table": "orders", "column": column, "tag_id": tag});
-    for column in ["email", "mail", ""] {
-        send("PUT", uri.clone(), Some(on(column))).await;
+    for column in ["mail", ""] {
+        let put = send("PUT", uri.clone(), Some(on(column))).await;
+        // Classified after the rename: the older name gets it in the same write.
+        let want = match column {
+            "mail" => serde_json::json!([{
+                "code": "older_names_covered",
+                "message": "Also attached to email: older versions of sales.orders have this column under that name.",
+            }]),
+            _ => serde_json::json!([]),
+        };
+        assert_eq!(put["notices"], want, "{column}");
     }
 
     let listed = send("GET", format!("{uri}?schema=sales&table=orders"), None).await;
@@ -971,6 +980,9 @@ async fn removing_a_classification_names_the_older_versions_it_protected() {
             .unwrap()
             .clone()
     };
+    for column in ["email", "mail", ""] {
+        assert_eq!(row(column)["checked"], true, "{column}");
+    }
     let older = &row("email")["older_version"];
     assert_eq!(older["snapshots"], 2, "{older}");
     assert_eq!(older["same_column_now"], false);
@@ -986,7 +998,50 @@ async fn removing_a_classification_names_the_older_versions_it_protected() {
         gone["older_versions"],
         serde_json::json!({"checked": true, "total": 0, "columns": []})
     );
+    assert_eq!(
+        gone["older_names"],
+        serde_json::json!([{"column": "email", "outcome": "kept"}])
+    );
     let gone = send("DELETE", uri.clone(), Some(on("email"))).await;
+    assert!(gone.get("older_names").is_none(), "{gone}");
     assert_eq!(gone["older_versions"]["total"], 1);
     assert_eq!(gone["older_versions"]["columns"][0], *older);
+
+    // A new column takes the older name: it is told, and stays as it is.
+    lakekeeper_stub::set_schema(
+        &db,
+        lk,
+        t,
+        2,
+        serde_json::json!({"type": "struct", "schema-id": 2, "fields": [
+            {"id": 1, "name": "id", "type": "string", "required": false},
+            {"id": 2, "name": "mail", "type": "string", "required": false},
+            {"id": 3, "name": "email", "type": "string", "required": false},
+        ]}),
+    )
+    .await;
+    let put = send("PUT", uri.clone(), Some(on("mail"))).await;
+    assert_eq!(put["notices"][0]["code"], "older_name_in_use", "{put}");
+    assert!(put["notices"][0]["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("Not attached to email: "));
+    let listed = send("GET", format!("{uri}?schema=sales&table=orders"), None).await;
+    let columns: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["column"].as_str().unwrap())
+        .collect();
+    assert_eq!(columns, ["", "mail"]);
+
+    // A warehouse egret keeps no versions of: the list says it cannot tell,
+    // which an absent `older_version` alone does not.
+    let outside = egret_test_db::seed_warehouse(&db.pool).await;
+    let uri = format!("/control-plane/warehouses/{outside}/resource-tags");
+    send("PUT", uri.clone(), Some(on("mail"))).await;
+    let listed = send("GET", format!("{uri}?schema=sales&table=orders"), None).await;
+    assert_eq!(listed[0]["column"], "mail", "{listed}");
+    assert_eq!(listed[0]["checked"], false, "{listed}");
+    assert!(listed[0].get("older_version").is_none(), "{listed}");
 }

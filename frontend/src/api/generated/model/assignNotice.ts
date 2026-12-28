@@ -10,7 +10,10 @@
  * Something an assignment that succeeded wants its author to know.
  */
 export interface AssignNotice {
-  /** Stable, for programs: `clearance_masks_pending_table` or `clearance_on_view`. */
+  /**
+     * Stable, for programs: `clearance_masks_pending_table`, `clearance_on_view`,
+     * `older_names_covered`, `older_name_in_use` or `older_names_unknown`.
+     */
   code: string;
   /** The sentence a person reads. */
   message: string;

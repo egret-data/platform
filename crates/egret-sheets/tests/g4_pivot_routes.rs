@@ -36,12 +36,15 @@ impl std::io::Write for Lines {
     }
 }
 
+/// Everything that is logged, without the time of each line: a number that must not be there could
+/// be a fraction of a second.
 fn capture_logs() -> Lines {
     let lines = Lines::default();
     let to = lines.clone();
     let sub = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::TRACE)
         .with_ansi(false)
+        .without_time()
         .with_writer(move || to.clone())
         .finish();
     let _ = tracing::subscriber::set_global_default(sub);
@@ -71,17 +74,18 @@ fn assert_only_own(who: usize, all: &[Who], what: &str, text: &str) {
 async fn two_viewers_never_share_a_pivot() {
     let logs = capture_logs();
     let t = T::new(vec![pivot("p1", 1, 0)], vec![]).await;
-    // A sees all, B a masked label column, C one row.
+    // A sees all, B a masked label column, C one row. The numbers have ten digits: times, ids and
+    // counts in answers and logs hold shorter ones by chance.
     t.sees(
         t.f.owner,
         &[
-            ("alphaville", 700_001),
-            ("betatown", 700_002),
-            ("gammaburg", 700_004),
+            ("alphaville", 3_000_070_001),
+            ("betatown", 3_000_070_002),
+            ("gammaburg", 3_000_070_004),
         ],
     );
-    t.sees(t.f.viewer, &[("mask-xx", 1_500_003), ("mask-yy", 9)]);
-    t.sees(t.f.editor, &[("betacity", 808_808)]);
+    t.sees(t.f.viewer, &[("mask-xx", 5_000_150_003), ("mask-yy", 9)]);
+    t.sees(t.f.editor, &[("betacity", 8_080_808_808)]);
     let all = [
         Who {
             id: t.f.owner,
@@ -90,23 +94,23 @@ async fn two_viewers_never_share_a_pivot() {
                 "alphaville",
                 "betatown",
                 "gammaburg",
-                "700001",
-                "700002",
-                "700004",
-                "2100007",
+                "3000070001",
+                "3000070002",
+                "3000070004",
+                "9000210007",
             ],
             size: (5, 2),
         },
         Who {
             id: t.f.viewer,
             tok: t.f.viewer_tok.clone(),
-            secrets: vec!["mask-xx", "mask-yy", "1500003", "1500012"],
+            secrets: vec!["mask-xx", "mask-yy", "5000150003", "5000150012"],
             size: (4, 2),
         },
         Who {
             id: t.f.editor,
             tok: t.f.editor_tok.clone(),
-            secrets: vec!["betacity", "808808"],
+            secrets: vec!["betacity", "8080808808"],
             size: (3, 2),
         },
     ];
@@ -451,11 +455,11 @@ async fn open_never_waits_edits_wait_two_seconds_and_a_run_waits_for_sql() {
         "open asks the engine for no pivot"
     );
 
-    // The engine would answer after 6 s: an edit that waited much longer than 2 s has the result.
+    // The engine would answer after 4 s: an edit that waited much longer than 2 s has the result.
     let late = tokio::spawn({
         let gate = gate.clone();
         async move {
-            tokio::time::sleep(Duration::from_secs(6)).await;
+            tokio::time::sleep(Duration::from_secs(4)).await;
             gate.add_permits(10);
         }
     });

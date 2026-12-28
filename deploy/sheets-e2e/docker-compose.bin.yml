@@ -1,0 +1,9 @@
+# start.sh adds this file when SHEETS_E2E_BIN names an egret binary built on this machine: no image build.
+services:
+  egret:
+    image: ${SHEETS_E2E_BIN_IMAGE:-debian:trixie-slim}
+    build: !reset null
+    volumes:
+      - ${SHEETS_E2E_BIN:?}:/usr/local/bin/egret:ro
+      # egret's S3 client wants root certificates, and the slim image has none.
+      - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro

@@ -529,6 +529,75 @@ pub async fn plan_via(
     Ok(plan(&grants, &rules, mv))
 }
 
+/// The explicit grants and path rules of one catalog.
+pub struct CatalogRows {
+    catalog_id: Uuid,
+    grants: Vec<Grant>,
+    rules: Vec<Rule>,
+}
+
+impl CatalogRows {
+    /// Those of the registry catalog called `name`; none for an unknown name.
+    ///
+    /// # Errors
+    /// The store's error.
+    pub async fn load(
+        conn: &mut sqlx::PgConnection,
+        name: &str,
+    ) -> Result<Self, egret_perm::PermError> {
+        let id: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM registry.catalogs WHERE name = $1")
+                .bind(name)
+                .fetch_optional(&mut *conn)
+                .await?;
+        let catalog_id = id.unwrap_or_default();
+        let (grants, rules) = rows_of_catalog_via(conn, catalog_id).await?;
+        Ok(Self {
+            catalog_id,
+            grants,
+            rules,
+        })
+    }
+
+    /// Whether column `to` of the same table carries the whole restriction of
+    /// the grant or rule `id`, which names a column ([`cover`]).
+    pub fn carries(&self, id: Uuid, to: &str) -> bool {
+        let grant = self.grants.iter().find(|g| g.id == id);
+        let rule = self.rules.iter().find(|r| r.id == id);
+        let Some(row) = grant
+            .map(|g| PermRow::Grant(g.clone()))
+            .or_else(|| rule.map(|r| PermRow::Rule(r.clone())))
+        else {
+            return false;
+        };
+        let at = |column: Option<String>| Coord {
+            schema: row.scope().schema.clone().unwrap_or_default(),
+            table: row.scope().table.clone().unwrap_or_default(),
+            column,
+        };
+        let mv = Move {
+            catalog_id: self.catalog_id,
+            from: at(row.scope().column.clone()),
+            to: at(Some(to.to_string())),
+        };
+        cover(&row, &self.grants, &self.rules, &mv, &PermFollow::default()) == Cover::Full
+    }
+}
+
+/// Every explicit grant and path rule of `catalog_id`, for [`cover`].
+///
+/// # Errors
+/// The store's error.
+pub async fn rows_of_catalog_via(
+    conn: &mut sqlx::PgConnection,
+    catalog_id: Uuid,
+) -> Result<(Vec<Grant>, Vec<Rule>), egret_perm::PermError> {
+    Ok((
+        grants_of_catalog_via(conn, catalog_id).await?,
+        path_rules_of_catalog_via(conn, catalog_id).await?,
+    ))
+}
+
 /// Every explicit grant of `catalog_id`.
 async fn grants_of_catalog_via(
     conn: &mut sqlx::PgConnection,
@@ -893,7 +962,7 @@ fn folded_scope(s: &Scope) -> Scope {
 
 /// D13's equivalence key of a grant: its canonical body (as a migration
 /// hashes it) with the id cleared and the scope folded.
-fn grant_key(g: &Grant) -> String {
+pub(crate) fn grant_key(g: &Grant) -> String {
     let mut g = g.clone();
     g.id = Uuid::nil();
     g.scope = folded_scope(&g.scope);
@@ -901,7 +970,7 @@ fn grant_key(g: &Grant) -> String {
 }
 
 /// D13's equivalence key of a path rule: as [`grant_key`], the name cleared.
-fn rule_key(r: &Rule) -> String {
+pub(crate) fn rule_key(r: &Rule) -> String {
     let mut r = r.clone();
     r.id = Uuid::nil();
     r.name = String::new();

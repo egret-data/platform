@@ -314,7 +314,7 @@ export class FakeSheetsServer {
       return { status: 200, body: this.workbook, headers: this.etag() };
     }
     if (path === SETTINGS_URL && method === "GET") {
-      return this.settingsOverride ?? { status: 200, body: { max_tabs: 20, window_max_rows: this.windowMaxRows, copy_max_cells: 100000 } };
+      return this.settingsOverride ?? { status: 200, body: { max_tabs: 20, window_max_rows: this.windowMaxRows, copy_max_cells: 100000, export_max_rows: 1_000_000 } };
     }
     if (path === WB_URL && method === "PUT") {
       const input = body as { name?: string | null; doc: WorkbookDoc };

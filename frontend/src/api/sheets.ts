@@ -57,6 +57,18 @@ export function useSheetsImportMaxMb(ws: string): number {
   return typeof max === "number" && Number.isInteger(max) && max >= 1 ? max : DEFAULT_IMPORT_MAX_MB;
 }
 
+/** Rows one export may write when the workspace's settings cannot be read (the server's default). */
+export const DEFAULT_EXPORT_MAX_ROWS = 1_000_000;
+
+/** The workspace's `export_max_rows`; `DEFAULT_EXPORT_MAX_ROWS` while loading, unreadable, or from a pre-S4 server. */
+export function useSheetsExportMaxRows(ws: string): number {
+  const query = useSheetsGetSettings(ws, {
+    query: { retry: false, staleTime: 5 * 60_000, select: (r) => (r.status === 200 ? r.data.export_max_rows : null) },
+  });
+  const max = query.data;
+  return typeof max === "number" && Number.isInteger(max) && max >= 1 ? max : DEFAULT_EXPORT_MAX_ROWS;
+}
+
 /** Whether the server has refresh settings for this workbook: not on a 501 (not built) or a 503 (Sheets off). */
 export function useHasRefreshSettings(ws: string, id: string): boolean {
   const { error } = useSheetsGetRefresh<unknown, unknown>(ws, id, { query: { retry: false, refetchOnWindowFocus: false } });

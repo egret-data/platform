@@ -590,6 +590,11 @@ fn every_sheets_write_route_is_guarded_or_listed_with_a_reason() {
         ("post", "/mentions/read", "the caller's own mention marks"),
         ("put", "/settings", "workspace limits, not a workbook"),
         (
+            "post",
+            "/{id}/presence",
+            "says where the caller is; writes nothing",
+        ),
+        (
             "delete",
             "/{id}",
             "permanent delete of a trashed workbook; trash ended the lease",

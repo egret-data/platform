@@ -590,3 +590,56 @@ async fn a_session_whose_snapshot_is_gone_ends() {
         assert_eq!(v["code"], json!("session_expired"), "{tab}/{what}");
     }
 }
+
+/// A session of a dataset that was a table and now is a query of its own, naming a version that is
+/// gone: the source is not pinned any more, so opening it again would not help.
+#[tokio::test]
+async fn a_gone_version_of_a_source_that_is_not_pinned_does_not_end_the_session() {
+    let f = common::fixture_with(|st| st.sheets.doc_schema = 2).await;
+    let dataset: Uuid = sqlx::query_scalar(
+        "INSERT INTO analytics.datasets (workspace_id, database_id, name, catalog, schema_name, \
+                table_name) VALUES ($1, $2, $3, 'iceberg', 'sales', 'orders') RETURNING id",
+    )
+    .bind(
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM workspaces WHERE slug = $1")
+            .bind(&f.slug)
+            .fetch_one(&f.db.pool)
+            .await
+            .unwrap(),
+    )
+    .bind(f.database)
+    .bind(format!("ds_{}", Uuid::new_v4().simple()))
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    let source = json!({ "type": "dataset", "dataset_id": dataset });
+    let doc = json!({ "schema": 2, "active_tab": "s1", "tabs": [
+        { "key": "s1", "name": "s1", "kind": "sheet",
+          "objects": [table("own", "Own", &source, json!([]))] } ] });
+    let body = json!({ "name": format!("wb {}", Uuid::new_v4()), "doc": doc });
+    let (s, v) = f.call("POST", "", &f.owner_tok, Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let wb: Uuid = v["id"].as_str().unwrap().parse().unwrap();
+    let (s, v) = f.open(wb, "own", &f.owner_tok).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let session = v["session"].clone();
+    assert!(session.is_string(), "the table is pinned: {v}");
+    let sql = "SELECT amount, name FROM t WHERE name <> 'FOR VERSION AS OF 999'";
+    sqlx::query("UPDATE analytics.datasets SET table_name = NULL, sql = $2 WHERE id = $1")
+        .bind(dataset)
+        .bind(sql)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    *f.engine.reject_snapshot.lock().unwrap() = Some(999);
+    f.engine.clear();
+    let path = format!("/{wb}/tabs/own/window");
+    let body = json!({ "session": session, "offset": 500, "limit": 10 });
+    let (s, v) = f.call("POST", &path, &f.owner_tok, Some(body)).await;
+    assert!(
+        f.engine.sqls_as(f.owner).iter().any(|s| s.contains("999")),
+        "{s} {v}"
+    );
+    assert_ne!(s, StatusCode::GONE, "{v}");
+    assert_ne!(v["code"], json!("session_expired"), "{v}");
+}

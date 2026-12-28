@@ -15,8 +15,8 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::collab::dto::{
-    EditAnswer, EditCan, EditClient, EditGrant, EditHandover, EditHold, EditHolder, EditQuery,
-    EditRequest, EditState, EditStatus, Person,
+    EditAnswer, EditCan, EditClient, EditGrant, EditHandover, EditHold, EditHolder, EditMode,
+    EditQuery, EditRequest, EditState, EditStatus, Person,
 };
 use crate::collab::hub::DocCounters;
 use crate::collab::lease::{
@@ -92,6 +92,7 @@ pub(crate) struct EditRights {
 
 /// The parts of an `EditState` that do not depend on the receiver.
 pub(crate) struct EditFacts<'a> {
+    pub mode: EditMode,
     pub row: &'a LeaseRow,
     pub counters: DocCounters,
     pub refresh_point_at: Option<DateTime<Utc>>,
@@ -109,7 +110,12 @@ pub(crate) fn build_state(
     rights: EditRights,
     facts: &EditFacts<'_>,
 ) -> EditState {
-    let row = facts.row;
+    // Nobody holds anything in co-edit mode, whatever is left of a lease.
+    let nobody = LeaseRow::default();
+    let row = match facts.mode {
+        EditMode::Lease => facts.row,
+        EditMode::Coedit => &nobody,
+    };
     let write = rights.write;
     let holder = row
         .holder
@@ -152,6 +158,7 @@ pub(crate) fn build_state(
         None
     };
     EditState {
+        mode: facts.mode,
         status,
         holder,
         remaining_ms,
@@ -200,6 +207,7 @@ pub(crate) async fn edit_state(
         .await?
         .and_then(|p| p.point_at);
     let facts = EditFacts {
+        mode: crate::coedit::mode_of(st, ctx.workspace_id).await?,
         row,
         counters: counters_of(wb),
         refresh_point_at,
@@ -283,7 +291,21 @@ pub(crate) async fn edit_target(
         EditQuery,
     ),
     responses(
-        (status = 200, description = "The lease and document counters for this receiver", body = EditState),
+        (status = 200, description = "The lease and document counters for this receiver", body = EditState,
+         examples(
+            ("coedit" = (summary = "Edited together, for a person who can write", value = json!({
+                "mode": "coedit", "status": "free", "holder": null, "remaining_ms": null,
+                "idle_ms": null, "handover": null, "requests": [],
+                "can": { "edit": true, "take_over": false, "comment": true },
+                "rev": 4182, "version": 96, "layout_rev": 4100, "doc_rev": 4170,
+                "refresh_point_at": null, "refresh_min_ms": 250 }))),
+            ("lease" = (summary = "One editor at a time, free", value = json!({
+                "status": "free", "holder": null, "remaining_ms": null, "idle_ms": null,
+                "handover": null, "requests": [],
+                "can": { "edit": true, "take_over": false, "comment": true },
+                "rev": 7, "version": 2, "layout_rev": 1, "doc_rev": 1,
+                "refresh_point_at": null, "refresh_min_ms": 1000 }))),
+         )),
         (status = 400, description = "`invalid_input`: `client` is missing or not a UUID", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 404, description = "No such workbook, or you cannot read it", body = ErrorBody),

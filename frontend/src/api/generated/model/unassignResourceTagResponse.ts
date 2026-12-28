@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.
  * OpenAPI spec version: 0.1.0
  */
+import type { OlderName } from './olderName';
 import type { OlderVersions } from './olderVersions';
 
 /**
@@ -17,4 +18,9 @@ export interface UnassignResourceTagResponse {
      * name: time travel to them is no longer protected by the classification.
      */
   older_versions: OlderVersions;
+  /**
+     * The names older versions of the table have for the column that still
+     * carry this classification (`kept`), or `unknown`. Absent when none.
+     */
+  older_names?: OlderName[];
 }

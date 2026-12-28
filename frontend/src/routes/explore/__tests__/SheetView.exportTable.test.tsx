@@ -28,7 +28,7 @@ afterEach(() => {
 
 const ORDERS = table({ size: { rows: 4, cols: 5 } });
 const ITEMS = table({ id: "o2", name: "Items", anchor: { r: 12, c: 1 }, size: { rows: 4, cols: 5 } });
-const XLSX = "All rows of its tables, on their own sheets when they are long";
+const XLSX = "Its tables' rows up to the 1,000,000-row export limit, on their own sheets when long";
 const CSV = "Tables in place; a long one may have only its first rows";
 const box = (id: string) => document.querySelector<HTMLElement>(`[data-object-id="${id}"]`)!;
 const exports = () => server.requests.filter(r => r.method === "POST" && r.path.endsWith("/export"));
@@ -99,6 +99,22 @@ describe("workbook screen: export of a table on a sheet", () => {
     expect(await screen.findByRole("menuitem", { name: "Export tab as Excel (.xlsx)" })).toHaveAccessibleDescription(XLSX);
     expect(screen.getByRole("menuitem", { name: "Export tab as CSV" })).toHaveAccessibleDescription(CSV);
     for (const name of ["Export selection as CSV", "Export selection as Excel (.xlsx)", "Export table “Orders” as CSV", "Export table “Orders” as Excel (.xlsx)"]) expect(screen.getByRole("menuitem", { name })).not.toHaveAccessibleDescription();
+  });
+
+  it("the Excel hint names the workspace's export row limit", async () => {
+    const u = user();
+    server = new FakeObjectsServer(sheetDoc([ORDERS]));
+    server.settingsOverride = { status: 200, body: { max_tabs: 20, window_max_rows: 500, copy_max_cells: 100000, max_sheet_rows: 100000, export_max_rows: 5000, import_max_mb: 100 } };
+    renderWorkbook(server);
+    await waitFor(() => expect(box("o1").querySelector("canvas")).not.toBeNull());
+    await pass(200);
+    await u.click(screen.getByRole("menuitem", { name: "File" }));
+    expect(await screen.findByRole("menuitem", { name: "Export tab as Excel (.xlsx)" })).toHaveAccessibleDescription("Its tables' rows up to the 5,000-row export limit, on their own sheets when long");
+    expect(screen.getByRole("menuitem", { name: "Export tab as CSV" })).toHaveAccessibleDescription(CSV);
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await u.pointer({ keys: "[MouseRight]", target: screen.getByRole("tab", { name: "Plan" }) });
+    expect(await screen.findByRole("menuitem", { name: "Download as Excel (.xlsx)" })).toHaveAccessibleDescription("Its tables' rows up to the 5,000-row export limit, on their own sheets when long");
   });
 
   it("so does the menu of the sheet's tab", async () => {

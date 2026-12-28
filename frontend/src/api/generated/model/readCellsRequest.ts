@@ -14,4 +14,9 @@ export interface ReadCellsRequest {
   /** @nullable */
   session?: string | null;
   range: CellRange;
+  /**
+     * Also send `rev` and `layout`, to follow a change that moved or restyled more than cells.
+     * 501 `not_implemented` on a server that cannot do it yet.
+     */
+  layout?: boolean;
 }

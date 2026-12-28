@@ -533,6 +533,7 @@ impl egret_query_api::QueryExecPort for EngineState {
             max_rows: egret_query_api::SCHEMA_LOG_MAX,
             timeout,
         };
+        let asked = tokio::time::Instant::now();
         let res = run_bounded(&spec, &sql, &[], limits).await?;
         let at = |r: &[serde_json::Value], i: usize| r.get(i).and_then(whole_number);
         let mut log: Vec<_> = res
@@ -551,10 +552,18 @@ impl egret_query_api::QueryExecPort for EngineState {
                 let connector = build_connector(&spec);
                 let (then, now) =
                     egret_query_api::iceberg_columns_sql(catalog, schema, table, snapshot);
-                let (then, now) = tokio::try_join!(
-                    describe_bounded(connector.describe(&then, DESCRIBE_TIMEOUT)),
-                    describe_bounded(connector.describe(&now, DESCRIBE_TIMEOUT)),
-                )?;
+                // They share the log's time: a caller waits `timeout` for the whole answer.
+                let left = timeout.saturating_sub(asked.elapsed());
+                let both = async {
+                    tokio::try_join!(
+                        connector.describe(&then, left),
+                        connector.describe(&now, left),
+                    )
+                };
+                let (then, now) = tokio::time::timeout(left, both)
+                    .await
+                    .unwrap_or(Err(EngineError::Timeout))
+                    .map_err(describe_error)?;
                 newest.entries += i64::from(!same_columns(&then, &now));
             }
         }

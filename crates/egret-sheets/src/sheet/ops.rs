@@ -89,6 +89,15 @@ pub fn op_tab<'a>(op: &'a CellOp, default_tab: &'a str) -> &'a str {
         CellOp::Extract { .. } | CellOp::ExtractUpdate { .. } | CellOp::Explode { .. } => {
             return default_tab
         }
+        // On the workbook, not on a sheet.
+        CellOp::TabInsert { .. }
+        | CellOp::TabDuplicate { .. }
+        | CellOp::TabRename { .. }
+        | CellOp::TabMove { .. }
+        | CellOp::TabDelete { .. }
+        | CellOp::TabRestore { .. }
+        | CellOp::ChartOwnSheet { .. }
+        | CellOp::ChartMoveBack { .. } => return default_tab,
         CellOp::CondInsert { tab, .. }
         | CellOp::CondUpdate { tab, .. }
         | CellOp::CondDelete { tab, .. }
@@ -149,6 +158,15 @@ pub fn cells_touched(ops: &[CellOp]) -> u64 {
             | CellOp::CondMove { .. }
             | CellOp::BandSet { .. }
             | CellOp::BandDelete { .. } => 0,
+            // Whole sheets: what they hold is bounded by the filled-cell cap.
+            CellOp::TabInsert { .. }
+            | CellOp::TabDuplicate { .. }
+            | CellOp::TabRename { .. }
+            | CellOp::TabMove { .. }
+            | CellOp::TabDelete { .. }
+            | CellOp::TabRestore { .. }
+            | CellOp::ChartOwnSheet { .. }
+            | CellOp::ChartMoveBack { .. } => 0,
         })
         .sum()
 }
@@ -866,6 +884,13 @@ pub fn apply_in(
         // G6: `extract::write` applies these with the rows the route read.
         if op.reads_source() {
             return Err(invalid(index, "Extract must be the only change"));
+        }
+        // The route answers 501 before it comes here (co-editing T8 builds these).
+        if op.is_sheet_op() {
+            return Err(invalid(
+                index,
+                "Changing sheets with an op is not built yet",
+            ));
         }
         if cond_ops::is_cond_op(op) {
             undo.push(cond_ops::apply(

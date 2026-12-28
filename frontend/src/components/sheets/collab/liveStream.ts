@@ -1,4 +1,5 @@
 import { UnauthorizedError } from "@/api/client";
+import type { EditsEvent, PresenceEvent, ResyncEvent } from "@/api/generated/model";
 import type { EditState, LiveEvent, RevEvent } from "./types";
 
 export interface RawEvent {
@@ -80,6 +81,14 @@ export function parseLiveEvent(raw: RawEvent): LiveEvent | null {
     case "trashed":
     case "revoked":
       return isObject(data) ? { event: raw.event, data: {} } : null;
+    case "edits":
+      return isObject(data) && num(data.rev) && num(data.refresh_min_ms) && isObject(data.author) && typeof data.client === "string" && Array.isArray(data.steps)
+        ? { event: "edits", data: data as unknown as EditsEvent }
+        : null;
+    case "presence":
+      return isObject(data) && typeof data.client === "string" && typeof data.left === "boolean" ? { event: "presence", data: data as unknown as PresenceEvent } : null;
+    case "resync":
+      return isObject(data) && typeof data.reason === "string" ? { event: "resync", data: data as unknown as ResyncEvent } : null;
     case "bye":
       return isObject(data) && num(data.retry_ms) ? { event: "bye", data: { retry_ms: data.retry_ms } } : null;
     default:

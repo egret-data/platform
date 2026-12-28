@@ -118,6 +118,7 @@ use crate::equivalence::{
 };
 use crate::explain_wire::WirePluginVersion;
 use crate::grammar::ServiceKind;
+use crate::routes::OlderNames;
 use crate::routes::{
     artifact_via, fold_divergent, stored_coordinate_is_fold_divergent, write_grant, write_rule,
     CompileResponse, NewGrant, NewRule, PermHttpError,
@@ -1061,7 +1062,7 @@ pub(crate) async fn migrate_in_tx(
         match cands {
             Candidates::Grants(gs) => {
                 for g in gs {
-                    let out = write_grant(tx, None, new_grant(g), p)
+                    let out = write_grant(tx, None, new_grant(g), p, OlderNames::Leave)
                         .await
                         .map_err(|e| naming_the_policy(e, *policy_id, policy_name))?;
                     migrated.grant_ids.push(out.id);
@@ -1071,7 +1072,7 @@ pub(crate) async fn migrate_in_tx(
             }
             Candidates::Rules(rs) => {
                 for r in rs {
-                    let out = write_rule(tx, None, new_rule(r), p)
+                    let out = write_rule(tx, None, new_rule(r), p, OlderNames::Leave)
                         .await
                         .map_err(|e| naming_the_policy(e, *policy_id, policy_name))?;
                     migrated.rule_ids.push(out.id);

@@ -15,4 +15,18 @@ export interface ApplyOpsRequest {
   session?: string | null;
   /** @maxItems 500 */
   ops: CellOp[];
+  /**
+     * The rev the ops were made on, instead of `If-Match`, where the workbook is edited together
+     * (`EditState.mode` is `coedit`): the server moves them past every later change. Needs
+     * `client` and `X-Egret-Sheet-Write`.
+     * @minimum 1
+     */
+  base_rev?: number;
+  /** The browser tab, as in `GET …/stream`; required with `base_rev`. */
+  client?: string;
+  /**
+     * The ops take back an own write, whose rev is `base_rev`: cells that others changed since
+     * are left as they are and listed in `dropped`. Needs `base_rev`.
+     */
+  undo?: boolean;
 }

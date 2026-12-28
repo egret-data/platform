@@ -5,7 +5,7 @@ import { ArrowLeft, MessageSquare, Share2, Sheet } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
-import { isSheetsNotEnabled, sourceForbiddenObject, useHasRefreshSettings, useSheetsImportMaxMb, useSheetsMaxRows, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
+import { isSheetsNotEnabled, sourceForbiddenObject, useHasRefreshSettings, useSheetsExportMaxRows, useSheetsImportMaxMb, useSheetsMaxRows, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
 import type { Anchor, CellRange, CommentThread, EdgeDir, ExportFormat, ExportScope, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, TabSource, TabWarning, Workbook, WorkbookDoc } from "@/api/generated/model";
 import { getSheetsListVersionsQueryKey, sheetsGetWorkbook, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
@@ -1135,7 +1135,7 @@ function Workbench({
     change(t => ({ ...t, sort: reverted }), true);
     const text = unsortableText(titles.get(column) ?? column);
     // A menu or a filter being typed since then is not taken away.
-    if (attempt?.anchor != null && attempt.column === column && menuNow.current === null) {
+    if (attempt?.anchor != null && attempt.column === column && menuNow.current === null && !overlayOpen() && !isTextEntry(document.activeElement)) {
       setMenu({ id: column, ...attempt.anchor });
       setMenuNotice({ column, text });
     } else {
@@ -1177,6 +1177,7 @@ function Workbench({
   const status = editor.status;
   const writable = canWrite && status !== "readonly";
   const maxTabs = useSheetsMaxTabs(ws);
+  const exportMaxRows = useSheetsExportMaxRows(ws);
 
   // Alt+Down/Up and Ctrl+Shift+PgDn/PgUp in a grid switch tabs, as they do on the strip; a cell or formula editor keeps
   // its keys. Focus moves to the new tab's grid so the next press works too.
@@ -1699,6 +1700,7 @@ function Workbench({
     openShortcuts: () => setShortcutsOpen(true),
     openDocs: () => window.open(DOCS_URL, "_blank", "noopener,noreferrer"),
     canExport,
+    exportMaxRows,
     exportSelection,
     exportAs: (format, scope) => startExport(activeKey, format, scope),
     exportTable: overCells.length === 0 ? null : { name: tableToExport?.name ?? null, start: format => tableToExport !== undefined && exportTable(tableToExport.id, format) },
@@ -2346,6 +2348,7 @@ function Workbench({
           onNewSheetTab={() => edit(c => ({ ...c, doc: addTab(c.doc, newSheetTab(c.doc)) }))}
           onNewDataTab={() => setPicking(onSheets ? "fill" : "tab")}
           maxTabs={maxTabs}
+          exportMaxRows={exportMaxRows}
           onDownload={canExport ? (key, format) => startExport(key, format, "tab") : undefined}
         />
         {statusTable !== null ? (

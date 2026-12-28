@@ -1,0 +1,11 @@
+# start.sh adds this file when SHEETS_E2E_DIST names a built frontend/dist: no image build.
+services:
+  ui:
+    image: nginx:1.27-alpine
+    build: !reset null
+    environment:
+      NGINX_ENVSUBST_FILTER: ^APPS_
+      APPS_ORIGIN: ""
+    volumes:
+      - ${SHEETS_E2E_DIST:?}:/usr/share/nginx/html:ro
+      - ../../frontend/nginx-prod.conf:/etc/nginx/templates/default.conf.template:ro

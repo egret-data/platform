@@ -13,15 +13,21 @@ include!("opa_support/fixtures_host.rs");
 mod fixtures;
 
 use std::sync::Arc;
+use std::time::Duration;
 
+use egret_engine_mgmt_api::credential::{EngineCredentialVerifier, EngineIdentity};
 use egret_metastore::Db;
 use egret_perm::{Action, Effect, PermStore, Selector};
-use egret_perm_compile::opa::cache::{Lookup, RefreshReport, SnapshotCache};
-use egret_perm_compile::recompile_service;
+use egret_perm_compile::opa::cache::{
+    spawn_snapshot_refresher, Lookup, RefreshReport, SnapshotCache,
+};
+use egret_perm_compile::{opa_surface, recompile_service, OpaState, OPA_SURFACE_PREFIX};
 use egret_perm_eval::{Decision, Resource, Snapshot};
 use egret_policy::PolicyStore;
 use fixtures::*;
-use serde_json::json;
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use tower::ServiceExt;
 use uuid::Uuid;
 
 static SEEDED: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
@@ -399,6 +405,12 @@ async fn a_failed_build_still_drops_a_disabled_admins_all_access() {
     // Assert
     assert_eq!(listed(&report, st.profile), vec!["spliced"], "{report:?}");
     let snap = ready(&cache, st.profile);
+    // What a change of the rules waits for: the versions the held data was read at, not those the
+    // refresh saw.
+    let held = cache.held();
+    let of_profile = held.iter().find(|(id, _)| *id == st.profile);
+    assert_eq!(of_profile, Some(&(st.profile, Some(snap.key()))));
+    assert!(snap.key() < key_of(&db, st.profile).await, "{held:?}");
     let d = snap.decide("oc4_root", "CreateTable", &create);
     assert!(!is_allow(&d), "a disabled admin keeps all-access: {d:?}");
     let d = snap.decide(&st.ann, "SelectFromColumns", &ann_reads);
@@ -1081,4 +1093,499 @@ async fn the_served_snapshot_refuses_the_lineage_principal_a_public_write() {
         let d = snap.decide(&st.ann, op, &t);
         assert!(is_allow(&d), "{op} by ann through the public grant: {d:?}");
     }
+}
+
+// ---- a process whose report runs out, through the HTTP surface ----
+
+const SECRET: &str = "engine-secret";
+
+/// Knows every engine by [`SECRET`], without the database.
+struct AnyEngine;
+
+#[async_trait::async_trait]
+impl EngineCredentialVerifier for AnyEngine {
+    async fn verify(&self, id: Uuid, pw: &str) -> Result<Option<EngineIdentity>, String> {
+        Ok((pw == SECRET).then_some(EngineIdentity {
+            engine_id: id,
+            authz_service_id: None,
+        }))
+    }
+}
+
+/// A process: the real refresher over `cache`, and the routes Trino calls.
+struct Process {
+    cache: Arc<SnapshotCache>,
+    router: axum::Router,
+    stop: tokio::sync::oneshot::Sender<()>,
+    refresher: tokio::task::JoinHandle<()>,
+}
+
+const TICK: Duration = Duration::from_millis(100);
+const EVERY: Duration = Duration::from_millis(500);
+
+fn process(db: &Db, period: Duration, answers_for: Duration) -> Process {
+    let cache = Arc::new(SnapshotCache::with_report_times(EVERY, answers_for));
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let refresher = spawn_snapshot_refresher(Arc::clone(&cache), db.pool.clone(), period, async {
+        let _ = stopped.await;
+    });
+    let router = opa_surface(OpaState::new(Arc::clone(&cache), Arc::new(AnyEngine)));
+    Process {
+        cache,
+        router,
+        stop,
+        refresher,
+    }
+}
+
+impl Process {
+    async fn end(self) {
+        let _ = self.stop.send(());
+        self.refresher.await.expect("the refresher stops");
+    }
+
+    async fn post(&self, st: &Store, user: &str, route: &str, action: Value) -> (u16, Value) {
+        let body = json!({"input": {"context": {
+            "identity": {"user": user, "groups": []},
+            "softwareStack": {"trinoVersion": "483"},
+            "properties": {"egret.engine": st.engine.to_string(), "egret.secret": SECRET}},
+            "action": action}});
+        let res = self
+            .router
+            .clone()
+            .oneshot(
+                axum::http::Request::post(format!("{OPA_SURFACE_PREFIX}{route}"))
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body.to_string()))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        let status = res.status().as_u16();
+        let bytes = res.into_body().collect().await.expect("body").to_bytes();
+        (status, serde_json::from_slice(&bytes).expect("json"))
+    }
+
+    /// Whether `user` may read `lake.s.t`, asked of `/allow`.
+    async fn allows(&self, st: &Store, user: &str) -> bool {
+        let action = json!({"operation": "SelectFromColumns", "resource": {"table":
+            {"catalogName": st.lake, "schemaName": "s", "tableName": "t", "columns": ["id"]}}});
+        let (status, v) = self.post(st, user, "/allow", action).await;
+        assert_eq!(status, 200, "{v}");
+        v["result"].as_bool().expect("a boolean")
+    }
+
+    async fn row_filters(&self, st: &Store) -> (u16, Value) {
+        let action = json!({"operation": "GetRowFilters", "resource": {"table":
+            {"catalogName": st.lake, "schemaName": "s", "tableName": "t"}}});
+        self.post(st, &st.ann, "/row_filters", action).await
+    }
+
+    async fn column_mask(&self, st: &Store, column: &str) -> (u16, Value) {
+        let action = json!({"operation": "GetColumnMask", "resource": {"column":
+            {"catalogName": st.lake, "schemaName": "s", "tableName": "t",
+             "columnName": column, "columnType": "varchar"}}});
+        self.post(st, &st.ann, "/column_mask", action).await
+    }
+
+    /// Wait until `ann` is allowed, or refused.
+    async fn until(&self, st: &Store, allowed: bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while self.allows(st, &st.ann).await != allowed {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "ann never became allowed={allowed}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+/// A committed store on OPA; no cache holds it yet.
+async fn opa_store(db: &Db, prefix: &str, names: &mut Names) -> Store {
+    let st = store(db, prefix, open(), names).await;
+    set_mechanism(db, st.profile, "opa").await;
+    st
+}
+
+async fn raw(db: &Db, sql: &'static str) {
+    sqlx::query(sql)
+        .execute(&db.pool)
+        .await
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+}
+
+/// Hold `sql`'s lock until the returned transaction ends.
+async fn locked(db: &Db, sql: &'static str) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut tx = db.pool.begin().await.expect("tx");
+    sqlx::query(sql).execute(&mut *tx).await.expect("lock");
+    tx
+}
+
+const LOCK_ENGINES: &str = "LOCK TABLE engine_mgmt.engines IN ACCESS EXCLUSIVE MODE";
+const LOCK_POLICIES: &str = "LOCK TABLE policy.authz_policies IN ACCESS EXCLUSIVE MODE";
+const HIDE_ENGINES: &str = "ALTER TABLE engine_mgmt.engines RENAME TO engines_hidden";
+const SHOW_ENGINES: &str = "ALTER TABLE engine_mgmt.engines_hidden RENAME TO engines";
+const REFUSE_REPORTS: &str =
+    "ALTER TABLE policy.opa_replicas ADD CONSTRAINT no_reports CHECK (false) NOT VALID";
+const ACCEPT_REPORTS: &str = "ALTER TABLE policy.opa_replicas DROP CONSTRAINT no_reports";
+
+/// The versions reported for `profile`, one per process.
+async fn reports(db: &Db, profile: i64) -> Vec<Option<i64>> {
+    sqlx::query_scalar("SELECT policy_version FROM policy.opa_replicas WHERE service_id = $1")
+        .bind(profile)
+        .fetch_all(&db.pool)
+        .await
+        .expect("reports")
+}
+
+#[tokio::test]
+async fn a_hung_refresh_stops_the_process_answering_and_it_recovers() {
+    let _serial = SERIAL.lock().await;
+    let db = db().await;
+    let mut names = Names::default();
+    let st = opa_store(&db, "ra1", &mut names).await;
+    let p = process(&db, TICK, Duration::from_secs(3));
+    p.until(&st, true).await;
+
+    let lock = locked(&db, LOCK_ENGINES).await;
+    let hung = tokio::time::Instant::now();
+    p.until(&st, false).await;
+
+    assert!(
+        hung.elapsed() > Duration::from_secs(2),
+        "refused while its report still counted: {:?}",
+        hung.elapsed()
+    );
+    assert_eq!(
+        p.row_filters(&st).await,
+        (403, json!({"error": "no snapshot: not current"}))
+    );
+    lock.commit().await.expect("unlock");
+    p.until(&st, true).await;
+    assert_eq!(p.row_filters(&st).await, (200, json!({"result": []})));
+    p.end().await;
+}
+
+#[tokio::test]
+async fn a_process_that_cannot_list_its_profiles_stops_answering() {
+    let _serial = SERIAL.lock().await;
+    let db = db().await;
+    let mut names = Names::default();
+    let st = opa_store(&db, "ra2", &mut names).await;
+    let p = process(&db, TICK, Duration::from_secs(3));
+    p.until(&st, true).await;
+
+    raw(&db, HIDE_ENGINES).await;
+    p.until(&st, false).await;
+
+    raw(&db, SHOW_ENGINES).await;
+    p.until(&st, true).await;
+    p.end().await;
+}
+
+#[tokio::test]
+async fn a_process_whose_reports_fail_stops_answering() {
+    let _serial = SERIAL.lock().await;
+    let db = db().await;
+    let mut names = Names::default();
+    let st = opa_store(&db, "ra3", &mut names).await;
+    let p = process(&db, TICK, Duration::from_secs(3));
+    p.until(&st, true).await;
+
+    raw(&db, REFUSE_REPORTS).await;
+    p.until(&st, false).await;
+    // Refreshing alone does not bring it back.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!p.allows(&st, &st.ann).await);
+
+    raw(&db, ACCEPT_REPORTS).await;
+    p.until(&st, true).await;
+    p.end().await;
+}
+
+#[tokio::test]
+async fn a_database_slow_for_a_moment_refuses_nothing() {
+    let _serial = SERIAL.lock().await;
+    let db = db().await;
+    let mut names = Names::default();
+    let st = opa_store(&db, "ra4", &mut names).await;
+    let p = process(&db, TICK, Duration::from_secs(6));
+    p.until(&st, true).await;
+
+    for lock_sql in [
+        LOCK_ENGINES,
+        "LOCK TABLE policy.opa_replicas IN ACCESS EXCLUSIVE MODE",
+    ] {
+        let lock = locked(&db, lock_sql).await;
+        for _ in 0..50 {
+            assert!(p.allows(&st, &st.ann).await, "{lock_sql}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        lock.commit().await.expect("unlock");
+        for _ in 0..20 {
+            assert!(p.allows(&st, &st.ann).await, "after {lock_sql}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    p.end().await;
+}
+
+/// A rename that commits after a process has built a profile must find that
+/// process's row, so the row comes before the build.
+#[tokio::test]
+async fn a_process_reports_a_profile_before_it_builds_it() {
+    let _serial = SERIAL.lock().await;
+    let db = db().await;
+    let mut names = Names::default();
+    let st = opa_store(&db, "ra5", &mut names).await;
+    // The build reads the policies; the listing and the report do not.
+    let lock = locked(&db, LOCK_POLICIES).await;
+
+    let p = process(&db, TICK, Duration::from_secs(30));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while reports(&db, st.profile).await.is_empty() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no row before the build"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    assert_eq!(reports(&db, st.profile).await, vec![None]);
+    assert!(!p.allows(&st, &st.ann).await);
+    lock.commit().await.expect("unlock");
+    p.until(&st, true).await;
+    p.end().await;
+}
+
+#[tokio::test]
+async fn a_profile_is_not_served_before_its_first_report() {
+    let _serial = SERIAL.lock().await;
+    let db = db().await;
+    let mut names = Names::default();
+    let st = opa_store(&db, "ra6", &mut names).await;
+    raw(&db, REFUSE_REPORTS).await;
+
+    let p = process(&db, TICK, Duration::from_secs(30));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    assert!(!matches!(p.cache.get(st.profile), Lookup::Ready(_)));
+    assert!(!p.allows(&st, &st.ann).await);
+    raw(&db, ACCEPT_REPORTS).await;
+    p.until(&st, true).await;
+    p.end().await;
+}
+
+/// A process that stopped answering may have been renamed past. It reports,
+/// THEN reads again, and only then answers: what it answers first is current.
+#[tokio::test]
+async fn a_process_reads_again_after_its_new_report_before_it_answers() {
+    let _serial = SERIAL.lock().await;
+    let db = db().await;
+    let mut names = Names::default();
+    let st = opa_store(&db, "ra7", &mut names).await;
+    let p = process(&db, Duration::from_secs(1), Duration::from_secs(5));
+    p.until(&st, true).await;
+    raw(&db, HIDE_ENGINES).await;
+    p.until(&st, false).await;
+    // The listing works again; the report that follows waits.
+    let lock = locked(
+        &db,
+        "LOCK TABLE policy.opa_replicas IN ACCESS EXCLUSIVE MODE",
+    )
+    .await;
+    raw(&db, SHOW_ENGINES).await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    // A rule change commits meanwhile.
+    let bob = "ra7_bob".to_string();
+    let mut tx = db.pool.begin().await.expect("tx");
+    user(&mut tx, "ra7.bob", Some(&bob), &mut names).await;
+    grant(
+        &mut tx,
+        "ra7.read_bob",
+        Effect::Allow,
+        &[Action::Read],
+        scope(st.catalog, None, None, None),
+        set(&[user_ref(&bob)], &[]),
+        &mut names,
+    )
+    .await;
+    tx.commit().await.expect("commit");
+    recompile(&db, st.profile).await;
+
+    // The rebuild that change needs cannot finish yet.
+    let build = locked(&db, LOCK_POLICIES).await;
+    lock.commit().await.expect("unlock");
+    for _ in 0..50 {
+        assert!(
+            !p.allows(&st, &st.ann).await,
+            "answered from rules read before its new report"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    build.commit().await.expect("unlock");
+    p.until(&st, true).await;
+    assert!(p.allows(&st, &bob).await);
+    p.end().await;
+}
+
+/// The first refresh can hang with some profiles already built and served, so
+/// the clock starts with the first row, not with the first whole refresh.
+#[tokio::test]
+async fn a_first_refresh_that_hangs_still_runs_the_clock() {
+    let _serial = SERIAL.lock().await;
+    let db = db().await;
+    let mut names = Names::default();
+    let st = opa_store(&db, "ra8", &mut names).await;
+    let lock = locked(&db, LOCK_POLICIES).await;
+
+    let p = process(&db, TICK, Duration::from_secs(2));
+    tokio::time::sleep(Duration::from_secs(4)).await;
+
+    assert!(!reports(&db, st.profile).await.is_empty());
+    assert!(p.cache.unreported_for().is_some());
+    lock.commit().await.expect("unlock");
+    p.until(&st, true).await;
+    p.end().await;
+}
+
+/// A column that was renamed while a process did not report: its new data
+/// cannot be built, so the data it keeps still masks the old name only. The
+/// process must refuse rather than answer the new name from it.
+#[tokio::test]
+async fn a_lapse_drops_rules_older_than_what_the_process_was_renamed_past() {
+    let _serial = SERIAL.lock().await;
+    let db = db().await;
+    let mut names = Names::default();
+    let st = opa_store(&db, "ra9", &mut names).await;
+    let mut tx = db.pool.begin().await.expect("tx");
+    let masked = rule(
+        &mut tx,
+        "ra9.mask",
+        mask("MASK_NULL", None),
+        Selector::Path(scope(st.catalog, Some("s"), Some("t"), Some("salary"))),
+        set(&[], &[]),
+        &mut names,
+    )
+    .await;
+    tx.commit().await.expect("commit");
+    let p = process(&db, TICK, Duration::from_secs(3));
+    p.until(&st, true).await;
+    let (status, v) = p.column_mask(&st, "salary").await;
+    assert_eq!(
+        (status, &v["result"]["expression"]),
+        (200, &json!("NULL")),
+        "{v}"
+    );
+
+    raw(&db, REFUSE_REPORTS).await;
+    p.until(&st, false).await;
+    // The column is renamed: its rule follows. The same change leaves data
+    // that cannot be lowered.
+    let mut tx = db.pool.begin().await.expect("tx");
+    sqlx::query("UPDATE perm.rules SET column_name = 'pay' WHERE id = $1")
+        .bind(masked)
+        .execute(&mut *tx)
+        .await
+        .expect("rename");
+    grant(
+        &mut tx,
+        "ra9.bad",
+        Effect::Allow,
+        &[Action::Read],
+        scope(st.catalog, None, None, None),
+        set(&[user_ref("bad@ref")], &[]),
+        &mut names,
+    )
+    .await;
+    tx.commit().await.expect("commit");
+    bump(&db, st.profile).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while compile_error(&db, st.profile).await.is_none() {
+        assert!(tokio::time::Instant::now() < deadline, "never spliced");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    raw(&db, ACCEPT_REPORTS).await;
+    while p.cache.unreported_for().is_some() {
+        assert!(tokio::time::Instant::now() < deadline, "never reported");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let (status, v) = p.column_mask(&st, "pay").await;
+    assert_eq!(status, 403, "answered the new name from the old rules: {v}");
+    assert!(!p.allows(&st, &st.ann).await);
+    // It says it holds nothing, so a later change does not wait for it.
+    assert_eq!(
+        p.cache.held().iter().find(|(id, _)| *id == st.profile),
+        Some(&(st.profile, None))
+    );
+    p.end().await;
+}
+
+const SLOW_RECORDS: [&str; 2] = [
+    "CREATE OR REPLACE FUNCTION perm.slow_record() RETURNS trigger LANGUAGE plpgsql \
+     AS $$ BEGIN PERFORM pg_sleep(1); RETURN NEW; END $$",
+    "CREATE TRIGGER slow_record BEFORE INSERT OR UPDATE ON perm.compile_runs \
+     FOR EACH ROW EXECUTE FUNCTION perm.slow_record()",
+];
+
+/// Each build here is well inside the time a report counts for, and all of
+/// them together are not: the report is renewed between builds.
+#[tokio::test]
+async fn a_long_refresh_of_healthy_builds_refuses_nothing() {
+    let _serial = SERIAL.lock().await;
+    let db = db().await;
+    let mut names = Names::default();
+    let st = opa_store(&db, "ra10", &mut names).await;
+    let p = process(&db, TICK, Duration::from_secs(3));
+    p.until(&st, true).await;
+
+    // Five more profiles whose build records a failure, a second each.
+    for sql in SLOW_RECORDS {
+        raw(&db, sql).await;
+    }
+    let mut slow = Vec::new();
+    for prefix in ["ra10a", "ra10b", "ra10c", "ra10d", "ra10e"] {
+        let other = store(&db, prefix, open(), &mut names).await;
+        let mut tx = db.pool.begin().await.expect("tx");
+        grant(
+            &mut tx,
+            &format!("{prefix}.bad"),
+            Effect::Allow,
+            &[Action::Read],
+            scope(other.catalog, None, None, None),
+            set(&[user_ref("bad@ref")], &[]),
+            &mut names,
+        )
+        .await;
+        tx.commit().await.expect("commit");
+        slow.push(other.profile);
+    }
+    let mut tx = db.pool.begin().await.expect("tx");
+    for profile in &slow {
+        sqlx::query("UPDATE policy.authz_services SET mechanism = 'opa' WHERE id = $1")
+            .bind(profile)
+            .execute(&mut *tx)
+            .await
+            .expect("mechanism");
+    }
+    tx.commit().await.expect("commit");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let mut refused = 0;
+    loop {
+        refused += u32::from(!p.allows(&st, &st.ann).await);
+        if compile_error(&db, slow[4]).await.is_some() {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "never built");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    raw(&db, "DROP TRIGGER slow_record ON perm.compile_runs").await;
+
+    assert_eq!(refused, 0, "a healthy server refused during a long refresh");
+    p.end().await;
 }

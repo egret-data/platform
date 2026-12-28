@@ -67,6 +67,7 @@ export function makeCtx(over: Partial<ShellContext> = {}): ShellContext {
     openShortcuts: vi.fn(),
     openDocs: vi.fn(),
     canExport: false,
+    exportMaxRows: 1_000_000,
     exportSelection: null,
     exportAs: vi.fn(),
     canImport: false,

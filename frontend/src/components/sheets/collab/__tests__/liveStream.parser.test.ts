@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { createSseParser, parseLiveEvent } from "../liveStream";
 import { editState } from "./fixtures";
@@ -54,9 +55,29 @@ describe("SSE parser", () => {
     expect(parseLiveEvent({ event: "hello", data: JSON.stringify(hello), id: "1" })).toEqual({ event: "hello", data: hello });
     expect(parseLiveEvent({ event: "bye", data: '{"retry_ms":5000}', id: null })).toEqual({ event: "bye", data: { retry_ms: 5000 } });
     expect(parseLiveEvent({ event: "trashed", data: "{}", id: null })).toEqual({ event: "trashed", data: {} });
-    expect(parseLiveEvent({ event: "presence", data: "{}", id: null })).toBeNull();
+    expect(parseLiveEvent({ event: "weather", data: "{}", id: null })).toBeNull();
     expect(parseLiveEvent({ event: "rev", data: "{not json", id: null })).toBeNull();
     expect(parseLiveEvent({ event: "rev", data: '{"rev":"x"}', id: null })).toBeNull();
     expect(parseLiveEvent({ event: "hello", data: "null", id: null })).toBeNull();
+  });
+
+  it("parses the co-editing events of the API document as they are, and drops one of the wrong shape", () => {
+    const api = JSON.parse(readFileSync("../openapi.json", "utf8"));
+    const examples: Record<string, { value: string }> = api.paths["/api/v1/ws/{ws}/sheets/{id}/stream"].get.responses["200"].content["text/event-stream"].examples;
+    expect(Object.keys(examples).sort()).toEqual(["edits", "presence", "presence_left", "resync"]);
+    for (const { value } of Object.values(examples)) {
+      const [raw] = createSseParser().push(value);
+      expect(parseLiveEvent(raw!)).toEqual({ event: raw!.event, data: JSON.parse(raw!.data) });
+    }
+    for (const [event, data] of [
+      ["edits", {}],
+      ["edits", { rev: 1, author: null, client: "c", steps: [], refresh_min_ms: 250 }],
+      ["edits", { rev: 1, author: { id: "1", name: "Lan" }, client: "c", refresh_min_ms: 250 }],
+      ["presence", {}],
+      ["presence", { client: "c" }],
+      ["resync", {}],
+    ] as const) {
+      expect(parseLiveEvent({ event, data: JSON.stringify(data), id: null })).toBeNull();
+    }
   });
 });

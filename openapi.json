@@ -21986,7 +21986,7 @@
         },
         "responses": {
           "200": {
-            "description": "Tag assigned to the catalog resource (idempotent). `notices` lists what the author should know about an assignment that succeeded: `clearance_masks_pending_table` when a whole-table classification with a clearance is attached to a table a StarRocks engine serves but the catalog does not have yet (unknown, a staged create): the select deny is compiled, the column NULL masks only once the table exists, so a view over it shows the values until then; `clearance_on_view` when the name is a view in the catalog: only the select deny on its name is compiled, never column masks, so the message points at classifying the table the view reads",
+            "description": "Tag assigned to the catalog resource (idempotent). `notices` lists what the author should know about an assignment that succeeded: `clearance_masks_pending_table` when a whole-table classification with a clearance is attached to a table a StarRocks engine serves but the catalog does not have yet (unknown, a staged create): the select deny is compiled, the column NULL masks only once the table exists, so a view over it shows the values until then; `clearance_on_view` when the name is a view in the catalog: only the select deny on its name is compiled, never column masks, so the message points at classifying the table the view reads; `older_names_covered` and `older_name_in_use` when older versions of the table have the column under another name, which got the classification too or, being another column's today, did not; `older_names_unknown` when that could not be read",
             "content": {
               "application/json": {
                 "schema": {
@@ -23051,6 +23051,28 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "coedit_needs_schema_2": {
+                    "summary": "`coedit: on` while documents stay at schema 1",
+                    "value": {
+                      "error": "invalid input: Editing together needs document schema 2 (sheets.doc_schema)",
+                      "code": "invalid_input",
+                      "details": {
+                        "field": "coedit"
+                      }
+                    }
+                  },
+                  "coedit_not_available": {
+                    "summary": "`coedit: on` before the server can do it",
+                    "value": {
+                      "error": "invalid input: \"on\" is not available yet",
+                      "code": "invalid_input",
+                      "details": {
+                        "field": "coedit"
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -23347,11 +23369,21 @@
             }
           },
           "409": {
-            "description": "Stale version (`version_conflict` (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot, a merge, or filled cells; nothing is stored; `doc_schema`: while the server keeps documents at schema 1, a body whose schema differs from the stored document's (a schema-1 body would drop its objects, a schema-2 body would start them); `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
+            "description": "Stale version (`version_conflict` (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop)); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells or merged cells are the cause, message equal to `reason`): an op or object would cut across a table or pivot, a merge, or filled cells; nothing is stored; `doc_schema`: while the server keeps documents at schema 1, a body whose schema differs from the stored document's (a schema-1 body would drop its objects, a schema-2 body would start them); `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`); `coedit_active`: this workbook is edited together, where a save may change its name only (not answered yet)",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "coedit_active": {
+                    "summary": "Edited together: save changes as ops",
+                    "value": {
+                      "error": "This workbook is edited together. Reload the page to continue.",
+                      "code": "coedit_active",
+                      "details": {}
+                    }
+                  }
                 }
               }
             }
@@ -24878,6 +24910,53 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/EditState"
+                },
+                "examples": {
+                  "coedit": {
+                    "summary": "Edited together, for a person who can write",
+                    "value": {
+                      "mode": "coedit",
+                      "status": "free",
+                      "holder": null,
+                      "remaining_ms": null,
+                      "idle_ms": null,
+                      "handover": null,
+                      "requests": [],
+                      "can": {
+                        "edit": true,
+                        "take_over": false,
+                        "comment": true
+                      },
+                      "rev": 4182,
+                      "version": 96,
+                      "layout_rev": 4100,
+                      "doc_rev": 4170,
+                      "refresh_point_at": null,
+                      "refresh_min_ms": 250
+                    }
+                  },
+                  "lease": {
+                    "summary": "One editor at a time, free",
+                    "value": {
+                      "status": "free",
+                      "holder": null,
+                      "remaining_ms": null,
+                      "idle_ms": null,
+                      "handover": null,
+                      "requests": [],
+                      "can": {
+                        "edit": true,
+                        "take_over": false,
+                        "comment": true
+                      },
+                      "rev": 7,
+                      "version": 2,
+                      "layout_rev": 1,
+                      "doc_rev": 1,
+                      "refresh_point_at": null,
+                      "refresh_min_ms": 1000
+                    }
+                  }
                 }
               }
             }
@@ -27224,6 +27303,158 @@
         ]
       }
     },
+    "/api/v1/ws/{ws}/sheets/{id}/presence": {
+      "post": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Say where you are in a workbook",
+        "description": "Only where the workbook is edited together (`EditState.mode` is `coedit`). The others get it as the stream event `presence`; it is not stored. A tab that sends nothing for 30 seconds is gone. Never retry it: the next one replaces it. Needs read.",
+        "operationId": "send_presence",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PresenceRequest"
+              },
+              "example": {
+                "client": "77d1e0a4-3c52-4b8e-9f06-5a7b1c2d3e4f",
+                "tab": "s1",
+                "sel": {
+                  "r0": 6,
+                  "c0": 1,
+                  "r1": 6,
+                  "c1": 1
+                },
+                "editing": true
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Taken"
+          },
+          "400": {
+            "description": "`invalid_input`: `details.field` names it, such as a `tab` that is not there or a `sel` outside the sheet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No read access to the workbook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workbook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`coedit_off`: one person edits at a time here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "error": "Editing together is off. Reload the page to continue.",
+                  "code": "coedit_off",
+                  "details": {}
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "`not_implemented`: part of the contract, not built yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/v1/ws/{ws}/sheets/{id}/refresh": {
       "get": {
         "tags": [
@@ -27690,7 +27921,7 @@
           "sheets"
         ],
         "summary": "Live changes of a workbook",
-        "description": "Server-sent events: `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.",
+        "description": "Server-sent events: `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`; where the workbook is edited together also `edits` (an `EditsEvent`), `presence` (a `PresenceEvent`) and `resync` (a `ResyncEvent`), not sent yet. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.",
         "operationId": "open_stream",
         "parameters": [
           {
@@ -27721,6 +27952,17 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Edited together: send the `edits` after this rev first, to go on after a lost connection.\nIgnored with one editor at a time, where `hello` says everything.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
           }
         ],
         "responses": {
@@ -27730,6 +27972,24 @@
               "text/event-stream": {
                 "schema": {
                   "type": "string"
+                },
+                "examples": {
+                  "edits": {
+                    "summary": "Someone wrote: rows came, cells moved and changed",
+                    "value": "event: edits\ndata: {\"rev\":4190,\"author\":{\"id\":\"9a4c2f10-7b1e-4c7a-8f35-2d90b6e1a4c3\",\"name\":\"Lan\"},\"client\":\"77d1e0a4-3c52-4b8e-9f06-5a7b1c2d3e4f\",\"steps\":[{\"step\":\"lines\",\"tab\":\"s1\",\"axis\":\"rows\",\"at\":3,\"count\":2,\"insert\":true},{\"step\":\"moved\",\"from\":\"s1\",\"src\":{\"r0\":8,\"c0\":0,\"r1\":9,\"c1\":1},\"to\":\"s2\",\"dst\":{\"r\":0,\"c\":0}},{\"step\":\"cells\",\"tab\":\"s1\",\"ranges\":[{\"r0\":3,\"c0\":0,\"r1\":4,\"c1\":2}]},{\"step\":\"sheet\",\"tab\":\"s2\"},{\"step\":\"doc\"}],\"refresh_min_ms\":250}\n\n"
+                  },
+                  "presence": {
+                    "summary": "Someone is typing in a cell",
+                    "value": "event: presence\ndata: {\"client\":\"77d1e0a4-3c52-4b8e-9f06-5a7b1c2d3e4f\",\"user\":{\"id\":\"9a4c2f10-7b1e-4c7a-8f35-2d90b6e1a4c3\",\"name\":\"Lan\"},\"color\":3,\"tab\":\"s1\",\"sel\":{\"r0\":6,\"c0\":1,\"r1\":6,\"c1\":1},\"object\":null,\"editing\":true,\"left\":false}\n\n"
+                  },
+                  "presence_left": {
+                    "summary": "Someone left",
+                    "value": "event: presence\ndata: {\"client\":\"77d1e0a4-3c52-4b8e-9f06-5a7b1c2d3e4f\",\"user\":null,\"color\":null,\"tab\":null,\"sel\":null,\"object\":null,\"editing\":false,\"left\":true}\n\n"
+                  },
+                  "resync": {
+                    "summary": "Read the workbook again",
+                    "value": "event: resync\ndata: {\"reason\":\"restored\"}\n\n"
+                  }
                 }
               }
             }
@@ -27776,6 +28036,16 @@
           },
           "500": {
             "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "`not_implemented`: `from` where the workbook is edited together: part of the contract, not built yet",
             "content": {
               "application/json": {
                 "schema": {
@@ -28085,10 +28355,13 @@
           {
             "name": "If-Match",
             "in": "header",
-            "description": "The workbook rev from the last ETag, quoted or bare",
-            "required": true,
+            "description": "The workbook rev from the last ETag, quoted or bare. Required unless the body has `base_rev`",
+            "required": false,
             "schema": {
-              "type": "string"
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           {
@@ -28107,7 +28380,7 @@
           {
             "name": "X-Egret-Sheet-Write",
             "in": "header",
-            "description": "S5: an id the client makes up per write, to tell a repeated write from a new one. Malformed: `400 invalid_input`",
+            "description": "S5: an id the client makes up per write, to tell a repeated write from a new one. Required with `base_rev`. Malformed: `400 invalid_input`",
             "required": false,
             "schema": {
               "type": [
@@ -28123,6 +28396,48 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ApplyOpsRequest"
+              },
+              "examples": {
+                "coedit": {
+                  "summary": "Edited together: on rev 4182, without If-Match",
+                  "value": {
+                    "session": "v1.abc.def",
+                    "base_rev": 4182,
+                    "client": "0b7e3c1d-52a4-4f0e-9d3b-6a1f2c8e7d90",
+                    "ops": [
+                      {
+                        "op": "set",
+                        "r": 11,
+                        "c": 2,
+                        "input": "=SUM(A1:A9)"
+                      },
+                      {
+                        "op": "clear",
+                        "range": {
+                          "r0": 4,
+                          "c0": 0,
+                          "r1": 4,
+                          "c1": 3
+                        },
+                        "what": "all"
+                      }
+                    ]
+                  }
+                },
+                "lease": {
+                  "summary": "One editor at a time, with If-Match",
+                  "value": {
+                    "session": "v1.abc.def",
+                    "ops": [
+                      {
+                        "op": "set",
+                        "r": 0,
+                        "c": 0,
+                        "input": "42"
+                      }
+                    ]
+                  }
+                }
               }
             }
           },
@@ -28143,6 +28458,53 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApplyOpsResponse"
+                },
+                "examples": {
+                  "coedit": {
+                    "summary": "The example request, after two rows came above and one was deleted",
+                    "value": {
+                      "rev": 4190,
+                      "version": 96,
+                      "changed": [
+                        {
+                          "r": 13,
+                          "c": 2,
+                          "i": "=SUM(A1:A11)",
+                          "v": {
+                            "t": "n",
+                            "v": "42"
+                          },
+                          "f": null,
+                          "s": 0
+                        }
+                      ],
+                      "styles": [],
+                      "inverse": [
+                        {
+                          "op": "set",
+                          "tab": "s1",
+                          "r": 13,
+                          "c": 2,
+                          "input": ""
+                        }
+                      ],
+                      "rows": 40,
+                      "cols": 6,
+                      "reload": false,
+                      "dropped": [
+                        {
+                          "index": 1,
+                          "cells": 4,
+                          "reason": "deleted",
+                          "by": {
+                            "id": "9a4c2f10-7b1e-4c7a-8f35-2d90b6e1a4c3",
+                            "name": "Lan"
+                          }
+                        }
+                      ],
+                      "rebased": true
+                    }
+                  }
                 }
               }
             }
@@ -28198,11 +28560,56 @@
             }
           },
           "409": {
-            "description": "`extract_review_changed`: what the extract's preview showed is no longer true; `extract_target_not_empty` (`details.range`); `extract_source_gone`: the linked table is no longer in the workbook. `version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells, merged cells or other alternating colours are the cause, message equal to `reason`): an op or object would cut across a table or pivot (`That would overlap the pivot \"Pivot 1\" (A1:F40). Move the pivot or pick another place.`), a chart that fills its sheet, a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`)",
+            "description": "`extract_review_changed`: what the extract's preview showed is no longer true; `extract_target_not_empty` (`details.range`); `extract_source_gone`: the linked table is no longer in the workbook. `version_conflict`: the workbook changed since it was read (`details.current_version`; `details.applied`: true when this request's `X-Egret-Sheet-Write` was the last accepted write and it was yours, so a retry can stop); `object_overlap` (one body for every cause: `details {index, object, reason}`, `object` null when filled cells, merged cells or other alternating colours are the cause, message equal to `reason`): an op or object would cut across a table or pivot (`That would overlap the pivot \"Pivot 1\" (A1:F40). Move the pivot or pick another place.`), a chart that fills its sheet, a merge, or filled cells; nothing is stored; `doc_schema`: an object op on a schema-1 document while the server keeps documents at schema 1 (`Objects are not enabled on this server yet`); a stored schema-2 document keeps taking object ops at switch 1; `edit_locked`: someone else is editing this workbook (`details.state`); `edit_lost`: this tab no longer holds the lease (`details.state`). With `base_rev`: `op_rejected` (`details` is an `OpRejected`): the batch does not fit what others changed since, and none of it was made; `version_too_old` (`details.current_rev`): `base_rev` is too old, or a version was restored since; `coedit_full` (`details.limit`): that many people are editing; `coedit_off`: one person edits at a time here, so `If-Match` is needed",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "coedit_full": {
+                    "summary": "20 people are editing",
+                    "value": {
+                      "error": "20 people are editing. You can read along; editing opens when someone stops.",
+                      "code": "coedit_full",
+                      "details": {
+                        "limit": 20
+                      }
+                    }
+                  },
+                  "coedit_off": {
+                    "summary": "base_rev without If-Match, one editor at a time",
+                    "value": {
+                      "error": "Editing together is off. Reload the page to continue.",
+                      "code": "coedit_off",
+                      "details": {}
+                    }
+                  },
+                  "op_rejected": {
+                    "summary": "Someone changed the same object",
+                    "value": {
+                      "error": "Lan changed this at the same time. Your change was not made.",
+                      "code": "op_rejected",
+                      "details": {
+                        "index": 2,
+                        "reason": "changed",
+                        "by": {
+                          "id": "9a4c2f10-7b1e-4c7a-8f35-2d90b6e1a4c3",
+                          "name": "Lan"
+                        }
+                      }
+                    }
+                  },
+                  "version_too_old": {
+                    "summary": "base_rev is not in the log",
+                    "value": {
+                      "error": "This change is based on an old state of the workbook. Reload and enter it again.",
+                      "code": "version_too_old",
+                      "details": {
+                        "current_rev": 9120
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -28228,7 +28635,7 @@
             }
           },
           "428": {
-            "description": "`precondition_required`: If-Match is missing",
+            "description": "`precondition_required`: If-Match is missing, and so is `base_rev`",
             "content": {
               "application/json": {
                 "schema": {
@@ -28243,6 +28650,24 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "`not_implemented`: `base_rev` where the workbook is edited together, or an op on sheets (`tab_*`, `chart_own_sheet`, `chart_move_back`): part of the contract, not built yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "not_implemented": {
+                    "value": {
+                      "error": "not implemented yet",
+                      "code": "not_implemented"
+                    }
+                  }
                 }
               }
             }
@@ -28503,6 +28928,16 @@
           },
           "410": {
             "description": "Session expired (`session_expired`); open the tab again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "`not_implemented`: `layout`: part of the contract, not built yet",
             "content": {
               "application/json": {
                 "schema": {
@@ -87585,6 +88020,21 @@
               "$ref": "#/components/schemas/CellOp"
             },
             "maxItems": 500
+          },
+          "base_rev": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The rev the ops were made on, instead of `If-Match`, where the workbook is edited together\n(`EditState.mode` is `coedit`): the server moves them past every later change. Needs\n`client` and `X-Egret-Sheet-Write`.",
+            "minimum": 1
+          },
+          "client": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The browser tab, as in `GET …/stream`; required with `base_rev`."
+          },
+          "undo": {
+            "type": "boolean",
+            "description": "The ops take back an own write, whose rev is `base_rev`: cells that others changed since\nare left as they are and listed in `dropped`. Needs `base_rev`."
           }
         }
       },
@@ -87702,6 +88152,17 @@
               "$ref": "#/components/schemas/LinkedBlock"
             },
             "description": "Every extract link of the path's sheet after the ops; absent when it has none (G6)."
+          },
+          "dropped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Dropped"
+            },
+            "description": "What was left out because of others' changes since `base_rev`; absent when nothing was."
+          },
+          "rebased": {
+            "type": "boolean",
+            "description": "The ops were moved, so `changed` is not where they were sent to. Absent when false."
           }
         }
       },
@@ -87820,7 +88281,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Stable, for programs: `clearance_masks_pending_table` or `clearance_on_view`."
+            "description": "Stable, for programs: `clearance_masks_pending_table`, `clearance_on_view`,\n`older_names_covered`, `older_name_in_use` or `older_names_unknown`."
           },
           "message": {
             "type": "string",
@@ -90902,6 +91363,225 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Add a sheet. The inverse is `tab_delete`. `key` is made by the client: `[a-z0-9]{1,16}`,\nnot used in the workbook. This op and the seven after it answer 501 `not_implemented` on a\nserver that cannot do them yet.",
+            "required": [
+              "key",
+              "name",
+              "index",
+              "op"
+            ],
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "index": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Its place in the list of sheets; past the end is the end.",
+                "minimum": 0
+              },
+              "content": {
+                "type": "string",
+                "description": "Stored content of this workbook, as an import gives it; absent: an empty sheet."
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "tab_insert"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Copy sheet `from` to a new sheet right after it. The inverse is `tab_delete`.",
+            "required": [
+              "from",
+              "key",
+              "name",
+              "ids",
+              "op"
+            ],
+            "properties": {
+              "from": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string",
+                "description": "As in `tab_insert`."
+              },
+              "name": {
+                "type": "string"
+              },
+              "ids": {
+                "type": "object",
+                "description": "The new id of every object of `from`, by its id there; made by the client.",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "propertyNames": {
+                  "type": "string"
+                }
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "tab_duplicate"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Rename a sheet; formulas follow. The inverse is `tab_rename`.",
+            "required": [
+              "key",
+              "name",
+              "op"
+            ],
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "tab_rename"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Move a sheet to `index` of the list without it; past the end is the end. The inverse is\n`tab_move`.",
+            "required": [
+              "key",
+              "index",
+              "op"
+            ],
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "index": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "tab_move"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Delete a sheet. The inverse is `tab_restore`.",
+            "required": [
+              "key",
+              "op"
+            ],
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "tab_delete"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Put back the sheet that the write with rev `seq` deleted. 403 `source_forbidden` when the\ncaller cannot read the source of one of its tables. The inverse is `tab_delete`.",
+            "required": [
+              "key",
+              "seq",
+              "op"
+            ],
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "seq": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "tab_restore"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Move a chart to a new sheet `key`, which it fills. The inverse is `chart_move_back`.",
+            "required": [
+              "id",
+              "key",
+              "name",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string",
+                "description": "As in `tab_insert`."
+              },
+              "name": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "chart_own_sheet"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Move a chart that fills its sheet to `anchor` of `to_tab` and delete the sheet it leaves.\nThe inverse is `chart_own_sheet`.",
+            "required": [
+              "id",
+              "to_tab",
+              "anchor",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "to_tab": {
+                "type": "string"
+              },
+              "anchor": {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "chart_move_back"
+                ]
+              }
+            }
           }
         ],
         "description": "One edit of a sheet tab (spec §6.3). Every op may name another `tab`; the default is the\npath's tab.",
@@ -91836,6 +92516,14 @@
           "subflow"
         ]
       },
+      "CoeditSetting": {
+        "type": "string",
+        "description": "`sheets.coedit`: `off` (default) keeps one editor at a time, `on` lets up to 20 people edit a\nworkbook together. A workbook's own answer is `EditState.mode`.",
+        "enum": [
+          "off",
+          "on"
+        ]
+      },
       "ColumnDto": {
         "type": "object",
         "required": [
@@ -92415,6 +93103,13 @@
           "older_versions": {
             "$ref": "#/components/schemas/OlderVersions",
             "description": "The columns this write stopped restricting (a mask or deny deleted, or\nmoved to another column) that kept snapshots of their tables still have\nunder that name, and the columns and fields a rule's own expression (a\nrow filter, a custom mask) names that are others there. Time travel to\nthose versions is not restricted as today's data is."
+          },
+          "older_names": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OlderName"
+            },
+            "description": "A mask or a deny written, changed or removed on a column: what became\nof it on the names older versions of the table have for that column.\nAbsent when there is nothing to say."
           }
         }
       },
@@ -108992,6 +109687,43 @@
           "role_name"
         ]
       },
+      "DropReason": {
+        "type": "string",
+        "enum": [
+          "deleted",
+          "merged",
+          "changed_by_other"
+        ]
+      },
+      "Dropped": {
+        "type": "object",
+        "description": "Cells of a write that were left out, because of what others changed since its `base_rev`.",
+        "required": [
+          "index",
+          "cells",
+          "reason"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The op in the list that was sent.",
+            "minimum": 0
+          },
+          "cells": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "reason": {
+            "$ref": "#/components/schemas/DropReason"
+          },
+          "by": {
+            "$ref": "#/components/schemas/Person",
+            "description": "Who made the change; absent when that is not known."
+          }
+        }
+      },
       "DuplicateDataset": {
         "type": "object",
         "description": "Body of `POST /datasets/{id}/duplicate`.",
@@ -109229,6 +109961,14 @@
           }
         }
       },
+      "EditMode": {
+        "type": "string",
+        "description": "How a workbook is edited.",
+        "enum": [
+          "lease",
+          "coedit"
+        ]
+      },
       "EditRequest": {
         "type": "object",
         "description": "An open request for control.",
@@ -109275,6 +110015,10 @@
           "refresh_min_ms"
         ],
         "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/EditMode",
+            "description": "Absent when `lease`. In `coedit` the lease is not used: `status` is `free`, `holder`,\n`idle_ms` and `handover` are null, `requests` is empty and `can.take_over` false."
+          },
           "status": {
             "$ref": "#/components/schemas/EditStatus"
           },
@@ -109364,6 +110108,45 @@
           "held",
           "reserved"
         ]
+      },
+      "EditsEvent": {
+        "type": "object",
+        "description": "Data of the stream event `edits`: one write, the same for every receiver. It says where\nsomething moved or changed, never what is there; each receiver reads that under its own rights.",
+        "required": [
+          "rev",
+          "author",
+          "client",
+          "steps",
+          "refresh_min_ms"
+        ],
+        "properties": {
+          "rev": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The workbook's rev after the write."
+          },
+          "author": {
+            "$ref": "#/components/schemas/Person"
+          },
+          "client": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The browser tab that wrote."
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WireStep"
+            },
+            "description": "In the order they happened: a place in a step counts after the steps before it."
+          },
+          "refresh_min_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Wait at least this long between two reads because of these events.",
+            "minimum": 0
+          }
+        }
       },
       "Effect": {
         "type": "string",
@@ -115417,6 +116200,13 @@
         },
         "additionalProperties": false
       },
+      "LineAxis": {
+        "type": "string",
+        "enum": [
+          "rows",
+          "cols"
+        ]
+      },
       "LineageReader": {
         "type": "object",
         "description": "One view or materialized view that reads the object.",
@@ -117968,6 +118758,43 @@
           }
         }
       },
+      "OlderName": {
+        "type": "object",
+        "description": "An older name of a column that was just restricted.",
+        "required": [
+          "column",
+          "outcome"
+        ],
+        "properties": {
+          "column": {
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/OlderNameOutcome"
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The grant or rule on that name: the one changed, or left there."
+          }
+        }
+      },
+      "OlderNameOutcome": {
+        "type": "string",
+        "description": "What became of an older name when its column was restricted.",
+        "enum": [
+          "covered",
+          "in_use",
+          "other_mask",
+          "updated",
+          "differs",
+          "kept",
+          "unknown"
+        ]
+      },
       "OlderVersionColumn": {
         "type": "object",
         "description": "A column name that kept snapshots of a table have.",
@@ -118052,6 +118879,29 @@
             "items": {
               "$ref": "#/components/schemas/OlderVersionColumn"
             }
+          }
+        }
+      },
+      "OpRejected": {
+        "type": "object",
+        "description": "`details` of 409 `op_rejected`: the whole batch was not made.",
+        "required": [
+          "index",
+          "reason"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The op in the list that was sent.",
+            "minimum": 0
+          },
+          "reason": {
+            "$ref": "#/components/schemas/RejectReason"
+          },
+          "by": {
+            "$ref": "#/components/schemas/Person",
+            "description": "Who made the change; absent when that is not known."
           }
         }
       },
@@ -119185,6 +120035,112 @@
             "description": "Operator-readable explanation."
           }
         }
+      },
+      "PresenceEvent": {
+        "type": "object",
+        "description": "Data of the stream event `presence`: where one browser tab is. All fields are always there.",
+        "required": [
+          "client",
+          "user",
+          "color",
+          "tab",
+          "sel",
+          "object",
+          "editing",
+          "left"
+        ],
+        "properties": {
+          "client": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "user": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Person",
+                "description": "Null, like everything but `client`, once it has `left`."
+              }
+            ]
+          },
+          "color": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "One of 8 colours, 0 to 7; the same for all tabs of a person.",
+            "maximum": 7,
+            "minimum": 0
+          },
+          "tab": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sel": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CellRange",
+                "description": "Null when nothing is selected, or the selection is in a table or pivot: then `object`."
+              }
+            ]
+          },
+          "object": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The table or pivot the selection is in. Its place in there is not said, because it would\ntell how many rows the person sees."
+          },
+          "editing": {
+            "type": "boolean",
+            "description": "A cell editor is open."
+          },
+          "left": {
+            "type": "boolean"
+          }
+        }
+      },
+      "PresenceRequest": {
+        "type": "object",
+        "description": "`POST …/{id}/presence`: where this browser tab is now.",
+        "required": [
+          "client",
+          "tab",
+          "sel",
+          "editing"
+        ],
+        "properties": {
+          "client": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The browser tab, as in `GET …/stream`."
+          },
+          "tab": {
+            "type": "string"
+          },
+          "sel": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CellRange"
+              }
+            ]
+          },
+          "editing": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       },
       "PreviewEndpointInput": {
         "allOf": [
@@ -120665,6 +121621,10 @@
           },
           "range": {
             "$ref": "#/components/schemas/CellRange"
+          },
+          "layout": {
+            "type": "boolean",
+            "description": "Also send `rev` and `layout`, to follow a change that moved or restyled more than cells.\n501 `not_implemented` on a server that cannot do it yet."
           }
         }
       },
@@ -120679,6 +121639,15 @@
             "items": {
               "$ref": "#/components/schemas/SheetCell"
             }
+          },
+          "rev": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The rev the cells are from; only when `layout` was asked for."
+          },
+          "layout": {
+            "$ref": "#/components/schemas/SheetSnapshot",
+            "description": "The sheet as `open` gives it, without its cells (`cells` is `[]`, `truncated` false); only\nwhen it was asked for."
           }
         }
       },
@@ -121408,6 +122377,17 @@
           }
         }
       },
+      "RejectReason": {
+        "type": "string",
+        "enum": [
+          "changed",
+          "source_gone",
+          "cut",
+          "name_taken",
+          "text_would_be_hidden",
+          "sheet_in_use"
+        ]
+      },
       "Relation": {
         "type": "string",
         "description": "Kestra's seven `RelationType`s.",
@@ -121852,6 +122832,10 @@
                 "description": "Set when kept snapshots of the table have a column of this name: they\nlose the classification's protection when it is removed here. Absent for\na table-level tag, and when egret cannot tell."
               }
             ]
+          },
+          "checked": {
+            "type": "boolean",
+            "description": "`false`: egret could not tell what kept snapshots of the table have\n(the catalog is not one egret holds, or it could not be read), so an\nabsent `older_version` proves nothing. Sent by the warehouse's\nresource-tags list; a list that does not look omits it."
           }
         }
       },
@@ -121897,6 +122881,26 @@
             "type": "boolean"
           }
         }
+      },
+      "ResyncEvent": {
+        "type": "object",
+        "description": "Data of the stream event `resync`: the steps in between are not to be had; read the workbook\nagain.",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/ResyncReason"
+          }
+        }
+      },
+      "ResyncReason": {
+        "type": "string",
+        "enum": [
+          "too_old",
+          "restored",
+          "mode"
+        ]
       },
       "RetirePreviousRangerCredential": {
         "type": "object",
@@ -124762,6 +125766,10 @@
           "refresh_schedules": {
             "$ref": "#/components/schemas/RefreshSchedulesMode",
             "description": "Whether new refresh schedules may be set (default `allow`); `block` refuses them with\n`403 schedules_blocked` and pauses none. S4; absent in a pre-S4 body → default."
+          },
+          "coedit": {
+            "$ref": "#/components/schemas/CoeditSetting",
+            "description": "Whether up to 20 people edit a workbook at the same time. Absent when `off`, the default."
           }
         }
       },
@@ -124836,6 +125844,10 @@
           "refresh_schedules": {
             "$ref": "#/components/schemas/RefreshSchedulesMode",
             "description": "`allow` or `block` new refresh schedules. Omit to keep; `null` is refused."
+          },
+          "coedit": {
+            "$ref": "#/components/schemas/CoeditSetting",
+            "description": "`off` or `on`. `on` is refused with 400 on `coedit` while the server cannot do it yet, or\nkeeps documents at schema 1. Omit to keep; `null` is refused."
           }
         }
       },
@@ -128113,6 +129125,13 @@
           "older_versions": {
             "$ref": "#/components/schemas/OlderVersions",
             "description": "The column, when kept snapshots of the table still have it under this\nname: time travel to them is no longer protected by the classification."
+          },
+          "older_names": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OlderName"
+            },
+            "description": "The names older versions of the table have for the column that still\ncarry this classification (`kept`), or `unknown`. Absent when none."
           }
         }
       },
@@ -130774,6 +131793,145 @@
           }
         ],
         "description": "Wire mirror of [`ServiceDefIssue`]."
+      },
+      "WireStep": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Rows or columns were inserted before line `at`, or deleted from it on.",
+            "required": [
+              "tab",
+              "axis",
+              "at",
+              "count",
+              "insert",
+              "step"
+            ],
+            "properties": {
+              "tab": {
+                "type": "string"
+              },
+              "axis": {
+                "$ref": "#/components/schemas/LineAxis"
+              },
+              "at": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "count": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 1
+              },
+              "insert": {
+                "type": "boolean"
+              },
+              "step": {
+                "type": "string",
+                "enum": [
+                  "lines"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Cells were cut from `src` of sheet `from` and pasted at `dst` of sheet `to`.",
+            "required": [
+              "from",
+              "src",
+              "to",
+              "dst",
+              "step"
+            ],
+            "properties": {
+              "from": {
+                "type": "string"
+              },
+              "src": {
+                "$ref": "#/components/schemas/CellRange"
+              },
+              "to": {
+                "type": "string"
+              },
+              "dst": {
+                "$ref": "#/components/schemas/CellAddr"
+              },
+              "step": {
+                "type": "string",
+                "enum": [
+                  "moved"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Cells changed: read them again. More ranges than fit are given as the box around them.",
+            "required": [
+              "tab",
+              "ranges",
+              "step"
+            ],
+            "properties": {
+              "tab": {
+                "type": "string"
+              },
+              "ranges": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/CellRange"
+                },
+                "maxItems": 200
+              },
+              "step": {
+                "type": "string",
+                "enum": [
+                  "cells"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The layout of the sheet changed: read it again (`cells/read` with `layout`).",
+            "required": [
+              "tab",
+              "step"
+            ],
+            "properties": {
+              "tab": {
+                "type": "string"
+              },
+              "step": {
+                "type": "string",
+                "enum": [
+                  "sheet"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The workbook changed: read it again.",
+            "required": [
+              "step"
+            ],
+            "properties": {
+              "step": {
+                "type": "string",
+                "enum": [
+                  "doc"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "What one write did to the places and cells of the workbook.",
+        "discriminator": {
+          "propertyName": "step"
+        }
       },
       "WireTagAttachmentProblem": {
         "oneOf": [

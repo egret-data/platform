@@ -25,6 +25,8 @@ const CHECKS: Record<string, string> = {
   classifications_on_missing_tables: "classifications on tables that do not exist",
   classifications_on_dropped_tables: "classifications on dropped tables",
   classifications_on_missing_columns: "classifications on columns that do not exist",
+  older_names_without_classification: "classifications on older names of columns",
+  older_names_without_permission: "masks and deny grants on older names of columns",
   renamed_names_reused: "table names a rename left unclassified under a new table",
   permissions_on_missing_tables: "permissions on tables that do not exist",
   permissions_on_missing_columns: "permissions on columns that do not exist",

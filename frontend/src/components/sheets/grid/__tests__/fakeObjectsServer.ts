@@ -2,6 +2,7 @@ import type { ObjectHeader, PivotView, SheetCell, SheetObject, SheetSnapshot, Sh
 import type { CellOp } from "../sheet/types";
 import { footprintOf, tableTab, type TableObject } from "../../doc/objects";
 import { FakeSheetsServer, WB_URL, type Reply } from "./fakeSheetsServer";
+import { tabOf } from "../sheet/opTab";
 
 export const SOURCE = { type: "table" as const, database_id: "db1", catalog: "iceberg", schema: "sales", table: "orders" };
 
@@ -96,7 +97,7 @@ export class FakeObjectsServer extends FakeSheetsServer {
   }
 
   private apply(op: CellOp, host: string): Reply | CellOp {
-    const key = op.tab ?? host;
+    const key = tabOf(op) ?? host;
     const tabs = this.workbook.doc.tabs ?? [];
     const tab = tabs.find(t => t.key === key)!;
     const list = tab.objects ?? [];
@@ -188,7 +189,7 @@ export class FakeObjectsServer extends FakeSheetsServer {
       }
       this.rev += 1;
       this.lastWrite = write;
-      const changed = [...new Set(ops.map(op => op.tab ?? route[0]!))];
+      const changed = [...new Set(ops.map(op => tabOf(op) ?? route[0]!))];
       const open = this.workbook.doc.tabs!.find(t => t.key === route[0])!;
       const pivots = (open.objects ?? []).filter((o): o is PivotObject => o.type === "pivot");
       // The cells of a pivot that is gone or has nothing to show are cleared by the answer, as the server does.

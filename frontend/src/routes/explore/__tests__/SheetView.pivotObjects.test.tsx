@@ -4,6 +4,7 @@ import type { SheetObject, WorkbookDoc } from "@/api/generated/model";
 import { FakeObjectsServer, pivot, sheetDoc, table, type PivotObject } from "@/components/sheets/grid/__tests__/fakeObjectsServer";
 import { menuItem } from "./shellMenu";
 import { pass, renderWorkbook, stubLayout, unstubLayout, user } from "./objectsHarness";
+import { tabOf } from "@/components/sheets/grid/sheet/opTab";
 
 /** G4 T10 on the workbook screen: insert a pivot, edit it in the side panel, open the rows behind a value, format its parts. */
 const h = vi.hoisted(() => ({ perms: new Set<string>() }));
@@ -270,7 +271,7 @@ describe("the editor of a pivot on a sheet", () => {
     await u.click(screen.getByRole("tab", { name: /Notes/ }));
     expect(editor()).toBeNull();
     await waitFor(() => expect(metrics(now())).toEqual(["sum:order_id", "count:*"]));
-    expect(server.objectOps.map(o => o.op.tab)).toEqual(["s1"]);
+    expect(server.objectOps.map(o => tabOf(o.op))).toEqual(["s1"]);
   });
 
   it("a change the server refuses is taken back and said in the panel", async () => {

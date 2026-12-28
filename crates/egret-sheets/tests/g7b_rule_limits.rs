@@ -394,17 +394,13 @@ fn a_formula_counts_a_reference_as_two() {
         let says = "A rule's formula can have up to 255 characters";
         assert_eq!(bad(formula(&text(250, r)), "when.formula"), says, "{r}");
     }
-    // Far too long is refused without being parsed.
-    let started = std::time::Instant::now();
-    bad(
-        formula(&format!("={}1", "1+".repeat(400_000))),
-        "when.formula",
-    );
-    assert!(
-        started.elapsed().as_millis() < 200,
-        "{:?}",
-        started.elapsed()
-    );
+    // Far too long is refused without being parsed: the tail names a sheet that does not exist,
+    // which a parsed formula would be refused for with another sentence. No wall clock: a loaded
+    // machine can only make this slower, never wrong.
+    let too_long = format!("=Gone!A1&\"{}\"", "x".repeat(40_000));
+    assert!(too_long.len() > 32 * 1024);
+    let says = "A rule's formula can have up to 255 characters";
+    assert_eq!(bad(formula(&too_long), "when.formula"), says);
 }
 
 #[test]

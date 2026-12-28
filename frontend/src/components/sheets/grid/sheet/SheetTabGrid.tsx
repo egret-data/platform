@@ -704,6 +704,17 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   const clip = useSheetClipboard({ ws, workbookId, tab, canWrite, source, frameRef, editing: editing !== null, range: () => rangeNow.current, send, onPasted: selectRange, covered });
   const fill = useFillHandle({ canWrite, source, frameRef, range: () => rangeNow.current, send, onFilled: selectRange });
 
+  /** Moves the keys from the box they are in to the grid. A sheet that is still opening draws its grid some frames later. */
+  const takeKeys = useCallback(() => {
+    const box = document.activeElement;
+    const take = (frames: number) => {
+      if (document.activeElement !== box) return;
+      gridRef.current?.focus();
+      if (document.activeElement === box && frames > 0) requestAnimationFrame(() => take(frames - 1));
+    };
+    take(120);
+  }, []);
+
   const applyIntent = useCallback(
     (state: EditState, begun?: number) => {
       const { intent } = state;
@@ -1032,7 +1043,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
             onJump: jumpTo,
             // Esc in the box goes back to where the person was: into the table, when one is selected.
             onDone: jumps => {
-              if (jumps || object?.type !== "table" || !focusTable(object.id)) gridRef.current?.focus();
+              if (jumps || object?.type !== "table" || !focusTable(object.id)) takeKeys();
             },
           }}
           row={activeRow}

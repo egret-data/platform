@@ -11,7 +11,7 @@ import type { ExportJob, ExportWarning, ObjectHeader } from "../../src/api/gener
  */
 const ENABLED = process.env.EGRET_E2E_SHEETS_EXPORT_MOCK === "1";
 const SHOTS = process.env.EGRET_E2E_SHOTS;
-const XLSX = "All rows of its tables, on their own sheets when they are long";
+const XLSX = "Its tables' rows up to the 1,000,000-row export limit, on their own sheets when long";
 const CSV = "Tables in place; a long one may have only its first rows";
 
 // The server's own sentences (`export/tables.rs`).

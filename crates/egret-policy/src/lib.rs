@@ -10,6 +10,7 @@ pub mod error;
 // View governance R5 (Task 7 fix round 1): the `egret-lineage` download transform.
 pub mod lineage_transform;
 pub mod opa_guard;
+pub mod opa_replicas;
 mod plugin_downloads;
 mod port_impl;
 pub mod ranger;
@@ -35,6 +36,7 @@ pub use ambiguous_arbitration::{
 pub use auth_failures::{auth_failures_via, AuthFailure, DOWNLOAD_WINDOW, FAILURE_WINDOW};
 pub use egret_policy_api::infra_names;
 pub use error::PolicyStoreError;
+pub use opa_replicas::{opa_replica_stops, report_opa_replica, NO_OPA_REPLICA};
 pub use plugin_downloads::{
     plugins_hold_policy_version, plugins_hold_tag_version, wait_for_tag_version, wait_for_versions,
     DownloadKind, HoldState, WaitError, NO_PLUGIN_POLLED,

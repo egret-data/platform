@@ -8,6 +8,7 @@
 import type { EditCan } from './editCan';
 import type { EditHandover } from './editHandover';
 import type { EditHolder } from './editHolder';
+import type { EditMode } from './editMode';
 import type { EditRequest } from './editRequest';
 import type { EditStatus } from './editStatus';
 
@@ -15,6 +16,11 @@ import type { EditStatus } from './editStatus';
  * The lease and the document counters, built per receiver. Never carries `lease_id`.
  */
 export interface EditState {
+  /**
+     * Absent when `lease`. In `coedit` the lease is not used: `status` is `free`, `holder`,
+     * `idle_ms` and `handover` are null, `requests` is empty and `can.take_over` false.
+     */
+  mode?: EditMode;
   status: EditStatus;
   holder: null | EditHolder;
   /**

@@ -6,9 +6,9 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use egret_metastore::Db;
 use egret_policy::{
-    plugins_hold_policy_version, plugins_hold_tag_version, ranger_router, seed_starrocks, seed_tag,
-    seed_trino, wait_for_tag_version, wait_for_versions, PolicyStore, RangerState, WaitError,
-    NO_PLUGIN_POLLED,
+    opa_replica_stops, plugins_hold_policy_version, plugins_hold_tag_version, ranger_router,
+    report_opa_replica, seed_starrocks, seed_tag, seed_trino, wait_for_tag_version,
+    wait_for_versions, PolicyStore, RangerState, WaitError, NO_OPA_REPLICA, NO_PLUGIN_POLLED,
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -664,4 +664,140 @@ async fn a_pair_never_confirmed_still_times_out() {
         WaitError::Timeout { waiting_on } => assert_eq!(waiting_on, vec![plugin]),
         other => panic!("expected Timeout, got {other:?}"),
     }
+}
+
+// ── engines on OPA ──────────────────────────────────────────────────────────
+
+/// The Trino service of [`setup`], its profile on `mechanism`, with one engine
+/// last applied with `applied`.
+async fn on(pool: &sqlx::PgPool, id: i64, mechanism: &str, applied: Option<&str>) {
+    sqlx::query("UPDATE policy.authz_services SET mechanism = $2 WHERE id = $1")
+        .bind(id)
+        .bind(mechanism)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO engine_mgmt.engines \
+             (name, type, namespace, spec, authz_service_id, applied_mechanism) \
+         VALUES ($1,'trino','egret','{}'::jsonb,$2,$3)",
+    )
+    .bind(format!("e-{}", Uuid::new_v4().simple()))
+    .bind(id)
+    .bind(applied)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn behind(store: &PolicyStore, id: i64, version: i64) -> Vec<String> {
+    plugins_hold_tag_version(store, id, version, RECENT)
+        .await
+        .unwrap()
+        .waiting_on
+}
+
+/// On OPA a version is in force once every process that may answer holds it;
+/// one that is behind, holds nothing, or is absent altogether does not count.
+#[tokio::test]
+async fn on_opa_every_answering_process_must_hold_the_version() {
+    let Some(db) = db().await else { return };
+    let (store, pool, _, id) = setup(db).await;
+    on(&pool, id, "opa", Some("opa")).await;
+    let long = Duration::from_secs(300);
+    assert_eq!(behind(&store, id, 5).await, vec![NO_OPA_REPLICA]);
+
+    let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    report_opa_replica(&pool, a, &[(id, Some((9, 5)))], long)
+        .await
+        .unwrap();
+    assert!(behind(&store, id, 5).await.is_empty());
+    let policies = plugins_hold_policy_version(&store, id, 10, RECENT)
+        .await
+        .unwrap();
+    assert_eq!(policies.waiting_on, vec![format!("egret process {a}")]);
+
+    for held in [Some((9, 4)), None] {
+        report_opa_replica(&pool, b, &[(id, held)], long)
+            .await
+            .unwrap();
+        assert_eq!(
+            behind(&store, id, 5).await,
+            vec![format!("egret process {b}")],
+            "{held:?}"
+        );
+    }
+    // Its report ran out: it answers no more.
+    report_opa_replica(&pool, b, &[(id, None)], Duration::ZERO)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(behind(&store, id, 5).await.is_empty());
+    // One that no longer serves the profile withdraws its row.
+    report_opa_replica(&pool, a, &[], long).await.unwrap();
+    assert_eq!(behind(&store, id, 5).await, vec![NO_OPA_REPLICA]);
+}
+
+/// A process told to stop may answer a little longer, so it still counts.
+#[tokio::test]
+async fn a_stopping_process_still_counts() {
+    let Some(db) = db().await else { return };
+    let (store, pool, _, id) = setup(db).await;
+    on(&pool, id, "opa", Some("opa")).await;
+    let a = Uuid::new_v4();
+    report_opa_replica(&pool, a, &[(id, Some((1, 1)))], Duration::from_secs(300))
+        .await
+        .unwrap();
+    opa_replica_stops(&pool, a).await.unwrap();
+    assert_eq!(
+        behind(&store, id, 2).await,
+        vec![format!("egret process {a}")]
+    );
+    let left: f64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM counts_until - now())::float8 FROM policy.opa_replicas \
+          WHERE replica = $1",
+    )
+    .bind(a)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!((60.0..=90.0).contains(&left), "{left}");
+}
+
+/// While engines are changed over, each side that may still decide is asked:
+/// the engine's own record goes before the profile's, and a Ranger plugin that
+/// polled lately counts whatever the records say.
+#[tokio::test]
+async fn while_engines_change_over_both_sides_are_asked() {
+    let Some(db) = db().await else { return };
+    let (store, pool, name, id) = setup(db).await;
+    // The profile is on OPA, its engine not yet applied again.
+    on(&pool, id, "opa", Some("ranger")).await;
+    assert_eq!(behind(&store, id, 1).await, vec![NO_PLUGIN_POLLED]);
+    // A second engine runs OPA already.
+    on(&pool, id, "opa", Some("opa")).await;
+    assert_eq!(
+        behind(&store, id, 1).await,
+        vec![NO_PLUGIN_POLLED, NO_OPA_REPLICA]
+    );
+    // All on OPA, but a Ranger plugin polled a moment ago with an old version.
+    sqlx::query(
+        "UPDATE engine_mgmt.engines SET applied_mechanism = 'opa' WHERE authz_service_id = $1",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    report_opa_replica(
+        &pool,
+        Uuid::new_v4(),
+        &[(id, Some((9, 9)))],
+        Duration::from_secs(300),
+    )
+    .await
+    .unwrap();
+    assert!(behind(&store, id, 5).await.is_empty());
+    let uri = format!("/tags/download/{name}?lastKnownVersion=1&pluginId=old");
+    poll(&store, &uri).await;
+    assert_eq!(behind(&store, id, 5).await, vec!["old"]);
 }
