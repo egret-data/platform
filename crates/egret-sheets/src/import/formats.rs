@@ -10,20 +10,32 @@ use std::collections::BTreeMap;
 
 use super::detect::{detect, typed, Settings, Typed};
 use super::xlsx::is_percent_format;
-use super::xlsx_formats::{RawBorder, RawFormats, RawStyle, RawWhen, RuleKind};
+use super::xlsx_formats::{
+    NumOp as RawNumOp, PointKind as RawPointKind, RawBorder, RawFormats, RawPoint, RawRule,
+    RawStyle, RawWhen, RuleKind, TextOp as RawTextOp,
+};
 use super::{
     group_thousands, ImportColumnType as T, ImportCommit, ImportWarning, ImportWarningCode,
     RawCell, RawSheet,
 };
 use crate::dto::{BorderSide, BorderStyle, CellRange, HAlign, VAlign, Wrap};
+use crate::export::rules::{unguarded, unsearched};
+use crate::sheet::cond::{
+    CondRule, CondStyle, CondTarget, CondWhen, NumOp, PointKind, ScalePoint, TextOp,
+};
+use crate::sheet::cond_rules::{self, Moved, Place};
 use crate::sheet::content::{Grid, StoredBorders, StoredFrozen, StyleAttrs, MAX_COLS, MAX_ROWS};
 use crate::sheet::merges;
+use crate::sheet::shift::{self, Axis, Edit};
+use crate::sheet::whitelist;
 
 /// Colour of a border whose colour the file leaves automatic.
 const AUTO_BORDER: &str = "#000000";
 
 /// What was left out or changed, for the preview and the commit alike.
-pub fn notices(f: &RawFormats) -> Vec<ImportWarning> {
+///
+/// `sheet` is the name of the worksheet.
+pub fn notices(f: &RawFormats, sheet: &str) -> Vec<ImportWarning> {
     let mut out = Vec::new();
     let mut push = |code, count: u64, message: String| {
         if count > 0 {
@@ -65,26 +77,31 @@ pub fn notices(f: &RawFormats) -> Vec<ImportWarning> {
         l.merges,
         merges_message(l.merges),
     );
-    let rules = rules_left_out(f);
-    let total = rules.values().sum();
-    let names: Vec<&str> = rules.keys().map(|(_, name)| *name).collect();
+    let left_out = rules(f, sheet).1;
+    let total = left_out.values().sum();
     push(
         ImportWarningCode::RulesDropped,
         total,
-        format!(
-            "{} not kept yet: {}.",
-            if total == 1 {
-                "1 conditional formatting rule is".to_string()
-            } else {
-                format!(
-                    "{} conditional formatting rules are",
-                    group_thousands(total)
-                )
-            },
-            names.join(", ")
-        ),
+        rules_message(&left_out),
     );
     out
+}
+
+/// Rules left out, by what the user calls them, in a fixed order.
+type LeftOut = BTreeMap<(u8, &'static str), u64>;
+
+fn rules_message(left_out: &LeftOut) -> String {
+    let total: u64 = left_out.values().sum();
+    let names: Vec<&str> = left_out.keys().map(|(_, name)| *name).collect();
+    let rules = if total == 1 {
+        "1 conditional formatting rule was".to_string()
+    } else {
+        format!(
+            "{} conditional formatting rules were",
+            group_thousands(total)
+        )
+    };
+    format!("{rules} left out: {}.", names.join(", "))
 }
 
 fn merges_message(n: u64) -> String {
@@ -108,21 +125,36 @@ pub fn unreadable_notice() -> ImportWarning {
     }
 }
 
-/// The rules an import leaves out, counted by what the user calls them, in a fixed order.
-///
-/// Stored rules plug in here (G7b B2): once a sheet can hold them, [`apply`] maps
-/// `RawFormats::rules` with B2's validator and only the refused ones are counted below.
-fn rules_left_out(f: &RawFormats) -> BTreeMap<(u8, &'static str), u64> {
-    let mut out = BTreeMap::new();
-    for r in &f.rules {
-        let name = match r.when {
-            RawWhen::Number { .. } => (0, "number rules"),
-            RawWhen::Text { .. } => (1, "text rules"),
-            RawWhen::Empty | RawWhen::NotEmpty => (2, "empty cell rules"),
-            RawWhen::Formula { .. } => (3, "custom formulas"),
-            RawWhen::Scale { .. } => (4, "colour scales"),
-        };
-        *out.entry(name).or_insert(0) += 1;
+fn kind_of(when: &CondWhen) -> (u8, &'static str) {
+    match when {
+        CondWhen::Number { .. } => (0, "number rules"),
+        CondWhen::Text { .. } => (1, "text rules"),
+        CondWhen::Empty | CondWhen::NotEmpty => (2, "empty cell rules"),
+        CondWhen::Formula { .. } => (3, "custom formulas"),
+        CondWhen::Scale { .. } => (4, "colour scales"),
+    }
+}
+
+/// The rules of worksheet `sheet` that a tab can hold, for the file's own rows and columns, and
+/// the ones left out. What a rule may hold is the validator's to say; a formula sees no other
+/// sheet, because only this one is imported.
+pub(super) fn rules(f: &RawFormats, sheet: &str) -> (Vec<CondRule>, LeftOut) {
+    let names = [sheet.to_string()];
+    let place = Place::Sheet {
+        sheets: &names,
+        sheet: 0,
+    };
+    let (mut kept, mut left_out) = (Vec::new(), LeftOut::new());
+    for (i, raw) in f.rules.iter().enumerate() {
+        let rule = cond_rules::stored_rule(&rule(raw, i, sheet));
+        kept.push(rule);
+        let last = &kept[kept.len() - 1];
+        let ok = cond_rules::check_rule(last, &place).is_ok()
+            && cond_rules::check_counts(&kept, &place).is_ok();
+        if !ok {
+            *left_out.entry(kind_of(&last.when)).or_insert(0) += 1;
+            kept.pop();
+        }
     }
     for (kind, n) in &f.losses.rules {
         let name = match kind {
@@ -135,9 +167,174 @@ fn rules_left_out(f: &RawFormats) -> BTreeMap<(u8, &'static str), u64> {
             RuleKind::OverLimit => (11, "rules over the limit"),
             RuleKind::Other => (12, "other rules"),
         };
-        *out.entry(name).or_insert(0) += n;
+        *left_out.entry(name).or_insert(0) += n;
     }
-    out
+    (kept, left_out)
+}
+
+fn rule(raw: &RawRule, i: usize, sheet: &str) -> CondRule {
+    let point = |p: &RawPoint| ScalePoint {
+        kind: match p.kind {
+            RawPointKind::Min => PointKind::Min,
+            RawPointKind::Max => PointKind::Max,
+            RawPointKind::Number => PointKind::Number,
+            RawPointKind::Percent => PointKind::Percent,
+            RawPointKind::Percentile => PointKind::Percentile,
+        },
+        value: p.value.clone(),
+        color: p.color.clone(),
+    };
+    let when = match &raw.when {
+        RawWhen::Number { op, a, b } => CondWhen::Number {
+            op: match op {
+                RawNumOp::Gt => NumOp::Gt,
+                RawNumOp::Gte => NumOp::Gte,
+                RawNumOp::Lt => NumOp::Lt,
+                RawNumOp::Lte => NumOp::Lte,
+                RawNumOp::Eq => NumOp::Eq,
+                RawNumOp::Ne => NumOp::Ne,
+                RawNumOp::Between => NumOp::Between,
+                RawNumOp::NotBetween => NumOp::NotBetween,
+            },
+            a: a.clone(),
+            b: b.clone(),
+        },
+        RawWhen::Text { op, value } => {
+            let op = match op {
+                RawTextOp::Contains => TextOp::Contains,
+                RawTextOp::NotContains => TextOp::NotContains,
+                RawTextOp::StartsWith => TextOp::StartsWith,
+                RawTextOp::EndsWith => TextOp::EndsWith,
+                RawTextOp::Equals => TextOp::Equals,
+            };
+            let value = match op {
+                TextOp::Contains | TextOp::NotContains => unsearched(value),
+                _ => value.clone(),
+            };
+            CondWhen::Text { op, value }
+        }
+        RawWhen::Empty => CondWhen::Empty,
+        RawWhen::NotEmpty => CondWhen::NotEmpty,
+        RawWhen::Formula { formula } => {
+            let at = raw.ranges.first().map(|r| merges::a1_cell(r.0, r.1));
+            at.and_then(|at| unguarded(formula, &at))
+                .unwrap_or_else(|| {
+                    let formula = format!("={formula}");
+                    let own = Edit::Unqualify { tab: sheet };
+                    let unnamed =
+                        whitelist::parse_guarded(|| shift::rewrite(&formula, sheet, &own));
+                    CondWhen::Formula {
+                        formula: unnamed.ok().flatten().unwrap_or(formula),
+                    }
+                })
+        }
+        RawWhen::Scale { min, mid, max } => CondWhen::Scale {
+            min: point(min),
+            mid: mid.as_ref().map(point),
+            max: point(max),
+        },
+    };
+    CondRule {
+        id: format!("cf_{}", i + 1),
+        target: CondTarget::Cells {
+            ranges: raw
+                .ranges
+                .iter()
+                .map(|&(r0, c0, r1, c1)| CellRange { r0, c0, r1, c1 })
+                .collect(),
+        },
+        // Excel knows no "stop" for a scale.
+        stop: raw.stop && !matches!(when, CondWhen::Scale { .. }),
+        when,
+        style: raw.style.as_ref().map(|s| CondStyle {
+            b: s.b,
+            i: s.i,
+            u: s.u,
+            strike: s.strike,
+            color: s.color.clone(),
+            fill: s.fill.clone(),
+        }),
+    }
+}
+
+/// `rules` for the columns the user chose: the others are deleted, as they would be from a tab.
+/// Second: the ones that read a column that is gone, or whose formula the new order would break.
+fn on_chosen(
+    rules: Vec<CondRule>,
+    cols: &Columns,
+    commit: &ImportCommit,
+) -> (Vec<CondRule>, LeftOut) {
+    let mut left_out = LeftOut::new();
+    let mut out = Vec::new();
+    let in_order = commit.columns.windows(2).all(|w| w[0].index < w[1].index);
+    // Runs of columns left out, the last one first: those before it keep their place.
+    let mut gone: Vec<(u32, u32)> = Vec::new();
+    for c in (0..cols.width).filter(|c| !cols.chosen.contains_key(c)) {
+        match gone.last_mut() {
+            Some((at, n)) if *at + *n == c => *n += 1,
+            _ => gone.push((c, 1)),
+        }
+    }
+    gone.reverse();
+    let broken = |r: &CondRule| match &r.when {
+        CondWhen::Formula { formula } => formula.matches("#REF!").count(),
+        _ => 0,
+    };
+    for rule in rules {
+        let kind = kind_of(&rule.when);
+        let was = broken(&rule);
+        let mut now = Some(rule);
+        if in_order {
+            for &(at, count) in &gone {
+                let moved = Moved::Lines {
+                    tab: "",
+                    axis: Axis::Cols,
+                    at,
+                    count,
+                    insert: false,
+                };
+                now = now.and_then(|r| cond_rules::follow(&r, "", &moved));
+            }
+        } else {
+            now = now.and_then(|r| reordered(r, cols));
+            if matches!(kind.1, "custom formulas") && now.take().is_some() {
+                *left_out.entry(kind).or_insert(0) += 1;
+            }
+        }
+        // None of its cells is left: nothing to tell, like a merge of columns left out.
+        let Some(rule) = now else { continue };
+        let ranges = match &rule.target {
+            CondTarget::Cells { ranges } => ranges.len(),
+            CondTarget::Columns { .. } => 0,
+        };
+        if broken(&rule) > was || ranges > cond_rules::MAX_TARGETS {
+            *left_out.entry(kind).or_insert(0) += 1;
+        } else {
+            out.push(rule);
+        }
+    }
+    (out, left_out)
+}
+
+/// `rule` on columns in another order than the file's.
+fn reordered(mut rule: CondRule, cols: &Columns) -> Option<CondRule> {
+    let CondTarget::Cells { ranges } = &mut rule.target else {
+        return None;
+    };
+    let mut out: Vec<CellRange> = Vec::new();
+    for r in ranges.iter() {
+        let mut at: Vec<u32> = (r.c0..=r.c1).filter_map(|c| cols.get(c)).collect();
+        at.sort_unstable();
+        let from = out.len();
+        for c in at {
+            match out[from..].last_mut() {
+                Some(last) if last.c1 + 1 == c => last.c1 = c,
+                _ => out.push(CellRange { c0: c, c1: c, ..*r }),
+            }
+        }
+    }
+    *ranges = out;
+    (!ranges.is_empty()).then_some(rule)
 }
 
 /// The file has a look of its own: the tab then holds what the file holds, without the bold,
@@ -149,7 +346,8 @@ fn has_look(f: &RawFormats) -> bool {
         && f.row_heights.is_empty()
         && f.hidden_cols.is_empty()
         && f.hidden_rows.is_empty()
-        && f.frozen == (0, 0))
+        && f.frozen == (0, 0)
+        && f.rules.is_empty())
 }
 
 /// What a column of the file holds, to tell a type the user changed from the one it has.
@@ -319,16 +517,16 @@ impl Columns {
 }
 
 /// Put the file's formats on `grid`, which [`super::detect::convert`]'s first step filled with
-/// the values. Rows keep their place; columns follow the user's choice. Returns the notice of
-/// merges that choice broke up, which the preview could not know.
+/// the values. Rows keep their place; columns follow the user's choice. Returns the notices of
+/// the merges and rules that choice broke up, which the preview could not know.
 pub(super) fn apply(
     grid: &mut Grid,
     f: &RawFormats,
     sheet: &RawSheet,
     commit: &ImportCommit,
-) -> Option<ImportWarning> {
+) -> Vec<ImportWarning> {
     if !has_look(f) {
-        return None;
+        return Vec::new();
     }
     let cols = Columns::new(sheet, commit);
     let mut held = held(sheet);
@@ -452,10 +650,29 @@ pub(super) fn apply(
     grid.row_heights
         .extend(f.hidden_rows.iter().map(|&r| (r, 0)));
 
-    (broken > 0).then(|| ImportWarning {
-        code: ImportWarningCode::MergesDropped,
-        message: merges_message(broken),
-        column: None,
-        count: Some(broken),
-    })
+    let (kept, left_out) = on_chosen(rules(f, &sheet.name).0, &cols, commit);
+    grid.cond_formats = kept;
+
+    let mut out = Vec::new();
+    let mut push = |code, count: u64, message| {
+        if count > 0 {
+            out.push(ImportWarning {
+                code,
+                message,
+                column: None,
+                count: Some(count),
+            });
+        }
+    };
+    push(
+        ImportWarningCode::MergesDropped,
+        broken,
+        merges_message(broken),
+    );
+    push(
+        ImportWarningCode::RulesDropped,
+        left_out.values().sum(),
+        rules_message(&left_out),
+    );
+    out
 }

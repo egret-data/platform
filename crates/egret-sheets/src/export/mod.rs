@@ -22,6 +22,7 @@
 pub mod csv;
 pub mod format;
 pub mod job;
+pub mod rules;
 pub mod run;
 pub mod styled;
 pub mod sweep;
@@ -121,7 +122,8 @@ pub enum ExportWarningCode {
     NotANumber,
     /// Merged areas the file leaves out ([`styled::StyledSheet::merges_left_out`]).
     MergesNotExported,
-    /// Conditional formatting rules and alternating colours, which no file has yet.
+    /// Conditional formatting rules and alternating colours the file leaves out ([`rules`]); a CSV
+    /// and the file of a table have none.
     RulesNotExported,
     /// A CSV file of a tab with formats; not counted.
     FormatsNotInCsv,

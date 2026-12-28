@@ -1389,7 +1389,7 @@ fn s4_schemas_carry_exactly_the_spec_fields() {
                 "tab_name",
             ],
         ),
-        ("ImportFormats", &["merges", "styled_cells"]),
+        ("ImportFormats", &["merges", "rules", "styled_cells"]),
         ("ExportWarning", &["code", "count", "message"]),
         ("ImportCommitColumn", &["index", "name", "type"]),
         (

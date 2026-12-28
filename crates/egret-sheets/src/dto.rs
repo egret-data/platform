@@ -2863,7 +2863,9 @@ pub enum ExportWarningCode {
     NotANumber,
     /// Merged areas left out of an XLSX file.
     MergesNotExported,
-    /// Conditional formatting rules and alternating colours are not in the file (G7b).
+    /// Conditional formatting rules and alternating colours left out of the file: every one of a CSV
+    /// file or a table; of a sheet tab as XLSX those the caller may not see the colours of, those
+    /// that read what is not in the file, and those Excel cannot show.
     RulesNotExported,
     /// A CSV file of a formatted sheet tab holds values only.
     FormatsNotInCsv,
@@ -3006,6 +3008,8 @@ pub struct ImportFormats {
     pub styled_cells: u64,
     /// Merged areas.
     pub merges: u64,
+    /// Conditional formatting rules that are kept.
+    pub rules: u64,
 }
 
 /// An uploaded file, parsed but not stored as a tab yet (S4 spec §5.1).
