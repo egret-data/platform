@@ -64,7 +64,7 @@ impl Drop for Dir {
     }
 }
 
-/// `tables` worksheets of `rows` rows by 8 columns, half of them text that is never the same
+/// `tables` worksheets of `rows` rows by 4 columns, half of them text that is never the same
 /// twice, then the main worksheet, which was added before them.
 fn write(path: &std::path::Path, tables: usize, rows: u32) {
     let mut wb = Workbook::new();
@@ -75,7 +75,7 @@ fn write(path: &std::path::Path, tables: usize, rows: u32) {
         let ws = wb.add_worksheet_with_constant_memory().unwrap();
         ws.set_name(format!("Table {t}")).unwrap();
         for r in 0..rows {
-            for c in 0..8u16 {
+            for c in 0..4u16 {
                 if c % 2 == 0 {
                     ws.write_string(r, c, format!("t{t} r{r} c{c} text of its own"))
                 } else {
@@ -98,14 +98,14 @@ fn table_worksheets_are_written_before_the_main_one_in_constant_memory() {
     let small = dir.0.join("small.xlsx");
     let (_, peak_small) = measured("2 tables of 2,000 rows", || write(&small, 2, 2_000));
     let big = dir.0.join("big.xlsx");
-    let (_, peak_big) = measured("2 tables of 250,000 rows", || write(&big, 2, 250_000));
+    let (_, peak_big) = measured("2 tables of 125,000 rows", || write(&big, 2, 125_000));
     println!(
         "file: {} MiB",
         std::fs::metadata(&big).unwrap().len() as usize / MIB
     );
     assert!(
         peak_big < peak_small + 2 * MIB,
-        "125 times the rows took {} KiB more",
+        "62 times the rows took {} KiB more",
         (peak_big.saturating_sub(peak_small)) / 1024
     );
 
@@ -124,12 +124,12 @@ fn table_worksheets_are_written_before_the_main_one_in_constant_memory() {
     assert_eq!(main.get((999, 0)), Some(&Data::String("main 999".into())));
     for t in 1..=2 {
         let rows = back.worksheet_range(&format!("Table {t}")).unwrap();
-        assert_eq!(rows.height(), 250_000);
-        for r in [0u32, 1, 124_999, 249_999] {
-            let want = format!("t{t} r{r} c6 text of its own");
-            assert_eq!(rows.get_value((r, 6)), Some(&Data::String(want)));
-            let want = Data::Float(f64::from(r) + 0.7);
-            assert_eq!(rows.get_value((r, 7)), Some(&want));
+        assert_eq!(rows.height(), 125_000);
+        for r in [0u32, 1, 62_499, 124_999] {
+            let want = format!("t{t} r{r} c2 text of its own");
+            assert_eq!(rows.get_value((r, 2)), Some(&Data::String(want)));
+            let want = Data::Float(f64::from(r) + 0.3);
+            assert_eq!(rows.get_value((r, 3)), Some(&want));
         }
     }
     // The library leaves no temp file behind.

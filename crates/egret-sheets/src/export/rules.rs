@@ -56,7 +56,7 @@ pub enum Guard {
 /// The most characters Excel takes in one text of a formula.
 const MAX_FORMULA_TEXT: usize = 255;
 
-fn holds(r: &CellRange, at: (u32, u32)) -> bool {
+pub(super) fn holds(r: &CellRange, at: (u32, u32)) -> bool {
     (r.r0..=r.r1).contains(&at.0) && (r.c0..=r.c1).contains(&at.1)
 }
 
@@ -113,8 +113,8 @@ fn starts_first(ranges: &[CellRange]) -> bool {
 
 /// The rules of `grid`, sheet `name`, for a file that holds the cells of `part` (`None`: all of
 /// them), and how many it leaves out: those in `hidden`, those that read another sheet or a cell
-/// the file does not have, and those Excel cannot show the same. The cells of `tables`, where the
-/// tab's rules colour nothing, are blank in the file.
+/// the file does not have, and those Excel cannot show the same. The tab's rules colour nothing
+/// on `tables`, and for a formula those cells are blank: in the file they hold the rows.
 pub(super) fn of<'v>(
     grid: &Grid,
     name: &str,
@@ -136,11 +136,7 @@ pub(super) fn of<'v>(
             Some(p) => own.iter().filter_map(|r| cut(r, &p)).collect(),
             None => own.clone(),
         };
-        // The others colour no blank cell, or have a guard for it.
-        let ranges = match &rule.when {
-            CondWhen::Empty | CondWhen::Formula { .. } => without(ranges, tables),
-            _ => ranges,
-        };
+        let ranges = without(ranges, tables);
         // It colours no cell of the file.
         if ranges.is_empty() {
             continue;
@@ -164,7 +160,7 @@ pub(super) fn of<'v>(
             .into_iter()
             .map(|ranges| {
                 Some(FileRule {
-                    when: when_in_file(rule, own, &ranges, grid, name, part)?,
+                    when: when_in_file(rule, own, &ranges, grid, name, part, tables)?,
                     guard: misfires(&rule.when, &ranges, &cells)?,
                     ranges,
                     style: rule.style.clone(),
@@ -195,7 +191,17 @@ fn when_in_file(
     grid: &Grid,
     name: &str,
     part: Option<CellRange>,
+    tables: &[CellRange],
 ) -> Option<CondWhen> {
+    // Blank on the tab, filled in the file.
+    let filled_now: Vec<CellRange> = match part {
+        Some(p) => tables.iter().filter_map(|t| cut(t, &p)).collect(),
+        None => tables.to_vec(),
+    };
+    let on_table = |r: &Option<CellRange>| match r {
+        Some(r) => filled_now.iter().any(|t| intersects(t, r)),
+        None => !filled_now.is_empty(),
+    };
     let missing = |r: &CellRange| {
         let filled = |at: &(u32, u32)| holds(r, *at) && !part.is_some_and(|p| holds(&p, *at));
         part.is_some() && grid.cells.keys().any(filled)
@@ -209,7 +215,7 @@ fn when_in_file(
             let elsewhere = ranges.iter().any(|on| {
                 let all = reads(&formula, (to.r0, to.c0), on);
                 all.iter().any(|(tab, r)| {
-                    tab.is_some() || r.is_none_or(|r| missing(&r)) && part.is_some()
+                    tab.is_some() || on_table(r) || r.is_none_or(|r| missing(&r)) && part.is_some()
                 })
             });
             (!elsewhere).then_some(CondWhen::Formula { formula })

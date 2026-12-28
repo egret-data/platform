@@ -16,7 +16,8 @@
 //! - XLSX: typed cells (numbers, date cells with a date format, booleans), the column's number
 //!   format (§7.3); a DECIMAL with more than 15 significant digits is a string cell; text is
 //!   always a string cell, never a formula.
-//! - XLSX of a sheet tab ([`styled`], G7b): the tab as it looks, each cell at its own address.
+//! - XLSX of a sheet tab ([`styled`], G7b): the tab as it looks, each cell at its own address, with
+//!   its connected tables in place and, when they are larger, on worksheets of their own ([`tables`]).
 //! - Either: NULL is an empty cell; `NaN` / `Infinity` is an empty cell counted in a warning.
 
 pub mod csv;
@@ -24,8 +25,10 @@ pub mod format;
 pub mod job;
 pub mod rules;
 pub mod run;
+mod sheet_run;
 pub mod styled;
 pub mod sweep;
+pub mod tables;
 pub mod xlsx;
 
 use std::fmt;

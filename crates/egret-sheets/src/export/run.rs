@@ -8,11 +8,11 @@
 //! deleted too unless the job ends `done`.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use egret_core::WorkspaceContext;
-use egret_query_api::{ExecFailure, ExecFailureKind, Limits, Param};
+use egret_query_api::port::StreamStart;
+use egret_query_api::{ExecFailure, ExecFailureKind, Limits};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -20,11 +20,13 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::job::{self, JobRow, PROGRESS_EVERY, TIMEOUT_MESSAGE};
-use super::styled::{formats_not_in_csv, rules_not_exported, write_styled_sheet, StyledSheet};
+use super::sheet_run::{self, SheetFile};
+use super::styled::{formats_not_in_csv, rules_not_exported, StyledSheet};
+use super::tables::{RowQuery, SheetTable};
 use super::{
     csv_writer, xlsx_writer, ExportColumn, ExportWarning, TableWriter, WriteError, Written,
 };
-use crate::dto::ExportFormat;
+use crate::dto::{CellRange, ExportFormat};
 use crate::routes_workbook::SheetsApiState;
 
 /// Maps one engine row (source columns, then the calc triples) to the exported cells.
@@ -35,10 +37,7 @@ pub enum ExportPlan {
     /// A data tab: the compiled SQL of the tab at the session's pins (filters, total sort order,
     /// calc columns), run as the viewer through the streaming port.
     Data {
-        sql: String,
-        params: Vec<Param>,
-        database_id: Uuid,
-        map: RowMap,
+        query: RowQuery,
         /// Conditional formatting rules of the table, which no file has.
         rules: u64,
     },
@@ -55,13 +54,28 @@ pub enum ExportPlan {
         /// Rules and alternating colours on the range, which no file has.
         rules: u64,
     },
-    /// A sheet tab as XLSX, formats and addresses kept (G7b B7). The row cap is already applied.
-    Styled(Arc<StyledSheet>),
+    /// A sheet tab as XLSX, formats and addresses kept (G7b B7), with its connected tables. The row
+    /// cap is already applied to the sheet's own rows.
+    Styled {
+        sheet: Arc<StyledSheet>,
+        tables: Vec<SheetTable>,
+        selection: Option<CellRange>,
+    },
     /// A pivot or chart tab: the flat viz result, rollup rows labelled "Total".
     Viz {
         rows: Vec<Vec<Value>>,
         truncated: bool,
     },
+}
+
+impl ExportPlan {
+    /// The connected tables of a sheet tab; `None` when it has none on the exported part.
+    fn tables(&self) -> Option<&[SheetTable]> {
+        match self {
+            Self::Styled { tables, .. } if !tables.is_empty() => Some(tables),
+            _ => None,
+        }
+    }
 }
 
 /// Cells a sheet export builds per batch of rows.
@@ -112,7 +126,7 @@ fn thousands(n: u64) -> String {
 
 /// Why a job did not end `done`.
 #[derive(Debug)]
-enum Stop {
+pub(super) enum Stop {
     Cancelled,
     Timeout,
     Failed { code: &'static str, message: String },
@@ -122,7 +136,7 @@ const ENGINE_MESSAGE: &str = "The query engine could not read this tab. Try agai
 const WRITE_MESSAGE: &str = "The file could not be written. Try again.";
 const STORE_MESSAGE: &str = "The file could not be saved for download. Try again later.";
 
-fn engine_stop(e: &egret_core::Error) -> Stop {
+pub(super) fn engine_stop(e: &egret_core::Error) -> Stop {
     // Engine words never reach the job's error: only a typed timeout is told apart.
     if ExecFailure::kind_of(e) == Some(ExecFailureKind::Timeout) {
         return Stop::Timeout;
@@ -139,7 +153,7 @@ fn engine_stop(e: &egret_core::Error) -> Stop {
     }
 }
 
-fn write_stop(e: &WriteError) -> Stop {
+pub(super) fn write_stop(e: &WriteError) -> Stop {
     match e {
         WriteError::Source(e) => engine_stop(e),
         WriteError::TooManyColumns { .. } => Stop::Failed {
@@ -219,6 +233,28 @@ fn remove_quietly(path: &Path) {
     }
 }
 
+/// Stream `query` as the person who exports, at most `max_rows` rows.
+pub(super) async fn open_rows(
+    st: &SheetsApiState,
+    job: &JobRow,
+    query: &RowQuery,
+    max_rows: u64,
+) -> egret_core::Result<StreamStart> {
+    st.exec
+        .execute_stream_as(
+            job.workspace_id,
+            query.database_id,
+            egret_core::UserId(job.created_by),
+            &query.sql,
+            &query.params,
+            Limits {
+                max_rows: usize::try_from(max_rows).unwrap_or(usize::MAX),
+                timeout: st.sheets.exports.timeout,
+            },
+        )
+        .await
+}
+
 /// Send rows `from` the plan to the writer; returns `(rows, truncated)`.
 async fn produce(
     st: &SheetsApiState,
@@ -238,27 +274,9 @@ async fn produce(
         }
     };
     let truncated = match &input.plan {
-        ExportPlan::Data {
-            sql,
-            params,
-            database_id,
-            map,
-            ..
-        } => {
-            let start = st
-                .exec
-                .execute_stream_as(
-                    job.workspace_id,
-                    *database_id,
-                    egret_core::UserId(job.created_by),
-                    sql,
-                    params,
-                    Limits {
-                        // One row past the cap tells a full result from a cut one.
-                        max_rows: usize::try_from(cap.saturating_add(1)).unwrap_or(usize::MAX),
-                        timeout: st.sheets.exports.timeout,
-                    },
-                )
+        ExportPlan::Data { query, .. } => {
+            // One row past the cap tells a full result from a cut one.
+            let start = open_rows(st, job, query, cap.saturating_add(1))
                 .await
                 .map_err(|e| engine_stop(&e))?;
             let mut rows = start.rows;
@@ -270,7 +288,8 @@ async fn produce(
                 }
                 let room = usize::try_from(cap - written).unwrap_or(usize::MAX);
                 let take = batch.len().min(room);
-                let mapped: Vec<Vec<Value>> = batch[..take].iter().map(|r| map(r)).collect();
+                let mapped: Vec<Vec<Value>> =
+                    batch[..take].iter().map(|r| (query.map)(r)).collect();
                 send(mapped).await?;
                 let before = written;
                 written += take as u64;
@@ -314,7 +333,7 @@ async fn produce(
             }
             *n_rows > take
         }
-        ExportPlan::Styled(_) => unreachable!("written whole by `write_styled`"),
+        ExportPlan::Styled { .. } => unreachable!("written by `sheet_run`"),
         ExportPlan::Viz { rows, .. } => {
             let take = rows.len().min(usize::try_from(cap).unwrap_or(usize::MAX));
             for chunk in rows[..take].chunks(PROGRESS_EVERY as usize) {
@@ -342,7 +361,12 @@ async fn produce(
 
 /// Save `rows_written` each time it crosses a multiple of [`PROGRESS_EVERY`]; a job cancelled
 /// from another process stops here.
-async fn progress(st: &SheetsApiState, id: Uuid, before: u64, now: u64) -> Result<(), Stop> {
+pub(super) async fn progress(
+    st: &SheetsApiState,
+    id: Uuid,
+    before: u64,
+    now: u64,
+) -> Result<(), Stop> {
     if now / PROGRESS_EVERY > before / PROGRESS_EVERY {
         match job::save_progress(&st.db, id, now).await {
             Ok(true) => {}
@@ -381,30 +405,42 @@ pub async fn run_job(st: SheetsApiState, input: JobInput, cancel: CancellationTo
         }
     };
     match outcome {
-        Ok((truncated, file)) => {
+        Ok(SheetFile {
+            file,
+            truncated,
+            table_rows,
+            notices,
+        }) => {
             let Written { rows, bytes, .. } = file;
             let mut warnings = input.notices.clone();
+            warnings.extend(notices);
             warnings.extend(file.warnings.iter().map(ExportWarning::dto));
             match job::mark_done(&st.db, id, rows, truncated, &uri, bytes, &warnings).await {
                 Ok(true) => {
                     let a = &input.audit;
+                    let mut detail = json!({
+                        "tab": a.tab,
+                        "kind": a.kind,
+                        "format": ext,
+                        "scope": a.scope,
+                        "rows": rows,
+                        "columns": input.columns.len(),
+                        "truncated": truncated,
+                        "bytes": bytes,
+                        "job": id,
+                    });
+                    if let Some(tables) = input.plan.tables() {
+                        let read = tables.iter().filter(|t| t.read.is_some()).count();
+                        detail["tables"] = json!(read);
+                        detail["table_rows"] = json!(table_rows);
+                    }
                     crate::audit::emit(
                         &st.audit,
                         &a.ctx,
                         crate::audit::EXPORT,
                         input.job.workbook_id,
                         a.version,
-                        json!({
-                            "tab": a.tab,
-                            "kind": a.kind,
-                            "format": ext,
-                            "scope": a.scope,
-                            "rows": rows,
-                            "columns": input.columns.len(),
-                            "truncated": truncated,
-                            "bytes": bytes,
-                            "job": id,
-                        }),
+                        detail,
                     );
                 }
                 // Cancelled while uploading: the file goes.
@@ -443,20 +479,33 @@ async fn run_marked(
     path: &Path,
     uri: &str,
     cancel: &CancellationToken,
-) -> Result<(bool, Written), Stop> {
+) -> Result<SheetFile, Stop> {
     let svc = &st.sheets.exports;
     let deadline = tokio::time::Instant::now() + svc.timeout;
     let storage = svc.storage().cloned().ok_or(Stop::Failed {
         code: "export_unavailable",
         message: STORE_MESSAGE.into(),
     })?;
-    let (truncated, mut file) = match &input.plan {
-        ExportPlan::Styled(sheet) => {
-            let file = write_styled(sheet, &input.sheet_name, path, deadline, cancel).await?;
-            (sheet.truncated, file)
+    let mut out = match &input.plan {
+        ExportPlan::Styled {
+            sheet,
+            tables,
+            selection,
+        } => {
+            let sel = *selection;
+            sheet_run::write_book(st, input, sheet, tables, sel, path, deadline, cancel).await?
         }
-        _ => write_rows(st, input, path, deadline, cancel).await?,
+        _ => {
+            let (truncated, file) = write_rows(st, input, path, deadline, cancel).await?;
+            SheetFile {
+                file,
+                truncated,
+                table_rows: 0,
+                notices: Vec::new(),
+            }
+        }
     };
+    let file = &mut out.file;
     if let ExportPlan::Sheet {
         formatted: true, ..
     } = input.plan
@@ -489,48 +538,14 @@ async fn run_marked(
         _ = cancel.cancelled() => Err(Stop::Cancelled),
         r = tokio::time::timeout_at(deadline, upload) => r.unwrap_or(Err(Stop::Timeout)),
     };
-    uploaded.map(|_| (truncated, file))
+    uploaded.map(|_| out)
 }
 
-fn write_failed() -> Stop {
+pub(super) fn write_failed() -> Stop {
     Stop::Failed {
         code: "export_failed",
         message: WRITE_MESSAGE.into(),
     }
-}
-
-/// Write a [`StyledSheet`] on a blocking thread; a cancel or the deadline stops it there.
-async fn write_styled(
-    sheet: &Arc<StyledSheet>,
-    name: &str,
-    path: &Path,
-    deadline: tokio::time::Instant,
-    cancel: &CancellationToken,
-) -> Result<Written, Stop> {
-    let stop = Arc::new(AtomicBool::new(false));
-    let mut writer = {
-        let (sheet, name, path, stop) = (
-            sheet.clone(),
-            name.to_string(),
-            path.to_path_buf(),
-            stop.clone(),
-        );
-        tokio::task::spawn_blocking(move || write_styled_sheet(&path, &name, &sheet, &stop))
-    };
-    let stopped = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => Stop::Cancelled,
-        _ = tokio::time::sleep_until(deadline) => Stop::Timeout,
-        r = &mut writer => return match r {
-            Ok(Ok(Some(file))) => Ok(file),
-            Ok(Err(e)) => Err(write_stop(&e)),
-            Ok(Ok(None)) | Err(_) => Err(write_failed()),
-        },
-    };
-    stop.store(true, Ordering::Relaxed);
-    // The caller deletes the file: the thread must be done with it.
-    let _ = writer.await;
-    Err(stopped)
 }
 
 /// Stream the plan's rows through the format's writer.

@@ -2872,9 +2872,13 @@ pub enum ExportWarningCode {
     /// A pivot of a sheet tab was blocked, failed or not calculated in time: its place in the file
     /// holds an error, and so do the formulas that read it. The message names it; one per pivot.
     PivotWithoutResult,
-    /// A connected table stands on the sheet: a file of a sheet holds its cells, and the rows of
-    /// the table are not among them. The message names it; one per table.
+    /// A connected table of the sheet is not in the file: the caller may not read its source, or
+    /// nobody can. Its place holds only its name. The message names it; one per table.
     TableNotExported,
+    /// A connected table of the sheet was read at the latest data, because the data of when the
+    /// sheet was opened, or of the last refresh, can no longer be read. The message names it; one
+    /// per table.
+    TableLatestData,
 }
 
 /// One notice about a finished export (G7b): a fixed code, a sentence and a count.
