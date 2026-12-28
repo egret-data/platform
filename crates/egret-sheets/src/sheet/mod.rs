@@ -22,6 +22,7 @@ pub mod overlay;
 pub mod pivot_ops;
 pub mod series;
 pub mod shift;
+pub mod tab_ops;
 pub mod unknown;
 pub mod whitelist;
 

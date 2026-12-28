@@ -37,8 +37,8 @@ use crate::pivot_engine::{self, NoKeys, Placed, PreparedPivots, Wait, Want};
 use crate::routes::{CELLS_BODY_LIMIT_BYTES, SHEETS_BODY_LIMIT_BYTES};
 use crate::routes_extract::{self, ExtractRefused, Prepared};
 use crate::routes_workbook::{
-    domain, etag, find_tab, if_match, read_json, readable_workbook, resolve, session_error,
-    SheetsApiState, SheetsHttpError, SheetsResult, PERM_WRITE,
+    domain, etag, find_tab, if_match, probe_source, read_json, readable_workbook, resolve,
+    session_error, SheetsApiState, SheetsHttpError, SheetsResult, PERM_WRITE,
 };
 use crate::session::SessionClaims;
 use crate::settings;
@@ -855,7 +855,13 @@ pub(crate) async fn apply_ops(
     let rev = Some(expected);
     crate::coedit::check_base(&st, ctx.workspace_id, &req, &guard, rev, wb.rev).await?;
     if req.ops.iter().any(CellOp::is_sheet_op) {
-        return Err(domain(SheetsHttpError::NotImplemented));
+        if let Some(index) = req.ops.iter().position(|op| !op.is_sheet_op()) {
+            return Err(domain(SheetsHttpError::InvalidOp {
+                index,
+                reason: "A sheet op must be sent alone".into(),
+            }));
+        }
+        return apply_sheet_ops(&st, &ctx, &ws_settings, &wb, expected, &guard, req, &tab).await;
     }
     if req.ops.len() > 1 && req.ops.iter().any(CellOp::reads_source) {
         return Err(domain(SheetsHttpError::Extract(ExtractRefused::NotAlone)));
@@ -1362,6 +1368,202 @@ pub(crate) async fn apply_ops(
         extracts,
         cond_formats: cond.cond_formats,
         banding: cond.banding,
+        dropped: Vec::new(),
+        rebased: false,
+    };
+    Ok(([(ETAG, etag(saved.rev))], Json(body)).into_response())
+}
+
+fn sheet_op_failure(f: OpFailure) -> ApiError<SheetsHttpError> {
+    domain(match f {
+        OpFailure::Invalid { index, reason } => SheetsHttpError::InvalidOp { index, reason },
+        OpFailure::Field {
+            index,
+            field,
+            reason,
+        } => SheetsHttpError::InvalidOpField {
+            index,
+            field,
+            reason,
+        },
+        OpFailure::Input { field, reason } => {
+            SheetsHttpError::Validation(ValidationError::new(field, reason))
+        }
+        OpFailure::Merged { index, reason } => SheetsHttpError::MergedCell { index, reason },
+        OpFailure::ObjectOverlap {
+            index,
+            object,
+            reason,
+        } => SheetsHttpError::ObjectOverlap {
+            index,
+            object,
+            reason,
+        },
+    })
+}
+
+/// The sheet ops of a request (T8): a document change saved like a PUT, with the inverse
+/// returned and every source checked again.
+#[allow(clippy::too_many_arguments)]
+async fn apply_sheet_ops(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    ws_settings: &settings::SheetsSettings,
+    wb: &Workbook,
+    expected: i64,
+    guard: &lease::WriteGuard,
+    req: ApplyOpsRequest,
+    tab: &str,
+) -> SheetsResult<Response> {
+    if wb.rev != expected {
+        return Err(stale_write(st, ctx, wb.id, guard, wb.rev).await);
+    }
+    let seqs: Vec<i64> = req
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            CellOp::TabRestore { seq, .. } => Some(*seq),
+            _ => None,
+        })
+        .collect();
+    let restores = store::load_deleted_tabs(&st.db, wb.id, &seqs).await?;
+    for seq in &seqs {
+        if !restores.contains_key(seq) {
+            return Err(domain(SheetsHttpError::VersionTooOld {
+                current_rev: wb.rev,
+            }));
+        }
+    }
+    let mut refs: Vec<String> = Vec::new();
+    for op in &req.ops {
+        if let CellOp::TabInsert {
+            content: Some(c), ..
+        } = op
+        {
+            refs.push(c.clone());
+        }
+    }
+    for list in restores.values() {
+        for record in list {
+            if let Some(c) = &record.tab.content {
+                refs.push(c.clone());
+            }
+        }
+    }
+    let known = store::stored_content_refs(&st.db, wb.id, &refs).await?;
+    let applied = crate::sheet::tab_ops::apply(&wb.doc, &req.ops, &restores, &known)
+        .map_err(sheet_op_failure)?;
+
+    crate::source::require_sql_authoring(&*st.pdp, ctx, &applied.doc, Some(&wb.doc)).await?;
+    let restored: BTreeSet<&str> = req
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            CellOp::TabRestore { key, .. } => Some(key.as_str()),
+            _ => None,
+        })
+        .collect();
+    for spec in crate::source::new_table_sources(&applied.doc, Some(&wb.doc)) {
+        probe_source(st, ctx, spec, false).await?;
+    }
+    // A restored sheet's tables are checked again for this caller, whatever the delete recorded.
+    for tab in applied
+        .doc
+        .tabs
+        .iter()
+        .filter(|t| restored.contains(t.key.as_str()))
+    {
+        for object in &tab.objects {
+            if let SheetObject::Table { source, .. } = object {
+                probe_source(st, ctx, source, false).await?;
+            }
+        }
+    }
+    let relaxed = crate::doc::Limits {
+        max_calc_columns: usize::MAX,
+        ..ws_settings.doc_limits()
+    };
+    crate::doc::validate_with(&applied.doc, &relaxed)
+        .map_err(|e| domain(SheetsHttpError::Validation(e)))?;
+    crate::doc::check_calc_columns(&applied.doc, Some(&wb.doc), ws_settings.max_calc_columns)
+        .map_err(|e| domain(SheetsHttpError::Validation(e)))?;
+
+    let max_filled = st.sheets.limits.max_filled_cells.min(ws_settings.max_cells);
+    let max_rows = ws_settings
+        .max_sheet_rows
+        .min(crate::sheet::content::MAX_ROWS);
+    let saved = store::save_tab_ops(
+        &st.db,
+        ctx.workspace_id,
+        wb.id,
+        guard,
+        &applied.doc,
+        expected,
+        max_filled,
+        max_rows,
+        &applied.deleted,
+        req.client,
+    )
+    .await?;
+    let saved = match saved {
+        UpdateOutcome::Updated(w) => w,
+        UpdateOutcome::NotFound => return Err(Error::NotFound("sheet".into()).into()),
+        UpdateOutcome::VersionConflict {
+            current_rev,
+            applied,
+        } => {
+            return Err(domain(SheetsHttpError::VersionConflict {
+                current_rev,
+                applied,
+            }))
+        }
+        UpdateOutcome::Locked(row) => return Err(lease_refused(st, ctx, wb.id, row, false).await),
+        UpdateOutcome::Lost(row) => return Err(lease_refused(st, ctx, wb.id, row, true).await),
+        UpdateOutcome::SheetTooLarge { limit, would } => {
+            return Err(domain(SheetsHttpError::SheetTooLarge { limit, would }))
+        }
+        UpdateOutcome::Invalid(e) => return Err(domain(SheetsHttpError::Validation(e))),
+        UpdateOutcome::ObjectOverlap { index, message } => {
+            return Err(domain(SheetsHttpError::ObjectOverlap {
+                index,
+                object: None,
+                reason: message,
+            }))
+        }
+    };
+    let mut inverse = applied.inverse;
+    for op in &mut inverse {
+        if let CellOp::TabRestore { seq, .. } = op {
+            if *seq == 0 {
+                *seq = saved.rev;
+            }
+        }
+    }
+    audit::emit(
+        &st.audit,
+        ctx,
+        audit::UPDATE,
+        saved.id,
+        saved.version,
+        json!({ "tab": tab, "ops": req.ops.len(), "cells_touched": 0 }),
+    );
+    let body = ApplyOpsResponse {
+        rev: saved.rev,
+        version: saved.version,
+        changed: Vec::new(),
+        styles: Vec::new(),
+        inverse,
+        rows: 0,
+        cols: 0,
+        reload: true,
+        merges: Vec::new(),
+        objects: Vec::new(),
+        cond_formats: Vec::new(),
+        banding: Vec::new(),
+        headers: Vec::new(),
+        pivots_pending: false,
+        extract: None,
+        extracts: Vec::new(),
         dropped: Vec::new(),
         rebased: false,
     };
