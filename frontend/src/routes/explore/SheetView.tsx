@@ -368,10 +368,10 @@ function Workbench({
       void queryClient.invalidateQueries({ queryKey: getSheetsListVersionsQueryKey(ws, id) });
     },
   });
-  const { value, saved, edit: editRaw, replay } = editor;
+  const { value, saved, edit: editRaw, look, replay } = editor;
   const layoutRevNow = useCallback(() => editor.shownRevs().layout_rev, [editor]);
   // `sheetOps`, the open sheet tab's ops: its undo stack is the one the toolbar and Ctrl+Z use, so a document change made while a sheet tab is
-  // open goes on it too (spec §9). A change that only moves `active_tab`, or one coalesced into the previous (typing a name), stays in
+  // open goes on it too (spec §9). A change that also goes to another sheet (one added or copied), or one coalesced into the previous (typing a name), stays in
   // the document's own history.
   const [sheetUndo, setSheetUndo] = useState({ canUndo: false, canRedo: false });
   const applyingDocStep = useRef(false);
@@ -383,6 +383,8 @@ function Workbench({
   // One Reload for both banners: with a sheet tab open, its ops re-read the workbook through the editor and re-open the session,
   // so the workbook banner and the tab's own banner clear together; with none open, the editor reloads alone.
   const valueRef = useRef(value);
+  /** The sheet on screen: the one looked at, or the next one when somebody deleted that. */
+  const activeKeyRef = useRef("");
   useEffect(() => {
     valueRef.current = value;
   });
@@ -393,7 +395,7 @@ function Workbench({
     // The open pivot or chart holds a session of the old data: open the tab it reads again (a data tab, or the sheet of a range
     // chart) so it re-runs (spec §8). Only that tab: every open writes an audit row, so the workbook's other sources are left alone.
     const doc = valueRef.current.doc;
-    void refreshSources(queryClient, ws, id, sessionTabsOf(doc, doc.active_tab ?? doc.tabs?.[0]?.key ?? ""));
+    void refreshSources(queryClient, ws, id, sessionTabsOf(doc, activeKeyRef.current));
   }, [editor, queryClient, ws, id]);
   const [tabNotice, setTabNotice] = useState<string | null>(null);
   // The live view (spec §6): the stream only says that something moved; this reader re-reads through its own routes.
@@ -640,7 +642,6 @@ function Workbench({
   }, [liveClosed, onClosed]);
   // The selected cell of each sheet tab, so a re-open (another editor changed the layout) keeps the reader's place.
   const [placeByTab, setPlaceByTab] = useState<Record<string, { row: number; col: number }>>({});
-  const activeKeyRef = useRef(activeKey);
   useEffect(() => {
     activeKeyRef.current = activeKey;
   });
@@ -909,9 +910,9 @@ function Workbench({
         setPendingJump(p => ({ key: host.key, seq: (p?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c, object: key, reveal: footprintOf(object) ?? undefined }));
         setEnterTable(e => ({ id: key, seq: (e?.seq ?? 0) + 1 }));
       }
-      edit(x => ({ ...x, doc: { ...x.doc, active_tab: host.key } }));
+      look(host.key);
     },
-    [edit, value.doc],
+    [look, value.doc],
   );
   const jumpToTab = useCallback(
     (j: Jump) => {
@@ -923,9 +924,9 @@ function Workbench({
         const r = j.kind === "cell" ? { r0: j.r, c0: j.c, r1: j.r, c1: j.c } : j;
         setPendingJump(p => ({ key: target.key, seq: (p?.seq ?? 0) + 1, r0: r.r0, c0: r.c0, r1: r.r1, c1: r.c1 }));
       }
-      edit(c => ({ ...c, doc: { ...c.doc, active_tab: target.key } }));
+      look(target.key);
     },
-    [edit, jumpToTable, value.doc.tabs],
+    [jumpToTable, look, value.doc.tabs],
   );
   useEffect(() => {
     // A cell asked for on a data tab from another tab: land on it once that tab's rows are there.
@@ -1113,7 +1114,7 @@ function Workbench({
     const next = tabs[tabs.findIndex(t => t.key === activeKey) + step];
     if (next === undefined) return;
     focusGridFor.current = next.key;
-    edit(c => ({ ...c, doc: { ...c.doc, active_tab: next.key } }));
+    look(next.key);
   };
   useEffect(() => {
     if (focusGridFor.current !== activeKey) return;
@@ -1164,7 +1165,7 @@ function Workbench({
     dropIdleSources(queryClient, ws, id);
     if (sheetTab) refreshSheet();
     else retry();
-    void refreshSources(queryClient, ws, id, sessionTabsOf(doc, doc.active_tab ?? doc.tabs?.[0]?.key ?? ""));
+    void refreshSources(queryClient, ws, id, sessionTabsOf(doc, activeKeyRef.current));
   };
   const tabsNow = value.doc.tabs ?? [];
   // Tables on the open sheet (G3 F11): what each has read, the one that is selected, and the side pane about one of them.
@@ -1400,7 +1401,7 @@ function Workbench({
         edit(c => ({ ...c, doc: addTab(c.doc, made) }), { now: true });
         return { host: made.key, at: { r: 0, c: 0 }, maxRows, fill: true };
       }
-      const now = tabByKey(doc, doc.active_tab ?? "") ?? doc.tabs?.[0];
+      const now = tabByKey(doc, doc.active_tab ?? "") ?? tabByKey(doc, activeKey) ?? doc.tabs?.[0];
       if (now !== undefined && fillTable(now) === null) return { host: now.key, at: sheetGridRef.current?.activeCell?.() ?? { r: 0, c: 0 }, maxRows };
       const made = newSheetTab(doc);
       sheetAdded.current = { key: made.key, before: activeKey };
@@ -1524,9 +1525,9 @@ function Workbench({
       const r = p.r;
       const c = p.c ?? 0;
       setPendingJump(j => ({ key: p.tab, seq: (j?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c }));
-      if (p.tab !== activeKey) edit(x => ({ ...x, doc: { ...x.doc, active_tab: p.tab } }));
+      if (p.tab !== activeKey) look(p.tab);
     },
-    [activeKey, edit],
+    [activeKey, look],
   );
   // Comments on rows of the connected table the person works in (S5 F6): counted with the others, and enough for the pane to show.
   const rowComments = useRowState(rowStore, s => {
@@ -1555,7 +1556,7 @@ function Workbench({
       const host = found?.host.key ?? key;
       if (tabByKey(docNow.current, host) === undefined) return;
       if (found !== null) setPendingJump(j => ({ key: host, seq: (j?.seq ?? 0) + 1, r0: found.object.anchor.r, c0: found.object.anchor.c, r1: found.object.anchor.r, c1: found.object.anchor.c, object: found.object.id }));
-      edit(x => (x.doc.active_tab === host ? x : { ...x, doc: { ...x.doc, active_tab: host } }));
+      look(host);
       return;
     }
     if (!comments.visible) return;
@@ -1563,7 +1564,7 @@ function Workbench({
     openPanel({ kind: "comments" });
     showThread(linkedThread);
     setReveal(linkedThread);
-  }, [linkedThread, comments.visible, openPanel, showThread, rowStore, edit]);
+  }, [linkedThread, comments.visible, openPanel, showThread, rowStore, look]);
   // "Not here? Share the workbook" (spec §7.4) only for those who may share it: the same rule as the Share button.
   const onShare = canShare ? () => setShareOpen(true) : undefined;
   const tabMarks = useMemo(() => (comments.visible && sheetTab ? commentMarks(comments.open, activeKey) : NO_MARKS), [comments.visible, comments.open, sheetTab, activeKey]);
@@ -2065,7 +2066,7 @@ function Workbench({
           tabs={stripTabs}
           activeKey={activeKey}
           writable={writable}
-          onSelect={key => edit(c => ({ ...c, doc: { ...c.doc, active_tab: key } }))}
+          onSelect={look}
           onRename={renameTab}
           onDelete={deleteTabWithDependents}
           dependents={key => dependentsOf(value.doc, key)}

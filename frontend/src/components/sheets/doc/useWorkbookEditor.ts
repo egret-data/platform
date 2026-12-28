@@ -13,6 +13,7 @@ import { canRedo, canUndo, commit, createHistory, redo as redoHistory, undo as u
 import { replayDoc } from "./replayDoc";
 import { sortFilterKey, tabByKey } from "./docOps";
 import { toSchema2, setObjects, withObjects, withObjectsOver, type SchemaMove } from "./objects";
+import { asStored, asViewed, hostKey, readViewedTab, writeViewedTab } from "./viewedTab";
 
 /** Quiet time after the last change before the workbook is saved. */
 export const AUTOSAVE_DEBOUNCE_MS = 1500;
@@ -47,6 +48,7 @@ export interface SaveRejection {
 }
 
 export interface WorkbookEditor {
+  /** The document with the sheet this person has open as its `active_tab`; the workbook's own is what a save sends. */
   value: EditorDoc;
   /** The document the server holds, which is what a session reads sort and filters from. */
   saved: EditorDoc;
@@ -58,6 +60,8 @@ export interface WorkbookEditor {
   canRedo: boolean;
   /** Replaces the document; `now` saves at once instead of after the debounce (sort and filters). */
   edit: (change: (current: EditorDoc) => EditorDoc, options?: { now?: boolean; coalesce?: string; replace?: boolean | ((before: EditorDoc, after: EditorDoc) => boolean) }) => void;
+  /** Opens a sheet for this person. Not an edit: nothing is saved or undone, and nobody loses control of the workbook. */
+  look: (tab: string) => void;
   undo: () => void;
   redo: () => void;
   reload: () => Promise<void>;
@@ -133,8 +137,19 @@ function currentTagOf(body: unknown): string | null {
   return typeof v === "string" && v !== "" ? (v.startsWith('"') ? v : `"${v}"`) : null;
 }
 
-/** What the server reads rows from in this value: its sort and filters. */
-const keyOf = (value: EditorDoc) => sortFilterKey(tabByKey(value.doc, value.doc.active_tab ?? ""));
+/** What the server reads rows from in this value, on the sheet that is open: its sort and filters. */
+const keyOf = (value: EditorDoc, viewed: string) => sortFilterKey(tabByKey(value.doc, hostKey(value.doc, viewed) ?? ""));
+
+/** The sheet to open first: the one this person looked at last, else the workbook's own. */
+function firstTab({ id, doc }: Workbook): string {
+  const last = readViewedTab(id);
+  return (last === null ? null : hostKey(doc, last)) ?? doc.active_tab ?? doc.tabs?.[0]?.key ?? "";
+}
+
+const viewedValue = (value: EditorDoc, viewed: string): EditorDoc => {
+  const doc = asViewed(value.doc, viewed);
+  return doc === value.doc ? value : { ...value, doc };
+};
 
 /**
  * The workbook's local state and how it reaches the server: one history for undo and redo, a debounced autosave
@@ -151,6 +166,12 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
   const [refused, setRefused] = useState(false);
   const [rejection, setRejection] = useState<SaveRejection | null>(null);
   const [copies, setCopies] = useState<UnsavedCopy[]>([]);
+
+  // The sheet this person has open. The documents below keep the workbook's own `active_tab`; only what goes to the screen has this one.
+  const [viewed, setViewed] = useState(() => firstTab(workbook));
+  const viewedRef = useRef(viewed);
+  /** The sheet that was open when a value was left by a change or an undo: undoing that change can lead back to it. */
+  const leftAt = useRef(new WeakMap<EditorDoc, string>());
 
   // The save loop reads these, not the render's values, so a change made while a PUT is in flight is not lost.
   const presentRef = useRef(history.present);
@@ -208,6 +229,8 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       if (known !== undefined) return known;
       const doc = change(value.doc);
       const next = doc === value.doc ? value : { ...value, doc };
+      const at = leftAt.current.get(value);
+      if (at !== undefined) leftAt.current.set(next, at);
       done.set(value, next);
       return next;
     };
@@ -379,24 +402,39 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
     [clearTimer, setStatusBoth],
   );
 
+  const look = useCallback(
+    (tab: string) => {
+      viewedRef.current = tab;
+      setViewed(tab);
+      writeViewedTab(id, tab);
+    },
+    [id],
+  );
+
   const edit = useCallback<WorkbookEditor["edit"]>(
     (change, options) => {
       if (!writableRef.current) return;
-      const before = presentRef.current;
-      const next = change(before);
-      if (next === before) return;
+      const present = presentRef.current;
+      const before = viewedValue(present, viewedRef.current);
+      const changed = change(before);
+      if (changed === before) return;
+      const doc = asStored(changed.doc, before.doc, present.doc.active_tab);
+      const next = doc === changed.doc ? changed : { ...changed, doc };
       presentRef.current = next;
+      leftAt.current.set(present, viewedRef.current);
+      const goes = changed.doc.active_tab;
+      if (goes !== undefined && goes !== before.doc.active_tab) look(goes);
       // Typing a name is one undo step, not one per key: edits with the same key within a second share a step.
       const now = Date.now();
       // `replace`: another undo stack owns this step (the sheet tab's mixed stack), so the document's own history only follows it
       // and never holds it twice; true, or a callback that sees the change and says so.
-      const replaces = typeof options?.replace === "function" ? options.replace(before, next) : options?.replace === true;
+      const replaces = typeof options?.replace === "function" ? options.replace(before, changed) : options?.replace === true;
       const joins = replaces || (options?.coalesce !== undefined && lastCoalesce.current?.key === options.coalesce && now - lastCoalesce.current.at < 1000);
       lastCoalesce.current = options?.coalesce === undefined ? null : { key: options.coalesce, at: now };
       setHistory(h => (joins ? { ...h, present: next } : commit(h, next)));
       schedule(options?.now === true);
     },
-    [schedule],
+    [look, schedule],
   );
 
   const stepHistory = useCallback(
@@ -407,13 +445,21 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       if (after.present === before) return;
       presentRef.current = after.present;
       setHistory(after);
+      const open = viewedRef.current;
+      leftAt.current.set(before, open);
+      // The open sheet stays open. One the step brings back is shown, and one it takes away leads to the sheet that was open before it.
+      const { doc } = after.present;
+      const back = (doc.tabs ?? []).some(t => tabByKey(before.doc, t.key) === undefined);
+      const was = leftAt.current.get(after.present) ?? doc.active_tab ?? "";
+      const to = !back && hostKey(doc, open) !== null ? open : (hostKey(doc, was) ?? doc.active_tab);
+      if (to !== undefined && to !== open) look(to);
       // Undoing a sort or filter changes what the server must read: save now, like making the change did.
-      schedule(keyOf(before) !== keyOf(after.present));
+      schedule(keyOf(before, open) !== keyOf(after.present, viewedRef.current));
     },
-    [history, schedule],
+    [history, look, schedule],
   );
 
-  const docNow = useCallback(() => presentRef.current.doc, []);
+  const docNow = useCallback(() => asViewed(presentRef.current.doc, viewedRef.current), []);
   const shownRevs = useCallback(() => revsRef.current, []);
   const currentRev = useCallback((): number | null => {
     const n = Number.parseInt((etagRef.current ?? "").replace(/[^0-9]/g, ""), 10);
@@ -439,7 +485,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
     [patchEvery],
   );
   const replay = useCallback((from: EditorDoc, to: EditorDoc): EditorDoc => {
-    const now = presentRef.current;
+    const now = viewedValue(presentRef.current, viewedRef.current);
     const move = now.doc.schema === 2 ? schemaMove.current : null;
     const follow = (doc: WorkbookDoc) => (move === null ? doc : toSchema2(doc, move));
     const target = follow(to.doc);
@@ -555,9 +601,11 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       const follow = (doc: WorkbookDoc) => (move === null || theirs.doc.schema !== 2 ? doc : toSchema2(doc, move));
       const merged = mergeDoc(follow(found.base.doc), follow(found.value.doc), theirs.doc);
       const name = found.value.name !== found.base.name && theirs.name === found.base.name ? found.value.name : theirs.name;
-      const next: EditorDoc = { name, doc: merged.doc };
+      // The copy went to a sheet of its own (one it added): that one is shown. Otherwise the open one stays.
+      const goes = merged.doc.active_tab !== theirs.doc.active_tab;
+      const next: EditorDoc = { name, doc: goes ? merged.doc : asViewed(merged.doc, viewedRef.current) };
       setMergeNotice(describeConflicts(merged.conflicts, found.value.doc, merged.doc));
-      edit(() => next, { now: keyOf(next) !== keyOf(presentRef.current) });
+      edit(() => next, { now: keyOf(next, viewedRef.current) !== keyOf(presentRef.current, viewedRef.current) });
     },
     [copies, edit],
   );
@@ -574,16 +622,21 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
   // No permission reads as view-only whatever the state holds; permission arriving later lifts a stale view-only.
   const shown: SaveStatus = !canWrite || refused ? "readonly" : status === "readonly" ? "saved" : status;
 
+  const { present } = history;
+  const value = useMemo(() => viewedValue(present, viewed), [present, viewed]);
+  const savedValue = useMemo(() => (saved === present ? value : viewedValue(saved, viewed)), [present, saved, value, viewed]);
+
   return useMemo(
     () => ({
-      value: history.present,
-      saved,
+      value,
+      saved: savedValue,
       version,
       status: shown,
       rejection,
       canUndo: shown !== "readonly" && canUndo(history),
       canRedo: shown !== "readonly" && canRedo(history),
       edit,
+      look,
       undo,
       redo,
       reload,
@@ -604,6 +657,6 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       mergeNotice,
       dismissMergeNotice,
     }),
-    [adoptObjects, adoptRev, docNow, replay, tops, applyCopy, mergeNotice, dismissMergeNotice, copies, currentRev, shownRevs, edit, exclusive, history, noteConflict, redo, refreshRev, reload, rejection, restoreVersion, flushNow, saved, shown, undo, version],
+    [adoptObjects, adoptRev, docNow, replay, tops, applyCopy, mergeNotice, dismissMergeNotice, copies, currentRev, shownRevs, edit, exclusive, history, look, noteConflict, redo, refreshRev, reload, rejection, restoreVersion, flushNow, savedValue, shown, undo, value, version],
   );
 }
