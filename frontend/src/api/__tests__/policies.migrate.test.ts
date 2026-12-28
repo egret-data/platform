@@ -20,7 +20,7 @@ const NOT_PROVED: MigrateResponse = {
   profiles: [],
   probe_evaluations: 0,
   disagreements: [],
-  compile: { services: [], created: 0, updated: 0, deleted: 0, unchanged: 0, skipped: [] },
+  compile: { services: [], created: 0, updated: 0, deleted: 0, unchanged: 0, skipped: [], older_versions: { checked: true, total: 0, columns: [] } },
   notices: [],
 };
 

@@ -4,6 +4,7 @@ import { effectSentence, effectivePerPrincipal, notEnforcedWarning, partlyEnforc
 
 const base: RuleEffect = {
   kind: "mask", catalogs: [], tableCount: 1, columnCount: 1, enforcedBy: 2, exemptMembers: 3, exemptEveryone: false, alreadyMasked: [], truncated: false,
+  olderVersions: { checked: true, total: 0, columns: [] },
 };
 
 describe("effectSentence", () => {

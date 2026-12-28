@@ -25,7 +25,6 @@ import type {
 } from '@tanstack/react-query';
 
 import type {
-  Ack,
   AddGrantBody,
   AssignResourceTagResponse,
   CatalogRoleDto,
@@ -56,6 +55,7 @@ import type {
   StatusBody,
   TabularDto,
   TaskDto,
+  UnassignResourceTagResponse,
   UndropBody,
   WarehouseConfigDto,
   WarehouseDto
@@ -4398,7 +4398,7 @@ export const useControlPlaneCatalogAssignResourceTag = <TError = ErrorBody,
       return useMutation(getControlPlaneCatalogAssignResourceTagMutationOptions(options), queryClient);
     }
     export type controlPlaneCatalogUnassignResourceTagResponse200 = {
-  data: Ack
+  data: UnassignResourceTagResponse
   status: 200
 }
 

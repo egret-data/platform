@@ -112,7 +112,7 @@ const ROWS: ClassifiedPolicy[] = [
   },
 ];
 
-const COMPILE = { services: [7, 9], created: 1, updated: 0, deleted: 0, unchanged: 3, skipped: [] };
+const COMPILE = { services: [7, 9], created: 1, updated: 0, deleted: 0, unchanged: 3, skipped: [], older_versions: { checked: true, total: 0, columns: [] } };
 
 function proved(overrides: Partial<MigrateResponse> = {}): MigrateResponse {
   return {
