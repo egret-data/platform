@@ -684,7 +684,7 @@ function Workbench({
       void flushPivot().then(done => done && undoNow.current());
       return;
     }
-    if (undoFrom(sheetOps.current?.canUndo === true ? steps.tops : {}, editor.tops()) === "own") void sheetOps.current?.undo();
+    if (undoFrom({ undo: sheetOps.current?.undoTop() }, editor.tops()) === "own") void sheetOps.current?.undo();
     else editor.undo();
   };
   useEffect(() => {
