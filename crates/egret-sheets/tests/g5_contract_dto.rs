@@ -212,9 +212,15 @@ fn the_openapi_fragment_has_the_contract() {
         );
     }
     let post = &api["paths"]["/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/cells"]["post"]["responses"];
-    // Co-editing T1b documents a 501 for its own ops only.
-    let missing = post["501"]["description"].to_string();
-    assert!(!missing.contains("object_"), "every op is built: {missing}");
+    // The eight sheet ops are built; the only 501 left is `base_rev` until T7, and no op
+    // schema names `not_implemented` any more.
+    assert_eq!(
+        post["501"]["description"],
+        "`not_implemented`: `base_rev` where the workbook is edited together: part of the contract, not built yet",
+        "the 501 names base_rev only"
+    );
+    let ops = schemas["CellOp"].to_string();
+    assert!(!ops.contains("not_implemented"), "{ops}");
     let put = api["paths"]["/api/v1/ws/{ws}/sheets/{id}"]["put"]["responses"]["400"].to_string();
     for sentence in [
         egret_sheets::sheet::charts::MUST_BE_ALONE,

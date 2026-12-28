@@ -2138,8 +2138,7 @@ pub enum CellOp {
         id: String,
     },
     /// Add a sheet. The inverse is `tab_delete`. `key` is made by the client: `[a-z0-9]{1,16}`,
-    /// not used in the workbook. This op and the seven after it answer 501 `not_implemented` on a
-    /// server that cannot do them yet.
+    /// not used in the workbook.
     TabInsert {
         key: String,
         name: String,
