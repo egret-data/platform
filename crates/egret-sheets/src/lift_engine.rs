@@ -117,15 +117,25 @@ pub fn inline(sql: &str, params: &[SqlParam]) -> Result<String, InlineMismatch> 
     Ok(out)
 }
 
-/// Why a lift query could not be built.
+/// Why no lift query over a tab can be built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LiftSqlError {
-    /// The compiler did not give one value and one error column per expression.
+    /// The compiler gave neither a value nor an error for an expression.
     Columns,
     /// The placeholders of the compiled SQL do not match its parameters: the source SQL holds a
     /// `?` outside a string, name or comment, or quoting the Trino scanner does not know (a
     /// backtick name, a backslash-escaped quote).
     Quoting,
+}
+
+/// One query of lifted expressions.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiftSql {
+    /// `None` when no expression is left for the engine.
+    pub sql: Option<String>,
+    /// Per expression: the type of its value (two result columns, value and error, in this order
+    /// of the ones that have a type), or why it cannot run on a table, as the wire form of an error.
+    pub exprs: Vec<Result<SqlType, String>>,
 }
 
 /// Why formulas cannot read `tab`: the sentence its dependent cells show.
@@ -164,12 +174,9 @@ pub fn engine_refusal(engine: Engine, tab: &str) -> Option<String> {
     }
 }
 
-/// The SQL of one lift query (without the outer select), and the expression columns.
-pub fn lift_sql(
-    tab: &EngineTab,
-    exprs: &[String],
-    now: &str,
-) -> Result<(String, Vec<SqlType>), LiftSqlError> {
+/// The query for `exprs`. One that cannot run on a table answers its own error and is left out: the
+/// others belong to other cells, which must not fail with it.
+pub fn lift_sql(tab: &EngineTab, exprs: &[String], now: &str) -> Result<LiftSql, LiftSqlError> {
     let defs: Vec<CalcColumnDef> = exprs
         .iter()
         .enumerate()
@@ -201,22 +208,28 @@ pub fn lift_sql(
         Dialect::Trino,
     );
     let mut select = Vec::new();
-    for c in &t.columns {
-        select.push(format!("\"{}\"", c.v_alias));
-        select.push(format!("\"{}\"", c.e_alias));
+    let mut out = Vec::with_capacity(defs.len());
+    for d in &defs {
+        out.push(if let Some(c) = t.columns.iter().find(|c| c.id == d.id) {
+            select.push(format!("\"{}\"", c.v_alias));
+            select.push(format!("\"{}\"", c.e_alias));
+            Ok(c.ty)
+        } else if let Some(b) = t.broken.iter().find(|b| b.id == d.id) {
+            Err(b.error.encoded())
+        } else {
+            return Err(LiftSqlError::Columns);
+        });
     }
-    if select.len() != exprs.len() * 2 {
-        return Err(LiftSqlError::Columns);
-    }
-    let tys = t.columns.iter().map(|c| c.ty).collect();
-    let sql = inline(&t.sql, &t.params).map_err(|_| LiftSqlError::Quoting)?;
-    Ok((
-        format!(
+    let sql = if select.is_empty() {
+        None
+    } else {
+        let sql = inline(&t.sql, &t.params).map_err(|_| LiftSqlError::Quoting)?;
+        Some(format!(
             "SELECT {} FROM ({sql}) LIMIT {LIFT_MAX_ROWS}",
             select.join(", ")
-        ),
-        tys,
-    ))
+        ))
+    };
+    Ok(LiftSql { sql, exprs: out })
 }
 
 const EXCEL_EPOCH_DAYS: i64 = 25_569; // 1970-01-01 as an Excel serial
@@ -279,8 +292,15 @@ impl Lifter for EngineLifter {
             .iter()
             .find(|t| t.name == q.tab)
             .ok_or_else(|| LiftFail::Failed(format!("unknown data tab {}", q.tab)))?;
-        let (sql, tys) = lift_sql(tab, &q.exprs, &self.now)
+        let lift = lift_sql(tab, &q.exprs, &self.now)
             .map_err(|why| LiftFail::Unreadable(unreadable_sentence(tab, why)))?;
+        let Some(sql) = lift.sql else {
+            let refused = lift.exprs.into_iter().filter_map(Result::err);
+            return Ok(refused.map(LiftValue::Err).collect());
+        };
+        // No query outlives the request that waits for it.
+        let timeout = remaining.map_or(LIFT_TIMEOUT, |r| r.min(LIFT_TIMEOUT));
+        let began = std::time::Instant::now();
         let res = self.handle.block_on(self.exec.execute_as(
             self.ws,
             tab.database_id,
@@ -288,25 +308,36 @@ impl Lifter for EngineLifter {
             &sql,
             Limits {
                 max_rows: LIFT_MAX_ROWS,
-                // No query outlives the request that waits for it.
-                timeout: remaining.map_or(LIFT_TIMEOUT, |r| r.min(LIFT_TIMEOUT)),
+                timeout,
             },
         ));
         let res = match res {
             Ok(r) => r,
             Err(Error::Forbidden) => return Err(LiftFail::Forbidden(tab.object.clone())),
+            // Trino's limit has whole seconds, so it can end a query a little before `timeout`.
+            Err(e)
+                if began.elapsed() >= timeout
+                    || e.to_string().contains("exceeded maximum time limit") =>
+            {
+                return Err(LiftFail::OutOfTime)
+            }
             Err(e) => return Err(LiftFail::Failed(e.to_string())),
         };
         let Some(row) = res.rows.first() else {
             return Err(LiftFail::Failed("the lift query returned no row".into()));
         };
         let mut out = Vec::with_capacity(q.exprs.len());
-        for (i, ty) in tys.iter().enumerate() {
-            let v = row.get(2 * i).unwrap_or(&Value::Null);
-            let e = row.get(2 * i + 1).unwrap_or(&Value::Null);
-            out.push(match e {
-                Value::String(s) if !s.is_empty() => LiftValue::Err(s.clone()),
-                _ => to_value(v, *ty),
+        let mut cells = row.chunks(2);
+        for expr in lift.exprs {
+            out.push(match expr {
+                Err(refused) => LiftValue::Err(refused),
+                Ok(ty) => {
+                    let pair = cells.next().unwrap_or_default();
+                    match pair.get(1) {
+                        Some(Value::String(e)) if !e.is_empty() => LiftValue::Err(e.clone()),
+                        _ => to_value(pair.first().unwrap_or(&Value::Null), ty),
+                    }
+                }
             });
         }
         Ok(out)
@@ -373,6 +404,13 @@ pub(crate) async fn read_pins(
     if crate::doc::data_sources(&wb.doc).is_empty() {
         return Ok(session.unwrap_or_default());
     }
+    let session = match session {
+        Some(mut held) => {
+            let_go(st, ctx, wb, &mut held).await;
+            Some(held)
+        }
+        None => None,
+    };
     let at = open_at(st, wb.id, false).await?;
     let Some(point) = &at.point else {
         return Ok(session.unwrap_or_default());
@@ -389,6 +427,27 @@ pub(crate) async fn read_pins(
     let found = pins_for(st, ctx, wb, &Reads::new(at), missing).await?;
     held.extend(found.pins);
     Ok(held)
+}
+
+/// Takes out of `held` the tables the viewer may no longer read at the session's snapshot
+/// ([`crate::pin_guard`]); they are read as they are now.
+async fn let_go(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    held: &mut BTreeMap<String, i64>,
+) {
+    let mut seen = BTreeSet::new();
+    for t in crate::doc::data_sources(&wb.doc).iter() {
+        let Some(spec) = &t.source else { continue };
+        let Ok(src) = source::resolve(&st.db, &*st.pdp, ctx, spec).await else {
+            continue;
+        };
+        if held.is_empty() || !seen.insert((src.database_id, src.pin_key())) {
+            continue;
+        }
+        crate::pin_guard::keep(st, ctx, &src, held).await;
+    }
 }
 
 /// The pins of the sources whose table key is `wanted`.
@@ -421,9 +480,13 @@ async fn pins_for(
                 out.pins.extend(chosen.pins);
             }
             // Neither the point's snapshot nor the latest can be read: the lift stays on the
-            // point's, where it fails and says why. A tab the point does not know stays live;
-            // the lift still runs as the viewer.
-            Err(_) => out.pins.extend(reads.at.held(&resolved)),
+            // point's, where it fails and says why. A tab the point does not know stays live, and
+            // so does one the viewer may not read there; the lift still runs as the viewer.
+            Err(_) => {
+                let mut held: BTreeMap<_, _> = reads.at.held(&resolved).into_iter().collect();
+                crate::pin_guard::keep(st, ctx, &resolved, &mut held).await;
+                out.pins.extend(held);
+            }
         }
     }
     Ok(out)
@@ -775,8 +838,10 @@ mod tests {
             let q = name.replace('"', "\"\"");
             // The text argument holds a double and a single quote.
             let expr = format!("COUNTIF(Sales[{name}],\"a\"\"b'c\")");
-            let (sql, _) = lift_sql(&tab, &[expr], "2026-12-22 10:00:00")
-                .unwrap_or_else(|e| panic!("{name}: the lift did not compile: {e:?}"));
+            let sql = lift_sql(&tab, &[expr], "2026-12-22 10:00:00")
+                .unwrap_or_else(|e| panic!("{name}: the lift did not compile: {e:?}"))
+                .sql
+                .expect("a query");
             assert!(sql.contains(&format!("\"{q}\"")), "{name}: {sql}");
             assert!(sql.contains("'a\"b''c'"), "{name}: {sql}");
             assert!(!syntax(&sql).contains('?'), "{name}: {sql}");
@@ -810,6 +875,24 @@ mod tests {
                 row_count: 1,
                 ..Default::default()
             })
+        }
+
+        /// The columns never change here.
+        async fn schema_log_as_service(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: std::time::Duration,
+        ) -> Result<Vec<egret_query_api::SchemaLogLine>, Error> {
+            let line = |id| egret_query_api::SchemaLogLine {
+                snapshot: Some(id),
+                schema: Some(0),
+                entries: 1,
+            };
+            Ok((0..1_000).map(line).collect())
         }
     }
 
@@ -882,6 +965,91 @@ mod tests {
                 other => panic!("{src}: {other:?}"),
             }
             assert!(exec.0.lock().unwrap().is_empty(), "{src}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_formula_that_cannot_be_lifted_leaves_the_others_of_its_table_alone() {
+        let ask = |exprs: &[&str]| {
+            let exec = Arc::new(Capture(Mutex::new(Vec::new())));
+            let lifter = lifter_over(tab_with(&["a"]), exec.clone());
+            let q = LiftQuery {
+                tab: "Sales".into(),
+                exprs: exprs.iter().map(|e| e.to_string()).collect(),
+            };
+            async move {
+                let got = tokio::task::spawn_blocking(move || lifter.run(&q))
+                    .await
+                    .unwrap();
+                let sent = exec.0.lock().unwrap().len();
+                (got, sent)
+            }
+        };
+        let refused = |v: &LiftValue| match v {
+            LiftValue::Err(e) => assert!(e.contains("INDEX works only as"), "{e}"),
+            other => panic!("not refused: {other:?}"),
+        };
+        // `Capture` answers 1 for the one expression that reaches the engine.
+        for (exprs, bad) in [
+            (["INDEX(Sales[a],3)", "COUNTA(Sales[a])"], 0),
+            (["COUNTA(Sales[a])", "INDEX(Sales[a],3)"], 1),
+        ] {
+            let (got, sent) = ask(&exprs).await;
+            let got = got.unwrap_or_else(|e| panic!("{exprs:?}: {e:?}"));
+            assert_eq!((got.len(), sent), (2, 1), "{exprs:?}");
+            refused(&got[bad]);
+            assert_eq!(got[1 - bad], LiftValue::Num(1.0), "{exprs:?}");
+        }
+        // Nothing is left to ask: no query.
+        let (got, sent) = ask(&["INDEX(Sales[a],3)"]).await;
+        refused(&got.expect("one answer")[0]);
+        assert_eq!(sent, 0);
+    }
+
+    struct Slow(&'static str);
+
+    #[async_trait::async_trait]
+    impl QueryExecPort for Slow {
+        async fn describe_as(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: UserId,
+            _: &str,
+        ) -> Result<Vec<ColumnMeta>, Error> {
+            Ok(Vec::new())
+        }
+        async fn execute_as(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: UserId,
+            _: &str,
+            _: Limits,
+        ) -> Result<TabularResult, Error> {
+            Err(Error::InvalidInput(self.0.into()))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_query_the_engine_ends_for_its_time_is_out_of_time_and_another_error_is_not() {
+        for (said, late) in [
+            ("Query exceeded maximum time limit of 3.00s", true),
+            ("line 1:8: Column 'a' cannot be resolved", false),
+        ] {
+            let mut lifter =
+                lifter_over(tab_with(&["a"]), Arc::new(Capture(Mutex::new(Vec::new()))));
+            lifter.exec = Arc::new(Slow(said));
+            let q = LiftQuery {
+                tab: "Sales".into(),
+                exprs: vec!["COUNTA(Sales[a])".into()],
+            };
+            let left = Some(std::time::Duration::from_secs(4));
+            let got = tokio::task::spawn_blocking(move || lifter.run_within(&q, left))
+                .await
+                .unwrap();
+            assert_eq!(got == Err(LiftFail::OutOfTime), late, "{said}: {got:?}");
+            assert!(got.is_err(), "{said}");
         }
     }
 

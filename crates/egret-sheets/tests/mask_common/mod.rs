@@ -1,4 +1,5 @@
 //! A column mask as a platform admin sets one, for the tests of what a viewer is told is masked.
+#![allow(dead_code)]
 
 use std::sync::Arc;
 
@@ -12,6 +13,8 @@ use serde_json::json;
 use tower::ServiceExt;
 use uuid::Uuid;
 
+/// [`rule_on`] with a mask of `column`. Returns the catalog name.
+///
 /// A Ranger-backed catalog with a mask on `sales.orders.<column>` that applies to everyone but
 /// `exempt`; both users get a username and `database` becomes delegated. Returns the catalog name.
 pub async fn mask_column(
@@ -22,6 +25,24 @@ pub async fn mask_column(
     masked: Uuid,
     exempt: Uuid,
 ) -> String {
+    let mask = json!({ "type": "mask", "mask_type": "MASK_HASH", "value_expr": null });
+    rule_on(db, slug, database, mask, Some(column), masked, exempt)
+        .await
+        .0
+}
+
+/// A Ranger-backed catalog whose `sales.orders` both users may read, with the rule `kind` on it
+/// (on one of its columns) for everyone but `exempt`; both users get a username and `database`
+/// becomes delegated. Returns the catalog's name and its warehouse.
+pub async fn rule_on(
+    db: &Db,
+    slug: &str,
+    database: Uuid,
+    kind: serde_json::Value,
+    column: Option<&str>,
+    masked: Uuid,
+    exempt: Uuid,
+) -> (String, Uuid) {
     let pool = &db.pool;
     let t = Uuid::new_v4().simple().to_string()[..12].to_string();
     let policy = egret_policy::PolicyStore::new(db.clone());
@@ -138,25 +159,34 @@ pub async fn mask_column(
         sessions,
         pdp,
     });
-    let body = json!({
+    let users = json!([{ "kind": "user", "ref": a_name }, { "kind": "user", "ref": b_name }]);
+    let grant = json!({
+        "effect": "allow", "actions": ["read"],
+        "scope": { "catalog_id": catalog_id, "schema": "sales", "table": "orders", "column": null },
+        "principals": { "include": users, "exclude": [] }
+    });
+    let rule = json!({
         "name": format!("mask-column-{t}"),
-        "kind": { "type": "mask", "mask_type": "MASK_HASH", "value_expr": null },
+        "kind": kind,
         "selector": { "type": "path", "catalog_id": catalog_id,
                       "schema": "sales", "table": "orders", "column": column },
         "exempt": { "include": [{ "kind": "user", "ref": b_name }], "exclude": [] }
     });
-    let resp = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/perm/rules")
-                .header("Cookie", format!("egret_session={token}"))
-                .header("Content-Type", "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::CREATED);
-    catalog
+    for (path, body) in [("/perm/grants", grant), ("/perm/rules", rule)] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("Cookie", format!("egret_session={token}"))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED, "{path}");
+    }
+    (catalog, wh)
 }

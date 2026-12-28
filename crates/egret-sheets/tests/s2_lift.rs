@@ -585,6 +585,47 @@ fn an_exhausted_deadline_runs_no_query() {
     }
 }
 
+/// A slow engine must not make the sheet fail to open: the cells that waited say so, the others
+/// have their values, and the next calculation asks again.
+#[test]
+fn a_query_that_takes_too_long_costs_its_own_cells_only() {
+    struct Once(Mutex<bool>);
+    impl Lifter for Once {
+        fn run(&self, q: &LiftQuery) -> Result<Vec<LiftValue>, LiftFail> {
+            if !std::mem::replace(&mut *self.0.lock().unwrap(), true) {
+                return Err(LiftFail::OutOfTime);
+            }
+            Ok(q.exprs.iter().map(|_| LiftValue::Num(7.0)).collect())
+        }
+    }
+    let e = LiftEnv {
+        lifter: Arc::new(Once(Mutex::new(false))),
+        ..env(
+            Fake::new(|_, _| LiftValue::Empty),
+            vec![("Sales", open("d", &[]))],
+        )
+    };
+    let cells = [(0, 0, "=SUM(Sales[a])"), (1, 0, "=1+1")];
+    let mut m = build_owned(&cells.map(|(r, c, f)| (r, c, f.to_string())), e);
+    assert_eq!(
+        at(&m, 0, 0),
+        err("#VALUE!", Some(LIFT_OUT_OF_TIME_SENTENCE))
+    );
+    assert_eq!(at(&m, 1, 0), num("2"));
+    let cell = GridCell {
+        input: "=1+2".into(),
+        style: StyleAttrs::default(),
+    };
+    m.grids_mut()
+        .get_mut("t1")
+        .unwrap()
+        .cells
+        .insert((2, 0), cell);
+    let touched = [("t1".to_string(), BTreeSet::from([(2u32, 0u32)]))];
+    m.sync(&touched.into_iter().collect()).unwrap();
+    assert_eq!(at(&m, 0, 0), num("7"), "the refusal was kept");
+}
+
 #[test]
 fn a_query_is_told_how_much_time_is_left() {
     struct Spy(Mutex<Vec<Option<std::time::Duration>>>);

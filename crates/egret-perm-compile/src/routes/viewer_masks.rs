@@ -17,7 +17,7 @@
 use uuid::Uuid;
 
 use super::{explain_users_memo, ExplainMemo, ExplainProfile, PermHttpError};
-use crate::explain_wire::{WireMaskDecision, WireMechanism};
+use crate::explain_wire::{WireDecision, WireMaskDecision, WireMechanism, WireRowFilterDecision};
 use egret_perm::{Action, Scope};
 
 /// One profile's answer for one column (see the module doc).
@@ -128,13 +128,66 @@ pub async fn column_mask_answers(
     Ok(out)
 }
 
+/// Whether a profile lets the user read the column as it is stored, in every row.
+fn profile_is_open(p: &ExplainProfile) -> bool {
+    let allowed = !p.accesses.is_empty()
+        && p.accesses
+            .iter()
+            .all(|a| matches!(a.decision, WireDecision::Allowed { .. }));
+    let every_row = match p.mechanism {
+        WireMechanism::Opa => p.opa.as_ref().is_some_and(|o| o.row_filter.is_none()),
+        WireMechanism::Ranger => p.row_filter.as_ref().is_some_and(|f| match &f.decision {
+            WireRowFilterDecision::NoFilter => true,
+            // An exemption is an empty filter.
+            WireRowFilterDecision::Filtered { result } => result.filter_expr.trim().is_empty(),
+            WireRowFilterDecision::Undecidable { .. } => false,
+        }),
+    };
+    allowed && every_row && profile_masks(p) == Some(false)
+}
+
+/// Whether `user` surely reads every one of `columns` as stored and every row: each profile that
+/// serves the catalog allows each column, masks none and filters no row. `false` for anything
+/// that is not certain, a catalog no profile serves included.
+///
+/// A metastore walk per column, as [`column_mask_answers`]; it stops at the first "no".
+pub async fn reads_everything(
+    conn: &mut sqlx::PgConnection,
+    user: &str,
+    catalog_id: Uuid,
+    schema: &str,
+    table: &str,
+    columns: &[String],
+) -> Result<bool, PermHttpError> {
+    let users = [user.to_string()];
+    let mut memo = ExplainMemo::default();
+    for column in columns {
+        let target = Scope {
+            catalog_id,
+            schema: Some(schema.to_string()),
+            table: Some(table.to_string()),
+            column: Some(column.clone()),
+        };
+        let answer =
+            explain_users_memo(&mut *conn, &users, Action::Read, &target, None, &mut memo).await?;
+        let open = answer
+            .first()
+            .is_some_and(|r| !r.profiles.is_empty() && r.profiles.iter().all(profile_is_open));
+        if !open {
+            return Ok(false);
+        }
+    }
+    Ok(!columns.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{agreed, profile_masks, ColumnMask};
+    use super::{agreed, profile_is_open, profile_masks, ColumnMask};
     use crate::explain_wire::{
-        ExplainOpa, WireEngineType, WireMaskDecision, WireMaskResult, WireMechanism,
+        ExplainOpa, WireDecision, WireDenyReason, WireEngineType, WireMaskDecision, WireMaskResult,
+        WireMechanism, WireRowFilterDecision, WireRowFilterResult,
     };
-    use crate::routes::{ExplainMask, ExplainProfile};
+    use crate::routes::{ExplainAccess, ExplainMask, ExplainProfile, ExplainRowFilter};
 
     fn profile(mechanism: WireMechanism) -> ExplainProfile {
         ExplainProfile {
@@ -204,6 +257,118 @@ mod tests {
             profile_masks(&ranger(WireMaskDecision::NoMask)),
             Some(false)
         );
+    }
+
+    /// Allowed, no mask, no row filter: only all three are open, and a missing answer is not.
+    #[test]
+    fn a_profile_is_open_only_when_nothing_is_kept_from_the_user() {
+        let access = |decision| ExplainAccess {
+            access_type: "select".into(),
+            decision,
+            attribution: None,
+            ir_reason: None,
+        };
+        let allowed = || {
+            access(WireDecision::Allowed {
+                policy_id: Some(1),
+                policy_name: "p".into(),
+            })
+        };
+        let filter = |decision| {
+            Some(ExplainRowFilter {
+                access_type: "select".into(),
+                decision,
+                attribution: None,
+                exemption: None,
+            })
+        };
+        let filtered = |expr: &str| WireRowFilterDecision::Filtered {
+            result: WireRowFilterResult {
+                policy_id: Some(1),
+                policy_name: "f".into(),
+                filter_expr: expr.into(),
+            },
+        };
+        let open = ExplainProfile {
+            accesses: vec![allowed()],
+            row_filter: filter(WireRowFilterDecision::NoFilter),
+            ..ranger(WireMaskDecision::NoMask)
+        };
+        assert!(profile_is_open(&open));
+        let exempt = ExplainProfile {
+            row_filter: filter(filtered("")),
+            mask: masked(Some("MASK_NONE")).mask,
+            ..open.clone()
+        };
+        assert!(profile_is_open(&exempt));
+        for (why, p) in [
+            (
+                "masked",
+                ExplainProfile {
+                    mask: masked(Some("MASK_HASH")).mask,
+                    ..open.clone()
+                },
+            ),
+            (
+                "mask unknown",
+                ExplainProfile {
+                    mask: None,
+                    ..open.clone()
+                },
+            ),
+            (
+                "rows filtered",
+                ExplainProfile {
+                    row_filter: filter(filtered("a = 1")),
+                    ..open.clone()
+                },
+            ),
+            (
+                "filter unknown",
+                ExplainProfile {
+                    row_filter: None,
+                    ..open.clone()
+                },
+            ),
+            (
+                "filter undecidable",
+                ExplainProfile {
+                    row_filter: filter(WireRowFilterDecision::Undecidable { why: vec![] }),
+                    ..open.clone()
+                },
+            ),
+            (
+                "no access answer",
+                ExplainProfile {
+                    accesses: vec![],
+                    ..open.clone()
+                },
+            ),
+            (
+                "refused",
+                ExplainProfile {
+                    accesses: vec![access(WireDecision::Denied {
+                        policy_id: None,
+                        policy_name: String::new(),
+                        reason: WireDenyReason::NoPolicyMatched,
+                    })],
+                    ..open.clone()
+                },
+            ),
+        ] {
+            assert!(!profile_is_open(&p), "{why}");
+        }
+        let by_opa = |mask: Option<&str>, rows: Option<&str>| {
+            let mut p = ExplainProfile {
+                accesses: vec![allowed()],
+                ..opa(mask)
+            };
+            p.opa.as_mut().unwrap().row_filter = rows.map(str::to_string);
+            p
+        };
+        assert!(profile_is_open(&by_opa(None, None)));
+        assert!(!profile_is_open(&by_opa(Some("NULL"), None)));
+        assert!(!profile_is_open(&by_opa(None, Some("a = 1"))));
     }
 
     /// Two profiles that disagree cannot be one flag.

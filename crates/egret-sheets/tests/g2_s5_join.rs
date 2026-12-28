@@ -302,7 +302,12 @@ async fn object_ops_move_layout_rev_and_plain_updates_do_not() {
         let (_, _, layout0, doc0) = revs(&f, wb).await;
         let v = ops(&f, wb, list).await;
         let (rev, _, layout, doc) = revs(&f, wb).await;
-        assert_eq!(doc, doc0, "{name}: cell ops never move doc_rev ({v})");
+        // A table changed where it stands: the others must read it again (`doc_rev`).
+        if name == "object_update (frozen columns)" {
+            assert_eq!(doc, rev, "{name} moves doc_rev ({v})");
+        } else {
+            assert_eq!(doc, doc0, "{name} leaves doc_rev ({v})");
+        }
         if moves {
             assert_eq!(layout, rev, "{name} moves layout_rev");
         } else {

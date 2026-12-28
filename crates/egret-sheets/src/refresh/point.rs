@@ -23,8 +23,8 @@ use crate::dto::{
 };
 use crate::routes_workbook::{
     calc_lookups, calc_plan, current_snapshot, data_source, describe, lookup_snapshots,
-    lookup_sources, scrubbed_engine_error, LookupPins, SheetsApiState, SheetsHttpError,
-    SheetsResult,
+    lookup_sources, newest_snapshot, scrubbed_engine_error, LookupPins, SheetsApiState,
+    SheetsHttpError, SheetsResult,
 };
 use crate::source::{self, ResolvedSource, SourceError};
 use crate::tab::{self, ViewerExec};
@@ -184,10 +184,18 @@ pub(crate) async fn resolve_primary(
     src: &ResolvedSource,
     at: &OpenAt,
 ) -> SheetsResult<Primary> {
-    let (mut chosen, latest) = match current_snapshot(st, ctx, src).await {
-        Ok(latest) => (choose_primary(at, latest.clone()), Ok(latest)),
+    let latest = current_snapshot(st, ctx, src).await;
+    let held = at.held(src);
+    if let Some((_, snap)) = &held {
+        if !crate::pin_guard::holds(st, ctx, src, *snap).await {
+            return beside_the_point(st, ctx, src, at, latest?, moved_warning).await;
+        }
+    }
+    let (mut chosen, latest) = match latest {
+        // The point can be read although the latest snapshot cannot.
+        Ok(latest) => (choose_primary(at, latest.clone().or(held)), Ok(latest)),
         Err(e) => {
-            let known = at.held(src);
+            let known = held;
             if known.is_none() || forbidden(&e) {
                 return Err(e);
             }
@@ -215,14 +223,22 @@ pub(crate) async fn resolve_primary(
         // The snapshot may well be there: an error, never other data under its name.
         Err(e) => return Err(scrubbed_engine_error(e, src)),
     }
-    let pins: BTreeMap<_, _> = latest?.into_iter().collect();
+    beside_the_point(st, ctx, src, at, latest?, expired_warning).await
+}
+
+/// `src` at `latest`, or live, because the point cannot be read, which `why` words.
+async fn beside_the_point(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    src: &ResolvedSource,
+    at: &OpenAt,
+    latest: Option<(String, i64)>,
+    why: fn(DateTime<Utc>, &str) -> TabWarning,
+) -> SheetsResult<Primary> {
+    let pins: BTreeMap<_, _> = latest.into_iter().collect();
     let columns = describe(st, ctx, src, &pins).await?;
     // The describe above worked as the viewer, so the name is one they may read.
-    let warnings = at
-        .point
-        .iter()
-        .map(|p| expired_warning(p.at, &src.object))
-        .collect();
+    let warnings = at.point.iter().map(|p| why(p.at, &src.object)).collect();
     Ok(Primary {
         pins,
         at_point: false,
@@ -370,7 +386,9 @@ pub(crate) async fn read_tab(
                 Err(e) if forbidden(&e) => continue,
                 // It cannot be read now: it stays on the point and never goes live.
                 Err(_) => {
-                    if let Some((key, snap)) = at.held(&lookup) {
+                    let mut held: BTreeMap<_, _> = at.held(&lookup).into_iter().collect();
+                    crate::pin_guard::keep(st, ctx, &lookup, &mut held).await;
+                    for (key, snap) in held {
                         pins.entry(key).or_insert(snap);
                     }
                     continue;
@@ -423,6 +441,18 @@ pub(crate) fn expired_warning(point_at: DateTime<Utc>, object: &str) -> TabWarni
         code: TabWarningCode::PointExpired,
         message: format!(
             "Data of {object} from {} is no longer kept. Showing the latest data.",
+            point_at.format("%H:%M, %-d %b")
+        ),
+    }
+}
+
+/// [`expired_warning`] of a table whose columns are not what they were at the point, or may not
+/// be: the snapshot is there, but it is not read.
+fn moved_warning(point_at: DateTime<Utc>, object: &str) -> TabWarning {
+    TabWarning {
+        code: TabWarningCode::PointExpired,
+        message: format!(
+            "The columns of {object} may have changed since {}. Showing the latest data.",
             point_at.format("%H:%M, %-d %b")
         ),
     }
@@ -501,7 +531,7 @@ async fn validate_tab(
             _ => TabFailure::engine_error(tab, &tab.name),
         })?;
     let mut pins = BTreeMap::new();
-    if let Some((key, snap)) = current_snapshot(st, ctx, &src)
+    if let Some((key, snap)) = newest_snapshot(st, ctx, &src)
         .await
         .map_err(|_| TabFailure::engine_error(tab, &src.object))?
     {

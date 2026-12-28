@@ -227,7 +227,8 @@ pub struct Workbook {
     #[serde(default)]
     pub layout_rev: i64,
     /// S5 §5: the last `rev` made by a document PUT or a version restore, or by cell ops that
-    /// changed conditional formatting rules or alternating colours: open the tab again.
+    /// changed a table, pivot or chart where it stands, conditional formatting rules or
+    /// alternating colours: open the tab again.
     #[serde(default)]
     pub doc_rev: i64,
     /// Concurrency token behind the ETag. Bumped on every write, including a coalesced autosave
@@ -2869,6 +2870,9 @@ pub enum ExportWarningCode {
     /// A pivot of a sheet tab was blocked, failed or not calculated in time: its place in the file
     /// holds an error, and so do the formulas that read it. The message names it; one per pivot.
     PivotWithoutResult,
+    /// A connected table stands on the sheet: a file of a sheet holds its cells, and the rows of
+    /// the table are not among them. The message names it; one per table.
+    TableNotExported,
 }
 
 /// One notice about a finished export (G7b): a fixed code, a sentence and a count.

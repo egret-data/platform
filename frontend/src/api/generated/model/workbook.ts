@@ -33,7 +33,8 @@ export interface Workbook {
   layout_rev?: number;
   /**
      * S5 §5: the last `rev` made by a document PUT or a version restore, or by cell ops that
-     * changed conditional formatting rules or alternating colours: open the tab again.
+     * changed a table, pivot or chart where it stands, conditional formatting rules or
+     * alternating colours: open the tab again.
      */
   doc_rev?: number;
 }

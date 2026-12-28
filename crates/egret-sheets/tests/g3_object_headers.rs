@@ -83,7 +83,7 @@ impl QueryExecPort for Gate {
         let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_in_flight.fetch_max(now, Ordering::SeqCst);
         tokio::time::sleep(Duration::from_millis(
-            10 + 12 * (9 - table_number(sql).min(9)) as u64,
+            10 + 40 * (9 - table_number(sql).min(9)) as u64,
         ))
         .await;
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
@@ -153,6 +153,24 @@ impl QueryExecPort for Gate {
             vec![json!(self.amount(sql)), json!("a")],
             vec![col("amount", "decimal(12, 2)"), col("name", "varchar")],
         )
+    }
+
+    /// The columns never change here.
+    async fn schema_log_as_service(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: std::time::Duration,
+    ) -> Result<Vec<egret_query_api::SchemaLogLine>, Error> {
+        let line = |id| egret_query_api::SchemaLogLine {
+            snapshot: Some(id),
+            schema: Some(0),
+            entries: 1,
+        };
+        Ok((0..1_000).map(line).collect())
     }
 }
 

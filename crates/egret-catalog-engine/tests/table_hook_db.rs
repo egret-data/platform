@@ -634,6 +634,20 @@ async fn the_column_source_reads_what_lakekeeper_loads() {
         Some(vec!["id".into(), "email".into(), "region".into()])
     );
 
+    // A write while the first schema is the table's.
+    let snapshot = json!({ "updates": [
+        { "action": "add-snapshot", "snapshot": {
+            "snapshot-id": 77, "sequence-number": 1, "schema-id": 0,
+            "timestamp-ms": chrono::Utc::now().timestamp_millis(),
+            "manifest-list": "s3://stub/snap-77.avro", "summary": { "operation": "append" } } },
+        { "action": "set-snapshot-ref", "ref-name": "main", "type": "branch", "snapshot-id": 77 }
+    ], "requirements": [] });
+    let (status, body) = env
+        .call_raw("POST", "namespaces/sales/tables/orders", Some(snapshot))
+        .await;
+    assert_eq!(status, StatusCode::OK, "write: {body}");
+    let first = env.source_fields("orders").await.expect("orders");
+
     let steps: [(&str, Vec<(i64, &str)>); 3] = [
         (
             "add phone",
@@ -673,6 +687,25 @@ async fn the_column_source_reads_what_lakekeeper_loads() {
             "{what}: field source"
         );
     }
+    // The snapshot keeps the names it was written with, beside those of now.
+    let mut conn = env.db.pool.acquire().await.expect("conn");
+    for (id, want) in [(77, true), (78, false)] {
+        let found = egret_perm_compile::table_columns::snapshot_fields_via(
+            &mut conn,
+            env.warehouse_id,
+            "sales",
+            "Orders",
+            id,
+        )
+        .await
+        .expect("snapshot fields");
+        assert_eq!(found.is_some(), want, "{id}");
+        if let Some(f) = found {
+            assert_eq!(f.at_snapshot, first);
+            assert_eq!(Some(f.now), env.source_fields("orders").await);
+        }
+    }
+    drop(conn);
     // The rename kept field 3's id under its new name.
     assert!(env
         .source_fields("orders")
