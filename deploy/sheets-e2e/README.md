@@ -23,7 +23,7 @@ just sheets-e2e-stop        # removes all of it, the volumes included
 | `SHEETS_E2E_WORKERS` | Browser tests at a time (4) |
 | `SHEETS_E2E_UI=0` | No web app: API tests, or your own Vite server |
 | `SHEETS_E2E_PORT`, `SHEETS_E2E_API_PORT` | Web app (28181) and API (28182), on 127.0.0.1 only |
-| `SHEETS_E2E_PROJECT`, `SHEETS_E2E_ENGINE` | Compose project (`egret-sheets-e2e`) and engine name (`sheets-e2e-rights`), for a second stack on one machine |
+| `SHEETS_E2E_PROJECT`, `SHEETS_E2E_ENGINE` | Compose project (`egret-sheets-e2e`) and engine name (`sheets-e2e-rights`), for a second stack on one machine. The project is `egret-sheets-e2e` or `egret-sheets-e2e-<suffix>`; the scripts refuse any other name |
 | `SHEETS_E2E_ENGINE_HEAP` | The engine's Java heap (`3G`). The 1G of a plain engine runs full after one or two runs of the specs |
 | `SHEETS_E2E_FIXTURE` | Where the ids go; default `/tmp/egret-sheets-e2e.json` |
 
