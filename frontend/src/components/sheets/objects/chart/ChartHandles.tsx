@@ -5,6 +5,7 @@ import { formatAddress } from "../../shell/nameBoxParse";
 import { useObjectDrag, type DragView } from "../useObjectDrag";
 import type { ChartObjectDoc } from "./chartOps";
 import { chartDrag, type ChartGrip, type ChartPlace } from "./chartPlace";
+import { useChartNudge } from "./useChartNudge";
 
 /** Eight grips, half outside the chart. The sides are there always, the corners' marks once the chart is selected. */
 const GRIPS: [Exclude<ChartGrip, "move">, string][] = [
@@ -28,10 +29,11 @@ function onScrollBar(event: PointerEvent): boolean {
 
 /**
  * The grips of a chart: a drag anywhere on it moves it by cells, eight grips resize it by pixels, with an outline of where it would
- * be. On release it is `held` there until the server has answered. For the pointer only.
+ * be. On release it is `held` there until the server has answered. The arrow keys do the same by cells (`useChartNudge`).
  */
-export function ChartHandles({ chart, selected, zoom, onCommit, onHold, ...view }: DragView & { chart: ChartObjectDoc; selected: boolean; zoom: number; onCommit: (ops: CellOp[]) => Promise<unknown>; onHold: (place: ChartPlace | null) => void }) {
+export function ChartHandles({ chart, selected, zoom, onCommit, onHold, onSay, ...view }: DragView & { chart: ChartObjectDoc; selected: boolean; zoom: number; onCommit: (ops: CellOp[]) => Promise<unknown>; onHold: (place: ChartPlace | null) => void; /** Tells a screen reader where it went. */ onSay?: (text: string) => void }) {
   const root = useRef<HTMLDivElement | null>(null);
+  useChartNudge({ inside: root, chart, rows: view.rows, cols: view.cols, zoom, scroller: view.scroller, onCommit, onHold, say: onSay });
   const last = useRef<ChartPlace | null>(null);
   const { start, ghost } = useObjectDrag({
     ...view,

@@ -281,4 +281,19 @@ describe("useExportJobs + ExportToast", () => {
     await userEvent.setup().click(screen.getByRole("button", { name: "Dismiss Sales - Orders.xlsx" }));
     expect(screen.queryByRole("region", { name: "Downloads" })).toBeNull();
   });
+
+  it("what the file leaves out stays on screen after the download, two alike as two, until it is dismissed", async () => {
+    const rules = "2 conditional formatting rules were left out of the file.";
+    const pivot = "The pivot has no result in this file.";
+    api.sheetsStartExport.mockResolvedValue(reply(job({ state: "done", warnings: [{ code: "rules_not_exported", message: rules, count: 2 }, { code: "pivot_without_result", message: pivot, count: null }, { code: "pivot_without_result", message: pivot, count: null }] }), 202));
+    render(<Host />);
+    act(() => start());
+    await tick(0);
+    expect(download).toHaveBeenCalledOnce();
+    await tick(60_000);
+    expect(screen.getByText(rules)).toBeInTheDocument();
+    expect(screen.getAllByText(pivot)).toHaveLength(2);
+    act(() => screen.getByRole("button", { name: "Dismiss Sales - Orders.xlsx" }).click());
+    expect(screen.queryByText(rules)).toBeNull();
+  });
 });

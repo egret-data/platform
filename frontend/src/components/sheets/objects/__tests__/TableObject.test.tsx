@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ObjectHeader } from "@/api/generated/model";
 import { COLUMNS, FakeSheetsServer, WB_URL, WORKBOOK, WS } from "../../grid/__tests__/fakeSheetsServer";
 import type { TableObject as TableObjectDoc } from "../../doc/objects";
+import { withRules } from "../../format/__tests__/fakeRules";
+import { sheetDoc } from "../../grid/__tests__/fakeObjectsServer";
 import { TableObject, type TableHandle, type TableObjectProps } from "../TableObject";
 
 /** The grid's props as the table hands them over; the grid itself is the real one. */
@@ -23,7 +25,7 @@ vi.mock("@glide-grid", async load => {
     }),
   };
 });
-const grid = () => grids.last.get("last") as { columns: { id: string; title: string; width: number; hasMenu: boolean }[]; rows: number; rowHeight: number; headerHeight: number; width: number; height: number; theme: Record<string, unknown>; gridSelection: { current?: { cell: [number, number] } }; getCellContent: (at: [number, number]) => { displayData?: string; kind: string }; onGridSelectionChange: (s: unknown) => void; onVisibleRegionChanged: (r: object) => void; onHeaderMenuClick: (col: number, r: object) => void; freezeColumns: number };
+const grid = () => grids.last.get("last") as { columns: { id: string; title: string; width: number; hasMenu: boolean }[]; rows: number; rowHeight: number; headerHeight: number; width: number; height: number; theme: Record<string, unknown>; gridSelection: { current?: { cell: [number, number] } }; getCellContent: (at: [number, number]) => { displayData?: string; themeOverride?: Record<string, string>; kind: string }; onGridSelectionChange: (s: unknown) => void; onVisibleRegionChanged: (r: object) => void; onHeaderMenuClick: (col: number, r: object) => void; freezeColumns: number };
 
 const table = (over: Partial<TableObjectDoc> = {}): TableObjectDoc => ({
   type: "table",
@@ -442,13 +444,13 @@ describe("TableObject: control, focus and zoom", () => {
     expect(sent("open")).toHaveLength(1);
   });
 
-  it("keys pressed in the table do not reach the sheet, except undo and redo", async () => {
+  it("keys pressed in the table do not reach the sheet, except undo and redo, F6, the menus' letters and Alt+↓", async () => {
     const onKey = vi.fn();
     render(wrap(<div onKeyDown={e => onKey(e.key)}><TableObject {...base} /></div>));
     await loaded();
     const inside = document.querySelector("[data-name='table-object']")!;
-    for (const init of [{ key: "Delete" }, { key: "x" }, { key: "b", ctrlKey: true }, { key: "z", ctrlKey: true }, { key: "y", metaKey: true }]) fireEvent.keyDown(inside, init);
-    expect(onKey.mock.calls.flat()).toEqual(["z", "y"]);
+    for (const init of [{ key: "Delete" }, { key: "x" }, { key: "b", ctrlKey: true }, { key: "z", ctrlKey: true }, { key: "y", metaKey: true }, { key: "F6" }, { key: "I", altKey: true, shiftKey: true }, { key: "ArrowDown", altKey: true }]) fireEvent.keyDown(inside, init);
+    expect(onKey.mock.calls.flat()).toEqual(["z", "y", "F6", "I", "ArrowDown"]);
   });
 
   it("a press anywhere on the table takes the focus at once, so the next key is not the sheet's", async () => {
@@ -514,5 +516,18 @@ describe("TableObject: what screen readers read of the cells", () => {
     await waitFor(() => expect(cell()).toBe(""));
     await act(async () => answer());
     await waitFor(() => expect(cell()).toMatch(/\d/));
+  });
+
+  it("a cell with a rule colour is still read out by the screen reader's rows", async () => {
+    server.workbook = { ...server.workbook, doc: sheetDoc([table()]) };
+    withRules(server, { tableColour: (_, row, col) => (row === 0 && col === 0 ? { fill: "#ff0000" } : undefined) });
+    mount();
+    await loaded();
+    await waitFor(() => expect(text(0, 0)).toMatch(/\d/));
+    await waitFor(() => expect(grid().getCellContent([0, 0]).themeOverride?.bgCell).toBe("#ff0000"));
+    const said = () => document.querySelector('[role="gridcell"][aria-colindex="1"]')?.textContent;
+    await waitFor(() => expect(said()).toMatch(/\d/));
+    // The screen reader reads the whole value, not the clipped drawing.
+    expect(said()).toBe("12345678901234567890.10");
   });
 });

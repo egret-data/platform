@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ImportCommit, ImportPreview, ImportResult, SheetTab, SheetsGetImportParams } from "@/api/generated/model";
+import { ApiError } from "@/api/client";
 import { sheetsCommitImport, sheetsDeleteImport, sheetsGetImport, sheetsUploadImport } from "@/api/generated/sheets/sheets";
 import { errorText } from "@/lib/errorText";
+import { OPEN_GATE, type LeaseGate } from "../collab/gate";
+import { leaseCode } from "../collab/leaseErrors";
+import { lateNotices } from "./importNotices";
 
 /** Where one import is (S4 F4): nothing open, the file going up, its preview, or an upload the server refused. */
 export type ImportState =
@@ -25,8 +29,10 @@ export interface ImportFlow {
 export interface ImportOptions {
   /** The workspace's `import_max_mb`: a larger file is refused before it goes up. */
   maxMb: number;
-  /** Gets the tab the server stored, even when the dialog was closed while Import was running. */
-  onImported: (tab: SheetTab) => void;
+  /** Gets the tab the server stored, even when the dialog was closed while Import was running, and what the preview had not said (`lateNotices`). */
+  onImported: (tab: SheetTab, late: string[], fileName: string) => void;
+  /** The edit lease: a tab that has it must send it, or the server takes the import for another tab's. */
+  gate?: LeaseGate;
 }
 
 /** The extensions and types the file picker accepts (the server reads XLSX, CSV and TSV). */
@@ -60,11 +66,13 @@ const COMMIT_FAILED = "The file could not be imported. Try again.";
  * the flow moved on (cancelled, or a newer upload or re-fetch) is ignored, and an upload nobody will see is deleted; a
  * commit always hands its tab to `onImported`.
  */
-export function useImport(ws: string, workbookId: string, { maxMb, onImported }: ImportOptions): ImportFlow {
+export function useImport(ws: string, workbookId: string, { maxMb, onImported, gate = OPEN_GATE }: ImportOptions): ImportFlow {
   const [state, setState] = useState<ImportState>({ phase: "idle" });
   const handOver = useRef(onImported);
+  const gateNow = useRef(gate);
   useEffect(() => {
     handOver.current = onImported;
+    gateNow.current = gate;
   });
   const run = useRef(0);
   const alive = useRef(true);
@@ -138,17 +146,24 @@ export function useImport(ws: string, workbookId: string, { maxMb, onImported }:
       if (open.phase !== "preview") return null;
       const mine = ++run.current;
       setState({ ...open, busy: "commit", error: null });
+      const lease = gateNow.current;
       try {
-        const reply = await sheetsCommitImport(ws, workbookId, open.preview.id, body);
+        if (!(await lease.ensure())) throw new ApiError(409, lease.refusal() ?? "Someone else is editing this workbook.", "edit_locked");
+        const reply = await sheetsCommitImport(ws, workbookId, open.preview.id, body, { headers: lease.headers(body) });
         if (!alive.current) return null;
         const result = reply.data as ImportResult;
         // The server stored the tab: it goes into the workbook even if the dialog was closed meanwhile.
-        handOver.current(result.tab);
+        handOver.current(result.tab, lateNotices(open.preview, result, body.keep_formats ?? true), open.fileName);
         if (run.current === mine) setState({ phase: "idle" });
         return result;
       } catch (error) {
+        const code = leaseCode(error);
+        if (code !== null && error instanceof ApiError && error.body !== undefined) lease.refused(code, error.body);
         if (alive.current && run.current === mine) setState(s => (s.phase === "preview" ? { ...s, busy: null, error: errorText(error, COMMIT_FAILED) } : s));
         return null;
+      } finally {
+        // Each press of Import is a write of its own.
+        lease.settle(body);
       }
     },
     [ws, workbookId],

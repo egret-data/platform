@@ -19,6 +19,8 @@ export interface UseWorkbookLiveOptions {
   onReopen: () => Promise<RefreshResult>;
   /** The server answered 401: the person is signed out. The screen takes the app's signed-out path (the `me` query). */
   onUnauthorized?: () => void;
+  /** Somebody else's change was saved, on any sheet: what the open tab does not show may have moved too. */
+  onNews?: () => void;
   /** A comment changed somewhere (the empty `comments` event, spec §9.3): the comments are read again. */
   onComments?: () => void;
   /** Tests pass a fake; the screen uses the app's `apiFetch`. */
@@ -58,6 +60,8 @@ export function useWorkbookLive(ws: string, id: string, client: string, options:
     const asked = { rev: 0, layout_rev: first.layout_rev, doc_rev: first.doc_rev, refresh_point_at: null as string | null };
     let minMs = 1000;
     let gone = false;
+    /** The newest revision the screen was told of. The first event only says where the workbook is. */
+    let told: number | null = null;
     const control = createRefreshControl({
       minMs: () => minMs,
       run: async (kind: RefreshKind) => {
@@ -99,6 +103,9 @@ export function useWorkbookLive(ws: string, id: string, client: string, options:
       const plan = planRefresh(event, { ...shown, rev: Math.max(shown.rev, known.rev), layout_rev: Math.max(shown.layout_rev, known.layout_rev), doc_rev: Math.max(shown.doc_rev, known.doc_rev), refresh_point_at: known.refresh_point_at });
       const numbers = event.event === "hello" || event.event === "state" || event.event === "rev" ? event.data : null;
       if (numbers !== null) {
+        const seen = Math.max(told ?? 0, shown.rev);
+        if (numbers.rev > seen && (told !== null || shown.rev > 0)) optionsRef.current.onNews?.();
+        told = Math.max(seen, numbers.rev);
         asked.rev = Math.max(asked.rev, numbers.rev);
         asked.layout_rev = Math.max(asked.layout_rev, numbers.layout_rev);
         asked.doc_rev = Math.max(asked.doc_rev, numbers.doc_rev);

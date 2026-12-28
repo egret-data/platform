@@ -618,6 +618,21 @@ describe("workbook screen: import (S4 F4)", () => {
     await waitFor(() => expect(imported(lastPut().doc)).toHaveLength(0));
   });
 
+  it("what only the final answer says stays on screen, beside the new tab, until it is dismissed", async () => {
+    server.importWarnings = [{ code: "rules_dropped", message: "1 conditional formatting rule was left out: custom formulas.", column: null, count: 1 }];
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.upload(screen.getByLabelText("Import file"), csv());
+    await u.click(within(await screen.findByRole("dialog", { name: "Import khách.csv" })).getByRole("button", { name: "Import" }));
+    const said = await screen.findByRole("region", { name: "Imports" });
+    expect(said).toHaveTextContent("1 conditional formatting rule was left out: custom formulas.");
+    await waitFor(() => expect(imported(lastPut().doc)).toHaveLength(1));
+    expect(screen.getByRole("region", { name: "Imports" })).toBeInTheDocument();
+    await u.click(within(said).getByRole("button", { name: "Dismiss khách.csv" }));
+    expect(screen.queryByRole("region", { name: "Imports" })).toBeNull();
+  });
+
   it("a version conflict on the save after Import reloads the workbook and adds the tab once more", async () => {
     const u = user();
     renderScreen();

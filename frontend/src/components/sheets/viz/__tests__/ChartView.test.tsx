@@ -74,7 +74,7 @@ describe.each(SIZES)("a chart object at %i × %i", (w, hgt) => {
   it("says Calculating… and offers Cancel only after a second", async () => {
     vi.useFakeTimers();
     const { onCancel } = view({ running: true, size });
-    expect(screen.getByRole("status")).toHaveTextContent(CHART_VIEW_TEXT.loading);
+    expect(screen.getByText(CHART_VIEW_TEXT.loading)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
     act(() => { vi.advanceTimersByTime(CANCEL_AFTER_MS - 1); });
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
@@ -111,7 +111,9 @@ describe.each(SIZES)("a chart object at %i × %i", (w, hgt) => {
 
   it("shows the server's sentence, with Retry", async () => {
     const { onRetry } = view({ status: { kind: "error", message: "The engine timed out." }, answer: ANSWER, size });
-    expect(screen.getByRole("alert")).toHaveTextContent("The engine timed out.");
+    // The chart object tells a screen reader, and only of the chart the person is on.
+    expect(screen.getByText("The engine timed out.")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByText(CHART_VIEW_TEXT.noAccess)).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(onRetry).toHaveBeenCalledOnce();
@@ -119,7 +121,7 @@ describe.each(SIZES)("a chart object at %i × %i", (w, hgt) => {
 
   it("waits for the workbook to save", () => {
     view({ status: { kind: "waiting" }, size });
-    expect(screen.getByRole("status")).toHaveTextContent(WAITING_FOR_SAVE_TEXT);
+    expect(screen.getByText(WAITING_FOR_SAVE_TEXT)).toBeInTheDocument();
   });
 });
 

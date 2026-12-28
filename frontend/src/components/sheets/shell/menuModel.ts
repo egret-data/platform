@@ -31,6 +31,7 @@ import { SHORTCUT_FORMATS } from "../grid/sheet/formats";
 import { fontStack } from "../grid/sheet/cellPaint";
 import { ZOOM_LEVELS } from "./zoom";
 import { extractActions } from "../extract/extractActions";
+import { alternatingAction, condFormatAction } from "../format/condActions";
 import { moveTableAction } from "../objects/moveActions";
 import { isMacPlatform, shortcutText } from "./keymap";
 import type { InsertChoices } from "../chrome/InsertMenu";
@@ -500,6 +501,8 @@ export function buildActions(): ShellAction[] {
       runSticky: ctx => ctx.sheetGrid?.armPaint(true),
       toolbar: { icon: PaintRoller, group: "history", pressed: ctx => ctx.sheetGrid !== null && ctx.sheetGrid.paint !== "off" },
     },
+    condFormatAction,
+    alternatingAction,
     { id: "format.clear", menu: "Format", label: "Clear formatting", bind: true, write: true, enabled: canFormat, why: formatWhy, note: ctx => ctx.sheetGrid?.pivot?.part?.hint ?? null, run: ctx => ctx.sheetGrid?.clear("formats"), separatorBefore: true },
     // Data
     {

@@ -44,6 +44,8 @@ export interface SheetGridApi {
   pivot?: { id: string; part: { hint: string | null; why: string | null } | null } | null;
   /** Move or resize a table of this sheet (G3 F8); absent like `extract`. */
   moveTable?: MoveTableApi;
+  /** Alternating colours of the selected cells (G7b F3); absent like `extract`. */
+  alternating?: { open: () => void; narrow: boolean };
   /** Extract, Update extract and Explode on this sheet (G6); absent where the grid is mounted without a workbook around it. */
   extract?: ExtractApi;
 }
