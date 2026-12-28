@@ -266,6 +266,29 @@ describe("useWorkbookEditor: a reader", () => {
     expect(server.puts).toEqual([]);
   });
 
+  it("a change made while the workbook is read again goes to the unsaved copies", async () => {
+    reader();
+    const inner = globalThis.fetch;
+    let go: () => void = () => undefined;
+    let held: Promise<void> | null = null;
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      const reply = await inner(input, init);
+      if (init?.method === undefined || init.method === "GET") await held;
+      return reply;
+    });
+    const r = renderHook(() => useWorkbookEditor({ ws: WS, workbook: server.workbook, canWrite: true, etag: '"3"' }));
+    held = new Promise(resolve => (go = resolve));
+    let done!: Promise<void>;
+    act(() => void (done = r.result.current.reload()));
+    await advance(10);
+    act(() => r.result.current.edit(c => ({ ...c, name: "Mine" })));
+    await act(async () => {
+      go();
+      await done;
+    });
+    expect(r.result.current.unsavedCopies.map(c => c.value.name)).toEqual(["Mine"]);
+  });
+
   it("changes nothing else, also not together with the tab", () => {
     const r = reader();
     act(() => r.result.current.edit(c => ({ ...c, name: "Mine" })));

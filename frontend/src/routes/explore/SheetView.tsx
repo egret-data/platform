@@ -119,6 +119,7 @@ import type { ChartObjectDoc } from "@/components/sheets/objects/chart/chartOps"
 import type { ChartSelect } from "@/components/sheets/objects/chart/useChartHost";
 import { chartAnchor, chartFrom, insertChartObject, withChartSheet } from "@/components/sheets/objects/chart/insertChart";
 import { BackToSheetDialog } from "@/components/sheets/objects/chart/BackToSheetDialog";
+import { RANGE_REST_MS, refreshRangeCharts } from "@/components/sheets/objects/chart/RangeCharts";
 import { ChartSheetPane } from "@/components/sheets/objects/chart/ChartSheetPane";
 import { backPlaces, homeOf, moveBack, moveToOwnSheet, ownSheetChart } from "@/components/sheets/objects/chart/ownSheet";
 import { chartSourceTabs, resolveChartSource } from "@/components/sheets/viz/chartSource";
@@ -450,7 +451,7 @@ function Workbench({
     const source = sheetSource.current;
     if (source === null) return "busy";
     const ops = sheetOps.current;
-    if (ops !== null && (ops.pending > 0 || ops.problem !== null)) return "busy";
+    if (ops !== null && (!ops.settled() || ops.problem !== null)) return "busy";
     const newStyle = await source.refreshVisible();
     heardRev.current = { id, rev };
     // A look the open session has not got can only come with a re-open.
@@ -466,7 +467,7 @@ function Workbench({
     const own = editorStatusRef.current;
     // A cell the reader is typing in lives only in the grid: a re-open would drop it, so wait until it is committed or cancelled.
     if (cellDraft.current) return "busy";
-    if ((ops !== null && (ops.pending > 0 || ops.problem !== null)) || own === "dirty" || own === "saving" || own === "offline" || own === "conflict" || own === "too_large") return "busy";
+    if ((ops !== null && (!ops.settled() || ops.problem !== null)) || own === "dirty" || own === "saving" || own === "offline" || own === "conflict" || own === "too_large") return "busy";
     reloadAllRef.current();
     return "done";
   }, []);
@@ -611,13 +612,22 @@ function Workbench({
     editorStatusRef.current = editor.status;
     liveShown.current = { rev: editor.currentRev() ?? 0, ...editor.shownRevs(), tabKind: sheetTab && ownChart === null ? "sheet" : vizTab || ownChart !== null ? "other" : "data" };
   });
-  const getShown = useCallback(() => liveShown.current, []);
+  const { currentRev: revNow } = editor;
+  // The revision as of now, not of the last render: an answer may have come since.
+  const getShown = useCallback(() => ({ ...liveShown.current, rev: Math.max(liveShown.current.rev, revNow() ?? 0) }), [revNow]);
   // A 401 on the stream or a poll: the same path a 401 anywhere takes; `me` answers null and the route guard goes to the sign-in page.
   const onUnauthorized = useCallback(() => void queryClient.invalidateQueries({ queryKey: ["me"] }), [queryClient]);
   // Comments (S5 F4): the stream's empty `comments` event and a layout move read the threads again.
   const commentsRefresh = useRef<() => void>(() => undefined);
   const onCommentsLive = useCallback(() => commentsRefresh.current(), []);
-  const live = useWorkbookLive(ws, id, clientId, { getShown, onCells: onCellsLive, onReopen: onReopenLive, onUnauthorized, onComments: onCommentsLive });
+  // A chart over cells of a sheet that is not open hears of a change there only from the stream, which does not say where it was.
+  const newsTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(newsTimer.current), []);
+  const onNews = useCallback(() => {
+    clearTimeout(newsTimer.current);
+    newsTimer.current = setTimeout(() => refreshRangeCharts(queryClient, ws, id, valueRef.current.doc), RANGE_REST_MS);
+  }, [queryClient, ws, id]);
+  const live = useWorkbookLive(ws, id, clientId, { onNews, getShown, onCells: onCellsLive, onReopen: onReopenLive, onUnauthorized, onComments: onCommentsLive });
   const rowStore = useRowStore();
   const commentsClient = useMemo(() => (ws === "" || id === "" ? null : createCommentsClient(ws, id)), [ws, id]);
   // Read defensively: a proxy or an older server can answer the edit state with a body of another shape.
