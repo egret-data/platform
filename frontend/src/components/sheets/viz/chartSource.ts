@@ -13,7 +13,7 @@ const GONE: Record<"tab" | "pivot" | "range", string> = {
   range: "The sheet this chart uses was deleted. Pick another source.",
 };
 /** The server's sentence for the same (`viz/mod.rs`, `CellsGone`). */
-const CELLS_GONE = "The cells this chart uses were deleted. Pick another source.";
+export const CELLS_GONE = "The cells this chart uses were deleted. Pick another source.";
 
 export function resolveChartSource(source: VizSource | undefined, tabs: readonly SheetTab[]): ChartSource {
   const gone = (message: string): ChartSource => ({ ok: false, message, gone: true });
