@@ -206,15 +206,44 @@ mod tests {
     struct Load {
         now: AtomicUsize,
         max: AtomicUsize,
+        /// [`Load::hold`] ends once this is true.
+        released: Mutex<bool>,
+        bell: std::sync::Condvar,
     }
 
+    /// Ends a wait that never comes true. No test needs it to pass in less.
+    const STUCK: Duration = Duration::from_secs(60);
+
     impl Load {
+        /// Work that lasts until [`Self::release`], however slow the machine is.
+        fn hold(&self) {
+            let n = self.now.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max.fetch_max(n, Ordering::SeqCst);
+            let released = self.released.lock().unwrap();
+            drop(self.bell.wait_timeout_while(released, STUCK, |r| !*r));
+            self.now.fetch_sub(1, Ordering::SeqCst);
+        }
+
+        fn release(&self) {
+            *self.released.lock().unwrap() = true;
+            self.bell.notify_all();
+        }
+
         fn work(&self, ms: u64) {
             let n = self.now.fetch_add(1, Ordering::SeqCst) + 1;
             self.max.fetch_max(n, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(ms));
             self.now.fetch_sub(1, Ordering::SeqCst);
         }
+    }
+
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        let all = async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(STUCK, all).await.expect(what);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -274,25 +303,26 @@ mod tests {
         let gate = Arc::new(EvalGate::new(1));
         let load = Arc::new(Load::default());
         let l = load.clone();
-        // Runs 600 ms against a 50 ms budget: the caller gets Timeout, the thread runs on.
+        // Runs past its 50 ms budget: the caller gets Timeout, the thread runs on.
         let r = gate
             .run(
                 Uuid::from_u128(1),
                 Uuid::from_u128(1),
                 Duration::from_millis(50),
-                move || l.work(600),
+                move || l.hold(),
             )
             .await;
         assert!(matches!(r, Err(GateError::Timeout)));
+        until("the thread runs", || load.now.load(Ordering::SeqCst) == 1).await;
         assert_eq!(
             gate.available(),
             0,
             "the abandoned thread still holds the permit"
         );
-        // Repeated requests fail fast instead of starting more threads.
+        // Repeated requests fail at their budget, while the thread still runs, instead of waiting
+        // for it or starting more threads.
         for i in 2..6u128 {
             let l = load.clone();
-            let started = std::time::Instant::now();
             let r = gate
                 .run(
                     Uuid::from_u128(i),
@@ -302,7 +332,7 @@ mod tests {
                 )
                 .await;
             assert!(matches!(r, Err(GateError::Timeout)));
-            assert!(started.elapsed() < Duration::from_millis(400));
+            assert_eq!(load.now.load(Ordering::SeqCst), 1, "it still runs");
         }
         assert_eq!(
             load.max.load(Ordering::SeqCst),
@@ -310,15 +340,12 @@ mod tests {
             "never two threads at once"
         );
         // Once the thread ends the permit comes back and work runs again.
-        tokio::time::sleep(Duration::from_millis(700)).await;
-        assert_eq!(gate.available(), 1);
+        load.release();
+        until("the permit is back", || gate.available() == 1).await;
         let l = load.clone();
-        gate.run(
-            Uuid::from_u128(9),
-            Uuid::from_u128(9),
-            Duration::from_secs(1),
-            move || l.work(1),
-        )
+        gate.run(Uuid::from_u128(9), Uuid::from_u128(9), STUCK, move || {
+            l.work(1)
+        })
         .await
         .unwrap();
     }
@@ -343,28 +370,29 @@ mod tests {
                     a,
                     Uuid::from_u128(wb),
                     Duration::from_millis(50),
-                    move || l.work(800),
+                    move || l.hold(),
                 )
                 .await;
             assert!(matches!(r, Err(GateError::Timeout)), "workbook {wb}");
         }
+        until("A's threads run", || load.now.load(Ordering::SeqCst) == 2).await;
         assert_eq!(
             load.max.load(Ordering::SeqCst),
             2,
             "A never passes its share"
         );
         assert_eq!(gate.available(), 2, "half the pool is left for others");
-        // Workspace B still gets a permit at once, twice over.
+        // Workspace B still gets a permit, twice over, while A's threads hold theirs.
         for wb in 10..12u128 {
-            let started = std::time::Instant::now();
-            gate.run(b, Uuid::from_u128(wb), Duration::from_millis(300), || ())
+            gate.run(b, Uuid::from_u128(wb), Duration::from_secs(30), || ())
                 .await
                 .expect("B is not starved by A");
-            assert!(started.elapsed() < Duration::from_millis(300));
         }
+        assert_eq!(load.now.load(Ordering::SeqCst), 2, "A's threads still run");
         // Once A's threads end, its permits and map entries are gone.
-        tokio::time::sleep(Duration::from_millis(900)).await;
-        assert_eq!(gate.available(), 4);
+        load.release();
+        until("A's permits are back", || gate.available() == 4).await;
+        until("A's entries are gone", || gate.tracked() == 0).await;
         assert_eq!(gate.tracked(), 0, "no semaphore is left behind");
     }
 

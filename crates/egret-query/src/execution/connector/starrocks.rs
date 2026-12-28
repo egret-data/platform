@@ -51,6 +51,9 @@ use egret_query_api::starrocks_session::{
 };
 use egret_query_api::Param;
 
+#[path = "starrocks_shared.rs"]
+mod shared;
+
 /// Refuse any submission that could be split into more than one statement.
 ///
 /// # Why this is a byte test and not a SQL scan
@@ -138,6 +141,22 @@ fn reject_statement_separator(sql: &str) -> Result<(), EngineError> {
     Ok(())
 }
 
+/// StarRocks' `ERR_AUTHENTICATION_FAIL`: a wrong password or a login it does not know.
+const LOGIN_REFUSED: u16 = 1045;
+
+/// An error of the connection itself. A refused login is not an engine that is down: only the
+/// first needs somebody to change the connection. A login StarRocks turns away for another
+/// reason (too many connections) passes, and stays `Connect`.
+fn connect_error(e: mysql_async::Error) -> EngineError {
+    match &e {
+        mysql_async::Error::Server(s) if s.code == LOGIN_REFUSED => {
+            tracing::warn!(engine_message = %e, "starrocks refused egret's sign-in");
+            EngineError::AuthFailed(e.to_string())
+        }
+        _ => EngineError::Connect(e.to_string()),
+    }
+}
+
 /// An error the driver raised for a statement. A server error keeps its number, so callers
 /// tell a refused table (5203, 5204) or a missing one (5502) by code and not by words; the
 /// message stays exactly what the driver renders.
@@ -159,6 +178,9 @@ pub struct StarRocksConnector {
     /// no TLS — StarRocks sends the JWT as a *cleartext* MySQL password, so without
     /// TLS the token leaks verbatim. Enforced in `execute`/`describe` (fail closed).
     insecure_bearer: Option<String>,
+    /// The connection signs in with its own login, one for everyone (no per-user JWT), also when
+    /// it then switches to the person. See [`shared`].
+    shared_login: bool,
 }
 
 impl StarRocksConnector {
@@ -223,6 +245,7 @@ impl StarRocksConnector {
         StarRocksConnector {
             opts: b.into(),
             execute_as,
+            shared_login: spec.bearer_token.is_none(),
             // StarRocks' only TLS path here is the pinned FE cert, so the transport is
             // TLS iff `tls_cert` was provided. Without it, the cleartext JWT password
             // would go over a plaintext socket → refuse.
@@ -240,6 +263,23 @@ impl StarRocksConnector {
         match &self.insecure_bearer {
             Some(reason) => Err(EngineError::Connect(reason.clone())),
             None => Ok(()),
+        }
+    }
+
+    /// Refuse a statement the engine would judge by the shared login instead of by the person.
+    fn guard_shared_login(&self, sql: &str) -> Result<(), EngineError> {
+        if !self.shared_login {
+            return Ok(());
+        }
+        match shared::refused(sql) {
+            None => Ok(()),
+            Some(shared::Refusal::Statement(name)) => Err(EngineError::BadRequest(format!(
+                "{name} is not available on this connection: it signs in to StarRocks with one \
+                 login for everyone. Ask the StarRocks administrator to run it."
+            ))),
+            Some(shared::Refusal::Unreadable) => Err(EngineError::BadRequest(
+                "a comment, string or quoted name in this text does not end".into(),
+            )),
         }
     }
 
@@ -285,9 +325,10 @@ impl Connector for StarRocksConnector {
         cancel: CancellationToken,
     ) -> Result<TabularResult, EngineError> {
         self.guard()?;
+        self.guard_shared_login(sql)?;
         let mut conn = mysql_async::Conn::new(self.opts.clone())
             .await
-            .map_err(|e| EngineError::Connect(e.to_string()))?;
+            .map_err(connect_error)?;
 
         if let Some(u) = &self.execute_as {
             Self::switch_identity(&mut conn, u).await?;
@@ -344,9 +385,10 @@ impl Connector for StarRocksConnector {
             return self.execute(sql, limits, cancel).await;
         }
         self.guard()?;
+        self.guard_shared_login(sql)?;
         let mut conn = mysql_async::Conn::new(self.opts.clone())
             .await
-            .map_err(|e| EngineError::Connect(e.to_string()))?;
+            .map_err(connect_error)?;
 
         if let Some(u) = &self.execute_as {
             Self::switch_identity(&mut conn, u).await?;
@@ -389,9 +431,7 @@ impl Connector for StarRocksConnector {
         // Bound the whole connect+query under `timeout` — unlike `execute`, `describe`
         // is called directly (no JobManager outer timeout), so a hung query would block.
         let fut = async move {
-            let mut conn = mysql_async::Conn::new(opts)
-                .await
-                .map_err(|e| EngineError::Connect(e.to_string()))?;
+            let mut conn = mysql_async::Conn::new(opts).await.map_err(connect_error)?;
             // Impersonate (Trino parity): switch to the end-user before introspecting so
             // dataset preview/describe honors per-user Ranger, matching `execute`.
             if let Some(u) = &execute_as {
@@ -442,7 +482,8 @@ impl Connector for StarRocksConnector {
     /// `Statement::columns()` — measured to return the full, correct output
     /// schema for a query containing `?`. `execute_with_params` already
     /// drives this same protocol for execution; this is its describe-only
-    /// counterpart, never executing the statement.
+    /// counterpart. It is run once with stand-in values and `LIMIT 0`, only so the engine checks
+    /// the grants ([`check_grants`]).
     async fn describe_with_params(
         &self,
         sql: &str,
@@ -460,9 +501,7 @@ impl Connector for StarRocksConnector {
         let opts = self.opts.clone();
         let execute_as = self.execute_as.clone();
         let fut = async move {
-            let mut conn = mysql_async::Conn::new(opts)
-                .await
-                .map_err(|e| EngineError::Connect(e.to_string()))?;
+            let mut conn = mysql_async::Conn::new(opts).await.map_err(connect_error)?;
             if let Some(u) = &execute_as {
                 StarRocksConnector::switch_identity(&mut conn, u).await?;
             }
@@ -475,6 +514,9 @@ impl Connector for StarRocksConnector {
                     ty: coltype_name(c.column_type()).to_string(),
                 })
                 .collect();
+            // Preparing checks no grant, so the names above may be of a table this person may not
+            // read. Running it does (it returns no row: `LIMIT 0`).
+            check_grants(&mut conn, &stmt, param_count).await?;
             let _ = conn.close(stmt).await;
             let _ = conn.disconnect().await;
             Ok::<Vec<ColumnMeta>, EngineError>(columns)
@@ -482,6 +524,29 @@ impl Connector for StarRocksConnector {
         tokio::time::timeout(timeout, fut)
             .await
             .map_err(|_| EngineError::Timeout)?
+    }
+}
+
+/// Runs a prepared `LIMIT 0` statement so the engine checks the grants of everything it reads.
+///
+/// NULL stands in for every value. A few places refuse NULL for itself (the arguments of a table
+/// function), so a failure that is no refusal of access is tried once more with a number. When
+/// that fails too the grants are unknown, and the statement is refused.
+async fn check_grants(
+    conn: &mut mysql_async::Conn,
+    stmt: &mysql_async::Statement,
+    param_count: usize,
+) -> Result<(), EngineError> {
+    let mut run = async |value: mysql_async::Value| {
+        conn.exec_drop(stmt, vec![value; param_count])
+            .await
+            .map_err(statement_error)
+    };
+    match run(mysql_async::Value::NULL).await {
+        Err(EngineError::EngineCode { code, .. }) if !matches!(&*code, "5203" | "5204") => {
+            run(mysql_async::Value::from("1")).await
+        }
+        other => other,
     }
 }
 

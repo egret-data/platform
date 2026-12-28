@@ -534,7 +534,7 @@ async fn validate_tab(
     if src.engine != Engine::Trino {
         return Ok(pins);
     }
-    let plan = tab::plan_tab(tab, &calc, &columns, &[])
+    let plan = tab::plan_tab(tab, &calc, &columns, None)
         .map_err(|_| TabFailure::engine_error(tab, &src.object))?;
     let exec = ViewerExec {
         exec: st.exec.clone(),

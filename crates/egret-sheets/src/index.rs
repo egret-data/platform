@@ -23,12 +23,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use egret_core::ColumnMeta as EngineColumn;
 use egret_query_api::Param;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::time::{sleep, Instant};
 use uuid::Uuid;
 
+use crate::deep::key_candidates;
 use crate::dto::{FilterSpec, SortDir, SortSpec, ValidationError};
 use crate::seek::{Literal, SortKey};
 
@@ -606,6 +608,50 @@ pub fn sort_keys(
     Ok(keys)
 }
 
+/// `names` with the likely key columns first: the tie-breaker order of every read of a tab.
+pub fn likely_keys_first(columns: &[EngineColumn], names: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = key_candidates(columns)
+        .into_iter()
+        .filter(|c| names.contains(c))
+        .collect();
+    for name in names {
+        if !out.contains(name) {
+            out.push(name.clone());
+        }
+    }
+    out
+}
+
+/// The one order the rows of a tab have: its sort, the likely key columns, every other column.
+///
+/// A proven unique `key` only cuts the list short after itself; it never changes the order. So a
+/// read that did not wait for the key probe (the first screen), one whose probe failed and one
+/// on another replica all put the same rows at the same place.
+pub fn total_order(
+    sort: &[SortSpec],
+    key: Option<&str>,
+    columns: &[EngineColumn],
+    names: &[String],
+    unorderable: &[String],
+) -> Result<Vec<SortKey>, ValidationError> {
+    let mut keys = sort_keys(
+        sort,
+        &[],
+        &[],
+        &likely_keys_first(columns, names),
+        unorderable,
+    )?;
+    if let Some(at) = key.and_then(|key| keys.iter().position(|k| k.column == key)) {
+        keys[at].nullable = false;
+        let sorted = keys
+            .iter()
+            .take_while(|k| sort.iter().any(|s| s.column == k.column))
+            .count();
+        keys.truncate(sorted.max(at + 1));
+    }
+    Ok(keys)
+}
+
 fn percent(progress: &AtomicU8) -> f32 {
     f32::from(progress.load(Ordering::Relaxed).min(100)) / 100.0
 }
@@ -810,6 +856,68 @@ mod tests {
             keys[0].nullable,
             "a nullable declared key must use NULL-safe seek"
         );
+    }
+
+    fn columns(names: &[(&str, &str)]) -> Vec<EngineColumn> {
+        names
+            .iter()
+            .map(|(name, ty)| EngineColumn {
+                name: (*name).into(),
+                ty: (*ty).into(),
+            })
+            .collect()
+    }
+
+    /// The first screen does not wait for the key probe and a probe can fail: neither may move
+    /// a row, so a proven key only shortens the order.
+    #[test]
+    fn a_proven_key_shortens_the_order_and_never_changes_it() {
+        let cols = columns(&[
+            ("note", "varchar"),
+            ("cust_id", "bigint"),
+            ("order_id", "bigint"),
+            ("m", "json"),
+        ]);
+        let all = names(&["note", "cust_id", "order_id", "m"]);
+        let order = |sort: &[SortSpec], key| {
+            total_order(sort, key, &cols, &all, &names(&["m"]))
+                .unwrap()
+                .into_iter()
+                .map(|k| (k.column, k.desc))
+                .collect::<Vec<_>>()
+        };
+        for sort in [vec![], vec![sort("note", SortDir::Desc)]] {
+            let unproven = order(&sort, None);
+            assert_eq!(unproven.len(), 3);
+            for (key, len) in [("cust_id", 1), ("order_id", 2)] {
+                let proven = order(&sort, Some(key));
+                assert_eq!(proven.len(), sort.len() + len, "{key}");
+                assert_eq!(proven[..], unproven[..proven.len()], "{key}");
+            }
+        }
+        assert_eq!(order(&[], None)[0].0, "cust_id");
+    }
+
+    #[test]
+    fn only_the_proven_key_is_read_as_never_null() {
+        let cols = columns(&[("a_id", "bigint"), ("b_id", "bigint"), ("n", "bigint")]);
+        let all = names(&["a_id", "b_id", "n"]);
+        let keys = total_order(&[], Some("b_id"), &cols, &all, &[]).unwrap();
+        let nullable: Vec<bool> = keys.iter().map(|k| k.nullable).collect();
+        assert_eq!(nullable, vec![true, false]);
+        assert!(total_order(&[], None, &cols, &all, &[])
+            .unwrap()
+            .iter()
+            .all(|k| k.nullable));
+    }
+
+    #[test]
+    fn a_proven_key_inside_the_sort_keeps_the_whole_sort() {
+        let cols = columns(&[("a_id", "bigint"), ("n", "bigint")]);
+        let by = [sort("a_id", SortDir::Desc), sort("n", SortDir::Asc)];
+        let keys = total_order(&by, Some("a_id"), &cols, &names(&["a_id", "n"]), &[]).unwrap();
+        assert_eq!(keys.len(), 2);
+        assert!(keys[0].desc && !keys[0].nullable);
     }
 
     struct FastFetcher;

@@ -172,9 +172,15 @@ fn ordered_source(from: &str, columns: &[EngineColumn], sort: &[SortSpec]) -> St
             }
         }
     }
-    for c in columns {
-        if is_orderable(&c.ty) && seen.insert(c.name.clone()) {
-            order.push(format!("{} ASC NULLS LAST", quote_ident(&c.name)));
+    // The order of the rows on screen (`index::total_order`): the first match is the first seen.
+    let names: Vec<String> = columns
+        .iter()
+        .filter(|c| is_orderable(&c.ty))
+        .map(|c| c.name.clone())
+        .collect();
+    for name in crate::index::likely_keys_first(columns, &names) {
+        if seen.insert(name.clone()) {
+            order.push(format!("{} ASC NULLS LAST", quote_ident(&name)));
         }
     }
     format!(
@@ -1338,6 +1344,35 @@ mod tests {
             engine: Engine::Trino,
             now: now_context(chrono::DateTime::UNIX_EPOCH),
             max_calc_columns: 50,
+        }
+    }
+
+    /// A lookup answers its first match: the first one the person sees, so the same order as the
+    /// rows on screen.
+    #[test]
+    fn a_lookup_meets_the_rows_in_the_order_of_the_screen() {
+        let columns: Vec<EngineColumn> =
+            [("note", "varchar"), ("order_id", "bigint"), ("m", "json")]
+                .into_iter()
+                .map(|(name, ty)| EngineColumn {
+                    name: name.into(),
+                    ty: ty.into(),
+                })
+                .collect();
+        let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+        for sort in [
+            vec![],
+            vec![SortSpec {
+                column: "note".into(),
+                dir: SortDir::Desc,
+            }],
+        ] {
+            let screen =
+                crate::index::total_order(&sort, None, &columns, &names, &["m".to_string()])
+                    .unwrap();
+            let order = crate::seek::order_by_clause(&screen);
+            let sql = ordered_source("t", &columns, &sort);
+            assert!(sql.contains(&format!("OVER (ORDER BY {order})")), "{sql}");
         }
     }
 

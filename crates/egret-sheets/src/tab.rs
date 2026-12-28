@@ -40,15 +40,14 @@ pub struct TabPlan {
 
 /// Resolve `tab` over its calculated relation (`calc.relation`, the pinned source when the tab
 /// has no calculated column) with the engine's source columns: the type map, the total sort
-/// order (`index::sort_keys`, tie-broken by `declared_key`, the source's proven unique key, else
-/// every source column; a calculated column sorts by its rank, then its value) and the compiled,
+/// order (`index::total_order`, cut short by `key`, the source's proven unique key; a calculated column sorts by its rank, then its value) and the compiled,
 /// bound filters. The relation's parameters come first in `filters.params`: every statement
 /// reads `FROM <relation> WHERE <filters>`.
 pub fn plan_tab(
     tab: &SheetTab,
     calc: &CalcPlan,
     engine_columns: &[EngineColumn],
-    declared_key: &[String],
+    key: Option<&str>,
 ) -> Result<TabPlan, ValidationError> {
     let mut columns: HashMap<String, _> = engine_columns
         .iter()
@@ -62,7 +61,7 @@ pub fn plan_tab(
     // Stale sort keys and filters are skipped (S4 spec §4.7); `open` lists them.
     let sort = calc.compile_sort(&tab.sort)?.value;
     let names = calc.sortable_names(&sort);
-    let keys = index::sort_keys(&sort, declared_key, &[], &names, &unorderable)?;
+    let keys = index::total_order(&sort, key, engine_columns, &names, &unorderable)?;
     let mut filters = filters::compile_with_calc(&tab.filters, &columns, &calc.calc_types())?.value;
     let mut params = calc.params.clone();
     params.append(&mut filters.params);
@@ -343,7 +342,7 @@ mod tests {
                 values: Some(vec!["'; DROP TABLE x; --".into()]),
             }],
         );
-        let plan = plan_tab(&tab, &CalcPlan::bare("\"t\"", &cols()), &cols(), &[]).unwrap();
+        let plan = plan_tab(&tab, &CalcPlan::bare("\"t\"", &cols()), &cols(), None).unwrap();
         let keys: Vec<(&str, bool)> = plan
             .resolved
             .keys
@@ -374,7 +373,7 @@ mod tests {
                 values: None,
             }],
         );
-        let plan = plan_tab(&stale, &CalcPlan::bare("t", &cols()), &cols(), &[]).unwrap();
+        let plan = plan_tab(&stale, &CalcPlan::bare("t", &cols()), &cols(), None).unwrap();
         assert!(plan.resolved.filters.is_empty());
         let keys: Vec<&str> = plan
             .resolved
@@ -396,7 +395,7 @@ mod tests {
             Vec::new(),
         );
         assert_eq!(
-            plan_tab(&bad, &CalcPlan::bare("t", &geo), &geo, &[])
+            plan_tab(&bad, &CalcPlan::bare("t", &geo), &geo, None)
                 .unwrap_err()
                 .field,
             "sort[0].column"

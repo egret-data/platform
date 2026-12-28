@@ -489,6 +489,33 @@ fn leading_key_range(
     }
 }
 
+/// The first `limit` values of the leading key, in its order, reading no other column.
+pub fn leading_values_sql(
+    source: &str,
+    leading: &SortKey,
+    limit: usize,
+    filter_sql: Option<&str>,
+) -> String {
+    let filter = match filter_sql.filter(|sql| !sql.is_empty()) {
+        Some(filter) => format!(" WHERE ({filter})"),
+        None => String::new(),
+    };
+    format!(
+        "SELECT {} FROM {source}{filter} ORDER BY {} LIMIT {limit}",
+        quote_ident(&leading.column),
+        order_by_clause(std::slice::from_ref(leading))
+    )
+}
+
+/// The rows whose leading key is not after `last`, in `keys` order. `last` is a value of that
+/// column, never NULL (NULLs come last, so nothing is before them only).
+pub fn up_to_leading(keys: &[SortKey], last: &Literal) -> Result<String, SeekError> {
+    let leading = keys.get(..1).ok_or(SeekError::EmptyKeys)?;
+    let last = std::slice::from_ref(last);
+    validate_boundary(leading, last)?;
+    Ok(leading_key_range(leading, None, Some(last)).unwrap_or_else(|| "TRUE".into()))
+}
+
 fn validate_boundary(keys: &[SortKey], boundary: &[Literal]) -> Result<(), SeekError> {
     if boundary.len() != keys.len() {
         return Err(SeekError::BoundaryLengthMismatch {

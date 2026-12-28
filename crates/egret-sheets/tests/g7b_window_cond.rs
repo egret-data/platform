@@ -578,7 +578,12 @@ async fn no_rules_cost_nothing_and_a_new_rule_needs_no_new_session() {
             .iter()
             .map(|(_, s)| s.starts_with("DESCRIBE"))
             .collect();
-    assert_eq!(kinds, [true, false], "the describe and the window alone");
+    assert_eq!(
+        kinds,
+        [true, false, false],
+        "the describe and the window alone: its key column, then its rows"
+    );
+    assert!(w.e.ends_asked().is_empty());
     let add = |rule: Value| json!({ "ops": [{ "op": "cond_insert", "object": "t", "rule": rule, "at": 0 }] });
     let path = format!("/{}/tabs/s/cells", w.wb);
     let rev: i64 = sqlx::query_scalar("SELECT rev FROM sheets.workbooks WHERE id = $1")

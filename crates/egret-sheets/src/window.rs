@@ -11,13 +11,14 @@ use serde_json::Value;
 
 use crate::dto::{Cell, ColumnMeta, ColumnType, SheetTab};
 
-/// Offsets below this are served by plain `LIMIT/OFFSET` (the first screen);
-/// further rows need the boundary index (Task B5).
+/// Offsets below this are the first screen, read without the boundary index.
 ///
-/// These rows have no order, so two statements over them may return different rows (#1365).
-/// The grid reads them all with one `limit`; any other client has to do the same.
+/// Where the tab can be ordered (Trino, any orderable column) they are the first rows of the same
+/// order as every later window. Otherwise they have none, so two statements over them may return
+/// different rows (#1365): a client has to read them all with one `limit`, and no row follows them.
 pub const FIRST_SCREEN_ROWS: u64 = 500;
 
+/// The first screen of a source that cannot be ordered:
 /// `SELECT <quoted columns> FROM <from>` with the dialect's LIMIT/OFFSET form.
 pub fn first_window_sql(
     engine: Engine,

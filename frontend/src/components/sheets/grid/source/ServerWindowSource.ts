@@ -17,7 +17,7 @@ import type { Cell, CellSource } from "./CellSource.js";
 
 /** Spec §6: one window request reads at most this many rows (the workspace's `window_max_rows` can only lower it). */
 export const MAX_WINDOW_ROWS = 500;
-/** Rows below this are read without an order (`FIRST_SCREEN_ROWS` in the server's `window.rs`). */
+/** Rows below this may be read without an order, on a source that has none (`FIRST_SCREEN_ROWS` in the server's `window.rs`). */
 const FIRST_SCREEN_ROWS = 500;
 
 /** How long the build bar stays after its only read is aborted, so the read that replaces it can join. */
@@ -130,8 +130,8 @@ function sleepMs(ms: number, signal: AbortSignal): Promise<void> {
 /**
  * Merges overlapping or contiguous requests, then splits the span at the window cap.
  *
- * The server reads the first rows of an unsorted table without an order, so two statements over them may disagree and a
- * row could show twice or never. `firstScreen` is their number: a request that starts among them is widened to all of
+ * Where a source has no order (StarRocks, or no orderable column) two statements over the first rows may disagree and a
+ * row could show twice or never; where it has one, each statement over them reads the whole table, so one is cheaper. `firstScreen` is their number: a request that starts among them is widened to all of
  * them, in one statement. When they are loaded (`firstScreenLoaded`) they are not read again.
  */
 function planWindows(requests: readonly PendingRequest[], maxRows: number, firstScreen: number, firstScreenLoaded: boolean): PlannedWindow[] {

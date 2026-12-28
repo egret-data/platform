@@ -22,6 +22,14 @@ use crate::run_store::{Deferral, RunPlanRow, RunRepo};
 #[path = "job_runner_engine.rs"]
 mod engine;
 
+/// The waits before a final status that could not be written is written again. Together they are
+/// far below the lease, so no reaper takes the run meanwhile.
+const FINISH_RETRIES: [Duration; 3] = [
+    Duration::from_millis(200),
+    Duration::from_secs(1),
+    Duration::from_secs(3),
+];
+
 /// How long an engine run may stay active after its execution ended before `reap` settles it.
 const ENGINE_SWEEP_GRACE: Duration = Duration::from_secs(30);
 
@@ -840,13 +848,29 @@ impl JobRunner {
         self.notify(plan, status, error).await;
     }
 
+    /// Write a run's final status, again a few times when the write fails. `true` when this call
+    /// ended the run. A run whose status is never written stays `running` for the reaper.
+    async fn finish(&self, run: Uuid, status: DbtRunStatus, error: Option<&str>) -> bool {
+        let status_name = crate::run_store::status_str(status);
+        let mut waits = FINISH_RETRIES.iter();
+        loop {
+            let why = match self.repo.finish(run, status, error).await {
+                Ok(changed) => return changed,
+                Err(why) => why,
+            };
+            let Some(wait) = waits.next() else {
+                tracing::error!(%run, status = status_name, error = %why,
+                    "dbt run: the final status was not written; the reaper will end the run");
+                return false;
+            };
+            tracing::warn!(%run, status = status_name, error = %why,
+                "dbt run: writing the final status failed, trying again");
+            tokio::time::sleep(*wait).await;
+        }
+    }
+
     async fn end(&self, plan: &RunPlanRow, status: DbtRunStatus, error: Option<&str>) {
-        let changed = self
-            .repo
-            .finish(plan.id, status, error)
-            .await
-            .unwrap_or(false);
-        if changed {
+        if self.finish(plan.id, status, error).await {
             self.system_audit(
                 Some(plan.workspace_id),
                 "dbt.run.finish",
@@ -1119,10 +1143,13 @@ impl JobRunner {
                 // A secret the environment names cannot be read: the run ends, it does not run
                 // without it. The message names the variable, never a value.
                 tracing::warn!(%run, "run plan failed: {e}");
-                let _ = self
+                if let Err(e) = self
                     .repo
                     .finish_unstarted(run, DbtRunStatus::Error, Some(&one_line(&e.to_string())))
-                    .await;
+                    .await
+                {
+                    tracing::warn!(%run, error = %e, "dbt run: writing the final status failed");
+                }
                 return;
             }
         };

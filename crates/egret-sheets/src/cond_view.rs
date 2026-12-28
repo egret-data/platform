@@ -258,7 +258,7 @@ pub(crate) async fn begin(
     if view.scaled.is_empty() {
         return Some(view);
     }
-    let Ok(plan) = tab::plan_tab(w.tab, w.calc, w.columns, &[]) else {
+    let Ok(plan) = tab::plan_tab(w.tab, w.calc, w.columns, None) else {
         // The window itself fails the same way.
         return Some(view);
     };

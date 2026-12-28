@@ -1,5 +1,5 @@
-//! Window service past the first screen: sorted, filtered and deep windows over
-//! the boundary index (spec §6, decisions S1-4…S1-7, S1-9, S1-10).
+//! Window service: every ordered window, and past the first screen the boundary
+//! index they seek over (spec §6, decisions S1-4…S1-7, S1-9, S1-10).
 //!
 //! The window route hands this module the tab's pinned `FROM` clause and the
 //! columns the session describes. It compiles the filters to bound parameters,
@@ -31,10 +31,10 @@ use crate::cancel::{cancel_until_terminal, CancelError, CancelPolicy, QueryContr
 use crate::dto::{ColumnType, SheetTab, ValidationError};
 use crate::filters::{self, FilterClause};
 use crate::index::{
-    ensure_boundary_index, sort_keys, BoundaryFetcher, BoundaryIndex, BoundaryIndexCache,
+    ensure_boundary_index, total_order, BoundaryFetcher, BoundaryIndex, BoundaryIndexCache,
     BoundaryIndexKey, BuildOutcome, CacheStatus, PolicyFingerprint, BOUNDARY_STEP, BUILD_BUDGET,
 };
-use crate::seek::{self, Literal, SortKey};
+use crate::seek::{self, Literal};
 use crate::window;
 
 /// Error text a build records when the engine denied the viewer.
@@ -257,6 +257,8 @@ pub struct WindowCall<'a> {
     pub database_id: Uuid,
     /// The pinned `FROM` clause (`src.from_clause(&pins)`).
     pub source_sql: &'a str,
+    /// The source is a table, not a query: reading one of its columns is cheap.
+    pub plain_table: bool,
     pub pins: &'a BTreeMap<String, i64>,
     /// Columns described for the session, in source order.
     pub columns: &'a [EngineColumn],
@@ -422,9 +424,12 @@ impl WindowService {
             .collect();
         let sort = call.calc.compile_sort(&call.tab.sort)?.value;
         let names = call.calc.sortable_names(&sort);
-        sort_keys(&sort, &[], &[], &names, &unorderable)?;
-        let declared: Vec<String> = self
-            .tie_key(
+        total_order(&sort, None, call.columns, &names, &unorderable)?;
+        // The first screen does not wait for the key probe: the key only shortens the order.
+        let key = if call.offset < window::FIRST_SCREEN_ROWS {
+            None
+        } else {
+            self.tie_key(
                 &exec,
                 call.ws,
                 call.database_id,
@@ -433,14 +438,13 @@ impl WindowService {
                 call.columns,
             )
             .await
-            .into_iter()
-            .collect();
-        let keys: Vec<SortKey> = sort_keys(&sort, &declared, &[], &names, &unorderable)?;
+        };
+        let keys = total_order(&sort, key.as_deref(), call.columns, &names, &unorderable)?;
         let filter_sql = (!clause.is_empty()).then_some(clause.sql.as_str());
 
         let (after, before, skip, total, index);
         if call.offset < window::FIRST_SCREEN_ROWS {
-            // The first screen of a sorted/filtered tab: one top-N, no index.
+            // The first screen: one top-N, no index.
             index = None;
             after = None;
             before = None;
@@ -520,34 +524,75 @@ impl WindowService {
             skip = span.skip;
             total = Some(ix.total);
         }
-        let sql = seek::window_sql(
-            relation,
-            &keys,
-            after.as_deref(),
-            before.as_deref(),
-            skip,
-            call.limit,
-            filter_sql,
-        )
-        .map_err(|e| DeepError::Build(e.to_string()))?;
-        let result = exec
-            .execute_as_with_params(
-                call.ws,
-                call.database_id,
-                call.viewer,
-                &sql,
-                &clause.params,
-                Limits {
-                    max_rows: call.limit as usize,
+        let run = |sql: String, max_rows: usize| {
+            let (exec, params) = (&exec, &clause.params);
+            async move {
+                let limits = Limits {
+                    max_rows,
                     timeout: Duration::from_secs(60),
-                },
+                };
+                exec.execute_as_with_params(
+                    call.ws,
+                    call.database_id,
+                    call.viewer,
+                    &sql,
+                    params,
+                    limits,
+                )
+                .await
+                .map_err(|e| match e {
+                    Error::Forbidden => DeepError::Forbidden,
+                    other => DeepError::Engine(other),
+                })
+            }
+        };
+        let window = |filter: Option<&str>| {
+            seek::window_sql(
+                relation,
+                &keys,
+                after.as_deref(),
+                before.as_deref(),
+                skip,
+                call.limit,
+                filter,
             )
-            .await
-            .map_err(|e| match e {
-                Error::Forbidden => DeepError::Forbidden,
-                other => DeepError::Engine(other),
-            })?;
-        drop(index);
+            .map_err(|e| DeepError::Build(e.to_string()))
+        };
+        // The order reads the whole table. When it starts with a likely key, read that column
+        // alone first: whole rows are then read only up to the last value the window needs. A
+        // query would be computed twice for that, which costs more than it saves.
+        let mut result = None;
+        let leading = call
+            .columns
+            .iter()
+            .find(|c| c.name == keys[0].column && key_candidates(call.columns).contains(&c.name))
+            .filter(|_| call.plain_table);
+        if let (None, Some(leading)) = (&index, leading) {
+            let wanted = skip as usize + call.limit as usize;
+            let values = run(
+                seek::leading_values_sql(relation, &keys[0], wanted, filter_sql),
+                wanted,
+            )
+            .await?;
+            let last = values.rows.get(wanted - 1).and_then(|r| r.first());
+            let last = last
+                .filter(|v| !v.is_null())
+                .and_then(|v| literal_for(&leading.ty, v).ok())
+                .and_then(|v| seek::up_to_leading(&keys, &v).ok());
+            if let Some(range) = last {
+                let filter = match filter_sql {
+                    Some(filter) => format!("({filter}) AND ({range})"),
+                    None => range,
+                };
+                let rows = run(window(Some(&filter))?, call.limit as usize).await?;
+                // A source that is not pinned can lose rows between the two reads.
+                result = (rows.rows.len() == call.limit as usize).then_some(rows);
+            }
+        }
+        let result = match result {
+            Some(result) => result,
+            None => run(window(filter_sql)?, call.limit as usize).await?,
+        };
         Ok(WindowOutcome::Rows { result, total })
     }
 
@@ -888,6 +933,7 @@ impl BoundaryFetcher for ExecFetcher {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::Mutex as StdMutex;
 
     fn ec(name: &str, ty: &str) -> EngineColumn {
         EngineColumn {
@@ -1124,5 +1170,177 @@ mod tests {
             Ok(Literal::Bool(true))
         );
         assert!(literal_for("bigint", &json!("x")).is_err());
+    }
+
+    /// A table `(id bigint, n bigint)` that sorts, filters `"id" <= / >= x` and limits.
+    struct IdTable {
+        rows: StdMutex<Vec<(Option<i64>, i64)>>,
+        log: StdMutex<Vec<String>>,
+        /// Rows left after the first statement (a source that is not pinned).
+        shrink_to: Option<usize>,
+    }
+
+    fn number_after(sql: &str, pat: &str) -> Option<i64> {
+        let rest = &sql[sql.find(pat)? + pat.len()..];
+        rest.split(|c: char| !c.is_ascii_digit() && c != '-')
+            .next()?
+            .parse()
+            .ok()
+    }
+
+    #[async_trait::async_trait]
+    impl QueryExecPort for IdTable {
+        async fn describe_as(
+            &self,
+            _ws: Uuid,
+            _database_id: Uuid,
+            _principal: UserId,
+            _sql: &str,
+        ) -> Result<Vec<EngineColumn>, Error> {
+            unreachable!("a window describes nothing")
+        }
+
+        async fn execute_as(
+            &self,
+            _ws: Uuid,
+            _database_id: Uuid,
+            _principal: UserId,
+            sql: &str,
+            _limits: Limits,
+        ) -> Result<TabularResult, Error> {
+            self.log.lock().unwrap().push(sql.to_string());
+            let mut table = self.rows.lock().unwrap();
+            let mut rows = table.clone();
+            if let Some(keep) = self.shrink_to {
+                table.truncate(keep);
+            }
+            let desc = sql.contains("\"id\" DESC");
+            rows.sort_by_key(|(id, n)| (id.is_none(), id.map(|i| if desc { -i } else { i }), *n));
+            if let Some(max) = number_after(sql, "\"id\" <= ") {
+                rows.retain(|(id, _)| id.is_some_and(|i| i <= max));
+            }
+            if let Some(min) = number_after(sql, "\"id\" >= ") {
+                rows.retain(|(id, _)| id.is_some_and(|i| i >= min));
+            }
+            let skip = number_after(sql, " OFFSET ").unwrap_or(0) as usize;
+            let limit = number_after(sql, " LIMIT ").unwrap() as usize;
+            Ok(TabularResult {
+                rows: rows
+                    .into_iter()
+                    .skip(skip)
+                    .take(limit)
+                    .map(|(id, n)| match sql.starts_with("SELECT *") {
+                        true => vec![json!(id), json!(n)],
+                        false => vec![json!(id)],
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+        }
+    }
+
+    /// The first screen of `rows` and the statements it took.
+    async fn first_screen(
+        rows: Vec<(Option<i64>, i64)>,
+        sort: serde_json::Value,
+        offset: u64,
+        shrink_to: Option<usize>,
+        plain_table: bool,
+    ) -> (Vec<(Option<i64>, i64)>, Vec<String>) {
+        let tab: SheetTab = serde_json::from_value(json!({
+            "key": "t1", "name": "T", "kind": "data",
+            "source": { "type": "table", "database_id": Uuid::nil(), "catalog": "c",
+                        "schema": "s", "table": "t" },
+            "columns": [], "order": [], "frozen": { "columns": 0 }, "sort": sort, "filters": [],
+        }))
+        .unwrap();
+        let cols = [ec("n", "bigint"), ec("id", "bigint")];
+        let table = Arc::new(IdTable {
+            rows: StdMutex::new(rows),
+            log: StdMutex::default(),
+            shrink_to,
+        });
+        let outcome = WindowService::default()
+            .window(
+                table.clone(),
+                WindowCall {
+                    ws: Uuid::nil(),
+                    workbook_id: Uuid::nil(),
+                    viewer: UserId(Uuid::nil()),
+                    database_id: Uuid::nil(),
+                    source_sql: "t",
+                    plain_table,
+                    pins: &BTreeMap::new(),
+                    columns: &cols,
+                    tab: &tab,
+                    calc: &crate::calc::CalcPlan::bare("t", &cols),
+                    offset,
+                    limit: 100,
+                },
+            )
+            .await
+            .unwrap();
+        let WindowOutcome::Rows { result, .. } = outcome else {
+            panic!("a first screen builds nothing")
+        };
+        let log = table.log.lock().unwrap().clone();
+        let shown = result
+            .rows
+            .iter()
+            .map(|r| (r[0].as_i64(), r[1].as_i64().unwrap()))
+            .collect();
+        (shown, log)
+    }
+
+    #[tokio::test]
+    async fn the_first_screen_reads_whole_rows_only_up_to_the_last_key_it_shows() {
+        // Three rows for each id: the last value is a tie the window cuts through.
+        let rows: Vec<_> = (0..900).map(|i| (Some(i / 3), 1_000 - i)).collect();
+        for (sort, offset) in [
+            (json!([]), 0),
+            (json!([]), 50),
+            (json!([{ "column": "id", "dir": "desc" }]), 0),
+        ] {
+            let desc = sort != json!([]);
+            let mut expected = rows.clone();
+            expected.sort_by_key(|(id, n)| (id.map(|i| if desc { -i } else { i }), *n));
+            let (shown, log) = first_screen(rows.clone(), sort, offset, None, true).await;
+            let from = offset as usize;
+            assert_eq!(shown, expected[from..from + 100], "{log:?}");
+            assert_eq!(log.len(), 2, "{log:?}");
+            assert!(
+                log[0].starts_with("SELECT \"id\" FROM t ORDER BY "),
+                "{log:?}"
+            );
+            assert!(log[1].contains(if desc { "\"id\" >= " } else { "\"id\" <= " }));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_first_screen_of_a_query_is_one_ordered_read() {
+        let rows: Vec<_> = (0..400).rev().map(|i| (Some(i), i)).collect();
+        let (shown, log) = first_screen(rows, json!([]), 0, None, false).await;
+        assert_eq!(shown, (0..100).map(|i| (Some(i), i)).collect::<Vec<_>>());
+        assert_eq!(log.len(), 1, "{log:?}");
+        assert!(!log[0].contains("WHERE"), "{log:?}");
+    }
+
+    #[tokio::test]
+    async fn a_first_screen_that_reaches_empty_keys_or_the_end_reads_without_a_bound() {
+        let nulls: Vec<_> = (0..300).map(|i| ((i < 40).then_some(i), i)).collect();
+        let short: Vec<_> = (0..60).map(|i| (Some(i), i)).collect();
+        for (rows, expected) in [(nulls, 100), (short, 60)] {
+            let (shown, log) = first_screen(rows.clone(), json!([]), 0, None, true).await;
+            assert_eq!(shown, rows[..expected]);
+            assert!(!log[1].contains("WHERE"), "{log:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_first_screen_short_of_rows_because_the_source_changed_is_read_again() {
+        let rows: Vec<_> = (0..400).map(|i| (Some(i % 200), i)).collect();
+        let (shown, log) = first_screen(rows, json!([]), 0, Some(150), true).await;
+        assert_eq!(log.len(), 3, "{log:?}");
+        assert_eq!(shown.len(), 100);
     }
 }

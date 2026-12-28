@@ -11,8 +11,8 @@ pub enum EngineError {
     NotFound(String),
     #[error("forbidden")]
     Forbidden,
-    /// The engine answered 401: it could not authenticate the identity egret
-    /// presented (bad/expired JWT, an empty or unreachable JWKS). Distinct from
+    /// The engine (Trino 401, StarRocks 1045) could not authenticate the identity egret
+    /// presented (a wrong password, a bad/expired JWT, an empty or unreachable JWKS). Distinct from
     /// [`EngineError::Forbidden`], which is an authenticated caller being denied.
     /// The payload is the engine's own reason, logged and never sent to a client.
     #[error("engine authentication failed")]
@@ -22,10 +22,7 @@ pub enum EngineError {
     /// A setup fault, never the caller's missing grant, although StarRocks answers
     /// both with the same code. The payload is the engine's own reason, logged by
     /// the connector and never sent to a client.
-    #[error(
-        "the connection could not switch to the signed-in user. An administrator must check \
-         that the user exists in the engine and that the connection's login may impersonate them"
-    )]
+    #[error("{}", egret_query_api::IDENTITY_REFUSED)]
     Impersonation(String),
     #[error("bad request: {0}")]
     BadRequest(String),

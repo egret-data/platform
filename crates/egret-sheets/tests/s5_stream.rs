@@ -346,10 +346,24 @@ async fn after_the_listener_is_terminated_it_reconnects_and_reads_again() {
     .unwrap();
     assert_eq!(killed, vec![true], "exactly this hub's listener");
     snapshot_until(&mut w, |s| s.counters.is_some_and(|c| c.rev == changed)).await;
-    // And it hears notifies again.
-    listening(&f.state.hub).await;
-    send(&f, wb, LiveKind::Refresh).await;
-    snapshot_until(&mut w, |s| s.seq[LiveKind::Refresh.index()] >= 1).await;
+    // And it hears notifies again. One sent before the new LISTEN is not heard, by design, and
+    // nothing here says when that is: the read above may be a late one of the first connect, and
+    // `listening` may still speak of the connection that is gone. So send until one is heard.
+    let seen = w.receiver();
+    tokio::time::timeout(WAIT, async {
+        loop {
+            send(&f, wb, LiveKind::Refresh).await;
+            let heard = seen.wait_for(|s| s.seq[LiveKind::Refresh.index()] >= 1);
+            if tokio::time::timeout(Duration::from_millis(200), heard)
+                .await
+                .is_ok()
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the hub never heard a notify again");
 }
 
 #[tokio::test]

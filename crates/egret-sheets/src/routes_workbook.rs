@@ -2098,13 +2098,17 @@ pub(crate) async fn read_window(
     };
     // The rules as they are now, not as they were when the session was opened.
     let rules = cond_view::rules_of(&wb.doc, &tab_key);
-    if req.offset >= FIRST_SCREEN_ROWS
+    // Rows are matched across windows, counts, exports and copies by their place in one order, so
+    // the first screen has it too. Only an engine or a source that cannot be ordered does without.
+    let ordered = src.engine == egret_query_api::Engine::Trino
+        && columns.iter().any(|c| window::is_orderable(&c.ty));
+    if ordered
+        || req.offset >= FIRST_SCREEN_ROWS
         || !tab.sort.is_empty()
         || !tab.filters.is_empty()
         || !tab.calculated.is_empty()
     {
-        // Past the first screen, sorted/filtered, or with calculated columns (their values
-        // and bound formula parameters): bounded seek over the viewer's boundary index.
+        // The first screen is one top-N; past it, a bounded seek over the viewer's boundary index.
         let lookup_pins = if pinned {
             LookupPins::Session(&pins)
         } else {
@@ -2236,6 +2240,7 @@ async fn deep_window(
                 viewer: ctx.principal.user_id,
                 database_id: src.database_id,
                 source_sql: &source_sql,
+                plain_table: src.pin_target().is_some(),
                 pins,
                 columns,
                 tab,
@@ -2641,7 +2646,7 @@ pub(crate) async fn tab_context(
     };
     let source_sql = src.from_clause(&pins);
     // The same tie-breaker the window uses, so one index serves every route.
-    let declared: Vec<String> = st
+    let key = st
         .windows
         .tie_key(
             &st.exec,
@@ -2651,9 +2656,7 @@ pub(crate) async fn tab_context(
             &source_sql,
             &columns,
         )
-        .await
-        .into_iter()
-        .collect();
+        .await;
     let lookup_pins = if pinned {
         LookupPins::Session(&pins)
     } else {
@@ -2669,7 +2672,7 @@ pub(crate) async fn tab_context(
         calc::now_for(session.map(|_| as_of), as_of),
         max_calc_columns,
     );
-    let plan = tab::plan_tab(&tab, &calc, &columns, &declared)?;
+    let plan = tab::plan_tab(&tab, &calc, &columns, key.as_deref())?;
     let index_key = tab::index_key(
         tab::IndexScope {
             workspace_id: ctx.workspace_id.0,

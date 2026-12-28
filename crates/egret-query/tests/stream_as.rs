@@ -138,8 +138,8 @@ struct Seen {
 struct Coord {
     pages: Arc<Vec<Page>>,
     seen: Arc<Mutex<Seen>>,
-    /// How long a `DELETE` takes to answer (recorded on arrival).
-    delete_delay: Duration,
+    /// A `DELETE` (recorded on arrival) never answers.
+    delete_hangs: bool,
 }
 
 const QUERY_ID: &str = "20261223_000000_00000_strm0";
@@ -184,17 +184,17 @@ fn user(h: &HeaderMap) -> String {
 }
 
 async fn coordinator(pages: Vec<Page>) -> (u16, Arc<Mutex<Seen>>, tokio::task::JoinHandle<()>) {
-    coordinator_with(pages, Duration::ZERO).await
+    coordinator_with(pages, false).await
 }
 
 async fn coordinator_with(
     pages: Vec<Page>,
-    delete_delay: Duration,
+    delete_hangs: bool,
 ) -> (u16, Arc<Mutex<Seen>>, tokio::task::JoinHandle<()>) {
     let c = Coord {
         pages: Arc::new(pages),
         seen: Arc::default(),
-        delete_delay,
+        delete_hangs,
     };
     let app = Router::new()
         .route(
@@ -234,7 +234,9 @@ async fn coordinator_with(
                         s.events.push(format!("DELETE {n}"));
                         s.users.push(user(&h));
                     }
-                    tokio::time::sleep(c.delete_delay).await;
+                    if c.delete_hangs {
+                        std::future::pending::<()>().await;
+                    }
                     axum::http::StatusCode::NO_CONTENT
                 },
             ),
@@ -581,10 +583,12 @@ async fn a_refused_next_uri_before_the_columns_fails_the_start() {
 /// hold the last batch back, and a consumer that stops waiting can't lose the cancel.
 #[tokio::test]
 async fn the_cap_delete_does_not_hold_the_last_batch_back() {
-    let (port, seen, srv) = coordinator_with(three_pages_of_two(), Duration::from_secs(3)).await;
+    let (port, seen, srv) = coordinator_with(three_pages_of_two(), true).await;
     let f = fixture(port).await;
     let mut s = start(&f, "SELECT id, label FROM t", &[], 3).await;
-    let (sizes, err) = tokio::time::timeout(Duration::from_secs(1), drain(&mut s))
+    // The DELETE never answers. A stream that waited for it would end only when the
+    // connector gives the request up, after 5 s.
+    let (sizes, err) = tokio::time::timeout(Duration::from_secs(4), drain(&mut s))
         .await
         .expect("the capped batch arrives before the DELETE answers");
     assert!(err.is_none(), "{err:?}");

@@ -1451,7 +1451,6 @@ async fn a_tile_answers_within_55_seconds() {
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     *f.engine.gate.lock().unwrap() = Some(gate.clone());
     let busy: Vec<_> = (0..4).map(|_| f.viz.try_slot(f.a).expect("slot")).collect();
-    let t0 = tokio::time::Instant::now();
     let mut tile = Driven::new(f.tile(wb, "t4", &f.a_tok));
     let viz = f.viz.clone();
     tile.until("the tile waits for a slot", || viz.waiting() == 1)
@@ -1468,20 +1467,29 @@ async fn a_tile_answers_within_55_seconds() {
     .await;
     assert!(!tile.finished(), "{:?}", tile.out);
     let call = f.engine.viz_calls().pop().expect("a viz call");
-    // About 15 s; the clock crept a few milliseconds while the test stepped.
-    let left = Duration::from_secs(55) - t0.elapsed();
+    // The budget began before the 40 s passed, so at most 15 s of it are left, however far the
+    // clock crept while the run waited on the database.
     assert!(
-        call.timeout > Duration::ZERO && call.timeout <= left + Duration::from_millis(500),
-        "the engine was told {:?}, {left:?} were left",
+        call.timeout > Duration::ZERO && call.timeout <= Duration::from_secs(15),
+        "the engine was told {:?}",
         call.timeout
     );
+    // The run on the engine ends with the budget. No database work comes in between, so the clock
+    // does not creep here; it may again until the answer.
     tokio::time::advance(call.timeout).await;
-    tile.until("the tile answers", || false).await;
+    let due = tokio::time::Instant::now();
+    let viz = f.viz.clone();
+    let all_free = || {
+        let slots: Vec<_> = (0..4).filter_map(|_| viz.try_slot(f.a)).collect();
+        slots.len() == 4
+    };
+    tile.until("the run gives its slot back", all_free).await;
     assert!(
-        t0.elapsed() < Duration::from_millis(55_500),
-        "answered at {:?}",
-        t0.elapsed()
+        due.elapsed() < Duration::from_millis(500),
+        "it held the slot for {:?} more",
+        due.elapsed()
     );
+    tile.until("the tile answers", || false).await;
     let (s, v) = tile.out.take().unwrap();
     assert_eq!(s, StatusCode::IM_A_TEAPOT, "{v}");
     assert!(v["msg"].as_str().unwrap().contains("took more than"), "{v}");
@@ -1502,8 +1510,10 @@ async fn a_tile_whose_budget_ends_while_it_waits_for_a_slot_is_too_busy() {
         .await;
     // Paused only now: its database work before the wait ran on the real clock.
     tokio::time::pause();
+    let paused = tokio::time::Instant::now();
     assert!(!tile.finished(), "{:?}", tile.out);
-    tokio::time::advance(Duration::from_secs(54)).await;
+    // To 54 s after a moment before the budget began, however long the run took to get here.
+    tokio::time::advance(Duration::from_secs(54).saturating_sub(t0.elapsed())).await;
     for _ in 0..50 {
         tile.step().await;
     }
@@ -1512,13 +1522,17 @@ async fn a_tile_whose_budget_ends_while_it_waits_for_a_slot_is_too_busy() {
         "the tile gave up before 55 s: {:?}",
         tile.out
     );
-    tokio::time::advance(Duration::from_secs(1)).await;
-    tile.until("the tile answers", || false).await;
+    // To 55 s after the pause: the budget began before it, so it is over. No database work comes
+    // before the end of the wait, so the clock does not creep until then.
+    tokio::time::advance(Duration::from_secs(55).saturating_sub(paused.elapsed())).await;
+    let due = tokio::time::Instant::now();
+    tile.until("the wait ends", || viz.waiting() == 0).await;
     assert!(
-        t0.elapsed() < Duration::from_millis(55_500),
-        "{:?}",
-        t0.elapsed()
+        due.elapsed() < Duration::from_millis(500),
+        "it waited on for {:?}",
+        due.elapsed()
     );
+    tile.until("the tile answers", || false).await;
     let (s, v) = tile.out.take().unwrap();
     assert_eq!(s, StatusCode::IM_A_TEAPOT, "{v}");
     assert!(
@@ -1546,19 +1560,26 @@ async fn a_tile_whose_describe_hangs_still_answers_at_55_seconds() {
     .await;
     // The budget started before the pause (on the real clock), so it ends within 55 s of it.
     tokio::time::pause();
-    let paused = tokio::time::Instant::now();
     assert!(!tile.finished(), "{:?}", tile.out);
     let held: Vec<_> = (0..4).filter_map(|_| f.viz.try_slot(f.a)).collect();
     assert_eq!(held.len(), 3, "the run holds one slot");
     drop(held);
     tokio::time::advance(Duration::from_secs(55)).await;
-    // Without the tile's own deadline the run waits on the describe for ever.
-    tile.until("the tile answers", || false).await;
+    // Without the tile's own deadline the run waits on the describe for ever. The slot is free
+    // the moment it stops, before any database work makes the clock creep.
+    let due = tokio::time::Instant::now();
+    let viz = f.viz.clone();
+    let all_free = || {
+        let slots: Vec<_> = (0..4).filter_map(|_| viz.try_slot(f.a)).collect();
+        slots.len() == 4
+    };
+    tile.until("the run gives its slot back", all_free).await;
     assert!(
-        paused.elapsed() < Duration::from_millis(55_500),
-        "answered {:?} after the pause",
-        paused.elapsed()
+        due.elapsed() < Duration::from_millis(500),
+        "it held the slot for {:?} more",
+        due.elapsed()
     );
+    tile.until("the tile answers", || false).await;
     let (s, v) = tile.out.take().unwrap();
     assert_eq!(s, StatusCode::IM_A_TEAPOT, "{v}");
     assert!(v["msg"].as_str().unwrap().contains("took more than"), "{v}");

@@ -355,8 +355,8 @@ pub async fn authorize(
         calc::now_for(opened, now),
         settings.max_calc_columns,
     );
-    // The same tie-breaker as the window, so the rows come in the order the person sees.
-    let tie: Vec<String> = st
+    // The same key as the window, so the rows come in the order the person sees.
+    let key = st
         .windows
         .tie_key(
             &st.exec,
@@ -366,10 +366,8 @@ pub async fn authorize(
             &src.from_clause(&pins),
             &columns,
         )
-        .await
-        .into_iter()
-        .collect();
-    let plan = tab::plan_tab(&tab, &calc, &columns, &tie)?;
+        .await;
+    let plan = tab::plan_tab(&tab, &calc, &columns, key.as_deref())?;
     let calc_masked = calc::masked_flags(&tab, &columns, &masked, &lookups);
     let mut visible = visible_columns(&tab, &calc, &columns, &masked, &calc_masked);
     if let Some(link) = ask.link {

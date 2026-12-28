@@ -450,7 +450,7 @@ fn pivot_layout_the_cap_counts_the_dense_grid() {
     let input = grid_input(5_000, 500, 10_000);
     let started = Instant::now();
     let err = run(&input, &[], MAX_PIVOT_CELLS).unwrap_err();
-    let took = started.elapsed();
+    let refused = started.elapsed();
     assert_eq!(
         err,
         LayoutError::TooManyCells {
@@ -458,7 +458,13 @@ fn pivot_layout_the_cap_counts_the_dense_grid() {
             cols: 501
         }
     );
-    assert!(took.as_millis() < 50, "took {took:?}");
+    // Refused before the grid is laid out: far cheaper than laying out the same input, on the same
+    // machine at the same moment.
+    let started = Instant::now();
+    run(&input, &[], u64::MAX).expect("no cap");
+    let laid_out = started.elapsed();
+    eprintln!("refused in {refused:?}, laid out in {laid_out:?}");
+    assert!(refused * 5 < laid_out, "{refused:?} of {laid_out:?}");
 }
 
 #[test]

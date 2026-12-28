@@ -790,12 +790,9 @@ async fn a_refused_reader_and_a_login_without_impersonate_are_told_apart() {
         r.expect("the reader with a grant reads");
     }
     let ann = all(&*as_user("e1365_svc", "e1365_ann"), "t").await;
-    for r in &ann[..3] {
+    for r in &ann {
         assert_eq!(code(r), "5203");
     }
-    // Measured on 4.2.0: PREPARE checks no grant, so a parameterised describe names the columns
-    // of a refused table (never a row; running it is refused). Red here means that changed.
-    assert!(ann[3].is_ok(), "{:?}", ann[3]);
     for r in all(&*as_user("e1365_svc", "e1365_bob"), "gone").await {
         assert_eq!(code(&r), "5502");
     }
@@ -811,4 +808,228 @@ async fn a_refused_reader_and_a_login_without_impersonate_are_told_apart() {
     ] {
         admin.query_drop(sql).await.expect(sql);
     }
+}
+
+/// A table the person has no grant on, and a login that may read another one only.
+async fn refused_table(h: &str, p: i32, tag: &str) -> (String, String) {
+    use mysql_async::prelude::Queryable;
+    let mut root = probe_conn(h, p).await;
+    let db = format!("egret_refused_{tag}_{}", std::process::id());
+    for sql in [
+        format!("CREATE DATABASE IF NOT EXISTS {db}"),
+        format!(
+            "CREATE TABLE IF NOT EXISTS {db}.t (id INT, secret_col VARCHAR(20), d DATE) \
+             PROPERTIES('replication_num'='1')"
+        ),
+        format!("DROP USER IF EXISTS {db}"),
+        format!("CREATE USER {db}"),
+    ] {
+        root.query_drop(sql).await.unwrap();
+    }
+    (db.clone(), db)
+}
+
+fn spec_as(host: &str, port: i32, user: &str) -> ConnSpec {
+    let mut s = spec(host, port);
+    s.options.user = Some(user.into());
+    s
+}
+
+/// The prepare step alone checks no grant, so the columns of a refused table came back.
+#[tokio::test]
+async fn starrocks_describe_with_params_refuses_a_table_without_a_grant() {
+    use mysql_async::prelude::Queryable;
+    let Some((h, p)) = parse() else {
+        eprintln!("skip");
+        return;
+    };
+    let (db, user) = refused_table(&h, p, "describe").await;
+    let limit = Duration::from_secs(30);
+    let mut leaked = Vec::new();
+    for sql in [
+        format!("SELECT id, secret_col FROM {db}.t WHERE id = ?"),
+        format!("SELECT secret_col FROM {db}.t WHERE d >= CAST(? AS DATE)"),
+        format!("SELECT secret_col FROM {db}.t WHERE secret_col = ?"),
+        format!("SELECT secret_col FROM {db}.t WHERE d > date_add(d, INTERVAL ? DAY)"),
+        format!("SELECT secret_col, round(id, ?) AS r FROM {db}.t"),
+        format!("SELECT json_query(parse_json(secret_col), ?) AS j FROM {db}.t"),
+        format!("SELECT percentile_approx(id, CAST(? AS DOUBLE)) AS p FROM {db}.t"),
+        format!("SELECT g.*, t.secret_col FROM {db}.t t, TABLE(generate_series(1, ?)) g"),
+        format!("SELECT substring_index(secret_col, ',', ?) AS p FROM {db}.t"),
+        format!("SELECT secret_col FROM {db}.t WHERE id IN (?)"),
+    ] {
+        let owner = build_connector(&spec(&h, p))
+            .describe_with_params(&sql, 1, limit)
+            .await;
+        let person = build_connector(&spec_as(&h, p, &user))
+            .describe_with_params(&sql, 1, limit)
+            .await;
+        println!("{sql}\n  owner {owner:?}\n  person {person:?}");
+        assert!(owner.is_ok(), "{sql}: {owner:?}");
+        if person.is_ok() {
+            leaked.push(sql);
+        }
+    }
+    let mut root = probe_conn(&h, p).await;
+    root.query_drop(format!("DROP USER {user}")).await.unwrap();
+    root.query_drop(format!("DROP DATABASE {db} FORCE"))
+        .await
+        .unwrap();
+    assert!(
+        leaked.is_empty(),
+        "columns shown without a grant: {leaked:#?}"
+    );
+}
+
+/// A login StarRocks refuses is told apart from a StarRocks that is not there, on every verb. The
+/// error names neither the login nor the engine's words.
+#[tokio::test]
+async fn starrocks_a_refused_login_is_not_an_engine_that_is_down() {
+    use egret_query::EngineError;
+    let Some((h, p)) = parse() else {
+        eprintln!("skip");
+        return;
+    };
+    let limits = Limits {
+        max_rows: 10,
+        timeout: Duration::from_secs(30),
+    };
+    let t = Duration::from_secs(30);
+    let one = [Param::I64(1)];
+    for (port, refused) in [(p, true), (1, false)] {
+        let c = build_connector(&spec_as(&h, port, "egret_no_such_login"));
+        let cancel = CancellationToken::new;
+        for got in [
+            c.execute("SELECT 1", &limits, cancel()).await.map(|_| ()),
+            c.execute_with_params("SELECT ?", &one, &limits, cancel())
+                .await
+                .map(|_| ()),
+            c.describe("SELECT 1 AS a", t).await.map(|_| ()),
+            c.describe_with_params("SELECT ? AS a", 1, t)
+                .await
+                .map(|_| ()),
+        ] {
+            let e = got.unwrap_err();
+            assert_eq!(matches!(e, EngineError::AuthFailed(_)), refused, "{e:?}");
+            assert_eq!(matches!(e, EngineError::Connect(_)), !refused, "{e:?}");
+            assert!(!e.to_string().contains("no_such_login"), "{e}");
+        }
+    }
+    // The test of a connection is an administrator's: it still says what the engine said.
+    let outcome = egret_query::registry::tester::test_connection(
+        Engine::StarRocks,
+        &h,
+        p,
+        &spec_as(&h, p, "egret_no_such_login").options,
+        None,
+    )
+    .await;
+    assert!(
+        !outcome.ok && outcome.detail.contains("Access denied"),
+        "{}",
+        outcome.detail
+    );
+}
+
+/// What the engine would judge by the shared login is not sent, on a plain connection and on one
+/// that switches to the person. Another person's query keeps running and the login keeps working.
+#[tokio::test]
+async fn starrocks_statements_for_the_administrator_are_not_sent_on_a_shared_login() {
+    use mysql_async::prelude::Queryable;
+    let Some((h, p)) = parse() else {
+        eprintln!("skip");
+        return;
+    };
+    let mut root = probe_conn(&h, p).await;
+    let tag = std::process::id();
+    let (svc, ann) = (format!("shared_svc_{tag}"), format!("shared_ann_{tag}"));
+    for sql in [
+        format!("CREATE USER {svc}"),
+        format!("CREATE USER {ann}"),
+        format!("GRANT IMPERSONATE ON USER {ann} TO USER {svc}"),
+    ] {
+        root.query_drop(sql).await.unwrap();
+    }
+    let plain = spec_as(&h, p, &svc);
+    let mut switching = spec_as(&h, p, &svc);
+    switching.options.impersonate = Some(true);
+    switching.session_user = Some(ann.clone());
+    let limits = Limits {
+        max_rows: 10,
+        timeout: Duration::from_secs(30),
+    };
+
+    let victim = tokio::spawn({
+        let (plain, limits) = (build_connector(&plain), limits.clone());
+        async move {
+            plain
+                .execute(
+                    "SELECT sleep(6) AS victim",
+                    &limits,
+                    CancellationToken::new(),
+                )
+                .await
+        }
+    });
+    let mut id = None;
+    for _ in 0..30 {
+        let rows: Vec<mysql_async::Row> = root.query("SHOW FULL PROCESSLIST").await.unwrap();
+        id = rows.iter().find_map(|r| {
+            let info: Option<String> = r.get_opt("Info")?.ok()?;
+            let id: String = r.get_opt("Id")?.ok()?;
+            info?.starts_with("SELECT sleep(6)").then_some(id)
+        });
+        if id.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let id = id.expect("the other query runs");
+    for spec in [&plain, &switching] {
+        let c = build_connector(spec);
+        for sql in [
+            format!("KILL QUERY {id}"),
+            format!("KILL /*;*/ QUERY {id}"),
+            format!("K\u{131}LL -- ;\n {id}"),
+            format!("SELECT ';'; KILL {id}"),
+            "SHOW /*;*/ PROCESSLIST".to_string(),
+            "SET query_timeout = 300, PASSWORD = PASSWORD('x')".to_string(),
+            "SET @a = '--', GLOBAL query_timeout = 300".to_string(),
+        ] {
+            let text = c.execute(&sql, &limits, CancellationToken::new()).await;
+            let bound = c
+                .execute_with_params(&sql, &[Param::I64(1)], &limits, CancellationToken::new())
+                .await;
+            for got in [text, bound] {
+                assert!(
+                    matches!(&got, Err(egret_query::EngineError::BadRequest(m)) if m.contains("one login for everyone")),
+                    "{sql}: {got:?}"
+                );
+            }
+        }
+        // Texts that only look like them still reach the engine and run.
+        for sql in [
+            "SELECT 'KILL 5; SET GLOBAL a = 1' AS s -- ; KILL 5",
+            "SELECT 1 AS `kill`, 2 AS `admin;` /* ; KILL 5 */",
+            "SET query_timeout = 300, @a = 'PASSWORD'",
+            "SET @a = 1; SELECT ';' AS a, \"it's\" AS b",
+            "SELECT '\\\\' AS a, 'x\\'; KILL 5' AS b",
+            "SHOW FULL TABLES FROM information_schema",
+        ] {
+            let got = c.execute(sql, &limits, CancellationToken::new()).await;
+            assert!(got.is_ok(), "{sql}: {got:?}");
+        }
+        let got = c
+            .execute("SELECT 'a", &limits, CancellationToken::new())
+            .await;
+        assert!(
+            matches!(&got, Err(egret_query::EngineError::BadRequest(m)) if m.contains("does not end")),
+            "{got:?}"
+        );
+    }
+    let done = victim.await.unwrap();
+    for user in [svc, ann] {
+        root.query_drop(format!("DROP USER {user}")).await.unwrap();
+    }
+    assert!(done.is_ok(), "the other query was stopped: {done:?}");
 }

@@ -3269,3 +3269,96 @@ async fn run_on_a_pinned_environment_checks_out_the_release_sha() {
     let r0 = c.get_run(&unpinned).await;
     assert!(r0["release_id"].is_null(), "{r0}");
 }
+
+/// The database refuses the first `times` writes of `run`'s final status. Returns the name of the
+/// sequence that counts the attempts (a sequence keeps counting when its transaction fails).
+async fn refuse_final_status(pool: &sqlx::PgPool, run: Uuid, times: i64) -> String {
+    let name = format!("t_end_{}", run.simple());
+    for sql in [
+        format!("CREATE SEQUENCE {name}"),
+        format!(
+            "CREATE FUNCTION {name}_f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+             IF nextval('{name}') <= {times} THEN RAISE EXCEPTION 'connection lost'; END IF; \
+             RETURN NEW; END $$"
+        ),
+        format!(
+            "CREATE TRIGGER {name} BEFORE UPDATE ON dbt.job_runs FOR EACH ROW \
+             WHEN (NEW.id = '{run}' AND OLD.finished_at IS NULL \
+             AND NEW.finished_at IS NOT NULL) EXECUTE FUNCTION {name}_f()"
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    name
+}
+
+async fn stop_refusing(pool: &sqlx::PgPool, name: &str) -> i64 {
+    let attempts: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT last_value FROM {name}"
+    )))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    for sql in [
+        format!("DROP TRIGGER {name} ON dbt.job_runs"),
+        format!("DROP FUNCTION {name}_f()"),
+        format!("DROP SEQUENCE {name}"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    attempts
+}
+
+/// A final status that could not be written is written again: the run does not stay `running`
+/// until the reaper calls it an error. After a few attempts it is left to the reaper.
+#[tokio::test]
+async fn a_final_status_that_fails_to_write_is_tried_again_a_few_times() {
+    for (refused, status, attempts) in [(2, "success", 3), (99, "running", 4)] {
+        let c = setup().await;
+        let env = c.env("stg").await;
+        let job = c.job(&env, "daily", json!(["build"]), "skip").await;
+        let repo = RunRepo::new(c.fx.db.clone());
+        let egret_dbt::Created::Run(run) = repo
+            .create(
+                c.fx.ws.0,
+                c.project,
+                job.parse().unwrap(),
+                egret_dbt::Trigger::Api,
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("overlap")
+        };
+        let name = refuse_final_status(&c.fx.db.pool, run, refused).await;
+        let exec = Arc::new(FakeExec::default());
+        let runner = JobRunner::new(
+            repo,
+            Some(exec.clone()),
+            Arc::new(common::FakeTokens),
+            egret_dbt::EngineDirectory::new(c.fx.db.clone()),
+            egret_audit::AuditSink::new(64).0,
+        )
+        .for_workspace(c.fx.ws.0);
+        runner.tick().await.unwrap();
+        // The pod goes after the status was settled or given up.
+        for _ in 0..400 {
+            if !exec.stopped.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let seen = c.get_run(&run.to_string()).await;
+        let tried = stop_refusing(&c.fx.db.pool, &name).await;
+        assert_eq!(seen["status"], status, "{seen}");
+        assert_eq!(tried, attempts);
+    }
+}
