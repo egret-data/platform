@@ -357,6 +357,23 @@ describe("opening the rows behind a value", () => {
     expect(server.drills.map(d => d.body.rev)).toEqual([3, 9]);
   });
 
+  it("the pivot on screen is old while a change of one's own is not saved yet: said, and the sheet is not read again over that change", async () => {
+    const u = user();
+    await open(both());
+    await go(u, "C12");
+    await u.dblClick(screen.getByRole("tab", { name: /Plan/ }));
+    await u.keyboard("{Control>}a{/Control}Mine{Enter}");
+    await go(u, "C12");
+    expect(server.puts).toHaveLength(0);
+    server.rev = 9;
+    const opened = server.openedTabs.length;
+    await key("Enter");
+    expect(await screen.findByText(CHANGED)).toBeInTheDocument();
+    expect(server.puts).toHaveLength(0);
+    expect(server.openedTabs).toHaveLength(opened);
+    expect(screen.getByRole("tab", { name: /Mine/ })).toBeInTheDocument();
+  });
+
   it("a colleague's change that is on screen already refuses nothing; while the pivot is calculated for it, a value waits", async () => {
     const u = user();
     const live = withStream();
