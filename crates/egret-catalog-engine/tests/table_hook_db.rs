@@ -5744,3 +5744,122 @@ async fn older_names_get_their_classification_once() {
     }
     assert_eq!(run().await.expect("third start").written, 0);
 }
+
+// ── engines on OPA ──────────────────────────────────────────────────────────
+
+impl Env {
+    /// The Trino profile and its engine on OPA.
+    async fn on_opa(&self) {
+        sqlx::query("UPDATE policy.authz_services SET mechanism = 'opa' WHERE id = $1")
+            .bind(self.trino_id)
+            .execute(&self.db.pool)
+            .await
+            .expect("mechanism");
+        sqlx::query("UPDATE engine_mgmt.engines SET applied_mechanism = 'opa' WHERE id = $1")
+            .bind(self.trino_engine)
+            .execute(&self.db.pool)
+            .await
+            .expect("applied mechanism");
+    }
+
+    /// One egret process that answers OPA, its rules read again every `period`.
+    fn start_opa_replica(
+        &self,
+        period: Duration,
+    ) -> (
+        Arc<egret_perm_compile::opa::cache::SnapshotCache>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let cache = Arc::new(egret_perm_compile::opa::cache::SnapshotCache::default());
+        let refresher = egret_perm_compile::opa::cache::spawn_snapshot_refresher(
+            cache.clone(),
+            self.db.pool.clone(),
+            period,
+            std::future::pending(),
+        );
+        (cache, refresher)
+    }
+
+    async fn opa_reports(&self, n: i64) {
+        for _ in 0..100 {
+            let seen: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM policy.opa_replicas WHERE service_id = $1",
+            )
+            .bind(self.trino_id)
+            .fetch_one(&self.db.pool)
+            .await
+            .expect("replicas");
+            if seen == n {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{n} processes never reported");
+    }
+}
+
+/// A classified column of an engine on OPA is renamed as soon as egret itself
+/// answers from the new rules; no plugin has to poll.
+#[tokio::test]
+async fn a_column_rename_on_opa_waits_for_egrets_own_rules() {
+    let Some(env) = env().await else { return };
+    let (_, b) = env.classified_orders().await;
+    env.on_opa().await;
+    let starrocks = env.start_starrocks_plugin(POLL);
+    starrocks.polled().await;
+    let (cache, _refresher) = env.start_opa_replica(POLL * 5);
+    env.opa_reports(1).await;
+    env.probe_reach("namespaces/sales/tables/orders");
+
+    let (status, body) = env
+        .commit_schema("orders", 1, &[(1, "id"), (2, "mail")])
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(env.rows().await.contains(&row(b, "orders", "mail")));
+    // What the process held once the rename was let through.
+    let held = cache.held();
+    let (_, versions) = held
+        .iter()
+        .find(|(id, _)| *id == env.trino_id)
+        .expect("served");
+    let reached = env.reached();
+    assert!(
+        versions.expect("a snapshot").1 >= reached.tag_version,
+        "{versions:?} against {}",
+        reached.tag_version
+    );
+}
+
+/// The rename stays refused, and is undone, while any process that answers OPA
+/// may do so from the old rules, or while none reports at all.
+#[tokio::test]
+async fn a_column_rename_on_opa_is_refused_while_a_process_is_behind() {
+    let Some(env) = env_with_limit(Duration::from_secs(3)).await else {
+        return;
+    };
+    let (a, b) = env.classified_orders().await;
+    env.on_opa().await;
+    let starrocks = env.start_starrocks_plugin(POLL);
+    starrocks.polled().await;
+    let before = sorted(vec![row(a, "orders", ""), row(b, "orders", "email")]);
+    let refused = |status: StatusCode, body: &Value, why: &str| {
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let message = body["error"]["message"].as_str().expect("message");
+        assert!(message.contains(why), "{message}");
+        assert!(message.ends_with(". Nothing was renamed."), "{message}");
+    };
+    let renamed = [(1, "id"), (2, "mail")];
+
+    let (status, body) = env.commit_schema("orders", 1, &renamed).await;
+    refused(status, &body, egret_policy::NO_OPA_REPLICA);
+    assert_eq!(env.rows().await, before);
+
+    // One process is up to date, the other reads its rules once an hour.
+    let (_c1, _r1) = env.start_opa_replica(POLL);
+    let (_c2, _r2) = env.start_opa_replica(Duration::from_secs(3600));
+    env.opa_reports(2).await;
+    let (status, body) = env.commit_schema("orders", 1, &renamed).await;
+    refused(status, &body, "egret process ");
+    assert_eq!(env.rows().await, before);
+    assert_eq!(env.source_fields("orders").await.unwrap()[1].1, "email");
+}
