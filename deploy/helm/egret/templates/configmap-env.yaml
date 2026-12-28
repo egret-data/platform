@@ -154,6 +154,9 @@ data:
   EGRET_DATA_API__SHARED_STORE_URL: "{{ .Values.sharedStore.url | default (printf "redis://valkey.%s.svc.cluster.local:6379" .Release.Namespace) }}"
 {{- end }}
   EGRET_LOG__FILTER: "info,egret=debug"
+{{- with (.Values.sheets).docSchema }}
+  EGRET_SHEETS__DOC_SCHEMA: {{ . | quote }}
+{{- end }}
   EGRET_AUTOMATION__RENDERER_URL: "http://{{ include "egret.fullname" . }}-renderer:8080"
   EGRET_AUTOMATION__PUBLIC_URL: "http://{{ include "egret.fullname" . }}-frontend"
   # What a PERSON opens from a notification. Distinct from PUBLIC_URL above,

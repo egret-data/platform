@@ -4058,7 +4058,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                 apps_storage.clone(),
                 config.storage.bucket.clone(),
             );
-            // G2 rollout switch (`sheets.doc_schema`, default 1).
+            // G2 rollout switch (`sheets.doc_schema`, default 2).
             svc.doc_schema = config.sheets.doc_schema;
             svc
         },

@@ -302,3 +302,15 @@ export async function nextRun(page: Page, tab: string, timeout = 60_000): Promis
   );
   return body;
 }
+
+/** Selects a cell or a named object through the Name box. */
+export async function goTo(page: Page, at: string): Promise<void> {
+  const name = page.getByRole("textbox", { name: "Name box" });
+  await name.fill(at);
+  await name.press("Enter");
+}
+/** What a cell near the top left of the open sheet shows, as a screen reader finds it. */
+export async function shownAt(page: Page, r: number, c: number): Promise<string> {
+  const cell = page.locator(`[data-name="sheet-tab-grid"] > div canvas [role="row"][aria-rowindex="${r + 2}"] [role="gridcell"][aria-colindex="${c + 1}"]`).first();
+  return ((await cell.count()) === 0 ? null : await cell.textContent()) ?? "";
+}
