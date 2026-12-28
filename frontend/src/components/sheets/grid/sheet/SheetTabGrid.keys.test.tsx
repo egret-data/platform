@@ -741,3 +741,35 @@ describe("SheetTabGrid: the focus after a header menu", () => {
     await vi.waitFor(() => expect(canvas).toContainElement(document.activeElement as HTMLElement));
   });
 });
+
+describe("SheetTabGrid: Enter in the Name box before the cells are drawn", () => {
+  it("gives the keys to the grid once it is there", async () => {
+    // A sheet that is still opening: its box has no size yet, so there is no grid to take the keys.
+    const measure: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private readonly cb: ResizeObserverCallback) {}
+        observe(target: Element) {
+          measure.push(() => this.cb([{ target, contentRect: { width: 900, height: 400 } } as ResizeObserverEntry], this as unknown as ResizeObserver));
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const source = new SheetCellSource(snapshot, { tab: "Sheet 1" });
+    const utils = render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={fakeOps()} tab="Sheet 1" mode="light" canWrite functions={FUNCTIONS} />);
+    const box = screen.getByRole("textbox", { name: "Name box" });
+    const u = userEvent.setup();
+    await u.click(box);
+    await u.keyboard("B7{Enter}");
+    const canvas = await vi.waitFor(async () => {
+      // The grid's own parts measure themselves too, once they are mounted.
+      await act(async () => [...measure].forEach(report => report()));
+      const el = utils.container.querySelector<HTMLCanvasElement>("canvas[data-testid='data-grid-canvas']");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    await vi.waitFor(() => expect(canvas.contains(document.activeElement)).toBe(true));
+  });
+});
