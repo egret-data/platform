@@ -492,8 +492,18 @@ impl SnapshotCache {
             return new;
         }
         held.extend(new.iter().map(|id| (*id, None)));
+        let at = Instant::now();
         match egret_policy::report_opa_replica(pool, replica, &held, COUNTS_FOR).await {
-            Ok(()) => HashSet::new(),
+            Ok(()) => {
+                // The first row starts the clock: a refresh that hangs after
+                // it must not leave what it has built answering for ever. A
+                // later one does not move it: it says nothing of the others.
+                self.reported_at
+                    .write()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get_or_insert(at);
+                HashSet::new()
+            }
             Err(e) => {
                 tracing::warn!(error = %e,
                     "could not report a profile before serving it; retrying");

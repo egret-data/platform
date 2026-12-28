@@ -1423,3 +1423,23 @@ async fn a_process_reads_again_after_its_new_report_before_it_answers() {
     assert!(p.allows(&st, &bob).await);
     p.end().await;
 }
+
+/// The first refresh can hang with some profiles already built and served, so
+/// the clock starts with the first row, not with the first whole refresh.
+#[tokio::test]
+async fn a_first_refresh_that_hangs_still_runs_the_clock() {
+    let _serial = SERIAL.lock().await;
+    let db = db().await;
+    let mut names = Names::default();
+    let st = opa_store(&db, "ra8", &mut names).await;
+    let lock = locked(&db, LOCK_POLICIES).await;
+
+    let p = process(&db, TICK, Duration::from_secs(2));
+    tokio::time::sleep(Duration::from_secs(4)).await;
+
+    assert!(!reports(&db, st.profile).await.is_empty());
+    assert!(p.cache.unreported_for().is_some());
+    lock.commit().await.expect("unlock");
+    p.until(&st, true).await;
+    p.end().await;
+}
