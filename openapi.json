@@ -121896,6 +121896,10 @@
                 "description": "Set when kept snapshots of the table have a column of this name: they\nlose the classification's protection when it is removed here. Absent for\na table-level tag, and when egret cannot tell."
               }
             ]
+          },
+          "checked": {
+            "type": "boolean",
+            "description": "`false`: egret could not tell what kept snapshots of the table have\n(the catalog is not one egret holds, or it could not be read), so an\nabsent `older_version` proves nothing. Always sent; optional in the\nschema so that a client built before it still type-checks."
           }
         }
       },

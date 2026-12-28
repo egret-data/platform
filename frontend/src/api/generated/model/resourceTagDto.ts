@@ -19,4 +19,11 @@ export interface ResourceTagDto {
   column: string;
   tag: TagDto;
   older_version?: null | OlderVersionColumn;
+  /**
+     * `false`: egret could not tell what kept snapshots of the table have
+     * (the catalog is not one egret holds, or it could not be read), so an
+     * absent `older_version` proves nothing. Always sent; optional in the
+     * schema so that a client built before it still type-checks.
+     */
+  checked?: boolean;
 }

@@ -980,6 +980,9 @@ async fn removing_a_classification_names_the_older_versions_it_protected() {
             .unwrap()
             .clone()
     };
+    for column in ["email", "mail", ""] {
+        assert_eq!(row(column)["checked"], true, "{column}");
+    }
     let older = &row("email")["older_version"];
     assert_eq!(older["snapshots"], 2, "{older}");
     assert_eq!(older["same_column_now"], false);
@@ -1031,4 +1034,14 @@ async fn removing_a_classification_names_the_older_versions_it_protected() {
         .map(|r| r["column"].as_str().unwrap())
         .collect();
     assert_eq!(columns, ["", "mail"]);
+
+    // A warehouse egret keeps no versions of: the list says it cannot tell,
+    // which an absent `older_version` alone does not.
+    let outside = egret_test_db::seed_warehouse(&db.pool).await;
+    let uri = format!("/control-plane/warehouses/{outside}/resource-tags");
+    send("PUT", uri.clone(), Some(on("mail"))).await;
+    let listed = send("GET", format!("{uri}?schema=sales&table=orders"), None).await;
+    assert_eq!(listed[0]["column"], "mail", "{listed}");
+    assert_eq!(listed[0]["checked"], false, "{listed}");
+    assert!(listed[0].get("older_version").is_none(), "{listed}");
 }
