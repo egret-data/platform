@@ -68,7 +68,8 @@ pub struct StyledSheet {
 impl StyledSheet {
     /// `grid` with the viewer's `value`s: the whole tab (as far as anything is written), or
     /// `selection`; at most `max_rows` rows. `name` is the tab's, `hidden` the ids of the rules
-    /// the viewer may not have ([`crate::sheet::model::SheetModel::hidden_rules`]).
+    /// the viewer may not have ([`crate::sheet::model::SheetModel::hidden_rules`]), `tables` the
+    /// cells under connected tables.
     pub fn new<'v>(
         grid: &Grid,
         value: impl Fn(u32, u32) -> Option<&'v Cell>,
@@ -76,6 +77,7 @@ impl StyledSheet {
         max_rows: u64,
         name: &str,
         hidden: &BTreeSet<String>,
+        tables: &[CellRange],
     ) -> Self {
         let bands = Bands::new(grid, selection, max_rows);
         let range = match selection {
@@ -90,7 +92,8 @@ impl StyledSheet {
                     .chain(bands.whole.iter().map(|(_, r)| (r.r1, r.c1)));
                 let Some((r1, c1)) = corners.reduce(|a, b| (a.0.max(b.0), a.1.max(b.1))) else {
                     // Rules on an empty tab are kept: the file is there to be filled in.
-                    let (rules, rules_left_out) = rules::of(grid, name, &value, None, hidden);
+                    let (rules, rules_left_out) =
+                        rules::of(grid, name, &value, None, hidden, tables);
                     return Self {
                         rules,
                         rules_left_out: rules_left_out + bands.left_out,
@@ -118,7 +121,7 @@ impl StyledSheet {
 
         let part = CellRange { r1: last, ..range };
         let part = (selection.is_some() || out.truncated).then_some(part);
-        let (rules, left_out) = rules::of(grid, name, &value, part, hidden);
+        let (rules, left_out) = rules::of(grid, name, &value, part, hidden, tables);
         out.rules = rules;
         out.rules_left_out = left_out + bands.left_out;
 
@@ -366,7 +369,7 @@ fn format(s: &StyleAttrs) -> Format {
 
 /// A date (the label of a pivot's date group) as the number Excel keeps for it. Text before
 /// March 1900: Excel's calendar is a day off there.
-fn real_date(v: &Cell) -> Option<Cell> {
+pub(super) fn real_date(v: &Cell) -> Option<Cell> {
     let Cell::D { v } = v else { return None };
     let serial = date_serial(v).filter(|n| *n >= 61.0)?;
     Some(Cell::N {
@@ -449,6 +452,12 @@ fn write_all(
     Ok(!stop.load(Ordering::Relaxed))
 }
 
+/// The double `text` stands for digit by digit.
+pub(super) fn own_number(text: &str) -> Option<f64> {
+    let x = text.parse::<f64>().ok().filter(|x| x.is_finite())?;
+    (number_text(x) == text).then_some(x)
+}
+
 fn write_cell(
     ws: &mut Worksheet,
     r: u32,
@@ -464,11 +473,9 @@ fn write_cell(
             CellValue::Number(_, x) => ws.write_number_with_format(r, c, x, f)?,
             // The sheet's own numbers are doubles: 0.1+0.2 has 17 digits and is still exactly
             // the number the cell holds. More digits than that came from a source: exact text.
-            CellValue::LongNumber(t) => match t.parse::<f64>() {
-                Ok(x) if x.is_finite() && number_text(x) == t => {
-                    ws.write_number_with_format(r, c, x, f)?
-                }
-                _ => ws.write_string_with_format(r, c, t.into_owned(), f)?,
+            CellValue::LongNumber(t) => match own_number(&t) {
+                Some(x) => ws.write_number_with_format(r, c, x, f)?,
+                None => ws.write_string_with_format(r, c, t.into_owned(), f)?,
             },
             CellValue::NotANumber => {
                 counts.not_a_number += 1;

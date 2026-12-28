@@ -25,6 +25,7 @@ use quick_xml::XmlVersion;
 
 use super::xlsx::{inflate, part_key, Layout, INFLATE_BUF};
 use super::{ImportError, Limits};
+use crate::sheet::cond::CondWhen;
 
 /// Cell formats, fonts, fills, borders and rule formats a file may hold (Excel's own limit).
 pub const MAX_XF: usize = 65_490;
@@ -1961,10 +1962,7 @@ impl<'s> SheetReader<'s> {
         };
         // A number or text rule our export wrote as a formula counts as what it is.
         let formula = match &when {
-            RawWhen::Formula { formula } => {
-                let (r0, c0, ..) = ranges[0];
-                crate::export::rules::unguarded(formula, &a1(r0, c0)).is_none()
-            }
+            RawWhen::Formula { formula } => self.own_rule(formula, &ranges).is_none(),
             _ => false,
         };
         if self.rules.len() >= MAX_RULES || (formula && self.formula_rules >= MAX_FORMULA_RULES) {
@@ -1982,6 +1980,17 @@ impl<'s> SheetReader<'s> {
                 stop: r.stop,
             },
         ));
+    }
+
+    /// The number, text or empty cell rule our export wrote as `formula`.
+    fn own_rule(&self, formula: &str, ranges: &[Area]) -> Option<CondWhen> {
+        let &(r0, c0, ..) = ranges.first()?;
+        let when = crate::export::rules::unguarded(formula, &a1(r0, c0))?;
+        let long = match &when {
+            CondWhen::Text { value, .. } => value.chars().count() > MAX_RULE_TEXT,
+            _ => formula.chars().count() > MAX_RULE_TEXT,
+        };
+        (!long).then_some(when)
     }
 
     fn rule_when(
@@ -2018,15 +2027,16 @@ impl<'s> SheetReader<'s> {
                     _ => return Err(RuleKind::Other),
                 };
                 let two = matches!(op, NumOp::Between | NumOp::NotBetween);
-                let a = formula(0)?;
-                let b = if two { Some(formula(1)?) } else { None };
                 // `="x"`: the text itself, the one comparison of text Egret has.
-                if let (NumOp::Eq, Some(value)) = (op, string_literal(&a)) {
+                let literal = r.formulas.first().and_then(|f| string_literal(f.trim()));
+                if let (NumOp::Eq, Some(value)) = (op, literal) {
                     return Ok(RawWhen::Text {
                         op: TextOp::Equals,
-                        value,
+                        value: text(&value)?,
                     });
                 }
+                let a = formula(0)?;
+                let b = if two { Some(formula(1)?) } else { None };
                 let literal = |s: &str| s.parse::<f64>().is_ok_and(f64::is_finite);
                 if literal(&a) && b.as_deref().is_none_or(literal) {
                     RawWhen::Number { op, a, b }
@@ -2070,8 +2080,14 @@ impl<'s> SheetReader<'s> {
             }
             "containsBlanks" => RawWhen::Empty,
             "notContainsBlanks" => RawWhen::NotEmpty,
-            "expression" => RawWhen::Formula {
-                formula: formula(0)?,
+            // The checks our export adds do not count toward the length.
+            "expression" => match r.formulas.first().map(|f| f.trim()) {
+                Some(f) if self.own_rule(f, ranges).is_some() => {
+                    RawWhen::Formula { formula: f.into() }
+                }
+                _ => RawWhen::Formula {
+                    formula: formula(0)?,
+                },
             },
             "colorScale" => self.scale(r)?,
             "dataBar" => return Err(RuleKind::DataBar),

@@ -695,10 +695,11 @@ async fn sheet_plan(
             pivots,
             move |mut m, placed| {
                 // A rule the caller may not see run is not in their file either.
-                let hidden = m.hidden_rules(&tab_key, &around(tables, &placed));
+                let hidden = m.hidden_rules(&tab_key, &around(tables.clone(), &placed));
                 let sheet = m.tab(&tab_key).map(|t| {
                     let value = |r, c| m.value(t, r, c);
-                    StyledSheet::new(&m.grid_shown(t), value, selection, cap, &t.name, &hidden)
+                    let grid = m.grid_shown(t);
+                    StyledSheet::new(&grid, value, selection, cap, &t.name, &hidden, &tables)
                 });
                 let notices = of_pivots.left_out(&mut m, &placed, &tab_key, &range);
                 Ok((m, sheet, notices))

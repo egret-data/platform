@@ -1,11 +1,16 @@
 //! G7b B7: conditional formatting rules of a sheet tab in an XLSX file.
 //!
-//! A file never colours a cell the tab does not. Excel's own number rules also take blanks for 0
-//! and text for more than any number, and its "does not contain" matches blanks: where a cell of
-//! the range would get such a colour, the rule is written as a formula with a type check
-//! ([`guarded`]), which an import reads back as the rule it was ([`unguarded`]).
+//! A number, text or empty cell rule never colours a cell of the file that the tab leaves alone.
+//! Excel's own number rules also take blanks for 0 and text for more than any number, its "does
+//! not contain" matches blanks, and a cell with only spaces is blank for it: where a cell of the
+//! range would get such a colour, the rule is written as a formula with a check ([`guarded`]),
+//! which an import reads back as the rule it was ([`unguarded`]). What counts is the cell the
+//! writer makes: an empty text is a blank one, and an error is its code as text.
+//!
+//! A custom formula is written as it is, so one that asks about an error or an empty text finds
+//! what the file has there.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rust_xlsxwriter::{
     ConditionalFormat2ColorScale, ConditionalFormat3ColorScale, ConditionalFormatBlank,
@@ -14,14 +19,15 @@ use rust_xlsxwriter::{
     FormatUnderline, Formula, Worksheet, XlsxError,
 };
 
-use super::styled::color;
-use crate::dto::{Cell, CellRange};
+use super::format::{classify, CellValue};
+use super::styled::{color, own_number, real_date};
+use crate::dto::{Cell, CellRange, ColumnType};
 use crate::sheet::cond::{
     matches, CondRule, CondStyle, CondTarget, CondValue, CondWhen, NumOp, PointKind, ScalePoint,
     TextOp,
 };
-use crate::sheet::cond_cells::{reads, Seen};
-use crate::sheet::cond_rules::offset;
+use crate::sheet::cond_cells::reads;
+use crate::sheet::cond_rules::{offset, MAX_TARGETS};
 use crate::sheet::content::Grid;
 use crate::sheet::cost::bare_upper;
 use crate::sheet::merges::{a1, a1_cell, intersects};
@@ -34,9 +40,21 @@ pub struct FileRule {
     pub when: CondWhen,
     pub style: Option<CondStyle>,
     pub stop: bool,
-    /// Excel's own rule would colour cells Egret leaves alone.
-    pub guard: bool,
+    pub guard: Guard,
 }
+
+/// What a rule checks first, because Excel's own would colour cells Egret leaves alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Guard {
+    No,
+    /// That the value is a number, or text, or not only spaces.
+    Kind,
+    /// And that a text is not the code of an error.
+    KindNotError,
+}
+
+/// The most characters Excel takes in one text of a formula.
+const MAX_FORMULA_TEXT: usize = 255;
 
 fn holds(r: &CellRange, at: (u32, u32)) -> bool {
     (r.r0..=r.r1).contains(&at.0) && (r.c0..=r.c1).contains(&at.1)
@@ -51,15 +69,59 @@ fn cut(a: &CellRange, b: &CellRange) -> Option<CellRange> {
     })
 }
 
+/// `ranges` without the cells of `holes`, the first piece of each range being its top.
+fn without(ranges: Vec<CellRange>, holes: &[CellRange]) -> Vec<CellRange> {
+    holes.iter().fold(ranges, |ranges, hole| {
+        let mut out = Vec::new();
+        for r in ranges {
+            let Some(h) = cut(&r, hole) else {
+                out.push(r);
+                continue;
+            };
+            if h.r0 > r.r0 {
+                out.push(CellRange { r1: h.r0 - 1, ..r });
+            }
+            if h.c0 > r.c0 {
+                out.push(CellRange {
+                    c0: r.c0,
+                    c1: h.c0 - 1,
+                    ..h
+                });
+            }
+            if h.c1 < r.c1 {
+                out.push(CellRange {
+                    c0: h.c1 + 1,
+                    c1: r.c1,
+                    ..h
+                });
+            }
+            if h.r1 < r.r1 {
+                out.push(CellRange { r0: h.r1 + 1, ..r });
+            }
+        }
+        out
+    })
+}
+
+/// Whether `ranges[0]` starts at or before all the others in both directions. Only then do all
+/// programs take its first cell for the one a formula is written for; LibreOffice takes the
+/// first cell of the leftmost range.
+fn starts_first(ranges: &[CellRange]) -> bool {
+    let first = &ranges[0];
+    ranges.iter().all(|r| first.r0 <= r.r0 && first.c0 <= r.c0)
+}
+
 /// The rules of `grid`, sheet `name`, for a file that holds the cells of `part` (`None`: all of
 /// them), and how many it leaves out: those in `hidden`, those that read another sheet or a cell
-/// the file does not have, and those of which Excel has no format.
+/// the file does not have, and those Excel cannot show the same. The cells of `tables`, where the
+/// tab's rules colour nothing, are blank in the file.
 pub(super) fn of<'v>(
     grid: &Grid,
     name: &str,
     value: &impl Fn(u32, u32) -> Option<&'v Cell>,
     part: Option<CellRange>,
     hidden: &BTreeSet<String>,
+    tables: &[CellRange],
 ) -> (Vec<FileRule>, u64) {
     let (mut out, mut left_out) = (Vec::new(), 0);
     if grid.cond_formats.is_empty() {
@@ -74,24 +136,46 @@ pub(super) fn of<'v>(
             Some(p) => own.iter().filter_map(|r| cut(r, &p)).collect(),
             None => own.clone(),
         };
-        // It touches no cell of the file.
+        // The others colour no blank cell, or have a guard for it.
+        let ranges = match &rule.when {
+            CondWhen::Empty | CondWhen::Formula { .. } => without(ranges, tables),
+            _ => ranges,
+        };
+        // It colours no cell of the file.
         if ranges.is_empty() {
             continue;
         }
-        let when = (!hidden.contains(&rule.id) && shows(rule))
-            .then(|| when_in_file(rule, own, &ranges, grid, name, part))
-            .flatten();
-        let Some(when) = when else {
+        let sees = !hidden.contains(&rule.id) && shows(rule) && ranges.len() <= MAX_TARGETS;
+        let guard = misfires(&rule.when, &ranges, &cells).filter(|_| sees);
+        let Some(guard) = guard else {
             left_out += 1;
             continue;
         };
-        out.push(FileRule {
-            guard: misfires(&when, &ranges, &cells),
-            ranges,
-            when,
-            style: rule.style.clone(),
-            stop: rule.stop,
-        });
+        let relative = match &rule.when {
+            CondWhen::Number { .. } => guard != Guard::No,
+            CondWhen::Scale { .. } => false,
+            _ => true,
+        };
+        let groups: Vec<Vec<CellRange>> = match relative && !starts_first(&ranges) {
+            true => ranges.into_iter().map(|r| vec![r]).collect(),
+            false => vec![ranges],
+        };
+        let rules: Option<Vec<FileRule>> = groups
+            .into_iter()
+            .map(|ranges| {
+                Some(FileRule {
+                    when: when_in_file(rule, own, &ranges, grid, name, part)?,
+                    guard: misfires(&rule.when, &ranges, &cells)?,
+                    ranges,
+                    style: rule.style.clone(),
+                    stop: rule.stop,
+                })
+            })
+            .collect();
+        match rules {
+            Some(rules) => out.extend(rules),
+            None => left_out += 1,
+        }
     }
     (out, left_out)
 }
@@ -140,67 +224,131 @@ fn when_in_file(
     }
 }
 
-/// What a filled cell holds, as far as [`misfires`] asks.
+/// What a cell holds in the file, as far as [`misfires`] asks.
 #[derive(Clone, Copy, PartialEq)]
+#[repr(usize)]
 enum Kind {
     Number,
     Bool,
     Text,
+    /// Text of spaces only, which Excel's own rules take for a blank.
+    Spaces,
+    /// A blank cell that holds an empty text here.
+    EmptyText,
+    /// Its code, as text.
     Error,
+    /// A number here, text in the file: more digits than Excel has, or a time.
+    NumberAsText,
 }
 
-/// The filled cells of `grid`, by row then column.
-fn kinds<'v>(
-    grid: &Grid,
-    value: &impl Fn(u32, u32) -> Option<&'v Cell>,
-) -> Vec<((u32, u32), Kind)> {
+const KINDS: [Kind; 7] = [
+    Kind::Number,
+    Kind::Bool,
+    Kind::Text,
+    Kind::Spaces,
+    Kind::EmptyText,
+    Kind::Error,
+    Kind::NumberAsText,
+];
+
+/// The filled cells by column: each row with how many of every kind there are down to it. A rule
+/// may have 20 ranges and a sheet 100 rules, so no range looks at its cells one by one.
+struct Kinds(BTreeMap<u32, Vec<(u32, [u32; KINDS.len()])>>);
+
+impl Kinds {
+    /// How many cells of each kind `range` has.
+    fn on(&self, range: &CellRange) -> [u64; KINDS.len()] {
+        let mut out = [0; KINDS.len()];
+        for rows in self.0.range(range.c0..=range.c1).map(|(_, rows)| rows) {
+            let down_to = |end: usize| end.checked_sub(1).map_or([0; KINDS.len()], |i| rows[i].1);
+            let before = down_to(rows.partition_point(|(r, _)| *r < range.r0));
+            let all = down_to(rows.partition_point(|(r, _)| *r <= range.r1));
+            for (n, (a, b)) in out.iter_mut().zip(all.iter().zip(before)) {
+                *n += u64::from(a - b);
+            }
+        }
+        out
+    }
+}
+
+fn kinds<'v>(grid: &Grid, value: &impl Fn(u32, u32) -> Option<&'v Cell>) -> Kinds {
     let kind = |cell: &Cell| match cell {
         Cell::Null => None,
-        Cell::N { .. } => Some(Kind::Number),
+        Cell::N { v } => match classify(&v.as_str().into(), ColumnType::N) {
+            CellValue::NotANumber => None,
+            CellValue::LongNumber(t) if own_number(&t).is_none() => Some(Kind::NumberAsText),
+            _ => Some(Kind::Number),
+        },
         Cell::B { .. } => Some(Kind::Bool),
+        Cell::S { v } if v.is_empty() => Some(Kind::EmptyText),
+        Cell::S { v } if v.bytes().all(|b| b == b' ') => Some(Kind::Spaces),
         Cell::S { .. } => Some(Kind::Text),
         Cell::E { .. } => Some(Kind::Error),
-        Cell::D { .. } | Cell::Ts { .. } => Some(match Seen::of(cell) {
-            Seen::Number(_) => Kind::Number,
-            _ => Kind::Text,
-        }),
+        Cell::D { .. } if real_date(cell).is_some() => Some(Kind::Number),
+        Cell::D { .. } | Cell::Ts { .. } => Some(Kind::NumberAsText),
     };
-    let keys = grid.cells.keys();
-    keys.filter_map(|&(r, c)| Some(((r, c), kind(value(r, c)?)?)))
-        .collect()
+    let mut out = Kinds(BTreeMap::new());
+    for &(r, c) in grid.cells.keys() {
+        let Some(kind) = value(r, c).and_then(kind) else {
+            continue;
+        };
+        let rows = out.0.entry(c).or_default();
+        let mut counts = rows.last().map_or([0; KINDS.len()], |(_, n)| *n);
+        counts[kind as usize] += 1;
+        rows.push((r, counts));
+    }
+    out
 }
 
-/// Whether Excel's own form of the rule matches a cell of `ranges` that Egret's does not.
-fn misfires(when: &CondWhen, ranges: &[CellRange], cells: &[((u32, u32), Kind)]) -> bool {
-    let (blank, wrong): (bool, &[Kind]) = match when {
-        CondWhen::Number { op, .. } => (
-            matches(when, &CondValue::Number("0")),
-            match op {
-                NumOp::Gt | NumOp::Gte | NumOp::Ne | NumOp::NotBetween => &[Kind::Text, Kind::Bool],
-                _ => &[],
-            },
-        ),
-        CondWhen::Text { op, .. } => match op {
-            TextOp::Equals => return false,
-            // For Excel an error does not hold the text either.
-            TextOp::NotContains => (true, &[Kind::Number, Kind::Bool, Kind::Error]),
-            _ => (false, &[Kind::Number, Kind::Bool]),
-        },
-        _ => return false,
+/// The guard without which Excel's own form of the rule matches a cell of `ranges` that Egret's
+/// does not; `None` when no guard can tell such a cell.
+fn misfires(when: &CondWhen, ranges: &[CellRange], cells: &Kinds) -> Option<Guard> {
+    // Whether Excel's own form matches a blank cell.
+    let blank = match when {
+        CondWhen::Number { .. } => matches(when, &CondValue::Number("0")),
+        CondWhen::Text { op, .. } => *op == TextOp::NotContains,
+        _ => false,
     };
-    ranges.iter().any(|range| {
-        let from = cells.partition_point(|(k, _)| k.0 < range.r0);
-        let rows = cells[from..].iter().take_while(|(k, _)| k.0 <= range.r1);
-        let mut filled = 0u64;
-        for (_, kind) in rows.filter(|(k, _)| holds(range, *k)) {
-            if wrong.contains(kind) {
-                return true;
-            }
-            filled += 1;
+    let guard = |kind: Kind| match (when, kind) {
+        (CondWhen::Number { .. }, Kind::EmptyText) if blank => Some(Guard::Kind),
+        (CondWhen::Number { op, .. }, kind) => {
+            let more = matches!(op, NumOp::Gt | NumOp::Gte | NumOp::Ne | NumOp::NotBetween);
+            Some(match kind {
+                Kind::Number | Kind::EmptyText => Guard::No,
+                _ if more => Guard::Kind,
+                _ => Guard::No,
+            })
+        }
+        (CondWhen::Text { op, .. }, kind) if *op != TextOp::Equals => match kind {
+            Kind::Number | Kind::Bool => Some(Guard::Kind),
+            Kind::Error => Some(Guard::KindNotError),
+            Kind::NumberAsText => None,
+            Kind::Text | Kind::Spaces | Kind::EmptyText => Some(Guard::No),
+        },
+        (CondWhen::Empty | CondWhen::NotEmpty, Kind::Spaces) => Some(Guard::Kind),
+        _ => Some(Guard::No),
+    };
+    if let CondWhen::Text { op, value } = when {
+        let written = match op {
+            TextOp::Contains | TextOp::NotContains => searched(value),
+            _ => value.clone(),
+        };
+        if written.encode_utf16().count() > MAX_FORMULA_TEXT {
+            return None;
+        }
+    }
+    let mut most = Guard::No;
+    for range in ranges {
+        let counts = cells.on(range);
+        for (kind, _) in KINDS.iter().zip(counts).filter(|(_, n)| *n > 0) {
+            most = most.max(guard(*kind)?);
         }
         let size = u64::from(range.r1 - range.r0 + 1) * u64::from(range.c1 - range.c0 + 1);
-        blank && filled < size
-    })
+        if blank && counts.iter().sum::<u64>() < size {
+            most = most.max(Guard::Kind);
+        }
+    }
+    Some(most)
 }
 
 const NUM_OPS: [(NumOp, &str); 6] = [
@@ -212,8 +360,17 @@ const NUM_OPS: [(NumOp, &str); 6] = [
     (NumOp::Eq, "="),
 ];
 
-/// The rule as a formula for cell `at` that checks the type of the value first.
-pub(crate) fn guarded(when: &CondWhen, at: &str) -> Option<String> {
+/// The start of a text rule's check that `{at}` is not the code of an error, which is text in the
+/// file.
+const NOT_ERROR: &str = "LEFT({at})<>\"#\",";
+
+/// The rule as a formula for cell `at` that makes the checks of `guard` first.
+pub(crate) fn guarded(when: &CondWhen, at: &str, guard: Guard) -> Option<String> {
+    let not_error = match guard {
+        Guard::No => return None,
+        Guard::Kind => "",
+        Guard::KindNotError => NOT_ERROR,
+    };
     Some(match when {
         CondWhen::Number { op, a, b } => {
             let test = match (op, b) {
@@ -238,15 +395,24 @@ pub(crate) fn guarded(when: &CondWhen, at: &str) -> Option<String> {
                 TextOp::EndsWith => format!("RIGHT({at},{len})=\"{quoted}\""),
                 TextOp::Equals => return None,
             };
-            format!("AND(ISTEXT({at}),{test})")
+            let not_error = not_error.replace("{at}", at);
+            format!("AND(ISTEXT({at}),{not_error}{test})")
         }
+        // Without the TRIM of Excel's own.
+        CondWhen::Empty => format!("LEN({at})=0"),
+        CondWhen::NotEmpty => format!("LEN({at})>0"),
         _ => return None,
     })
 }
 
 /// The rule that [`guarded`] wrote as `formula` (without `=`) for cell `at`.
 pub(crate) fn unguarded(formula: &str, at: &str) -> Option<CondWhen> {
-    let found = if let Some(test) = formula.strip_prefix(&format!("AND(ISNUMBER({at}),")) {
+    let mut guard = Guard::Kind;
+    let found = if formula == format!("LEN({at})=0") {
+        CondWhen::Empty
+    } else if formula == format!("LEN({at})>0") {
+        CondWhen::NotEmpty
+    } else if let Some(test) = formula.strip_prefix(&format!("AND(ISNUMBER({at}),")) {
         let test = test.strip_suffix(')')?;
         let two = |s: &str| {
             let list = s.split_once("MIN(")?.1.split_once(')')?.0;
@@ -269,6 +435,13 @@ pub(crate) fn unguarded(formula: &str, at: &str) -> Option<CondWhen> {
         CondWhen::Number { op, a, b }
     } else {
         let test = formula.strip_prefix(&format!("AND(ISTEXT({at}),"))?;
+        let test = match test.strip_prefix(&NOT_ERROR.replace("{at}", at)) {
+            Some(test) => {
+                guard = Guard::KindNotError;
+                test
+            }
+            None => test,
+        };
         let op = match test {
             t if t.starts_with("ISNUMBER(SEARCH(") => TextOp::Contains,
             t if t.starts_with("ISERROR(SEARCH(") => TextOp::NotContains,
@@ -285,7 +458,7 @@ pub(crate) fn unguarded(formula: &str, at: &str) -> Option<CondWhen> {
         CondWhen::Text { op, value }
     };
     // Anything else in the formula makes it another one.
-    (guarded(&found, at)? == formula).then_some(found)
+    (guarded(&found, at, guard)? == formula).then_some(found)
 }
 
 /// `text` for Excel's SEARCH, where `*`, `?` and `~` are special and Egret's rules know none.
@@ -376,7 +549,7 @@ pub(super) fn write(ws: &mut Worksheet, rules: &[FileRule]) -> Result<(), XlsxEr
             }};
         }
         let formula = |f: &str| ConditionalFormatFormula::new().set_rule(Formula::new(f));
-        if let Some(guarded) = guarded(&rule.when, &at).filter(|_| rule.guard) {
+        if let Some(guarded) = guarded(&rule.when, &at, rule.guard) {
             add!(formula(&guarded).set_format(f));
             continue;
         }

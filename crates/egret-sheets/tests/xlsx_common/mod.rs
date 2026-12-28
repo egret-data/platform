@@ -12,7 +12,9 @@ use egret_sheets::import::{
     convert_with_formats, detect, read_xlsx_with_formats, ImportCommit, ImportCommitColumn,
     ImportWarningCode, Limits,
 };
+use egret_sheets::sheet::cond::CondTarget;
 use egret_sheets::sheet::content::{Grid, GridCell, StoredFrozen, StyleAttrs};
+use egret_sheets::sheet::shift::{self, Edit};
 use egret_sheets::{BorderSide, BorderStyle, Cell, CellRange, CondRule, CondWhen, VAlign, Wrap};
 use serde_json::json;
 
@@ -57,6 +59,9 @@ pub fn value(input: &str) -> Cell {
         Cell::Null
     } else if let Some(t) = input.strip_prefix('\'') {
         Cell::S { v: t.into() }
+    } else if input.starts_with('#') {
+        let v = input.into();
+        Cell::E { v, m: None }
     } else if input == "TRUE" || input == "FALSE" {
         Cell::B { v: input == "TRUE" }
     } else if input.parse::<f64>().is_ok() {
@@ -70,6 +75,25 @@ pub fn styled(g: &Grid, selection: Option<CellRange>, max_rows: u64) -> StyledSh
     styled_without(g, selection, max_rows, &[])
 }
 
+/// `tables`: cells under connected tables.
+pub fn styled_over(g: &Grid, tables: &[CellRange]) -> StyledSheet {
+    let values = values(g);
+    let value = |r, c| values.get(&(r, c));
+    StyledSheet::new(
+        g,
+        value,
+        None,
+        1_000_000,
+        "Plan",
+        &Default::default(),
+        tables,
+    )
+}
+
+fn values(g: &Grid) -> std::collections::HashMap<(u32, u32), Cell> {
+    g.cells.iter().map(|(k, c)| (*k, value(&c.input))).collect()
+}
+
 /// The rules named in `hidden` may not run for the exporter.
 pub fn styled_without(
     g: &Grid,
@@ -77,11 +101,10 @@ pub fn styled_without(
     max_rows: u64,
     hidden: &[&str],
 ) -> StyledSheet {
-    let values: std::collections::HashMap<(u32, u32), Cell> =
-        g.cells.iter().map(|(k, c)| (*k, value(&c.input))).collect();
+    let values = values(g);
     let hidden = hidden.iter().map(|id| id.to_string()).collect();
     let value = |r, c| values.get(&(r, c));
-    StyledSheet::new(g, value, selection, max_rows, "Plan", &hidden)
+    StyledSheet::new(g, value, selection, max_rows, "Plan", &hidden, &[])
 }
 
 pub fn write(s: &StyledSheet) -> (Vec<u8>, Written) {
@@ -170,9 +193,29 @@ pub fn plain_spelling(g: &Grid) -> Grid {
     g
 }
 
-/// Rules without their ids, which a file does not have. A scale cannot stop in Excel.
+/// Rules without their ids, which a file does not have. A scale cannot stop in Excel. A rule on
+/// several ranges is one rule per range: a file may have to write it so.
 pub fn rules_of(g: &Grid) -> Vec<CondRule> {
-    let mut rules = g.cond_formats.clone();
+    let mut rules = Vec::new();
+    for rule in &g.cond_formats {
+        let CondTarget::Cells { ranges } = &rule.target else {
+            panic!("a rule on cells")
+        };
+        for r in ranges {
+            let mut one = rule.clone();
+            one.target = CondTarget::Cells { ranges: vec![*r] };
+            if let CondWhen::Formula { formula } = &mut one.when {
+                let edit = Edit::Offset {
+                    dr: i64::from(r.r0) - i64::from(ranges[0].r0),
+                    dc: i64::from(r.c0) - i64::from(ranges[0].c0),
+                };
+                if let Some(moved) = shift::rewrite(formula, "", &edit) {
+                    *formula = moved;
+                }
+            }
+            rules.push(one);
+        }
+    }
     for r in &mut rules {
         r.id = String::new();
         r.stop &= !matches!(r.when, CondWhen::Scale { .. });

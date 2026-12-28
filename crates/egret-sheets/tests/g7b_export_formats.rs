@@ -407,6 +407,7 @@ fn dates_of_a_pivot_are_excels_from_march_1900() {
         10,
         "Plan",
         &Default::default(),
+        &[],
     );
     let bytes = write(&s).0;
     for (r, day) in (0..2).zip(days) {
@@ -706,6 +707,232 @@ fn a_rule_colours_no_cell_in_excel_that_it_leaves_alone_here() {
     );
 }
 
+/// The formulas of the rules in the file, in order; Excel's own forms as `-`.
+fn formulas_written(s: &StyledSheet) -> Vec<String> {
+    let xml = sheet_xml(&write(s).0);
+    // The file groups them by range.
+    let mut rules: Vec<&str> = xml.split("<cfRule ").skip(1).collect();
+    rules.sort_by_key(|r| {
+        let n = r.split("priority=\"").nth(1).unwrap();
+        n.split('"').next().unwrap().parse::<u32>().unwrap()
+    });
+    rules
+        .into_iter()
+        .map(|r| match r.starts_with(r#"type="expression""#) {
+            true => {
+                let f = r.split("<formula>").nth(1).unwrap();
+                let f = f.split("</formula>").next().unwrap();
+                f.replace("&lt;", "<").replace("&gt;", ">")
+            }
+            false => "-".into(),
+        })
+        .collect()
+}
+
+/// A column of `inputs` with one rule on it.
+fn column(inputs: &[&str], when: serde_json::Value) -> Grid {
+    let mut g = Grid::default();
+    for (r, input) in (0u32..).zip(inputs) {
+        put(&mut g, r, 0, input, StyleAttrs::default());
+    }
+    let last = inputs.len() as u32 - 1;
+    g.cond_formats = vec![rule("a", &[area(0, 0, last, 0)], when)];
+    g
+}
+
+/// `=IF(A1="","",A1*2)` shows nothing, and the file has a blank cell there: Excel takes it for 0.
+#[test]
+fn a_formula_that_gives_an_empty_text_is_a_blank_cell_for_a_rule() {
+    let written = |when| formulas_written(&styled(&column(&["5", "'", "7"], when), None, 100));
+    assert_eq!(
+        written(number("lt", "100", None)),
+        ["AND(ISNUMBER(A1),A1<100)"]
+    );
+    assert_eq!(written(number("gt", "100", None)), ["-"]);
+    // It holds no "x" here either.
+    let g = column(&["'a", "'", "'b"], text("not_contains", "x"));
+    assert_eq!(formulas_written(&styled(&g, None, 100)), ["-"]);
+}
+
+/// Excel's own "blank" is `LEN(TRIM(A1))=0`.
+#[test]
+fn a_cell_with_only_spaces_is_not_empty_in_the_file_either() {
+    for (kind, formula) in [("empty", "LEN(A1)=0"), ("not_empty", "LEN(A1)>0")] {
+        let when = json!({ "kind": kind });
+        let g = column(&["5", "'  ", "7"], when.clone());
+        assert_eq!(formulas_written(&styled(&g, None, 100)), [formula]);
+        assert_eq!(rules_of(&import(&export(&g), None)), rules_of(&g));
+        // An error is text in the file, which is not empty.
+        for other in ["'a b", "'", "#N/A"] {
+            let g = column(&["5", other, "7"], when.clone());
+            assert_eq!(formulas_written(&styled(&g, None, 100)), ["-"], "{other}");
+        }
+    }
+}
+
+/// An error is written as text, and Egret's text and number rules match none.
+#[test]
+fn an_error_is_no_text_for_a_rule_in_the_file() {
+    let written = |when| formulas_written(&styled(&column(&["#DIV/0!", "'a"], when), None, 100));
+    let not_error = r##"AND(ISTEXT(A1),LEFT(A1)<>"#",ISERROR(SEARCH("5",A1)))"##;
+    assert_eq!(written(text("not_contains", "5")), [not_error]);
+    assert_eq!(written(number("gt", "5", None)), ["AND(ISNUMBER(A1),A1>5)"]);
+    let mut g = column(&["#DIV/0!", "'a"], text("contains", "a"));
+    g.cond_formats.extend(
+        ["not_contains", "starts_with", "ends_with"]
+            .map(|op| rule(op, &[area(0, 0, 1, 0)], text(op, "a"))),
+    );
+    let bytes = export(&g);
+    assert_eq!(rules_of(&import(&bytes, Some(false))), rules_of(&g));
+}
+
+/// Programs differ in the cell a formula is written for when the first range is not the top left
+/// one: each range then has a rule of its own.
+#[test]
+fn a_rule_on_scattered_ranges_is_the_same_rule_in_every_program() {
+    let on = [area(8, 0, 13, 2), area(3, 1, 5, 1), area(3, 4, 3, 4)];
+    let mut g = values();
+    put(&mut g, 8, 2, "' ", StyleAttrs::default());
+    g.cond_formats = vec![
+        rule("a", &on, formula("=A9>$B$1")),
+        rule("b", &on, json!({ "kind": "empty" })),
+        rule("c", &on, number("gt", "5", None)),
+        rule("d", &[on[1], on[0]], formula("=B4>1")),
+        rule("e", &[on[1], on[2]], formula("=B4>1")),
+    ];
+    g.cond_formats[0].stop = true;
+    let s = styled(&g, None, 1_000);
+    assert_eq!(
+        formulas_written(&s),
+        [
+            "A9>$B$1",
+            "B4>$B$1",
+            "E4>$B$1",
+            "LEN(A9)=0",
+            "-",
+            "-",
+            "AND(ISNUMBER(A9),A9>5)",
+            "AND(ISNUMBER(B4),B4>5)",
+            "-",
+            "B4>1",
+            "A9>1",
+            "B4>1",
+        ]
+    );
+    assert!(s.rules[..3].iter().all(|r| r.stop) && !s.rules[3].stop);
+    assert_eq!(rules_of(&import(&export(&g), None)), rules_of(&g));
+}
+
+/// The tab's rules colour nothing under a connected table, and its cells are blank in the file.
+#[test]
+fn a_rule_leaves_the_cells_of_a_table_alone() {
+    let ranges = |s: &StyledSheet| -> Vec<Vec<CellRange>> {
+        s.rules.iter().map(|r| r.ranges.clone()).collect()
+    };
+    let empty = || json!({ "kind": "empty" });
+    let mut g = values();
+    g.cond_formats = vec![rule("a", &[area(0, 0, 4, 1)], empty())];
+    let table = area(2, 0, 90, 5);
+    assert_eq!(ranges(&styled_over(&g, &[table])), [[area(0, 0, 1, 1)]]);
+    // In the middle, with a formula that keeps to its own row.
+    g.cond_formats = vec![rule("a", &[area(1, 0, 8, 4)], formula("=$A2>1"))];
+    let s = styled_over(&g, &[area(3, 1, 4, 2)]);
+    assert_eq!(
+        ranges(&s),
+        [[
+            area(1, 0, 2, 4),
+            area(3, 0, 4, 0),
+            area(3, 3, 4, 4),
+            area(5, 0, 8, 4)
+        ]]
+    );
+    assert_eq!(formulas_written(&s), ["$A2>1"]);
+    // At the corner, where the first piece is not where the rule began.
+    let s = styled_over(&g, &[area(1, 0, 4, 2)]);
+    assert_eq!(ranges(&s), [[area(1, 3, 4, 4)], [area(5, 0, 8, 4)]]);
+    assert_eq!(formulas_written(&s), ["$A2>1", "$A6>1"]);
+    // Wholly under it: nothing to colour, nothing to tell.
+    let s = styled_over(&g, &[area(0, 0, 50, 9)]);
+    assert_eq!((s.rules.len(), s.rules_left_out), (0, 0));
+    // In more pieces than a rule may have.
+    let many: Vec<_> = (0..8).map(|i| area(2 + i * 3, 1, 2 + i * 3, 1)).collect();
+    g.cond_formats = vec![rule("a", &[area(0, 0, 90, 4)], empty())];
+    let s = styled_over(&g, &many);
+    assert_eq!((s.rules.len(), s.rules_left_out), (0, 1));
+    // These colour no blank cell, or have a check: they keep their range.
+    g.cond_formats = vec![
+        rule("a", &[area(0, 0, 4, 1)], number("lt", "5", None)),
+        rule("b", &[area(0, 0, 4, 1)], json!({ "kind": "not_empty" })),
+    ];
+    let s = styled_over(&g, &[table]);
+    assert_eq!(ranges(&s), [[area(0, 0, 4, 1)], [area(0, 0, 4, 1)]]);
+}
+
+/// The most rules and ranges on the most cells: no range looks at its cells one by one.
+#[test]
+fn many_rules_on_a_large_sheet_are_ready_in_time() {
+    let mut g = Grid::default();
+    for i in 0..200_000 {
+        put(&mut g, i / 20, i % 20, "5", StyleAttrs::default());
+    }
+    let on: Vec<_> = (0..20).map(|i| area(i, 0, 9_999, 19)).collect();
+    g.cond_formats = (0..100)
+        .map(|i| rule(&format!("r{i}"), &on, text("contains", "x")))
+        .collect();
+    let plain = Grid {
+        cond_formats: Vec::new(),
+        ..g.clone()
+    };
+    let time = |g: &Grid| {
+        let at = std::time::Instant::now();
+        let s = styled(g, None, 1_000_000);
+        (at.elapsed(), s.rules.len())
+    };
+    let (without, _) = time(&plain);
+    let (with, n) = time(&g);
+    assert_eq!(n, 100);
+    assert!(with < without * 3, "{with:?}, {without:?} without rules");
+}
+
+/// The checks do not count toward the 255 characters a rule may have.
+#[test]
+fn a_long_rule_comes_back() {
+    let on = [area(0, 0, 8, 2)];
+    let mut g = values();
+    put(&mut g, 4, 2, "#N/A", StyleAttrs::default());
+    let rules = |op: &str| {
+        [
+            "x".repeat(255),
+            "\"".repeat(255),
+            "ữ&".repeat(127),
+            "ữ".repeat(255),
+            "*".repeat(127),
+        ]
+        .map(|v| rule(op, &on, text(op, &v)))
+    };
+    let ops = [
+        "contains",
+        "not_contains",
+        "starts_with",
+        "ends_with",
+        "equals",
+    ];
+    for op in ops {
+        g.cond_formats = rules(op).to_vec();
+        let back = import(&export(&g), Some(false));
+        assert_eq!(rules_of(&back), rules_of(&g), "{op}");
+    }
+    // Excel takes at most 255 characters in one text of a formula: `*` is two of them.
+    for (op, value, left_out) in [
+        ("contains", "*".repeat(128), 1),
+        ("starts_with", "*".repeat(128), 0),
+        ("equals", "😀".repeat(128), 1),
+    ] {
+        g.cond_formats = vec![rule(op, &on, text(op, &value))];
+        assert_eq!(styled(&g, None, 100).rules_left_out, left_out, "{op}");
+    }
+}
+
 /// `*`, `?` and `~` are ordinary characters here and special in Excel's SEARCH.
 #[test]
 fn a_rules_text_is_no_pattern_in_excel() {
@@ -724,10 +951,29 @@ fn a_number_rule_on_dates_is_excels_own() {
     let day = Cell::D {
         v: "2026-12-27".into(),
     };
-    let s = StyledSheet::new(&g, |_, _| Some(&day), None, 10, "Plan", &Default::default());
-    let xml = sheet_xml(&write(&s).0);
+    let of = |v: &Cell| {
+        let hidden = Default::default();
+        let s = StyledSheet::new(&g, |_, _| Some(v), None, 10, "Plan", &hidden, &[]);
+        sheet_xml(&write(&s).0)
+    };
+    let xml = of(&day);
     assert!(xml.contains("<v>46383</v>"), "{xml}");
     assert!(xml.contains(r#"type="cellIs""#), "{xml}");
+    // These are numbers here and text in the file.
+    let v = "2026-12-27T10:00:00Z".to_string();
+    let early = Cell::D {
+        v: "1900-01-01".into(),
+    };
+    let long = Cell::N {
+        v: "12345678901234567890.12".into(),
+    };
+    for v in [Cell::Ts { v }, early, long] {
+        let xml = of(&v);
+        assert!(
+            xml.contains("AND(ISNUMBER(A1),A1&gt;45000)"),
+            "{v:?}: {xml}"
+        );
+    }
 }
 
 #[test]

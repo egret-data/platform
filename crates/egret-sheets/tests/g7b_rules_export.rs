@@ -141,3 +141,22 @@ async fn export_leaves_out_rules_over_a_source_the_exporter_may_not_read() {
     assert_eq!(left_out(&done), None, "{done}");
     assert!(file.contains("48151623"));
 }
+
+/// The blank cells a table leaves in the file are not "empty" for the tab's rules.
+#[tokio::test]
+async fn export_keeps_rules_off_the_cells_of_a_table() {
+    let t = T::new(vec![], vec![]).await;
+    let orders = table("orders", "Placed", 2, 0, t.f.table_source("orders"));
+    let insert = json!([{ "op": "object_insert", "object": orders }]);
+    t.ops(&t.f.owner_tok, "s1", None, insert).await.ok();
+    let on = json!({ "r0": 0, "c0": 0, "r1": 4, "c1": 0 });
+    let empty = json!({ "id": "e", "target": { "kind": "cells", "ranges": [on] },
+                        "when": { "kind": "empty" }, "style": { "fill": "#0a0b01" } });
+    add(&t, "s1", vec![empty]).await;
+    let (done, file) = exported(&t, &t.f.owner_tok, "s1").await;
+    assert_eq!(left_out(&done), None, "{done}");
+    assert!(
+        file.contains(r#"<conditionalFormatting sqref="A1:A2">"#),
+        "{file}"
+    );
+}
