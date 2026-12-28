@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.
  * OpenAPI spec version: 0.1.0
  */
+import type { CoeditSetting } from './coeditSetting';
 import type { PasteFromDataMode } from './pasteFromDataMode';
 import type { RefreshSchedulesMode } from './refreshSchedulesMode';
 
@@ -69,4 +70,6 @@ export interface SheetsSettingsResponse {
      * `403 schedules_blocked` and pauses none. S4; absent in a pre-S4 body → default.
      */
   refresh_schedules: RefreshSchedulesMode;
+  /** Whether up to 20 people edit a workbook at the same time. Absent when `off`, the default. */
+  coedit?: CoeditSetting;
 }

@@ -1,6 +1,7 @@
 import type { CellRange } from "@/api/generated/model";
 import type { CellOp } from "../../grid/sheet/types";
 import { intersects, within, type PivotPlace } from "./pivotPlaces";
+import { tabOf } from "../../grid/sheet/opTab";
 
 /** Said in the formula bar of a pivot's cell, and when something typed, pasted, filled or cleared would change one. */
 export const PIVOT_READ_ONLY = "Pivot table (read-only)";
@@ -33,7 +34,7 @@ export function writes(op: CellOp, tab: string): CellRange[] {
 export function editsPivot(ops: readonly CellOp[], pivots: readonly PivotPlace[], tab: string): boolean {
   if (pivots.length === 0) return false;
   return ops.some(op => {
-    if (op.tab != null && op.tab !== tab) return false;
+    if ((tabOf(op) ?? tab) !== tab) return false;
     // Clearing takes typed cells only, so over more than a pivot it is a normal edit; inside one there is nothing to take. What
     // blocks a pivot may sit under its anchor, so that one is cleared.
     if (op.op === "clear") return pivots.some(p => (p.held || p.view.state === "ok") && within(op.range, p.range));

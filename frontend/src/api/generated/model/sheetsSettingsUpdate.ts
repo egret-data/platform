@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.
  * OpenAPI spec version: 0.1.0
  */
+import type { CoeditSetting } from './coeditSetting';
 import type { PasteFromDataMode } from './pasteFromDataMode';
 import type { RefreshSchedulesMode } from './refreshSchedulesMode';
 
@@ -70,4 +71,9 @@ export interface SheetsSettingsUpdate {
   export_max_rows?: number;
   /** `allow` or `block` new refresh schedules. Omit to keep; `null` is refused. */
   refresh_schedules?: RefreshSchedulesMode;
+  /**
+     * `off` or `on`. `on` is refused with 400 on `coedit` while the server cannot do it yet, or
+     * keeps documents at schema 1. Omit to keep; `null` is refused.
+     */
+  coedit?: CoeditSetting;
 }

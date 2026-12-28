@@ -30,7 +30,8 @@ use serde_json::json;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use crate::collab::dto::{EditQuery, EditState, StreamBye, StreamRefresh, StreamRev};
+use crate::coedit::dto as coedit_dto;
+use crate::collab::dto::{EditMode, EditState, StreamBye, StreamRefresh, StreamRev};
 use crate::collab::hub::{LiveKind, LiveSnapshot, LiveWatch, TooManyStreams};
 use crate::collab::routes_edit::{build_state, edit_target, EditFacts, EditRights};
 use crate::routes_workbook::{
@@ -46,20 +47,27 @@ pub const RETRY_MS: u64 = 1_000;
     get,
     path = "/api/v1/ws/{ws}/sheets/{id}/stream",
     summary = "Live changes of a workbook",
-    description = "Server-sent events: `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.",
+    description = "Server-sent events: `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`; where the workbook is edited together also `edits` (an `EditsEvent`), `presence` (a `PresenceEvent`) and `resync` (a `ResyncEvent`), not sent yet. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.",
     tag = "sheets",
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
         ("id" = Uuid, Path, description = "Workbook id"),
-        EditQuery,
+        coedit_dto::StreamQuery,
     ),
     responses(
-        (status = 200, description = "An event stream; `hello` carries the `EditState`, `rev` a `StreamRev`, `refresh` a `StreamRefresh`, `bye` a `StreamBye`", content_type = "text/event-stream", body = String),
+        (status = 200, description = "An event stream; `hello` carries the `EditState`, `rev` a `StreamRev`, `refresh` a `StreamRefresh`, `bye` a `StreamBye`", content_type = "text/event-stream", body = String,
+         examples(
+            ("edits" = (summary = "Someone wrote: rows came, cells moved and changed", value = json!(coedit_dto::EDITS_EXAMPLE))),
+            ("presence" = (summary = "Someone is typing in a cell", value = json!(coedit_dto::PRESENCE_EXAMPLE))),
+            ("presence_left" = (summary = "Someone left", value = json!(coedit_dto::LEFT_EXAMPLE))),
+            ("resync" = (summary = "Read the workbook again", value = json!(coedit_dto::RESYNC_EXAMPLE))),
+         )),
         (status = 400, description = "`invalid_input`: `client` is missing or not a UUID", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 404, description = "No such workbook, or you cannot read it", body = ErrorBody),
         (status = 429, description = "`too_many_streams`: this server serves its `max_streams`; poll instead", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 501, description = "`not_implemented`: `from` where the workbook is edited together: part of the contract, not built yet", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); `stream_not_ready`: the server could not start the stream in time, poll instead", body = ErrorBody),
     ),
 )]
@@ -68,10 +76,15 @@ pub(crate) async fn open_stream(
     WsContext(ctx): WsContext,
     headers: HeaderMap,
     Path((_workspace, id)): Path<(String, Uuid)>,
-    Query(query): Query<EditQuery>,
+    Query(query): Query<coedit_dto::StreamQuery>,
 ) -> SheetsResult<Response> {
     let token = egret_auth::cookie::session_token(&headers).ok_or(Error::Unauthorized)?;
     let (wb, write) = edit_target(&st, &ctx, id).await?;
+    let mode = crate::coedit::mode_of(&st, ctx.workspace_id).await?;
+    // Built by co-editing T10.
+    if mode == EditMode::Coedit && query.from.is_some() {
+        return Err(domain(SheetsHttpError::NotImplemented));
+    }
     let rights = EditRights {
         write,
         // Only a writer can take over, so a reader pays no manage check: opening stays at 3 calls.
@@ -97,6 +110,7 @@ pub(crate) async fn open_stream(
         user: ctx.principal.user_id.0,
         ctx,
         rights,
+        mode,
         client: query.client,
         watch,
         last: first.clone(),
@@ -132,7 +146,7 @@ pub(crate) async fn open_stream(
 
 /// The outcome of a re-check.
 enum Check {
-    Ok(Box<WorkspaceContext>, EditRights),
+    Ok(Box<WorkspaceContext>, EditRights, EditMode),
     Revoked,
     Trashed,
 }
@@ -145,6 +159,7 @@ struct Live {
     user: Uuid,
     ctx: WorkspaceContext,
     rights: EditRights,
+    mode: EditMode,
     client: Uuid,
     watch: LiveWatch,
     last: Arc<LiveSnapshot>,
@@ -205,6 +220,7 @@ impl Live {
     /// This receiver's `EditState` from the shared snapshot. No database, no permission call.
     fn state(&self, snap: &LiveSnapshot) -> EditState {
         let facts = EditFacts {
+            mode: self.mode,
             row: &snap.lease,
             counters: snap.counters.unwrap_or_default(),
             refresh_point_at: snap.refresh_point_at,
@@ -261,10 +277,10 @@ impl Live {
     async fn on_recheck(&mut self) {
         self.recheck_at += self.recheck_every;
         match recheck(&self.st, &self.token, &self.ctx, self.watch.workbook()).await {
-            Ok(Check::Ok(ctx, rights)) => {
+            Ok(Check::Ok(ctx, rights, mode)) => {
                 self.ctx = *ctx;
-                if rights != self.rights {
-                    self.rights = rights;
+                if (rights, mode) != (self.rights, self.mode) {
+                    (self.rights, self.mode) = (rights, mode);
                     let snap = self.last.clone();
                     self.send_state(&snap, false);
                 }
@@ -389,5 +405,6 @@ async fn recheck(
         owner_or_manage: write && owner_or_manage(st, &ctx, &wb).await?,
         comment: crate::collab::comments::may_comment(st, &ctx, write).await?,
     };
-    Ok(Check::Ok(Box::new(ctx), rights))
+    let mode = crate::coedit::mode_of(st, ws).await?;
+    Ok(Check::Ok(Box::new(ctx), rights, mode))
 }

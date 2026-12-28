@@ -329,4 +329,50 @@ export type CellOp = {
   tab?: string | null;
   id: string;
   op: 'band_delete';
+} | {
+  key: string;
+  name: string;
+  /**
+     * Its place in the list of sheets; past the end is the end.
+     * @minimum 0
+     */
+  index: number;
+  /** Stored content of this workbook, as an import gives it; absent: an empty sheet. */
+  content?: string;
+  op: 'tab_insert';
+} | {
+  from: string;
+  /** As in `tab_insert`. */
+  key: string;
+  name: string;
+  /** The new id of every object of `from`, by its id there; made by the client. */
+  ids: {[key: string]: string};
+  op: 'tab_duplicate';
+} | {
+  key: string;
+  name: string;
+  op: 'tab_rename';
+} | {
+  key: string;
+  /** @minimum 0 */
+  index: number;
+  op: 'tab_move';
+} | {
+  key: string;
+  op: 'tab_delete';
+} | {
+  key: string;
+  seq: number;
+  op: 'tab_restore';
+} | {
+  id: string;
+  /** As in `tab_insert`. */
+  key: string;
+  name: string;
+  op: 'chart_own_sheet';
+} | {
+  id: string;
+  to_tab: string;
+  anchor: Anchor;
+  op: 'chart_move_back';
 };

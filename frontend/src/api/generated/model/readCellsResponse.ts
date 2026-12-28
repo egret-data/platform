@@ -6,7 +6,15 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { SheetCell } from './sheetCell';
+import type { SheetSnapshot } from './sheetSnapshot';
 
 export interface ReadCellsResponse {
   cells: SheetCell[];
+  /** The rev the cells are from; only when `layout` was asked for. */
+  rev?: number;
+  /**
+     * The sheet as `open` gives it, without its cells (`cells` is `[]`, `truncated` false); only
+     * when it was asked for.
+     */
+  layout?: SheetSnapshot;
 }

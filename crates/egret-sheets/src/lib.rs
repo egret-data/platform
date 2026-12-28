@@ -17,6 +17,7 @@
 pub mod audit;
 pub mod calc;
 pub mod cancel;
+pub mod coedit;
 pub mod collab;
 pub mod cond_dto;
 pub mod cond_view;
@@ -60,6 +61,7 @@ pub mod tab;
 pub mod viz;
 pub mod window;
 
+pub use coedit::dto::*;
 pub use collab::dto::*;
 pub use dto::*;
 pub use routes::{sheets_app, SheetsApi, SheetsApiState, SheetsHttpError};
@@ -84,6 +86,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
             ("SheetObject", "type"),
             ("CondTarget", "kind"),
             ("CondWhen", "kind"),
+            ("WireStep", "step"),
         ] {
             if let Some(RefOr::T(Schema::OneOf(one_of))) = components.schemas.get_mut(name) {
                 one_of.discriminator = Some(Discriminator::new(tag));
