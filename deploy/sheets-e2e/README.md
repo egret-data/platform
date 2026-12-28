@@ -30,7 +30,7 @@ just sheets-e2e-stop        # removes all of it, the volumes included
 The images are built only when they are missing, through `egret-build` where that is installed. After a change of the code:
 `docker compose -p egret-sheets-e2e -f deploy/sheets-e2e/docker-compose.yml build`.
 
-The server of this stack makes new workbooks in format 2 (`sheets.doc_schema`), whatever the default of the build is.
+The stack does not set `sheets.doc_schema`: its server makes new workbooks in the format the build defaults to (2).
 
 ## How long
 

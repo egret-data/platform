@@ -8,7 +8,7 @@ import { WS, type Api, type Json } from "./sheetsS2Real";
 
 /**
  * From document format 1 to 2 and back, on real servers over one database: `deploy/sheets-e2e/upgrade.sh` starts, beside the server of
- * the stack (set to format 2), the previous release with its own web app (`old`), a new server that is set back to 1 (`back`) and
+ * the stack (format 2 by default), the previous release with its own web app (`old`), a new server that is set back to 1 (`back`) and
  * one with the workflow worker (`sched`), and sets EGRET_E2E_SHEETS_UPGRADE. A workbook is made by the previous release, with everything a
  * workbook of format 1 can hold, and then met by a viewer, an editor, two people at once, a browser tab from before, a dashboard tile, a
  * schedule, an export and a restored version; and by old and new servers in turn, as during a rolling update.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# E2E ONLY. From workbook format 1 to 2 and back: beside the server of start.sh (set to format 2) it starts, on the same database,
+# E2E ONLY. From workbook format 1 to 2 and back: beside the server of start.sh (format 2, the default) it starts, on the same database,
 # the previous release with its web app, a new server set back to 1, and a new server with the workflow worker. Then it runs
 # frontend/tests/e2e/sheets-schema2-upgrade-real.spec.ts and removes the four containers. Run start.sh first, with SHEETS_E2E_BIN.
 #   SHEETS_E2E_OLD_BIN=/path/egret    the previous release's server
@@ -24,7 +24,7 @@ server() { # $1 name, $2 port, $3 program, then more settings
 base=$SHEETS_E2E_API_PORT
 server old $((base + 10)) "$SHEETS_E2E_OLD_BIN"
 server back $((base + 11)) "$SHEETS_E2E_BIN" -e EGRET_SHEETS__DOC_SCHEMA=1
-server sched $((base + 12)) "$SHEETS_E2E_BIN" -e EGRET_SHEETS__DOC_SCHEMA=2 -e EGRET_WORKFLOW__WORKER_ENABLED=true -e EGRET_WORKFLOW__SCHEDULER_ENABLED=true
+server sched $((base + 12)) "$SHEETS_E2E_BIN" -e EGRET_WORKFLOW__WORKER_ENABLED=true -e EGRET_WORKFLOW__SCHEDULER_ENABLED=true
 # Its address is only the source of the files: the spec sends the API requests where it wants them.
 docker run "${common[@]}" --name "$PROJECT-old-ui" -p "127.0.0.1:$((base + 13)):80" -e NGINX_ENVSUBST_FILTER=^APPS_ -e APPS_ORIGIN= \
   -v "$(realpath "$SHEETS_E2E_OLD_DIST"):/usr/share/nginx/html:ro" \
