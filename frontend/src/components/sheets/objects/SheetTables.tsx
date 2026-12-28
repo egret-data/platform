@@ -7,6 +7,7 @@ import { pivotFieldsOf } from "../viz/PivotEditor";
 import type { Box } from "./geometry";
 import { hostCanvas } from "./hostCanvas";
 import { ChartObject, type ChartHost } from "./chart/ChartObject";
+import { revealObject } from "./chart/chartKeys";
 import type { ChartObjectDoc } from "./chart/chartOps";
 import { HostObjects, type HostGeometry } from "./HostObjects";
 import { PivotBadge } from "./pivot/PivotBadge";
@@ -56,6 +57,8 @@ export interface SheetTablesProps {
   /** A chart with the changes of its editor, and which one that is. */
   shownChart?: (chart: ChartObjectDoc) => ChartObjectDoc;
   editedChart?: string | null;
+  /** A phone: a chart fits the screen, and a tap opens it over all of it. */
+  phone?: boolean;
 }
 
 const NO_PLACES: readonly PivotPlace[] = [];
@@ -65,7 +68,7 @@ const NOTHING = () => undefined;
  * The connected tables of a sheet, over its cells, and what its pivots say of themselves: their values are cells of the sheet.
  * Its charts float over both. A table that fills its sheet is drawn as a data tab (`FillTablePane`); a chart that does (G5 T8) is not drawn here.
  */
-export function SheetTables({ host, bridge, ws, workbookId, objects, headers, mode, canWrite, gridlines, selectedId, onSelect, places = NO_PLACES, pivots, onDrop, refusal = null, onDismiss, tableMenu, enter = null, onEntered = NOTHING, onChange, live, again, onGoToRow, charts, canWriteCharts = canWrite, shownChart, editedChart = null }: SheetTablesProps) {
+export function SheetTables({ host, bridge, ws, workbookId, objects, headers, mode, canWrite, gridlines, selectedId, onSelect, places = NO_PLACES, pivots, onDrop, refusal = null, onDismiss, tableMenu, enter = null, onEntered = NOTHING, onChange, live, again, onGoToRow, charts, canWriteCharts = canWrite, shownChart, editedChart = null, phone = false }: SheetTablesProps) {
   const placeOf = useMemo(() => new Map(places.map(p => [p.id, p] as const)), [places]);
   const withCharts = charts !== undefined;
   const shown = useMemo(() => objects.filter(o => (o.type === "table" && o.fill_sheet !== true) || (o.type === "pivot" && placeOf.has(o.id)) || (o.type === "chart" && o.fill_sheet !== true && withCharts)), [objects, placeOf, withCharts]);
@@ -80,6 +83,25 @@ export function SheetTables({ host, bridge, ws, workbookId, objects, headers, mo
     pivots?.run(ids);
     hostCanvas(host.frame.current)?.focus();
   };
+  const { frame } = host;
+  const leaveTo = bridge?.leave;
+  // The keys go to the cell a chart begins on, or into the table over that cell; and from one chart to the next, wherever it is.
+  const chartHost = useMemo<ChartHost | undefined>(
+    () =>
+      charts && {
+        ...charts,
+        leave: at => (at === undefined || leaveTo === undefined ? charts.leave(at) : leaveTo(at)),
+        goTo: id => {
+          const object = frame.current?.querySelector(`[data-object-id="${CSS.escape(id)}"]`);
+          const next = object?.querySelector<HTMLElement>("[data-name='chart-object']");
+          if (next == null) return charts.goTo?.(id);
+          onSelect(id);
+          revealObject(object, frame.current!.querySelector<HTMLElement>(".dvn-scroller"));
+          next.focus({ preventScroll: true });
+        },
+      },
+    [charts, frame, leaveTo, onSelect],
+  );
   if (shown.length === 0) return null;
   return (
     <>
@@ -91,9 +113,12 @@ export function SheetTables({ host, bridge, ws, workbookId, objects, headers, mo
       onSelect={onSelect}
       onPress={bridge?.hold}
       onDrop={onDrop}
+      fit={phone}
+      onSay={chartHost?.say}
+      onLost={chartHost?.leave}
       renderObject={(o, box, s) =>
         o.type === "chart" ? (
-          <ChartObject chart={shownChart?.(o) ?? o} editing={editedChart === o.id} objects={objects} width={box.w} height={box.h} selected={s.selected} visible={s.visible} canWrite={canWriteCharts} host={charts!} />
+          <ChartObject chart={shownChart?.(o) ?? o} editing={editedChart === o.id} objects={objects} width={box.w} height={box.h} selected={s.selected} visible={s.visible} canWrite={canWriteCharts} phone={phone} host={chartHost!} />
         ) : o.type === "pivot" ? (
           <PivotBadge ws={ws} place={placeOf.get(o.id)!} phase={pivots?.phase ?? "idle"} fields={"tab" in o.viz.source ? fieldsOf(o.viz.source.tab) : []} onRun={run} rowHeight={host.rowHeight(o.anchor.r)} />
         ) : (

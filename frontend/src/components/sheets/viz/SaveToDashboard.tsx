@@ -62,7 +62,7 @@ export function SaveToDashboard({ workbookId, tabKey, tabName }: Props) {
 }
 
 /** The dialog by itself, for a chart whose menu opens it. */
-export function SaveDialog({ ws, workbookId, tabKey, tabName, onClose }: Props & { ws: string; onClose: () => void }) {
+export function SaveDialog({ ws, workbookId, tabKey, tabName, onClose, onCloseFocus }: Props & { ws: string; onClose: () => void; /** Where the focus goes when what opened this is gone by then. */ onCloseFocus?: () => void }) {
   const queryClient = useQueryClient();
   const dashboards = useDashboards(ws);
   const manageable = useMemo(() => (dashboards.data ?? []).filter(d => d.can_manage === true), [dashboards.data]);
@@ -123,7 +123,13 @@ export function SaveDialog({ ws, workbookId, tabKey, tabName, onClose }: Props &
 
   return (
     <Dialog open onOpenChange={o => { if (!o) onClose(); }}>
-      <DialogContent>
+      <DialogContent
+        onCloseAutoFocus={event => {
+          if (onCloseFocus === undefined) return;
+          event.preventDefault();
+          onCloseFocus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>Save to dashboard</DialogTitle>
           <DialogDescription>

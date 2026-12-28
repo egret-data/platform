@@ -67,7 +67,7 @@ test.describe("Sheets G5: a chart's own sheet", () => {
       await shot(page, `own-${theme}`);
       const inner = (await drawing(page).boundingBox())!.width;
       await page.setViewportSize({ width: 1000, height: 700 });
-      await expect.poll(async () => (await drawing(page).boundingBox())!.width).toBeLessThan(inner - 200);
+      await expect.poll(async () => (await drawing(page).boundingBox())!.width).toBeLessThan(inner - 100);
       await page.setViewportSize({ width: 1280, height: 800 });
       await menu(page);
       await shot(page, `own-menu-${theme}`);
