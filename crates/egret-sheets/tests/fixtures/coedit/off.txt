@@ -1,0 +1,400 @@
+### settings
+200 etag -
+{"max_tabs":20,"window_max_rows":500,"copy_max_cells":100000,"max_cells":200000,"max_calc_columns":50,"max_sheet_rows":100000,"viz_max_rows":10000,"paste_from_data":"allow","import_max_mb":100,"export_max_rows":1000000,"refresh_schedules":"allow"}
+
+### settings changed
+200 etag -
+{"max_tabs":19,"window_max_rows":500,"copy_max_cells":100000,"max_cells":200000,"max_calc_columns":50,"max_sheet_rows":100000,"viz_max_rows":10000,"paste_from_data":"allow","import_max_mb":100,"export_max_rows":1000000,"refresh_schedules":"allow"}
+
+### settings unchanged
+200 etag -
+{"max_tabs":19,"window_max_rows":500,"copy_max_cells":100000,"max_cells":200000,"max_calc_columns":50,"max_sheet_rows":100000,"viz_max_rows":10000,"paste_from_data":"allow","import_max_mb":100,"export_max_rows":1000000,"refresh_schedules":"allow"}
+
+### settings refused
+400 etag -
+{"error":"invalid input: max_tabs must be between 1 and 20 (got 21)","code":"invalid_input","details":{"field":"max_tabs"}}
+
+### settings by an editor
+403 etag -
+{"error":"forbidden"}
+
+### create
+201 etag -
+{"id":"<id 1>","name":"Sales","folder_id":null,"created_by":"<id 2>","created_at":"<time>","updated_at":"<time>","version":1,"deleted_at":null,"doc":{"schema":2,"tabs":[{"key":"s1","name":"Sheet 1","kind":"sheet","content":"sha256:a8814be41c5c9064cc3dfe862aed1043cee3fd2f71387a29589ebea85e4f0a10","columns":[],"order":[],"frozen":{"columns":0},"sort":[],"filters":[]},{"key":"s2","name":"Sheet 2","kind":"sheet","content":"sha256:a8814be41c5c9064cc3dfe862aed1043cee3fd2f71387a29589ebea85e4f0a10","columns":[],"order":[],"frozen":{"columns":0},"sort":[],"filters":[]}],"active_tab":"s1"},"refresh_status":null,"layout_rev":0,"doc_rev":0}
+
+### get
+200 etag "1"
+{"id":"<id 1>","name":"Sales","folder_id":null,"created_by":"<id 2>","created_at":"<time>","updated_at":"<time>","version":1,"deleted_at":null,"doc":{"schema":2,"tabs":[{"key":"s1","name":"Sheet 1","kind":"sheet","content":"sha256:a8814be41c5c9064cc3dfe862aed1043cee3fd2f71387a29589ebea85e4f0a10","columns":[],"order":[],"frozen":{"columns":0},"sort":[],"filters":[]},{"key":"s2","name":"Sheet 2","kind":"sheet","content":"sha256:a8814be41c5c9064cc3dfe862aed1043cee3fd2f71387a29589ebea85e4f0a10","columns":[],"order":[],"frozen":{"columns":0},"sort":[],"filters":[]}],"active_tab":"s1"},"refresh_status":null,"layout_rev":0,"doc_rev":0}
+
+### edit state, free
+200 etag -
+{"status":"free","holder":null,"remaining_ms":null,"idle_ms":null,"handover":null,"requests":[],"can":{"edit":true,"take_over":false,"comment":true},"rev":1,"version":1,"layout_rev":0,"doc_rev":0,"refresh_point_at":null,"refresh_min_ms":1000}
+
+### edit state, a reader
+200 etag -
+{"status":"free","holder":null,"remaining_ms":null,"idle_ms":null,"handover":null,"requests":[],"can":{"edit":false,"take_over":false,"comment":true},"rev":1,"version":1,"layout_rev":0,"doc_rev":0,"refresh_point_at":null,"refresh_min_ms":1000}
+
+### stream until hello
+event: hello
+id: 1
+data: {"status":"free","holder":null,"remaining_ms":null,"idle_ms":null,"handover":null,"requests":[],"can":{"edit":false,"take_over":false,"comment":true},"rev":1,"version":1,"layout_rev":0,"doc_rev":0,"refresh_point_at":null,"refresh_min_ms":1000}
+
+### start
+200 etag -
+{"lease_id":"<id 3>","renew_every_ms":15000,"state":{"status":"held","holder":{"user":{"id":"<id 4>","name":"Minh"},"you":true,"this_client":true},"remaining_ms":<ms>,"idle_ms":<ms>,"handover":null,"requests":[],"can":{"edit":true,"take_over":false,"comment":true},"rev":1,"version":1,"layout_rev":0,"doc_rev":0,"refresh_point_at":null,"refresh_min_ms":1000}}
+
+### start, held
+409 etag -
+{"error":"Minh is editing this workbook.","code":"edit_locked","details":{"state":{"status":"held","holder":{"user":{"id":"<id 4>","name":"Minh"},"you":false,"this_client":false},"remaining_ms":<ms>,"idle_ms":null,"handover":null,"requests":[],"can":{"edit":false,"take_over":true,"comment":true},"rev":1,"version":1,"layout_rev":0,"doc_rev":0,"refresh_point_at":null,"refresh_min_ms":1000}}}
+
+### edit state, held
+200 etag -
+{"status":"held","holder":{"user":{"id":"<id 4>","name":"Minh"},"you":false,"this_client":false},"remaining_ms":<ms>,"idle_ms":null,"handover":null,"requests":[],"can":{"edit":false,"take_over":true,"comment":true},"rev":1,"version":1,"layout_rev":0,"doc_rev":0,"refresh_point_at":null,"refresh_min_ms":1000}
+
+### renew
+200 etag -
+{"status":"held","holder":{"user":{"id":"<id 4>","name":"Minh"},"you":true,"this_client":true},"remaining_ms":<ms>,"idle_ms":<ms>,"handover":null,"requests":[],"can":{"edit":true,"take_over":false,"comment":true},"rev":1,"version":1,"layout_rev":0,"doc_rev":0,"refresh_point_at":null,"refresh_min_ms":1000}
+
+### write without the lease
+409 etag -
+{"error":"Minh is editing this workbook.","code":"edit_locked","details":{"state":{"status":"held","holder":{"user":{"id":"<id 4>","name":"Minh"},"you":false,"this_client":false},"remaining_ms":<ms>,"idle_ms":null,"handover":null,"requests":[],"can":{"edit":false,"take_over":true,"comment":true},"rev":1,"version":1,"layout_rev":0,"doc_rev":0,"refresh_point_at":null,"refresh_min_ms":1000}}}
+
+### write with another lease
+409 etag -
+{"error":"You no longer have control of this workbook. Your unsent changes are kept in this tab.","code":"edit_lost","details":{"state":{"status":"held","holder":{"user":{"id":"<id 4>","name":"Minh"},"you":true,"this_client":false},"remaining_ms":<ms>,"idle_ms":<ms>,"handover":null,"requests":[],"can":{"edit":false,"take_over":false,"comment":true},"rev":1,"version":1,"layout_rev":0,"doc_rev":0,"refresh_point_at":null,"refresh_min_ms":1000}}}
+
+### write
+200 etag "2"
+{"rev":2,"version":2,"changed":[{"r":30,"c":0,"i":"a","v":{"t":"s","v":"a"},"f":null,"s":0}],"styles":[{"id":0,"num_fmt":null,"b":false,"i":false,"u":false,"h":null}],"inverse":[{"op":"set","tab":"s1","r":30,"c":0,"input":""}],"rows":1000,"cols":26,"reload":false}
+
+### the same write again
+409 etag -
+{"error":"version conflict: the workbook changed since it was read","code":"version_conflict","details":{"current_version":2,"applied":true}}
+
+### write on an old rev
+409 etag -
+{"error":"version conflict: the workbook changed since it was read","code":"version_conflict","details":{"current_version":2,"applied":false}}
+
+### write without If-Match
+428 etag -
+{"error":"If-Match with the workbook version is required","code":"precondition_required"}
+
+### no If-Match, no ops
+428 etag -
+{"error":"If-Match with the workbook version is required","code":"precondition_required"}
+
+### no If-Match, no object
+428 etag -
+{"error":"If-Match with the workbook version is required","code":"precondition_required"}
+
+### write with a bad write id
+400 etag -
+{"error":"invalid input: X-Egret-Sheet-Write must be a UUID","code":"invalid_input","details":{"field":"X-Egret-Sheet-Write"}}
+
+### write by a reader
+403 etag -
+{"error":"forbidden"}
+
+### release
+204 etag -
+
+
+### op set
+200 etag "3"
+{"rev":3,"version":3,"changed":[{"r":0,"c":0,"i":"1","v":{"t":"n","v":"1"},"f":null,"s":0}],"styles":[{"id":0,"num_fmt":null,"b":false,"i":false,"u":false,"h":null}],"inverse":[{"op":"set","tab":"s1","r":0,"c":0,"input":""}],"rows":1000,"cols":26,"reload":false}
+
+### op set
+200 etag "4"
+{"rev":4,"version":3,"changed":[{"r":1,"c":0,"i":"=A1+1","v":{"t":"n","v":"2"},"f":null,"s":0}],"styles":[{"id":0,"num_fmt":null,"b":false,"i":false,"u":false,"h":null}],"inverse":[{"op":"set","tab":"s1","r":1,"c":0,"input":""}],"rows":1000,"cols":26,"reload":false}
+
+### op set_range
+200 etag "5"
+{"rev":5,"version":3,"changed":[{"r":2,"c":0,"i":"3","v":{"t":"n","v":"3"},"f":null,"s":0},{"r":2,"c":1,"i":"x","v":{"t":"s","v":"x"},"f":null,"s":0},{"r":3,"c":0,"i":"4","v":{"t":"n","v":"4"},"f":null,"s":0},{"r":3,"c":1,"i":"y","v":{"t":"s","v":"y"},"f":null,"s":0}],"styles":[{"id":0,"num_fmt":null,"b":false,"i":false,"u":false,"h":null}],"inverse":[{"op":"set_range","tab":"s1","r":2,"c":0,"inputs":[["",""],["",""]]}],"rows":1000,"cols":26,"reload":false}
+
+### op set_all
+200 etag "6"
+{"rev":6,"version":3,"changed":[{"r":0,"c":1,"i":"=A1*2","v":{"t":"n","v":"2"},"f":null,"s":0},{"r":1,"c":1,"i":"=A2*2","v":{"t":"n","v":"4"},"f":null,"s":0}],"styles":[{"id":0,"num_fmt":null,"b":false,"i":false,"u":false,"h":null}],"inverse":[{"op":"set_range","tab":"s1","r":0,"c":1,"inputs":[[""],[""]]}],"rows":1000,"cols":26,"reload":false}
+
+### op copy
+200 etag "7"
+{"rev":7,"version":3,"changed":[{"r":0,"c":3,"i":"1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":1,"c":3,"i":"=D1+1","v":{"t":"n","v":"2"},"f":null,"s":0}],"styles":[{"id":0,"num_fmt":null,"b":false,"i":false,"u":false,"h":null}],"inverse":[{"op":"set_range","tab":"s1","r":0,"c":3,"inputs":[[""],[""]]},{"op":"format","tab":"s1","range":{"r0":0,"c0":3,"r1":1,"c1":3},"style":{"num_fmt":null,"b":false,"i":false,"u":false,"h":null,"font":null,"size":null,"color":null,"fill":null,"strike":false,"v":null,"wrap":null,"borders":null}}],"rows":1000,"cols":26,"reload":false}
+
+### op move
+200 etag "8"
+{"rev":8,"version":3,"changed":[{"r":0,"c":3,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":1,"c":3,"i":"=D7+1","v":{"t":"n","v":"2"},"f":null,"s":0},{"r":6,"c":3,"i":"1","v":{"t":"n","v":"1"},"f":null,"s":0}],"styles":[{"id":0,"num_fmt":null,"b":false,"i":false,"u":false,"h":null}],"inverse":[{"op":"set_range","tab":"s1","r":0,"c":3,"inputs":[["1"]]},{"op":"format","tab":"s1","range":{"r0":0,"c0":3,"r1":0,"c1":3},"style":{"num_fmt":null,"b":false,"i":false,"u":false,"h":null,"font":null,"size":null,"color":null,"fill":null,"strike":false,"v":null,"wrap":null,"borders":null}},{"op":"set_range","tab":"s1","r":6,"c":3,"inputs":[[""]]},{"op":"format","tab":"s1","range":{"r0":6,"c0":3,"r1":6,"c1":3},"style":{"num_fmt":null,"b":false,"i":false,"u":false,"h":null,"font":null,"size":null,"color":null,"fill":null,"strike":false,"v":null,"wrap":null,"borders":null}},{"op":"set","tab":"s1","r":1,"c":3,"input":"=D1+1"}],"rows":1000,"cols":26,"reload":false}
+
+### op fill
+200 etag "9"
+{"rev":9,"version":3,"changed":[{"r":2,"c":3,"i":"=D8+1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":3,"c":3,"i":"=D9+1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":4,"c":3,"i":"=D10+1","v":{"t":"n","v":"1"},"f":null,"s":0}],"styles":[{"id":0,"num_fmt":null,"b":false,"i":false,"u":false,"h":null}],"inverse":[{"op":"set_range","tab":"s1","r":2,"c":3,"inputs":[[""],[""],[""]]},{"op":"format","tab":"s1","range":{"r0":2,"c0":3,"r1":4,"c1":3},"style":{"num_fmt":null,"b":false,"i":false,"u":false,"h":null,"font":null,"size":null,"color":null,"fill":null,"strike":false,"v":null,"wrap":null,"borders":null}}],"rows":1000,"cols":26,"reload":false}
+
+### op clear
+200 etag "10"
+{"rev":10,"version":3,"changed":[{"r":3,"c":0,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":3,"c":1,"i":null,"v":{"t":"null"},"f":null,"s":0}],"styles":[{"id":0,"num_fmt":null,"b":false,"i":false,"u":false,"h":null}],"inverse":[{"op":"set_range","tab":"s1","r":3,"c":0,"inputs":[["4","y"]]},{"op":"format","tab":"s1","range":{"r0":3,"c0":0,"r1":3,"c1":1},"style":{"num_fmt":null,"b":false,"i":false,"u":false,"h":null,"font":null,"size":null,"color":null,"fill":null,"strike":false,"v":null,"wrap":null,"borders":null}}],"rows":1000,"cols":26,"reload":false}
+
+### op format
+200 etag "11"
+{"rev":11,"version":3,"changed":[{"r":0,"c":0,"i":"1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":1,"c":0,"i":"=A1+1","v":{"t":"n","v":"2"},"f":null,"s":0}],"styles":[{"id":0,"num_fmt":null,"b":false,"i":false,"u":false,"h":null}],"inverse":[{"op":"format","tab":"s1","range":{"r0":0,"c0":0,"r1":1,"c1":0},"style":{"num_fmt":null,"b":false,"i":false,"u":false,"h":null,"font":null,"size":null,"color":null,"fill":null,"strike":false,"v":null,"wrap":null,"borders":null}}],"rows":1000,"cols":26,"reload":false}
+
+### op insert_rows
+200 etag "12"
+{"rev":12,"version":3,"changed":[{"r":1,"c":0,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":1,"c":1,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":1,"c":3,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":2,"c":0,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":2,"c":1,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":2,"c":3,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":3,"c":0,"i":"=A1+1","v":{"t":"n","v":"2"},"f":null,"s":0},{"r":3,"c":1,"i":"=A4*2","v":{"t":"n","v":"4"},"f":null,"s":0},{"r":3,"c":3,"i":"=D9+1","v":{"t":"n","v":"2"},"f":null,"s":0},{"r":4,"c":0,"i":"3","v":{"t":"n","v":"3"},"f":null,"s":0},{"r":4,"c":1,"i":"x","v":{"t":"s","v":"x"},"f":null,"s":0},{"r":4,"c":3,"i":"=D10+1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":5,"c":3,"i":"=D11+1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":6,"c":3,"i":"=D12+1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":8,"c":3,"i":"1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":30,"c":0,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":32,"c":0,"i":"a","v":{"t":"s","v":"a"},"f":null,"s":0}],"styles":[{"id":0,"num_fmt":null,"b":false,"i":false,"u":false,"h":null}],"inverse":[{"op":"delete_rows","tab":"s1","at":1,"count":2},{"op":"set","tab":"s1","r":1,"c":1,"input":"=A2*2"},{"op":"set","tab":"s1","r":1,"c":3,"input":"=D7+1"},{"op":"set","tab":"s1","r":2,"c":3,"input":"=D8+1"},{"op":"set","tab":"s1","r":3,"c":3,"input":"=D9+1"},{"op":"set","tab":"s1","r":4,"c":3,"input":"=D10+1"}],"rows":1000,"cols":26,"reload":false}
+
+### op delete_rows
+200 etag "13"
+{"rev":13,"version":3,"changed":[{"r":2,"c":0,"i":"=A1+1","v":{"t":"n","v":"2"},"f":null,"s":0},{"r":2,"c":1,"i":"=A3*2","v":{"t":"n","v":"4"},"f":null,"s":0},{"r":2,"c":3,"i":"=D8+1","v":{"t":"n","v":"2"},"f":null,"s":0},{"r":3,"c":0,"i":"3","v":{"t":"n","v":"3"},"f":null,"s":0},{"r":3,"c":1,"i":"x","v":{"t":"s","v":"x"},"f":null,"s":0},{"r":3,"c":3,"i":"=D9+1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":4,"c":0,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":4,"c":1,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":4,"c":3,"i":"=D10+1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":5,"c":3,"i":"=D11+1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":6,"c":3,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":7,"c":3,"i":"1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":8,"c":3,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":31,"c":0,"i":"a","v":{"t":"s","v":"a"},"f":null,"s":0},{"r":32,"c":0,"i":null,"v":{"t":"null"},"f":null,"s":0}],"styles":[{"id":0,"num_fmt":null,"b":false,"i":false,"u":false,"h":null}],"inverse":[{"op":"insert_rows","tab":"s1","at":1,"count":1},{"op":"set","tab":"s1","r":3,"c":1,"input":"=A4*2"},{"op":"set","tab":"s1","r":3,"c":3,"input":"=D9+1"},{"op":"set","tab":"s1","r":4,"c":3,"input":"=D10+1"},{"op":"set","tab":"s1","r":5,"c":3,"input":"=D11+1"},{"op":"set","tab":"s1","r":6,"c":3,"input":"=D12+1"}],"rows":1000,"cols":26,"reload":false}
+
+### op insert_cols
+200 etag "14"
+{"rev":14,"version":3,"changed":[{"r":0,"c":1,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":0,"c":2,"i":"=A1*2","v":{"t":"n","v":"2"},"f":null,"s":0},{"r":2,"c":1,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":2,"c":2,"i":"=A3*2","v":{"t":"n","v":"4"},"f":null,"s":0},{"r":2,"c":3,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":2,"c":4,"i":"=E8+1","v":{"t":"n","v":"2"},"f":null,"s":0},{"r":3,"c":1,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":3,"c":2,"i":"x","v":{"t":"s","v":"x"},"f":null,"s":0},{"r":3,"c":3,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":3,"c":4,"i":"=E9+1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":4,"c":3,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":4,"c":4,"i":"=E10+1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":5,"c":3,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":5,"c":4,"i":"=E11+1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":7,"c":3,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":7,"c":4,"i":"1","v":{"t":"n","v":"1"},"f":null,"s":0}],"styles":[{"id":0,"num_fmt":null,"b":false,"i":false,"u":false,"h":null}],"inverse":[{"op":"delete_cols","tab":"s1","at":1,"count":1},{"op":"set","tab":"s1","r":2,"c":3,"input":"=D8+1"},{"op":"set","tab":"s1","r":3,"c":3,"input":"=D9+1"},{"op":"set","tab":"s1","r":4,"c":3,"input":"=D10+1"},{"op":"set","tab":"s1","r":5,"c":3,"input":"=D11+1"}],"rows":1000,"cols":26,"reload":false}
+
+### op delete_cols
+200 etag "15"
+{"rev":15,"version":3,"changed":[{"r":0,"c":1,"i":"=A1*2","v":{"t":"n","v":"2"},"f":null,"s":0},{"r":0,"c":2,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":2,"c":1,"i":"=A3*2","v":{"t":"n","v":"4"},"f":null,"s":0},{"r":2,"c":2,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":2,"c":3,"i":"=D8+1","v":{"t":"n","v":"2"},"f":null,"s":0},{"r":2,"c":4,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":3,"c":1,"i":"x","v":{"t":"s","v":"x"},"f":null,"s":0},{"r":3,"c":2,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":3,"c":3,"i":"=D9+1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":3,"c":4,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":4,"c":3,"i":"=D10+1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":4,"c":4,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":5,"c":3,"i":"=D11+1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":5,"c":4,"i":null,"v":{"t":"null"},"f":null,"s":0},{"r":7,"c":3,"i":"1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":7,"c":4,"i":null,"v":{"t":"null"},"f":null,"s":0}],"styles":[{"id":0,"num_fmt":null,"b":false,"i":false,"u":false,"h":null}],"inverse":[{"op":"insert_cols","tab":"s1","at":1,"count":1},{"op":"set","tab":"s1","r":2,"c":4,"input":"=E8+1"},{"op":"set","tab":"s1","r":3,"c":4,"input":"=E9+1"},{"op":"set","tab":"s1","r":4,"c":4,"input":"=E10+1"},{"op":"set","tab":"s1","r":5,"c":4,"input":"=E11+1"}],"rows":1000,"cols":26,"reload":false}
+
+### op resize
+200 etag "16"
+{"rev":16,"version":3,"changed":[],"styles":[],"inverse":[{"op":"resize","tab":"s1","cols":{"0":120},"rows":{"0":21}}],"rows":1000,"cols":26,"reload":false}
+
+### op freeze
+200 etag "17"
+{"rev":17,"version":3,"changed":[],"styles":[],"inverse":[{"op":"freeze","tab":"s1","rows":0,"columns":0}],"rows":1000,"cols":26,"reload":false}
+
+### op borders
+200 etag "18"
+{"rev":18,"version":3,"changed":[{"r":0,"c":0,"i":"1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":0,"c":1,"i":"=A1*2","v":{"t":"n","v":"2"},"f":null,"s":0},{"r":2,"c":0,"i":"=A1+1","v":{"t":"n","v":"2"},"f":null,"s":0},{"r":2,"c":1,"i":"=A3*2","v":{"t":"n","v":"4"},"f":null,"s":0}],"styles":[{"id":0,"num_fmt":null,"b":false,"i":false,"u":false,"h":null}],"inverse":[{"op":"format","tab":"s1","range":{"r0":0,"c0":0,"r1":2,"c1":2},"style":{"num_fmt":null,"b":false,"i":false,"u":false,"h":null,"font":null,"size":null,"color":null,"fill":null,"strike":false,"v":null,"wrap":null,"borders":null}}],"rows":1000,"cols":26,"reload":false}
+
+### op merge
+200 etag "19"
+{"rev":19,"version":3,"changed":[],"styles":[],"inverse":[{"op":"unmerge","tab":"s1","range":{"r0":8,"c0":0,"r1":9,"c1":1}}],"rows":1000,"cols":26,"reload":false,"merges":[{"tab":"s1","ranges":[{"r0":8,"c0":0,"r1":9,"c1":1}]}]}
+
+### op unmerge
+200 etag "20"
+{"rev":20,"version":3,"changed":[],"styles":[],"inverse":[{"op":"merge","tab":"s1","range":{"r0":8,"c0":0,"r1":9,"c1":1},"mode":"all"}],"rows":1000,"cols":26,"reload":false,"merges":[{"tab":"s1","ranges":[]}]}
+
+### op cond_insert
+200 etag "21"
+{"rev":21,"version":3,"changed":[],"styles":[],"inverse":[{"op":"cond_delete","tab":"s1","id":"r1"}],"rows":1000,"cols":26,"reload":false,"cond_formats":[{"tab":"s1","rules":[{"id":"r1","target":{"kind":"cells","ranges":[{"r0":0,"c0":0,"r1":4,"c1":0}]},"when":{"kind":"number","op":"gt","a":"1"},"style":{"b":true}}]}]}
+
+### op cond_delete
+200 etag "22"
+{"rev":22,"version":3,"changed":[],"styles":[],"inverse":[{"op":"cond_insert","tab":"s1","rule":{"id":"r1","target":{"kind":"cells","ranges":[{"r0":0,"c0":0,"r1":4,"c1":0}]},"when":{"kind":"number","op":"gt","a":"1"},"style":{"b":true}},"at":0}],"rows":1000,"cols":26,"reload":false,"cond_formats":[{"tab":"s1","rules":[]}]}
+
+### op object_insert
+200 etag "23"
+{"rev":23,"version":3,"changed":[],"styles":[],"inverse":[{"op":"object_delete","tab":"s1","id":"o1"}],"rows":1000,"cols":26,"reload":false,"objects":[{"tab":"s1","objects":[{"type":"table","id":"o1","name":"Orders","anchor":{"r":0,"c":10},"size":{"rows":5,"cols":2},"fill_sheet":false,"source":{"type":"table","database_id":"<id 5>","catalog":"iceberg","schema":"sales","table":"orders"},"columns":[],"order":[],"sort":[],"filters":[],"frozen":{"columns":0}}]}]}
+
+### op object_insert
+200 etag "24"
+{"rev":24,"version":3,"changed":[],"styles":[],"inverse":[{"op":"object_delete","tab":"s1","id":"c1"}],"rows":1000,"cols":26,"reload":false,"objects":[{"tab":"s1","objects":[{"type":"table","id":"o1","name":"Orders","anchor":{"r":0,"c":10},"size":{"rows":5,"cols":2},"fill_sheet":false,"source":{"type":"table","database_id":"<id 5>","catalog":"iceberg","schema":"sales","table":"orders"},"columns":[],"order":[],"sort":[],"filters":[],"frozen":{"columns":0}},{"type":"chart","id":"c1","name":"Chart","anchor":{"r":20,"c":1},"px":{"w":480,"h":300},"viz":{"source":{"tab":"o1"},"viz_type":"bar","params":{"version":2,"settings":{},"spec":{"metrics":[],"dimensions":[],"columns":[],"filters":[],"orderby":[],"row_limit":1000,"rollup_groups":[],"temporal_units":{}}},"filters":[]}}]}]}
+
+### op object_order
+200 etag "25"
+{"rev":25,"version":3,"changed":[],"styles":[],"inverse":[{"op":"object_order","tab":"s1","id":"c1","index":1}],"rows":1000,"cols":26,"reload":false,"objects":[{"tab":"s1","objects":[{"type":"chart","id":"c1","name":"Chart","anchor":{"r":20,"c":1},"px":{"w":480,"h":300},"viz":{"source":{"tab":"o1"},"viz_type":"bar","params":{"spec":{"columns":[],"filters":[],"metrics":[],"orderby":[],"row_limit":1000,"dimensions":[],"rollup_groups":[],"temporal_units":{}},"version":2,"settings":{}},"filters":[]}},{"type":"table","id":"o1","name":"Orders","anchor":{"r":0,"c":10},"size":{"rows":5,"cols":2},"fill_sheet":false,"source":{"type":"table","database_id":"<id 5>","catalog":"iceberg","schema":"sales","table":"orders"},"columns":[],"order":[],"sort":[],"filters":[],"frozen":{"columns":0}}]}]}
+
+### op object_move
+200 etag "26"
+{"rev":26,"version":3,"changed":[],"styles":[],"inverse":[{"op":"object_move","tab":"s1","id":"c1","anchor":{"r":20,"c":1},"to_tab":null}],"rows":1000,"cols":26,"reload":false,"objects":[{"tab":"s1","objects":[{"type":"chart","id":"c1","name":"Chart","anchor":{"r":22,"c":1},"px":{"w":480,"h":300},"viz":{"source":{"tab":"o1"},"viz_type":"bar","params":{"spec":{"columns":[],"filters":[],"metrics":[],"orderby":[],"row_limit":1000,"dimensions":[],"rollup_groups":[],"temporal_units":{}},"version":2,"settings":{}},"filters":[]}},{"type":"table","id":"o1","name":"Orders","anchor":{"r":0,"c":10},"size":{"rows":5,"cols":2},"fill_sheet":false,"source":{"type":"table","database_id":"<id 5>","catalog":"iceberg","schema":"sales","table":"orders"},"columns":[],"order":[],"sort":[],"filters":[],"frozen":{"columns":0}}]}]}
+
+### op object_resize
+200 etag "27"
+{"rev":27,"version":3,"changed":[],"styles":[],"inverse":[{"op":"object_resize","tab":"s1","id":"c1","size":null,"px":{"w":480,"h":300}}],"rows":1000,"cols":26,"reload":false,"objects":[{"tab":"s1","objects":[{"type":"chart","id":"c1","name":"Chart","anchor":{"r":22,"c":1},"px":{"w":500,"h":320},"viz":{"source":{"tab":"o1"},"viz_type":"bar","params":{"spec":{"columns":[],"filters":[],"metrics":[],"orderby":[],"row_limit":1000,"dimensions":[],"rollup_groups":[],"temporal_units":{}},"version":2,"settings":{}},"filters":[]}},{"type":"table","id":"o1","name":"Orders","anchor":{"r":0,"c":10},"size":{"rows":5,"cols":2},"fill_sheet":false,"source":{"type":"table","database_id":"<id 5>","catalog":"iceberg","schema":"sales","table":"orders"},"columns":[],"order":[],"sort":[],"filters":[],"frozen":{"columns":0}}]}]}
+
+### op object_update
+200 etag "28"
+{"rev":28,"version":3,"changed":[],"styles":[],"inverse":[{"op":"object_update","tab":"s1","object":{"type":"chart","id":"c1","name":"Chart","anchor":{"r":22,"c":1},"px":{"w":500,"h":320},"viz":{"source":{"tab":"o1"},"viz_type":"bar","params":{"spec":{"columns":[],"filters":[],"metrics":[],"orderby":[],"row_limit":1000,"dimensions":[],"rollup_groups":[],"temporal_units":{}},"version":2,"settings":{}},"filters":[]}}}],"rows":1000,"cols":26,"reload":false,"objects":[{"tab":"s1","objects":[{"type":"chart","id":"c1","name":"Chart","anchor":{"r":22,"c":1},"px":{"w":500,"h":320},"viz":{"source":{"tab":"o1"},"viz_type":"bar","params":{"version":2,"settings":{},"spec":{"metrics":[],"dimensions":[],"columns":[],"filters":[],"orderby":[],"row_limit":1000,"rollup_groups":[],"temporal_units":{}}},"filters":[]}},{"type":"table","id":"o1","name":"Orders","anchor":{"r":0,"c":10},"size":{"rows":5,"cols":2},"fill_sheet":false,"source":{"type":"table","database_id":"<id 5>","catalog":"iceberg","schema":"sales","table":"orders"},"columns":[],"order":[],"sort":[],"filters":[],"frozen":{"columns":0}}]}]}
+
+### op object_delete
+200 etag "29"
+{"rev":29,"version":3,"changed":[],"styles":[],"inverse":[{"op":"object_insert","tab":"s1","object":{"type":"chart","id":"c1","name":"Chart","anchor":{"r":22,"c":1},"px":{"w":500,"h":320},"viz":{"source":{"tab":"o1"},"viz_type":"bar","params":{"spec":{"columns":[],"filters":[],"metrics":[],"orderby":[],"row_limit":1000,"dimensions":[],"rollup_groups":[],"temporal_units":{}},"version":2,"settings":{}},"filters":[]}}},{"op":"object_delete","tab":"s1","id":"o1"},{"op":"object_insert","tab":"s1","object":{"type":"table","id":"o1","name":"Orders","anchor":{"r":0,"c":10},"size":{"rows":5,"cols":2},"fill_sheet":false,"source":{"type":"table","database_id":"<id 5>","catalog":"iceberg","schema":"sales","table":"orders"},"columns":[],"order":[],"sort":[],"filters":[],"frozen":{"columns":0}}}],"rows":1000,"cols":26,"reload":false,"objects":[{"tab":"s1","objects":[{"type":"table","id":"o1","name":"Orders","anchor":{"r":0,"c":10},"size":{"rows":5,"cols":2},"fill_sheet":false,"source":{"type":"table","database_id":"<id 5>","catalog":"iceberg","schema":"sales","table":"orders"},"columns":[],"order":[],"sort":[],"filters":[],"frozen":{"columns":0}}]}]}
+
+### op comment_attach
+200 etag "30"
+{"rev":30,"version":3,"changed":[],"styles":[],"inverse":[],"rows":1000,"cols":26,"reload":false}
+
+### op set
+409 etag -
+{"error":"That would overlap the table \"Orders\" (K1:L7). Move the table or pick another place.","code":"object_overlap","details":{"index":0,"object":"Orders","reason":"That would overlap the table \"Orders\" (K1:L7). Move the table or pick another place."}}
+
+### op set
+400 etag -
+{"error":"op 0: Cell (200000, 0) is outside the sheet (100000 rows × 702 columns)","code":"invalid_op","details":{"index":0,"reason":"Cell (200000, 0) is outside the sheet (100000 rows × 702 columns)"}}
+
+### op tab_frobnicate
+400 etag -
+{"error":"invalid input: unknown op `tab_frobnicate`","code":"invalid_input","details":{"field":"ops[0].op"}}
+
+### op object_delete
+400 etag -
+{"error":"op 0: No object `nope` on this sheet","code":"invalid_op","details":{"index":0,"reason":"No object `nope` on this sheet"}}
+
+### op clear
+413 etag -
+{"error":"One change can touch 100,000 cells; this one touches 200,000","code":"sheet_too_large","details":{"kind":"touched","limit":100000,"would":200000}}
+
+### read
+200 etag -
+{"cells":[{"r":0,"c":0,"i":"1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":0,"c":1,"i":"=A1*2","v":{"t":"n","v":"2"},"f":null,"s":0},{"r":2,"c":0,"i":"=A1+1","v":{"t":"n","v":"2"},"f":null,"s":0},{"r":2,"c":1,"i":"=A3*2","v":{"t":"n","v":"4"},"f":null,"s":0},{"r":2,"c":3,"i":"=D8+1","v":{"t":"n","v":"2"},"f":null,"s":0},{"r":3,"c":0,"i":"3","v":{"t":"n","v":"3"},"f":null,"s":0},{"r":3,"c":1,"i":"x","v":{"t":"s","v":"x"},"f":null,"s":0},{"r":3,"c":3,"i":"=D9+1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":4,"c":3,"i":"=D10+1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":5,"c":3,"i":"=D11+1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":7,"c":3,"i":"1","v":{"t":"n","v":"1"},"f":null,"s":0}]}
+
+### read, a bad range
+400 etag -
+{"error":"invalid input: range must have r0 <= r1 and c0 <= c1","code":"invalid_input","details":{"field":"range"}}
+
+### open
+200 etag -
+{"kind":"sheet","session":"<token 1>","columns":[],"data_as_of":"<time>","pinned":false,"sheet":{"rows":1000,"cols":26,"cells":[{"r":0,"c":0,"i":"1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":0,"c":1,"i":"=A1*2","v":{"t":"n","v":"2"},"f":null,"s":0},{"r":2,"c":0,"i":"=A1+1","v":{"t":"n","v":"2"},"f":null,"s":0},{"r":2,"c":1,"i":"=A3*2","v":{"t":"n","v":"4"},"f":null,"s":0},{"r":2,"c":3,"i":"=D8+1","v":{"t":"n","v":"2"},"f":null,"s":0},{"r":3,"c":0,"i":"3","v":{"t":"n","v":"3"},"f":null,"s":0},{"r":3,"c":1,"i":"x","v":{"t":"s","v":"x"},"f":null,"s":0},{"r":3,"c":3,"i":"=D9+1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":4,"c":3,"i":"=D10+1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":5,"c":3,"i":"=D11+1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":7,"c":3,"i":"1","v":{"t":"n","v":"1"},"f":null,"s":0},{"r":31,"c":0,"i":"a","v":{"t":"s","v":"a"},"f":null,"s":0}],"styles":[{"id":0,"num_fmt":null,"b":false,"i":false,"u":false,"h":null}],"col_widths":{"0":90},"row_heights":{"0":30},"frozen":{"rows":1,"columns":1},"truncated":false,"merges":[]},"stale":[],"warnings":[],"refresh_mode":"on_open","point_at":null,"objects":[{"id":"o1","type":"table","name":"Orders","anchor":{"r":0,"c":10},"footprint":{"r0":0,"c0":10,"r1":6,"c1":11},"columns":[{"id":"amount","title":"amount","type":"n","key":false,"masked":null,"calc":false,"formula":null,"error":null},{"id":"name","title":"name","type":"s","key":false,"masked":null,"calc":false,"formula":null,"error":null}],"data_as_of":"<time>","pinned":true,"px":null,"fill_sheet":false,"viz_type":null,"pivot":null}]}
+
+### get after the edits
+200 etag "30"
+{"id":"<id 1>","name":"Sales","folder_id":null,"created_by":"<id 2>","created_at":"<time>","updated_at":"<time>","version":3,"deleted_at":null,"doc":{"schema":2,"tabs":[{"key":"s1","name":"Sheet 1","kind":"sheet","content":"sha256:8704bf1e355bac80d882bc4b9f6d822de1f967cb4df2e447486e6415b64fc9de","columns":[],"order":[],"frozen":{"columns":0},"sort":[],"filters":[],"objects":[{"type":"table","id":"o1","name":"Orders","anchor":{"r":0,"c":10},"size":{"rows":5,"cols":2},"fill_sheet":false,"source":{"type":"table","database_id":"<id 5>","catalog":"iceberg","schema":"sales","table":"orders"},"columns":[],"order":[],"sort":[],"filters":[],"frozen":{"columns":0}}]},{"key":"s2","name":"Sheet 2","kind":"sheet","content":"sha256:a8814be41c5c9064cc3dfe862aed1043cee3fd2f71387a29589ebea85e4f0a10","columns":[],"order":[],"frozen":{"columns":0},"sort":[],"filters":[]}],"active_tab":"s1"},"refresh_status":null,"layout_rev":29,"doc_rev":22}
+
+### save on an old rev
+409 etag -
+{"error":"version conflict: the workbook changed since it was read","code":"version_conflict","details":{"current_version":30,"applied":false}}
+
+### save
+200 etag "31"
+{"id":"<id 1>","name":"Sales 2","folder_id":null,"created_by":"<id 2>","created_at":"<time>","updated_at":"<time>","version":3,"deleted_at":null,"doc":{"schema":2,"tabs":[{"key":"s1","name":"Sheet 1","kind":"sheet","content":"sha256:8704bf1e355bac80d882bc4b9f6d822de1f967cb4df2e447486e6415b64fc9de","columns":[],"order":[],"frozen":{"columns":0},"sort":[],"filters":[],"objects":[{"type":"table","id":"o1","name":"Orders","anchor":{"r":0,"c":10},"size":{"rows":5,"cols":2},"fill_sheet":false,"source":{"type":"table","database_id":"<id 5>","catalog":"iceberg","schema":"sales","table":"orders"},"columns":[],"order":[],"sort":[],"filters":[],"frozen":{"columns":0}}]},{"key":"s2","name":"Second","kind":"sheet","content":"sha256:a8814be41c5c9064cc3dfe862aed1043cee3fd2f71387a29589ebea85e4f0a10","columns":[],"order":[],"frozen":{"columns":0},"sort":[],"filters":[]}],"active_tab":"s1"},"refresh_status":null,"layout_rev":31,"doc_rev":31}
+
+### versions
+200 etag -
+{"items":[{"version":3,"author":"<id 2>","created_at":"<time>","label":null},{"version":2,"author":"<id 4>","created_at":"<time>","label":null},{"version":1,"author":"<id 2>","created_at":"<time>","label":null}]}
+
+### restore
+200 etag "32"
+{"id":"<id 1>","name":"Sales 2","folder_id":null,"created_by":"<id 2>","created_at":"<time>","updated_at":"<time>","version":4,"deleted_at":null,"doc":{"schema":2,"tabs":[{"key":"s1","name":"Sheet 1","kind":"sheet","content":"sha256:a8814be41c5c9064cc3dfe862aed1043cee3fd2f71387a29589ebea85e4f0a10","columns":[],"order":[],"frozen":{"columns":0},"sort":[],"filters":[]},{"key":"s2","name":"Sheet 2","kind":"sheet","content":"sha256:a8814be41c5c9064cc3dfe862aed1043cee3fd2f71387a29589ebea85e4f0a10","columns":[],"order":[],"frozen":{"columns":0},"sort":[],"filters":[]}],"active_tab":"s1"},"refresh_status":null,"layout_rev":32,"doc_rev":32}
+
+### stream until state
+event: hello
+id: 1
+data: {"status":"free","holder":null,"remaining_ms":null,"idle_ms":null,"handover":null,"requests":[],"can":{"edit":false,"take_over":false,"comment":true},"rev":32,"version":4,"layout_rev":32,"doc_rev":32,"refresh_point_at":null,"refresh_min_ms":1000}
+
+event: state
+id: 2
+data: {"status":"held","holder":{"user":{"id":"<id 4>","name":"Minh"},"you":false,"this_client":false},"remaining_ms":<ms>,"idle_ms":null,"handover":null,"requests":[],"can":{"edit":false,"take_over":false,"comment":true},"rev":32,"version":4,"layout_rev":32,"doc_rev":32,"refresh_point_at":null,"refresh_min_ms":1000}
+
+### duplicate
+201 etag -
+{"id":"<id 6>","name":"Copy","folder_id":null,"created_by":"<id 7>","created_at":"<time>","updated_at":"<time>","version":1,"deleted_at":null,"doc":{"schema":2,"tabs":[{"key":"s1","name":"Sheet 1","kind":"sheet","content":"sha256:a8814be41c5c9064cc3dfe862aed1043cee3fd2f71387a29589ebea85e4f0a10","columns":[],"order":[],"frozen":{"columns":0},"sort":[],"filters":[]},{"key":"s2","name":"Sheet 2","kind":"sheet","content":"sha256:a8814be41c5c9064cc3dfe862aed1043cee3fd2f71387a29589ebea85e4f0a10","columns":[],"order":[],"frozen":{"columns":0},"sort":[],"filters":[]}],"active_tab":"s1"},"refresh_status":null,"layout_rev":0,"doc_rev":0}
+
+### trash
+204 etag -
+
+
+### edit state, trashed
+404 etag -
+{"error":"not found: sheet"}
+
+### audit sheet.settings_update
+{"before":{"max_tabs":20,"window_max_rows":500,"copy_max_cells":100000,"max_cells":200000,"max_calc_columns":50,"max_sheet_rows":100000,"viz_max_rows":10000,"paste_from_data":"allow","import_max_mb":100,"export_max_rows":1000000,"refresh_schedules":"allow"},"after":{"max_tabs":19,"window_max_rows":500,"copy_max_cells":100000,"max_cells":200000,"max_calc_columns":50,"max_sheet_rows":100000,"viz_max_rows":10000,"paste_from_data":"allow","import_max_mb":100,"export_max_rows":1000000,"refresh_schedules":"allow"}}
+
+### audit sheet.create
+{"version":1}
+
+### audit sheet.edit_start
+{"version":1,"via":"free"}
+
+### audit sheet.update
+{"version":2,"tab":"s1","ops":1,"cells_touched":1}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":1}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":1}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":4}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":2}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":2}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":2}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":4}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":2}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":2}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":2}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":1}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":1}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":1}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":0}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":0}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":9}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":4}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":4}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":0,"cond_rules":1}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":0,"cond_rules":1}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":0,"objects_changed":1}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":0,"objects_changed":1}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":0,"objects_changed":1}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":0,"objects_changed":1}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":0,"objects_changed":1}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":0,"objects_changed":1}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":0,"objects_changed":1}
+
+### audit sheet.update
+{"version":3,"tab":"s1","ops":1,"cells_touched":0}
+
+### audit sheet.open
+{"version":3,"tab":"s1","pinned":false}
+
+### audit sheet.update
+{"version":3}
+
+### audit sheet.version_restore
+{"version":4,"restored_from":1}
+
+### audit sheet.edit_start
+{"version":4,"via":"free"}
+
+### audit sheet.duplicate
+{"version":1,"from":"<id 1>"}
+
+### audit sheet.trash
+{"version":4}
+

@@ -17,6 +17,7 @@
 pub mod audit;
 pub mod calc;
 pub mod cancel;
+pub mod coedit;
 pub mod collab;
 pub mod cond_dto;
 pub mod cond_view;

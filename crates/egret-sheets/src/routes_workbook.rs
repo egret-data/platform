@@ -1629,6 +1629,7 @@ fn settings_response(s: &settings::SheetsSettings) -> SheetsSettingsResponse {
             settings::RefreshSchedules::Allow => crate::dto::RefreshSchedulesMode::Allow,
             settings::RefreshSchedules::Block => crate::dto::RefreshSchedulesMode::Block,
         },
+        coedit: s.coedit,
     }
 }
 
@@ -1642,7 +1643,15 @@ fn settings_response(s: &settings::SheetsSettings) -> SheetsSettingsResponse {
     request_body = SheetsSettingsUpdate,
     responses(
         (status = 200, description = "Effective limits after the change", body = SheetsSettingsResponse),
-        (status = 400, description = "Unknown field or value out of range; `details.field` names it", body = ErrorBody),
+        (status = 400, description = "Unknown field or value out of range; `details.field` names it", body = ErrorBody,
+         examples(
+            ("coedit_not_available" = (summary = "`coedit: on` before the server can do it", value = json!({
+                "error": "invalid input: \"on\" is not available yet",
+                "code": "invalid_input", "details": { "field": "coedit" } }))),
+            ("coedit_needs_schema_2" = (summary = "`coedit: on` while documents stay at schema 1", value = json!({
+                "error": "invalid input: Editing together needs document schema 2 (sheets.doc_schema)",
+                "code": "invalid_input", "details": { "field": "coedit" } }))),
+         )),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Not a workspace admin", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -1660,6 +1669,9 @@ pub(crate) async fn put_settings(
     let Value::Object(map) = raw else {
         return Err(ValidationError::new("body", "body must be a JSON object").into());
     };
+    if map.get("coedit").and_then(Value::as_str) == Some(settings::COEDIT_ON) {
+        crate::coedit::can_turn_on(&st.sheets)?;
+    }
     let updates: Vec<(String, Value)> = map.into_iter().collect();
     let after = settings::set(&st.db, ctx.workspace_id, &updates)
         .await

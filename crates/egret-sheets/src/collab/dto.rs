@@ -134,9 +134,30 @@ pub struct EditCan {
     pub comment: bool,
 }
 
+/// How a workbook is edited.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditMode {
+    /// One person at a time, who holds the lease.
+    #[default]
+    Lease,
+    /// Up to 20 people at a time; nobody holds anything.
+    Coedit,
+}
+
+impl EditMode {
+    fn is_lease(&self) -> bool {
+        *self == Self::Lease
+    }
+}
+
 /// The lease and the document counters, built per receiver. Never carries `lease_id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct EditState {
+    /// Absent when `lease`. In `coedit` the lease is not used: `status` is `free`, `holder`,
+    /// `idle_ms` and `handover` are null, `requests` is empty and `can.take_over` false.
+    #[serde(default, skip_serializing_if = "EditMode::is_lease")]
+    pub mode: EditMode,
     pub status: EditStatus,
     #[schema(required = true)]
     pub holder: Option<EditHolder>,

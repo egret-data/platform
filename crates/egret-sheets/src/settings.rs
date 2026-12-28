@@ -12,7 +12,7 @@
 //!   (`{"max_tabs":…,"window_max_rows":…,"copy_max_cells":…,"max_cells":…,
 //!   "max_calc_columns":…,"max_sheet_rows":…,"viz_max_rows":…,"import_max_mb":…,
 //!   "export_max_rows":…,"paste_from_data":"allow"|"block",
-//!   "refresh_schedules":"allow"|"block"}`). The column had
+//!   "refresh_schedules":"allow"|"block","coedit":"off"|"on"}`). The column had
 //!   no reader or writer before this, so no second table is needed: an absent
 //!   key is the code-defined default in [`SETTINGS`], and only [`set`] writes
 //!   it, so every stored value has passed [`validate`]. [`set`] merges into the
@@ -40,7 +40,7 @@ use egret_workspace::context::WsContext;
 use serde_json::Value;
 
 use crate::doc;
-use crate::dto::ValidationError;
+use crate::dto::{CoeditSetting, ValidationError};
 use crate::routes::{SheetsApiState, SheetsHttpError};
 
 /// The workspace feature key that switches Egret Sheets on for a workspace.
@@ -85,6 +85,9 @@ pub const PASTE_BLOCK: &str = "block";
 /// `sheets.refresh_schedules` values (S4 spec §4.2, §7.5).
 pub const SCHEDULES_ALLOW: &str = "allow";
 pub const SCHEDULES_BLOCK: &str = "block";
+/// `sheets.coedit` values.
+pub const COEDIT_OFF: &str = "off";
+pub const COEDIT_ON: &str = "on";
 
 /// Every workspace setting this build knows, in the order the docs list them.
 ///
@@ -206,6 +209,15 @@ pub const SETTINGS: &[SettingSpec] = &[
             choices: &[PASTE_ALLOW, PASTE_BLOCK],
         },
     },
+    SettingSpec {
+        key: "coedit",
+        label: "Edit together",
+        description: "`off`: one person edits a workbook at a time. `on`: up to 20 people do.",
+        kind: SettingKind::Choice {
+            default: COEDIT_OFF,
+            choices: &[COEDIT_OFF, COEDIT_ON],
+        },
+    },
 ];
 
 /// True if `key` names a setting this build knows.
@@ -313,6 +325,8 @@ pub struct SheetsSettings {
     pub export_max_rows: u32,
     pub paste_from_data: PasteFromData,
     pub refresh_schedules: RefreshSchedules,
+    /// As stored. What a workbook does is [`crate::coedit::mode`].
+    pub coedit: CoeditSetting,
 }
 
 impl Default for SheetsSettings {
@@ -329,6 +343,7 @@ impl Default for SheetsSettings {
             export_max_rows: int_default("export_max_rows") as u32,
             paste_from_data: PasteFromData::default(),
             refresh_schedules: RefreshSchedules::default(),
+            coedit: CoeditSetting::default(),
         }
     }
 }
@@ -363,6 +378,13 @@ impl SheetsSettings {
                         RefreshSchedules::Block
                     } else {
                         RefreshSchedules::Allow
+                    }
+                }
+                "coedit" => {
+                    out.coedit = if v.as_str() == Some(COEDIT_ON) {
+                        CoeditSetting::On
+                    } else {
+                        CoeditSetting::Off
                     }
                 }
                 "paste_from_data" => {

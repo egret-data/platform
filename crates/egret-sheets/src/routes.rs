@@ -361,6 +361,7 @@ where
         SheetsSettingsUpdate,
         PasteFromDataMode,
         RefreshSchedulesMode,
+        CoeditSetting,
         Workbook,
         WorkbookCreate,
         WorkbookUpdate,

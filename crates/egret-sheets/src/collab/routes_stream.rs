@@ -30,7 +30,7 @@ use serde_json::json;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use crate::collab::dto::{EditQuery, EditState, StreamBye, StreamRefresh, StreamRev};
+use crate::collab::dto::{EditMode, EditQuery, EditState, StreamBye, StreamRefresh, StreamRev};
 use crate::collab::hub::{LiveKind, LiveSnapshot, LiveWatch, TooManyStreams};
 use crate::collab::routes_edit::{build_state, edit_target, EditFacts, EditRights};
 use crate::routes_workbook::{
@@ -91,12 +91,14 @@ pub(crate) async fn open_stream(
         Ok(None) => return Err(Error::Internal(anyhow::anyhow!("sheets hub stopped")).into()),
         Err(_) => return Err(domain(SheetsHttpError::StreamNotReady)),
     };
+    let mode = crate::coedit::mode_of(&st, ctx.workspace_id).await?;
     let mut live = Live {
         st,
         token,
         user: ctx.principal.user_id.0,
         ctx,
         rights,
+        mode,
         client: query.client,
         watch,
         last: first.clone(),
@@ -132,7 +134,7 @@ pub(crate) async fn open_stream(
 
 /// The outcome of a re-check.
 enum Check {
-    Ok(Box<WorkspaceContext>, EditRights),
+    Ok(Box<WorkspaceContext>, EditRights, EditMode),
     Revoked,
     Trashed,
 }
@@ -145,6 +147,7 @@ struct Live {
     user: Uuid,
     ctx: WorkspaceContext,
     rights: EditRights,
+    mode: EditMode,
     client: Uuid,
     watch: LiveWatch,
     last: Arc<LiveSnapshot>,
@@ -205,6 +208,7 @@ impl Live {
     /// This receiver's `EditState` from the shared snapshot. No database, no permission call.
     fn state(&self, snap: &LiveSnapshot) -> EditState {
         let facts = EditFacts {
+            mode: self.mode,
             row: &snap.lease,
             counters: snap.counters.unwrap_or_default(),
             refresh_point_at: snap.refresh_point_at,
@@ -261,10 +265,10 @@ impl Live {
     async fn on_recheck(&mut self) {
         self.recheck_at += self.recheck_every;
         match recheck(&self.st, &self.token, &self.ctx, self.watch.workbook()).await {
-            Ok(Check::Ok(ctx, rights)) => {
+            Ok(Check::Ok(ctx, rights, mode)) => {
                 self.ctx = *ctx;
-                if rights != self.rights {
-                    self.rights = rights;
+                if (rights, mode) != (self.rights, self.mode) {
+                    (self.rights, self.mode) = (rights, mode);
                     let snap = self.last.clone();
                     self.send_state(&snap, false);
                 }
@@ -389,5 +393,6 @@ async fn recheck(
         owner_or_manage: write && owner_or_manage(st, &ctx, &wb).await?,
         comment: crate::collab::comments::may_comment(st, &ctx, write).await?,
     };
-    Ok(Check::Ok(Box::new(ctx), rights))
+    let mode = crate::coedit::mode_of(st, ws).await?;
+    Ok(Check::Ok(Box::new(ctx), rights, mode))
 }

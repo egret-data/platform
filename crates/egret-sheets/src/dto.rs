@@ -110,6 +110,25 @@ pub struct SheetsSettingsResponse {
     #[serde(default)]
     #[schema(required = true)]
     pub refresh_schedules: RefreshSchedulesMode,
+    /// Whether up to 20 people edit a workbook at the same time. Absent when `off`, the default.
+    #[serde(default, skip_serializing_if = "CoeditSetting::is_off")]
+    pub coedit: CoeditSetting,
+}
+
+/// `sheets.coedit`: `off` (default) keeps one editor at a time, `on` lets up to 20 people edit a
+/// workbook together. A workbook's own answer is `EditState.mode`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CoeditSetting {
+    #[default]
+    Off,
+    On,
+}
+
+impl CoeditSetting {
+    fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
 }
 
 /// Default `import_max_mb` (S4 spec §7.5).
@@ -196,6 +215,11 @@ pub struct SheetsSettingsUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub refresh_schedules: Option<RefreshSchedulesMode>,
+    /// `off` or `on`. `on` is refused with 400 on `coedit` while the server cannot do it yet, or
+    /// keeps documents at schema 1. Omit to keep; `null` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub coedit: Option<CoeditSetting>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]

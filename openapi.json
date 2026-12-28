@@ -23051,6 +23051,28 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                },
+                "examples": {
+                  "coedit_needs_schema_2": {
+                    "summary": "`coedit: on` while documents stay at schema 1",
+                    "value": {
+                      "error": "invalid input: Editing together needs document schema 2 (sheets.doc_schema)",
+                      "code": "invalid_input",
+                      "details": {
+                        "field": "coedit"
+                      }
+                    }
+                  },
+                  "coedit_not_available": {
+                    "summary": "`coedit: on` before the server can do it",
+                    "value": {
+                      "error": "invalid input: \"on\" is not available yet",
+                      "code": "invalid_input",
+                      "details": {
+                        "field": "coedit"
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -24878,6 +24900,53 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/EditState"
+                },
+                "examples": {
+                  "coedit": {
+                    "summary": "Edited together, for a person who can write",
+                    "value": {
+                      "mode": "coedit",
+                      "status": "free",
+                      "holder": null,
+                      "remaining_ms": null,
+                      "idle_ms": null,
+                      "handover": null,
+                      "requests": [],
+                      "can": {
+                        "edit": true,
+                        "take_over": false,
+                        "comment": true
+                      },
+                      "rev": 4182,
+                      "version": 96,
+                      "layout_rev": 4100,
+                      "doc_rev": 4170,
+                      "refresh_point_at": null,
+                      "refresh_min_ms": 250
+                    }
+                  },
+                  "lease": {
+                    "summary": "One editor at a time, free",
+                    "value": {
+                      "status": "free",
+                      "holder": null,
+                      "remaining_ms": null,
+                      "idle_ms": null,
+                      "handover": null,
+                      "requests": [],
+                      "can": {
+                        "edit": true,
+                        "take_over": false,
+                        "comment": true
+                      },
+                      "rev": 7,
+                      "version": 2,
+                      "layout_rev": 1,
+                      "doc_rev": 1,
+                      "refresh_point_at": null,
+                      "refresh_min_ms": 1000
+                    }
+                  }
                 }
               }
             }
@@ -91836,6 +91905,14 @@
           "subflow"
         ]
       },
+      "CoeditSetting": {
+        "type": "string",
+        "description": "`sheets.coedit`: `off` (default) keeps one editor at a time, `on` lets up to 20 people edit a\nworkbook together. A workbook's own answer is `EditState.mode`.",
+        "enum": [
+          "off",
+          "on"
+        ]
+      },
       "ColumnDto": {
         "type": "object",
         "required": [
@@ -109229,6 +109306,14 @@
           }
         }
       },
+      "EditMode": {
+        "type": "string",
+        "description": "How a workbook is edited.",
+        "enum": [
+          "lease",
+          "coedit"
+        ]
+      },
       "EditRequest": {
         "type": "object",
         "description": "An open request for control.",
@@ -109275,6 +109360,10 @@
           "refresh_min_ms"
         ],
         "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/EditMode",
+            "description": "Absent when `lease`. In `coedit` the lease is not used: `status` is `free`, `holder`,\n`idle_ms` and `handover` are null, `requests` is empty and `can.take_over` false."
+          },
           "status": {
             "$ref": "#/components/schemas/EditStatus"
           },
@@ -124762,6 +124851,10 @@
           "refresh_schedules": {
             "$ref": "#/components/schemas/RefreshSchedulesMode",
             "description": "Whether new refresh schedules may be set (default `allow`); `block` refuses them with\n`403 schedules_blocked` and pauses none. S4; absent in a pre-S4 body → default."
+          },
+          "coedit": {
+            "$ref": "#/components/schemas/CoeditSetting",
+            "description": "Whether up to 20 people edit a workbook at the same time. Absent when `off`, the default."
           }
         }
       },
@@ -124836,6 +124929,10 @@
           "refresh_schedules": {
             "$ref": "#/components/schemas/RefreshSchedulesMode",
             "description": "`allow` or `block` new refresh schedules. Omit to keep; `null` is refused."
+          },
+          "coedit": {
+            "$ref": "#/components/schemas/CoeditSetting",
+            "description": "`off` or `on`. `on` is refused with 400 on `coedit` while the server cannot do it yet, or\nkeeps documents at schema 1. Omit to keep; `null` is refused."
           }
         }
       },
