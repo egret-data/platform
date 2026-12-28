@@ -451,11 +451,11 @@ async fn open_never_waits_edits_wait_two_seconds_and_a_run_waits_for_sql() {
         "open asks the engine for no pivot"
     );
 
-    // The engine would answer after 6 s: an edit that waited much longer than 2 s has the result.
+    // The engine would answer after 4 s: an edit that waited much longer than 2 s has the result.
     let late = tokio::spawn({
         let gate = gate.clone();
         async move {
-            tokio::time::sleep(Duration::from_secs(6)).await;
+            tokio::time::sleep(Duration::from_secs(4)).await;
             gate.add_permits(10);
         }
     });

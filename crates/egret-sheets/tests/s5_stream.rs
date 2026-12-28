@@ -222,6 +222,21 @@ async fn snapshot_until(
     got.clone()
 }
 
+/// The hub has read no state for half a second, five times the least time between two reads.
+async fn settled(hub: &LiveHub) {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let before = hub.reads();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if hub.reads() == before {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the hub never stopped reading");
+}
+
 /// Wait until `hub` listens: a NOTIFY sent before the LISTEN is not heard, by design.
 async fn listening(hub: &LiveHub) {
     tokio::time::timeout(WAIT, async {
@@ -334,6 +349,8 @@ async fn after_the_listener_is_terminated_it_reconnects_and_reads_again() {
     let mut w = f.state.hub.watch(wb, UserId(f.viewer)).await.unwrap();
     w.ready().await.unwrap();
     listening(&f.state.hub).await;
+    // The first connect reads too, and may do so late: let that read pass, or it shows the change.
+    settled(&f.state.hub).await;
     // A change nobody is told of: only the read after the reconnect can show it.
     bump_rev(&f, wb, false).await;
     let changed = rev_of(&f, wb).await;
