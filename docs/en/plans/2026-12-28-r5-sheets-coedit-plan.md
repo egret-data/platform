@@ -15,6 +15,7 @@ Each browser then reads its visible cells through today's `cells/read`, computed
 **Read for this plan:** `origin/main` @ `f3eef6f79`; floating charts backend `feat/r5-sheets-g5-be` @ `4e36f6a81` (in
 review; marked *G5*). Paths without a folder are in `crates/egret-sheets/src/`.
 **Base:** `origin/main` after floating charts (G5) and conditional formatting are both complete there. No code before that.
+**Accepted by Egret Lead 2026-12-28:** E1 to E12, and the default of every open point (see *Decided* at the end).
 
 ## Where the spec cannot be kept as written
 
@@ -123,29 +124,22 @@ controlled way (C6). Writers always go before readers (C5).
 
 ## Frozen API contract (T1)
 
+The short form. T1a to T1c have every field, code and example.
+
 ```rust
 // Setting: sheets.coedit = "off" | "on", default "off".
-EditState + mode: "lease" | "coedit"          // coedit: status is "free", can.start is false, no holder, no requests
+EditState + mode: "lease" | "coedit"          // coedit: status "free", holder null, requests [], can.take_over false
 
 // POST …/tabs/{tab}/cells, co-edit mode. X-Egret-Sheet-Write is required (400 without it).
-ApplyOpsRequest  + base_rev: Option<i64>, client: Option<Uuid>, undo: bool   // undo: skip cells others changed since
-ApplyOpsResponse + dropped: Vec<Dropped>, rebased: bool                      // rebased: the sent positions moved
-struct Dropped { index: u32, cells: u32, reason: DropReason, by: Option<Person> }
-enum DropReason { Deleted, Merged, ChangedByOther }
+ApplyOpsRequest  + base_rev, client, undo                 // undo: skip cells others changed since
+ApplyOpsResponse + dropped: Vec<Dropped>, rebased: bool   // rebased: the sent positions moved
 
-GET  …/sheets/{id}/stream?client=&from={rev}
-  event edits     { rev, author: Person, client, steps: [WireStep], refresh_min_ms }
-  event presence  { client, user: Person, color: 0..7, tab, sel: CellRange | null, object: id | null, editing } | { client, left: true }
-  event resync    { reason: "too_old" | "restored" | "mode" }
-enum WireStep { Lines { tab, axis, at, count, insert }, Moved { from, src, to, dst },
-                Cells { tab, ranges }, Sheet { tab }, Doc }
-POST …/sheets/{id}/presence { client, tab, sel, editing } → 204
-POST …/tabs/{tab}/cells/read + layout: bool → + rev, + layout: { sizes, frozen, merges, styles, extracts, cond_formats, banding }
+GET  …/sheets/{id}/stream?client=&from={rev}  → events edits, presence, resync beside those of S5
+POST …/sheets/{id}/presence → 204
+POST …/tabs/{tab}/cells/read + layout → + rev, layout
 
-CellOp + tab_insert { key, name, index, content? } | tab_duplicate { from, key, name, ids } | tab_rename { key, name }
-       | tab_move { key, index } | tab_delete { key } | tab_restore { key, seq }
-       | chart_own_sheet { id, key, name } | chart_move_back { id, to_tab, anchor }
-409 op_rejected { index, reason, by } | version_too_old { current_rev } | coedit_active | coedit_full { limit }
+CellOp + tab_insert | tab_duplicate | tab_rename | tab_move | tab_delete | tab_restore | chart_own_sheet | chart_move_back
+409 op_rejected | version_too_old | coedit_active | coedit_off | coedit_full
 ```
 
 `WireStep` is built from a step by one function. `Sheet` means "read the layout of this sheet again"; `Doc` means "read
@@ -173,7 +167,7 @@ ALTER TABLE sheets.workbook_versions ADD COLUMN authors uuid[];
 | `on`, new browser | No lease calls, no "Ask to edit", no "Take over" |
 | `on`, a page loaded before the upgrade | Sends `If-Match` and no `base_rev`: written only when nothing changed since, else today's `version_conflict`. Its lease is accepted and not needed |
 | `off` → `on` while someone holds the lease | Lease rows stay and run out. The next stream check sends `resync {mode}`; the browser sends what waits, then opens again |
-| `on` → `off` | A write with `base_rev` and no `If-Match` answers 428; the browser opens again in lease mode; unsent changes are kept |
+| `on` → `off` | A write with `base_rev` and no `If-Match` answers 409 `coedit_off`; the browser opens again in lease mode; unsent changes are kept |
 | Log with a gap (writes made while `off`) | The walk needs every `seq` from `base_rev + 1` to the head; a gap is `version_too_old` |
 | Old and new replicas during an upgrade | The setting stays `off` until all replicas are new (docs) |
 
@@ -236,6 +230,8 @@ Groups: **write** = `set`, `set_range`, `set_all`, `clear`, `format`. **lines** 
 | `object_resize` of a chart | lines under it (*G5*) | X's size | `a_resize_beats_the_size_from_lines` |
 | `object_order` | another object inserted, deleted, moved away | `index` as given, at most the end | `order_is_clamped` |
 | `object_update` | `object_move`, `object_resize`, lines | takes the place and size of the head | `an_update_keeps_the_new_place` |
+| `object_insert`, `object_update` of a chart over cells | lines, `move` on the sheet it reads | the range follows like a formula; all deleted: `gone` | `a_late_chart_reads_the_moved_cells` |
+| `object_update` of a chart | its range followed lines since | X's own range, moved; not "changed by someone else" | `a_moved_range_is_not_a_conflict` |
 | `object_update` | `object_update`, `pivot_toggle` on it | refused, the panel reloads (D-C4) | `the_second_update_is_refused` |
 | `object_update` | only its **rules** changed | applies, stored rules stay; nothing is said | `an_update_does_not_tell_of_hidden_rules` |
 | any object op, `pivot_toggle` | `object_delete`, `explode` of it | dropped (`Deleted`) | `ops_on_a_deleted_object_are_dropped` |
@@ -269,9 +265,9 @@ Groups: **write** = `set`, `set_range`, `set_all`, `clear`, `format`. **lines** 
 | an undo | a delete that was itself undone | the positions come back with the lines (T9) | `undo_reaches_through_an_undone_delete` |
 | an undo | write by another client on its cells | those cells are skipped (`ChangedByOther`) | `undo_keeps_the_other_persons_cell` |
 
-A chart's source range and `home` differ: today no op rewrites the *source range* of a chart when rows move
-(`VizSource::Range` appears only in `doc.rs`). A late chart op therefore keeps its range too, so late and stored charts
-behave alike. Making both follow is a separate fix.
+A chart's source range follows inserted, deleted and moved cells since `fix/sheets-chart-range` (`sheet/charts.rs`,
+`follow_ranges`; `RangeSource.gone` when all of them are deleted). A late chart op takes the same path: the transform calls the
+same function on the range it carries.
 
 ## Security: what could tell someone too much
 
@@ -320,8 +316,10 @@ Commands (only these forms):
 
 | PR | Task | Bot | Size | Starts after | In parallel with |
 |---|---|---|---|---|---|
-| CE-1 | T1 contract, setting, table | Egret Backend | S | G5 and conditional formatting on main | |
-| CE-2 | T2 steps of every op | Egret Backend DS 2 | M | T1 | T8, T12, T15 |
+| CE-1a | T1a setting, mode, table | Egret Backend DS | S | G5 and conditional formatting on main | T1b |
+| CE-1b | T1b the write | Egret Backend | S | same day as T1a | T1a |
+| CE-1c | T1c stream, presence, read; client | Egret Backend | S | T1a, T1b | |
+| CE-2 | T2 steps of every op | Egret Backend DS 2 | M | T1b | T1c, T8, T12, T15 |
 | CE-3 | T3 transform: cells, lines, formulas | Egret Backend | M | T2 | T8, T12 |
 | CE-4 | T4 transform: merges, styles, rules, links, comments | Egret Backend DS 2 | M | T3 | T5, T7 |
 | CE-5 | T5 transform: objects, extracts, sheets | Egret Backend DS | M | T3, T8 | T4, T7 |
@@ -339,24 +337,164 @@ Commands (only these forms):
 | CE-17 | T17 live tests, load, docs | Egret QA, Egret Frontend DS | M | all | |
 
 Sizes: S up to 2 bot-days, M 3–5. About 50–60 bot-days in all, more than the spec's 36–44: the op set has doubled since.
-Until T16 is merged the setting is refused with `"on" is not available yet`, except in tests.
+Until T16 is merged the setting is refused with `"on" is not available yet`; tests set the mode directly.
 
 ---
 
-## T1 — contract, setting, table (Egret Backend, S)
+## T1 — the contract, in three PRs (S each)
 
-**Files:** `dto.rs`, `collab/{dto.rs,routes_edit.rs}`, `settings.rs`, `routes.rs`, new `coedit/{mod.rs,dto.rs}`,
-`migrations/0314_sheets_coedit.sql`, `openapi.json`, `frontend/src/api/generated/**`, `tests/ce_contract.rs`.
+No behaviour changes in T1: `coedit::READY` is false, so no workspace can be `on`. T1a and T1b start on the first day and touch
+different files, except `openapi.json` and the generated client: whoever merges second regenerates both. **After T1c the
+contract is frozen**; a later change needs Egret Lead and both frontend bots.
 
-**Interfaces.** Produces the frozen contract above; new routes and ops answer 501 until their task.
+Rules for all three: new request fields are optional; new response fields are left out when empty, so every answer with the
+setting off is byte-identical; ids are `uuid`, rows and columns are 0-based `u32`; every new struct in a request has
+`deny_unknown_fields`; every code has its example in the route's `responses`.
 
-- [ ] **Red:** every new field is optional: today's requests parse and today's answers serialise byte-identical.
-- [ ] **Red:** `coedit` accepts only `off` and `on`; `on` is refused while `coedit::READY` is false; the change is audited.
-- [ ] **Red:** `EditState.mode` is `lease` when the server's `doc_schema` is 1, whatever the setting says (C8).
-- [ ] **Red:** the migration runs on a database with workbooks and leases; deleting a workbook deletes its log.
-- Edge cases: `base_rev` with `If-Match` (both must be equal, else 400); `base_rev` over the head (400); unknown `client`.
-- Mutations: default `on`; make `mode` required in the request.
-- **Acceptance:** `binary(ce_contract)` green, all existing tests unchanged, `npx tsc -b` green. **Contract frozen.**
+### T1a — setting, mode, table (Egret Backend DS)
+
+**Files:** `settings.rs`, `dto.rs` (`SheetsSettingsResponse`, `SheetsSettingsUpdate`), `collab/{dto.rs,routes_edit.rs}`,
+new `coedit/mod.rs`, `migrations/0314_sheets_coedit.sql` (above), `openapi.json`, client, `tests/ce_contract_mode.rs`.
+
+```rust
+// settings.rs
+pub const COEDIT_OFF: &str = "off";   pub const COEDIT_ON: &str = "on";
+SettingSpec { key: "coedit", label: "Edit together",
+    description: "`off`: one person edits a workbook at a time. `on`: up to 20 people do.",
+    kind: Choice { default: COEDIT_OFF, choices: &[COEDIT_OFF, COEDIT_ON] } }
+// coedit/mod.rs
+pub const READY: bool = false;                 // T16 sets it
+pub const MAX_EDITORS: u32 = 20;
+pub fn mode(settings: &SheetsSettings, doc_schema: u32) -> EditMode   // Coedit only when on, READY and doc_schema == 2
+// collab/dto.rs
+#[serde(rename_all = "snake_case")] pub enum EditMode { #[default] Lease, Coedit }
+EditState + #[serde(default, skip_serializing_if = "is_lease")] pub mode: EditMode      // absent = lease
+```
+
+| Request | Answer |
+|---|---|
+| `PUT` settings `{"coedit":"on"}`, `READY` false | 400 `invalid_input`, field `coedit`: `"on" is not available yet` |
+| the same with `doc_schema = 1` | 400 `invalid_input`, field `coedit`: `Editing together needs document schema 2 (sheets.doc_schema)` |
+| `{"coedit":"yes"}` | 400 `invalid_input`, field `coedit`, as for every choice |
+
+Example of `GET …/{id}/edit` in co-edit mode, for a person who can write:
+
+```json
+{ "mode": "coedit", "status": "free", "holder": null, "remaining_ms": null, "idle_ms": null, "handover": null,
+  "requests": [], "can": { "edit": true, "take_over": false, "comment": true },
+  "rev": 4182, "version": 96, "layout_rev": 4100, "doc_rev": 4170, "refresh_point_at": null, "refresh_min_ms": 250 }
+```
+
+- [ ] **Red:** the three refusals; a change of the setting is audited as `sheet.settings_update` like the others.
+- [ ] **Red:** `EditState` in lease mode serialises byte-identical to today; `mode` is `lease` with `doc_schema = 1`.
+- [ ] **Red:** the migration runs on a database with workbooks, versions and leases; deleting a workbook deletes its log; the same
+      `(workbook_id, author, write_id)` twice is refused by the database, with another author it is not.
+- Mutations: default `on`; send `mode` always; leave `doc_schema` out of `mode()`.
+- **Acceptance:** `binary(ce_contract_mode)` green, all existing tests unchanged.
+
+### T1b — the write (Egret Backend)
+
+**Files:** `dto.rs`, `routes_cells.rs` and `routes_workbook.rs` (`SheetsHttpError`, `responses`), new `coedit/dto.rs`,
+`openapi.json`, client, `tests/ce_contract_write.rs`.
+
+```rust
+ApplyOpsRequest
+  + #[serde(default)] base_rev: Option<i64>     // the rev the ops were made on; replaces If-Match in co-edit mode
+  + #[serde(default)] client: Option<Uuid>      // the browser tab, as in GET …/stream; required with base_rev
+  + #[serde(default)] undo: bool                // base_rev is then the rev of the write it takes back
+ApplyOpsResponse
+  + #[serde(skip_serializing_if = "Vec::is_empty")] dropped: Vec<Dropped>
+  + #[serde(skip_serializing_if = "Not::not")]      rebased: bool
+pub struct Dropped { index: u32, cells: u32, reason: DropReason, by: Option<Person> }   // index: in the sent ops
+#[serde(rename_all = "snake_case")] pub enum DropReason { Deleted, Merged, ChangedByOther }
+```
+
+New ops. `key` and `ids` are made by the client, `[a-z0-9]{1,16}`, unused in the workbook; `index` past the end is the end.
+
+| Op | Fields | Inverse |
+|---|---|---|
+| `tab_insert` | `key`, `name`, `index: u32`, `content?: string` (stored content of this workbook, as an import gives it) | `tab_delete` |
+| `tab_duplicate` | `from`, `key`, `name`, `ids: {old object id: new id}` (all objects of `from`); it goes right after `from` | `tab_delete` |
+| `tab_rename` | `key`, `name` | `tab_rename` |
+| `tab_move` | `key`, `index: u32` in the list without it | `tab_move` |
+| `tab_delete` | `key` | `tab_restore` |
+| `tab_restore` | `key`, `seq: i64` (the rev that deleted it) | `tab_delete` |
+| `chart_own_sheet` | `id`, `key`, `name` | `chart_move_back` |
+| `chart_move_back` | `id`, `to_tab`, `anchor: Anchor` | `chart_own_sheet` |
+
+```json
+POST …/tabs/s1/cells        X-Egret-Sheet-Write: 6f0c…
+{ "session": "v1.…", "base_rev": 4182, "client": "0b7e…", "ops": [{ "op": "set", "r": 11, "c": 2, "input": "=SUM(A1:A9)" },
+                                                               { "op": "clear", "range": { "r0": 4, "c0": 0, "r1": 4, "c1": 3 }, "what": "all" }] }
+200  { "rev": 4190, "version": 96, "changed": [{ "r": 13, "c": 2, "i": "=SUM(A1:A11)", "v": { "t": "n", "v": "42" }, "f": null, "s": 0 }],
+       "styles": [], "inverse": [{ "op": "set", "tab": "s1", "r": 13, "c": 2, "input": "" }], "rows": 40, "cols": 6, "reload": false,
+       "rebased": true, "dropped": [{ "index": 1, "cells": 4, "reason": "deleted", "by": { "id": "9a…", "name": "Lan" } }] }
+```
+
+| Status, code | When | `details` | Sentence |
+|---|---|---|---|
+| 400 `invalid_input` | `base_rev` without `client` or without `X-Egret-Sheet-Write`; with an `If-Match` that differs; over the head | field `client`, `X-Egret-Sheet-Write`, `base_rev` | names the field |
+| 409 `op_rejected` | the batch cannot apply to what is there now | `{ "index": 2, "reason": "changed", "by": {…} }`; `reason`: `changed`, `source_gone`, `cut`, `name_taken`, `text_would_be_hidden`, `sheet_in_use` | `Lan changed this at the same time. Your change was not made.` |
+| 409 `version_too_old` | `base_rev` is not in the log any more, or a version was restored since | `{ "current_rev": 9120 }` | `This change is based on an old state of the workbook. Reload and enter it again.` |
+| 409 `coedit_full` | a 21st editor (C7) | `{ "limit": 20 }` | `20 people are editing. You can read along; editing opens when someone stops.` |
+| 409 `coedit_active` | `PUT` of more than the name, in co-edit mode | `{}` | `This workbook is edited together. Reload the page to continue.` |
+| 409 `coedit_off` | `base_rev` without `If-Match`, or presence, in lease mode | `{}` | `Editing together is off. Reload the page to continue.` |
+| 501 `not_implemented` | one of the eight ops until T8; `base_rev` until T7 | | as today |
+
+- [ ] **Red:** requests of today parse and answers of today serialise byte-identical (recorded bodies of 20 op tags).
+- [ ] **Red:** each op round-trips; `CELL_OP_TAGS` holds 44 tags; an unknown field in a new op is 400 with its path.
+- [ ] **Red:** each code has status, `details` and sentence as in the table; `by` is left out when the person is not known.
+- [ ] **Red:** `openapi.json` has an example for the 200 and for each new code; the examples parse into the Rust types.
+- Mutations: make `client` required always; drop `by` from the schema; accept `base_rev` without the write id.
+- **Acceptance:** `binary(ce_contract_write)` green; T2 and T8 can start.
+
+### T1c — stream, presence, read, generated client (Egret Backend)
+
+**Files:** `collab/routes_stream.rs`, `coedit/{dto.rs,routes.rs}`, `routes.rs`, `dto.rs`, `openapi.json`, client,
+`frontend/src/components/sheets/collab/types.ts` (`LiveEvent`), `tests/ce_contract_stream.rs`.
+
+```rust
+EditQuery (stream only) + from: Option<i64>          // replay the steps after this rev
+pub struct EditsEvent { rev: i64, author: Person, client: Uuid, steps: Vec<WireStep>, refresh_min_ms: u64 }
+#[serde(tag = "step", rename_all = "snake_case")]
+pub enum WireStep { Lines { tab, axis: LineAxis, at: u32, count: u32, insert: bool }, Moved { from, src: CellRange, to, dst: CellAddr },
+                    Cells { tab, ranges: Vec<CellRange> /* at most 200 */ }, Sheet { tab }, Doc }
+#[serde(rename_all = "snake_case")] pub enum LineAxis { Rows, Cols }
+pub struct PresenceEvent { client: Uuid, user: Option<Person>, color: Option<u8>, tab: Option<String>, sel: Option<CellRange>,
+                           object: Option<String>, editing: bool, left: bool }
+#[serde(rename_all = "snake_case")] pub enum ResyncReason { TooOld, Restored, Mode }
+pub struct ResyncEvent { reason: ResyncReason }
+pub struct PresenceRequest { client: Uuid, tab: String, sel: Option<CellRange>, editing: bool }
+ReadCellsRequest  + #[serde(default)] layout: bool
+ReadCellsResponse + #[serde(skip_serializing_if = "Option::is_none")] rev: Option<i64>, layout: Option<SheetSnapshot>
+                    // both only when `layout` was asked; the snapshot has `cells: []` and `truncated: false`
+```
+
+```text
+event: edits
+data: {"rev":4190,"author":{"id":"9a…","name":"Lan"},"client":"77…","steps":[{"step":"lines","tab":"s1","axis":"rows","at":3,"count":2,"insert":true},
+       {"step":"cells","tab":"s1","ranges":[{"r0":3,"c0":0,"r1":4,"c1":2}]}],"refresh_min_ms":250}
+
+event: presence
+data: {"client":"77…","user":{"id":"9a…","name":"Lan"},"color":3,"tab":"s1","sel":{"r0":6,"c0":1,"r1":6,"c1":1},"object":null,"editing":true,"left":false}
+
+event: presence
+data: {"client":"77…","user":null,"color":null,"tab":null,"sel":null,"object":null,"editing":false,"left":true}
+
+event: resync
+data: {"reason":"restored"}
+```
+
+`POST …/sheets/{id}/presence`: 204; 400 `invalid_input` (a tab that is not there, a range outside the sheet); 403 as every read;
+404; 409 `coedit_off`. The client never retries any of them. It does not say whether that `client` has a stream: the stream may be
+on another replica, as in E6; whoever stops sending is gone after 30 s.
+
+- [ ] **Red:** each event serialises exactly as above; `every_wire_step_is_listed` fails for a new variant without an example.
+- [ ] **Red:** the stream of today is byte-identical without `from`; the presence route answers 409 `coedit_off`.
+- [ ] **Red:** `cells/read` without `layout` is byte-identical; with it 501 until T11.
+- [ ] **Red:** the generated client compiles; `LiveEvent` knows the three events and ignores one it does not know.
+- Mutations: put the typed text into `Cells`; send `rev` always; rename `left`.
+- **Acceptance:** `binary(ce_contract_stream)` green, `npx tsc -b` and the client digest green. **Contract frozen.**
 
 ## T2 — the steps of every op (Egret Backend DS 2, M)
 
@@ -511,7 +649,7 @@ Presence goes over a second channel `sheets_presence`, is kept in memory for 30 
       events) → `resync`, others are not held up.
 - [ ] **Red:** `presence_never_gives_a_cell_inside_a_table_or_pivot`, with the sender's pivot larger than the receiver's, and before the
       sender's pivot has a size.
-- [ ] **Red:** presence needs `sheet:read` and a live stream of that `client` and person; at most 20/s per client, more is ignored; gone
+- [ ] **Red:** presence needs `sheet:read` on each request; a `client` belongs to the first person who used it; at most 20/s per client, more is ignored; gone
       after 30 s, on close and on `revoked`.
 - [ ] **Red:** `off` sends no `edits` and no `presence`; the presence route answers 409.
 - Edge cases: the same person in two tabs (two entries, one colour); a name longer than 100 characters; a payload over 8 KB is
@@ -629,6 +767,8 @@ The shown sheet is always: the server's cells at `rev` R + my unanswered edits, 
       `resync`, no lost write. The same at 50,000 cells: report the numbers; pass is no error and no lost write.
 - [ ] Upgrade: a page opened before it, with a lease, then the setting on; the setting off again while people type.
 - [ ] Accessibility: axe without serious findings; the whole flow by keyboard.
+- [ ] Docs say how fast others see a change with 20 people: under a second up to about 10,000 filled cells, about 2 s at 50,000 and
+      about 4 s at 100,000 (the measured numbers of this task replace these).
 - [ ] Docs in `egret-data/docs`: "Edit together", "Undo when others edit", "Who sees what", limits, the setting and upgrade order;
       screenshots. "One editor at a time" stays, for `off`.
 - **Acceptance:** all green, evidence pasted. After one week on our own workspace the owner decides on `on` as default (D-C10).
@@ -643,15 +783,26 @@ The shown sheet is always: the server's cells at `rev` R + my unanswered edits, 
 - *G5* line following (`resize_with_lines`, `shift_homes`) was read on a branch that is still in review. T5 checks it again on main.
 - No UI was tried out; the presence drawing is from the spec only.
 
-## Open points (defaults apply unless the owner or Lead says otherwise)
+## Decided
 
-1. **Large sheets with many readers slow down** (50,000 cells and 20 people: others see a change after about 2 s, at 100,000 about
-   4 s). Default: accept and document it. The alternative, one shared model for workbooks without any table, pivot or lookup
-   on data, is faster but breaks "a model is never shared"; only after the load test shows a need.
-2. **Deleting a sheet in which someone just typed is refused.** Default: yes, refused with their name. The spec does not say.
-3. **Rows someone just typed in can be deleted by a late delete.** Default: yes, as the spec has it; the undo brings the text back.
-4. **A chart's source range does not follow inserted rows today.** Default: a separate small fix before T5, not part of this plan.
-5. **Access changes take up to 30 s to close a stream.** Default: yes, as S5; every read and write is refused at once.
+Egret Lead, 2026-12-28; every default was taken.
+
+| # | Question | Answer |
+|---|---|---|
+| 1 | Large sheets with many readers slow down | Accepted. With 20 people a change shows after about 2 s at 50,000 cells and 4 s at 100,000; the docs say so (T17). A cheaper recalculation is later work |
+| 2 | Deleting a sheet in which someone just typed | Refused, with their name (`op_rejected`, `sheet_in_use`) |
+| 3 | A late delete of rows someone just typed in | Goes through; undo brings the text back |
+| 4 | A chart's source range does not follow rows | Fixed on its own before T5: `fix/sheets-chart-range` |
+| 5 | Up to 30 s to close a stream after lost access | Accepted; every read and write is refused at once |
+
+## Later work
+
+- **Cheaper recalculation.** Today every edit reads every value of the workbook again (`sheet/model.rs:380`), and one calculation
+  runs at a time per workbook. Candidates, cheapest first: read again only the cells that depend on the edit; one shared model
+  for workbooks without any table, pivot or lookup on data (needs its own security review, because a model is never shared
+  today). Start when the load test of T17 or a customer shows the need.
+- Snapshots instead of storing the whole sheet per write (D-C8), if T7's measurement misses the target.
+- Presence and undo that survive a reload.
 
 ## Kế hoạch dọn dẹp (cleanup)
 
