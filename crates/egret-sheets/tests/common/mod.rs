@@ -13,7 +13,7 @@ use egret_auth::pdp::CedarPdp;
 use egret_auth::session::SessionService;
 use egret_core::{ColumnMeta, Error, TabularResult, UserId};
 use egret_metastore::Db;
-use egret_query_api::{Limits, QueryExecPort};
+use egret_query_api::{Limits, QueryExecPort, SchemaLogLine};
 use egret_sheets::session::SessionSigner;
 use egret_sheets::{sheets_app, SheetsApiState};
 use serde_json::{json, Value};
@@ -35,6 +35,8 @@ pub struct FakeEngine {
     snap: StdMutex<Snap>,
     /// Statements reading `FOR VERSION AS OF <id>` fail (an expired snapshot).
     pub reject_snapshot: StdMutex<Option<i64>>,
+    /// The table's metadata log; `None`: Egret may not read it.
+    pub schema_log: StdMutex<Option<Vec<SchemaLogLine>>>,
     /// The validation count of a source whose SQL contains this text fails with this error.
     pub fail_count: StdMutex<Option<(String, Error)>>,
     /// The validation count waits here: `(entered, release)`. A test sets it to look at the
@@ -55,6 +57,7 @@ impl FakeEngine {
             log: StdMutex::new(Vec::new()),
             snap: StdMutex::new(Snap::Id(1)),
             reject_snapshot: StdMutex::new(None),
+            schema_log: StdMutex::new(Some((0..1_000).map(|id| log_line(id, 0, 1)).collect())),
             fail_count: StdMutex::new(None),
             hold_count: StdMutex::new(None),
         }
@@ -176,6 +179,32 @@ impl QueryExecPort for FakeEngine {
             rows,
             ..Default::default()
         })
+    }
+
+    async fn schema_log_as_service(
+        &self,
+        _ws: Uuid,
+        _database_id: Uuid,
+        catalog: &str,
+        schema: &str,
+        table: &str,
+        _timeout: std::time::Duration,
+    ) -> Result<Vec<SchemaLogLine>, Error> {
+        self.log.lock().unwrap().push((
+            SERVICE,
+            egret_query_api::iceberg_schema_log_sql(catalog, schema, table),
+        ));
+        let log = self.schema_log.lock().unwrap().clone();
+        log.ok_or(Error::Forbidden)
+    }
+}
+
+/// A line of the metadata log: `snapshot` was the newest in `entries` versions of the table.
+pub fn log_line(snapshot: i64, schema: i64, entries: i64) -> SchemaLogLine {
+    SchemaLogLine {
+        snapshot: Some(snapshot),
+        schema: Some(schema),
+        entries,
     }
 }
 

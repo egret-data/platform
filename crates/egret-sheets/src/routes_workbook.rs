@@ -2838,6 +2838,13 @@ pub(crate) async fn describe(
     src: &ResolvedSource,
     pins: &BTreeMap<String, i64>,
 ) -> SheetsResult<Vec<egret_core::ColumnMeta>> {
+    // Every read of a table starts here, so none goes to a snapshot this person may not read.
+    // The pins were chosen for them; only a session can still hold one: it opens again.
+    if let Some((_, snap)) = crate::pin_guard::pinned(src, pins) {
+        if !crate::pin_guard::holds(st, ctx, src, snap).await {
+            return Err(domain(SheetsHttpError::SessionExpired));
+        }
+    }
     describe_unscrubbed(st, ctx, src, pins)
         .await
         .map_err(|e| scrubbed_engine_error(e, src))
@@ -2952,7 +2959,23 @@ fn snapshot_id(v: &Value) -> Option<i64> {
 /// ([`viewer_snapshot`]), which opens unpinned when the viewer is refused or
 /// there is no `$history`: access to the data is decided by the viewer's own
 /// `describe` right after.
+///
+/// `None` too when `ctx` may not read the table at that snapshot ([`crate::pin_guard`]).
 pub(crate) async fn current_snapshot(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    src: &ResolvedSource,
+) -> SheetsResult<Option<(String, i64)>> {
+    let found = newest_snapshot(st, ctx, src).await?;
+    Ok(match found {
+        Some((_, snap)) if !crate::pin_guard::holds(st, ctx, src, snap).await => None,
+        found => found,
+    })
+}
+
+/// [`current_snapshot`] whoever may read it: for a refresh, which stores the id for everybody and
+/// shows no value. Each reader is checked when they read there.
+pub(crate) async fn newest_snapshot(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     src: &ResolvedSource,
@@ -2970,18 +2993,18 @@ pub(crate) async fn current_snapshot(
     // The viewer's own access first (#1307): a caller the engine refuses on the
     // table gets that refusal and never makes the service read `$history`.
     describe(st, ctx, src, &BTreeMap::new()).await?;
-    match st
-        .exec
-        .current_snapshot_as_service(
+    let (read, ()) = tokio::join!(
+        st.exec.current_snapshot_as_service(
             ctx.workspace_id.0,
             src.database_id,
             catalog,
             &target.schema,
             &target.table,
             SNAPSHOT_TIMEOUT,
-        )
-        .await
-    {
+        ),
+        crate::pin_guard::prefetch(st, ctx, src),
+    );
+    match read {
         Ok(id) => Ok(id.map(|id| (key, id))),
         Err(e) => {
             // The service may hold no grant on the catalog (a governed engine's
@@ -3078,8 +3101,8 @@ pub(crate) async fn lookup_sources(
     out
 }
 
-/// The current snapshot of every lookup table `tab`'s formulas read: what an open adds to the
-/// session's pins, so later reads of that session see the lookups as of the open.
+/// The newest snapshot of every lookup table `tab`'s formulas read: what a refresh adds to the
+/// workbook's point.
 pub(crate) async fn lookup_snapshots(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
@@ -3088,7 +3111,7 @@ pub(crate) async fn lookup_snapshots(
 ) -> BTreeMap<String, i64> {
     let mut snaps = BTreeMap::new();
     for (_, src) in lookup_sources(st, ctx, doc, tab).await {
-        if let Ok(Some((key, snap))) = current_snapshot(st, ctx, &src).await {
+        if let Ok(Some((key, snap))) = newest_snapshot(st, ctx, &src).await {
             snaps.insert(key, snap);
         }
     }
@@ -3122,7 +3145,11 @@ pub(crate) async fn calc_lookups(
                 }
             }
             // `from_clause` reads only this table's own key from the map.
-            LookupPins::Session(session) => live.clone_from(session),
+            // One the viewer may no longer read at its snapshot is read as it is now.
+            LookupPins::Session(session) => {
+                live.clone_from(session);
+                crate::pin_guard::keep(st, ctx, &src, &mut live).await;
+            }
         }
         let Ok(columns) = describe(st, ctx, &src, &live).await else {
             continue;

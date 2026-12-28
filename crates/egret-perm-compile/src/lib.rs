@@ -198,8 +198,8 @@ pub use role_membership::{
     unassign_platform_role_and_recompile_in_tx,
 };
 pub use routes::{
-    column_mask_answers, column_masks_for_user, openapi, perm_router, ColumnMask, PermHttpError,
-    PermState,
+    column_mask_answers, column_masks_for_user, openapi, perm_router, reads_everything, ColumnMask,
+    PermHttpError, PermState,
 };
 pub use rules::{compile_rule, ResolvedNames, TableTarget, TaggedColumn};
 pub use trigger::{

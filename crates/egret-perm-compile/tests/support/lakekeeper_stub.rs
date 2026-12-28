@@ -35,6 +35,9 @@ pub async fn install(db: &Db) {
         "CREATE TABLE IF NOT EXISTS lakekeeper.table_current_schema ( \
              warehouse_id uuid NOT NULL, table_id uuid NOT NULL, schema_id integer NOT NULL, \
              PRIMARY KEY (warehouse_id, table_id))",
+        "CREATE TABLE IF NOT EXISTS lakekeeper.table_snapshot ( \
+             warehouse_id uuid NOT NULL, table_id uuid NOT NULL, snapshot_id bigint NOT NULL, \
+             schema_id integer NOT NULL, PRIMARY KEY (warehouse_id, table_id, snapshot_id))",
     ] {
         sqlx::query(ddl).execute(&mut *tx).await.expect("stub ddl");
     }
@@ -134,6 +137,21 @@ pub async fn set_schema(
     .execute(&db.pool)
     .await
     .expect("stub current schema");
+}
+
+/// Snapshot `snapshot_id` of the table, written while `schema_id` was its schema.
+pub async fn add_snapshot(db: &Db, lk: Uuid, table_id: Uuid, snapshot_id: i64, schema_id: i32) {
+    sqlx::query(
+        "INSERT INTO lakekeeper.table_snapshot (warehouse_id, table_id, snapshot_id, schema_id) \
+         VALUES ($1,$2,$3,$4)",
+    )
+    .bind(lk)
+    .bind(table_id)
+    .bind(snapshot_id)
+    .bind(schema_id)
+    .execute(&db.pool)
+    .await
+    .expect("stub snapshot");
 }
 
 async fn add_tabular(

@@ -77,6 +77,8 @@ pub struct SheetService {
     pub scales: Arc<crate::cond_view::ScaleMemo>,
     /// Pivot and chart runs: result cache, per-viewer run limit, engine timeout (S3).
     pub viz: crate::viz::run::VizService,
+    /// Whether a person may read a table at an older snapshot: the answers of the last seconds.
+    pub pin_guard: Arc<crate::pin_guard::PinGuard>,
     /// Keeps a workbook's hidden refresh flow in step with its schedule (S4 spec §4.2).
     /// `None` = no flow: the policy is stored and `next_run_at` stays `null` until `egret-bin`
     /// installs the real port (B4).
@@ -106,6 +108,7 @@ impl SheetService {
             exports: Default::default(),
             scales: Default::default(),
             viz: Default::default(),
+            pin_guard: Default::default(),
             refresh_flow: None,
             notifier: None,
             doc_schema: 1,

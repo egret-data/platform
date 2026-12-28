@@ -306,6 +306,24 @@ impl QueryExecPort for ExportEngine {
             truncated,
         })
     }
+
+    /// The columns never change here.
+    async fn schema_log_as_service(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: std::time::Duration,
+    ) -> Result<Vec<egret_query_api::SchemaLogLine>, Error> {
+        let line = |id| egret_query_api::SchemaLogLine {
+            snapshot: Some(id),
+            schema: Some(0),
+            entries: 1,
+        };
+        Ok((0..1_000).map(line).collect())
+    }
 }
 
 /// The same engine without a streaming override: exports take the port's default path.
@@ -362,6 +380,24 @@ impl QueryExecPort for PlainEngine {
         self.0
             .execute_as(ws, database_id, principal, sql, limits)
             .await
+    }
+
+    /// The columns never change here.
+    async fn schema_log_as_service(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: std::time::Duration,
+    ) -> Result<Vec<egret_query_api::SchemaLogLine>, Error> {
+        let line = |id| egret_query_api::SchemaLogLine {
+            snapshot: Some(id),
+            schema: Some(0),
+            entries: 1,
+        };
+        Ok((0..1_000).map(line).collect())
     }
 }
 

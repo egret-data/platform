@@ -188,6 +188,24 @@ impl QueryExecPort for FakeEngine {
             Answer::Fail(m) => Err(Error::Internal(anyhow::anyhow!(m))),
         }
     }
+
+    /// The columns never change here.
+    async fn schema_log_as_service(
+        &self,
+        _: Uuid,
+        _: Uuid,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: std::time::Duration,
+    ) -> Result<Vec<egret_query_api::SchemaLogLine>, Error> {
+        let line = |id| egret_query_api::SchemaLogLine {
+            snapshot: Some(id),
+            schema: Some(0),
+            entries: 1,
+        };
+        Ok((0..1_000).map(line).collect())
+    }
 }
 
 async fn connect() -> Db {

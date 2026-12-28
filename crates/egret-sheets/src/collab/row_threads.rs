@@ -245,10 +245,12 @@ impl Table {
         let src = source::resolve(&st.db, &*st.pdp, ctx, &self.spec)
             .await
             .map_err(source_error)?;
+        let mut pins = self.pins.clone();
+        crate::pin_guard::keep(st, ctx, &src, &mut pins).await;
         Ok(Self {
             spec: self.spec.clone(),
             src,
-            pins: self.pins.clone(),
+            pins,
             columns: self.columns.clone(),
             calculated: self.calculated.clone(),
             source: self.source.clone(),

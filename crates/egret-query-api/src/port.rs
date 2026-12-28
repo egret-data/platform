@@ -120,6 +120,35 @@ pub fn iceberg_snapshot_sql(catalog: &str, schema: &str, table: &str) -> String 
     )
 }
 
+/// The one statement [`QueryExecPort::schema_log_as_service`] runs: how often each snapshot and
+/// schema of `catalog.schema.table` stands in the table's metadata log, newest first. Metadata
+/// only: ids, no column name and no value. Public so a test fake can recognise it.
+pub fn iceberg_schema_log_sql(catalog: &str, schema: &str, table: &str) -> String {
+    format!(
+        "SELECT latest_snapshot_id, latest_schema_id, count(*) AS entries FROM {}.{}.{} \
+         GROUP BY latest_snapshot_id, latest_schema_id ORDER BY max(\"timestamp\") DESC LIMIT {}",
+        quote_ident(Engine::Trino, catalog),
+        quote_ident(Engine::Trino, schema),
+        quote_ident(Engine::Trino, &format!("{table}$metadata_log_entries")),
+        SCHEMA_LOG_MAX,
+    )
+}
+
+/// The most lines [`QueryExecPort::schema_log_as_service`] reads: Iceberg keeps 100 by default.
+pub const SCHEMA_LOG_MAX: usize = 1_000;
+
+/// One line of [`QueryExecPort::schema_log_as_service`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SchemaLogLine {
+    /// The table's current snapshot when the metadata was written; `None` for a table never
+    /// written to.
+    pub snapshot: Option<i64>,
+    /// The schema of that snapshot, not the table's: a change of the columns alone writes a line
+    /// with the same snapshot and the same schema.
+    pub schema: Option<i64>,
+    pub entries: i64,
+}
+
 #[async_trait::async_trait]
 pub trait QueryExecPort: Send + Sync {
     /// Resolve the output column schema of `sql` without fetching rows, running
@@ -422,6 +451,27 @@ pub trait QueryExecPort: Send + Sync {
         let _ = (ws, database_id, catalog, schema, table, timeout);
         Err(egret_core::Error::DependencyUnavailable(
             "this engine port has no service snapshot read".into(),
+        ))
+    }
+
+    /// The table's metadata log ([`iceberg_schema_log_sql`]), newest first, read as the
+    /// connection's **service** identity for the reason and with the limits of
+    /// [`Self::current_snapshot_as_service`]: the caller names a table, never SQL.
+    ///
+    /// The default answers [`egret_core::Error::DependencyUnavailable`]: nothing is known of the
+    /// table's columns then, and a caller must not take that for "they did not change".
+    async fn schema_log_as_service(
+        &self,
+        ws: Uuid,
+        database_id: Uuid,
+        catalog: &str,
+        schema: &str,
+        table: &str,
+        timeout: Duration,
+    ) -> Result<Vec<SchemaLogLine>, egret_core::Error> {
+        let _ = (ws, database_id, catalog, schema, table, timeout);
+        Err(egret_core::Error::DependencyUnavailable(
+            "this engine port has no service metadata read".into(),
         ))
     }
 }

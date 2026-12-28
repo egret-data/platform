@@ -373,6 +373,13 @@ pub(crate) async fn read_pins(
     if crate::doc::data_sources(&wb.doc).is_empty() {
         return Ok(session.unwrap_or_default());
     }
+    let session = match session {
+        Some(mut held) => {
+            let_go(st, ctx, wb, &mut held).await;
+            Some(held)
+        }
+        None => None,
+    };
     let at = open_at(st, wb.id, false).await?;
     let Some(point) = &at.point else {
         return Ok(session.unwrap_or_default());
@@ -389,6 +396,27 @@ pub(crate) async fn read_pins(
     let found = pins_for(st, ctx, wb, &Reads::new(at), missing).await?;
     held.extend(found.pins);
     Ok(held)
+}
+
+/// Takes out of `held` the tables the viewer may no longer read at the session's snapshot
+/// ([`crate::pin_guard`]); they are read as they are now.
+async fn let_go(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    held: &mut BTreeMap<String, i64>,
+) {
+    let mut seen = BTreeSet::new();
+    for t in crate::doc::data_sources(&wb.doc).iter() {
+        let Some(spec) = &t.source else { continue };
+        let Ok(src) = source::resolve(&st.db, &*st.pdp, ctx, spec).await else {
+            continue;
+        };
+        if held.is_empty() || !seen.insert((src.database_id, src.pin_key())) {
+            continue;
+        }
+        crate::pin_guard::keep(st, ctx, &src, held).await;
+    }
 }
 
 /// The pins of the sources whose table key is `wanted`.
@@ -421,9 +449,13 @@ async fn pins_for(
                 out.pins.extend(chosen.pins);
             }
             // Neither the point's snapshot nor the latest can be read: the lift stays on the
-            // point's, where it fails and says why. A tab the point does not know stays live;
-            // the lift still runs as the viewer.
-            Err(_) => out.pins.extend(reads.at.held(&resolved)),
+            // point's, where it fails and says why. A tab the point does not know stays live, and
+            // so does one the viewer may not read there; the lift still runs as the viewer.
+            Err(_) => {
+                let mut held: BTreeMap<_, _> = reads.at.held(&resolved).into_iter().collect();
+                crate::pin_guard::keep(st, ctx, &resolved, &mut held).await;
+                out.pins.extend(held);
+            }
         }
     }
     Ok(out)
@@ -810,6 +842,24 @@ mod tests {
                 row_count: 1,
                 ..Default::default()
             })
+        }
+
+        /// The columns never change here.
+        async fn schema_log_as_service(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: std::time::Duration,
+        ) -> Result<Vec<egret_query_api::SchemaLogLine>, Error> {
+            let line = |id| egret_query_api::SchemaLogLine {
+                snapshot: Some(id),
+                schema: Some(0),
+                entries: 1,
+            };
+            Ok((0..1_000).map(line).collect())
         }
     }
 
