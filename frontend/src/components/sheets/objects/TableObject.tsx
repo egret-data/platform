@@ -1,5 +1,5 @@
 import { CompactSelection, DataEditor, type DataEditorProps, type DataEditorRef, type GridSelection, type Item, type Rectangle } from "@glide-grid";
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from "react";
 import { flushSync } from "react-dom";
 import { sourceForbiddenObject } from "@/api/sheets";
 import type { CondRule, CondSkip, EdgeDir, ObjectHeader, SheetColumnMeta } from "@/api/generated/model";
@@ -96,6 +96,8 @@ export interface TableObjectProps {
 const PREFETCH_ROWS = 60;
 /** Keys that would change cells, by their action. */
 const EDIT_KEYS = new Set(["edit.delete", "edit.fill-down", "edit.fill-right"]);
+/** Keys the grid scrolls on, which are a person's scroll while a jump waits. */
+const SCROLL_KEYS = new Set([" ", "PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
 /** A screen reader hears of the cell once the cursor has rested, as in the sheet's own grid. */
 const SPOKEN_AFTER_MS = 150;
 const NOTHING: GridSelection = { columns: CompactSelection.empty(), rows: CompactSelection.empty() };
@@ -156,8 +158,13 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
   const virtualScroll: Record<string, unknown> = { virtualScrollRef };
   const read = source ?? EMPTY_SOURCE;
   const rows = useGridRows(read);
+  const countState = useSyncExternalStore(
+    useCallback(notify => read.subscribeTotal?.(notify) ?? (() => {}), [read]),
+    () => read.countState?.() ?? (read.rowCount() === null ? "unavailable" : "done"),
+  );
   const visible = useRef({ y: 0, height: Math.max(1, Math.ceil(height / rowHeight)) });
-  const pendingRow = useRef<number | null>(null);
+  const gridVisible = useRef({ y: 0, height: Math.max(1, Math.ceil(height / rowHeight)) });
+  const pendingRow = useRef<{ row: number; source: CellSource } | null>(null);
   const reading = useRef<AbortController | null>(null);
   const request = useCallback(() => {
     if (source === null || !ready) return;
@@ -215,24 +222,59 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
     },
     [rowHeight, height, headerHeight],
   );
+  const releaseJump = useCallback(() => {
+    pendingRow.current = null;
+    visible.current = gridVisible.current;
+    request();
+  }, [request]);
+  const revealRow = useCallback(
+    (row: number) => {
+      visible.current = { ...visible.current, y: Math.max(0, row - Math.floor(visible.current.height / 2)) };
+      request();
+      scrollGridTo(row);
+    },
+    [request, scrollGridTo],
+  );
   const scrollToRow = useCallback(
     (row: number) => {
+      if (rows <= row && read.rowCount() === null && countState === "unavailable") {
+        releaseJump();
+        return;
+      }
       visible.current = { ...visible.current, y: Math.max(0, row - Math.floor(visible.current.height / 2)) };
       request();
       pendingRow.current = null;
       if (rows > row) scrollGridTo(row);
-      else pendingRow.current = row;
+      else pendingRow.current = { row, source: read };
     },
-    [request, rows, scrollGridTo],
+    [countState, read, releaseJump, request, rows, scrollGridTo],
   );
+  // A person's own scroll wins over a jump still waiting: theirs replaces it instead of being swallowed as the grid's clamped report.
+  const letScrollWin = useCallback(() => {
+    if (pendingRow.current !== null) releaseJump();
+  }, [releaseJump]);
   useLayoutEffect(() => {
-    const row = pendingRow.current;
-    if (row === null) return;
+    const jump = pendingRow.current;
+    if (jump === null) return;
+    if (jump.source !== read) {
+      releaseJump();
+      return;
+    }
     const total = read.rowCount();
-    if ((total !== null && row >= total) || rows <= row) return;
+    if (total === null && countState === "unavailable") {
+      releaseJump();
+      return;
+    }
+    if (total !== null && jump.row >= total) {
+      pendingRow.current = null;
+      if (total > 0) revealRow(total - 1);
+      else releaseJump();
+      return;
+    }
+    if (rows <= jump.row) return;
     pendingRow.current = null;
-    scrollGridTo(row);
-  }, [read, rows, scrollGridTo]);
+    scrollGridTo(jump.row);
+  }, [read, rows, countState, revealRow, releaseJump, scrollGridTo]);
   const select = useCallback((row: number, col: number) => setSelection({ ...NOTHING, current: { cell: [col, row], range: { x: col, y: row, width: 1, height: 1 }, rangeStack: [] } }), []);
   const root = useRef<HTMLDivElement | null>(null);
   const focusTable = useCallback(() => (gridRef.current === null ? root.current?.focus() : gridRef.current.focus()), []);
@@ -358,6 +400,7 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
   };
   // Before the grid: the keys that leave the table, the ones it has another way for, and the ones that would change a cell.
   const onKeyDownCapture = (event: KeyboardEvent) => {
+    if (pendingRow.current !== null && fromGrid(event) && SCROLL_KEYS.has(event.key)) letScrollWin();
     if (bridge === undefined || !fromGrid(event) || overlayOpen()) return;
     const native = browserKey({ key: event.key, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey, altKey: event.altKey, rawEvent: event });
     if (native.isComposing || native.keyCode === 229) return;
@@ -432,6 +475,11 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
   // In the press itself: the grid takes the focus only after the click, and a key pressed before that would go to the sheet, whose
   // cell editor then keeps everything typed.
   const takeFocus = () => gridRef.current?.focus();
+  const onPointerDown = (event: ReactPointerEvent) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (target !== null && target.closest(".dvn-scroller") !== null && target.closest("canvas") === null) letScrollWin();
+    takeFocus();
+  };
   // A press on the caption, or on a message in place of the grid, lands on the table itself (`tabIndex`), not on the page behind:
   // there the sheet would take the next key. The grid gets it when there is one.
   const onFocus = (event: FocusEvent) => {
@@ -464,7 +512,7 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
   return (
     // The grid inside carries the keyboard; this only keeps its keys from the sheet behind.
     // eslint-disable-next-line jsx-a11y/no-static-element-interactions
-    <div ref={root} data-name="table-object" tabIndex={-1} className="relative flex size-full flex-col overflow-hidden outline-none" style={{ background: theme.bgCell, letterSpacing: 0 }} onPointerDown={takeFocus} onFocus={onFocus} onKeyDownCapture={onKeyDownCapture} onKeyDown={onKeyDown}>
+    <div ref={root} data-name="table-object" tabIndex={-1} className="relative flex size-full flex-col overflow-hidden outline-none" style={{ background: theme.bgCell, letterSpacing: 0 }} onPointerDown={onPointerDown} onWheel={letScrollWin} onTouchStart={letScrollWin} onTouchMove={letScrollWin} onFocus={onFocus} onKeyDownCapture={onKeyDownCapture} onKeyDown={onKeyDown}>
       <TableCaption name={table.name} from={table.source} source={source} failed={failed} height={captionHeight} theme={theme} movable={movable} chips={chips} menu={menu} />
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {forbidden !== null ? (
@@ -514,6 +562,7 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
                 onGridSelectionChange={setSelection}
                 keybindings={KEYBINDINGS}
                 onVisibleRegionChanged={range => {
+                  gridVisible.current = { y: range.y, height: range.height };
                   if (pendingRow.current !== null) return;
                   visible.current = { y: range.y, height: range.height };
                   request();
