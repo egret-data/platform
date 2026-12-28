@@ -283,3 +283,57 @@ async fn schema_browse_conn_spec_applies_delegation() {
         "non-delegated: session_user stays the caller email"
     );
 }
+
+/// A delegated connection in impersonate mode signs in with the service user's
+/// password and runs as the caller, as SQL Lab does. It must carry no JWT: an
+/// engine that takes only passwords refuses one, and the dataset answers 502.
+#[tokio::test]
+#[ignore = "open fault: BI ignores options.impersonate"]
+async fn impersonate_connection_runs_as_the_caller_without_a_token() {
+    let Some(url) = egret_test_db::url().await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    // Arrange
+    let db = Db::connect(&url, 5).await.expect("connect");
+    db.migrate().await.expect("migrate");
+    let email = format!("imp_{}@egret.local", Uuid::new_v4().simple());
+    let uid = seed_user(&db, &email).await;
+    let ws: Uuid = sqlx::query_scalar(
+        "INSERT INTO workspaces (slug, name, created_by, status) \
+         VALUES ($1, 'Impersonation Test', $2, 'active') RETURNING id",
+    )
+    .bind(format!("imp-{}", Uuid::new_v4().simple()))
+    .bind(uid)
+    .fetch_one(&db.pool)
+    .await
+    .expect("insert workspace");
+    let database = seed_db(&db, ws, true).await;
+    sqlx::query("UPDATE query.databases SET options = '{\"impersonate\": true}' WHERE id = $1")
+        .bind(database)
+        .execute(&db.pool)
+        .await
+        .expect("set impersonate");
+    let username = egret_auth::users::UserRepo::new(db.clone())
+        .ensure_username(egret_core::UserId(uid))
+        .await
+        .expect("ensure_username");
+    let st = build_state(
+        db,
+        Arc::new(FakeMinter {
+            token: Some("fake-engine-jwt".into()),
+        }),
+    );
+
+    // Act
+    let spec = egret_bi::conn_spec_granted(&st, &ctx_for(ws, uid, &email), database)
+        .await
+        .expect("conn spec for a granted impersonate db");
+
+    // Assert
+    assert_eq!(spec.session_user, Some(username), "runs as the caller");
+    assert_eq!(
+        spec.bearer_token, None,
+        "no JWT on an impersonate connection"
+    );
+}
