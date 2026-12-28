@@ -196,7 +196,7 @@ async fn two_downloads_at_once_send_the_file_once() {
 
 #[tokio::test]
 async fn a_download_after_an_hour_is_410_and_the_sweeper_deletes_the_file() {
-    let f = fixture().await;
+    let f = fixture_fresh().await;
     f.engine.set_rows(f.a, rows(2));
     let wb = f.workbook("Sales", vec![f.data_tab("t1", "Orders")]).await;
     let id = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
@@ -234,7 +234,7 @@ async fn a_download_after_an_hour_is_410_and_the_sweeper_deletes_the_file() {
 
 #[tokio::test]
 async fn the_sweeper_keeps_a_file_still_in_its_hour() {
-    let f = fixture().await;
+    let f = fixture_fresh().await;
     f.engine.set_rows(f.a, rows(2));
     let wb = f.workbook("Sales", vec![f.data_tab("t1", "Orders")]).await;
     let id = f.start_ok(wb, "t1", &f.a_tok, csv()).await;
@@ -684,7 +684,7 @@ async fn age(f: &Fixture, id: Uuid, secs: i64) {
 async fn the_sweeper_fails_jobs_older_than_the_timeout_and_grace_and_frees_the_limit() {
     // QA S4 on B9: an instance that crashed (or a rolling deploy) leaves jobs `running` that
     // count toward the per-user limit; only age past timeout + grace marks them lost.
-    let f = fixture().await;
+    let f = fixture_fresh().await;
     f.engine.set_rows(f.a, rows(1000));
     f.engine.batch.store(100, Ordering::SeqCst);
     f.engine.stall.store(true, Ordering::SeqCst);
@@ -722,7 +722,7 @@ async fn the_sweeper_fails_jobs_older_than_the_timeout_and_grace_and_frees_the_l
 
 #[tokio::test]
 async fn the_sweeper_fails_a_lost_queued_job_and_keeps_finished_ones() {
-    let f = fixture().await;
+    let f = fixture_fresh().await;
     let done = done_job(&f).await;
     let wb = job::get(&f.db, done).await.unwrap().unwrap().workbook_id;
     f.engine.set_rows(f.b, rows(1000));

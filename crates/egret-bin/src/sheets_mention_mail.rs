@@ -182,14 +182,24 @@ impl MentionMailer {
             };
             let Ok(mut rows) = due_mails(&mut tx, after, &no_mail, &no_rows, 1).await else {
                 tracing::warn!(kind = "lookup_failed", "sheets mention mail");
+                let _ = tx.rollback().await;
                 break;
             };
-            let Some(mail) = rows.pop() else { break };
+            let Some(mail) = rows.pop() else {
+                let _ = tx.rollback().await;
+                break;
+            };
             after = Some((mail.created_at, mail.comment_id, mail.user_id));
             match self.decide(&mut tx, &mail).await {
                 Verdict::Defer => {
                     round.deferred += 1;
-                    // Dropping the transaction rolls it back and frees the lock.
+                    // Wait for the rollback: dropping the transaction only queues it on the
+                    // connection, and the next round's `SKIP LOCKED` could miss the row still
+                    // locked here, delaying its mail a full round.
+                    if tx.rollback().await.is_err() {
+                        tracing::warn!(kind = "rollback_failed", "sheets mention mail");
+                        break;
+                    }
                 }
                 verdict @ (Verdict::Settle(state, tries) | Verdict::Stalled(state, tries, _)) => {
                     if let Verdict::Stalled(_, _, silent) = verdict {
@@ -204,7 +214,12 @@ impl MentionMailer {
                         }
                     }
                     let marked = mark_mail(&mut tx, &mail, state, tries).await;
-                    if marked.is_err() || tx.commit().await.is_err() {
+                    if marked.is_err() {
+                        tracing::warn!(kind = "mark_failed", "sheets mention mail");
+                        let _ = tx.rollback().await;
+                        break;
+                    }
+                    if tx.commit().await.is_err() {
                         tracing::warn!(kind = "mark_failed", "sheets mention mail");
                         break;
                     }
