@@ -146,6 +146,7 @@ struct SummaryRow {
     id: Uuid,
     name: String,
     folder_id: Option<Uuid>,
+    bookmarked: bool,
     created_by: Uuid,
     created_by_name: Option<String>,
     created_at: DateTime<Utc>,
@@ -160,6 +161,7 @@ impl From<SummaryRow> for WorkbookSummary {
             id: r.id,
             name: r.name,
             folder_id: r.folder_id,
+            bookmarked: r.bookmarked,
             created_by: r.created_by,
             created_by_name: r.created_by_name,
             created_at: r.created_at,
@@ -250,6 +252,7 @@ pub async fn get(db: &Db, ws: WorkspaceId, id: Uuid) -> Result<Option<Workbook>>
 pub async fn list(
     db: &Db,
     ws: WorkspaceId,
+    user: UserId,
     folder_id: Option<Uuid>,
     q: Option<&str>,
     trashed: bool,
@@ -257,7 +260,10 @@ pub async fn list(
     let rows: Vec<SummaryRow> = sqlx::query_as(
         "SELECT w.id, w.name, w.folder_id, w.created_by, \
                 NULLIF(btrim(u.name), '') AS created_by_name, \
-                w.created_at, w.updated_at, w.version, w.deleted_at \
+                w.created_at, w.updated_at, w.version, w.deleted_at, \
+                EXISTS (SELECT 1 FROM analytics.bookmarks b \
+                         WHERE b.user_id = $5 AND b.entity_type = 'sheet' \
+                           AND b.entity_id = w.id) AS bookmarked \
            FROM sheets.workbooks w \
            LEFT JOIN users u ON u.id = w.created_by \
           WHERE w.workspace_id = $1 \
@@ -270,6 +276,7 @@ pub async fn list(
     .bind(trashed)
     .bind(folder_id)
     .bind(q)
+    .bind(user.0)
     .fetch_all(&db.pool)
     .await
     .map_err(row_err)?;
@@ -290,7 +297,10 @@ pub async fn list_candidates_for_guest(
     let rows: Vec<SummaryRow> = sqlx::query_as(
         "SELECT w.id, w.name, w.folder_id, w.created_by, \
                 NULLIF(btrim(cu.name), '') AS created_by_name, w.created_at, w.updated_at, \
-                w.version, w.deleted_at \
+                w.version, w.deleted_at, \
+                EXISTS (SELECT 1 FROM analytics.bookmarks b \
+                         WHERE b.user_id = $5 AND b.entity_type = 'sheet' \
+                           AND b.entity_id = w.id) AS bookmarked \
            FROM sheets.workbooks w \
            LEFT JOIN users cu ON cu.id = w.created_by \
           WHERE w.workspace_id = $1 \
@@ -316,6 +326,54 @@ pub async fn list_candidates_for_guest(
     .await
     .map_err(row_err)?;
     Ok(rows.into_iter().map(WorkbookSummary::from).collect())
+}
+
+/// Move a workbook into a folder (`Some`) or back to Uncategorized (`None`). Changes only
+/// `folder_id`: never the document, its history version, its `rev`, or an edit lease.
+pub async fn set_folder(
+    db: &Db,
+    ws: WorkspaceId,
+    id: Uuid,
+    folder_id: Option<Uuid>,
+) -> Result<bool> {
+    let res = sqlx::query(
+        "UPDATE sheets.workbooks SET folder_id = $3 WHERE id = $1 AND workspace_id = $2",
+    )
+    .bind(id)
+    .bind(ws.0)
+    .bind(folder_id)
+    .execute(&db.pool)
+    .await
+    .map_err(row_err)?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Bookmark a workbook for `user` (idempotent).
+pub async fn add_bookmark(db: &Db, user: UserId, workbook_id: Uuid) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO analytics.bookmarks (user_id, entity_type, entity_id) \
+         VALUES ($1, 'sheet', $2) ON CONFLICT DO NOTHING",
+    )
+    .bind(user.0)
+    .bind(workbook_id)
+    .execute(&db.pool)
+    .await
+    .map_err(row_err)?;
+    Ok(())
+}
+
+/// Remove `user`'s bookmark from a workbook (idempotent).
+pub async fn remove_bookmark(db: &Db, user: UserId, workbook_id: Uuid) -> Result<()> {
+    sqlx::query(
+        "DELETE FROM analytics.bookmarks \
+          WHERE user_id = $1 AND entity_type = 'sheet' AND entity_id = $2",
+    )
+    .bind(user.0)
+    .bind(workbook_id)
+    .execute(&db.pool)
+    .await
+    .map_err(row_err)?;
+    Ok(())
 }
 
 /// Insert a workbook with its initial version 1.
@@ -1461,6 +1519,7 @@ pub async fn duplicate(
     caller: UserId,
     source_id: Uuid,
     name: &str,
+    folder_id: Option<Uuid>,
     caps: &DocCaps,
 ) -> Result<DuplicateOutcome> {
     let mut tx = db.pool.begin().await.map_err(row_err)?;
@@ -1492,7 +1551,7 @@ pub async fn duplicate(
         ws,
         caller,
         name,
-        source.folder_id,
+        folder_id,
         &source.doc,
         Some(source.id),
     )
@@ -1713,6 +1772,11 @@ pub async fn delete(db: &Db, ws: WorkspaceId, id: Uuid) -> Result<DeleteOutcome>
     .await
     .map_err(row_err)?;
     sqlx::query("DELETE FROM tag_assignments WHERE object_type = 'sheet' AND object_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(row_err)?;
+    sqlx::query("DELETE FROM analytics.bookmarks WHERE entity_type = 'sheet' AND entity_id = $1")
         .bind(id)
         .execute(&mut *tx)
         .await

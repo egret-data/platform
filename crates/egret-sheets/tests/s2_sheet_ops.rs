@@ -1661,7 +1661,7 @@ async fn a_duplicate_whose_source_is_saved_mid_copy_copies_one_whole_state() {
     let owner = f.owner;
     let dup = tokio::spawn(async move {
         let caps = wide_caps();
-        store::duplicate(&db, WorkspaceId(ws), UserId(owner), id, "Copy", &caps).await
+        store::duplicate(&db, WorkspaceId(ws), UserId(owner), id, "Copy", None, &caps).await
     });
     let start = tokio::time::Instant::now();
     let dup_pid = loop {

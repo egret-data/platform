@@ -75,6 +75,13 @@ const CONTRACT: &[(&str, &str, &[&str])] = &[
         "/api/v1/ws/{ws}/sheets/{id}/duplicate",
         &["Workbook"],
     ),
+    (
+        "patch",
+        "/api/v1/ws/{ws}/sheets/{id}/folder",
+        &["WorkbookSetFolder", "Ack"],
+    ),
+    ("post", "/api/v1/ws/{ws}/sheets/{id}/bookmark", &["Ack"]),
+    ("delete", "/api/v1/ws/{ws}/sheets/{id}/bookmark", &["Ack"]),
     ("post", "/api/v1/ws/{ws}/sheets/{id}/trash", &[]),
     ("post", "/api/v1/ws/{ws}/sheets/{id}/restore", &[]),
     ("delete", "/api/v1/ws/{ws}/sheets/{id}", &[]),
@@ -134,8 +141,8 @@ const CONTRACT: &[(&str, &str, &[&str])] = &[
 fn every_spec_route_and_method_is_documented_with_its_schemas() {
     assert_eq!(
         CONTRACT.len(),
-        18,
-        "precondition: spec §6 has 18 operations"
+        21,
+        "precondition: spec §6 has 18 operations + folder move + two bookmarks"
     );
     let doc = doc();
     let paths = doc["paths"].as_object().expect("paths object");
@@ -175,6 +182,7 @@ fn required_contract_schemas_exist() {
     let required = [
         "WorkbookSummary",
         "Workbook",
+        "WorkbookSetFolder",
         "WorkbookDoc",
         "OpenTabResponse",
         "WindowRequest",

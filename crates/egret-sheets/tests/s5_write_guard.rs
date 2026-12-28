@@ -625,6 +625,21 @@ fn every_sheets_write_route_is_guarded_or_listed_with_a_reason() {
             "/{id}/duplicate",
             "writes a new workbook, reads this one",
         ),
+        (
+            "post",
+            "/{id}/bookmark",
+            "the caller's own bookmark; not a document edit",
+        ),
+        (
+            "delete",
+            "/{id}/bookmark",
+            "the caller's own bookmark; not a document edit",
+        ),
+        (
+            "patch",
+            "/{id}/folder",
+            "moves the workbook between folders; changes no document, rev or lease",
+        ),
         ("post", "/{id}/edit/move-here", "a lease route"),
         ("post", "/{id}/edit/release", "a lease route"),
         ("post", "/{id}/edit/renew", "a lease route"),
