@@ -28655,7 +28655,7 @@
             }
           },
           "501": {
-            "description": "`not_implemented`: `base_rev` where the workbook is edited together, or an op on sheets (`tab_*`, `chart_own_sheet`, `chart_move_back`): part of the contract, not built yet",
+            "description": "`not_implemented`: `base_rev` where the workbook is edited together: part of the contract, not built yet",
             "content": {
               "application/json": {
                 "schema": {
@@ -91366,7 +91366,7 @@
           },
           {
             "type": "object",
-            "description": "Add a sheet. The inverse is `tab_delete`. `key` is made by the client: `[a-z0-9]{1,16}`,\nnot used in the workbook. This op and the seven after it answer 501 `not_implemented` on a\nserver that cannot do them yet.",
+            "description": "Add a sheet. The inverse is `tab_delete`. `key` is made by the client: `[a-z0-9]{1,16}`,\nnot used in the workbook.",
             "required": [
               "key",
               "name",
