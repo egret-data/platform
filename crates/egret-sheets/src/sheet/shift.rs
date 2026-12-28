@@ -420,7 +420,7 @@ fn inside(p: &Pt, form: Form, rect: &CellRange) -> bool {
 
 /// Where the cells `range` of tab `tab` are after `edit`, by the rules of a formula over them:
 /// their tab and range, or `None` where the formula shows `#REF!`. `tab` is named as in `edit`.
-pub(super) fn follow(tab: &str, range: &CellRange, edit: &Edit<'_>) -> Option<(String, CellRange)> {
+pub(crate) fn follow(tab: &str, range: &CellRange, edit: &Edit<'_>) -> Option<(String, CellRange)> {
     let end = |r: u32, c: u32| Pt {
         row: i64::from(r) + 1,
         col: i64::from(c) + 1,
