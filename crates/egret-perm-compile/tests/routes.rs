@@ -11517,6 +11517,50 @@ async fn a_change_never_loosens_a_name_that_another_column_took() {
         json!([{"column": "x", "outcome": "in_use"}])
     );
     assert_eq!(masks_on(&f, "x").await, vec![]);
+
+    // What is written on today's `x` is that column's: a removal does not list it.
+    let mut own = on("x", &[&a]);
+    own["name"] = json!(unique("own"));
+    made(&f, &token, "/perm/rules", own).await;
+    let gone = done(&f, &token, "DELETE", &path, None).await;
+    assert!(gone.get("older_names").is_none(), "{gone}");
+}
+
+/// Two restrictions that say the same have one copy between them: a change of
+/// one does not take it from the other.
+#[tokio::test]
+async fn a_copy_two_restrictions_share_is_not_rewritten() {
+    let Some(f) = setup().await else { return };
+    let token = admin_session(&f).await;
+    let [a, b, ..] = pay_and_users(&f).await;
+    made(&f, &token, "/perm/grants", deny_on(&f, "pay", &[&a])).await;
+    let path = made(&f, &token, "/perm/grants", deny_on(&f, "pay", &[&a])).await;
+    let copy = deny_id_on(&f, "salary").await;
+    let change = Some(deny_on(&f, "pay", &[&b]));
+    let out = done(&f, &token, "PATCH", &path, change).await;
+    assert_eq!(
+        out["older_names"],
+        json!([{"column": "salary", "outcome": "differs", "id": copy}])
+    );
+    assert_eq!(denied_on(&f, "salary").await, std::slice::from_ref(&a));
+}
+
+/// With a second mask on the older name, rewriting the copy would leave two
+/// that differ, which the profile refuses: the copy is left, said, and the
+/// change still goes through.
+#[tokio::test]
+async fn a_copy_beside_another_mask_is_not_rewritten() {
+    let Some(f) = setup().await else { return };
+    let token = admin_session(&f).await;
+    let [a, ..] = pay_and_users(&f).await;
+    let name = unique("beside");
+    let body = hash_on(&f, &name, "pay", &[&a]);
+    let path = made(&f, &token, "/perm/rules", body).await;
+    let second = hash_on(&f, &unique("second"), "salary", &[&a]);
+    made(&f, &token, "/perm/rules", second).await;
+    let change = Some(hash_on(&f, &name, "pay", &[]));
+    let out = done(&f, &token, "PATCH", &path, change).await;
+    assert_eq!(out["older_names"][0]["outcome"], "differs", "{out}");
 }
 
 #[tokio::test]
