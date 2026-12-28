@@ -180,7 +180,7 @@ fn columns(keys: impl Iterator<Item = (u32, u32, u32)>) -> Columns {
 /// The cells the copies of `formula`, written for `anchor`, point at from anywhere in `on`: per
 /// reference the smallest range around them all. `None` in a range: the whole sheet, where a
 /// reference leaves the sheet for some of the cells.
-fn reads(
+pub(crate) fn reads(
     formula: &str,
     anchor: (u32, u32),
     on: &CellRange,
@@ -235,12 +235,7 @@ impl SheetModel {
         if rules.is_empty() {
             return (Some(self), out);
         }
-        if self.cond.at != self.evaluations() {
-            self.cond = CondMemo {
-                at: self.evaluations(),
-                ..CondMemo::default()
-            };
-        }
+        self.fresh_memo();
         let why: Vec<Option<CondSkipReason>> = self.hidden_from(sheet, &rules, around);
         let width = area.c1 - area.c0 + 1;
         let size = ((area.r1 - area.r0 + 1) * width) as usize;
@@ -325,6 +320,31 @@ impl SheetModel {
         }
         out.skipped = skips(&rules, reasons);
         (back, out)
+    }
+
+    /// Forgets what was worked out from an earlier evaluation.
+    fn fresh_memo(&mut self) {
+        if self.cond.at != self.evaluations() {
+            self.cond = CondMemo {
+                at: self.evaluations(),
+                ..CondMemo::default()
+            };
+        }
+    }
+
+    /// The ids of the rules of sheet `tab` that may not run for this model's viewer: what they
+    /// read is masked for them, refused to them or not there.
+    pub fn hidden_rules(&mut self, tab: &str, around: &Around) -> BTreeSet<String> {
+        let found = self
+            .tab(tab)
+            .map(|t| (t.sheet, t.grid.cond_formats.clone()));
+        let Some((sheet, rules)) = found.filter(|(_, rules)| !rules.is_empty()) else {
+            return BTreeSet::new();
+        };
+        self.fresh_memo();
+        let why = self.hidden_from(sheet, &rules, around);
+        let hidden = rules.into_iter().zip(why).filter(|(_, why)| why.is_some());
+        hidden.map(|(rule, _)| rule.id).collect()
     }
 
     fn seen(&self, sheet: u32, r: u32, c: u32) -> Seen {

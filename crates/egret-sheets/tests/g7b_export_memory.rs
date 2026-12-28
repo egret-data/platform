@@ -84,7 +84,15 @@ fn two_hundred_thousand_styled_cells_and_ten_thousand_merges() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("o.xlsx");
     let (written, peak) = measured("export", || {
-        let s = StyledSheet::new(&g, |r, c| values.get(&(r, c)), None, 1_000_000);
+        let s = StyledSheet::new(
+            &g,
+            |r, c| values.get(&(r, c)),
+            None,
+            1_000_000,
+            "S",
+            &Default::default(),
+            &[],
+        );
         assert_eq!((s.cells.len(), s.merges.len()), (200_000, 10_000));
         write_styled_sheet(&path, "Big", &s, &AtomicBool::new(false))
             .unwrap()

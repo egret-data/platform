@@ -329,7 +329,7 @@ pub(crate) fn viz_http(e: VizError, labels: &Labels) -> ApiError<SheetsHttpError
             message: e.message(labels),
             fields: ids.clone(),
         }),
-        VizError::AggregateNotAllowed { .. } | VizError::SourceMissing => {
+        VizError::AggregateNotAllowed { .. } | VizError::SourceMissing | VizError::CellsGone => {
             domain(SheetsHttpError::Viz {
                 code: e.code(),
                 message: e.message(labels),
@@ -955,6 +955,9 @@ async fn run_range(
         ValidationError::new("viz.source.range", format!("the range cannot be read: {e}"))
     })?;
     let mut labels = Labels::new("chart", "", &[]);
+    if src.gone {
+        return Err(viz_http(VizError::CellsGone, &labels));
+    }
     let Some(sheet) = wb
         .doc
         .tabs

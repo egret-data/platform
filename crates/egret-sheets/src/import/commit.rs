@@ -265,6 +265,7 @@ pub fn preview(
         formats: parsed.formats.as_ref().map(|f| dto::ImportFormats {
             styled_cells: f.cells.len() as u64,
             merges: f.merges.len() as u64,
+            rules: super::formats::rules(f, &sheet.name).0.len() as u64,
         }),
         warnings: warnings_dto(&sheet.warnings),
         expires_at,

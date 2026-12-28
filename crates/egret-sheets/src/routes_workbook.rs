@@ -2644,7 +2644,55 @@ pub(crate) async fn tab_context(
         }
         None => describe(st, ctx, &src, &pins).await?,
     };
-    let source_sql = src.from_clause(&pins);
+    let lookup_pins = if pinned {
+        LookupPins::Session(&pins)
+    } else {
+        LookupPins::Current
+    };
+    let at = ReadAt {
+        pins: &pins,
+        lookup_pins,
+        now: calc::now_for(session.map(|_| as_of), as_of),
+    };
+    context_at(
+        st,
+        ctx,
+        wb.id,
+        &doc,
+        &tab,
+        src,
+        &columns,
+        at,
+        max_calc_columns,
+    )
+    .await
+}
+
+/// The data a [`TabContext`] reads.
+pub(crate) struct ReadAt<'a> {
+    pub pins: &'a BTreeMap<String, i64>,
+    pub lookup_pins: LookupPins<'a>,
+    /// `NOW()` of its calculated columns.
+    pub now: chrono::DateTime<chrono::Utc>,
+}
+
+/// Table `tab` of `doc` compiled for the caller at `at`. `columns` are what the caller sees of
+/// `src` there ([`describe`], which checks the snapshot).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn context_at(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    workbook: Uuid,
+    doc: &WorkbookDoc,
+    tab: &SheetTab,
+    src: ResolvedSource,
+    columns: &[egret_core::ColumnMeta],
+    at: ReadAt<'_>,
+    max_calc_columns: usize,
+) -> SheetsResult<TabContext> {
+    let viewer = ctx.principal.user_id.0;
+    let pins = at.pins;
+    let source_sql = src.from_clause(pins);
     // The same tie-breaker the window uses, so one index serves every route.
     let key = st
         .windows
@@ -2654,35 +2702,22 @@ pub(crate) async fn tab_context(
             src.database_id,
             ctx.principal.user_id,
             &source_sql,
-            &columns,
+            columns,
         )
         .await;
-    let lookup_pins = if pinned {
-        LookupPins::Session(&pins)
-    } else {
-        LookupPins::Current
-    };
-    let lookups = calc_lookups(st, ctx, &doc, &tab, false, lookup_pins).await;
-    let calc = calc_plan(
-        &tab,
-        &src,
-        &pins,
-        &columns,
-        &lookups,
-        calc::now_for(session.map(|_| as_of), as_of),
-        max_calc_columns,
-    );
-    let plan = tab::plan_tab(&tab, &calc, &columns, key.as_deref())?;
+    let lookups = calc_lookups(st, ctx, doc, tab, false, at.lookup_pins).await;
+    let calc = calc_plan(tab, &src, pins, columns, &lookups, at.now, max_calc_columns);
+    let plan = tab::plan_tab(tab, &calc, columns, key.as_deref())?;
     let index_key = tab::index_key(
         tab::IndexScope {
             workspace_id: ctx.workspace_id.0,
             database_id: src.database_id,
-            workbook_id: wb.id,
+            workbook_id: workbook,
             viewer,
         },
-        &tab,
+        tab,
         &source_sql,
-        &pins,
+        pins,
         &plan.resolved.keys,
         &calc.fingerprint,
         (st.windows.policy_clock)(),
@@ -2852,7 +2887,7 @@ pub(crate) async fn describe(
 
 /// [`describe`] with the engine's own error: for a caller that has to tell a missing table from
 /// an engine that is down. Its text never goes to a client.
-async fn describe_unscrubbed(
+pub(crate) async fn describe_unscrubbed(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     src: &ResolvedSource,

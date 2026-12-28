@@ -282,6 +282,10 @@ export function duplicateTab(doc: WorkbookDoc, key: string, content?: string | n
       return `o${n}`;
     };
     copy.objects = copy.objects.map(o => {
+      // A chart over the sheet's own cells reads the copy's, as the formulas on the copy do.
+      if (o.type === "chart" && "range" in o.viz.source && o.viz.source.range.tab === key) {
+        return { ...o, id: fresh(), viz: { ...o.viz, source: { range: { ...o.viz.source.range, tab: copy.key } } } };
+      }
       if (o.type !== "table") return { ...o, id: fresh() };
       const name = o.fill_sheet === true ? copy.name : uniqueTabName(o.name, names);
       names.push({ ...copy, name });
@@ -304,13 +308,13 @@ export function moveTab(doc: WorkbookDoc, key: string, toIndex: number): Workboo
 
 // ---- Pivot and chart tabs (S3 §5, §9) ----
 
-/** What a viz reads: a data tab or a table (by its id), a pivot, or the sheet of a range. */
+/** What a viz reads: a data tab or a table (by its id), a pivot, or the sheet of a range; nothing once the cells of its range are gone. */
 function vizSourceKey(viz: SheetTab["viz"]): string | null {
   const source = viz?.source;
   if (source === undefined) return null;
   if ("tab" in source) return source.tab;
   if ("pivot" in source) return source.pivot;
-  return source.range.tab;
+  return source.range.gone === true ? null : source.range.tab;
 }
 
 /**

@@ -110,6 +110,12 @@ impl TableWriter for CsvWriter {
         result
     }
 
+    fn cells(&mut self, rows: &[Vec<(Value, ColumnType)>]) -> Result<()> {
+        let width = self.types.as_ref().map(Vec::len);
+        let width = width.ok_or(WriteError::OutOfOrder("rows before header"))?;
+        self.write_records(rows.iter().map(|r| r.iter().map(|(v, ty)| (v, *ty))), width)
+    }
+
     fn rows_written(&self) -> u64 {
         self.rows
     }
@@ -135,40 +141,51 @@ impl TableWriter for CsvWriter {
 
 impl CsvWriter {
     fn write_rows(&mut self, types: &[ColumnType], rows: &[Vec<Value>]) -> Result<()> {
+        // A row with too many cells is refused by its length, not cut to the types.
+        if let Some(i) = rows.iter().position(|r| r.len() > types.len()) {
+            self.write_rows(types, &rows[..i])?;
+            return Err(WriteError::RowTooWide {
+                row: self.rows + 1,
+                cells: rows[i].len(),
+                columns: types.len(),
+            });
+        }
+        let typed = rows.iter().map(|r| r.iter().zip(types.iter().copied()));
+        self.write_records(typed, types.len())
+    }
+
+    /// Rows of at most `width` cells, a short one padded with empty cells.
+    fn write_records<'v, R>(&mut self, rows: impl Iterator<Item = R>, width: usize) -> Result<()>
+    where
+        R: Iterator<Item = (&'v Value, ColumnType)>,
+    {
         let mut record = std::mem::take(&mut self.record);
         let out = self
             .out
             .as_mut()
             .ok_or(WriteError::OutOfOrder("rows after finish"))?;
         for row in rows {
-            if row.len() > types.len() {
-                return Err(WriteError::RowTooWide {
-                    row: self.rows + 1,
-                    cells: row.len(),
-                    columns: types.len(),
-                });
-            }
             record.clear();
-            for (i, ty) in types.iter().enumerate() {
-                let cell = match row.get(i).map(|v| classify(v, *ty)) {
-                    None | Some(CellValue::Empty) => String::new(),
-                    Some(CellValue::NotANumber) => {
-                        self.counts.not_a_number += 1;
-                        String::new()
-                    }
-                    Some(CellValue::Number(t, _)) | Some(CellValue::LongNumber(t)) => {
-                        t.into_owned()
-                    }
-                    Some(CellValue::Bool(b)) => b.to_string(),
-                    Some(CellValue::Date(t, _)) | Some(CellValue::DateTime(t, _)) => t.to_string(),
-                    Some(CellValue::Text(t)) => guarded(t).into_owned(),
-                };
-                record.push(cell);
-            }
+            record.extend(row.map(|(v, ty)| text_of(v, ty, &mut self.counts)));
+            record.resize(width, String::new());
             out.write_record(&record).map_err(csv_err)?;
             self.rows += 1;
         }
         self.record = record;
         Ok(())
+    }
+}
+
+fn text_of(v: &Value, ty: ColumnType, counts: &mut Counts) -> String {
+    match classify(v, ty) {
+        CellValue::Empty => String::new(),
+        CellValue::NotANumber => {
+            counts.not_a_number += 1;
+            String::new()
+        }
+        CellValue::Number(t, _) | CellValue::LongNumber(t) => t.into_owned(),
+        CellValue::Bool(b) => b.to_string(),
+        CellValue::Date(t, _) | CellValue::DateTime(t, _) => t.to_string(),
+        CellValue::Text(t) => guarded(t).into_owned(),
     }
 }

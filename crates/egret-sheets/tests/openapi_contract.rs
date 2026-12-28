@@ -975,7 +975,7 @@ fn s3_schemas_carry_exactly_the_spec_fields() {
     let doc = doc();
     for (name, fields) in [
         ("SheetViz", &["filters", "params", "source", "viz_type"][..]),
-        ("RangeSource", &["headers", "range", "tab"]),
+        ("RangeSource", &["gone", "headers", "range", "tab"]),
         ("VizRunRequest", &["draft", "session"]),
         ("VizColumn", &["name", "type"]),
         ("VizWarning", &["code", "count", "field", "message"]),
@@ -1005,8 +1005,11 @@ fn s3_schemas_carry_exactly_the_spec_fields() {
     let mut codes = enum_values(schema(&doc, "VizWarningCode"));
     codes.sort();
     assert_eq!(codes, ["calc_errors", "masked", "too_many_rows"]);
-    // `headers` defaults to true, so a client may leave it out.
-    assert!(!required_names(schema(&doc, "RangeSource")).contains(&"headers".to_string()));
+    // `headers` defaults to true and `gone` to false, so a client may leave them out.
+    assert_eq!(
+        required_names(schema(&doc, "RangeSource")),
+        ["range", "tab"]
+    );
 }
 
 #[test]
@@ -1389,7 +1392,7 @@ fn s4_schemas_carry_exactly_the_spec_fields() {
                 "tab_name",
             ],
         ),
-        ("ImportFormats", &["merges", "styled_cells"]),
+        ("ImportFormats", &["merges", "rules", "styled_cells"]),
         ("ExportWarning", &["code", "count", "message"]),
         ("ImportCommitColumn", &["index", "name", "type"]),
         (

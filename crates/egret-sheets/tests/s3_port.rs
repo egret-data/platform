@@ -1783,3 +1783,103 @@ async fn a_card_survives_every_move_of_its_chart() {
         same("back home").await;
     }
 }
+
+/// The cells of a range chart move, go and come back: its tile shows the same rows, says that the
+/// source is gone, and shows them again.
+#[tokio::test]
+async fn a_card_follows_the_cells_of_its_chart() {
+    let f = fixture().await;
+    let wb = f.standard().await;
+    let sheet = |key: &str, objects: Value| {
+        json!({ "key": key, "name": key, "kind": "sheet", "columns": [], "order": [],
+                "frozen": { "columns": 0 }, "sort": [], "filters": [], "objects": objects })
+    };
+    let cells = json!({ "range": { "tab": "data", "headers": true,
+                                   "range": { "r0": 0, "c0": 0, "r1": 2, "c1": 1 } } });
+    let chart = json!({ "type": "chart", "id": "r1", "name": "Cells",
+        "anchor": { "r": 0, "c": 0 }, "px": { "w": 480, "h": 300 }, "fill_sheet": true,
+        "home": { "tab": "data", "anchor": { "r": 9, "c": 9 } },
+        "viz": viz_json(cells, "bar", spec(json!(["sum:amount"]), json!(["name"])), json!([])) });
+    let doc = json!({ "schema": 2, "active_tab": "data",
+                      "tabs": [sheet("data", json!([])), sheet("own", json!([chart]))] });
+    sqlx::query("UPDATE sheets.workbook_versions SET doc = $2 WHERE workbook_id = $1")
+        .bind(wb)
+        .bind(&doc)
+        .execute(&f.db.pool)
+        .await
+        .expect("write the document");
+    let cells = |ops: Value| json!({ "ops": ops });
+    let path = "/tabs/data/cells";
+    let typed = json!([{ "op": "set_range", "r": 0, "c": 0,
+        "inputs": [["name", "amount"], ["a", "1"], ["b", "2"]] }]);
+    write(&f, "POST", wb, path, cells(typed)).await;
+    let rows = async |when: &str| {
+        let (s, v) = f.tile(wb, "r1", &f.a_tok).await;
+        assert_eq!(s, StatusCode::OK, "{when}: {v}");
+        v["rows"].clone()
+    };
+    let start = rows("at the start").await;
+    assert_eq!(start.as_array().unwrap().len(), 2, "{start}");
+
+    let insert = json!([{ "op": "insert_rows", "at": 0, "count": 3 }]);
+    write(&f, "POST", wb, path, cells(insert)).await;
+    assert_eq!(rows("below new rows").await, start);
+
+    // The sheet under another name: the chart holds its key.
+    let read = async || {
+        f.req("GET", &f.slug, &format!("/{wb}"), &f.owner_tok, None)
+            .await
+            .1["doc"]
+            .clone()
+    };
+    let mut doc = read().await;
+    doc["tabs"][0]["name"] = json!("Numbers");
+    write(&f, "PUT", wb, "", json!({ "doc": doc })).await;
+    let insert = json!([{ "op": "insert_cols", "at": 0, "count": 1 }]);
+    write(&f, "POST", wb, path, cells(insert)).await;
+    assert_eq!(rows("in a renamed sheet").await, start);
+
+    // Cut and pasted elsewhere, back and forth. Whoever has the workbook open is told to read the
+    // document again when the chart reads other cells now, and only then.
+    let revs = async || {
+        sqlx::query_as::<_, (i64, i64)>("SELECT rev, doc_rev FROM sheets.workbooks WHERE id = $1")
+            .bind(wb)
+            .fetch_one(&f.db.pool)
+            .await
+            .unwrap()
+    };
+    let cut = |r0: u32, c0: u32, r: u32, c: u32| {
+        json!([{ "op": "move", "dst": { "r": r, "c": c }, "src": { "tab": "data",
+            "range": { "r0": r0, "c0": c0, "r1": r0 + 2, "c1": c0 + 1 } } }])
+    };
+    write(&f, "POST", wb, path, cells(cut(3, 1, 20, 4))).await;
+    assert_eq!(rows("after a cut").await, start);
+    let (rev, doc_rev) = revs().await;
+    assert_eq!(rev, doc_rev);
+    write(&f, "POST", wb, path, cells(cut(50, 0, 60, 0))).await;
+    assert_eq!(revs().await, (rev + 1, doc_rev));
+    write(&f, "POST", wb, path, cells(cut(20, 4, 3, 1))).await;
+
+    let all = json!([{ "op": "delete_rows", "at": 3, "count": 3 }]);
+    write(&f, "POST", wb, path, cells(all)).await;
+    let (s, v) = f.tile(wb, "r1", &f.a_tok).await;
+    assert_eq!(s, StatusCode::IM_A_TEAPOT, "{v}");
+    assert_eq!(
+        v["msg"],
+        "The cells this chart uses were deleted. Pick another source."
+    );
+    let session = f.session(wb, "data", &f.owner_tok).await;
+    let (s, v) = f.run_saved(wb, "r1", &f.owner_tok, &session).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["code"], "viz_source_missing", "{v}");
+
+    // The workbook still saves, also without the sheet the cells were on; other fields of the
+    // source are still checked.
+    let kept = read().await;
+    let mut doc = kept.clone();
+    doc["tabs"].as_array_mut().unwrap().remove(0);
+    doc["active_tab"] = json!("own");
+    write(&f, "PUT", wb, "", json!({ "doc": doc })).await;
+    let (s, v) = f.tile(wb, "r1", &f.a_tok).await;
+    assert_eq!(s, StatusCode::IM_A_TEAPOT, "{v}");
+}

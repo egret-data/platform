@@ -42,6 +42,8 @@ pub struct StreamCall {
     pub max_rows: usize,
 }
 
+type Rows = Vec<Vec<Value>>;
+
 pub struct ExportEngine {
     pub calls: Mutex<Vec<StreamCall>>,
     pub executes: Mutex<Vec<(Uuid, String)>>,
@@ -62,6 +64,14 @@ pub struct ExportEngine {
     /// The stream fails with this engine error after its first batch.
     pub fail_with: Mutex<Option<String>>,
     pub snap: AtomicI64,
+    /// Rows of the tables whose statement contains the text, before `rows_for`: for one person,
+    /// or with `None` for everyone else.
+    pub rows_of: Mutex<Vec<(String, Option<Uuid>, Rows)>>,
+    /// Statements with one of these texts are refused to the person when they are read (the
+    /// describe works), or with `true` already when they are described.
+    pub refused: Mutex<Vec<(String, Uuid, bool)>>,
+    /// `stall` and `fail_with` only for statements with this text.
+    pub only: Mutex<Option<String>>,
 }
 
 impl ExportEngine {
@@ -84,7 +94,37 @@ impl ExportEngine {
             dropped_early: Arc::new(AtomicUsize::new(0)),
             fail_with: Mutex::new(None),
             snap: AtomicI64::new(7),
+            rows_of: Mutex::new(Vec::new()),
+            refused: Mutex::new(Vec::new()),
+            only: Mutex::new(None),
         }
+    }
+
+    pub fn set_rows_of(&self, table: &str, who: Option<Uuid>, rows: Vec<Vec<Value>>) {
+        let mut all = self.rows_of.lock().unwrap();
+        all.retain(|(t, w, _)| (t.as_str(), *w) != (table, who));
+        all.push((table.into(), who, rows));
+    }
+
+    fn rows_in(&self, who: Uuid, sql: &str) -> Vec<Vec<Value>> {
+        let all = self.rows_of.lock().unwrap();
+        let of = |w: Option<Uuid>| {
+            all.iter()
+                .find(|(t, x, _)| *x == w && sql.contains(t.as_str()))
+        };
+        match of(Some(who)).or_else(|| of(None)) {
+            Some((_, _, rows)) => rows.clone(),
+            None => {
+                drop(all);
+                self.rows(who)
+            }
+        }
+    }
+
+    fn is_refused(&self, who: Uuid, sql: &str, describe: bool) -> bool {
+        let all = self.refused.lock().unwrap();
+        all.iter()
+            .any(|(t, w, early)| *w == who && sql.contains(t.as_str()) && (*early || !describe))
     }
 
     pub fn set_rows(&self, who: Uuid, rows: Vec<Vec<Value>>) {
@@ -178,9 +218,12 @@ impl QueryExecPort for ExportEngine {
         &self,
         _ws: Uuid,
         _database_id: Uuid,
-        _principal: UserId,
-        _sql: &str,
+        principal: UserId,
+        sql: &str,
     ) -> Result<Vec<ColumnMeta>, Error> {
+        if self.is_refused(principal.0, sql, true) {
+            return Err(Error::Forbidden);
+        }
         Ok(self.columns.lock().unwrap().clone())
     }
 
@@ -258,8 +301,11 @@ impl QueryExecPort for ExportEngine {
             params: params.to_vec(),
             max_rows: limits.max_rows,
         });
+        if self.is_refused(principal.0, sql, false) {
+            return Err(Error::Forbidden);
+        }
         self.started.fetch_add(1, Ordering::SeqCst);
-        let all = apply_offset_limit(sql, self.rows(principal.0));
+        let all = apply_offset_limit(sql, self.rows_in(principal.0, sql));
         let truncated = Truncation::new();
         if all.len() > limits.max_rows {
             truncated.mark();
@@ -267,8 +313,10 @@ impl QueryExecPort for ExportEngine {
         let rows: Vec<Vec<Value>> = all.into_iter().take(limits.max_rows).collect();
         let batch = self.batch.load(Ordering::SeqCst).max(1);
         let batches: Vec<Vec<Vec<Value>>> = rows.chunks(batch).map(|c| c.to_vec()).collect();
-        let stall = self.stall.load(Ordering::SeqCst);
-        let fail = self.fail_with.lock().unwrap().clone();
+        let hit = |t: &String| sql.contains(t.as_str());
+        let mine = self.only.lock().unwrap().as_ref().is_none_or(hit);
+        let stall = self.stall.load(Ordering::SeqCst) && mine;
+        let fail = self.fail_with.lock().unwrap().clone().filter(|_| mine);
         let probe = DropProbe {
             done: false,
             counter: self.dropped_early.clone(),
@@ -307,7 +355,7 @@ impl QueryExecPort for ExportEngine {
         })
     }
 
-    /// The columns never change here.
+    /// The columns never change here. Only snapshots below 1,000 are known.
     async fn schema_log_as_service(
         &self,
         _: Uuid,
@@ -782,6 +830,57 @@ impl Fixture {
         id
     }
 
+    /// A connected table object over `sales.<table>` of `size` (rows, columns) at `at`.
+    pub fn table_object(
+        &self,
+        id: &str,
+        name: &str,
+        table: &str,
+        at: (u32, u32),
+        size: (u32, u32),
+    ) -> Value {
+        let mut source = self.source();
+        source["table"] = json!(table);
+        json!({ "type": "table", "id": id, "name": name, "anchor": { "r": at.0, "c": at.1 },
+                "size": { "rows": size.0, "cols": size.1 }, "source": source })
+    }
+
+    /// Workbook "Sales" with one sheet `s1` named "Report": the typed `cells`, then `objects`.
+    pub async fn sheet_with(&self, cells: &[(u32, u32, &str)], objects: Vec<Value>) -> Uuid {
+        let wb = self
+            .workbook("Sales", vec![Self::sheet_tab("s1", "Report")])
+            .await;
+        if !cells.is_empty() {
+            let set =
+                |(r, c, v): &(u32, u32, &str)| json!({ "op": "set", "r": r, "c": c, "input": v });
+            self.ops(wb, "s1", cells.iter().map(set).collect()).await;
+        }
+        self.store_objects(wb, objects).await;
+        wb
+    }
+
+    /// Put `objects` on the first sheet of the stored document, at schema 2.
+    pub async fn store_objects(&self, wb: Uuid, objects: Vec<Value>) {
+        sqlx::query(
+            "UPDATE sheets.workbook_versions \
+             SET doc = jsonb_set(jsonb_set(doc, '{schema}', '2'), '{tabs,0,objects}', $2) \
+             WHERE workbook_id = $1 AND version = (SELECT version FROM sheets.workbooks WHERE id = $1)",
+        )
+        .bind(wb)
+        .bind(json!(objects))
+        .execute(&self.db.pool)
+        .await
+        .expect("store objects");
+    }
+
+    /// The finished export of sheet `s1` (`body` as the route takes it), and its file.
+    pub async fn exported(&self, wb: Uuid, tok: &str, body: Value) -> (Value, Vec<u8>) {
+        let id = self.start_ok(wb, "s1", tok, body).await;
+        let done = self.wait(wb, id, tok).await;
+        assert_eq!(done["state"], "done", "{done}");
+        (done, self.file(wb, id, tok).await.bytes)
+    }
+
     pub async fn etag(&self, wb: Uuid) -> String {
         let r = self
             .call("GET", &format!("/{wb}"), &self.owner_tok, None)
@@ -930,4 +1029,53 @@ pub fn xlsx_rows(bytes: &[u8]) -> Vec<Vec<String>> {
         .rows()
         .map(|r| r.iter().map(|c| c.to_string()).collect())
         .collect()
+}
+
+/// The worksheets of an XLSX file in order, each with its cells from A1 on, as text.
+pub fn xlsx_sheets(bytes: &[u8]) -> Vec<(String, Vec<Vec<String>>)> {
+    use calamine::{Reader, Xlsx};
+    let mut book: Xlsx<_> = Xlsx::new(std::io::Cursor::new(bytes.to_vec())).expect("xlsx");
+    let names = book.sheet_names().to_vec();
+    let mut out = Vec::new();
+    for name in names {
+        let range = book.worksheet_range(&name).expect("sheet");
+        let Some((rows, cols)) = range.end() else {
+            out.push((name, Vec::new()));
+            continue;
+        };
+        let text = |r, c| {
+            range
+                .get_value((r, c))
+                .map_or(String::new(), |v| v.to_string())
+        };
+        let row = |r| (0..=cols).map(|c| text(r, c)).collect();
+        out.push((name, (0..=rows).map(row).collect()));
+    }
+    out
+}
+
+/// Every part of an XLSX file as text, for what must be nowhere in it.
+pub fn xlsx_text(bytes: &[u8]) -> String {
+    use std::io::Read;
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("zip");
+    let mut out = String::new();
+    for i in 0..zip.len() {
+        let mut part = String::new();
+        zip.by_index(i).unwrap().read_to_string(&mut part).unwrap();
+        out.push_str(&part);
+    }
+    out
+}
+
+/// `code: message` of every notice of a job.
+pub fn notices(job: &Value) -> Vec<String> {
+    let list = job["warnings"].as_array().cloned().unwrap_or_default();
+    let text = |w: &Value| {
+        format!(
+            "{}: {}",
+            w["code"].as_str().unwrap(),
+            w["message"].as_str().unwrap()
+        )
+    };
+    list.iter().map(text).collect()
 }

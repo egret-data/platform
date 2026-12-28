@@ -372,6 +372,8 @@ pub(crate) struct LiftPins {
     pub pins: BTreeMap<String, i64>,
     /// The data tabs `pins` read at other data than the refresh point's.
     pub warned: Vec<WarnedTab>,
+    /// Their table keys ([`ResolvedSource::pin_key`]).
+    pub moved: BTreeSet<String>,
 }
 
 /// A data tab not read at the refresh point, and what its own open says about it.
@@ -401,32 +403,49 @@ pub(crate) async fn read_pins(
     wb: &Workbook,
     session: Option<BTreeMap<String, i64>>,
 ) -> SheetsResult<BTreeMap<String, i64>> {
+    Ok(read_pins_told(st, ctx, wb, session).await?.0)
+}
+
+/// [`read_pins`], and the keys of the tables that are read at later data than the session's or the
+/// refresh point's because the viewer cannot have those any more.
+pub(crate) async fn read_pins_told(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    session: Option<BTreeMap<String, i64>>,
+) -> SheetsResult<(BTreeMap<String, i64>, BTreeSet<String>)> {
     if crate::doc::data_sources(&wb.doc).is_empty() {
-        return Ok(session.unwrap_or_default());
+        return Ok((session.unwrap_or_default(), BTreeSet::new()));
     }
+    let mut moved = BTreeSet::new();
     let session = match session {
         Some(mut held) => {
+            let before = held.clone();
             let_go(st, ctx, wb, &mut held).await;
+            let gone = before.into_keys().filter(|k| !held.contains_key(k));
+            moved.extend(gone);
             Some(held)
         }
         None => None,
     };
     let at = open_at(st, wb.id, false).await?;
     let Some(point) = &at.point else {
-        return Ok(session.unwrap_or_default());
+        return Ok((session.unwrap_or_default(), moved));
     };
     let Some(mut held) = session else {
-        return Ok(lift_pins(st, ctx, wb, &Reads::new(at)).await?.pins);
+        let found = lift_pins(st, ctx, wb, &Reads::new(at)).await?;
+        return Ok((found.pins, found.moved));
     };
     let missing = |key: &str| point.pins.contains_key(key) && !held.contains_key(key);
     if !point.pins.keys().any(|k| missing(k)) {
-        return Ok(held);
+        return Ok((held, moved));
     }
     let point = point.pins.clone();
     let missing = |key: &str| point.contains_key(key) && !held.contains_key(key);
     let found = pins_for(st, ctx, wb, &Reads::new(at), missing).await?;
     held.extend(found.pins);
-    Ok(held)
+    moved.extend(found.moved);
+    Ok((held, moved))
 }
 
 /// Takes out of `held` the tables the viewer may no longer read at the session's snapshot
@@ -464,14 +483,15 @@ async fn pins_for(
         let Ok(resolved) = source::resolve(&st.db, &*st.pdp, ctx, src).await else {
             continue;
         };
-        if !resolved.pin_key().is_some_and(|k| wanted(&k)) {
+        let Some(key) = resolved.pin_key().filter(|k| wanted(k)) else {
             continue;
-        }
+        };
         match reads.primary(st, ctx, &resolved).await {
             Ok(chosen) => {
                 let warnings: Vec<TabWarning> =
                     chosen.warnings.into_iter().filter(about_point).collect();
                 if !warnings.is_empty() {
+                    out.moved.insert(key);
                     out.warned.push(WarnedTab {
                         name: t.name.clone(),
                         warnings,
@@ -484,7 +504,11 @@ async fn pins_for(
             // so does one the viewer may not read there; the lift still runs as the viewer.
             Err(_) => {
                 let mut held: BTreeMap<_, _> = reads.at.held(&resolved).into_iter().collect();
+                let had = !held.is_empty();
                 crate::pin_guard::keep(st, ctx, &resolved, &mut held).await;
+                if had && held.is_empty() {
+                    out.moved.insert(key);
+                }
                 out.pins.extend(held);
             }
         }

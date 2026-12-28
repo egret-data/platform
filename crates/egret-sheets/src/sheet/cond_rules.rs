@@ -594,7 +594,7 @@ fn spread(lo: u32, hi: u32) -> impl Iterator<Item = u32> {
     })
 }
 
-pub(super) fn offset(formula: &str, from: (u32, u32), to: (u32, u32)) -> String {
+pub(crate) fn offset(formula: &str, from: (u32, u32), to: (u32, u32)) -> String {
     let edit = Edit::Offset {
         dr: i64::from(to.0) - i64::from(from.0),
         dc: i64::from(to.1) - i64::from(from.1),

@@ -28840,7 +28840,7 @@
           "sheets"
         ],
         "summary": "Export a tab as CSV or XLSX",
-        "description": "Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. An XLSX of a sheet tab keeps its formats, merged cells and sizes, and every cell stays at its own address, in a selection too; a CSV holds values only. A pivot in the sheet is written as the caller sees it; one without a result leaves its error in the file and a `pivot_without_result` warning on the job. The rows of a connected table on the sheet are not in the file, which a `table_not_exported` warning says; export the table by its own id. Pivot and chart tabs export their flat result and offer no `selection`.",
+        "description": "Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. An XLSX of a sheet tab keeps its formats, merged cells, sizes and conditional formatting rules (alternating colours as fills), and every cell stays at its own address, in a selection too; a CSV holds values only. A pivot in the sheet is written as the caller sees it; one without a result leaves its error in the file and a `pivot_without_result` warning on the job. A connected table on the sheet is read as the caller, at the data the sheet's formulas use. An XLSX shows it in its place, and one that is longer or wider than its place has a worksheet with all its rows; `export_max_rows` counts the rows of the sheet and of its tables together. A CSV has it in place too, and one table that is longer runs on below its place when nothing stands there; otherwise the file has its first rows and a `table_rows_not_exported` warning. A table the caller may not read leaves only its name and a `table_not_exported` warning; `table_latest_data` names one read at later data than the session's. Pivot and chart tabs export their flat result and offer no `selection`.",
         "operationId": "start_export",
         "parameters": [
           {
@@ -112114,7 +112114,9 @@
           "rules_not_exported",
           "formats_not_in_csv",
           "pivot_without_result",
-          "table_not_exported"
+          "table_not_exported",
+          "table_latest_data",
+          "table_rows_not_exported"
         ]
       },
       "ExtractBlock": {
@@ -114450,7 +114452,8 @@
         "description": "The formats an XLSX worksheet brings when imported with `keep_formats` (G7b).",
         "required": [
           "styled_cells",
-          "merges"
+          "merges",
+          "rules"
         ],
         "properties": {
           "styled_cells": {
@@ -114463,6 +114466,12 @@
             "type": "integer",
             "format": "int64",
             "description": "Merged areas.",
+            "minimum": 0
+          },
+          "rules": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Conditional formatting rules that are kept.",
             "minimum": 0
           }
         }
@@ -120190,6 +120199,10 @@
             "type": "boolean",
             "description": "The first row holds the headers. Defaults to `true`.",
             "default": true
+          },
+          "gone": {
+            "type": "boolean",
+            "description": "The cells were deleted, or others were pasted over all of them: what a formula shows as\n`#REF!`. `tab` and `range` say where they were; a run answers 400 `viz_source_missing`\nuntil another source is picked. Set by the server; left out when `false`."
           }
         }
       },

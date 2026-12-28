@@ -17,4 +17,6 @@ export const ExportWarningCode = {
   formats_not_in_csv: 'formats_not_in_csv',
   pivot_without_result: 'pivot_without_result',
   table_not_exported: 'table_not_exported',
+  table_latest_data: 'table_latest_data',
+  table_rows_not_exported: 'table_rows_not_exported',
 } as const;
