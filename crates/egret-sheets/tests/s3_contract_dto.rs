@@ -37,6 +37,7 @@ fn every_viz_source_form_round_trips_from_a_hand_written_literal() {
                 c1: 3
             },
             headers: false,
+            gone: false,
         })
     );
 }

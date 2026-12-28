@@ -16,4 +16,10 @@ export interface RangeSource {
   range: CellRange;
   /** The first row holds the headers. Defaults to `true`. */
   headers?: boolean;
+  /**
+     * The cells were deleted, or others were pasted over all of them: what a formula shows as
+     * `#REF!`. `tab` and `range` say where they were; a run answers 400 `viz_source_missing`
+     * until another source is picked. Set by the server; left out when `false`.
+     */
+  gone?: boolean;
 }

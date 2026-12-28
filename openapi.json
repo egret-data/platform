@@ -120190,6 +120190,10 @@
             "type": "boolean",
             "description": "The first row holds the headers. Defaults to `true`.",
             "default": true
+          },
+          "gone": {
+            "type": "boolean",
+            "description": "The cells were deleted, or others were pasted over all of them: what a formula shows as\n`#REF!`. `tab` and `range` say where they were; a run answers 400 `viz_source_missing`\nuntil another source is picked. Set by the server; left out when `false`."
           }
         }
       },

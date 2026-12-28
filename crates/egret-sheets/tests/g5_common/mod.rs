@@ -10,9 +10,9 @@ use egret_sheets::sheet::pivot_ops::Pivots;
 use egret_sheets::CellOp;
 use serde_json::{json, Value};
 
+/// Over a table, so that no edit of the cells reaches it (`g5_chart_range.rs` has those).
 pub fn viz() -> Value {
-    json!({ "source": { "range": { "tab": "s1", "headers": true,
-                                   "range": { "r0": 0, "c0": 0, "r1": 2, "c1": 1 } } },
+    json!({ "source": { "tab": "orders" },
             "viz_type": "bar", "filters": [],
             "params": { "version": 2, "settings": {}, "spec": {
                 "metrics": [], "dimensions": [], "columns": [], "filters": [], "orderby": [],

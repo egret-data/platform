@@ -39,6 +39,7 @@ fn src(r0: u32, c0: u32, r1: u32, c1: u32, headers: bool) -> RangeSource {
         tab: "s1".into(),
         range: CellRange { r0, c0, r1, c1 },
         headers,
+        gone: false,
     }
 }
 

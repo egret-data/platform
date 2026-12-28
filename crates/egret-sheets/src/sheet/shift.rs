@@ -416,6 +416,38 @@ fn inside(p: &Pt, form: Form, rect: &CellRange) -> bool {
     form != Form::Cols && form != Form::Rows && rows && cols
 }
 
+/// Where the cells `range` of tab `tab` are after `edit`, by the rules of a formula over them:
+/// their tab and range, or `None` where the formula shows `#REF!`. `tab` is named as in `edit`.
+pub(super) fn follow(tab: &str, range: &CellRange, edit: &Edit<'_>) -> Option<(String, CellRange)> {
+    let end = |r: u32, c: u32| Pt {
+        row: i64::from(r) + 1,
+        col: i64::from(c) + 1,
+        abs_row: true,
+        abs_col: true,
+    };
+    let area = Ref {
+        sheet: None,
+        form: Form::Area,
+        a: end(range.r0, range.c0),
+        b: end(range.r1, range.c1),
+        len: 0,
+    };
+    match transform(&area, tab, edit) {
+        Outcome::Same => Some((tab.to_string(), *range)),
+        Outcome::Changed { a, b, sheet } => {
+            let line = |v: i64| u32::try_from(v - 1).ok();
+            let range = CellRange {
+                r0: line(a.row)?,
+                c0: line(a.col)?,
+                r1: line(b.row)?,
+                c1: line(b.col)?,
+            };
+            Some((sheet.flatten().unwrap_or_else(|| tab.to_string()), range))
+        }
+        Outcome::RefError => None,
+    }
+}
+
 fn transform(r: &Ref, here: &str, edit: &Edit<'_>) -> Outcome {
     let tab = r.sheet.as_deref().unwrap_or(here);
     let (mut a, mut b) = (r.a, r.b);
