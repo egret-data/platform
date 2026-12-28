@@ -5,8 +5,10 @@
 //! with one editor at a time and nothing here has an effect.
 
 pub mod dto;
+pub mod position;
 pub mod routes;
 pub mod steps;
+pub mod transform;
 
 use egret_core::ids::WorkspaceId;
 
