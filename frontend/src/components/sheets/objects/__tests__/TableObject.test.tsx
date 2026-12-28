@@ -494,3 +494,25 @@ describe("TableObject: control, focus and zoom", () => {
     expect(document.querySelector<HTMLElement>("[data-name='table-caption']")!.style.fontSize).toBe(font);
   });
 });
+
+describe("TableObject: what screen readers read of the cells", () => {
+  // Only a grid that has a size writes them.
+  beforeEach(() => void Object.defineProperties(HTMLElement.prototype, { clientWidth: { configurable: true, value: 300 }, clientHeight: { configurable: true, value: 230 } }));
+  afterEach(() => ["clientWidth", "clientHeight"].forEach(side => Reflect.deleteProperty(HTMLElement.prototype, side)));
+
+  it("rows that come after the grid was drawn are in its cells without another drawing", async () => {
+    let answer!: () => void;
+    server.total = 1000;
+    // The total is known and drawn; only then do the rows come.
+    const view = mount();
+    await waitFor(() => expect(text(0, 0)).toMatch(/\d/));
+    const cell = () => document.querySelector('[role="gridcell"][aria-colindex="1"]')?.textContent;
+    await waitFor(() => expect(cell()).toMatch(/\d/));
+    server.windowReplyDelay = () => new Promise<void>(resolve => (answer = resolve));
+    view.update({ table: table({ sort: [{ column: "order_id", dir: "desc" }] }) });
+    await waitFor(() => expect(answer).toBeDefined());
+    await waitFor(() => expect(cell()).toBe(""));
+    await act(async () => answer());
+    await waitFor(() => expect(cell()).toMatch(/\d/));
+  });
+});

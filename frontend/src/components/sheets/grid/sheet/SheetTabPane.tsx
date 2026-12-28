@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "@/api/client";
 import { sheetsOpenTab, sheetsReadCells } from "@/api/generated/sheets/sheets";
-import type { ObjectHeader, SheetObject, SheetSnapshot, TabWarning } from "@/api/generated/model";
+import type { ExportFormat, ObjectHeader, SheetObject, SheetSnapshot, TabWarning } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { FormulaCheckFn, FunctionDoc } from "../../formula/types";
@@ -91,6 +91,8 @@ export interface SheetTabPaneProps {
   onChangePivot?: PivotHostOptions["onChange"];
   onPivotTable?: (id: string) => void;
   onDeleteTable?: (id: string) => void;
+  /** Exports the rows of a table of this sheet to a file. */
+  onDownloadTable?: (id: string, format: ExportFormat) => void;
   /** Pivots and charts are only read here (`useViewOnly`). */
   viewOnly?: boolean;
   /** Ctrl+G in a table. */
@@ -219,7 +221,7 @@ function SheetTabSession(props: SheetTabPaneProps) {
   );
 }
 
-function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onObjects, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, objects = NO_OBJECTS, enterTable, onTableEntered, onFillTable, onChangeTable, onTableOptions, liveTables, drill, onChangePivot, onPivotTable, onDeleteTable, viewOnly = false, onGoToRow, readAgain, steps, onUndo, onRedo, canExport = false, tabNames, tabKeys, namedTables, namedCharts, onJumpTab, jumpRequest, commentMarks, onAddComment, opened, onReopen, onSwapped, onLost, workbookPivots = false, charts }: SheetTabPaneProps & { opened: Opened; onReopen: () => Promise<void>; onSwapped: () => void; onLost: () => void }) {
+function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onObjects, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, objects = NO_OBJECTS, enterTable, onTableEntered, onFillTable, onChangeTable, onTableOptions, liveTables, drill, onChangePivot, onPivotTable, onDeleteTable, onDownloadTable, viewOnly = false, onGoToRow, readAgain, steps, onUndo, onRedo, canExport = false, tabNames, tabKeys, namedTables, namedCharts, onJumpTab, jumpRequest, commentMarks, onAddComment, opened, onReopen, onSwapped, onLost, workbookPivots = false, charts }: SheetTabPaneProps & { opened: Opened; onReopen: () => Promise<void>; onSwapped: () => void; onLost: () => void }) {
   const session = useRef(opened.session);
   const reopenOps = useRef(onReopen);
   const source = useMemo(
@@ -306,7 +308,7 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     take(120);
   }, [here, wanted]);
   const moveTable = useMoveTable({ tables, selectedId, canWrite, narrow, change, onApi });
-  const extract = useExtractHost({ ws, workbookId, tab, objects, selectedId, links, canWrite, canExport, once: ops.once, onMove: moveTable.open, onFill: onFillTable, onOptions: onTableOptions, onPivot: onPivotTable, onDelete: onDeleteTable, onApi: moveTable.onApi, onRange });
+  const extract = useExtractHost({ ws, workbookId, tab, objects, selectedId, links, canWrite, canExport, once: ops.once, onMove: moveTable.open, onFill: onFillTable, onOptions: onTableOptions, onPivot: onPivotTable, onDelete: onDeleteTable, onDownload: onDownloadTable, onApi: moveTable.onApi, onRange });
   const pivotHost = usePivotHost({ ws, workbookId, source, objects, headers: opened.headers, selectedId, session: sessionNow, reopen, drill, calculating: pivots.running, onChange: onChangePivot, onApi: extract.onApi, onRange: extract.onRange });
   return (
     <>

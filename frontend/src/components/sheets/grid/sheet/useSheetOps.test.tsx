@@ -500,3 +500,74 @@ describe("useSheetOps: S4 edges", () => {
     expect(hook.result.current.canRedo).toBe(true);
   });
 });
+
+describe("useSheetOps: Undo before the server has answered", () => {
+  it("of the very first change waits for the answer and then takes it back", async () => {
+    const { hook } = setup();
+    act(() => void hook.result.current.submit([set(0, 0, "x")]));
+    expect(hook.result.current.canUndo).toBe(true);
+    act(() => void hook.result.current.undo());
+    // One change, one undo: there is nothing more to take back.
+    expect(hook.result.current.canUndo).toBe(false);
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.resolve(reply({ rev: 6, inverse: [set(0, 0, "")] })));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(bodyOf(1).ops).toEqual([set(0, 0, "")]);
+    await act(async () => calls[1]!.resolve(reply({ rev: 7, inverse: [set(0, 0, "x")] })));
+    expect(calls).toHaveLength(2);
+    expect(hook.result.current).toMatchObject({ canUndo: false, canRedo: true, pending: 0 });
+  });
+
+  it("of a change that is refused goes with it: the change before stays, and is not listed as unsent", async () => {
+    const { hook } = setup();
+    act(() => void hook.result.current.submit([set(0, 0, "first")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.resolve(reply({ rev: 6, inverse: [set(0, 0, "")] })));
+    act(() => void hook.result.current.submit([set(1, 0, "second")]));
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await act(async () => calls[1]!.reject(new ApiError(400, "no", "invalid_input")));
+    await waitFor(() => expect(hook.result.current.problem).not.toBeNull());
+    expect(hook.result.current.problem!.unsent).toEqual([[set(1, 0, "second")]]);
+    act(() => hook.result.current.dismissProblem());
+    expect(hook.result.current.canUndo).toBe(true);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("of an asked change that is refused does not take back the one before it", async () => {
+    const { hook } = setup();
+    act(() => void hook.result.current.submit([set(0, 0, "first")]));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.resolve(reply({ rev: 6, inverse: [set(0, 0, "")] })));
+    let refused = false;
+    act(() => void hook.result.current.ask(() => [set(1, 0, "asked")]).catch(() => (refused = true)));
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await act(async () => calls[1]!.reject(new ApiError(400, "no", "invalid_input")));
+    await waitFor(() => expect(refused).toBe(true));
+    await act(async () => undefined);
+    expect(calls).toHaveLength(2);
+    expect(hook.result.current).toMatchObject({ canUndo: true, pending: 0 });
+  });
+
+  it("of a table that is being moved waits for that answer too, and goes when it is refused", async () => {
+    const { hook } = setup();
+    const move = [set(4, 4, "moved")];
+    act(() => void hook.result.current.change(move).catch(() => undefined));
+    expect(hook.result.current.canUndo).toBe(true);
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.resolve(reply({ rev: 6, inverse: [set(4, 4, "")] })));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(bodyOf(1).ops).toEqual([set(4, 4, "")]);
+    await act(async () => calls[1]!.resolve(reply({ rev: 7, inverse: move })));
+    act(() => void hook.result.current.change(move).catch(() => undefined));
+    act(() => void hook.result.current.undo());
+    await waitFor(() => expect(calls).toHaveLength(3));
+    await act(async () => calls[2]!.reject(new ApiError(400, "no", "invalid_input")));
+    await act(async () => undefined);
+    expect(calls).toHaveLength(3);
+    expect(hook.result.current).toMatchObject({ canUndo: false, pending: 0 });
+  });
+});

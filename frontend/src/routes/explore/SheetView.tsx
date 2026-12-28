@@ -15,6 +15,7 @@ import { CustomFormatDialog, MergeConfirmDialog, ShortcutsDialog } from "@/compo
 import type { SheetGridApi } from "@/components/sheets/shell/gridApi";
 import type { MergeMode } from "@/components/sheets/grid/sheet/types";
 import { buildActions, type ShellContext } from "@/components/sheets/shell/menuModel";
+import { overlayOpen } from "@/components/sheets/shell/overlay";
 import { readZoom, writeZoom } from "@/components/sheets/shell/zoom";
 import { runCommentShortcut, runShortcut } from "@/components/sheets/shell/shortcuts";
 import { focusMenuBar, stepRegion } from "@/components/sheets/shell/regions";
@@ -44,6 +45,7 @@ import { insertChartTab, insertPivotTab } from "@/components/sheets/viz/vizTabs"
 import type { SheetOps, UseSheetOpsOptions } from "@/components/sheets/grid/sheet/useSheetOps";
 import { ContentReadError, latestContent } from "@/components/sheets/doc/duplicateSheetTab";
 import { TabStrip } from "@/components/sheets/TabStrip";
+import { useFocusAfterMenu } from "@/components/sheets/useFocusAfterMenu";
 import { ExportToast } from "@/components/sheets/export/ExportToast";
 import { useExportJobs } from "@/components/sheets/export/useExportJob";
 import { ImportPreviewDialog } from "@/components/sheets/import/ImportPreviewDialog";
@@ -127,6 +129,7 @@ import { withPivotSheet } from "@/components/sheets/objects/pivot/insertPivot";
 import { insertTableChoice } from "@/components/sheets/objects/insertChoice";
 import type { EnterRequest } from "@/components/sheets/objects/useEnterTable";
 import { FORMAT_CHOICES } from "@/components/sheets/doc/formatCell";
+import { hostKey } from "@/components/sheets/doc/viewedTab";
 import { useWorkbookEditor, type SaveStatus } from "@/components/sheets/doc/useWorkbookEditor";
 import { forgetWorkbook } from "@/components/sheets/collab/forgetWorkbook";
 import { useActiveTab } from "@/components/sheets/collab/useActiveTab";
@@ -367,6 +370,11 @@ function Workbench({
   const { trash, duplicate: copyWorkbook } = useWorkbookMutations(ws);
   const id = workbook.id;
 
+  // `?tab=` opens a sheet, or the sheet of an object (a dashboard tile's chart).
+  const [params, setParams] = useSearchParams();
+  const askedTab = params.get("tab");
+  // `?object=` also goes to the object on that sheet (below); the workbook opens there at once, not on another sheet first.
+  const linkedObject = params.get("object");
   // The edit lease (spec §4) is built after the editor and the ops, which it needs to save; they reach it through this gate.
   const leaseGate = useGateProxy();
   const sheetOps = useRef<SheetOps | null>(null);
@@ -376,15 +384,31 @@ function Workbench({
     canWrite,
     etag,
     gate: leaseGate.gate,
+    openTab: linkedObject ?? askedTab,
     onSaved: () => {
       sheetOps.current?.noteSave();
       void queryClient.invalidateQueries({ queryKey: getSheetsListVersionsQueryKey(ws, id) });
     },
   });
-  const { value, saved, edit: editRaw, replay } = editor;
+  const { value, saved, edit: editRaw, look, replay } = editor;
+  const valueRef = useRef(value);
+  useEffect(() => {
+    valueRef.current = value;
+  });
+  useEffect(() => {
+    if (askedTab === null) return;
+    const host = hostKey(valueRef.current.doc, askedTab);
+    if (host !== null) look(host);
+    // Once: after that the person's own choice counts, also when the page is loaded again.
+    setParams(now => {
+      const next = new URLSearchParams(now);
+      next.delete("tab");
+      return next;
+    }, { replace: true });
+  }, [askedTab, look, setParams]);
   const layoutRevNow = useCallback(() => editor.shownRevs().layout_rev, [editor]);
   // `sheetOps`, the open sheet tab's ops: its undo stack is the one the toolbar and Ctrl+Z use, so a document change made while a sheet tab is
-  // open goes on it too (spec §9). A change that only moves `active_tab`, or one coalesced into the previous (typing a name), stays in
+  // open goes on it too (spec §9). A change that also goes to another sheet (one added or copied), or one coalesced into the previous (typing a name), stays in
   // the document's own history.
   const [sheetUndo, setSheetUndo] = useState({ canUndo: false, canRedo: false });
   const applyingDocStep = useRef(false);
@@ -395,10 +419,8 @@ function Workbench({
   }, []);
   // One Reload for both banners: with a sheet tab open, its ops re-read the workbook through the editor and re-open the session,
   // so the workbook banner and the tab's own banner clear together; with none open, the editor reloads alone.
-  const valueRef = useRef(value);
-  useEffect(() => {
-    valueRef.current = value;
-  });
+  /** The sheet on screen: the one looked at, or the next one when somebody deleted that. */
+  const activeKeyRef = useRef("");
   const reloadAll = useCallback(() => {
     const ops = sheetOps.current;
     if (ops === null) void editor.reload();
@@ -406,7 +428,7 @@ function Workbench({
     // The open pivot or chart holds a session of the old data: open the tab it reads again (a data tab, or the sheet of a range
     // chart) so it re-runs (spec §8). Only that tab: every open writes an audit row, so the workbook's other sources are left alone.
     const doc = valueRef.current.doc;
-    void refreshSources(queryClient, ws, id, sessionTabsOf(doc, doc.active_tab ?? doc.tabs?.[0]?.key ?? ""));
+    void refreshSources(queryClient, ws, id, sessionTabsOf(doc, activeKeyRef.current));
   }, [editor, queryClient, ws, id]);
   const [tabNotice, setTabNotice] = useState<string | null>(null);
   // The live view (spec §6): the stream only says that something moved; this reader re-reads through its own routes.
@@ -524,6 +546,7 @@ function Workbench({
   const pickEditsFormula = useRef(false);
   const gridArea = useRef<HTMLDivElement | null>(null);
   const giveFocusToGrid = useCallback(() => gridHandle.current?.focus(), []);
+  const afterMenu = useFocusAfterMenu(giveFocusToGrid);
   const sidePanel = useSidePanel();
   const historyOpen = sidePanel.panel?.kind === "history";
   const columnsOpen = sidePanel.panel?.kind === "columns";
@@ -655,7 +678,6 @@ function Workbench({
   }, [liveClosed, onClosed]);
   // The selected cell of each sheet tab, so a re-open (another editor changed the layout) keeps the reader's place.
   const [placeByTab, setPlaceByTab] = useState<Record<string, { row: number; col: number }>>({});
-  const activeKeyRef = useRef(activeKey);
   useEffect(() => {
     activeKeyRef.current = activeKey;
   });
@@ -698,7 +720,7 @@ function Workbench({
       void flushEdits().then(done => done && undoNow.current());
       return;
     }
-    if (undoFrom(sheetOps.current?.canUndo === true ? steps.tops : {}, editor.tops()) === "own") void sheetOps.current?.undo();
+    if (undoFrom({ undo: sheetOps.current?.undoTop() }, editor.tops()) === "own") void sheetOps.current?.undo();
     else editor.undo();
   };
   useEffect(() => {
@@ -926,9 +948,9 @@ function Workbench({
         setPendingJump(p => ({ key: host.key, seq: (p?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c, object: key, reveal: footprintOf(object) ?? undefined }));
         setEnterTable(e => ({ id: key, seq: (e?.seq ?? 0) + 1 }));
       }
-      edit(x => ({ ...x, doc: { ...x.doc, active_tab: host.key } }));
+      look(host.key);
     },
-    [edit, value.doc],
+    [look, value.doc],
   );
   /** To a chart, wherever it is: its sheet opens and scrolls to it, and it is selected with the keys. */
   const jumpToChart = useCallback(
@@ -940,9 +962,9 @@ function Workbench({
       if (found.object.fill_sheet !== true)
         setPendingJump(p => ({ key: found.host.key, seq: (p?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c, object: key, reveal: { r0: r, c0: c, r1: r + CHART_REACH.rows, c1: c + CHART_REACH.cols }, near: true }));
       setChartMade(m => ({ id: key, seq: (m?.seq ?? 0) + 1, focus: true }));
-      edit(x => (x.doc.active_tab === found.host.key ? x : { ...x, doc: { ...x.doc, active_tab: found.host.key } }));
+      look(found.host.key);
     },
-    [edit, value.doc],
+    [look, value.doc],
   );
   const jumpToTab = useCallback(
     (j: Jump) => {
@@ -955,9 +977,9 @@ function Workbench({
         const r = j.kind === "cell" ? { r0: j.r, c0: j.c, r1: j.r, c1: j.c } : j;
         setPendingJump(p => ({ key: target.key, seq: (p?.seq ?? 0) + 1, r0: r.r0, c0: r.c0, r1: r.r1, c1: r.c1 }));
       }
-      edit(c => ({ ...c, doc: { ...c.doc, active_tab: target.key } }));
+      look(target.key);
     },
-    [edit, jumpToChart, jumpToTable, value.doc.tabs],
+    [jumpToChart, jumpToTable, look, value.doc.tabs],
   );
   useEffect(() => {
     // A cell asked for on a data tab from another tab: land on it once that tab's rows are there.
@@ -1145,7 +1167,7 @@ function Workbench({
     const next = tabs[tabs.findIndex(t => t.key === activeKey) + step];
     if (next === undefined) return;
     focusGridFor.current = next.key;
-    edit(c => ({ ...c, doc: { ...c.doc, active_tab: next.key } }));
+    look(next.key);
   };
   useEffect(() => {
     if (focusGridFor.current !== activeKey) return;
@@ -1153,7 +1175,8 @@ function Workbench({
     const until = Date.now() + 3000;
     let frame = 0;
     const tryFocus = () => {
-      const canvas = hostCanvas(gridArea.current);
+      // A menu or a dialog opened meanwhile has the focus, and would close without it.
+      const canvas = overlayOpen() ? null : hostCanvas(gridArea.current);
       if (canvas) {
         canvas.focus();
         focusGridFor.current = null;
@@ -1196,7 +1219,7 @@ function Workbench({
     dropIdleSources(queryClient, ws, id);
     if (sheetTab) refreshSheet();
     else retry();
-    void refreshSources(queryClient, ws, id, sessionTabsOf(doc, doc.active_tab ?? doc.tabs?.[0]?.key ?? ""));
+    void refreshSources(queryClient, ws, id, sessionTabsOf(doc, activeKeyRef.current));
   };
   const refreshOwnChart = () => {
     const read = ownChart === null ? null : resolveChartSource(ownChart.viz.source, chartSourceTabs(valueRef.current.doc));
@@ -1459,6 +1482,10 @@ function Workbench({
     const onData = key === activeKey && tab !== undefined && !sheetTab && !vizTab;
     exportJobs.start({ tab: fillTable(tabByKey(value.doc, key))?.id ?? key, format, scope, selection: scope === "selection" ? exportSelection : null, session: onData ? source.session() : null });
   };
+  // A table over a sheet's cells is not in the sheet's file: it has its own, with the rows of the session on screen.
+  const exportTable = (key: string, format: ExportFormat) => exportJobs.start({ tab: key, format, scope: "tab", selection: null, session: liveTables.get(key)?.source?.session() ?? null });
+  const overCells = sheetTables.filter(t => t.fill_sheet !== true);
+  const tableToExport = overCells.find(t => t.id === optionsTable(selectedTable, overCells).id);
   // Import (S4 F4): File > Import file… or a file dropped on the grid area → preview → a new sheet tab, one undo step.
   // The imported tab until a save holds it: a version conflict on that save reloads the workbook and appends it once more.
   // `key` is the key it got in this workbook, so a second import of the same file (same content) is told apart.
@@ -1543,7 +1570,7 @@ function Workbench({
         edit(c => ({ ...c, doc: addTab(c.doc, made) }), { now: true });
         return { host: made.key, at: { r: 0, c: 0 }, maxRows, fill: true };
       }
-      const now = tabByKey(doc, doc.active_tab ?? "") ?? doc.tabs?.[0];
+      const now = tabByKey(doc, doc.active_tab ?? "") ?? tabByKey(doc, activeKey) ?? doc.tabs?.[0];
       if (now !== undefined && fillTable(now) === null && ownSheetChart(now) === null) return { host: now.key, at: sheetGridRef.current?.activeCell?.() ?? { r: 0, c: 0 }, maxRows };
       const made = newSheetTab(doc);
       sheetAdded.current = { key: made.key, before: activeKey };
@@ -1635,6 +1662,7 @@ function Workbench({
     canExport,
     exportSelection,
     exportAs: (format, scope) => startExport(activeKey, format, scope),
+    exportTable: overCells.length === 0 ? null : { name: tableToExport?.name ?? null, start: format => tableToExport !== undefined && exportTable(tableToExport.id, format) },
     canImport,
     importFile: () => importInput.current?.click(),
   };
@@ -1667,9 +1695,9 @@ function Workbench({
       const r = p.r;
       const c = p.c ?? 0;
       setPendingJump(j => ({ key: p.tab, seq: (j?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c }));
-      if (p.tab !== activeKey) edit(x => ({ ...x, doc: { ...x.doc, active_tab: p.tab } }));
+      if (p.tab !== activeKey) look(p.tab);
     },
-    [activeKey, edit],
+    [activeKey, look],
   );
   // Comments on rows of the connected table the person works in (S5 F6): counted with the others, and enough for the pane to show.
   const rowComments = useRowState(rowStore, s => {
@@ -1698,7 +1726,7 @@ function Workbench({
       const host = found?.host.key ?? key;
       if (tabByKey(docNow.current, host) === undefined) return;
       if (found !== null) setPendingJump(j => ({ key: host, seq: (j?.seq ?? 0) + 1, r0: found.object.anchor.r, c0: found.object.anchor.c, r1: found.object.anchor.r, c1: found.object.anchor.c, object: found.object.id }));
-      edit(x => (x.doc.active_tab === host ? x : { ...x, doc: { ...x.doc, active_tab: host } }));
+      look(host);
       return;
     }
     if (!comments.visible) return;
@@ -1706,22 +1734,21 @@ function Workbench({
     openPanel({ kind: "comments" });
     showThread(linkedThread);
     setReveal(linkedThread);
-  }, [linkedThread, comments.visible, openPanel, showThread, rowStore, edit]);
+  }, [linkedThread, comments.visible, openPanel, showThread, rowStore, look]);
   // `?object=` (a dashboard tile's "Open in Sheets"): the sheet that holds it opens, scrolled to it with it selected. Used once, so a
   // reload or Back does not pull the person away from where they went since.
-  const [search, setSearch] = useSearchParams();
-  const linkedObject = search.get("object");
-  // Read when the link is used: a jump changes the document, and with it this function, which must not use the link again.
+  // Read when the link is used: this function changes with the document, which must not use the link again.
   const goToChart = useRef(jumpToChart);
   useEffect(() => {
     goToChart.current = jumpToChart;
   });
   useEffect(() => {
     if (linkedObject === null) return;
-    setSearch(
+    setParams(
       now => {
         const next = new URLSearchParams(now);
         next.delete("object");
+        next.delete("tab");
         return next;
       },
       { replace: true },
@@ -1730,12 +1757,12 @@ function Workbench({
     const found = findObject(doc, linkedObject);
     const host = found?.host.key ?? (tabByKey(doc, linkedObject) === undefined ? null : linkedObject);
     if (host === null) return setTabNotice("That chart was deleted.");
-    edit(x => (x.doc.active_tab === host ? x : { ...x, doc: { ...x.doc, active_tab: host } }));
+    if (found?.object.type === "chart") return goToChart.current(linkedObject);
+    look(host);
     if (found === null) return;
-    if (found.object.type === "chart") return goToChart.current(linkedObject);
     const { r, c } = found.object.anchor;
     setPendingJump(j => ({ key: host, seq: (j?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c, object: linkedObject }));
-  }, [linkedObject, setSearch, edit]);
+  }, [linkedObject, look, setParams]);
   // "Not here? Share the workbook" (spec §7.4) only for those who may share it: the same rule as the Share button.
   const onShare = canShare ? () => setShareOpen(true) : undefined;
   const tabMarks = useMemo(() => (comments.visible && sheetTab ? commentMarks(comments.open, activeKey) : NO_MARKS), [comments.visible, comments.open, sheetTab, activeKey]);
@@ -1985,6 +2012,7 @@ function Workbench({
               onChangePivot={(key, fn) => void changePivot(key, fn)}
               onPivotTable={askPivot}
               onDeleteTable={key => setDeleteAsked({ kind: "table", id: key, name: tableOf(key)?.name ?? "" })}
+              onDownloadTable={exportTable}
               viewOnly={viewOnly}
               liveTables={liveTables}
               onGoToRow={openGoToRow}
@@ -2073,6 +2101,7 @@ function Workbench({
                     menuFromGrid.current = active === null || active === document.body || gridArea.current?.contains(active) === true;
                     pickChangesSession.current = false;
                     pickEditsFormula.current = false;
+                    afterMenu.keep();
                     setMenu({ id: col, x: bounds.x, y: bounds.y + bounds.height });
                   }}
                   onLoadError={setLoadError}
@@ -2105,7 +2134,7 @@ function Workbench({
               // The menu and its dialogs let go of focus without returning it: the grid's active cell gets it back.
               // A sort swaps the grid for a skeleton and back: then the focus waits for the new grid.
               if (menuFromGrid.current && pickChangesSession.current) refocusClaim.current = true;
-              if (!pickEditsFormula.current) setTimeout(giveFocusToGrid, 0);
+              if (!pickEditsFormula.current) afterMenu.give();
             }}
           />
         )}
@@ -2270,7 +2299,7 @@ function Workbench({
           tabs={stripTabs}
           activeKey={activeKey}
           writable={writable}
-          onSelect={key => edit(c => ({ ...c, doc: { ...c.doc, active_tab: key } }))}
+          onSelect={look}
           onRename={renameTab}
           onDelete={deleteTabWithDependents}
           dependents={key => dependentsOf(value.doc, key)}

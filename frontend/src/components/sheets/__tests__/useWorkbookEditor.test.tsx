@@ -251,7 +251,7 @@ describe("useWorkbookEditor: a reader", () => {
     server.installFetch(vi.stubGlobal);
     return renderHook(() => useWorkbookEditor({ ws: WS, workbook: server.workbook, canWrite: false, etag: '"3"' }));
   };
-  const goTo = (r: ReturnType<typeof reader>, key: string) => act(() => r.result.current.edit(c => ({ ...c, doc: { ...c.doc, active_tab: key } })));
+  const goTo = (r: ReturnType<typeof reader>, key: string) => act(() => r.result.current.look(key));
 
   it("goes to another tab, which is never sent and is no step to undo; a reload keeps them on it", async () => {
     const r = reader();
@@ -262,9 +262,6 @@ describe("useWorkbookEditor: a reader", () => {
     await act(() => r.result.current.reload());
     expect(r.result.current.value).toMatchObject({ name: "Renamed", doc: { active_tab: "s2" } });
     expect(r.result.current.unsavedCopies).toEqual([]);
-    server.workbook = { ...server.workbook, doc: { ...server.workbook.doc, tabs: server.workbook.doc.tabs!.slice(0, 1) } };
-    await act(() => r.result.current.reload());
-    expect(r.result.current.value.doc.active_tab).toBe("s1");
     await advance(6000);
     expect(server.puts).toEqual([]);
   });

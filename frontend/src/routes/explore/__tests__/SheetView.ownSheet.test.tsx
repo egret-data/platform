@@ -30,6 +30,7 @@ let hold: Promise<void> | null;
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   sessionStorage.clear();
+  localStorage.clear();
   stubLayout();
   runs = [];
   boards = [];

@@ -574,3 +574,22 @@ describe("SheetGrid: go to row and Ctrl+Arrow", () => {
     expect(screen.queryByRole("status", { name: /active cell error/i })).toBeNull();
   });
 });
+
+describe("SheetGrid: what screen readers read of the cells", () => {
+  // Only a grid that has a size writes them.
+  beforeEach(() => void Object.defineProperties(HTMLElement.prototype, { clientWidth: { configurable: true, value: 900 }, clientHeight: { configurable: true, value: 400 } }));
+  afterEach(() => ["clientWidth", "clientHeight"].forEach(side => Reflect.deleteProperty(HTMLElement.prototype, side)));
+
+  it("rows that come after the grid was drawn are in its cells", async () => {
+    const server = new FakeSheetsServer();
+    let answer!: () => void;
+    server.windowReplyDelay = () => new Promise<void>(resolve => (answer = resolve));
+    mount(server);
+    const cell = () => document.querySelector('[role="gridcell"][aria-colindex="1"]')?.textContent;
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    await act(async () => void (await new Promise(resolve => setTimeout(resolve, 300))));
+    expect(cell() ?? "").toBe("");
+    await act(async () => answer());
+    await vi.waitFor(() => expect(cell()).toMatch(/\d/));
+  });
+});
