@@ -1459,6 +1459,22 @@ mod tests {
         assert!(!is_ready(&cache), "{:?}", cache.get(ID));
     }
 
+    /// Only the refresh made after a new report ends a lapse.
+    #[tokio::test]
+    async fn renewing_between_builds_does_not_end_a_lapse() {
+        let url = egret_test_db::url().await.expect("a test database");
+        let db = egret_metastore::Db::connect(&url, 2)
+            .await
+            .expect("connect");
+        db.migrate().await.expect("migrate");
+        let cache = ready_cache();
+        cache.reported(Instant::now() - ANSWERS_FOR);
+
+        cache.renew_report(&db.pool, Uuid::new_v4(), &[]).await;
+
+        assert!(cache.unreported_for().is_some());
+    }
+
     #[test]
     fn a_process_answers_until_its_report_is_answers_for_old() {
         let cache = SnapshotCache::default();
