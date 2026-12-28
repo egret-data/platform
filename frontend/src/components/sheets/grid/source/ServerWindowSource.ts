@@ -659,9 +659,11 @@ export class ServerWindowSource implements CellSource {
     this.takeCond(window);
     if (typeof window.total === "number") this.total = window.total;
     const to = window.offset + window.rows.length;
-    this.loadedEnd = Math.max(this.loadedEnd, to);
+    // An empty window past the rows read so far only says the table ends somewhere before it, not where.
+    const ends = window.rows.length > 0 || window.offset <= this.loadedEnd;
+    if (window.rows.length > 0) this.loadedEnd = Math.max(this.loadedEnd, to);
     // First-screen windows carry `total: null`; one that ends short of its `limit` has reached the last row.
-    if (this.total === null && limit !== undefined && window.rows.length < limit) this.total = to;
+    if (this.total === null && ends && limit !== undefined && window.rows.length < limit) this.total = to;
     this.notifyTotal();
     if (to > window.offset) this.notify({ from: window.offset, to });
     this.evict();
