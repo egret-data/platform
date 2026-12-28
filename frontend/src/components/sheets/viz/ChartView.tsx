@@ -116,6 +116,18 @@ export function ChartView({ viz, answer, status, running, metrics, width, height
   );
 }
 
+/**
+ * What stands in for the drawing of a chart object, in words; null when it is drawn. The object says it to a screen reader once and only
+ * for the chart the person is on: a sheet may hold thirty.
+ */
+export function chartSentence(status: ChartViewStatus, running: boolean, answer: VizRunResponse | undefined): string | null {
+  if (status.kind === "waiting") return WAITING_FOR_SAVE_TEXT;
+  const failed = tabError(status);
+  if (failed !== null) return failed;
+  if (running && answer === undefined) return CHART_VIEW_TEXT.loading;
+  return answer === undefined || answer.rows.length === 0 ? CHART_VIEW_TEXT.noRows : null;
+}
+
 /** A chart tab's error line: a refusal the tab did not already explain, or the server's sentence. */
 function tabError(status: ChartViewStatus): string | null {
   switch (status.kind) {
@@ -143,9 +155,9 @@ function ObjectBody({ status, running, answer, rows, vizType, params, metricType
   // A refusal wins over everything, and drops the cached rows with it (G5: "cached rows go when access is refused").
   if (status.kind === "no_access") return <Sentence text={CHART_VIEW_TEXT.noAccess} />;
   if (status.kind === "source_deleted") return <Sentence text={CHART_VIEW_TEXT.sourceDeleted} />;
-  if (status.kind === "waiting") return <Sentence text={WAITING_FOR_SAVE_TEXT} live />;
+  if (status.kind === "waiting") return <Sentence text={WAITING_FOR_SAVE_TEXT} />;
   if (status.kind === "busy") return <Sentence text={CHART_VIEW_TEXT.busy} onRetry={onRetry} />;
-  if (status.kind === "error") return <Sentence text={status.message} onRetry={onRetry} alert />;
+  if (status.kind === "error") return <Sentence text={status.message} onRetry={onRetry} failed />;
   if (running && answer === undefined) return <Calculating onCancel={onCancel} />;
   if (answer === undefined || rows.length === 0) return <Sentence text={CHART_VIEW_TEXT.noRows} />;
   return (
@@ -155,13 +167,12 @@ function ObjectBody({ status, running, answer, rows, vizType, params, metricType
   );
 }
 
-function Sentence({ text, onRetry, alert = false, live = false }: { text: string; onRetry?: () => void; alert?: boolean; live?: boolean }) {
+function Sentence({ text, onRetry, failed = false }: { text: string; onRetry?: () => void; failed?: boolean }) {
   return (
     <div
-      role={alert ? "alert" : live ? "status" : undefined}
       className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 overflow-hidden p-2 text-center text-xs text-muted-foreground"
     >
-      <p className={alert ? "text-destructive" : undefined}>{text}</p>
+      <p className={failed ? "text-destructive" : undefined}>{text}</p>
       {onRetry && <Button size="sm" variant="outline" onClick={onRetry}>Retry</Button>}
     </div>
   );
@@ -174,7 +185,7 @@ function Calculating({ onCancel }: { onCancel?: () => void }) {
     return () => clearTimeout(id);
   }, []);
   return (
-    <div role="status" className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 overflow-hidden p-2 text-center text-xs text-muted-foreground">
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 overflow-hidden p-2 text-center text-xs text-muted-foreground">
       <p>{CHART_VIEW_TEXT.loading}</p>
       {late && onCancel && <Button size="sm" variant="outline" onClick={onCancel}>Cancel</Button>}
     </div>

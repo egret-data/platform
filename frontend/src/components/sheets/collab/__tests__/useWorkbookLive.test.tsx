@@ -237,4 +237,22 @@ describe("useWorkbookLive", () => {
     expect(onComments).toHaveBeenCalledTimes(1);
     expect(onCells).not.toHaveBeenCalled();
   });
+
+  it("tells of each newer revision once, whatever the open tab shows, and not of one the screen has", async () => {
+    const onNews = vi.fn();
+    const { server, onCells } = mount({ onNews, getShown: () => ({ rev: 10, layout_rev: 2, doc_rev: 4, tabKind: "other" }) });
+    await tick(0);
+    act(() => server.send(frame("hello", editState({ rev: 10 }))));
+    act(() => server.send(rev(10)));
+    await tick(0);
+    expect(onNews).not.toHaveBeenCalled();
+    act(() => server.send(rev(11)));
+    act(() => server.send(rev(11)));
+    await tick(0);
+    expect(onNews).toHaveBeenCalledTimes(1);
+    act(() => server.send(rev(12)));
+    await tick(0);
+    expect(onNews).toHaveBeenCalledTimes(2);
+    expect(onCells).not.toHaveBeenCalled();
+  });
 });

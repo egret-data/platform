@@ -4,7 +4,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { formatCodeLength, MAX_FORMAT_CODE } from "../grid/sheet/formats";
 import { isMacPlatform } from "./keymap";
-import { shortcutRows } from "./shortcuts";
+import { chartShortcutRows, shortcutRows } from "./shortcuts";
 
 /** Format > Custom format…: a number format code for the selection; empty resets to Automatic. */
 export function CustomFormatDialog({ open, initial, onApply, onOpenChange }: { open: boolean; initial: string; onApply: (code: string | null) => void; onOpenChange: (open: boolean) => void }) {
@@ -49,35 +49,51 @@ export function CustomFormatDialog({ open, initial, onApply, onOpenChange }: { o
 }
 
 /** Help > Keyboard shortcuts: the keymap's shortcuts, one row each; Add comment only when this person can comment. */
-export function ShortcutsDialog({ open, onOpenChange, comments = false }: { open: boolean; onOpenChange: (open: boolean) => void; comments?: boolean }) {
+export function ShortcutsDialog({ open, onOpenChange, comments = false, charts = false }: { open: boolean; onOpenChange: (open: boolean) => void; comments?: boolean; /** A sheet here can have charts over its cells. */ charts?: boolean }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent bodyClassName="flex flex-col overflow-hidden">
         <DialogHeader>
           <DialogTitle>Keyboard shortcuts</DialogTitle>
           <DialogDescription>Shortcuts work on the grid, and not while you are typing in a cell or a field.</DialogDescription>
         </DialogHeader>
-        <table className="w-full text-sm">
-          <tbody>
-            {shortcutRows(isMacPlatform(), comments).map(row => (
-              <tr key={row.id} className="border-b last:border-0">
-                <th scope="row" className="py-1.5 pr-4 text-left font-normal">
-                  {row.label}
-                </th>
-                <td className="py-1.5 text-right text-muted-foreground">
-                  {row.keys.map((k, i) => (
-                    <span key={k}>
-                      {i > 0 && " or "}
-                      <kbd>{k}</kbd>
-                    </span>
-                  ))}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        {/* It scrolls, so it takes the focus: the arrows scroll it. */}
+        {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex */}
+        <div role="region" aria-label="Shortcuts" tabIndex={0} className="min-h-0 flex-1 space-y-4 overflow-y-auto rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+          <ShortcutTable label="On the grid" rows={shortcutRows(isMacPlatform(), comments)} />
+          {charts && (
+            <>
+              <h3 className="text-sm font-semibold">On a selected chart</h3>
+              <ShortcutTable label="On a selected chart" rows={chartShortcutRows(isMacPlatform())} />
+            </>
+          )}
+        </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function ShortcutTable({ label, rows }: { label: string; rows: readonly { label: string; keys: readonly string[] }[] }) {
+  return (
+    <table aria-label={label} className="w-full text-sm">
+      <tbody>
+        {rows.map(row => (
+          <tr key={row.label} className="border-b last:border-0">
+            <th scope="row" className="py-1.5 pr-4 text-left font-normal">
+              {row.label}
+            </th>
+            <td className="py-1.5 text-right text-muted-foreground">
+              {row.keys.map((k, i) => (
+                <span key={k}>
+                  {i > 0 && " or "}
+                  <kbd>{k}</kbd>
+                </span>
+              ))}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 

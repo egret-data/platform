@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { CellRange, WorkbookDoc } from "@/api/generated/model";
 import type { SheetCellSource } from "../../grid/sheet/SheetCellSource";
 
@@ -16,6 +16,15 @@ function readers(doc: WorkbookDoc, tab: string): Watched[] {
   return (doc.tabs ?? []).flatMap(t => (t.objects ?? []).flatMap(o => (o.type === "chart" && "range" in o.viz.source && o.viz.source.range.tab === tab ? [{ id: o.id, range: o.viz.source.range.range }] : [])));
 }
 
+/** Runs every chart of the workbook that reads cells again, on whatever sheet the cells are; one that is not shown when it is shown next. */
+export function refreshRangeCharts(client: QueryClient, ws: string, workbookId: string, doc: WorkbookDoc): void {
+  for (const tab of doc.tabs ?? []) {
+    // In format 1 a chart is a tab.
+    const charts = [...(tab.viz == null ? [] : [{ id: tab.key, viz: tab.viz }]), ...(tab.objects ?? []).flatMap(o => (o.type === "chart" ? [o] : []))];
+    for (const { id, viz } of charts) if ("range" in viz.source) void client.invalidateQueries({ queryKey: ["sheetsRunViz", ws, workbookId, id] });
+  }
+}
+
 /** What the server says of each cell of a range; undefined where it has not said yet: not loaded, or typed and not saved. */
 function valuesOf(source: SheetCellSource, { r0, c0, r1, c1 }: CellRange): (string | undefined)[] {
   const out: (string | undefined)[] = [];
@@ -30,7 +39,8 @@ function valuesOf(source: SheetCellSource, { r0, c0, r1, c1 }: CellRange): (stri
 
 /**
  * Runs the charts that read cells of the open sheet again when a value in their range changed: typed there, or worked out anew by a
- * formula. One on another sheet runs when it is shown next. Cells that are only read in as the person scrolls are no change.
+ * formula. One on another sheet runs when it is shown next. Of another person's edits only those on the open sheet are seen here; the
+ * live view tells of the others (`refreshRangeCharts`). Cells that are only read in as the person scrolls are no change.
  */
 export function RangeCharts({ ws, workbookId, tab, source, doc, settled, idle }: { ws: string; workbookId: string; tab: string; source: SheetCellSource; doc: WorkbookDoc; settled: () => boolean; idle: () => Promise<void> }) {
   const client = useQueryClient();

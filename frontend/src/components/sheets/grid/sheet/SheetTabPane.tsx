@@ -20,6 +20,7 @@ import { useMoveTable } from "../../objects/useMoveTable";
 import { useObjectChange } from "../../objects/useObjectChange";
 import { PHONE_VIEWPORT_PX, useIsNarrowViewport } from "@/lib/useIsNarrowViewport";
 import { usePivotCells, type PivotCells } from "../../objects/pivot/usePivotCells";
+import { chartFrame, revealObject } from "../../objects/chart/chartKeys";
 import { useChartHost, type ChartScreen } from "../../objects/chart/useChartHost";
 import { usePivotHost, type PivotDrill, type PivotHostOptions } from "../../objects/pivot/usePivotHost";
 import { RangeCharts } from "../../objects/chart/RangeCharts";
@@ -299,10 +300,20 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     arrived.current = wanted.seq;
     setSelectedId(wanted.id);
     if (wanted.focus !== true) return;
+    // Seen as a whole, also when the sheet still scrolls to its cell for some frames.
+    const show = (frame: HTMLElement, frames: number) => {
+      if (document.activeElement !== frame) return;
+      const area = frame.closest("[data-name='sheet-tab-grid']");
+      revealObject(frame.closest("[data-object-id]"), area?.querySelector<HTMLElement>(".dvn-scroller") ?? null);
+      if (frames > 0) requestAnimationFrame(() => show(frame, frames - 1));
+    };
     // Asked for from the keyboard: it gets the keys, once the sheet has scrolled to it and it is there.
     const take = (frames: number) => {
-      const frame = document.querySelector<HTMLElement>(`[data-object-id="${wanted.id}"] [data-name="chart-object"]`);
-      if (frame !== null) frame.focus({ preventScroll: true });
+      const frame = chartFrame(wanted.id);
+      if (frame !== null) {
+        frame.focus({ preventScroll: true });
+        show(frame, 12);
+      }
       else if (frames > 0) requestAnimationFrame(() => take(frames - 1));
     };
     take(120);
@@ -312,7 +323,7 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
   const pivotHost = usePivotHost({ ws, workbookId, source, objects, headers: opened.headers, selectedId, session: sessionNow, reopen, drill, calculating: pivots.running, onChange: onChangePivot, onApi: extract.onApi, onRange: extract.onRange });
   return (
     <>
-      <SheetTabGrid object={selectedObject} onCells={onCells} opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={pivotHost.onRange} onStats={onStats} onApi={pivotHost.onApi} onPivotOpen={pivotHost.open} canToggle={!viewOnly} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} namedTables={namedTables} namedCharts={namedCharts} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} onUndo={onUndo} onRedo={onRedo} pivots={pivots} tables={tables} objectLayer={objects.length === 0 ? undefined : (host, bridge) => <SheetTables charts={chartHost.host} canWriteCharts={canWrite && !viewOnly} shownChart={charts?.shown} editedChart={charts?.editing} host={host} bridge={bridge} ws={ws} workbookId={workbookId} objects={objects} headers={opened.headers} mode={mode} canWrite={canWrite} gridlines={gridlines} selectedId={selectedId} onSelect={setSelectedId} places={source.pivotList()} pivots={pivots} onDrop={canWrite && !narrow ? drop : undefined} refusal={refusal} onDismiss={dismiss} tableMenu={extract.tableMenu} enter={enterTable} onEntered={onTableEntered} onChange={onChangeTable} live={liveTables} onGoToRow={onGoToRow} again={readAgain} />} />
+      <SheetTabGrid object={selectedObject} onCells={onCells} opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={pivotHost.onRange} onStats={onStats} onApi={pivotHost.onApi} onPivotOpen={pivotHost.open} canToggle={!viewOnly} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} namedTables={namedTables} namedCharts={namedCharts} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} onUndo={onUndo} onRedo={onRedo} pivots={pivots} tables={tables} objectLayer={objects.length === 0 ? undefined : (host, bridge) => <SheetTables phone={narrow} charts={chartHost.host} canWriteCharts={canWrite && !viewOnly} shownChart={charts?.shown} editedChart={charts?.editing} host={host} bridge={bridge} ws={ws} workbookId={workbookId} objects={objects} headers={opened.headers} mode={mode} canWrite={canWrite} gridlines={gridlines} selectedId={selectedId} onSelect={setSelectedId} places={source.pivotList()} pivots={pivots} onDrop={canWrite && !narrow ? drop : undefined} refusal={refusal} onDismiss={dismiss} tableMenu={extract.tableMenu} enter={enterTable} onEntered={onTableEntered} onChange={onChangeTable} live={liveTables} onGoToRow={onGoToRow} again={readAgain} />} />
       {extract.dialog}
       {moveTable.dialog}
       {chartHost.dialog}

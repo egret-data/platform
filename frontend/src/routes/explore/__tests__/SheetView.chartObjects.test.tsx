@@ -187,8 +187,11 @@ describe("Insert > Chart", () => {
   it("is not there for a reader", async () => {
     h.perms = new Set(["sheet:read"]);
     await open(sheetDoc([ORDERS, chart("a")]));
-    expect(screen.queryByRole("button", { name: "Actions for Chart a" })).toBeNull();
     await press(frame("a"));
+    fireEvent.keyDown(frame("a"), { key: "F10", shiftKey: true });
+    expect((await screen.findAllByRole("menuitem")).map(i => i.textContent)).toEqual(["Show data"]);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await pass(100);
     fireEvent.keyDown(frame("a"), { key: "Enter" });
     fireEvent.doubleClick(frame("a"));
     await pass(200);
@@ -207,8 +210,13 @@ describe("Insert > Chart", () => {
     fireEvent.doubleClick(frame("a"));
     await pass(200);
     expect(panel()).not.toBeInTheDocument();
-    // Nothing is left for its menu.
-    expect(screen.queryByRole("button", { name: "Actions for Chart a" })).toBeNull();
+    // Its menu has only what is read.
+    fireEvent.keyDown(frame("a"), { key: "F10", shiftKey: true });
+    const items = (await screen.findAllByRole("menuitem")).map(i => i.textContent);
+    expect(items).toContain("Show data");
+    expect(items).not.toContain("Delete");
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await pass(100);
     fireEvent.keyDown(frame("a"), { key: "Delete" });
     await pass(600);
     expect(server.objectOps).toEqual([]);

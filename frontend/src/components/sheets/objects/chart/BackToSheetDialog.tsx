@@ -6,14 +6,19 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import type { BackPlace } from "./ownSheet";
 
 /** Which sheet a chart goes to when the one it came from is gone or cannot take it. */
-export function BackToSheetDialog({ name, places, onPick, onClose }: { name: string; places: readonly BackPlace[]; onPick: (key: string) => void; onClose: () => void }) {
+export function BackToSheetDialog({ name, places, onPick, onClose, onCloseFocus }: { name: string; places: readonly BackPlace[]; onPick: (key: string) => void; onClose: () => void; onCloseFocus: () => void }) {
   const id = useId();
   const [picked, setPicked] = useState(() => places.find(p => p.why === null)?.key ?? "");
   // The sheet may have been filled, or have gone, since it was picked.
   const ready = places.some(p => p.key === picked && p.why === null);
   return (
     <Dialog open onOpenChange={open => !open && onClose()}>
-      <DialogContent>
+      <DialogContent
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          onCloseFocus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle className="[overflow-wrap:anywhere]">Move {name} to a sheet</DialogTitle>
           <DialogDescription>The sheet it came from is gone or has no room for it. It goes to cell B2 of the sheet you choose.</DialogDescription>

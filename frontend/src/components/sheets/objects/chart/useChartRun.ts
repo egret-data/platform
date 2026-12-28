@@ -23,6 +23,7 @@ export interface ChartRun {
   answer: VizRunResponse | undefined;
   running: boolean;
   metrics: ReturnType<typeof chartEditorFields>["metrics"];
+  columns: ReturnType<typeof chartEditorFields>["columns"];
   /** The fields the source does not have any more, by column id. */
   missing: readonly string[];
   /** It names no field yet, so nothing is run. */
@@ -118,5 +119,5 @@ export function useChartRun({ workbookId, chart, tabs, queue, visible, editing =
   // Also while the source opens, or a place in the queue is waited for: "no data" would be a guess.
   const running = !blank && (run.running || (status.kind === "ok" && data === undefined));
   const missing = failure?.code === "viz_field_missing" ? failure.fields : NONE;
-  return { status, answer: data, running, metrics: fields.metrics, missing, blank, retry, cancel };
+  return { status, answer: data, running, metrics: fields.metrics, columns: fields.columns, missing, blank, retry, cancel };
 }
