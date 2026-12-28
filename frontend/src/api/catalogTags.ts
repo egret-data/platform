@@ -13,8 +13,9 @@
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { reportOlderVersions } from "@/components/access/reportOlderVersions";
 import { apiJson } from "./client";
-import type { AssignResourceTagResponse } from "./generated/model";
+import type { AssignResourceTagResponse, OlderVersionColumn, UnassignResourceTagResponse } from "./generated/model";
 import { invalidateObjectHandwritten, invalidateTag, type Tag } from "./tags";
 
 export interface ResourceTagAssignment {
@@ -22,6 +23,8 @@ export interface ResourceTagAssignment {
   table: string;
   column: string;
   tag: Tag;
+  /** Kept snapshots still have the column under this name: what removing the tag here would show to them. */
+  older_version?: OlderVersionColumn | null;
 }
 
 export interface ResourceTagInput {
@@ -72,15 +75,16 @@ export function useAssignResourceTag(warehouseId: string) {
 
 export function useUnassignResourceTag(warehouseId: string) {
   const queryClient = useQueryClient();
-  return useMutation<void, Error, ResourceTagInput>({
+  return useMutation<UnassignResourceTagResponse, Error, ResourceTagInput>({
     mutationFn: async (input) => {
-      await apiJson<void>(`/control-plane/warehouses/${warehouseId}/resource-tags`, {
+      return apiJson<UnassignResourceTagResponse>(`/control-plane/warehouses/${warehouseId}/resource-tags`, {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(input),
       });
     },
-    onSuccess: (_data, input) => {
+    onSuccess: (data, input) => {
+      reportOlderVersions({ data });
       void queryClient.invalidateQueries({
         queryKey: resourceTagsQueryKey(warehouseId, input.schema, input.table),
       });
