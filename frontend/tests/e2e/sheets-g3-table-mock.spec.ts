@@ -21,7 +21,7 @@ const newServer = () => {
   server.total = ROWS;
   return server;
 };
-async function mock(page: Page, server: FakeSheetsServer, first?: (path: string, method: string) => Reply | null) {
+async function mock(page: Page, server: FakeSheetsServer, first?: (path: string, method: string) => Reply | null, slow?: (path: string, method: string) => Promise<void> | null) {
   let held = false;
   const me = { user: { id: "u1", name: "Ada" }, you: true, this_client: true };
   const state = () => ({ status: held ? "held" : "free", holder: held ? me : null, remaining_ms: null, idle_ms: null, handover: null, requests: [], can: { edit: true, take_over: false, comment: false }, rev: 3, version: 3, layout_rev: 0, doc_rev: 1, refresh_point_at: null, refresh_min_ms: 1000 });
@@ -39,6 +39,8 @@ async function mock(page: Page, server: FakeSheetsServer, first?: (path: string,
       return json({ lease_id: "lease-1", renew_every_ms: 15_000, state: state() });
     }
     if (path.startsWith(`${WB_URL}/edit`)) return json(state());
+    const wait = slow?.(path, req.method()) ?? null;
+    if (wait !== null) await wait;
     const own = first?.(path, req.method()) ?? null;
     const reply = own ?? server.handle(req.method(), path, req.postData() ? req.postDataJSON() : undefined, new Headers(await req.allHeaders()));
     return route.fulfill({ status: reply.status, contentType: "application/json", headers: reply.headers, body: reply.body === undefined ? undefined : JSON.stringify(reply.body) });
@@ -97,6 +99,29 @@ test.describe("Sheets G3 connected table (mock API)", () => {
     // consecutive rows around the target, which sits inside the ten that show
     expect(rows.every((n, i) => i === 0 || n === rows[i - 1]! + 10)).toBe(true);
     await shot(page, "row-5m");
+  });
+
+  test("Go to row 5,000,000 while the first answer is slow lands there when it comes", async ({ page }) => {
+    const server = newServer();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => (release = resolve));
+    let held = 0;
+    await mock(page, server, undefined, path => {
+      if (!path.endsWith("/window") && !path.endsWith("/count")) return null;
+      held += 1;
+      return gate;
+    });
+    await page.goto(`${BASE}/tests/e2e/harness/table-object.html`);
+    await expect(box(page)).toBeVisible({ timeout: 30_000 });
+    await expect.poll(() => held).toBeGreaterThan(0);
+    await page.evaluate(() => (window as unknown as { tables: Record<string, { scrollToRow: (row: number) => void }> }).tables.o1!.scrollToRow(5_000_000));
+    await page.waitForTimeout(300);
+    release();
+    await expect.poll(() => firstColumn(page), { timeout: 20_000 }).toContain("50000001");
+    const rows = (await firstColumn(page)).filter((t) => /^\d+$/.test(t)).map(Number);
+    expect(rows.length).toBeGreaterThan(5);
+    expect(rows.every((n, i) => i === 0 || n === rows[i - 1]! + 10)).toBe(true);
+    await shot(page, "row-5m-slow");
   });
 
   test("three tables on one source open their own sessions and scroll apart", async ({ page }) => {

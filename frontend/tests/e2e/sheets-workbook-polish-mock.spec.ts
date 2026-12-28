@@ -159,7 +159,9 @@ test.describe("Workbook screen polish, mock API", () => {
     await page.mouse.click(box.x + 56 + 60, box.y + 40);
     await page.keyboard.press("Shift+F10");
     await expect(page.getByRole("menu", { name: "Column order_id" })).toBeVisible();
+    await expect(page.locator('[role="menu"]:focus, [role="menu"] :focus')).toHaveCount(1);
     await page.keyboard.press("ArrowDown");
+    await expect(page.getByRole("menuitem", { name: "Sort A → Z" })).toBeFocused();
     await page.keyboard.press("ArrowDown");
     await expect(page.getByRole("menuitem", { name: "Sort Z → A" })).toBeFocused();
     await page.keyboard.press("Enter");
@@ -226,8 +228,12 @@ test.describe("Workbook screen polish, mock API", () => {
     const server = seed();
     await openSheet(page, server, { ms: 7000 });
     await page.keyboard.press("Shift+F10");
+    await expect(page.getByRole("menu", { name: "Column order_id" })).toBeVisible();
+    await expect(page.locator('[role="menu"]:focus, [role="menu"] :focus')).toHaveCount(1);
     await page.keyboard.press("ArrowDown");
+    await expect(page.getByRole("menuitem", { name: "Sort A → Z" })).toBeFocused();
     await page.keyboard.press("ArrowDown");
+    await expect(page.getByRole("menuitem", { name: "Sort Z → A" })).toBeFocused();
     await page.keyboard.press("Enter");
     await expect.poll(() => server.windows.at(-1)?.session, { timeout: 20_000 }).toBe("s2");
     await expect.poll(() => inGrid(page), { timeout: 5000 }).toBe(true);
