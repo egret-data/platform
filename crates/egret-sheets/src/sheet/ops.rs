@@ -16,6 +16,7 @@ use crate::dto::{
     SheetObject, StylePatch,
 };
 use crate::extract::links;
+use crate::sheet::charts::LineEdit;
 use crate::sheet::content::{
     Grid, GridCell, StoredBorders, StyleAttrs, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, MAX_COLS,
     MAX_ROWS,
@@ -24,7 +25,7 @@ use crate::sheet::objects;
 use crate::sheet::pivot_ops::{self, Pivots};
 use crate::sheet::series;
 use crate::sheet::shift::{self, Axis, Edit};
-use crate::sheet::{borders, merges};
+use crate::sheet::{borders, charts, merges};
 use crate::sheet::{cond_ops, cond_rules};
 
 /// Why op `index` could not apply.
@@ -912,9 +913,12 @@ pub fn apply_in(
                 shifting(index, op, &key, grids, env, &mut applied, objects)?
             }
             _ => {
+                let charts = size_charts(index, op, &key, grids, objects, &mut applied)?;
                 let grid = grid_mut(grids, &key);
                 let touched = applied.touched.entry(key.clone()).or_default();
-                one_tab(index, op, &key, grid, env, touched)?
+                let mut inv = one_tab(index, op, &key, grid, env, touched)?;
+                inv.extend(charts);
+                inv
             }
         };
         if let CellOp::Merge { range, mode, .. } = op {
@@ -987,8 +991,8 @@ pub(crate) fn filled_message(range: &CellRange) -> String {
 }
 
 /// Refuse `object` when its footprint passes the sheet's edge (`MAX_ROWS` × `MAX_COLS`) or the
-/// workspace's `max_rows`: C7, one rule for insert, move, resize and update. A `fill_sheet`
-/// table covers the sheet by definition. Anchors near `u32::MAX` are refused, never wrapped.
+/// workspace's `max_rows`: C7, one rule for insert, move, resize and update. What fills its sheet
+/// covers it by definition. Anchors near `u32::MAX` are refused, never wrapped.
 pub fn check_bounds(index: usize, object: &SheetObject, max_rows: u32) -> Result<(), OpFailure> {
     check_bounds_from(index, object, None, max_rows)
 }
@@ -1002,14 +1006,7 @@ fn check_bounds_from(
     before: Option<&SheetObject>,
     max_rows: u32,
 ) -> Result<(), OpFailure> {
-    let fill = matches!(
-        object,
-        SheetObject::Table {
-            fill_sheet: true,
-            ..
-        }
-    );
-    if fill {
+    if objects::fills_sheet(object) {
         return Ok(());
     }
     let Some(fp) = objects::footprint(object, (MAX_ROWS, MAX_COLS)) else {
@@ -1024,15 +1021,7 @@ fn check_bounds_from(
     }
     if fp.r1 >= max_rows {
         let stays = before
-            .filter(|b| {
-                !matches!(
-                    b,
-                    SheetObject::Table {
-                        fill_sheet: true,
-                        ..
-                    }
-                )
-            })
+            .filter(|b| !objects::fills_sheet(b))
             .and_then(|b| objects::footprint(b, (MAX_ROWS, MAX_COLS)))
             .is_some_and(|old| old.r1 >= max_rows && fp.r1 <= old.r1);
         if !stays {
@@ -1075,6 +1064,8 @@ fn check_place(
     pivots: &Pivots,
     blocked: bool,
 ) -> Result<(), OpFailure> {
+    let others = list.iter().filter(|o| Some(o.id()) != skip_id);
+    charts::check_alone(index, object, others)?;
     // A pivot that had no room comes back as it was: only its anchor must be free, and another
     // pivot may cover even that.
     let blocked = blocked && matches!(object, SheetObject::Pivot { .. });
@@ -1266,6 +1257,8 @@ fn object_op(
             anchor,
             to_tab,
             blocked,
+            index: place,
+            home,
             ..
         } => {
             let target = to_tab.clone().unwrap_or_else(|| host.clone());
@@ -1283,6 +1276,12 @@ fn object_op(
             let before = moved.clone();
             let old = object_anchor(&moved);
             set_anchor(&mut moved, *anchor);
+            let old_home = match home {
+                Some(home) => Some(
+                    charts::set_home(&mut moved, home).map_err(|reason| invalid(index, reason))?,
+                ),
+                None => None,
+            };
             check_bounds_from(index, &moved, Some(&before), env.max_rows)?;
             if target != host
                 && object_host(index, objects, &target)?.len() >= objects::MAX_OBJECTS_PER_SHEET
@@ -1311,11 +1310,20 @@ fn object_op(
                 env.pivots,
                 *blocked,
             )?;
+            let list = object_host(index, objects, &host)?;
+            // The undo names the old place when the object left it.
+            let mut left = None;
             if target == host {
-                object_host(index, objects, &host)?[pos] = moved;
+                list[pos] = moved;
+                if let Some(place) = place {
+                    charts::restack(list, id, *place);
+                    left = (list[pos].id() != id).then_some(pos as u32);
+                }
             } else {
-                object_host(index, objects, &host)?.remove(pos);
-                object_host(index, objects, &target)?.push(moved);
+                list.remove(pos);
+                left = Some(pos as u32);
+                let list = object_host(index, objects, &target)?;
+                list.insert(charts::place(list, *place), moved);
                 mark(applied, &target);
             }
             mark(applied, &host);
@@ -1325,7 +1333,8 @@ fn object_op(
                 anchor: old,
                 to_tab: (target != host).then_some(host),
                 blocked: may_be_blocked(env, &before),
-                index: None,
+                index: left,
+                home: old_home,
             }]
         }
         CellOp::ObjectResize { id, size, px, .. } => {
@@ -1396,6 +1405,7 @@ fn object_op(
             if object_anchor(&previous) != object_anchor(object) {
                 return Err(invalid(index, "Use object_move to change an anchor"));
             }
+            let object = &charts::keep_place(object, &previous);
             let snapshot = list.clone();
             check_bounds_from(index, object, Some(&previous), env.max_rows)?;
             check_place(
@@ -1462,9 +1472,20 @@ fn object_op(
                 key: Some(key),
             }]
         }
-        // G5 contract: `charts::refuse` answers 501 before ops apply.
-        CellOp::ObjectOrder { .. } => {
-            return Err(invalid(index, "Objects cannot be restacked yet"))
+        CellOp::ObjectOrder { id, index: to, .. } => {
+            let list = object_host(index, objects, &host)?;
+            let Some(from) = charts::restack(list, id, *to) else {
+                return Err(invalid(index, format!("No object `{id}` on this sheet")));
+            };
+            if list[from].id() == id {
+                return Ok(Vec::new());
+            }
+            mark(applied, &host);
+            vec![CellOp::ObjectOrder {
+                tab: Some(host),
+                id: id.clone(),
+                index: from as u32,
+            }]
         }
         _ => unreachable!("only object ops reach here"),
     };
@@ -1939,9 +1960,55 @@ fn rewrite_all(
     restores
 }
 
-/// Move the anchors of `key`'s objects for an insert or delete of lines, and return the ops
-/// that put each anchor back (a chart whose line was deleted needs them; the rest they only
-/// confirm).
+/// Size the floating charts of `key` for a `resize` of lines under them (G5); returns the ops
+/// that put them back after its inverse. Any other op changes none.
+fn size_charts(
+    index: usize,
+    op: &CellOp,
+    key: &str,
+    grids: &mut BTreeMap<String, &mut Grid>,
+    objects: &mut ObjectMap,
+    applied: &mut Applied,
+) -> Result<Vec<CellOp>, OpFailure> {
+    let (CellOp::Resize { cols, rows, .. }, Some(list)) = (op, objects.get_mut(key)) else {
+        return Ok(Vec::new());
+    };
+    let grid = grid_mut(grids, key);
+    let mut undo = Vec::new();
+    for (axis, what, sizes, max) in [
+        (Axis::Cols, "cols", cols, MAX_COLS),
+        (Axis::Rows, "rows", rows, MAX_ROWS),
+    ] {
+        let Some(sizes) = sizes else { continue };
+        let sizes = parse_sizes(index, what, sizes, max)?.into_iter().collect();
+        let edit = LineEdit::Resize(&sizes);
+        // The last change is undone first: each op holds the whole size of before it.
+        let mut back = charts::resize_with_lines(key, list, grid, axis, &edit);
+        back.append(&mut undo);
+        undo = back;
+    }
+    count_charts(key, &undo, &BTreeSet::new(), applied);
+    Ok(undo)
+}
+
+/// Note the charts `undo` puts back as changed, besides the objects `counted` already.
+fn count_charts(key: &str, undo: &[CellOp], counted: &BTreeSet<String>, applied: &mut Applied) {
+    let ids: BTreeSet<&str> = undo
+        .iter()
+        .filter_map(|op| match op {
+            CellOp::ObjectResize { id, .. } if !counted.contains(id) => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    if !ids.is_empty() {
+        applied.object_tabs.insert(key.to_string());
+        applied.objects_changed += ids.len();
+    }
+}
+
+/// Move the anchors of `key`'s objects and size its charts for an insert or delete of lines, and
+/// return the ops that put each back (a chart needs them; the rest they only confirm). The charts
+/// that came from this sheet keep their way back to it.
 #[allow(clippy::too_many_arguments)]
 fn shift_objects(
     index: usize,
@@ -1953,10 +2020,16 @@ fn shift_objects(
     insert: bool,
     applied: &mut Applied,
     pivots: &Pivots,
+    grid: &Grid,
 ) -> Result<Vec<CellOp>, OpFailure> {
     let Some(list) = objects.get_mut(key) else {
         return Ok(Vec::new());
     };
+    let edit = match insert {
+        true => LineEdit::Insert { at, count },
+        false => LineEdit::Delete { at, count },
+    };
+    let sized = charts::resize_with_lines(key, list, grid, axis, &edit);
     let taken = |o: &SheetObject| pivots.footprint(o);
     let shifted = objects::shift_anchors_in(list, axis, at, count, insert, &taken);
     let changes = shifted.map_err(|c| OpFailure::ObjectOverlap {
@@ -1968,6 +2041,11 @@ fn shift_objects(
         applied.object_tabs.insert(key.to_string());
         applied.objects_changed += changes.len();
     }
+    let moved = changes.iter().map(|ch| ch.id.clone()).collect();
+    count_charts(key, &sized, &moved, applied);
+    let homes = charts::shift_homes(key, objects, axis, at, count, insert);
+    applied.objects_changed += homes.moved.len();
+    applied.object_tabs.extend(homes.moved);
     Ok(changes
         .into_iter()
         .rev()
@@ -1978,7 +2056,10 @@ fn shift_objects(
             to_tab: None,
             blocked: false,
             index: None,
+            home: None,
         })
+        .chain(sized)
+        .chain(homes.undo)
         .collect())
 }
 
@@ -2470,8 +2551,9 @@ fn insert_lines(
         ));
     }
     let pushed_off = |v: u32| v >= at && u64::from(v) + u64::from(count) >= u64::from(max);
+    let lines = grid_mut(grids, key);
     let anchors = shift_objects(
-        index, objects, key, axis, at, count, true, applied, env.pivots,
+        index, objects, key, axis, at, count, true, applied, env.pivots, lines,
     )?;
     let grid = grid_mut(grids, key);
     if grid.cells.keys().any(|p| pushed_off(line_of(axis, *p)))
@@ -2549,8 +2631,9 @@ fn delete_lines(
         ));
     };
     let deleted = |v: u32| v >= at && v < end;
+    let lines = grid_mut(grids, key);
     let anchors = shift_objects(
-        index, objects, key, axis, at, count, false, applied, env.pivots,
+        index, objects, key, axis, at, count, false, applied, env.pivots, lines,
     )?;
     // The inverse puts the lines back, then their cells, styles and sizes, then the formulas
     // the delete rewrote.

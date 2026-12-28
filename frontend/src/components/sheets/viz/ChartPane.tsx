@@ -96,6 +96,7 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange, persisted
     enabled: resolved.ok && supported && viz !== undefined,
     persisted,
     savedRev,
+    refused: forbidden !== null,
     noun: "chart",
   });
 

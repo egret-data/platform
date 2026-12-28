@@ -1,5 +1,6 @@
 import { createPortal } from "react-dom";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useParams } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
@@ -10,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { SourceForbidden } from "../SourceForbidden";
 import { useSourceSession } from "./linking";
 import { PivotPane } from "./PivotPane";
+import { forgetRows } from "./useSheetViz";
 
 export interface PivotTabPaneProps {
   workbookId: string;
@@ -52,6 +54,13 @@ export function PivotTabPane({ workbookId, tab, tabs, writable, onChange, maxTab
   const [drillProblem, setDrillProblem] = useState<{ text: string; changed: boolean } | null>(null);
   const drilling = useRef(false);
   const sessionId = session.data?.session;
+  const forbidden = session.error ? sourceForbiddenObject(session.error) : null;
+  // The pane that runs the pivot is not there then, so it cannot do this itself.
+  const queryClient = useQueryClient();
+  const refused = forbidden !== null;
+  useEffect(() => {
+    if (refused) forgetRows(queryClient, ws, workbookId, tab.key);
+  }, [refused, queryClient, ws, workbookId, tab.key]);
 
   const drill = async (cell: Record<string, string | null>) => {
     if (drilling.current || sessionId == null || !persisted) return;
@@ -82,7 +91,6 @@ export function PivotTabPane({ workbookId, tab, tabs, writable, onChange, maxTab
       </>
     );
   }
-  const forbidden = session.error ? sourceForbiddenObject(session.error) : null;
   if (forbidden !== null) return <div className="p-4"><SourceForbidden ws={ws} object={forbidden} /></div>;
   if (session.error) return <Notice>The data tab could not be opened. Try again.</Notice>;
   if (session.data === undefined) return <p className="p-4 text-sm text-muted-foreground" role="status">Opening {sourceTab.name}…</p>;
