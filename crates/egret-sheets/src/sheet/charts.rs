@@ -6,11 +6,12 @@
 
 use std::collections::BTreeMap;
 
-use crate::dto::{Anchor, CellOp, CellRange, ChartHome, ChartPx, SheetObject};
+use crate::doc::MAX_RANGE_CELLS;
+use crate::dto::{Anchor, CellOp, CellRange, ChartHome, ChartPx, SheetObject, VizSource};
 use crate::sheet::content::{Grid, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, MAX_COLS, MAX_ROWS};
 use crate::sheet::objects;
 use crate::sheet::ops::{ObjectMap, OpFailure};
-use crate::sheet::shift::Axis;
+use crate::sheet::shift::{self, Axis, Edit};
 
 /// The least width and height of a chart, and the most of both, in px.
 pub const MIN_PX: (u32, u32) = (120, 80);
@@ -283,8 +284,8 @@ pub fn set_home(chart: &mut SheetObject, home: &ChartHome) -> Result<ChartHome, 
 /// What [`shift_homes`] did.
 #[derive(Default)]
 pub struct Homes {
-    /// The sheet of each chart whose home moved, once per chart.
-    pub moved: Vec<String>,
+    /// The sheet and the id of each chart whose home moved.
+    pub moved: Vec<(String, String)>,
     /// The ops for the homes that undoing the edit would leave elsewhere.
     pub undo: Vec<CellOp>,
 }
@@ -332,8 +333,73 @@ pub fn shift_homes(
         }
         if to != line {
             home.anchor = objects::with_axis_line(axis, &home.anchor, to);
-            out.moved.push(tab.clone());
+            out.moved.push((tab.clone(), id.clone()));
         }
     }
     out
+}
+
+/// What [`follow_ranges`] did.
+#[derive(Default)]
+pub struct Ranges {
+    /// The sheet and the id of each chart that reads other cells now.
+    pub moved: Vec<(String, String)>,
+    /// The charts as they were, where undoing the edit would not give them their cells back.
+    pub undo: Vec<CellOp>,
+}
+
+/// Let the cells that charts of any sheet read follow `edit`, whose tabs are named by their keys, as
+/// a formula over them does. `back` is what the edit's inverse does to them by itself, `None` when
+/// that is nothing. Call it before anything else changes a chart: `undo` holds whole charts, and
+/// runs once their places are back. The error is the reason of a 400.
+pub fn follow_ranges(
+    all: &mut ObjectMap,
+    edit: &Edit<'_>,
+    back: Option<&Edit<'_>>,
+) -> Result<Ranges, String> {
+    let mut out = Ranges::default();
+    for (tab, obj) in all
+        .iter_mut()
+        .flat_map(|(tab, list)| list.iter_mut().map(move |o| (tab, o)))
+    {
+        let before = obj.clone();
+        let SheetObject::Chart { id, name, viz, .. } = obj else {
+            continue;
+        };
+        let VizSource::Range(source) = &mut viz.source else {
+            continue;
+        };
+        if source.gone {
+            continue;
+        }
+        let old = (source.tab.clone(), source.range);
+        let new = shift::follow(&old.0, &old.1, edit);
+        if new.as_ref() == Some(&old) {
+            continue;
+        }
+        let undone = match (&new, back) {
+            (Some((t, r)), Some(back)) => shift::follow(t, r, back),
+            (now, _) => now.clone(),
+        };
+        if undone.as_ref() != Some(&old) {
+            out.undo.push(CellOp::ObjectUpdate {
+                tab: Some(tab.clone()),
+                object: before,
+            });
+        }
+        match new {
+            Some((t, r)) => {
+                let cells = (u64::from(r.r1 - r.r0) + 1) * (u64::from(r.c1 - r.c0) + 1);
+                if cells > MAX_RANGE_CELLS {
+                    return Err(format!(
+                        "That would make the chart \"{name}\" read more than 10,000 cells. Give it a smaller range first."
+                    ));
+                }
+                (source.tab, source.range) = (t, r);
+            }
+            None => source.gone = true,
+        }
+        out.moved.push((tab.clone(), id.clone()));
+    }
+    Ok(out)
 }

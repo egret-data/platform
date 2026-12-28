@@ -7,13 +7,15 @@
 mod xlsx_common;
 
 use std::collections::BTreeSet;
+use std::sync::atomic::AtomicBool;
 
-use egret_sheets::export::styled::StyledSheet;
+use egret_sheets::export::styled::{BookWriter, StyledSheet};
+use egret_sheets::export::tables::{Look, PlacedCell};
 use egret_sheets::sheet::cond::{CondWhen, TextOp};
 use egret_sheets::sheet::cond_cells::Around;
 use egret_sheets::sheet::content::{Grid, StyleAttrs};
 use egret_sheets::sheet::model::SheetModel;
-use egret_sheets::CellRange;
+use egret_sheets::{CellRange, ColumnType};
 use serde_json::json;
 use xlsx_common::*;
 
@@ -117,6 +119,34 @@ fn sheet(seed: u64) -> (Grid, Vec<CellRange>) {
     (g, tables)
 }
 
+/// The rows of the connected tables, which the file has and the grid has not.
+fn rows_of(tables: &[CellRange], r: &mut Rng) -> Vec<PlacedCell> {
+    let mut out = Vec::new();
+    for t in tables {
+        for (row, c) in (t.r0..=t.r1).flat_map(|row| (t.c0..=t.c1).map(move |c| (row, c))) {
+            let v = r.pick(&[
+                json!("5"),
+                json!("-3"),
+                json!("150"),
+                json!("word"),
+                json!(""),
+            ]);
+            let ty = match v.as_str() {
+                Some("5" | "-3" | "150") => ColumnType::N,
+                _ => ColumnType::S,
+            };
+            out.push(PlacedCell {
+                r: row,
+                c,
+                v,
+                ty,
+                look: Look::Body(None),
+            });
+        }
+    }
+    out
+}
+
 /// "Does not contain" matches an empty text and no blank cell, which are the same in a file: with
 /// both in its range it colours neither.
 fn takes_blanks(when: &CondWhen) -> bool {
@@ -166,7 +196,11 @@ fn the_file_colours_no_cell_the_sheet_does_not() {
             &Default::default(),
             &tables,
         );
-        std::fs::write(d.0.join(format!("{seed}.xlsx")), write(&s).0).unwrap();
+        let path = d.0.join(format!("{seed}.xlsx"));
+        let book = BookWriter::new(&path, "Plan").unwrap();
+        let rows = rows_of(&tables, &mut Rng(seed ^ 0x7ab1e));
+        let written = book.finish(&s, &rows, 0, &AtomicBool::new(false));
+        assert!(written.unwrap().is_some());
         let around = Around {
             tables: tables.clone(),
             ..Around::default()

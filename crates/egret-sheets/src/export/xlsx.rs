@@ -14,8 +14,10 @@ use super::{
 };
 use crate::dto::ColumnType;
 
-/// Longest sheet name Excel accepts, in characters.
-const SHEET_NAME_MAX_CHARS: usize = 31;
+/// Longest sheet name Excel accepts, in UTF-16 units.
+pub(super) const SHEET_NAME_MAX_UNITS: usize = 31;
+/// The name of a worksheet whose own Excel does not take.
+const FALLBACK_NAME: &str = "Sheet1";
 /// Date cells outside these years are written as text: Excel has no serial before 1900.
 const DATE_YEARS: std::ops::RangeInclusive<i32> = 1900..=9999;
 
@@ -45,11 +47,19 @@ pub(super) fn workbook_beside(path: &Path) -> Result<Workbook> {
 }
 
 pub(super) fn set_sheet_name(ws: &mut Worksheet, name: &str) -> Result<()> {
-    if ws.set_name(safe_sheet_name(name)).is_err() {
-        // A reserved name (`History`): keep the default `Sheet1`.
-        ws.set_name("Sheet1").map_err(xlsx_err)?;
-    }
+    ws.set_name(own_sheet_name(name)).map_err(xlsx_err)?;
     Ok(())
+}
+
+/// The name of the first worksheet of a file made from tab `name`.
+pub(super) fn own_sheet_name(name: &str) -> String {
+    let safe = safe_sheet_name(name);
+    // Reserved by Excel.
+    if safe.eq_ignore_ascii_case("history") {
+        FALLBACK_NAME.into()
+    } else {
+        safe
+    }
 }
 
 pub(super) fn xlsx_err(e: XlsxError) -> WriteError {
@@ -57,7 +67,7 @@ pub(super) fn xlsx_err(e: XlsxError) -> WriteError {
 }
 
 /// `[]:*?/\` and control characters become `_`; no leading or trailing `'`; at most 31
-/// characters; empty becomes `Sheet1`.
+/// UTF-16 units; empty becomes `Sheet1`.
 pub(crate) fn safe_sheet_name(name: &str) -> String {
     let clean: String = name
         .chars()
@@ -69,14 +79,18 @@ pub(crate) fn safe_sheet_name(name: &str) -> String {
             }
         })
         .collect();
+    let mut units = 0;
     let cut: String = clean
         .trim_matches('\'')
         .chars()
-        .take(SHEET_NAME_MAX_CHARS)
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= SHEET_NAME_MAX_UNITS
+        })
         .collect();
     let cut = cut.trim_matches('\'');
     if cut.trim().is_empty() {
-        "Sheet1".to_string()
+        FALLBACK_NAME.to_string()
     } else {
         cut.to_string()
     }
@@ -98,12 +112,65 @@ pub(super) fn fit_text(s: &str) -> (&str, bool) {
     (s, false)
 }
 
+/// How the cells of a column are written.
+pub(super) struct CellLook {
+    /// The column's number format, if not General.
+    pub format: Option<Format>,
+    /// For every other cell; none leaves it to the file's default.
+    pub plain: Option<Format>,
+}
+
 struct Column {
     ty: ColumnType,
-    /// The column's number format, if not General.
-    format: Option<Format>,
-    /// For a date or timestamp cell written as text.
-    plain: Format,
+    look: CellLook,
+}
+
+/// Write `v`, a value of a column of type `ty`.
+pub(super) fn write_typed(
+    ws: &mut Worksheet,
+    r: RowNum,
+    c: ColNum,
+    v: &Value,
+    ty: ColumnType,
+    look: &CellLook,
+    counts: &mut Counts,
+) -> std::result::Result<(), XlsxError> {
+    let fmt = look.format.as_ref().or(look.plain.as_ref());
+    // Always a string cell: `=1+1` is text, never a formula.
+    let text = |ws: &mut Worksheet, s: &str| match &look.plain {
+        Some(f) => ws.write_string_with_format(r, c, s, f).map(|_| ()),
+        None => ws.write_string(r, c, s).map(|_| ()),
+    };
+    match classify(v, ty) {
+        CellValue::Empty => {}
+        CellValue::NotANumber => counts.not_a_number += 1,
+        CellValue::Number(_, x) => {
+            match fmt {
+                Some(f) => ws.write_number_with_format(r, c, x, f),
+                None => ws.write_number(r, c, x),
+            }?;
+        }
+        CellValue::LongNumber(t) => text(ws, &t)?,
+        CellValue::Bool(b) => {
+            match &look.plain {
+                Some(f) => ws.write_boolean_with_format(r, c, b, f),
+                None => ws.write_boolean(r, c, b),
+            }?;
+        }
+        CellValue::Date(_, d) if DATE_YEARS.contains(&chrono::Datelike::year(&d)) => {
+            ws.write_datetime_with_format(r, c, d, fmt.unwrap_or(&Format::new()))?;
+        }
+        CellValue::DateTime(_, d) if DATE_YEARS.contains(&chrono::Datelike::year(&d)) => {
+            ws.write_datetime_with_format(r, c, d, fmt.unwrap_or(&Format::new()))?;
+        }
+        CellValue::Date(t, _) | CellValue::DateTime(t, _) => text(ws, t)?,
+        CellValue::Text(t) => {
+            let (s, cut) = fit_text(&t);
+            counts.truncated += u64::from(cut);
+            text(ws, s)?;
+        }
+    }
+    Ok(())
 }
 
 struct XlsxWriter {
@@ -140,9 +207,11 @@ impl TableWriter for XlsxWriter {
             cols.iter()
                 .map(|c| Column {
                     ty: c.ty,
-                    format: column_num_format(c.ty, c.format.as_ref())
-                        .map(|f| Format::new().set_num_format(f)),
-                    plain: Format::new(),
+                    look: CellLook {
+                        format: column_num_format(c.ty, c.format.as_ref())
+                            .map(|f| Format::new().set_num_format(f)),
+                        plain: None,
+                    },
                 })
                 .collect(),
         );
@@ -175,49 +244,8 @@ impl TableWriter for XlsxWriter {
             // Row 0 is the header; the cap above keeps this within u32.
             let r = (self.rows + 1) as RowNum;
             for (i, (v, col)) in row.iter().zip(columns).enumerate() {
-                let c = i as ColNum;
-                let fmt = col.format.as_ref();
-                match classify(v, col.ty) {
-                    CellValue::Empty => {}
-                    CellValue::NotANumber => self.counts.not_a_number += 1,
-                    CellValue::Number(_, f) => {
-                        match fmt {
-                            Some(fmt) => ws.write_number_with_format(r, c, f, fmt),
-                            None => ws.write_number(r, c, f),
-                        }
-                        .map_err(xlsx_err)?;
-                    }
-                    CellValue::LongNumber(t) => {
-                        ws.write_string(r, c, t.into_owned()).map_err(xlsx_err)?;
-                    }
-                    CellValue::Bool(b) => {
-                        ws.write_boolean(r, c, b).map_err(xlsx_err)?;
-                    }
-                    CellValue::Date(t, d) => {
-                        if DATE_YEARS.contains(&chrono::Datelike::year(&d)) {
-                            ws.write_datetime_with_format(r, c, d, fmt.unwrap_or(&col.plain))
-                        } else {
-                            ws.write_string(r, c, t)
-                        }
-                        .map_err(xlsx_err)?;
-                    }
-                    CellValue::DateTime(t, d) => {
-                        if DATE_YEARS.contains(&chrono::Datelike::year(&d)) {
-                            ws.write_datetime_with_format(r, c, d, fmt.unwrap_or(&col.plain))
-                        } else {
-                            ws.write_string(r, c, t)
-                        }
-                        .map_err(xlsx_err)?;
-                    }
-                    CellValue::Text(t) => {
-                        let (s, cut) = fit_text(&t);
-                        if cut {
-                            self.counts.truncated += 1;
-                        }
-                        // Always a string cell: `=1+1` is text, never a formula.
-                        ws.write_string(r, c, s).map_err(xlsx_err)?;
-                    }
-                }
+                write_typed(ws, r, i as ColNum, v, col.ty, &col.look, &mut self.counts)
+                    .map_err(xlsx_err)?;
             }
             self.rows += 1;
         }

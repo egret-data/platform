@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SheetObject, SheetTab, WorkbookDoc } from "@/api/generated/model";
-import { newSheetTab, newTabKey, uniqueTabName } from "../doc/docOps";
+import { dependentsOf, duplicateTab, newSheetTab, newTabKey, removeTabWithDependents, uniqueTabName } from "../doc/docOps";
 import { findObject, footprintOf, newObjectId, sourceTabs, tableObjects, toSchema2, uniqueTableName, withObjects } from "../doc/objects";
 
 const SQL = { type: "sql" as const, database_id: "db1", sql: "SELECT 1" };
@@ -152,5 +152,26 @@ describe("toSchema2: a document made before the server moved the workbook to sch
   });
   it("a schema-2 document is returned as it is", () => {
     expect(toSchema2(after, move())).toBe(after);
+  });
+});
+
+describe("charts over the cells of a sheet", () => {
+  const over = (id: string, tab: string, more: object = {}): SheetObject =>
+    ({ ...chart(id, 1, 1), viz: { source: { range: { tab, range: { r0: 0, c0: 0, r1: 4, c1: 1 }, headers: true, ...more } }, viz_type: "bar", params: {}, filters: [] } }) as SheetObject;
+  const reads = (o: SheetObject) => (o as unknown as { viz: { source: { range: { tab: string } } } }).viz.source.range.tab;
+
+  it("the copy of a sheet has charts over the copy's own cells, and keeps those over other sheets", () => {
+    const base = doc(sheet("s1", "Plan", [over("o1", "s1"), over("o2", "s2")]), sheet("s2", "Notes", [over("o3", "s1")]));
+    const next = duplicateTab(base, "s1");
+    const copy = next.tabs![1]!;
+    expect(copy.objects!.map(reads)).toEqual([copy.key, "s2"]);
+    expect(next.tabs![0]).toEqual(base.tabs![0]);
+    expect(next.tabs![2]).toEqual(base.tabs![1]);
+  });
+
+  it("a chart whose cells are gone does not go with the sheet they were on", () => {
+    const base = doc(sheet("s1", "Plan"), sheet("s2", "Charts", [over("o1", "s1"), over("o2", "s1", { gone: true })]));
+    expect(dependentsOf(base, "s1").map(n => n.key)).toEqual(["o1"]);
+    expect(removeTabWithDependents(base, "s1").tabs!.map(t => t.objects?.map(o => o.id))).toEqual([["o2"]]);
   });
 });

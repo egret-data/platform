@@ -761,6 +761,11 @@ pub struct RangeSource {
     #[serde(default = "default_true")]
     #[schema(default = true)]
     pub headers: bool,
+    /// The cells were deleted, or others were pasted over all of them: what a formula shows as
+    /// `#REF!`. `tab` and `range` say where they were; a run answers 400 `viz_source_missing`
+    /// until another source is picked. Set by the server; left out when `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
 }
 
 fn default_true() -> bool {
@@ -2872,9 +2877,17 @@ pub enum ExportWarningCode {
     /// A pivot of a sheet tab was blocked, failed or not calculated in time: its place in the file
     /// holds an error, and so do the formulas that read it. The message names it; one per pivot.
     PivotWithoutResult,
-    /// A connected table stands on the sheet: a file of a sheet holds its cells, and the rows of
-    /// the table are not among them. The message names it; one per table.
+    /// A connected table of the sheet is not in the file: the caller may not read its source, or
+    /// nobody can. Its place holds only its name. The message names it; one per table.
     TableNotExported,
+    /// A connected table of the sheet was read at the latest data, because the data of when the
+    /// sheet was opened, or of the last refresh, can no longer be read. The message names it; one
+    /// per table.
+    TableLatestData,
+    /// The file has only the first rows, or not all columns, of a connected table that is larger
+    /// than its place: in a CSV, where it cannot run on below its place. `count` is the rows in the
+    /// file. The message names the table; one per table.
+    TableRowsNotExported,
 }
 
 /// One notice about a finished export (G7b): a fixed code, a sentence and a count.

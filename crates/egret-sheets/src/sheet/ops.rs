@@ -2006,9 +2006,21 @@ fn count_charts(key: &str, undo: &[CellOp], counted: &BTreeSet<String>, applied:
     }
 }
 
+/// Note the charts `moved` (their sheet and id) as changed, each once with those `counted` already.
+fn count_moved(
+    moved: Vec<(String, String)>,
+    counted: &mut BTreeSet<String>,
+    applied: &mut Applied,
+) {
+    for (tab, id) in moved {
+        applied.object_tabs.insert(tab);
+        applied.objects_changed += usize::from(counted.insert(id));
+    }
+}
+
 /// Move the anchors of `key`'s objects and size its charts for an insert or delete of lines, and
 /// return the ops that put each back (a chart needs them; the rest they only confirm). The charts
-/// that came from this sheet keep their way back to it.
+/// that came from this sheet keep their way back to it, and those that read its cells follow them.
 #[allow(clippy::too_many_arguments)]
 fn shift_objects(
     index: usize,
@@ -2022,13 +2034,30 @@ fn shift_objects(
     pivots: &Pivots,
     grid: &Grid,
 ) -> Result<Vec<CellOp>, OpFailure> {
-    let Some(list) = objects.get_mut(key) else {
+    if !objects.contains_key(key) {
         return Ok(Vec::new());
-    };
+    }
     let edit = match insert {
         true => LineEdit::Insert { at, count },
         false => LineEdit::Delete { at, count },
     };
+    let lines = |insert: bool| match insert {
+        true => Edit::Insert {
+            tab: key,
+            axis,
+            at,
+            count,
+        },
+        false => Edit::Delete {
+            tab: key,
+            axis,
+            at,
+            count,
+        },
+    };
+    let ranges = charts::follow_ranges(objects, &lines(insert), Some(&lines(!insert)));
+    let ranges = ranges.map_err(|r| invalid(index, r))?;
+    let list = object_host(index, objects, key)?;
     let sized = charts::resize_with_lines(key, list, grid, axis, &edit);
     let taken = |o: &SheetObject| pivots.footprint(o);
     let shifted = objects::shift_anchors_in(list, axis, at, count, insert, &taken);
@@ -2041,11 +2070,15 @@ fn shift_objects(
         applied.object_tabs.insert(key.to_string());
         applied.objects_changed += changes.len();
     }
-    let moved = changes.iter().map(|ch| ch.id.clone()).collect();
-    count_charts(key, &sized, &moved, applied);
+    let mut counted: BTreeSet<String> = changes.iter().map(|ch| ch.id.clone()).collect();
+    count_charts(key, &sized, &counted, applied);
+    counted.extend(sized.iter().filter_map(|op| match op {
+        CellOp::ObjectResize { id, .. } => Some(id.clone()),
+        _ => None,
+    }));
     let homes = charts::shift_homes(key, objects, axis, at, count, insert);
-    applied.objects_changed += homes.moved.len();
-    applied.object_tabs.extend(homes.moved);
+    count_moved(homes.moved, &mut counted, applied);
+    count_moved(ranges.moved, &mut counted, applied);
     Ok(changes
         .into_iter()
         .rev()
@@ -2060,6 +2093,7 @@ fn shift_objects(
         })
         .chain(sized)
         .chain(homes.undo)
+        .chain(ranges.undo)
         .collect())
 }
 
@@ -2437,6 +2471,17 @@ fn shifting(
             inv.extend(landed.map_err(|r| invalid(index, r))?);
             applied.tabs.insert(src.tab.clone());
             inv.extend(cond_ops::follow_block(grids, env, src, key, dr, dc));
+            let block = Edit::Move {
+                from: &src.tab,
+                src: src.range,
+                to: key,
+                dr,
+                dc,
+            };
+            let ranges = charts::follow_ranges(objects, &block, None);
+            let ranges = ranges.map_err(|r| invalid(index, r))?;
+            count_moved(ranges.moved, &mut BTreeSet::new(), applied);
+            inv.extend(ranges.undo);
             Ok(inv)
         }
         CellOp::Fill {
