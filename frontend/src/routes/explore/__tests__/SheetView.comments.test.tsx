@@ -143,6 +143,15 @@ describe("workbook screen: comments while EditState.can.comment is false (plan F
     expect(toggle()).toBeNull();
   });
 
+  it("a link to a comment opens the comment's sheet, not the one this person looked at last", async () => {
+    localStorage.setItem("egret.sheets.viewed-tabs", JSON.stringify([[WORKBOOK, server.workbook.doc.tabs![0]!.key]]));
+    server.open = [thread()];
+    renderScreen(`/explore/${WS}/sheets/${WORKBOOK}?comment=${THREAD_ID}`);
+    expect(await screen.findByText("Old comment")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "true"));
+    localStorage.clear();
+  });
+
   it("with threads: a reader who cannot comment reads them, with no box, reply, resolve or edit, and Ctrl+Alt+M opens no box", async () => {
     server.canComment = false;
     // Even a server whose `can` says yes: the reader's own flag decides what is offered.

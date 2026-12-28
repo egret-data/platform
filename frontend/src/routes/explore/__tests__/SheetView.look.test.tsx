@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthContext } from "@/auth/useAuth";
 import { ThemeProvider } from "@/components/theme-provider";
@@ -41,15 +41,15 @@ function install() {
   });
 }
 
-function renderScreen() {
+function renderScreen(query = "") {
   return render(
     <AuthContext.Provider value={{ me: { user_id: "u1", email: "me@example.com", platform_roles: [], permissions: [] }, isLoading: false }}>
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
         <ThemeProvider defaultTheme="light">
           <TooltipProvider>
-            <MemoryRouter initialEntries={[`/explore/${WS}/sheets/${WORKBOOK}`]}>
+            <MemoryRouter initialEntries={[`/explore/${WS}/sheets/${WORKBOOK}${query}`]}>
               <Routes>
-                <Route path="/explore/:workspace/sheets/:id" element={<SheetView />} />
+                <Route path="/explore/:workspace/sheets/:id" element={<><SheetView /><Address /></>} />
               </Routes>
             </MemoryRouter>
           </TooltipProvider>
@@ -59,6 +59,7 @@ function renderScreen() {
   );
 }
 
+const Address = () => <output data-testid="address">{useLocation().search}</output>;
 const user = () => userEvent.setup({ advanceTimers: ms => vi.advanceTimersByTime(ms) });
 const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const tab = (name: string) => screen.findByRole("tab", { name });
@@ -239,5 +240,59 @@ describe("workbook screen: looking at a sheet is not an edit", () => {
     await u.click(await tab("Budget"));
     expect(open()).toBe("Budget");
     await untouched();
+  });
+});
+
+describe("workbook screen: which sheet opens first", () => {
+  const remember = (key: string) => localStorage.setItem("egret.sheets.viewed-tabs", JSON.stringify([[WORKBOOK, key]]));
+  const doc = (over: Partial<typeof server.workbook.doc>) => void (server.workbook = { ...server.workbook, doc: { ...server.workbook.doc, ...over } });
+
+  it("a workbook saved before each person had a sheet of their own opens where it was saved, for everyone", async () => {
+    doc({ active_tab: "c" });
+    renderScreen();
+    await tab("Plan");
+    expect(open()).toBe("Budget");
+    await untouched();
+  });
+
+  it.each([["names no sheet", ""], ["names a sheet that is gone", "zz"]])("one that %s opens on a sheet there is", async (_what, active) => {
+    doc({ active_tab: active });
+    renderScreen();
+    await tab("Plan");
+    expect(open()).toBe("Plan");
+    expect(screen.queryByText(/was deleted by another editor/)).toBeNull();
+    await untouched();
+  });
+
+  it("a data tab remembered from before the workbook moved to schema 2 opens the sheet it became", async () => {
+    remember("t1");
+    const source = { type: "table" as const, database_id: "db1", catalog: "iceberg", schema: "sales", table: "orders" };
+    doc({ tabs: [...server.workbook.doc.tabs!, { key: "s1", name: "Orders", kind: "sheet", objects: [{ type: "table", id: "t1", name: "Orders", anchor: { r: 0, c: 0 }, size: { rows: 10, cols: 5 }, fill_sheet: true, source }] }] });
+    renderScreen();
+    await tab("Plan");
+    expect(open()).toBe("Orders");
+    await untouched();
+  });
+
+  it("a link that names a sheet (a dashboard's chart) opens it, not the remembered one; later the person's own choice counts", async () => {
+    remember("b");
+    const u = user();
+    const first = renderScreen("?tab=c");
+    await tab("Plan");
+    expect(open()).toBe("Budget");
+    // Never the other one first: every opened sheet is a line in the audit log.
+    expect(server.openedTabs).toEqual(["c"]);
+    await waitFor(() => expect(screen.getByTestId("address")).toHaveTextContent(/^$/));
+    await untouched();
+    first.unmount();
+    const second = renderScreen();
+    await tab("Plan");
+    expect(open()).toBe("Budget");
+    await u.click(await tab("Plan"));
+    expect(open()).toBe("Plan");
+    second.unmount();
+    renderScreen("?tab=gone");
+    await tab("Plan");
+    expect(open()).toBe("Plan");
   });
 });

@@ -123,7 +123,7 @@ describe("sheet chart tile", () => {
     expect(await screen.findByText("Revenue chart")).toBeInTheDocument();
     expect(screen.getByText("Sales plan")).toBeInTheDocument();
     const link = screen.getByRole("link", { name: "Open in Sheets" });
-    expect(link).toHaveAttribute("href", "/explore/eng/sheets/wb1");
+    expect(link).toHaveAttribute("href", "/explore/eng/sheets/wb1?tab=t4");
   });
 
   it("keeps an author's title override", async () => {

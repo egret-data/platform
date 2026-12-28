@@ -117,6 +117,7 @@ import { withPivotSheet } from "@/components/sheets/objects/pivot/insertPivot";
 import { insertTableChoice } from "@/components/sheets/objects/insertChoice";
 import type { EnterRequest } from "@/components/sheets/objects/useEnterTable";
 import { FORMAT_CHOICES } from "@/components/sheets/doc/formatCell";
+import { hostKey } from "@/components/sheets/doc/viewedTab";
 import { useWorkbookEditor, type SaveStatus } from "@/components/sheets/doc/useWorkbookEditor";
 import { forgetWorkbook } from "@/components/sheets/collab/forgetWorkbook";
 import { useActiveTab } from "@/components/sheets/collab/useActiveTab";
@@ -355,6 +356,9 @@ function Workbench({
   const { trash, duplicate: copyWorkbook } = useWorkbookMutations(ws);
   const id = workbook.id;
 
+  // `?tab=` opens a sheet, or the sheet of an object (a dashboard tile's chart).
+  const [params, setParams] = useSearchParams();
+  const askedTab = params.get("tab");
   // The edit lease (spec §4) is built after the editor and the ops, which it needs to save; they reach it through this gate.
   const leaseGate = useGateProxy();
   const sheetOps = useRef<SheetOps | null>(null);
@@ -364,12 +368,28 @@ function Workbench({
     canWrite,
     etag,
     gate: leaseGate.gate,
+    openTab: askedTab,
     onSaved: () => {
       sheetOps.current?.noteSave();
       void queryClient.invalidateQueries({ queryKey: getSheetsListVersionsQueryKey(ws, id) });
     },
   });
   const { value, saved, edit: editRaw, look, replay } = editor;
+  const valueRef = useRef(value);
+  useEffect(() => {
+    valueRef.current = value;
+  });
+  useEffect(() => {
+    if (askedTab === null) return;
+    const host = hostKey(valueRef.current.doc, askedTab);
+    if (host !== null) look(host);
+    // Once: after that the person's own choice counts, also when the page is loaded again.
+    setParams(now => {
+      const next = new URLSearchParams(now);
+      next.delete("tab");
+      return next;
+    }, { replace: true });
+  }, [askedTab, look, setParams]);
   const layoutRevNow = useCallback(() => editor.shownRevs().layout_rev, [editor]);
   // `sheetOps`, the open sheet tab's ops: its undo stack is the one the toolbar and Ctrl+Z use, so a document change made while a sheet tab is
   // open goes on it too (spec §9). A change that also goes to another sheet (one added or copied), or one coalesced into the previous (typing a name), stays in
@@ -383,12 +403,8 @@ function Workbench({
   }, []);
   // One Reload for both banners: with a sheet tab open, its ops re-read the workbook through the editor and re-open the session,
   // so the workbook banner and the tab's own banner clear together; with none open, the editor reloads alone.
-  const valueRef = useRef(value);
   /** The sheet on screen: the one looked at, or the next one when somebody deleted that. */
   const activeKeyRef = useRef("");
-  useEffect(() => {
-    valueRef.current = value;
-  });
   const reloadAll = useCallback(() => {
     const ops = sheetOps.current;
     if (ops === null) void editor.reload();

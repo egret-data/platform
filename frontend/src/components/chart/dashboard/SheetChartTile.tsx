@@ -59,7 +59,9 @@ export function SheetChartTile({ ws, dashboardId, card, refreshNonce, blocked, e
   const tabName = info?.tab_name ?? "";
   const canOpen = workbookName !== "";
   const title = titleOverride || tabName || (info ? SHEET_CHART_NEUTRAL_TITLE : "");
-  const sheetHref = canOpen && workbookId !== "" ? `/explore/${ws}/sheets/${workbookId}` : undefined;
+  const tabKey = asString(card.options.tab_key) ?? "";
+  // To the chart itself: without a tab the workbook opens where this person left it.
+  const sheetHref = canOpen && workbookId !== "" ? `/explore/${ws}/sheets/${workbookId}${tabKey === "" ? "" : `?tab=${encodeURIComponent(tabKey)}`}` : undefined;
   const columns = q.data?.columns ?? [];
   const params = (info?.params ?? {}) as unknown as AnyChartParams;
   // A NULL category is drawn as the (blank) bar, as on the sheet's own chart tab (bug J); memoised on the answer so

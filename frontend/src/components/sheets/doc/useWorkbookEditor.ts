@@ -115,6 +115,8 @@ interface Options {
   onSaved?: () => void;
   /** The edit lease (spec §4): asked before a write, and its headers go with the write. Without one nothing changes. */
   gate?: LeaseGate;
+  /** The sheet (or the object on one) a link asks to open first. */
+  openTab?: string | null;
 }
 
 const asValue = (workbook: Workbook): EditorDoc => ({ name: workbook.name, doc: workbook.doc });
@@ -140,10 +142,13 @@ function currentTagOf(body: unknown): string | null {
 /** What the server reads rows from in this value, on the sheet that is open: its sort and filters. */
 const keyOf = (value: EditorDoc, viewed: string) => sortFilterKey(tabByKey(value.doc, hostKey(value.doc, viewed) ?? ""));
 
-/** The sheet to open first: the one this person looked at last, else the workbook's own. */
-function firstTab({ id, doc }: Workbook): string {
-  const last = readViewedTab(id);
-  return (last === null ? null : hostKey(doc, last)) ?? doc.active_tab ?? doc.tabs?.[0]?.key ?? "";
+/** The sheet to open first: the one the link asks for, else the one this person looked at last, else the workbook's own. Always one that is there. */
+function firstTab({ id, doc }: Workbook, asked: string | null): string {
+  for (const key of [asked, readViewedTab(id), doc.active_tab]) {
+    const host = key == null ? null : hostKey(doc, key);
+    if (host !== null) return host;
+  }
+  return doc.tabs?.[0]?.key ?? "";
 }
 
 const viewedValue = (value: EditorDoc, viewed: string): EditorDoc => {
@@ -156,7 +161,7 @@ const viewedValue = (value: EditorDoc, viewed: string): EditorDoc => {
  * with a single request in flight, `If-Match` on every PUT, and the three ways a save can go wrong (a newer version
  * on the server, no permission, no network).
  */
-export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate = OPEN_GATE }: Options): WorkbookEditor {
+export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate = OPEN_GATE, openTab = null }: Options): WorkbookEditor {
   const id = workbook.id;
   const [history, setHistory] = useState(() => createHistory(asValue(workbook)));
   const [saved, setSaved] = useState(() => asValue(workbook));
@@ -168,7 +173,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
   const [copies, setCopies] = useState<UnsavedCopy[]>([]);
 
   // The sheet this person has open. The documents below keep the workbook's own `active_tab`; only what goes to the screen has this one.
-  const [viewed, setViewed] = useState(() => firstTab(workbook));
+  const [viewed, setViewed] = useState(() => firstTab(workbook, openTab));
   const viewedRef = useRef(viewed);
   /** The sheet that was open when a value was left by a change or an undo: undoing that change can lead back to it. */
   const leftAt = useRef(new WeakMap<EditorDoc, string>());
