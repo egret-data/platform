@@ -2734,11 +2734,24 @@ pub struct ReadCellsRequest {
     #[serde(default)]
     pub session: Option<String>,
     pub range: CellRange,
+    /// Also send `rev` and `layout`, to follow a change that moved or restyled more than cells.
+    /// 501 `not_implemented` on a server that cannot do it yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub layout: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ReadCellsResponse {
     pub cells: Vec<SheetCell>,
+    /// The rev the cells are from; only when `layout` was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub rev: Option<i64>,
+    /// The sheet as `open` gives it, without its cells (`cells` is `[]`, `truncated` false); only
+    /// when it was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub layout: Option<SheetSnapshot>,
 }
 
 // ── S3: viz run, drill-through, workbook dashboards (spec §4.5, §6.2, §6.6, §7.2) ──

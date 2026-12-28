@@ -63,6 +63,7 @@ import type {
   OpenTabResponse,
   PivotsRunRequest,
   PivotsRunResponse,
+  PresenceRequest,
   ReadCellsRequest,
   ReadCellsResponse,
   RefreshPolicy,
@@ -5449,6 +5450,134 @@ export const useSheetsListRowMentionCandidates = <TError = ErrorBody,
       > => {
       return useMutation(getSheetsListRowMentionCandidatesMutationOptions(options), queryClient);
     }
+    export type sheetsSendPresenceResponse204 = {
+  data: void
+  status: 204
+}
+
+export type sheetsSendPresenceResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsSendPresenceResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsSendPresenceResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsSendPresenceResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsSendPresenceResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type sheetsSendPresenceResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsSendPresenceResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
+export type sheetsSendPresenceResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsSendPresenceResponseSuccess = (sheetsSendPresenceResponse204) & {
+  headers: Headers;
+};
+export type sheetsSendPresenceResponseError = (sheetsSendPresenceResponse400 | sheetsSendPresenceResponse401 | sheetsSendPresenceResponse403 | sheetsSendPresenceResponse404 | sheetsSendPresenceResponse409 | sheetsSendPresenceResponse500 | sheetsSendPresenceResponse501 | sheetsSendPresenceResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsSendPresenceResponse = (sheetsSendPresenceResponseSuccess | sheetsSendPresenceResponseError)
+
+export const getSheetsSendPresenceUrl = (ws: string,
+    id: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/presence`
+}
+
+/**
+ * Only where the workbook is edited together (`EditState.mode` is `coedit`). The others get it as the stream event `presence`; it is not stored. A tab that sends nothing for 30 seconds is gone. Never retry it: the next one replaces it. Needs read.
+ * @summary Say where you are in a workbook
+ */
+export const sheetsSendPresence = async (ws: string,
+    id: string,
+    presenceRequest: PresenceRequest, options?: Parameters<typeof customInstance>[1]): Promise<sheetsSendPresenceResponse> => {
+
+  return customInstance<sheetsSendPresenceResponse>(getSheetsSendPresenceUrl(ws,id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(presenceRequest)
+  }
+);}
+
+
+
+
+
+export const getSheetsSendPresenceMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsSendPresence>>, TError,{ws: string;id: string;data: PresenceRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsSendPresence>>, TError,{ws: string;id: string;data: PresenceRequest}, TContext> => {
+
+const mutationKey = ['sheetsSendPresence'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsSendPresence>>, {ws: string;id: string;data: PresenceRequest}> = (props) => {
+          const {ws,id,data} = props ?? {};
+
+          return  sheetsSendPresence(ws,id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsSendPresenceMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsSendPresence>>>
+    export type SheetsSendPresenceMutationBody = PresenceRequest
+    export type SheetsSendPresenceMutationError = ErrorBody
+
+    /**
+ * @summary Say where you are in a workbook
+ */
+export const useSheetsSendPresence = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsSendPresence>>, TError,{ws: string;id: string;data: PresenceRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsSendPresence>>,
+        TError,
+        {ws: string;id: string;data: PresenceRequest},
+        TContext
+      > => {
+      return useMutation(getSheetsSendPresenceMutationOptions(options), queryClient);
+    }
     export type sheetsGetRefreshResponse200 = {
   data: RefreshPolicy
   status: 200
@@ -5988,6 +6117,11 @@ export type sheetsOpenStreamResponse500 = {
   status: 500
 }
 
+export type sheetsOpenStreamResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
 export type sheetsOpenStreamResponse503 = {
   data: ErrorBody
   status: 503
@@ -5996,7 +6130,7 @@ export type sheetsOpenStreamResponse503 = {
 export type sheetsOpenStreamResponseSuccess = (sheetsOpenStreamResponse200) & {
   headers: Headers;
 };
-export type sheetsOpenStreamResponseError = (sheetsOpenStreamResponse400 | sheetsOpenStreamResponse401 | sheetsOpenStreamResponse404 | sheetsOpenStreamResponse429 | sheetsOpenStreamResponse500 | sheetsOpenStreamResponse503) & {
+export type sheetsOpenStreamResponseError = (sheetsOpenStreamResponse400 | sheetsOpenStreamResponse401 | sheetsOpenStreamResponse404 | sheetsOpenStreamResponse429 | sheetsOpenStreamResponse500 | sheetsOpenStreamResponse501 | sheetsOpenStreamResponse503) & {
   headers: Headers;
 };
 
@@ -6020,7 +6154,7 @@ export const getSheetsOpenStreamUrl = (ws: string,
 }
 
 /**
- * Server-sent events: `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.
+ * Server-sent events: `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`; where the workbook is edited together also `edits` (an `EditsEvent`), `presence` (a `PresenceEvent`) and `resync` (a `ResyncEvent`), not sent yet. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.
  * @summary Live changes of a workbook
  */
 export const sheetsOpenStream = async (ws: string,
@@ -6702,6 +6836,11 @@ export type sheetsReadCellsResponse410 = {
   status: 410
 }
 
+export type sheetsReadCellsResponse501 = {
+  data: ErrorBody
+  status: 501
+}
+
 export type sheetsReadCellsResponse503 = {
   data: ErrorBody
   status: 503
@@ -6710,7 +6849,7 @@ export type sheetsReadCellsResponse503 = {
 export type sheetsReadCellsResponseSuccess = (sheetsReadCellsResponse200) & {
   headers: Headers;
 };
-export type sheetsReadCellsResponseError = (sheetsReadCellsResponse400 | sheetsReadCellsResponse401 | sheetsReadCellsResponse403 | sheetsReadCellsResponse404 | sheetsReadCellsResponse410 | sheetsReadCellsResponse503) & {
+export type sheetsReadCellsResponseError = (sheetsReadCellsResponse400 | sheetsReadCellsResponse401 | sheetsReadCellsResponse403 | sheetsReadCellsResponse404 | sheetsReadCellsResponse410 | sheetsReadCellsResponse501 | sheetsReadCellsResponse503) & {
   headers: Headers;
 };
 

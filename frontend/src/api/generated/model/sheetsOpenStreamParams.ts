@@ -11,4 +11,10 @@ export type SheetsOpenStreamParams = {
  * The tab's client id.
  */
 client: string;
+/**
+ * Edited together: send the `edits` after this rev first, to go on after a lost connection.
+ * Ignored with one editor at a time, where `hello` says everything.
+ * @minimum 1
+ */
+from?: number;
 };

@@ -86,6 +86,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
             ("SheetObject", "type"),
             ("CondTarget", "kind"),
             ("CondWhen", "kind"),
+            ("WireStep", "step"),
         ] {
             if let Some(RefOr::T(Schema::OneOf(one_of))) = components.schemas.get_mut(name) {
                 one_of.discriminator = Some(Discriminator::new(tag));

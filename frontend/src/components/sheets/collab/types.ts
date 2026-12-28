@@ -1,4 +1,4 @@
-import type { EditState, StreamBye, StreamRefresh, StreamRev } from "@/api/generated/model";
+import type { EditState, EditsEvent, PresenceEvent, ResyncEvent, StreamBye, StreamRefresh, StreamRev } from "@/api/generated/model";
 
 export type { EditCan, EditHandover, EditHolder, EditRequest, EditState, HandoverReason, Person } from "@/api/generated/model";
 
@@ -15,6 +15,10 @@ export type LiveEvent =
   | { event: "rev"; data: RevEvent }
   | { event: "refresh"; data: StreamRefresh }
   | { event: "comments"; data: Record<string, never> }
+  /** The next three come only where the workbook is edited together (`EditState.mode` is `coedit`). */
+  | { event: "edits"; data: EditsEvent }
+  | { event: "presence"; data: PresenceEvent }
+  | { event: "resync"; data: ResyncEvent }
   | { event: "trashed"; data: Record<string, never> }
   | { event: "revoked"; data: Record<string, never> }
   | { event: "bye"; data: StreamBye };

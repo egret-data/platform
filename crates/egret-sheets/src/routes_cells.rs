@@ -1387,6 +1387,7 @@ pub(crate) async fn apply_ops(
         (status = 403, description = "No read access to the workbook; `session_forbidden` (the session belongs to another user)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
         (status = 410, description = "Session expired (`session_expired`); open the tab again", body = ErrorBody),
+        (status = 501, description = "`not_implemented`: `layout`: part of the contract, not built yet", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)", body = ErrorBody),
     ),
 )]
@@ -1407,6 +1408,10 @@ pub(crate) async fn read_cells(
         };
         ValidationError::new(field, e.inner().to_string())
     })?;
+    // Built by co-editing T11.
+    if req.layout {
+        return Err(domain(SheetsHttpError::NotImplemented));
+    }
     // A read that met a workbook which moved on runs once more on the fresh row.
     match read_cells_on(&st, &ctx, &wb, &tab, &req).await {
         Err(e) if moved_on(&e) => {
@@ -1450,7 +1455,11 @@ async fn read_cells_on(
     .await?;
     st.sheets.cache.put(key, model);
     let cells = cells.ok_or_else(|| internal("read tab is not in the model"))?;
-    Ok(Json(ReadCellsResponse { cells }))
+    Ok(Json(ReadCellsResponse {
+        cells,
+        rev: None,
+        layout: None,
+    }))
 }
 
 /// `pivots/run`: the pivots the sheet needs, asked as the requester, then the whole sheet again.

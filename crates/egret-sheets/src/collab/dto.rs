@@ -441,7 +441,7 @@ pub struct StreamBye {
     pub retry_ms: u64,
 }
 
-/// `?client=` of `GET …/{id}/edit` and `GET …/{id}/stream`.
+/// `?client=` of `GET …/{id}/edit`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct EditQuery {

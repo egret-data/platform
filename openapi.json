@@ -27303,6 +27303,158 @@
         ]
       }
     },
+    "/api/v1/ws/{ws}/sheets/{id}/presence": {
+      "post": {
+        "tags": [
+          "sheets"
+        ],
+        "summary": "Say where you are in a workbook",
+        "description": "Only where the workbook is edited together (`EditState.mode` is `coedit`). The others get it as the stream event `presence`; it is not stored. A tab that sends nothing for 30 seconds is gone. Never retry it: the next one replaces it. Needs read.",
+        "operationId": "send_presence",
+        "parameters": [
+          {
+            "name": "ws",
+            "in": "path",
+            "description": "Workspace id or slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PresenceRequest"
+              },
+              "example": {
+                "client": "77d1e0a4-3c52-4b8e-9f06-5a7b1c2d3e4f",
+                "tab": "s1",
+                "sel": {
+                  "r0": 6,
+                  "c0": 1,
+                  "r1": 6,
+                  "c1": 1
+                },
+                "editing": true
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Taken"
+          },
+          "400": {
+            "description": "`invalid_input`: `details.field` names it, such as a `tab` that is not there or a `sel` outside the sheet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "No read access to the workbook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workbook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`coedit_off`: one person edits at a time here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "error": "Editing together is off. Reload the page to continue.",
+                  "code": "coedit_off",
+                  "details": {}
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "`not_implemented`: part of the contract, not built yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/v1/ws/{ws}/sheets/{id}/refresh": {
       "get": {
         "tags": [
@@ -27769,7 +27921,7 @@
           "sheets"
         ],
         "summary": "Live changes of a workbook",
-        "description": "Server-sent events: `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.",
+        "description": "Server-sent events: `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`; where the workbook is edited together also `edits` (an `EditsEvent`), `presence` (a `PresenceEvent`) and `resync` (a `ResyncEvent`), not sent yet. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.",
         "operationId": "open_stream",
         "parameters": [
           {
@@ -27800,6 +27952,17 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Edited together: send the `edits` after this rev first, to go on after a lost connection.\nIgnored with one editor at a time, where `hello` says everything.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
           }
         ],
         "responses": {
@@ -27809,6 +27972,24 @@
               "text/event-stream": {
                 "schema": {
                   "type": "string"
+                },
+                "examples": {
+                  "edits": {
+                    "summary": "Someone wrote: rows came, cells moved and changed",
+                    "value": "event: edits\ndata: {\"rev\":4190,\"author\":{\"id\":\"9a4c2f10-7b1e-4c7a-8f35-2d90b6e1a4c3\",\"name\":\"Lan\"},\"client\":\"77d1e0a4-3c52-4b8e-9f06-5a7b1c2d3e4f\",\"steps\":[{\"step\":\"lines\",\"tab\":\"s1\",\"axis\":\"rows\",\"at\":3,\"count\":2,\"insert\":true},{\"step\":\"moved\",\"from\":\"s1\",\"src\":{\"r0\":8,\"c0\":0,\"r1\":9,\"c1\":1},\"to\":\"s2\",\"dst\":{\"r\":0,\"c\":0}},{\"step\":\"cells\",\"tab\":\"s1\",\"ranges\":[{\"r0\":3,\"c0\":0,\"r1\":4,\"c1\":2}]},{\"step\":\"sheet\",\"tab\":\"s2\"},{\"step\":\"doc\"}],\"refresh_min_ms\":250}\n\n"
+                  },
+                  "presence": {
+                    "summary": "Someone is typing in a cell",
+                    "value": "event: presence\ndata: {\"client\":\"77d1e0a4-3c52-4b8e-9f06-5a7b1c2d3e4f\",\"user\":{\"id\":\"9a4c2f10-7b1e-4c7a-8f35-2d90b6e1a4c3\",\"name\":\"Lan\"},\"color\":3,\"tab\":\"s1\",\"sel\":{\"r0\":6,\"c0\":1,\"r1\":6,\"c1\":1},\"object\":null,\"editing\":true,\"left\":false}\n\n"
+                  },
+                  "presence_left": {
+                    "summary": "Someone left",
+                    "value": "event: presence\ndata: {\"client\":\"77d1e0a4-3c52-4b8e-9f06-5a7b1c2d3e4f\",\"user\":null,\"color\":null,\"tab\":null,\"sel\":null,\"object\":null,\"editing\":false,\"left\":true}\n\n"
+                  },
+                  "resync": {
+                    "summary": "Read the workbook again",
+                    "value": "event: resync\ndata: {\"reason\":\"restored\"}\n\n"
+                  }
                 }
               }
             }
@@ -27855,6 +28036,16 @@
           },
           "500": {
             "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "`not_implemented`: `from` where the workbook is edited together: part of the contract, not built yet",
             "content": {
               "application/json": {
                 "schema": {
@@ -28737,6 +28928,16 @@
           },
           "410": {
             "description": "Session expired (`session_expired`); open the tab again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "`not_implemented`: `layout`: part of the contract, not built yet",
             "content": {
               "application/json": {
                 "schema": {
@@ -109901,6 +110102,45 @@
           "reserved"
         ]
       },
+      "EditsEvent": {
+        "type": "object",
+        "description": "Data of the stream event `edits`: one write, the same for every receiver. It says where\nsomething moved or changed, never what is there; each receiver reads that under its own rights.",
+        "required": [
+          "rev",
+          "author",
+          "client",
+          "steps",
+          "refresh_min_ms"
+        ],
+        "properties": {
+          "rev": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The workbook's rev after the write."
+          },
+          "author": {
+            "$ref": "#/components/schemas/Person"
+          },
+          "client": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The browser tab that wrote."
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WireStep"
+            },
+            "description": "In the order they happened: a place in a step counts after the steps before it."
+          },
+          "refresh_min_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Wait at least this long between two reads because of these events.",
+            "minimum": 0
+          }
+        }
+      },
       "Effect": {
         "type": "string",
         "description": "`perm.effect`.",
@@ -115953,6 +116193,13 @@
         },
         "additionalProperties": false
       },
+      "LineAxis": {
+        "type": "string",
+        "enum": [
+          "rows",
+          "cols"
+        ]
+      },
       "LineageReader": {
         "type": "object",
         "description": "One view or materialized view that reads the object.",
@@ -119745,6 +119992,112 @@
           }
         }
       },
+      "PresenceEvent": {
+        "type": "object",
+        "description": "Data of the stream event `presence`: where one browser tab is. All fields are always there.",
+        "required": [
+          "client",
+          "user",
+          "color",
+          "tab",
+          "sel",
+          "object",
+          "editing",
+          "left"
+        ],
+        "properties": {
+          "client": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "user": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Person",
+                "description": "Null, like everything but `client`, once it has `left`."
+              }
+            ]
+          },
+          "color": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "One of 8 colours, 0 to 7; the same for all tabs of a person.",
+            "maximum": 7,
+            "minimum": 0
+          },
+          "tab": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sel": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CellRange",
+                "description": "Null when nothing is selected, or the selection is in a table or pivot: then `object`."
+              }
+            ]
+          },
+          "object": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The table or pivot the selection is in. Its place in there is not said, because it would\ntell how many rows the person sees."
+          },
+          "editing": {
+            "type": "boolean",
+            "description": "A cell editor is open."
+          },
+          "left": {
+            "type": "boolean"
+          }
+        }
+      },
+      "PresenceRequest": {
+        "type": "object",
+        "description": "`POST …/{id}/presence`: where this browser tab is now.",
+        "required": [
+          "client",
+          "tab",
+          "sel",
+          "editing"
+        ],
+        "properties": {
+          "client": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The browser tab, as in `GET …/stream`."
+          },
+          "tab": {
+            "type": "string"
+          },
+          "sel": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CellRange"
+              }
+            ]
+          },
+          "editing": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
       "PreviewEndpointInput": {
         "allOf": [
           {
@@ -121224,6 +121577,10 @@
           },
           "range": {
             "$ref": "#/components/schemas/CellRange"
+          },
+          "layout": {
+            "type": "boolean",
+            "description": "Also send `rev` and `layout`, to follow a change that moved or restyled more than cells.\n501 `not_implemented` on a server that cannot do it yet."
           }
         }
       },
@@ -121238,6 +121595,15 @@
             "items": {
               "$ref": "#/components/schemas/SheetCell"
             }
+          },
+          "rev": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The rev the cells are from; only when `layout` was asked for."
+          },
+          "layout": {
+            "$ref": "#/components/schemas/SheetSnapshot",
+            "description": "The sheet as `open` gives it, without its cells (`cells` is `[]`, `truncated` false); only\nwhen it was asked for."
           }
         }
       },
@@ -122467,6 +122833,26 @@
             "type": "boolean"
           }
         }
+      },
+      "ResyncEvent": {
+        "type": "object",
+        "description": "Data of the stream event `resync`: the steps in between are not to be had; read the workbook\nagain.",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/ResyncReason"
+          }
+        }
+      },
+      "ResyncReason": {
+        "type": "string",
+        "enum": [
+          "too_old",
+          "restored",
+          "mode"
+        ]
       },
       "RetirePreviousRangerCredential": {
         "type": "object",
@@ -131352,6 +131738,145 @@
           }
         ],
         "description": "Wire mirror of [`ServiceDefIssue`]."
+      },
+      "WireStep": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Rows or columns were inserted before line `at`, or deleted from it on.",
+            "required": [
+              "tab",
+              "axis",
+              "at",
+              "count",
+              "insert",
+              "step"
+            ],
+            "properties": {
+              "tab": {
+                "type": "string"
+              },
+              "axis": {
+                "$ref": "#/components/schemas/LineAxis"
+              },
+              "at": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "count": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 1
+              },
+              "insert": {
+                "type": "boolean"
+              },
+              "step": {
+                "type": "string",
+                "enum": [
+                  "lines"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Cells were cut from `src` of sheet `from` and pasted at `dst` of sheet `to`.",
+            "required": [
+              "from",
+              "src",
+              "to",
+              "dst",
+              "step"
+            ],
+            "properties": {
+              "from": {
+                "type": "string"
+              },
+              "src": {
+                "$ref": "#/components/schemas/CellRange"
+              },
+              "to": {
+                "type": "string"
+              },
+              "dst": {
+                "$ref": "#/components/schemas/CellAddr"
+              },
+              "step": {
+                "type": "string",
+                "enum": [
+                  "moved"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Cells changed: read them again. More ranges than fit are given as the box around them.",
+            "required": [
+              "tab",
+              "ranges",
+              "step"
+            ],
+            "properties": {
+              "tab": {
+                "type": "string"
+              },
+              "ranges": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/CellRange"
+                },
+                "maxItems": 200
+              },
+              "step": {
+                "type": "string",
+                "enum": [
+                  "cells"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The layout of the sheet changed: read it again (`cells/read` with `layout`).",
+            "required": [
+              "tab",
+              "step"
+            ],
+            "properties": {
+              "tab": {
+                "type": "string"
+              },
+              "step": {
+                "type": "string",
+                "enum": [
+                  "sheet"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The workbook changed: read it again.",
+            "required": [
+              "step"
+            ],
+            "properties": {
+              "step": {
+                "type": "string",
+                "enum": [
+                  "doc"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "What one write did to the places and cells of the workbook.",
+        "discriminator": {
+          "propertyName": "step"
+        }
       },
       "WireTagAttachmentProblem": {
         "oneOf": [

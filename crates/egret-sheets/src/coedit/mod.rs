@@ -5,6 +5,7 @@
 //! with one editor at a time and nothing here has an effect.
 
 pub mod dto;
+pub mod routes;
 
 use egret_core::ids::WorkspaceId;
 

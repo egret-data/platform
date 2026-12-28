@@ -13,6 +13,7 @@ use axum::routing::{delete, get, post, put};
 use axum::Router;
 use egret_core::http::ErrorBody;
 
+use crate::coedit::routes::*;
 use crate::collab::dto::*;
 use crate::collab::routes_comments::*;
 use crate::collab::routes_edit::*;
@@ -219,6 +220,10 @@ pub(crate) fn sheets_router() -> Router<SheetsApiState> {
         )
         .route("/v1/ws/{workspace}/sheets/{id}/stream", get(open_stream))
         .route(
+            "/v1/ws/{workspace}/sheets/{id}/presence",
+            post(send_presence),
+        )
+        .route(
             "/v1/ws/{workspace}/sheets/{id}/comments",
             get(list_comments).post(create_comment_thread),
         )
@@ -339,6 +344,7 @@ where
         delete_edit_request,
         answer_edit_request,
         open_stream,
+        send_presence,
         list_comments,
         create_comment_thread,
         get_comment_thread,
@@ -558,6 +564,13 @@ where
         MentionPage,
         MarkMentionsRead,
         StreamRev,
+        crate::coedit::dto::EditsEvent,
+        crate::coedit::dto::WireStep,
+        crate::coedit::dto::LineAxis,
+        crate::coedit::dto::PresenceEvent,
+        crate::coedit::dto::PresenceRequest,
+        crate::coedit::dto::ResyncEvent,
+        crate::coedit::dto::ResyncReason,
         StreamRefresh,
         StreamBye,
         ErrorBody,
