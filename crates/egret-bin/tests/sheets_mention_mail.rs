@@ -200,6 +200,8 @@ struct World {
     policy: Arc<Policy>,
     fake: Fake,
     mailer: Arc<MentionMailer>,
+    /// This test's own database; the mailer claims mentions of every workspace in it.
+    test_db: Arc<egret_test_db::TestDatabase>,
 }
 
 async fn user(db: &Db, name: Option<&str>) -> Uuid {
@@ -239,8 +241,13 @@ fn doc() -> WorkbookDoc {
 }
 
 async fn world_named(name: &str, smtp: bool) -> World {
-    let url = egret_test_db::url().await.expect("DATABASE_URL");
-    let db = Db::connect(&url, 8).await.expect("connect");
+    let test_db = Arc::new(egret_test_db::fresh().await.expect("DATABASE_URL"));
+    world_in(test_db, name, smtp).await
+}
+
+async fn world_in(test_db: Arc<egret_test_db::TestDatabase>, name: &str, smtp: bool) -> World {
+    let url = test_db.url();
+    let db = Db::connect(url, 8).await.expect("connect");
     db.migrate().await.expect("migrate");
     let author = user(&db, Some("Linh")).await;
     let reader = user(&db, Some("Minh")).await;
@@ -298,6 +305,7 @@ async fn world_named(name: &str, smtp: bool) -> World {
         policy,
         fake,
         mailer,
+        test_db,
     }
 }
 
@@ -318,6 +326,12 @@ async fn thread(db: &Db, wb: Uuid, by: Uuid) -> Uuid {
 }
 
 impl World {
+    /// Another workspace in the same database as this one, for a test of what a round does
+    /// across workspaces.
+    async fn sibling(&self, name: &str, smtp: bool) -> World {
+        world_in(self.test_db.clone(), name, smtp).await
+    }
+
     /// A comment in `thread` mentioning `who`, written `age_secs` ago. The body holds the canary.
     async fn mention_in(&self, thread: Uuid, who: Uuid, age_secs: i64) -> Uuid {
         let comment: Uuid = sqlx::query_scalar(
@@ -634,7 +648,7 @@ async fn a_silent_engine_costs_one_limit_and_the_other_workspaces_get_their_mail
         rows.push(w.mention_in(*t, w.reader, 3600).await);
     }
     let cell = w.mention(120).await;
-    let other = world().await;
+    let other = w.sibling("Q4 plan", true).await;
     let theirs = other.mention(120).await;
     let round = round_ends(&mailer).await;
     assert_eq!((round.sent, round.retry), (2, 1), "{round:?}");
@@ -781,6 +795,18 @@ async fn a_policy_error_sends_nothing_and_keeps_the_mention_due_for_the_next_rou
     w.mailer.run_once().await;
     assert_eq!(w.state(c).await.0, "sent");
     assert_eq!(w.fake.sent().len(), 1);
+}
+
+/// A deferred round ends with the mention's row and person lock free, so the next round can
+/// claim it at once.
+#[tokio::test]
+async fn a_deferred_round_leaves_the_mention_unlocked() {
+    let w = world().await;
+    let c = w.mention(120).await;
+    w.policy.broken.lock().unwrap().insert(w.reader);
+    let round = w.mailer.run_once().await;
+    assert_eq!(round.deferred, 1);
+    nothing_is_locked(&w, c).await;
 }
 
 #[tokio::test]
@@ -1503,7 +1529,7 @@ async fn a_stalled_server_leaves_its_other_mails_due_and_the_other_workspaces_ge
         let t = thread(&w.db, w.wb, w.author).await;
         waiting.push(w.mention_in(t, w.reader, 1800).await);
     }
-    let other = world().await;
+    let other = w.sibling("Q4 plan", true).await;
     let healthy = SmtpServer::start(Smtp::Healthy).await;
     healthy.serve(&other).await;
     let theirs = other.mention(120).await;

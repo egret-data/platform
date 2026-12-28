@@ -18,7 +18,7 @@ use egret_sheets::sheets_app;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use common::{fixture, sheet_mutation, Fixture};
+use common::{fixture, fixture_fresh, sheet_mutation, Fixture};
 use s5_common::*;
 
 const CANARY: &str = "CANARY_7f3a";
@@ -883,7 +883,7 @@ async fn the_list_pages_by_cursor() {
 
 #[tokio::test]
 async fn retention_deletes_read_after_90_days_and_everything_after_180() {
-    let f = fixture().await;
+    let f = fixture_fresh().await;
     let wb = sheet_workbook(&f).await;
     let (s, t) = post(&f, wb, &f.owner_tok, "thread", &[]).await;
     assert_eq!(s, StatusCode::CREATED, "{t}");
