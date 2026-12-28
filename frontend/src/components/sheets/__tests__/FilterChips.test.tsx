@@ -14,6 +14,17 @@ describe("sheet FilterChips operator labels", () => {
     expect(chip).not.toHaveTextContent("is_blank");
   });
 
+  it.each([
+    ["le", ["40"], "Region is at most 40"],
+    ["ge", ["40"], "Region is at least 40"],
+    ["in", ["a", "b"], "Region is one of a, b"],
+    ["not_in", ["a", "b"], "Region is none of a, b"],
+    ["between", ["1", "9"], "Region is between 1 and 9"],
+  ] as const)("%s, which the menu does not offer but a document can hold, reads in words", (op, values, text) => {
+    chips([{ column: "region", op, values: [...values] }]);
+    expect(screen.getByRole("listitem").textContent).toBe(text);
+  });
+
   it("is_null, not_null and is_error keep their labels", () => {
     chips([{ column: "region", op: "is_null" }, { column: "margin", op: "not_null" }, { column: "region2", op: "is_error" }]);
     const text = screen.getAllByRole("listitem").map(li => li.textContent);
