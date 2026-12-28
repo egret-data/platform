@@ -15,6 +15,7 @@ import { CustomFormatDialog, MergeConfirmDialog, ShortcutsDialog } from "@/compo
 import type { SheetGridApi } from "@/components/sheets/shell/gridApi";
 import type { MergeMode } from "@/components/sheets/grid/sheet/types";
 import { buildActions, type ShellContext } from "@/components/sheets/shell/menuModel";
+import { overlayOpen } from "@/components/sheets/shell/overlay";
 import { readZoom, writeZoom } from "@/components/sheets/shell/zoom";
 import { runCommentShortcut, runShortcut } from "@/components/sheets/shell/shortcuts";
 import { focusMenuBar, stepRegion } from "@/components/sheets/shell/regions";
@@ -1140,7 +1141,8 @@ function Workbench({
     const until = Date.now() + 3000;
     let frame = 0;
     const tryFocus = () => {
-      const canvas = hostCanvas(gridArea.current);
+      // A menu or a dialog opened meanwhile has the focus, and would close without it.
+      const canvas = overlayOpen() ? null : hostCanvas(gridArea.current);
       if (canvas) {
         canvas.focus();
         focusGridFor.current = null;

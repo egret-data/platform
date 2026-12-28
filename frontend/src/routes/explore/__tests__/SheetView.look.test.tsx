@@ -118,6 +118,28 @@ describe("workbook screen: looking at a sheet is not an edit", () => {
     await untouched();
   });
 
+  it("a menu opened while the next sheet is still loading stays open when its grid is there", async () => {
+    const u = user();
+    renderScreen();
+    await tab("Plan");
+    const canvas = () => document.querySelector<HTMLElement>("[data-name='sheet-tab-grid'] canvas");
+    await waitFor(() => expect(canvas()).not.toBeNull());
+    let answer!: () => void;
+    server.delay = (_method, path) => (path.endsWith("/tabs/b/open") ? new Promise<void>(resolve => (answer = resolve)) : null);
+    fireEvent.keyDown(canvas()!, { key: "ArrowDown", altKey: true });
+    await waitFor(() => expect(answer).toBeDefined());
+    await u.click(screen.getByRole("button", { name: "All sheets" }));
+    const menu = await screen.findByRole("menu");
+    await act(async () => answer());
+    await waitFor(() => expect(canvas()).not.toBeNull());
+    await wait(500);
+    expect(menu).toBeInTheDocument();
+    // Closed again, the keys are the grid's.
+    await u.keyboard("{Escape}");
+    await wait(200);
+    expect(canvas()).toContainElement(document.activeElement as HTMLElement);
+  });
+
   it("the sheet looked at last is open again after a reload of the page, for this person only", async () => {
     const u = user();
     const first = renderScreen();
