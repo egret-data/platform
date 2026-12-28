@@ -656,10 +656,11 @@ pub struct ResourceTagDto {
     pub older_version: Option<OlderVersionColumn>,
     /// `false`: egret could not tell what kept snapshots of the table have
     /// (the catalog is not one egret holds, or it could not be read), so an
-    /// absent `older_version` proves nothing. Always sent; optional in the
-    /// schema so that a client built before it still type-checks.
-    #[schema(required = false)]
-    pub checked: bool,
+    /// absent `older_version` proves nothing. Sent by the warehouse's
+    /// resource-tags list; a list that does not look omits it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub checked: Option<bool>,
 }
 
 impl From<CatalogTagAssignment> for ResourceTagDto {
@@ -670,7 +671,7 @@ impl From<CatalogTagAssignment> for ResourceTagDto {
             column: a.column,
             tag: a.tag.into(),
             older_version: None,
-            checked: false,
+            checked: None,
         }
     }
 }
@@ -746,7 +747,7 @@ async fn list_resource_tags(
         rows.into_iter()
             .map(|r| {
                 let mut dto = ResourceTagDto::from(r);
-                dto.checked = older.checked;
+                dto.checked = Some(older.checked);
                 dto.older_version = older
                     .columns
                     .iter()

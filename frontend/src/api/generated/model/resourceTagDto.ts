@@ -22,8 +22,8 @@ export interface ResourceTagDto {
   /**
      * `false`: egret could not tell what kept snapshots of the table have
      * (the catalog is not one egret holds, or it could not be read), so an
-     * absent `older_version` proves nothing. Always sent; optional in the
-     * schema so that a client built before it still type-checks.
+     * absent `older_version` proves nothing. Sent by the warehouse's
+     * resource-tags list; a list that does not look omits it.
      */
   checked?: boolean;
 }
