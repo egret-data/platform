@@ -10,7 +10,7 @@
 //! `EditState` from the hub's shared state and that receiver's own rights, with no database
 //! read and no permission call. One receiver's rights are never used for another.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,6 +34,7 @@ use crate::coedit::dto as coedit_dto;
 use crate::collab::dto::{EditMode, EditState, StreamBye, StreamRefresh, StreamRev};
 use crate::collab::hub::{LiveKind, LiveSnapshot, LiveWatch, TooManyStreams};
 use crate::collab::routes_edit::{build_state, edit_target, EditFacts, EditRights};
+use crate::dto::ValidationError;
 use crate::routes_workbook::{
     domain, object_allowed, object_ref_for, owner_or_manage, SheetsHttpError, SheetsResult,
     PERM_READ, PERM_WRITE,
@@ -76,13 +77,26 @@ pub(crate) async fn open_stream(
     WsContext(ctx): WsContext,
     headers: HeaderMap,
     Path((_workspace, id)): Path<(String, Uuid)>,
-    Query(query): Query<coedit_dto::StreamQuery>,
+    Query(raw): Query<HashMap<String, String>>,
 ) -> SheetsResult<Response> {
     let token = egret_auth::cookie::session_token(&headers).ok_or(Error::Unauthorized)?;
+    let client = raw
+        .get("client")
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or_else(|| ValidationError::new("client", "client is missing or not a UUID"))?;
     let (wb, write) = edit_target(&st, &ctx, id).await?;
     let mode = crate::coedit::mode_of(&st, ctx.workspace_id).await?;
+    let from = match raw.get("from") {
+        None => None,
+        Some(text) => match text.parse::<i64>() {
+            Ok(rev) if rev >= 1 => Some(rev),
+            // With one editor at a time `from` is ignored, as before co-editing.
+            _ if mode == EditMode::Lease => None,
+            _ => return Err(ValidationError::new("from", "from is a revision number").into()),
+        },
+    };
     // Built by co-editing T10.
-    if mode == EditMode::Coedit && query.from.is_some() {
+    if mode == EditMode::Coedit && from.is_some() {
         return Err(domain(SheetsHttpError::NotImplemented));
     }
     let rights = EditRights {
@@ -111,7 +125,7 @@ pub(crate) async fn open_stream(
         ctx,
         rights,
         mode,
-        client: query.client,
+        client,
         watch,
         last: first.clone(),
         last_state: None,
