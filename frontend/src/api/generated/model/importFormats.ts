@@ -20,4 +20,9 @@ export interface ImportFormats {
      * @minimum 0
      */
   merges: number;
+  /**
+     * Conditional formatting rules that are kept.
+     * @minimum 0
+     */
+  rules: number;
 }
