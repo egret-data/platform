@@ -49,7 +49,7 @@ function failure(entry: ExportEntry): string | null {
 export function ExportToast({ entries, onCancel, onDismiss }: { entries: readonly ExportEntry[]; onCancel: (key: number) => void; onDismiss: (key: number) => void }) {
   if (entries.length === 0) return null;
   return (
-    <section aria-label="Downloads" className="fixed bottom-4 right-4 z-50 flex w-80 flex-col gap-2">
+    <section aria-label="Downloads" className="flex flex-col gap-2">
       {entries.map(entry => {
         const job = entry.job;
         const name = job?.file_name ?? "export";
@@ -64,8 +64,8 @@ export function ExportToast({ entries, onCancel, onDismiss }: { entries: readonl
               </p>
               {job?.state === "done" && job.truncated && <p className="text-xs text-warning">{truncatedText(job.rows_written)}</p>}
               {job?.state === "done" &&
-                (job.warnings ?? []).map(w => (
-                  <p key={w.message} className="break-words text-xs text-warning">
+                (job.warnings ?? []).map((w, i) => (
+                  <p key={i} className="break-words text-xs text-warning">
                     {w.message}
                   </p>
                 ))}

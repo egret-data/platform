@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -168,6 +168,37 @@ describe("workbook screen: edit lease (S5 F2)", () => {
     expect(b!.headers.get("x-egret-sheet-write")).not.toBe(a!.headers.get("x-egret-sheet-write"));
     expect(await screen.findByText("You are editing")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Done editing" })).toBeInTheDocument();
+  });
+
+  it("a file imported after an edit carries this tab's lease, and one imported first gets it", async () => {
+    const lease = install("grant");
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    const commits = () => lease.seen.filter(s => s.method === "POST" && s.url.endsWith("/commit"));
+    for (const n of [1, 2]) {
+      await u.upload(screen.getByLabelText("Import file"), new File(["a,b\n1,2\n"], `f${n}.csv`, { type: "text/csv" }));
+      await u.click(within(await screen.findByRole("dialog", { name: `Import f${n}.csv` })).getByRole("button", { name: "Import" }));
+      await waitFor(() => expect(commits()).toHaveLength(n));
+      await wait(2000);
+    }
+    expect(commits().map(c => c.headers.get("x-egret-sheet-lease"))).toEqual(["lease-1", "lease-1"]);
+    expect(new Set(commits().map(c => c.headers.get("x-egret-sheet-write"))).size).toBe(2);
+    expect(lease.starts()).toHaveLength(1);
+  });
+
+  it("while someone else edits, Import stores nothing and says who, with the preview as it was", async () => {
+    const lease = install("grant");
+    const u = user();
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await u.upload(screen.getByLabelText("Import file"), new File(["a,b\n1,2\n"], "f.csv", { type: "text/csv" }));
+    const dialog = await screen.findByRole("dialog", { name: "Import f.csv" });
+    install("locked");
+    await u.click(within(dialog).getByRole("button", { name: "Import" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/Lan is editing/);
+    expect(server.importCommits).toHaveLength(0);
+    expect(lease.starts()).toHaveLength(0);
   });
 
   it("a grant that carries a newer revision does not throw away what was typed in the workbook before the grant", async () => {

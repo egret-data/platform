@@ -6,7 +6,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { isSheetsNotEnabled, sourceForbiddenObject, useHasRefreshSettings, useSheetsImportMaxMb, useSheetsMaxRows, useSheetsMaxTabs, useWorkbookMutations } from "@/api/sheets";
-import type { CellRange, CommentThread, EdgeDir, ExportFormat, ExportScope, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, TabSource, TabWarning, Workbook, WorkbookDoc } from "@/api/generated/model";
+import type { Anchor, CellRange, CommentThread, EdgeDir, ExportFormat, ExportScope, OpenTabResponse, SheetColumnMeta, SheetTab, SortSpec, TabSource, TabWarning, Workbook, WorkbookDoc } from "@/api/generated/model";
 import { getSheetsListVersionsQueryKey, sheetsGetWorkbook, useSheetsGetWorkbook } from "@/api/generated/sheets/sheets";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { MenuBar } from "@/components/sheets/shell/MenuBar";
@@ -49,6 +49,7 @@ import { useFocusAfterMenu } from "@/components/sheets/useFocusAfterMenu";
 import { ExportToast } from "@/components/sheets/export/ExportToast";
 import { useExportJobs } from "@/components/sheets/export/useExportJob";
 import { ImportPreviewDialog } from "@/components/sheets/import/ImportPreviewDialog";
+import { ImportToast, type ImportedFile } from "@/components/sheets/import/ImportToast";
 import { IMPORT_ACCEPT, useImport } from "@/components/sheets/import/useImport";
 import { isSaved } from "@/components/sheets/import/pendingImport";
 import { isTextEntry, tabStep } from "@/components/sheets/tabKeys";
@@ -115,10 +116,12 @@ import { useObjectEdits } from "@/components/sheets/objects/useObjectEdits";
 import { useInsertObject } from "@/components/sheets/objects/useInsertObject";
 import { ChartObjectPane } from "@/components/sheets/objects/chart/ChartObjectPane";
 import type { ChartChoice } from "@/components/sheets/objects/chart/insertChart";
+import { chartFrame } from "@/components/sheets/objects/chart/chartKeys";
 import type { ChartObjectDoc } from "@/components/sheets/objects/chart/chartOps";
 import type { ChartSelect } from "@/components/sheets/objects/chart/useChartHost";
 import { chartAnchor, chartFrom, insertChartObject, withChartSheet } from "@/components/sheets/objects/chart/insertChart";
 import { BackToSheetDialog } from "@/components/sheets/objects/chart/BackToSheetDialog";
+import { RANGE_REST_MS, refreshRangeCharts } from "@/components/sheets/objects/chart/RangeCharts";
 import { ChartSheetPane } from "@/components/sheets/objects/chart/ChartSheetPane";
 import { backPlaces, homeOf, moveBack, moveToOwnSheet, ownSheetChart } from "@/components/sheets/objects/chart/ownSheet";
 import { chartSourceTabs, resolveChartSource } from "@/components/sheets/viz/chartSource";
@@ -248,6 +251,8 @@ function BackLink({ ws }: { ws: string }) {
 /** The workbook screen: loads the workbook, then hands it to the editor; the live view's "revoked" and "trashed" end it for good. */
 /** How many cells of standard size a new chart reaches over, to scroll to all of it. */
 const CHART_REACH = { rows: 14, cols: 3 };
+/** The jump that selects the cell a chart begins on and brings that cell in; the chart itself is brought in as it takes the focus. */
+const chartJump = (object: string, { r, c }: Anchor) => ({ r0: r, c0: c, r1: r, c1: c, object, reveal: { r0: r, c0: c, r1: r, c1: c }, near: true });
 
 export default function SheetView() {
   const { workspace: ws = "", id = "" } = useParams();
@@ -450,7 +455,7 @@ function Workbench({
     const source = sheetSource.current;
     if (source === null) return "busy";
     const ops = sheetOps.current;
-    if (ops !== null && (ops.pending > 0 || ops.problem !== null)) return "busy";
+    if (ops !== null && (!ops.settled() || ops.problem !== null)) return "busy";
     const newStyle = await source.refreshVisible();
     heardRev.current = { id, rev };
     // A look the open session has not got can only come with a re-open.
@@ -466,7 +471,7 @@ function Workbench({
     const own = editorStatusRef.current;
     // A cell the reader is typing in lives only in the grid: a re-open would drop it, so wait until it is committed or cancelled.
     if (cellDraft.current) return "busy";
-    if ((ops !== null && (ops.pending > 0 || ops.problem !== null)) || own === "dirty" || own === "saving" || own === "offline" || own === "conflict" || own === "too_large") return "busy";
+    if ((ops !== null && (!ops.settled() || ops.problem !== null)) || own === "dirty" || own === "saving" || own === "offline" || own === "conflict" || own === "too_large") return "busy";
     reloadAllRef.current();
     return "done";
   }, []);
@@ -549,6 +554,7 @@ function Workbench({
   const afterMenu = useFocusAfterMenu(giveFocusToGrid);
   const sidePanel = useSidePanel();
   const historyOpen = sidePanel.panel?.kind === "history";
+  const [condHost, setCondHost] = useState<HTMLElement | null>(null);
   const columnsOpen = sidePanel.panel?.kind === "columns";
   const vizPanelOpen = sidePanel.panel?.kind === "pivot" || sidePanel.panel?.kind === "chart";
   const togglePanel = (kind: PanelKind) => (sidePanel.panel?.kind === kind ? sidePanel.close() : sidePanel.open({ kind, tabKey: kind === "pivot" || kind === "chart" ? (sheetGridRef.current?.pivot?.id ?? (sheetGridRef.current?.object?.type === "chart" ? sheetGridRef.current.object.id : activeKey)) : undefined }));
@@ -611,13 +617,22 @@ function Workbench({
     editorStatusRef.current = editor.status;
     liveShown.current = { rev: editor.currentRev() ?? 0, ...editor.shownRevs(), tabKind: sheetTab && ownChart === null ? "sheet" : vizTab || ownChart !== null ? "other" : "data" };
   });
-  const getShown = useCallback(() => liveShown.current, []);
+  const { currentRev: revNow } = editor;
+  // The revision as of now, not of the last render: an answer may have come since.
+  const getShown = useCallback(() => ({ ...liveShown.current, rev: Math.max(liveShown.current.rev, revNow() ?? 0) }), [revNow]);
   // A 401 on the stream or a poll: the same path a 401 anywhere takes; `me` answers null and the route guard goes to the sign-in page.
   const onUnauthorized = useCallback(() => void queryClient.invalidateQueries({ queryKey: ["me"] }), [queryClient]);
   // Comments (S5 F4): the stream's empty `comments` event and a layout move read the threads again.
   const commentsRefresh = useRef<() => void>(() => undefined);
   const onCommentsLive = useCallback(() => commentsRefresh.current(), []);
-  const live = useWorkbookLive(ws, id, clientId, { getShown, onCells: onCellsLive, onReopen: onReopenLive, onUnauthorized, onComments: onCommentsLive });
+  // A chart over cells of a sheet that is not open hears of a change there only from the stream, which does not say where it was.
+  const newsTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(newsTimer.current), []);
+  const onNews = useCallback(() => {
+    clearTimeout(newsTimer.current);
+    newsTimer.current = setTimeout(() => refreshRangeCharts(queryClient, ws, id, valueRef.current.doc), RANGE_REST_MS);
+  }, [queryClient, ws, id]);
+  const live = useWorkbookLive(ws, id, clientId, { onNews, getShown, onCells: onCellsLive, onReopen: onReopenLive, onUnauthorized, onComments: onCommentsLive });
   const rowStore = useRowStore();
   const commentsClient = useMemo(() => (ws === "" || id === "" ? null : createCommentsClient(ws, id)), [ws, id]);
   // Read defensively: a proxy or an older server can answer the edit state with a body of another shape.
@@ -957,10 +972,9 @@ function Workbench({
     (key: string) => {
       const found = findObject(value.doc, key);
       if (found?.object.type !== "chart") return;
-      const { r, c } = found.object.anchor;
       // One that has its sheet to itself is there as soon as the sheet is.
       if (found.object.fill_sheet !== true)
-        setPendingJump(p => ({ key: found.host.key, seq: (p?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c, object: key, reveal: { r0: r, c0: c, r1: r + CHART_REACH.rows, c1: c + CHART_REACH.cols }, near: true }));
+        setPendingJump(p => ({ key: found.host.key, seq: (p?.seq ?? 0) + 1, ...chartJump(key, found.object.anchor) }));
       setChartMade(m => ({ id: key, seq: (m?.seq ?? 0) + 1, focus: true }));
       look(found.host.key);
     },
@@ -1175,8 +1189,8 @@ function Workbench({
     const until = Date.now() + 3000;
     let frame = 0;
     const tryFocus = () => {
-      // A menu or a dialog opened meanwhile has the focus, and would close without it.
-      const canvas = overlayOpen() ? null : hostCanvas(gridArea.current);
+      // A menu or a dialog opened meanwhile has the focus, and would close without it. The sheet of a chart has no cells: the chart takes the keys.
+      const canvas = overlayOpen() ? null : (hostCanvas(gridArea.current) ?? gridArea.current?.querySelector<HTMLElement>("[data-name='chart-sheet'] [data-name='chart-object']"));
       if (canvas) {
         canvas.focus();
         focusGridFor.current = null;
@@ -1352,7 +1366,10 @@ function Workbench({
     await flushEdits();
     // A chart's own sheet goes with it, unless it is the last one.
     const own = kind === "chart" ? (editor.docNow().tabs ?? []).find(t => ownSheetChart(t)?.id === key) : undefined;
-    if (own !== undefined && (editor.docNow().tabs?.length ?? 0) > 1) return edit(c => ({ ...c, doc: removeTab(c.doc, own.key) }), { now: true });
+    if (own !== undefined && (editor.docNow().tabs?.length ?? 0) > 1) {
+      focusGridFor.current = removeTab(editor.docNow(), own.key).active_tab ?? null;
+      return edit(c => ({ ...c, doc: removeTab(c.doc, own.key) }), { now: true });
+    }
     // Who reads it goes first: at no moment is there a pivot without its table.
     const no = await askObjects(
       { ops: sheetOps.current, gate: leaseGate.gate },
@@ -1387,6 +1404,8 @@ function Workbench({
   });
   const onDeleteChart = useCallback((chart: ChartObjectDoc) => askDeleteChart.current(chart), []);
   const [backAsked, setBackAsked] = useState<string | null>(null);
+  /** The chart has the keys again, or the sheet when it is gone. */
+  const focusChart = (key: string) => (chartFrame(key) ?? hostCanvas(gridArea.current))?.focus({ preventScroll: true });
   /** Moves a chart by one save of the document, once all that is on its way to the server has landed: a late answer would bring the old list of the sheet back. */
   const moveChart = async (key: string, make: (doc: WorkbookDoc) => WorkbookDoc | null) => {
     setTabNotice(null);
@@ -1394,8 +1413,12 @@ function Workbench({
     await sheetOps.current?.idle();
     if (sheetOps.current?.settled() === false) return setTabNotice("The chart was not moved: an earlier change is not saved yet.");
     if (!(await lease.gate.ensure())) return setTabNotice(lease.gate.refusal() ?? "The chart was not moved: someone else is editing this workbook.");
-    if (make(editor.docNow()) === null) return setTabNotice("The chart was not moved: the workbook changed meanwhile. Try again.");
-    setChartMade(m => ({ id: key, seq: (m?.seq ?? 0) + 1 }));
+    const made = make(editor.docNow());
+    if (made === null) return setTabNotice("The chart was not moved: the workbook changed meanwhile. Try again.");
+    // It keeps the keys where it goes, and that sheet scrolls to it.
+    const to = findObject(made, key);
+    if (to?.object.type === "chart" && to.object.fill_sheet !== true) setPendingJump(p => ({ key: to.host.key, seq: (p?.seq ?? 0) + 1, ...chartJump(key, to.object.anchor) }));
+    setChartMade(m => ({ id: key, seq: (m?.seq ?? 0) + 1, focus: true }));
     edit(c => ({ ...c, doc: make(c.doc) ?? c.doc }), { now: true });
   };
   const moveChartNow = useRef(moveChart);
@@ -1466,9 +1489,14 @@ function Workbench({
   const editChart = useCallback((key: string) => openEditor({ kind: "chart", tabKey: key }), [openEditor]);
   const editedChart = panelChart?.id ?? null;
   const { shown: shownObject } = objectEdits;
+  const jumpNow = useRef(jumpToChart);
+  useEffect(() => {
+    jumpNow.current = jumpToChart;
+  });
+  const onGoTo = useCallback((key: string) => jumpNow.current(key), []);
   const chartScreen = useMemo(
-    () => ({ doc: value.doc, queue: runQueue, savedRev: editor.version, canSave: canSaveCharts, onEdit: editorsShut ? undefined : editChart, onOwnSheet: editorsShut ? undefined : onOwnSheet, ownSheetWhy: tabLimitWhy, back: backHome, onDelete: onDeleteChart, shown: shownObject, editing: editedChart, select: chartMade }),
-    [value.doc, runQueue, editor.version, canSaveCharts, editorsShut, editChart, onOwnSheet, tabLimitWhy, backHome, onDeleteChart, shownObject, editedChart, chartMade],
+    () => ({ doc: value.doc, queue: runQueue, savedRev: editor.version, canSave: canSaveCharts, onEdit: editorsShut ? undefined : editChart, onOwnSheet: editorsShut ? undefined : onOwnSheet, ownSheetWhy: tabLimitWhy, back: backHome, onDelete: onDeleteChart, shown: shownObject, editing: editedChart, select: chartMade, onGoTo }),
+    [value.doc, runQueue, editor.version, canSaveCharts, editorsShut, editChart, onOwnSheet, tabLimitWhy, backHome, onDeleteChart, shownObject, editedChart, chartMade, onGoTo],
   );
   const chartSources = useMemo(() => chartSourceTabs(value.doc), [value.doc]);
   const exportJobs = useExportJobs(ws, id);
@@ -1503,12 +1531,14 @@ function Workbench({
       ),
     [edit],
   );
-  const onImported = (tab: SheetTab) => {
+  const [importedFiles, setImportedFiles] = useState<readonly ImportedFile[]>([]);
+  const onImported = (tab: SheetTab, late: string[], fileName: string) => {
     pendingImport.current = { tab, key: tab.key, retried: false };
+    if (late.length > 0) setImportedFiles(all => [...all, { key: (all.at(-1)?.key ?? 0) + 1, fileName, notices: late }]);
     appendImported(tab);
   };
   const importMaxMb = useSheetsImportMaxMb(ws);
-  const importer = useImport(ws, id, { maxMb: importMaxMb, onImported });
+  const importer = useImport(ws, id, { maxMb: importMaxMb, onImported, gate: lease.gate });
   const importInput = useRef<HTMLInputElement>(null);
   const canImport = writable && importer.state.phase === "idle" && tabsNow.length < maxTabs;
   useEffect(() => {
@@ -1737,11 +1767,6 @@ function Workbench({
   }, [linkedThread, comments.visible, openPanel, showThread, rowStore, look]);
   // `?object=` (a dashboard tile's "Open in Sheets"): the sheet that holds it opens, scrolled to it with it selected. Used once, so a
   // reload or Back does not pull the person away from where they went since.
-  // Read when the link is used: this function changes with the document, which must not use the link again.
-  const goToChart = useRef(jumpToChart);
-  useEffect(() => {
-    goToChart.current = jumpToChart;
-  });
   useEffect(() => {
     if (linkedObject === null) return;
     setParams(
@@ -1757,12 +1782,12 @@ function Workbench({
     const found = findObject(doc, linkedObject);
     const host = found?.host.key ?? (tabByKey(doc, linkedObject) === undefined ? null : linkedObject);
     if (host === null) return setTabNotice("That chart was deleted.");
-    if (found?.object.type === "chart") return goToChart.current(linkedObject);
+    if (found?.object.type === "chart") return onGoTo(linkedObject);
     look(host);
     if (found === null) return;
     const { r, c } = found.object.anchor;
     setPendingJump(j => ({ key: host, seq: (j?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c, object: linkedObject }));
-  }, [linkedObject, look, setParams]);
+  }, [linkedObject, look, setParams, onGoTo]);
   // "Not here? Share the workbook" (spec §7.4) only for those who may share it: the same rule as the Share button.
   const onShare = canShare ? () => setShareOpen(true) : undefined;
   const tabMarks = useMemo(() => (comments.visible && sheetTab ? commentMarks(comments.open, activeKey) : NO_MARKS), [comments.visible, comments.open, sheetTab, activeKey]);
@@ -2027,6 +2052,7 @@ function Workbench({
               commentMarks={tabMarks}
               onAddComment={canAddComment ? openCommentBox : undefined}
               charts={chartScreen}
+              condHost={condHost}
             />
           ) : forbidden !== null ? (
             <div className="p-4">
@@ -2196,7 +2222,7 @@ function Workbench({
             readers={objectReaders(value.doc, deleteAsked.id)}
             onDelete={() => void deleteObject(deleteAsked)}
             onClose={() => setDeleteAsked(null)}
-            onCloseFocus={() => sheetGridRef.current?.focus()}
+            onCloseFocus={() => (deleteAsked.kind === "chart" ? focusChart(deleteAsked.id) : sheetGridRef.current?.focus())}
           />
         )}
         {backAsked !== null && ownChart?.id === backAsked && (
@@ -2208,11 +2234,12 @@ function Workbench({
               void moveChart(backAsked, doc => moveBack(doc, backAsked, target));
             }}
             onClose={() => setBackAsked(null)}
+            onCloseFocus={() => focusChart(backAsked)}
           />
         )}
         <CustomFormatDialog open={customOpen} initial={sheetGrid?.style.num_fmt ?? ""} onApply={code => sheetGrid?.format({ num_fmt: code })} onOpenChange={setCustomOpen} />
         <MergeConfirmDialog open={pendingMerge !== null} onConfirm={() => pendingMerge !== null && sheetGrid?.merge(pendingMerge)} onOpenChange={open => !open && setPendingMerge(null)} />
-        <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} comments={(comments.visible && comments.canComment) || rowComments?.canComment === true} />
+        <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} charts={onSheets} comments={(comments.visible && comments.canComment) || rowComments?.canComment === true} />
         <RefreshSettingsDialog
           ws={ws}
           id={id}
@@ -2286,6 +2313,7 @@ function Workbench({
               refresh={hasRefreshSettings ? <RefreshSection ws={ws} id={id} canWrite={writable} tabs={[...tableNames, ...tabsNow]} onRefreshed={onRefreshed} onReadAgain={sheetTab ? refreshSheet : retry} onSettings={() => setRefreshSettingsOpen(true)} /> : null}
             />
           )}
+          {sidePanel.panel?.kind === "cond" && (sheetTab && ownChart === null ? <div ref={setCondHost} data-name="cond-host" /> : <p className="p-3 text-sm text-muted-foreground">Open a sheet with cells to see its rules.</p>)}
           {columnsOpen && <ColumnsPanel columns={columns} sort={tab?.sort?.[0]} actions={actions} canWrite={writable} openId={optionsId} onOpenChange={setOptionsId} />}
         </SidePanel>
         {canShare && (
@@ -2330,7 +2358,10 @@ function Workbench({
         onOpenChange={setGoToOpen}
         onCloseFocus={() => (statusTable === null ? giveFocusToGrid() : void sheetGrid?.focusTable?.(statusTable))}
       />
-      <ExportToast entries={exportJobs.entries} onCancel={exportJobs.cancel} onDismiss={exportJobs.dismiss} />
+      <div className="fixed bottom-4 right-4 z-50 flex w-80 flex-col gap-2">
+        <ImportToast items={importedFiles} onDismiss={key => setImportedFiles(all => all.filter(f => f.key !== key))} />
+        <ExportToast entries={exportJobs.entries} onCancel={exportJobs.cancel} onDismiss={exportJobs.dismiss} />
+      </div>
       <input
         ref={importInput}
         type="file"

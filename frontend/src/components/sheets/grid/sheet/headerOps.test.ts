@@ -60,6 +60,8 @@ describe("headerOps: resizing", () => {
     const base = snap();
     const source = new SheetCellSource({ ...base, styles: [...base.styles, { id: 7, num_fmt: null, b: true, i: false, u: false, h: null, size: 20 }], cells: [{ r: 0, c: 0, i: "12345", v: { t: "n", v: "12345" }, f: "12,345", s: 7 }, { r: 1, c: 0, i: "1234567", v: { t: "n", v: "1234567" }, f: null, s: 0 }] }, { tab: "T" });
     expect(autofitWidths(source, [0], (text, style) => text.length * (style.b ? 20 : 7))).toEqual({ "0": 6 * 20 + 16 });
+    // What a conditional formatting rule makes bold is wider too.
+    expect(autofitWidths(source, [0], (text, style) => text.length * (style.b ? 20 : 7), (row, col) => ({ ...source.style(row, col), b: true }))).toEqual({ "0": 7 * 20 + 16 });
   });
 
   it("an empty column fits to the default width and a huge text is capped", () => {

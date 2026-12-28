@@ -530,15 +530,17 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
   const reload = useCallback(async () => {
     clearTimer();
     // One response carries the document and its token, read in the write queue's turn so no write lands between them and us.
-    const lost = presentRef.current;
-    const base = savedRef.current;
     const fresh = await exclusive(async () => {
       const got = await sheetsGetWorkbook(ws, id);
       etagRef.current = got.headers?.get("etag") ?? conflictTagRef.current ?? `"${(got.data as Workbook).version}"`;
       tokenEpoch.current += 1;
       return got.data as Workbook;
     });
-    if (lost !== savedRef.current) {
+    // What was done while it was on its way counts too: a change that is not saved goes to the copies.
+    clearTimer();
+    const lost = presentRef.current;
+    const base = savedRef.current;
+    if (lost !== base) {
       copyId.current += 1;
       setCopies(list => [{ id: copyId.current, at: new Date(), value: lost, base }, ...list]);
     }

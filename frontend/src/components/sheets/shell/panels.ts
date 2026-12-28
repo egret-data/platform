@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { hostCanvas } from "../objects/hostCanvas";
 
-export type PanelKind = "history" | "columns" | "pivot" | "chart" | "connections" | "comments" | "table";
+export type PanelKind = "history" | "columns" | "pivot" | "chart" | "connections" | "comments" | "table" | "cond";
 
 export interface PanelState {
   kind: PanelKind;
@@ -17,6 +17,7 @@ export const PANEL_TITLES: Record<PanelKind, string> = {
   connections: "Data connections",
   comments: "Comments",
   table: "Table options",
+  cond: "Conditional formatting",
 };
 
 export const GRID_TEST_ID = "workbook-grid";

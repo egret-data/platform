@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
-import type { PivotExtent, SheetObject } from "@/api/generated/model";
+import type { Anchor, PivotExtent, SheetObject } from "@/api/generated/model";
 import { cn } from "@/lib/utils";
 import { footprintOf } from "../doc/objects";
 import type { CellOp } from "../grid/sheet/types";
@@ -31,6 +31,12 @@ export interface ObjectLayerProps {
   onDrop?: (ops: CellOp[], type: "table" | "chart") => Promise<unknown>;
   /** The viewer's zoom. The axes, the marker and the header are already drawn sizes; only a chart's own pixels are scaled here. */
   zoom?: number;
+  /** On a phone: no chart is wider than the view. */
+  fit?: boolean;
+  /** Tells a screen reader where a chart went. */
+  onSay?: (text: string) => void;
+  /** The chart that had the focus is gone, and the focus with it: it began on this cell. */
+  onLost?: (anchor: Anchor) => void;
 }
 
 /** Tables and charts take every pointer event. A pivot's cells belong to the host grid, so only its border is its own. */
@@ -68,7 +74,7 @@ function canScroll(el: Element, dx: number, dy: number): boolean {
  * starts after the row numbers, the header and the frozen columns, so it goes under them. An object anchored in the frozen
  * columns stays put sideways; when it reaches past them it is cut where its last cell has scrolled to, and covers no other cell.
  */
-export function ObjectLayer({ objects, extents, rows, cols, frozenCols, marker, header, scroller, renderObject, selectedId, onSelect, onPress, onDrop, zoom = 1 }: ObjectLayerProps) {
+export function ObjectLayer({ objects, extents, rows, cols, frozenCols, marker, header, scroller, renderObject, selectedId, onSelect, onPress, onDrop, zoom = 1, fit = false, onSay, onLost }: ObjectLayerProps) {
   const root = useRef<HTMLDivElement | null>(null);
   const nodes = useRef(new Map<string, HTMLElement>());
   const frozenWidth = cols.offset(frozenCols);
@@ -81,6 +87,8 @@ export function ObjectLayer({ objects, extents, rows, cols, frozenCols, marker, 
       else next.set(id, place);
       return next;
     });
+  /** The width of the view beside the row numbers; only read when charts are fitted to it. */
+  const [room, setRoom] = useState(Infinity);
   const placed = useMemo((): Placed[] => {
     // Charts float over cells and tables, so they come last; the sort keeps the list's order within each group.
     const ordered = [...objects].sort((a, b) => Number(a.type === "chart") - Number(b.type === "chart"));
@@ -88,11 +96,11 @@ export function ObjectLayer({ objects, extents, rows, cols, frozenCols, marker, 
       const object = listed.type === "chart" ? { ...listed, ...held.get(listed.id) } : listed;
       const range = footprintOf(object, extents?.get(object.id));
       const { r, c } = object.anchor;
-      const box = range === null || object.type === "chart" ? { x: cols.offset(c), y: rows.offset(r), w: object.type === "chart" ? Math.round(object.px.w * zoom) : 0, h: object.type === "chart" ? Math.round(object.px.h * zoom) : 0 } : boxOf(range, rows, cols);
+      const box = range === null || object.type === "chart" ? { x: cols.offset(c), y: rows.offset(r), w: object.type === "chart" ? Math.min(room, Math.round(object.px.w * zoom)) : 0, h: object.type === "chart" ? Math.round(object.px.h * zoom) : 0 } : boxOf(range, rows, cols);
       const pinned = (range?.c0 ?? c) < frozenCols;
       return { object, box, pinned, loose: pinned && range !== null ? Math.max(0, box.x + box.w - frozenWidth) : 0 };
     });
-  }, [objects, extents, held, rows, cols, frozenCols, frozenWidth, zoom]);
+  }, [objects, extents, held, rows, cols, frozenCols, frozenWidth, zoom, room]);
 
   /** Mounted objects, each with whether it is on screen. State changes only when one comes near, goes away or crosses the edge. */
   const [shown, setShown] = useState<ReadonlyMap<string, boolean>>(() => new Map());
@@ -101,6 +109,7 @@ export function ObjectLayer({ objects, extents, rows, cols, frozenCols, marker, 
   const place = useCallback(() => {
     if (scroller === null) return;
     const { scrollLeft, scrollTop, clientWidth, clientHeight } = scroller;
+    setRoom(fit ? Math.max(1, clientWidth - marker) : Infinity);
     const height = clientHeight - header;
     const next = new Map<string, boolean>();
     for (const { object, box, pinned, loose } of placed) {
@@ -124,7 +133,7 @@ export function ObjectLayer({ objects, extents, rows, cols, frozenCols, marker, 
     if (shownKey(next) === shownKey(shownNow.current)) return;
     shownNow.current = next;
     setShown(next);
-  }, [scroller, placed, header, marker, frozenWidth]);
+  }, [scroller, placed, header, marker, frozenWidth, fit]);
 
   const ask = useHostScroll(scroller, place);
   // In the commit itself: a resized row or a new object is in place before the browser paints.
@@ -151,12 +160,42 @@ export function ObjectLayer({ objects, extents, rows, cols, frozenCols, marker, 
       event.preventDefault();
       scroller.scrollBy(dx, dy);
     };
+    // Nor does a finger on a chart reach the scroller. A table scrolls its own rows.
+    let finger: { x: number; y: number } | null = null;
+    const onTouch = (event: TouchEvent) => {
+      const at = event.touches.length === 1 ? { x: event.touches[0]!.clientX, y: event.touches[0]!.clientY } : null;
+      const from = finger;
+      finger = at;
+      if (event.type === "touchstart" || at === null || from === null || !(event.target instanceof Element) || event.target.closest("[data-object-type='chart']") === null) return;
+      const [dx, dy] = [from.x - at.x, from.y - at.y];
+      for (let el: Element | null = event.target; el !== null && el !== layer; el = el.parentElement) if (canScroll(el, dx, dy)) return;
+      event.preventDefault();
+      scroller.scrollBy(dx, dy);
+    };
     layer?.addEventListener("wheel", onWheel, { passive: false });
+    layer?.addEventListener("touchstart", onTouch, { passive: true });
+    layer?.addEventListener("touchmove", onTouch, { passive: false });
     return () => {
       scroller.removeEventListener("pointerdown", onPress);
       layer?.removeEventListener("wheel", onWheel);
+      layer?.removeEventListener("touchstart", onTouch);
+      layer?.removeEventListener("touchmove", onTouch);
     };
   }, [scroller]);
+
+  /** The chart that has the focus, or had it when it went away. */
+  const inside = useRef<{ id: string; anchor: Anchor } | null>(null);
+  useLayoutEffect(() => {
+    const was = inside.current;
+    if (was === null) return;
+    const still = objects.find(o => o.id === was.id);
+    if (still !== undefined) {
+      inside.current = { id: still.id, anchor: still.anchor };
+      return;
+    }
+    inside.current = null;
+    if (document.activeElement === null || document.activeElement === document.body) onLost?.(was.anchor);
+  }, [objects, onLost]);
 
   // The host's scroll bars stay usable: the panes end before them.
   const bars = scroller === null ? { right: 0, bottom: 0 } : { right: Math.max(0, scroller.offsetWidth - scroller.clientWidth), bottom: Math.max(0, scroller.offsetHeight - scroller.clientHeight) };
@@ -164,7 +203,11 @@ export function ObjectLayer({ objects, extents, rows, cols, frozenCols, marker, 
   // `overflow-clip`, not hidden: what takes the focus in an object that reaches past the edge would scroll a hidden pane, and the
   // object with it off its cells.
   return (
-    <div ref={root} data-name="object-layer" className="pointer-events-none absolute inset-0 z-[5] overflow-clip" onBlur={ask}>
+    <div ref={root} data-name="object-layer" className="pointer-events-none absolute inset-0 z-[5] overflow-clip" onBlur={ask} onFocusCapture={event => {
+      const id = event.target.closest<HTMLElement>("[data-object-type='chart']")?.dataset.objectId;
+      const object = objects.find(o => o.id === id);
+      inside.current = object === undefined ? null : { id: object.id, anchor: object.anchor };
+    }}>
       {scroller !== null &&
         placed.map(({ object, box, pinned }) => {
           const visible = shown.get(object.id);
@@ -172,14 +215,15 @@ export function ObjectLayer({ objects, extents, rows, cols, frozenCols, marker, 
           const all = CAPTURE[object.type] === "all";
           const ask = all && onPress !== undefined ? (event: SyntheticEvent) => void onPress(event, object.id) : undefined;
           return (
-            <div key={object.id} className="absolute overflow-clip" style={{ left: marker + (pinned ? 0 : frozenWidth), top: header, ...bars }}>
+            <div key={object.id} data-pinned={pinned} className="absolute overflow-clip" style={{ left: marker + (pinned ? 0 : frozenWidth), top: header, ...bars }}>
               <div
                 ref={node => {
                   if (node === null) nodes.current.delete(object.id);
                   else nodes.current.set(object.id, node);
                 }}
-                role="group"
-                aria-label={object.name}
+                // A chart's own frame takes the focus and is the group.
+                role={object.type === "chart" ? undefined : "group"}
+                aria-label={object.type === "chart" ? undefined : object.name}
                 data-object-id={object.id}
                 data-object-type={object.type}
                 className={cn("absolute top-0 left-0", all && "pointer-events-auto")}
@@ -201,7 +245,7 @@ export function ObjectLayer({ objects, extents, rows, cols, frozenCols, marker, 
                   <ObjectHandles selected={object.id === selectedId} object={object} box={box} rows={rows} cols={cols} scroller={scroller} marker={marker} header={header} frozenWidth={frozenWidth} onCommit={ops => onDrop(ops, "table")} />
                 )}
                 {onDrop !== undefined && object.type === "chart" && object.fill_sheet !== true && (
-                  <ChartHandles selected={object.id === selectedId} chart={object} box={box} rows={rows} cols={cols} scroller={scroller} marker={marker} header={header} frozenWidth={frozenWidth} zoom={zoom} onHold={place => hold(object.id, place)} onCommit={ops => onDrop(ops, "chart")} />
+                  <ChartHandles selected={object.id === selectedId} chart={object} box={box} rows={rows} cols={cols} scroller={scroller} marker={marker} header={header} frozenWidth={frozenWidth} zoom={zoom} onSay={onSay} onHold={place => hold(object.id, place)} onCommit={ops => onDrop(ops, "chart")} />
                 )}
                 {!all && Object.entries(EDGES).map(([edge, place]) => <div key={edge} aria-hidden data-edge={edge} className={cn("pointer-events-auto absolute", place)} onPointerDown={() => onSelect(object.id)} />)}
               </div>

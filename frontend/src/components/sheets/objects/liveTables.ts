@@ -1,6 +1,6 @@
 import type { GridSelection } from "@glide-grid";
 import { useCallback, useSyncExternalStore } from "react";
-import type { SheetColumnMeta } from "@/api/generated/model";
+import type { CondRule, SheetColumnMeta } from "@/api/generated/model";
 import type { ViewColumn } from "../doc/docOps";
 import type { ServerWindowSource } from "../grid/source/ServerWindowSource";
 
@@ -11,6 +11,8 @@ export interface LiveTable {
   meta: readonly SheetColumnMeta[] | null;
   /** The columns shown, in their order: a column of `selection` counts in these. */
   columns: readonly ViewColumn[];
+  /** Its conditional formatting rules, as far as this viewer is told. */
+  rules?: readonly CondRule[];
   asOf: string | null;
   /** The cells selected in it, while it is the selected object. */
   selection: GridSelection | null;

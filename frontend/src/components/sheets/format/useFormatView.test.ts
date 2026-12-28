@@ -149,4 +149,50 @@ describe("splitArea", () => {
     expect(out.reduce((n, a) => n + size(a), 0)).toBe(size(range));
     expect(out.every((a, i) => i === 0 || a.r0 === out[i - 1]!.r1 + 1)).toBe(true);
   });
+
+  it("values read without their revision: a later answer is theirs, an older one is not, and two that differ are neither", async () => {
+    const wide = area(0, 999);
+    const { result, rerender } = mount({ atLeast: true } as never);
+    await pass();
+    await answer(0, red(9));
+    expect(result.current.styleAt(0, 0)).toEqual({ fill: "#ff0000" });
+    rerender({ ...base, atLeast: true, read: 1 } as never);
+    await pass();
+    await answer(1, red(4));
+    expect(result.current.styleAt(0, 0)).toBeUndefined();
+    rerender({ ...base, atLeast: true, read: 2, area: wide } as never);
+    await pass();
+    expect(calls).toHaveLength(4);
+    await answer(2, red(6));
+    await answer(3, red(7));
+    expect(result.current.styleAt(0, 0)).toBeUndefined();
+  });
+
+  it("cells beside the area are asked for with it, and again when they change", async () => {
+    const beside = { r0: 0, c0: 0, r1: 19, c1: 1 };
+    const right = { r0: 0, c0: 12, r1: 19, c1: 20 };
+    const { result, rerender } = mount({ area: right, also: [beside] } as never);
+    await pass();
+    expect(calls.map(c => c.body.range)).toEqual([right, beside]);
+    await answer(0, red(5, 0, 12));
+    await answer(1, red(5));
+    expect([result.current.styleAt(0, 0), result.current.styleAt(0, 12)]).toEqual([{ fill: "#ff0000" }, { fill: "#ff0000" }]);
+    rerender({ ...base, area: right, also: [{ ...beside }] } as never);
+    await pass();
+    expect(calls).toHaveLength(2);
+    rerender({ ...base, area: right, also: [{ ...beside, c1: 3 }] } as never);
+    await pass();
+    expect(calls).toHaveLength(4);
+  });
+
+  it("Retry asks again after a failure, for the same cells", async () => {
+    const { result } = mount();
+    await pass();
+    await act(async () => calls[0]!.refuse(new Error("no")));
+    expect(result.current.failed).toBe(true);
+    act(() => result.current.retry());
+    await pass();
+    await answer(1, red(5));
+    expect([result.current.failed, result.current.styleAt(0, 0)]).toEqual([false, { fill: "#ff0000" }]);
+  });
 });

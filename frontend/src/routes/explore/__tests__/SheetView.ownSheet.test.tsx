@@ -27,6 +27,8 @@ let runs: string[];
 let boards: WorkbookDashboard[] | "fails";
 /** What a request to change cells waits for, before the server sees it. */
 let hold: Promise<void> | null;
+/** The live stream, once the screen listens. */
+let stream: ReadableStreamDefaultController<Uint8Array> | null;
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   sessionStorage.clear();
@@ -35,6 +37,7 @@ beforeEach(() => {
   runs = [];
   boards = [];
   hold = null;
+  stream = null;
   h.perms = new Set(["sheet:read", "sheet:write", "sheet:manage", "dashboard:manage"]);
 });
 afterEach(() => {
@@ -54,6 +57,7 @@ async function open(from: WorkbookDoc, search = "", control?: Control) {
     stub("fetch", async (input: string, init?: RequestInit) => {
       const url = String(input);
       if (url === `${WB_URL}/dashboards`) return boards === "fails" ? json(500, { error: "x" }) : json(200, { items: boards });
+      if (new URL(url, "http://x").pathname.endsWith("/stream")) return new Response(new ReadableStream<Uint8Array>({ start: c => { stream = c; } }), { status: 200, headers: { "content-type": "text/event-stream" } });
       if (url.endsWith("/cells") && hold !== null) await hold;
       const run = /\/tabs\/([^/]+)\/viz\/run$/.exec(url);
       if (run === null) return base(input, init);
@@ -186,7 +190,7 @@ describe("on its own sheet", () => {
   it("the menu has what works there; Move back returns it to its old cell and size and takes the empty sheet away", async () => {
     const u = user();
     await open({ ...doc(sheet("s1", "Plan", [ORDERS]), OWN()), active_tab: "t9" });
-    expect(within(await menu(u, "a")).getAllByRole("menuitem").map(i => i.textContent)).toEqual(["Edit chart", "Move back to Plan", "Save to dashboard", "Delete"]);
+    expect(within(await menu(u, "a")).getAllByRole("menuitem").map(i => i.textContent)).toEqual(["Edit chart", "Move back to Plan", "Show data", "Save to dashboard", "Delete"]);
     await u.click(screen.getByRole("menuitem", { name: "Move back to Plan" }));
     await pass(600);
     await waitFor(() => expect(server.puts).toHaveLength(1));
@@ -352,5 +356,120 @@ describe("a link to a chart", () => {
     await open(two, "?object=zz");
     await waitFor(() => expect(notice()).toBe("That chart was deleted."));
     expect(activeTab()).toContain("Plan");
+  });
+});
+
+describe("the focus is never lost", () => {
+  const key = (init: KeyboardEventInit) => fireEvent.keyDown(document.activeElement!, init);
+  const onGrid = () => waitFor(() => expect(document.activeElement?.closest("[data-name='sheet-tab-grid'] canvas")).toBeTruthy());
+
+  it("Move back gives the chart the keys on its old sheet", async () => {
+    const u = user();
+    await open(doc(OWN(), sheet("s1", "Plan", [ORDERS])));
+    await choose(u, "a", "Move back to Plan");
+    await pass(600);
+    await waitFor(() => expect(own()).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(frame("a")));
+  });
+
+  it("deleted by key, on a sheet with others or on its own, it leaves the keys on a sheet", async () => {
+    await open(doc(sheet("s1", "Plan", [ORDERS, chart("a")]), sheet("t9", "Chart b", [chart("b", { anchor: { r: 0, c: 0 }, fill_sheet: true })])));
+    act(() => frame("a").focus());
+    key({ key: "Delete" });
+    await pass(600);
+    expect(ids()).toEqual([["o1"], ["b"]]);
+    await onGrid();
+    key({ key: "ArrowDown", altKey: true });
+    await pass(600);
+    await waitFor(() => expect(own()).not.toBeNull());
+    // The sheet of a chart has no cells: the chart takes the keys, and gives those of the screen on.
+    await waitFor(() => expect(document.activeElement).toBe(frame("b")));
+    key({ key: "Delete" });
+    await pass(1000);
+    expect(ids()).toEqual([["o1"]]);
+    await onGrid();
+  });
+
+  it("asked about first: Cancel gives them back to the chart, Delete to the sheet", async () => {
+    const u = user();
+    boards = [board("Sales", "a")];
+    await open(doc(sheet("s1", "Plan", [ORDERS, chart("a")])));
+    act(() => frame("a").focus());
+    key({ key: "Delete" });
+    await u.click(await screen.findByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(document.activeElement).toBe(frame("a")));
+    key({ key: "Delete" });
+    await pass(300);
+    await u.click(await screen.findByRole("button", { name: "Delete chart" }));
+    await pass(600);
+    expect(ids()).toEqual([["o1"]]);
+    await onGrid();
+  });
+
+  it("Save to dashboard, closed, gives them back to the chart", async () => {
+    const u = user();
+    await open(doc(sheet("s1", "Plan", [ORDERS, chart("a")])));
+    await choose(u, "a", "Save to dashboard");
+    await screen.findByRole("dialog", { name: "Save to dashboard" });
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(frame("a")));
+  });
+
+  it("Tab to a chart that is far away: the sheet scrolls there and it takes the keys", async () => {
+    await open(doc(sheet("s1", "Plan", [chart("a"), chart("far", { anchor: { r: 80, c: 2 } })])));
+    act(() => frame("a").focus());
+    expect(frame("far")).toBeNull();
+    key({ key: "Tab" });
+    // Where the grid scrolls to is seen in the browser (`sheets-g5-charts-mock.spec.ts`); here it is put there.
+    await pass(100);
+    const scroller = document.querySelector<HTMLElement>("[data-name='sheet-tab-grid'] .dvn-scroller")!;
+    scroller.scrollTop = 1500;
+    fireEvent.scroll(scroller);
+    await pass(400);
+    await waitFor(() => expect(document.activeElement).toBe(frame("far")));
+    expect(frame("far").dataset.selected).toBe("true");
+  });
+});
+
+describe("a chart over cells of a sheet that is not open", () => {
+  const over = (id: string, more: Partial<ChartObjectDoc> = {}) => chart(id, { ...more, viz: { ...chart(id).viz, source: { range: { tab: "s1", range: { r0: 0, c0: 0, r1: 3, c1: 1 }, headers: true } } } as ChartObjectDoc["viz"] });
+  const heard = async (rev: number, doc_rev = 0) => {
+    server.rev = rev;
+    await act(async () => stream!.enqueue(new TextEncoder().encode(`event: rev\ndata: ${JSON.stringify({ rev, version: 3, layout_rev: 0, doc_rev, refresh_min_ms: 1000 })}\n\n`)));
+  };
+  it.each([
+    ["on another sheet", sheet("s2", "Report", [over("a"), chart("t")])],
+    ["on its own sheet", sheet("s2", "Chart a", [over("a", { anchor: { r: 0, c: 0 }, fill_sheet: true })])],
+  ])("%s: another person's edit draws it again, once for a run of edits; one over a table stays", async (_, shown) => {
+    await open(doc(shown, sheet("s1", "Plan", [ORDERS])));
+    await waitFor(() => expect(runs).toContain("a"));
+    await waitFor(() => expect(stream).not.toBeNull());
+    const before = runs.length;
+    await heard(server.rev + 1);
+    await pass(100);
+    await heard(server.rev + 1);
+    await pass(1500);
+    expect(runs.slice(before)).toEqual(["a"]);
+  });
+
+  it("the event of this person's own change, heard before its answer, reads nothing again and leaves Undo", async () => {
+    const u = user();
+    await open(doc(sheet("s1", "Plan", [ORDERS, chart("a")])));
+    await waitFor(() => expect(stream).not.toBeNull());
+    let go!: () => void;
+    hold = new Promise(r => (go = r));
+    await choose(u, "a", "Duplicate");
+    const reads = () => server.requests.filter(r => r.method === "GET" && r.path === WB_URL).length;
+    const before = reads();
+    const { rev } = server;
+    await heard(rev + 1, 1);
+    server.rev = rev;
+    await pass(300);
+    await act(async () => go());
+    await pass(3000);
+    expect(server.rev).toBe(rev + 1);
+    expect(reads()).toBe(before);
+    await undo(u);
+    await waitFor(() => expect(ids()).toEqual([["o1", "a"]]));
   });
 });
