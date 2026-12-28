@@ -1317,6 +1317,10 @@ function Workbench({
     const onData = key === activeKey && tab !== undefined && !sheetTab && !vizTab;
     exportJobs.start({ tab: fillTable(tabByKey(value.doc, key))?.id ?? key, format, scope, selection: scope === "selection" ? exportSelection : null, session: onData ? source.session() : null });
   };
+  // A table over a sheet's cells is not in the sheet's file: it has its own, with the rows of the session on screen.
+  const exportTable = (key: string, format: ExportFormat) => exportJobs.start({ tab: key, format, scope: "tab", selection: null, session: liveTables.get(key)?.source?.session() ?? null });
+  const overCells = sheetTables.filter(t => t.fill_sheet !== true);
+  const tableToExport = overCells.find(t => t.id === optionsTable(selectedTable, overCells).id);
   // Import (S4 F4): File > Import file… or a file dropped on the grid area → preview → a new sheet tab, one undo step.
   // The imported tab until a save holds it: a version conflict on that save reloads the workbook and appends it once more.
   // `key` is the key it got in this workbook, so a second import of the same file (same content) is told apart.
@@ -1493,6 +1497,7 @@ function Workbench({
     canExport,
     exportSelection,
     exportAs: (format, scope) => startExport(activeKey, format, scope),
+    exportTable: overCells.length === 0 ? null : { name: tableToExport?.name ?? null, start: format => tableToExport !== undefined && exportTable(tableToExport.id, format) },
     canImport,
     importFile: () => importInput.current?.click(),
   };
@@ -1809,6 +1814,7 @@ function Workbench({
               onChangePivot={(key, fn) => void changePivot(key, fn)}
               onPivotTable={askPivot}
               onDeleteTable={key => setDeleteAsked({ kind: "table", id: key, name: tableOf(key)?.name ?? "" })}
+              onDownloadTable={exportTable}
               viewOnly={viewOnly}
               liveTables={liveTables}
               onGoToRow={openGoToRow}

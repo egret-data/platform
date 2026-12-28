@@ -1,6 +1,7 @@
 import type { ShellAction } from "../shell/menuModel";
 
 export const TABLE_OPTIONS_LABEL = "Table options…";
+export const SELECT_TABLE_WHY = "Select a table first";
 
 /** What Data > Table options… opens on the open sheet; `why` says why it cannot. */
 export interface TableOptions {
@@ -23,5 +24,5 @@ export const tableOptionsAction: ShellAction = {
 export function optionsTable(selected: string | null, onSheet: readonly { id: string }[]): { id: string; why: null } | { id: null; why: string } {
   if (selected !== null) return { id: selected, why: null };
   if (onSheet.length === 1) return { id: onSheet[0]!.id, why: null };
-  return { id: null, why: onSheet.length === 0 ? "This sheet has no connected table" : "Select a table first" };
+  return { id: null, why: onSheet.length === 0 ? "This sheet has no connected table" : SELECT_TABLE_WHY };
 }
