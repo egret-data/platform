@@ -471,6 +471,108 @@ describe("workbook screen: keyboard and focus", () => {
     await waitFor(() => expect(frame().contains(document.activeElement)).toBe(true));
   });
 
+  describe("what is typed for a column while the tab is read anew", () => {
+    /** Sorts by order_id and stops the save of it on its way; `save` lets it through, `answer` then the open it leads to. */
+    async function sortHeld(u: ReturnType<typeof user>) {
+      const held: { save?: () => void; open?: () => void } = {};
+      await waitFor(() => expect(gridCanvas()).not.toBeNull());
+      await waitFor(() => expect(server.opens).toBe(1));
+      server.delay = (method, path) => {
+        if (/\/open$/.test(path)) return new Promise<void>(resolve => (held.open = resolve));
+        if (method === "PUT" || path.endsWith("/cells")) return new Promise<void>(resolve => (held.save = resolve));
+        return null;
+      };
+      await sortZaByKeyboard(u);
+      await waitFor(() => expect(held.save).toBeDefined());
+      return {
+        save: async () => {
+          await act(async () => held.save!());
+          await waitFor(() => expect(held.open).toBeDefined());
+        },
+        /** Lets the open through that ends without a grid. */
+        refuse: () => act(async () => held.open!()),
+        answer: async () => {
+          server.delay = null;
+          await act(async () => held.open!());
+          await waitFor(() => expect(gridCanvas()).not.toBeNull());
+          await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+        },
+      };
+    }
+
+    it("a filter in the dialog stays, and is applied", async () => {
+      const u = user();
+      renderScreen();
+      const sort = await sortHeld(u);
+      await u.click(within(await openMenuByKeyboard()).getByRole("menuitem", { name: /Filter…/ }));
+      await u.type(await screen.findByRole("textbox", { name: "Filter value" }), "99");
+      const field = screen.getByRole("textbox", { name: "Filter value" });
+      await sort.save();
+      expect(field).toBeInTheDocument();
+      await sort.answer();
+      expect(field).toBeInTheDocument();
+      expect(field).toHaveFocus();
+      await u.type(field, "0{Enter}");
+      await waitFor(() => expect(tabDoc(lastPut().doc).filters).toEqual([{ column: "order_id", op: "eq", values: ["990"] }]));
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    });
+
+    it("a filter in the side panel stays", async () => {
+      const u = user();
+      renderScreen();
+      const sort = await sortHeld(u);
+      await openColumnOptions(u, "status");
+      const field = screen.getByRole("textbox", { name: "Filter value" });
+      await u.type(field, "paid");
+      await sort.save();
+      expect(field).toBeInTheDocument();
+      await sort.answer();
+      expect(field).toBeInTheDocument();
+      expect(field).toHaveValue("paid");
+    });
+
+    it("the columns go when the person may no longer read the source", async () => {
+      const u = user();
+      server.onOpen = n => (n === 2 ? { status: 403, body: { error: "no", code: "source_forbidden", object: "sales.orders" } } : null);
+      renderScreen();
+      const sort = await sortHeld(u);
+      await openColumnOptions(u, "status");
+      await sort.save();
+      expect(screen.getByRole("button", { name: "Options for status" })).toBeInTheDocument();
+      await sort.refuse();
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Options for status" })).toBeNull());
+    });
+
+    it("another tab that is still opening does not show the columns of the one before", async () => {
+      const u = user();
+      const doc = server.workbook.doc;
+      server.workbook = { ...server.workbook, doc: { ...doc, tabs: [...doc.tabs!, { ...tabDoc(doc), key: "t8", name: "Refunds" }] } };
+      renderScreen();
+      await waitFor(() => expect(gridCanvas()).not.toBeNull());
+      await openColumnOptions(u, "status");
+      server.delay = (_m, path) => (/\/open$/.test(path) ? new Promise<void>(() => {}) : null);
+      await u.click(screen.getByRole("tab", { name: "Refunds" }));
+      await waitFor(() => expect(screen.getByRole("tab", { name: "Refunds" })).toHaveAttribute("aria-selected", "true"));
+      await openColumnsPanel(u);
+      expect(screen.queryByRole("button", { name: "Options for status" })).toBeNull();
+    });
+
+    it("a sort that is refused meanwhile is said above the grid, not in place of the dialog", async () => {
+      const u = user();
+      server.onOpen = n => (n === 2 ? { status: 400, body: { error: "cannot order", code: "invalid_input", details: { field: "sort[0].column" } } } : null);
+      renderScreen();
+      const sort = await sortHeld(u);
+      await u.click(within(await openMenuByKeyboard()).getByRole("menuitem", { name: /Filter…/ }));
+      const field = await screen.findByRole("textbox", { name: "Filter value" });
+      await u.type(field, "99");
+      await sort.save();
+      await sort.answer();
+      expect(field).toBeInTheDocument();
+      expect(field).toHaveValue("99");
+      expect(screen.getByText(/can't be sorted/)).toBeInTheDocument();
+    });
+  });
+
   it("the first ArrowDown in the column menu moves focus to the first item", async () => {
     const u = user();
     renderScreen();

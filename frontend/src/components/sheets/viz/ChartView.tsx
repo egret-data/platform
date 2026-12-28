@@ -15,7 +15,7 @@ export type ChartViewStatus =
   | { kind: "ok" }
   | { kind: "waiting" }
   | { kind: "no_access" }
-  | { kind: "source_deleted" }
+  | { kind: "source_deleted"; message?: string }
   | { kind: "busy" }
   | { kind: "error"; message: string };
 
@@ -133,7 +133,7 @@ function tabError(status: ChartViewStatus): string | null {
   switch (status.kind) {
     case "error": return status.message;
     case "no_access": return CHART_VIEW_TEXT.noAccess;
-    case "source_deleted": return CHART_VIEW_TEXT.sourceDeleted;
+    case "source_deleted": return status.message ?? CHART_VIEW_TEXT.sourceDeleted;
     case "busy": return CHART_VIEW_TEXT.busy;
     default: return null;
   }
@@ -154,7 +154,7 @@ interface BodyProps {
 function ObjectBody({ status, running, answer, rows, vizType, params, metricTypes, onRetry, onCancel }: BodyProps) {
   // A refusal wins over everything, and drops the cached rows with it (G5: "cached rows go when access is refused").
   if (status.kind === "no_access") return <Sentence text={CHART_VIEW_TEXT.noAccess} />;
-  if (status.kind === "source_deleted") return <Sentence text={CHART_VIEW_TEXT.sourceDeleted} />;
+  if (status.kind === "source_deleted") return <Sentence text={status.message ?? CHART_VIEW_TEXT.sourceDeleted} />;
   if (status.kind === "waiting") return <Sentence text={WAITING_FOR_SAVE_TEXT} />;
   if (status.kind === "busy") return <Sentence text={CHART_VIEW_TEXT.busy} onRetry={onRetry} />;
   if (status.kind === "error") return <Sentence text={status.message} onRetry={onRetry} failed />;
