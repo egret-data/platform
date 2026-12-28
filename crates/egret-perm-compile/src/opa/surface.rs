@@ -27,7 +27,9 @@
 //!    [`egret_engine_mgmt_api::credential::EngineIdentity`] and never from the
 //!    credential cache (I3), so a rebound or unbound engine stops being
 //!    answered from its old profile within one refresh;
-//! 3. only [`Lookup::Ready`] evaluates; `NotOpa` and `NotBuilt` refuse.
+//! 3. only [`Lookup::Ready`] evaluates; `NotOpa` and `NotBuilt` refuse, and so
+//!    does everything once [`SnapshotCache::unreported_for`] says this process
+//!    has not reported its rules for too long.
 //!
 //! **The secret** is read only through [`wire::Secret::expose`], hashed for
 //! the cache key, and handed to the verifier. It is never logged, never in a
@@ -674,6 +676,19 @@ async fn admit(
         Ok(true) => {}
         Ok(false) => return Err(who.refuse("engine credential refused").into()),
         Err(e) => return Err(who.internal("engine credential check failed", &e).into()),
+    }
+
+    // A process a rename may no longer wait for answers nothing.
+    if let Some(age) = state.cache.unreported_for() {
+        return Err(who
+            .refuse_logging(
+                "no snapshot: not current",
+                &format!(
+                    "no snapshot: not current: this process last reported its rules {} s ago",
+                    age.as_secs()
+                ),
+            )
+            .into());
     }
 
     // I3: the binding comes from the refresher's map, read now.

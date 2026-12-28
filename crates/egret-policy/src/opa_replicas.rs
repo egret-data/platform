@@ -9,7 +9,9 @@
 //!
 //! A process that vanishes is waited for until its last report runs out
 //! ([`COUNTS_FOR`]), one that stops in order for as long as it may still
-//! answer ([`COUNTS_AFTER_STOP`]).
+//! answer ([`COUNTS_AFTER_STOP`]). A process that lives but cannot report
+//! stops answering one [`REPORT_EVERY`] before its report runs out
+//! (`egret_perm_compile::opa::cache`).
 use std::time::Duration;
 
 use sqlx::PgPool;
