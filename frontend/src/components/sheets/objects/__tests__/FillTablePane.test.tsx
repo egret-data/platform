@@ -127,11 +127,11 @@ describe("what a filled sheet does otherwise than a data tab of schema 1", () =>
     expect(server.objectOps).toHaveLength(1);
   });
 
-  it("a pivot of it goes on a new sheet, as it has no cell to select; a chart cannot be made yet, and the menu says so", async () => {
+  it("a chart or a pivot of it goes on a new sheet, as it has no cell to select", async () => {
     const u = user();
     await open();
     await u.click(screen.getByRole("menuitem", { name: "Insert" }));
-    expect(await screen.findByRole("menuitem", { name: "Chart" })).toHaveAccessibleDescription("Charts cannot be added to this workbook yet.");
+    expect(await screen.findByRole("menuitem", { name: "Chart" })).not.toHaveAttribute("aria-disabled", "true");
     await u.click(screen.getByRole("menuitem", { name: "Pivot table" }));
     const box = within(await screen.findByRole("dialog", { name: "Insert a pivot table" }));
     expect(box.getByRole("radio", { name: "New sheet" })).toBeChecked();

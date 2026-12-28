@@ -120,6 +120,18 @@ describe("the menu of a table's column", () => {
     await waitFor(() => expect(now()).toMatchObject({ sort: [{ column: "order_id", dir: "desc" }], frozen: { columns: 1 } }));
   });
 
+  it("a menu opened right after a sort stays open: the focus the first one gives back does not close it", async () => {
+    await open();
+    await openMenu();
+    // A busy page hears the next press before its own timers: nothing passes between the pick and the second menu.
+    fireEvent.click(screen.getByRole("menuitem", { name: "Sort Z → A" }));
+    fireEvent.keyDown(canvas(), { key: "F10", shiftKey: true });
+    expect(await screen.findByRole("menu")).toHaveAccessibleName("Column order_id");
+    await waitFor(() => expect(first()).toBe("9991"));
+    await pass(500);
+    expect(screen.getByRole("menu")).toContainElement(document.activeElement as HTMLElement);
+  });
+
   it("a sort the source cannot do is taken back and explained in the menu, for this column of this table only", async () => {
     const u = user();
     server.onOpen = () => (now().sort?.[0]?.column === "order_id" ? { status: 400, body: { error: "cannot order", code: "invalid_input", details: { field: "sort[0].column" } } } : null);

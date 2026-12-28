@@ -5,16 +5,17 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useParams } from "react-router-dom";
 import { AlertTriangle } from "lucide-react";
 
-import type { SheetColumnMeta, SheetTab, SheetViz, VizSource } from "@/api/generated/model";
+import type { SheetColumnMeta, SheetTab, SheetViz } from "@/api/generated/model";
 import { sourceForbiddenObject } from "@/api/sheets";
 import { SourceForbidden } from "@/components/sheets/SourceForbidden";
 import { Button } from "@/components/ui/button";
 import { ChartEditor } from "./ChartEditor";
+import { resolveChartSource } from "./chartSource";
 import { ChartView, type ChartViewStatus } from "./ChartView";
 import { useSourceSession } from "./linking";
 import { SaveToDashboard } from "./SaveToDashboard";
 import { useSheetViz } from "./useSheetViz";
-import { chartEditorFields, isSheetChartType, missingFieldText, rangeColumns, removeFieldsFromParams, vizSourceOf } from "./vizTabs";
+import { chartEditorFields, isSheetChartType, missingFieldText, rangeColumns, removeFieldsFromParams } from "./vizTabs";
 
 interface Props {
   workbookId: string;
@@ -35,45 +36,6 @@ interface Props {
   onOpenEditor?: () => void;
 }
 
-/** What the chart reads, resolved against the workbook's tabs, or why it cannot read anything. */
-type Resolved =
-  | { ok: true; kind: "tab" | "pivot" | "range"; openKey: string; sourceTab: SheetTab; pivotTab?: SheetTab; sourceName: string }
-  | { ok: false; message: string };
-
-const GONE: Record<"tab" | "pivot" | "range", string> = {
-  tab: "The data tab this chart uses was deleted. Pick another source.",
-  pivot: "The pivot this chart uses was deleted. Pick another source.",
-  range: "The sheet this chart uses was deleted. Pick another source.",
-};
-/** The server's sentence for the same (`viz/mod.rs`, `CellsGone`). */
-const CELLS_GONE = "The cells this chart uses were deleted. Pick another source.";
-
-function resolveSource(source: VizSource | undefined, tabs: readonly SheetTab[]): Resolved {
-  if (source === undefined) return { ok: false, message: "Pick a source for this chart." };
-  const { kind, key } = vizSourceOf(source);
-  const found = tabs.find(t => t.key === key);
-  const foundKind = found === undefined ? undefined : (found.kind ?? "data");
-  if (kind === "tab") {
-    return found !== undefined && foundKind === "data"
-      ? { ok: true, kind, openKey: key, sourceTab: found, sourceName: found.name }
-      : { ok: false, message: GONE.tab };
-  }
-  if (kind === "range") {
-    if ("range" in source && source.range.gone === true) return { ok: false, message: CELLS_GONE };
-    return found !== undefined && foundKind === "sheet"
-      ? { ok: true, kind, openKey: key, sourceTab: found, sourceName: found.name }
-      : { ok: false, message: GONE.range };
-  }
-  if (found === undefined || foundKind !== "pivot") return { ok: false, message: GONE.pivot };
-  // A chart on a pivot reads the pivot's own data tab; the pivot only narrows the fields.
-  const pivotSource = found.viz?.source;
-  const data = pivotSource !== undefined && "tab" in pivotSource ? tabs.find(t => t.key === pivotSource.tab) : undefined;
-  if (data === undefined || (data.kind ?? "data") !== "data") {
-    return { ok: false, message: `The data tab behind ${found.name} was deleted. Pick another source.` };
-  }
-  return { ok: true, kind, openKey: data.key, sourceTab: data, pivotTab: found, sourceName: found.name };
-}
-
 /**
  * A chart tab (spec §6): the source picker, Explore's chart type gallery and editor on the left, and Explore's preview
  * drawing the server's `viz/run` result. It opens the tab the chart reads (a data tab, a pivot's data tab or a sheet),
@@ -83,7 +45,7 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange, persisted
   const ws = useParams().workspace ?? "";
   const queryClient = useQueryClient();
   const viz = tab.viz ?? undefined;
-  const resolved = useMemo(() => resolveSource(viz?.source, tabs), [viz?.source, tabs]);
+  const resolved = useMemo(() => resolveChartSource(viz?.source, tabs), [viz?.source, tabs]);
   const vizType = viz?.viz_type ?? "";
   const supported = isSheetChartType(vizType);
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { CellRange, LinkedBlock, ExtractMode, SheetObject, SheetSnapshot } from "@/api/generated/model";
+import type { CellRange, ExportFormat, LinkedBlock, ExtractMode, SheetObject, SheetSnapshot } from "@/api/generated/model";
 import { PHONE_VIEWPORT_PX, useIsNarrowViewport } from "@/lib/useIsNarrowViewport";
 import type { TableObject } from "../doc/objects";
 import type { SheetOps } from "../grid/sheet/useSheetOps";
@@ -60,6 +60,8 @@ export interface ExtractHostOptions {
   /** Makes a pivot that reads the table, and deletes it (G4 T10). */
   onPivot?: (id: string) => void;
   onDelete?: (id: string) => void;
+  /** Exports the rows of a table to a file. */
+  onDownload?: (id: string, format: ExportFormat) => void;
   onApi?: (api: SheetGridApi | null) => void;
   onRange?: (range: CellRange | null) => void;
 }
@@ -68,7 +70,7 @@ export interface ExtractHostOptions {
  * Extract, Update extract and Explode on one sheet: adds them to the grid's API for the menu bar, gives each table a menu and holds the
  * dialog. It listens to the grid's selection and API on their way to the screen, so the grid itself knows nothing of it.
  */
-export function useExtractHost({ ws, workbookId, tab, objects, selectedId, links, canWrite, canExport, once, onMove, onFill, onOptions, onPivot, onDelete, onApi, onRange }: ExtractHostOptions): {
+export function useExtractHost({ ws, workbookId, tab, objects, selectedId, links, canWrite, canExport, once, onMove, onFill, onOptions, onPivot, onDelete, onDownload, onApi, onRange }: ExtractHostOptions): {
   dialog: ReactNode;
   onApi: (api: SheetGridApi | null) => void;
   onRange: (range: CellRange | null) => void;
@@ -115,7 +117,7 @@ export function useExtractHost({ ws, workbookId, tab, objects, selectedId, links
   const close = useCallback(() => setAsked(null), []);
   const focusGrid = useCallback(() => grid.current?.focus(), []);
 
-  const tableMenu = useMemo(() => (canWrite && !narrow ? (table: TableObject) => <TableMenu name={table.name} canExport={canExport} onPick={mode => api.open(mode, table.id)} onMove={onMove === undefined ? undefined : () => onMove(table.id)} onFill={onFill === undefined ? undefined : () => onFill(table.id)} onOptions={onOptions === undefined ? undefined : () => onOptions(table.id)} onPivot={onPivot === undefined ? undefined : () => onPivot(table.id)} onDelete={onDelete === undefined ? undefined : () => onDelete(table.id)} /> : undefined), [canWrite, canExport, narrow, api, onMove, onFill, onOptions, onPivot, onDelete]);
+  const tableMenu = useMemo(() => (canWrite && !narrow ? (table: TableObject) => <TableMenu name={table.name} canExport={canExport} onPick={mode => api.open(mode, table.id)} onMove={onMove === undefined ? undefined : () => onMove(table.id)} onFill={onFill === undefined ? undefined : () => onFill(table.id)} onOptions={onOptions === undefined ? undefined : () => onOptions(table.id)} onPivot={onPivot === undefined ? undefined : () => onPivot(table.id)} onDelete={onDelete === undefined ? undefined : () => onDelete(table.id)} onDownload={onDownload === undefined ? undefined : format => onDownload(table.id, format)} /> : undefined), [canWrite, canExport, narrow, api, onMove, onFill, onOptions, onPivot, onDelete, onDownload]);
   const dialog = asked === null || !canWrite ? null : <ExtractDialog ws={ws} workbookId={workbookId} tab={tab} mode={asked.mode} tables={tables} tableId={tables.some(t => t.id === asked.tableId) ? asked.tableId : null} link={asked.link} active={asked.active} run={once} onClose={close} focusGrid={focusGrid} />;
   return { dialog, onApi: passApi, onRange: passRange, tableMenu };
 }

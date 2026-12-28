@@ -58,10 +58,6 @@ const undo = async (u: User) => {
   await u.click(screen.getByRole("button", { name: "Undo" }));
   await pass(1700);
 };
-/** Going to a tab is a step of its own in the document's history, at both schemas. */
-const back = async (u: User, steps: number) => {
-  for (let i = 0; i < steps; i++) await undo(u);
-};
 const redo = async (u: User) => {
   await u.click(screen.getByRole("button", { name: "Redo" }));
   await pass(1700);
@@ -99,8 +95,7 @@ describe.each([1, 2] as const)("undo on a workbook of schema %i", schema => {
     await waitFor(() => expect(hidden("t1")).toEqual(["status"]));
     await go(u, "Customers");
     await go(u, "Orders");
-    await back(u, 2);
-    expect(hidden("t1")).toEqual(["status"]);
+    // Looking at the tabs is no step: the first Undo is the column.
     await undo(u);
     await waitFor(() => expect(hidden("t1")).toEqual([]));
     await redo(u);
@@ -117,7 +112,7 @@ describe.each([1, 2] as const)("undo on a workbook of schema %i", schema => {
     await redo(u);
     await waitFor(() => expect(bothNames("t1")).toEqual(["Sales", "Sales"]));
     await go(u, "Customers");
-    await back(u, 2);
+    await undo(u);
     await waitFor(() => expect(bothNames("t1")).toEqual(["Orders", "Orders"]));
   });
 

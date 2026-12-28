@@ -155,6 +155,40 @@ describe("useWorkbookLive", () => {
     expect(onCells).toHaveBeenCalledTimes(2);
   });
 
+  it("the event of an own save that comes before its answer loads nothing once the answer is here; somebody else's change still does", async () => {
+    let shown = { rev: 10, layout_rev: 2, doc_rev: 4 };
+    let saving = true;
+    const onReopen = vi.fn(async (): Promise<RefreshResult> => (saving ? "busy" : "done"));
+    const { server } = mount({ onReopen, getShown: () => ({ ...shown, tabKind: "sheet" }) });
+    await tick(0);
+    act(() => server.send(frame("hello", editState({ rev: 10 }))));
+    await tick(0);
+    act(() => server.send(rev(11, { doc_rev: 5 })));
+    await tick(0);
+    expect(onReopen).toHaveBeenCalledTimes(1);
+    saving = false;
+    shown = { rev: 11, layout_rev: 2, doc_rev: 5 };
+    await tick(60_000);
+    expect(onReopen).toHaveBeenCalledTimes(1);
+    act(() => server.send(rev(12, { doc_rev: 6 })));
+    await tick(3000);
+    expect(onReopen).toHaveBeenCalledTimes(2);
+  });
+
+  it("a refresh point that moved while the screen was busy is still read", async () => {
+    let busy = true;
+    const onReopen = vi.fn(async (): Promise<RefreshResult> => (busy ? "busy" : "done"));
+    const { server } = mount({ onReopen, getShown: () => ({ rev: 10, layout_rev: 2, doc_rev: 4, tabKind: "data" }) });
+    await tick(0);
+    act(() => server.send(frame("hello", editState({ rev: 10 }))));
+    await tick(0);
+    act(() => server.send(frame("refresh", { refresh_point_at: "2026-12-28T01:00:00Z" })));
+    await tick(0);
+    busy = false;
+    await tick(3000);
+    expect(onReopen).toHaveBeenCalledTimes(2);
+  });
+
   it("revoked and trashed close the view for good and read nothing", async () => {
     const { server, result, onCells } = mount();
     await tick(0);

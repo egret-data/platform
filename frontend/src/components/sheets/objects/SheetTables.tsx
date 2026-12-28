@@ -6,6 +6,8 @@ import type { SheetThemeMode } from "../grid/theme/sheetTheme";
 import { pivotFieldsOf } from "../viz/PivotEditor";
 import type { Box } from "./geometry";
 import { hostCanvas } from "./hostCanvas";
+import { ChartObject, type ChartHost } from "./chart/ChartObject";
+import type { ChartObjectDoc } from "./chart/chartOps";
 import { HostObjects, type HostGeometry } from "./HostObjects";
 import { PivotBadge } from "./pivot/PivotBadge";
 import type { PivotPlace } from "./pivot/pivotPlaces";
@@ -33,8 +35,8 @@ export interface SheetTablesProps {
   /** The sheet's pivots as this viewer sees them, and the calls that calculate them. */
   places?: readonly PivotPlace[];
   pivots?: Pick<PivotCells, "phase" | "run">;
-  /** Given where tables may be moved: takes each drop. `refusal`: why the last one was refused. */
-  onDrop?: (op: CellOp) => Promise<unknown>;
+  /** Given where tables and charts may be moved: takes each drop. `refusal`: why the last one was refused. */
+  onDrop?: (ops: CellOp[], type: "table" | "chart") => Promise<unknown>;
   refusal?: string | null;
   onDismiss?: () => void;
   /** The menu in a table's caption (G6: Extract, Explode). */
@@ -47,6 +49,13 @@ export interface SheetTablesProps {
   live?: TableWithMenusProps["live"];
   again?: number;
   onGoToRow?: () => void;
+  /** What the sheet's charts need of the screen (G5); without it none is drawn. */
+  charts?: ChartHost;
+  /** They may be changed here: not on a phone, also for a writer. */
+  canWriteCharts?: boolean;
+  /** A chart with the changes of its editor, and which one that is. */
+  shownChart?: (chart: ChartObjectDoc) => ChartObjectDoc;
+  editedChart?: string | null;
 }
 
 const NO_PLACES: readonly PivotPlace[] = [];
@@ -54,11 +63,12 @@ const NOTHING = () => undefined;
 
 /**
  * The connected tables of a sheet, over its cells, and what its pivots say of themselves: their values are cells of the sheet.
- * Charts (G5) are not drawn here yet; a table that fills its sheet is drawn as a data tab (`FillTablePane`).
+ * Its charts float over both. A table that fills its sheet is drawn as a data tab (`FillTablePane`); a chart that does (G5 T8) is not drawn here.
  */
-export function SheetTables({ host, bridge, ws, workbookId, objects, headers, mode, canWrite, gridlines, selectedId, onSelect, places = NO_PLACES, pivots, onDrop, refusal = null, onDismiss, tableMenu, enter = null, onEntered = NOTHING, onChange, live, again, onGoToRow }: SheetTablesProps) {
+export function SheetTables({ host, bridge, ws, workbookId, objects, headers, mode, canWrite, gridlines, selectedId, onSelect, places = NO_PLACES, pivots, onDrop, refusal = null, onDismiss, tableMenu, enter = null, onEntered = NOTHING, onChange, live, again, onGoToRow, charts, canWriteCharts = canWrite, shownChart, editedChart = null }: SheetTablesProps) {
   const placeOf = useMemo(() => new Map(places.map(p => [p.id, p] as const)), [places]);
-  const shown = useMemo(() => objects.filter(o => (o.type === "table" && o.fill_sheet !== true) || (o.type === "pivot" && placeOf.has(o.id))), [objects, placeOf]);
+  const withCharts = charts !== undefined;
+  const shown = useMemo(() => objects.filter(o => (o.type === "table" && o.fill_sheet !== true) || (o.type === "pivot" && placeOf.has(o.id)) || (o.type === "chart" && o.fill_sheet !== true && withCharts)), [objects, placeOf, withCharts]);
   const extents = useMemo(() => new Map(places.map((p): [string, PivotExtent] => [p.id, { rows: p.range.r1 - p.range.r0 + 1, cols: p.range.c1 - p.range.c0 + 1 }])), [places]);
   const described = useMemo(() => new Map(headers.map(h => [h.id, h] as const)), [headers]);
   const fieldsOf = (id: string) => {
@@ -82,7 +92,9 @@ export function SheetTables({ host, bridge, ws, workbookId, objects, headers, mo
       onPress={bridge?.hold}
       onDrop={onDrop}
       renderObject={(o, box, s) =>
-        o.type === "pivot" ? (
+        o.type === "chart" ? (
+          <ChartObject chart={shownChart?.(o) ?? o} editing={editedChart === o.id} objects={objects} width={box.w} height={box.h} selected={s.selected} visible={s.visible} canWrite={canWriteCharts} host={charts!} />
+        ) : o.type === "pivot" ? (
           <PivotBadge ws={ws} place={placeOf.get(o.id)!} phase={pivots?.phase ?? "idle"} fields={"tab" in o.viz.source ? fieldsOf(o.viz.source.tab) : []} onRun={run} rowHeight={host.rowHeight(o.anchor.r)} />
         ) : (
           <Placed movable={onDrop !== undefined} bridge={bridge} table={o as TableObjectDoc} box={box} host={host} active={s.selected} ws={ws} workbookId={workbookId} header={described.get(o.id) ?? null} onSelect={onSelect} mode={mode} canWrite={canWrite} gridlines={gridlines} menu={tableMenu?.(o as TableObjectDoc)} enter={enter} onEntered={onEntered} onChange={onChange} live={live} again={again} onGoToRow={onGoToRow} />

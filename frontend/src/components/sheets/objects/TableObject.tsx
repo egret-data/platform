@@ -177,10 +177,15 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
         const { y, height: count } = visible.current;
         const damage: { cell: Item }[] = [];
         for (let row = Math.max(from, y); row < Math.min(to, y + count + PREFETCH_ROWS); row++) for (let col = 0; col < columns.length; col++) damage.push({ cell: [col, row] });
-        if (damage.length > 0) gridRef.current?.updateCells(damage);
+        if (damage.length === 0) return;
+        gridRef.current?.updateCells(damage);
+        setArrived(n => n + 1);
       }),
     [read, columns.length],
   );
+
+  // `updateCells` paints the rows; the cells that screen readers read are written when the grid is given anew what its cells hold.
+  const [arrived, setArrived] = useState(0);
 
   const [selection, setSelection] = useState<GridSelection>(NOTHING);
   useEffect(() => onSelection?.(active ? selection : null), [active, selection, onSelection]);
@@ -269,6 +274,10 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
     focus: () => gridRef.current?.focus(),
     columnMenu: column === undefined || !canWrite || onHeaderMenu === undefined ? null : { title: columnTitle(column), open: openColumn },
   });
+
+  // A new painter (comment marks that came) needs a new function too: the grid repaints for one, not for the other.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const getCellContent = useCallback((item: Item) => dataGridCell(read, columns, item), [read, columns, arrived, rowComments.drawCell]);
 
   const drawHeader = useCallback<NonNullable<DataEditorProps["drawHeader"]>>(
     (args, drawContent) => {
@@ -442,7 +451,7 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
                 height={height}
                 columns={gridColumns}
                 rows={rows}
-                getCellContent={item => dataGridCell(read, columns, item)}
+                getCellContent={getCellContent}
                 theme={theme}
                 rowHeight={rowHeight}
                 headerHeight={headerHeight}

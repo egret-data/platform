@@ -304,6 +304,44 @@ const TOO_NARROW = "###";
  */
 const isCut = (width: number, room: number, zoom: number) => width > room - PAD * zoom - 1;
 
+/** A number as the server writes it without a format: digits, a point and an exponent (after a pivot group's mark), nothing else. */
+const BARE_NUMBER = /^([▸▾] )?(-?)(\d+)\.(\d+)(e[+-]?\d+)?$/i;
+
+/** `whole.frac` rounded half away from zero to `places` decimals, without the zeros that leaves at the end. */
+function rounded(whole: string, frac: string, places: number): string {
+  const digits = (BigInt(whole + frac.slice(0, places)) + (frac[places]! >= "5" ? 1n : 0n)).toString().padStart(places + 1, "0");
+  const point = digits.length - places;
+  const rest = digits.slice(point).replace(/0+$/, "");
+  return rest === "" ? digits.slice(0, point) : `${digits.slice(0, point)}.${rest}`;
+}
+
+/**
+ * What a number shows in `room` pixels: all of it, or, when it has no format, as many decimals as fit (rounded), as in Excel and
+ * Google Sheets; null when not even its whole part fits, or only zeros of it do. A format says how many decimals there are, so those stay.
+ */
+function fitNumber(text: string, format: string | null, room: number, zoom: number, measure: (text: string) => number): string | null {
+  if (!isCut(measure(text), room, zoom)) return text;
+  const m = format === null || /^general$/i.test(format) ? BARE_NUMBER.exec(text) : null;
+  if (m === null) return null;
+  const [, mark = "", sign = "", whole = "", frac = "", exponent = ""] = m;
+  const at = (places: number) => {
+    const n = rounded(whole, frac, places);
+    return `${mark}${n === "0" ? "" : sign}${n}${exponent}`;
+  };
+  // Between the paddings: a number that is shortened anyway need not run into one.
+  const free = room - 2 * PAD * zoom;
+  const fits = (places: number) => measure(at(places)) <= free;
+  // Guessed from the width of a digit and then corrected: every text measured is one more in the width cache, on every frame.
+  const left = free - measure(`${mark}${sign}${whole}.${exponent}`);
+  let places = Math.max(0, Math.min(frac.length - 1, Math.floor(left / Math.max(1, measure("0")))));
+  while (places < frac.length - 1 && fits(places + 1)) places += 1;
+  while (places > 0 && !fits(places)) places -= 1;
+  const shown = at(places);
+  // A number that is not 0 must not read as one.
+  if (!/[1-9]/.test(shown) && /[1-9]/.test(whole + frac)) return null;
+  return places > 0 || !isCut(measure(shown), room, zoom) ? shown : null;
+}
+
 /** How a cell's text is laid out when Glide's own one-line paint is not enough. */
 export interface TextPlan {
   lines: string[];
@@ -326,7 +364,10 @@ export function textPlan(grid: PaintGrid, row: number, col: number, measure: Mea
   const v = style.v ?? null; // unset is bottom, as in Excel and Google Sheets (Glide's own paint would centre it)
   const avail = grid.width(col) - 2 * PAD * (grid.zoom ?? 1);
   const width = (t: string) => measure(t, style);
-  if (grid.isNumber(row, col) && isCut(width(text), grid.width(col), grid.zoom ?? 1)) return { lines: [TOO_NARROW], from: col, to: col, align, v: v ?? "bottom" };
+  if (grid.isNumber(row, col)) {
+    const shown = fitNumber(text, style.num_fmt, grid.width(col), grid.zoom ?? 1, width);
+    if (shown !== text) return { lines: [shown ?? TOO_NARROW], from: col, to: col, align, v: v ?? "bottom" };
+  }
   if (wrap === "wrap") return { lines: wrapLines(text, avail, width), from: col, to: col, align, v: v ?? "bottom" };
   const one = text.replace(/\n/g, " ");
   let from = col;
@@ -487,8 +528,9 @@ function paintMerge(ctx: PaintCtx, grid: PaintGrid, merge: CellRange, first: Pai
   const isText = grid.isText(merge.r0, merge.c0);
   const align = style.h ?? (isText ? "left" : "right");
   const avail = area.width - 2 * PAD * (grid.zoom ?? 1);
-  const cut = grid.isNumber(merge.r0, merge.c0) && isCut(measure(text, style), area.width, grid.zoom ?? 1);
-  const lines = cut ? [TOO_NARROW] : style.wrap === "wrap" ? wrapLines(text, avail, t => measure(t, style)) : [text.replace(/\n/g, " ")];
+  const width = (t: string) => measure(t, style);
+  const shown = grid.isNumber(merge.r0, merge.c0) ? fitNumber(text, style.num_fmt, area.width, grid.zoom ?? 1, width) : text;
+  const lines = shown !== text ? [shown ?? TOO_NARROW] : style.wrap === "wrap" ? wrapLines(text, avail, width) : [text.replace(/\n/g, " ")];
   paintLines(ctx, lines, area, style, align, style.v ?? "bottom", opts, { x: Math.max(clip.x, area.x + 1), y: Math.max(clip.y, area.y + 1), width: Math.min(clip.width, area.width), height: Math.min(clip.height, area.height) });
 }
 

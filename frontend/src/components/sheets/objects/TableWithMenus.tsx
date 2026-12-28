@@ -7,6 +7,7 @@ import type { ColumnActions } from "../ColumnsPanel";
 import { columnTitle, removeFilter, sortFilterKey, viewColumns } from "../doc/docOps";
 import { editTable, tableTab, type TableObject as TableObjectDoc } from "../doc/objects";
 import { sortRefusal, unsortableText } from "../sheetErrors";
+import { useFocusAfterMenu } from "../useFocusAfterMenu";
 import { tableActions } from "./tableActions";
 import { TableFilters } from "./TableFilters";
 import type { LiveTables } from "./liveTables";
@@ -85,11 +86,12 @@ export function TableWithMenus({ handle, onChange, live, ...table }: TableWithMe
     handle.current?.scrollToRow(0);
   }, [handle, order]);
 
+  const { give: giveFocus, keep: keepFocus } = useFocusAfterMenu(() => handle.current?.focus());
   const openMenu = useCallback((column: string, at: Rectangle | undefined) => {
+    keepFocus();
     setRefused(null);
     setMenu({ column, x: at?.x ?? 0, y: at === undefined ? 0 : at.y + at.height });
-  }, []);
-  const giveFocus = () => setTimeout(() => handle.current?.focus(), 0);
+  }, [keepFocus]);
 
   const shown = menu === null ? undefined : columns.find(c => c.id === menu.column);
   const chips = (

@@ -40,7 +40,7 @@ export interface Control {
 }
 
 /** The workbook screen over `server`, with the picker's lists. */
-export function renderWorkbook(server: FakeSheetsServer, control: Control = { who: "none" }) {
+export function renderWorkbook(server: FakeSheetsServer, control: Control = { who: "none" }, search = "") {
   server.installFetch(vi.stubGlobal);
   const base = globalThis.fetch;
   vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
@@ -59,7 +59,7 @@ export function renderWorkbook(server: FakeSheetsServer, control: Control = { wh
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
         <ThemeProvider defaultTheme="light">
           <TooltipProvider>
-            <MemoryRouter initialEntries={[`/explore/${WS}/sheets/${WORKBOOK}`]}>
+            <MemoryRouter initialEntries={[`/explore/${WS}/sheets/${WORKBOOK}${search}`]}>
               <Routes>
                 <Route path="/explore/:workspace/sheets/:id" element={<SheetView />} />
               </Routes>

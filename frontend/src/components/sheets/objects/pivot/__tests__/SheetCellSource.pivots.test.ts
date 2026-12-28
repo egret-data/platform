@@ -123,6 +123,11 @@ describe("SheetCellSource: pivot cells of one viewer", () => {
     expect(s.toggleAt(3, 1)).toMatchObject({ collapsed: true });
   });
 
+  it("a column is fitted to its group labels with their mark, which is drawn before them", () => {
+    const s = make(placedCells(), [header(view({ toggles: [{ r: 1, c: 0, collapsed: false }] }))]);
+    expect(s.loadedTexts(1).map(t => t.text).sort()).toEqual(["Region", "South", "▸ North"]);
+  });
+
   it("text typed next to it, and a label with the style of its own, stay as they were", () => {
     const s = new SheetCellSource(snap([{ ...text(1, 1, "Region"), s: 7 }], { styles: [{ id: 7, num_fmt: null, b: true, i: false, u: false, h: null }] }), { tab: "t1", headers: [header()] });
     s.merge(applied(4, { headers: [header(PENDING)], pivots_pending: true, changed: emptied, styles: [{ id: 7, num_fmt: null, b: false, i: true, u: false, h: null }] }));

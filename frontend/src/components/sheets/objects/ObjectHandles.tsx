@@ -2,8 +2,10 @@ import { useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { formatAddress } from "../shell/nameBoxParse";
 import { boxOf } from "./geometry";
-import { rangeOfPlace, type Grip } from "./objectMove";
-import { useObjectDrag, type ObjectDragOptions } from "./useObjectDrag";
+import type { TableObject } from "../doc/objects";
+import type { CellOp } from "../grid/sheet/types";
+import { rangeOfPlace, tableDrag, type Grip } from "./objectMove";
+import { useObjectDrag, type DragView } from "./useObjectDrag";
 
 /** Half outside the table: its own scroll bars stay free. */
 const GRIPS: [Exclude<Grip, "move">, string][] = [
@@ -16,8 +18,8 @@ const GRIPS: [Exclude<Grip, "move">, string][] = [
  * The grips of a table: its caption moves it, two edges and the corner resize it, and an outline shows the cells it would take. For the
  * pointer only; the keyboard has "Move or resize…" in the table's menu and in the Data menu.
  */
-export function ObjectHandles({ selected, ...options }: ObjectDragOptions & { selected: boolean }) {
-  const { start, ghost } = useObjectDrag(options);
+export function ObjectHandles({ selected, object, onCommit, ...view }: DragView & { selected: boolean; object: TableObject; onCommit: (ops: CellOp[]) => Promise<unknown> }) {
+  const { start, ghost } = useObjectDrag({ ...view, model: tableDrag(object), onCommit });
   const root = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const table = root.current?.closest<HTMLElement>("[data-object-id]");
@@ -30,7 +32,7 @@ export function ObjectHandles({ selected, ...options }: ObjectDragOptions & { se
     return () => table.removeEventListener("pointerdown", onPress);
   }, [start]);
 
-  const { box, rows, cols } = options;
+  const { box, rows, cols } = view;
   const to = ghost === null ? null : boxOf(rangeOfPlace(ghost), rows, cols);
   return (
     <div ref={root} aria-hidden className="pointer-events-none absolute inset-0 z-10">

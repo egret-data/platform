@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { apiFetch } from "@/api/client";
-import { planRefresh, type Shown } from "./liveRefresh";
+import { later, planRefresh, type Shown } from "./liveRefresh";
 import { createLiveConnection, type LiveMode } from "./liveStream";
 import { createRefreshControl, type RefreshKind } from "./refreshControl";
 import type { EditState, LiveEvent } from "./types";
@@ -63,7 +63,10 @@ export function useWorkbookLive(ws: string, id: string, client: string, options:
       run: async (kind: RefreshKind) => {
         const target = { ...asked };
         const o = optionsRef.current;
-        const result = await (kind === "reopen" ? o.onReopen() : o.onCells(target.rev));
+        // The event of this person's own save can come before the save's answer, which then brings the screen to that very state.
+        // Loading the workbook again would show nothing new and forget what Undo knows.
+        const covered = kind === "reopen" && target.rev <= o.getShown().rev && !later(target.refresh_point_at, known.refresh_point_at);
+        const result = covered ? "done" : await (kind === "reopen" ? o.onReopen() : o.onCells(target.rev));
         if (gone) return;
         if (result === "busy") {
           setTimeout(() => {

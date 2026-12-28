@@ -43,7 +43,14 @@ export const FILTER_OPS: readonly { op: SheetFilterOp; label: string; needsValue
  * Chip wording for operators the filter menu does not offer but a document can hold: a drill-through into the
  * (blank) group of a calculated column filters with `is_blank` (empty or error, docs: Pivots).
  */
-const CHIP_ONLY_LABELS: Partial<Record<SheetFilterOp, string>> = { is_blank: "is empty or an error" };
+const CHIP_ONLY_LABELS: Partial<Record<SheetFilterOp, string>> = {
+  is_blank: "is empty or an error",
+  le: "is at most",
+  ge: "is at least",
+  in: "is one of",
+  not_in: "is none of",
+  between: "is between",
+};
 
 export function chipOpLabel(op: SheetFilterOp): string {
   return FILTER_OPS.find(o => o.op === op)?.label ?? CHIP_ONLY_LABELS[op] ?? op;
@@ -218,9 +225,14 @@ export function ColumnsPanel({ columns, sort, actions, canWrite, openId, onOpenC
   );
 }
 
+/** A filter without its column: "is greater than 5", "is between 1 and 9". */
+export function filterWords({ op, values }: Pick<FilterSpec, "op" | "values">): string {
+  return `${chipOpLabel(op)} ${(values ?? []).join(op === "between" ? " and " : ", ")}`;
+}
+
 /** What a filter's chip says: "Amount is greater than 5". */
 export function chipText(filter: FilterSpec, titles: ReadonlyMap<string, string>): string {
-  return `${titles.get(filter.column) ?? filter.column} ${chipOpLabel(filter.op)} ${(filter.values ?? []).join(", ")}`;
+  return `${titles.get(filter.column) ?? filter.column} ${filterWords(filter)}`;
 }
 
 /** One chip per filter, each removable. */

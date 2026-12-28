@@ -61,7 +61,8 @@ export function SaveToDashboard({ workbookId, tabKey, tabName }: Props) {
   );
 }
 
-function SaveDialog({ ws, workbookId, tabKey, tabName, onClose }: Props & { ws: string; onClose: () => void }) {
+/** The dialog by itself, for a chart whose menu opens it. */
+export function SaveDialog({ ws, workbookId, tabKey, tabName, onClose }: Props & { ws: string; onClose: () => void }) {
   const queryClient = useQueryClient();
   const dashboards = useDashboards(ws);
   const manageable = useMemo(() => (dashboards.data ?? []).filter(d => d.can_manage === true), [dashboards.data]);

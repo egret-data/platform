@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 import { pivotDescriptor, type PivotConfig } from "@/components/chart/viz/pivot";
 import type { VizControlProps } from "@/components/chart/viz/types";
 import type { FilterSpec, SheetColumnMeta, SheetFilterOp, SheetTab, SheetViz, VizWarning } from "@/api/generated/model";
-import { FILTER_OPS, chipOpLabel, filterOpsFor } from "../ColumnsPanel";
+import { FILTER_OPS, filterOpsFor, filterWords } from "../ColumnsPanel";
 import { READ_ONLY_WHY } from "../shell/menuModel";
 import { DateGroupMenu } from "./DateGroupMenu";
 import { FieldList } from "./FieldList";
@@ -232,7 +232,7 @@ export function PivotEditor({ viz, sourceTab, columns, canWrite, status, onChang
                 <button type="button" className="min-w-0 flex-1 truncate text-left" onClick={() => setEditing(f.column)}
                   onKeyDown={(e) => { if (canWrite && e.key === "Delete") apply({ viz: removeFilterFrom(viz, f.column) }); }}
                   aria-label={`Edit filter on ${labelOf(f.column)}`}>
-                  {labelOf(f.column)} {chipOpLabel(f.op)} {f.values?.join(", ") ?? ""}
+                  {labelOf(f.column)} {filterWords(f)}
                 </button>
               </Chip>
             ))}

@@ -9,6 +9,8 @@ export interface NameBoxProps {
   tabNames: string[];
   /** The workbook's connected tables; without any the box is about cells and tabs only. */
   tables?: readonly NamedTable[];
+  /** The charts on its sheets. */
+  charts?: readonly NamedTable[];
   limits: NameBoxLimits;
   onJump: (jump: Jump) => void;
   /** Enter that jumps (`jumps`), or Esc: the grid takes focus back. */
@@ -17,14 +19,15 @@ export interface NameBoxProps {
 
 const NO_TABLES: readonly NamedTable[] = [];
 
-/** The box left of the formula bar: shows where the cursor is, and jumps to a typed address, table or tab. */
-export function NameBox({ address, tabNames, tables = NO_TABLES, limits, onJump, onDone }: NameBoxProps) {
+/** The box left of the formula bar: shows where the cursor is, and jumps to a typed address, table, chart or tab. */
+export function NameBox({ address, tabNames, tables = NO_TABLES, charts = NO_TABLES, limits, onJump, onDone }: NameBoxProps) {
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const errorId = useId();
   const went = useRef(false);
+  const kinds = [...(tables.length > 0 ? ["table"] : []), ...(charts.length > 0 ? ["chart"] : [])];
   const jumpTo = (jump: Jump) => {
-    went.current = jump.kind === "table";
+    went.current = jump.kind === "table" || jump.kind === "chart";
     onJump(jump);
   };
 
@@ -36,7 +39,7 @@ export function NameBox({ address, tabNames, tables = NO_TABLES, limits, onJump,
       onDone(false);
     } else if (event.key === "Enter") {
       event.preventDefault();
-      const result = parseNameBox(draft ?? address, tabNames, limits, tables);
+      const result = parseNameBox(draft ?? address, tabNames, limits, tables, charts);
       if (!result.ok) {
         setError(result.error);
         return;
@@ -73,14 +76,14 @@ export function NameBox({ address, tabNames, tables = NO_TABLES, limits, onJump,
         className="h-7 min-w-0 flex-1 rounded-md border bg-background px-2 text-sm font-medium aria-invalid:border-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       />
       <DropdownMenu>
-        <DropdownMenuTrigger aria-label={tables.length > 0 ? "Go to table or tab" : "Go to tab"} className="h-7 w-5 shrink-0 rounded text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <DropdownMenuTrigger aria-label={`Go to ${[...kinds, "tab"].join(", ").replace(/, tab$/, " or tab")}`} className="h-7 w-5 shrink-0 rounded text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <ChevronDown aria-hidden className="mx-auto h-3 w-3" />
         </DropdownMenuTrigger>
         <DropdownMenuContent
           align="start"
           className="max-h-[60vh] overflow-y-auto"
           onCloseAutoFocus={event => {
-            // The table that was picked has the focus; the menu must not take it back to its button.
+            // The table or chart that was picked has the focus; the menu must not take it back to its button.
             if (went.current) event.preventDefault();
             went.current = false;
           }}
@@ -95,8 +98,18 @@ export function NameBox({ address, tabNames, tables = NO_TABLES, limits, onJump,
               ))}
             </DropdownMenuGroup>
           )}
-          <DropdownMenuGroup aria-labelledby={tables.length > 0 ? `${errorId}-tabs` : undefined}>
-            {tables.length > 0 && <DropdownMenuLabel id={`${errorId}-tabs`}>Sheets</DropdownMenuLabel>}
+          {charts.length > 0 && (
+            <DropdownMenuGroup aria-labelledby={`${errorId}-charts`}>
+              <DropdownMenuLabel id={`${errorId}-charts`}>Charts</DropdownMenuLabel>
+              {charts.map(chart => (
+                <DropdownMenuItem key={chart.id} onSelect={() => jumpTo({ kind: "chart", tab: chart.tab, id: chart.id })}>
+                  {chart.name}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
+          )}
+          <DropdownMenuGroup aria-labelledby={kinds.length > 0 ? `${errorId}-tabs` : undefined}>
+            {kinds.length > 0 && <DropdownMenuLabel id={`${errorId}-tabs`}>Sheets</DropdownMenuLabel>}
             {tabNames.map(name => (
               <DropdownMenuItem key={name} onSelect={() => jumpTo({ kind: "tab", tab: name })}>
                 {name}

@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { TableObject } from "../doc/objects";
 import type { CellOp } from "../grid/sheet/types";
 import type { Axis, Box } from "./geometry";
-import { dragPlace, placeOf, placeOps, type Grip, type Place } from "./objectMove";
+import type { DragModel } from "./objectMove";
 
-export interface ObjectDragOptions {
-  object: TableObject;
-  /** The table's box, in sheet pixels. */
+/** Where an object lies in the sheet's view. */
+export interface DragView {
+  /** The object's box, in sheet pixels. */
   box: Box;
   rows: Axis;
   cols: Axis;
@@ -15,8 +14,12 @@ export interface ObjectDragOptions {
   marker: number;
   header: number;
   frozenWidth: number;
-  /** One change, on release. The place it would take stays drawn until this settles. */
-  onCommit: (op: CellOp) => Promise<unknown>;
+}
+
+export interface ObjectDragOptions<G extends string, P> extends DragView {
+  model: DragModel<G, P>;
+  /** One change, on release, as one request. The place it would take stays drawn until this settles. */
+  onCommit: (ops: CellOp[]) => Promise<unknown>;
 }
 
 /** A press that moves less is a click. */
@@ -25,9 +28,9 @@ const SLOP = 4;
 const EDGE = 28;
 const STEP = 18;
 
-interface Drag {
-  grip: Grip;
-  from: Place;
+interface Drag<G, P> {
+  grip: G;
+  from: P;
   box: Box;
   /** Where it was grabbed: in the window, and in the sheet. */
   client: { x: number; y: number };
@@ -45,22 +48,22 @@ function push(at: number, low: number, high: number): number {
 }
 
 /**
- * Drags a table to other cells, or one of its edges. It goes in whole cells and keeps the grabbed point under the pointer; nothing is
+ * Drags an object to other cells, or one of its edges, as its `model` says, and keeps the grabbed point under the pointer. Nothing is
  * sent before the release, and nothing at all when it ends where it began. Escape, a lost pointer, or a change of the sheet under
  * it ends it with no change. A finger scrolls instead.
  */
-export function useObjectDrag(options: ObjectDragOptions): { start: (event: PointerEvent, grip: Grip) => void; ghost: Place | null } {
+export function useObjectDrag<G extends string, P>(options: ObjectDragOptions<G, P>): { start: (event: PointerEvent, grip: G) => void; ghost: P | null } {
   const now = useRef(options);
   useLayoutEffect(() => {
     now.current = options;
   });
-  const drag = useRef<Drag | null>(null);
+  const drag = useRef<Drag<G, P> | null>(null);
   const frame = useRef(0);
-  const target = useRef<Place | null>(null);
+  const target = useRef<P | null>(null);
   const sending = useRef(false);
-  const [ghost, setGhost] = useState<Place | null>(null);
+  const [ghost, setGhost] = useState<P | null>(null);
 
-  const show = useCallback((place: Place | null) => {
+  const show = useCallback((place: P | null) => {
     target.current = place;
     setGhost(before => (JSON.stringify(before) === JSON.stringify(place) ? before : place));
   }, []);
@@ -74,7 +77,7 @@ export function useObjectDrag(options: ObjectDragOptions): { start: (event: Poin
     const d = drag.current;
     if (d === null || !d.begun) return;
     const at = inSheet(d.last.x, d.last.y);
-    show(dragPlace(d.grip, d.from, d.box, at.x - d.sheet.x, at.y - d.sheet.y, now.current.rows, now.current.cols));
+    show(now.current.model.drag(d.grip, d.from, d.box, at.x - d.sheet.x, at.y - d.sheet.y, now.current.rows, now.current.cols));
   }, [inSheet, show]);
 
   const listeners = useRef<() => void>(() => undefined);
@@ -91,19 +94,20 @@ export function useObjectDrag(options: ObjectDragOptions): { start: (event: Poin
   }, [end, show]);
 
   const start = useCallback(
-    (event: PointerEvent, grip: Grip) => {
-      const { object, box, scroller } = now.current;
+    (event: PointerEvent, grip: G) => {
+      const { model, box, scroller } = now.current;
       if (scroller === null || drag.current !== null || sending.current || event.button !== 0 || event.pointerType === "touch") return;
       const at = { x: event.clientX, y: event.clientY };
-      drag.current = { grip, from: placeOf(object), box, client: at, sheet: inSheet(at.x, at.y), last: at, pointerId: event.pointerId, begun: false };
+      drag.current = { grip, from: model.place, box, client: at, sheet: inSheet(at.x, at.y), last: at, pointerId: event.pointerId, begun: false };
 
       const scroll = () => {
         const d = drag.current;
         if (d === null) return;
         const { scroller: view, marker, header, frozenWidth } = now.current;
         const r = view!.getBoundingClientRect();
-        const dx = d.grip === "bottom" ? 0 : push(d.last.x, r.left + marker + frozenWidth, r.left + view!.clientWidth);
-        const dy = d.grip === "right" ? 0 : push(d.last.y, r.top + header, r.top + view!.clientHeight);
+        const along = now.current.model.scrolls(d.grip);
+        const dx = !along.x ? 0 : push(d.last.x, r.left + marker + frozenWidth, r.left + view!.clientWidth);
+        const dy = !along.y ? 0 : push(d.last.y, r.top + header, r.top + view!.clientHeight);
         if (dx !== 0 || dy !== 0) view!.scrollBy(dx, dy);
         // Also after a turn of the wheel.
         follow();
@@ -127,12 +131,12 @@ export function useObjectDrag(options: ObjectDragOptions): { start: (event: Poin
         const d = drag.current;
         if (d === null || e.pointerId !== d.pointerId) return;
         const to = target.current;
-        const [op] = d.begun && to !== null ? placeOps(now.current.object.id, d.from, to) : [];
+        const ops = d.begun && to !== null ? now.current.model.ops(d.from, to) : [];
         end();
-        if (op === undefined) return show(null);
+        if (ops.length === 0) return show(null);
         sending.current = true;
         void now.current
-          .onCommit(op)
+          .onCommit(ops)
           .catch(() => undefined)
           .finally(() => {
             sending.current = false;
@@ -163,8 +167,8 @@ export function useObjectDrag(options: ObjectDragOptions): { start: (event: Poin
   );
 
   // A reply that moved the table, or put in or took away rows or columns, while it was dragged: the pointer means other cells now.
-  const { object, box, rows, cols } = options;
-  const under = JSON.stringify([object.id, placeOf(object), box, rows.count, cols.count]);
+  const { model, box, rows, cols } = options;
+  const under = JSON.stringify([model.key, model.place, box, rows.count, cols.count]);
   const seen = useRef(under);
   useLayoutEffect(() => {
     if (seen.current === under) return;

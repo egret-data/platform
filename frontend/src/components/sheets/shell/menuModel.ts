@@ -38,7 +38,7 @@ import type { SheetGridApi } from "./gridApi";
 import type { MergeMode } from "../grid/sheet/types";
 import { BORDER_PRESETS, DEFAULT_SIDE } from "./format/BorderPicker";
 import type { PanelKind } from "./panels";
-import { tableOptionsAction, type TableOptions } from "../objects/optionsAction";
+import { SELECT_TABLE_WHY, tableOptionsAction, type TableOptions } from "../objects/optionsAction";
 
 export type MenuName = "File" | "Edit" | "View" | "Insert" | "Format" | "Data" | "Help";
 export const MENU_ORDER: readonly MenuName[] = ["File", "Edit", "View", "Insert", "Format", "Data", "Help"];
@@ -112,6 +112,11 @@ export interface ShellContext {
   exportSelection: CellRange | null;
   /** Starts an export of the active tab, or of `exportSelection` with scope `selection` (S4 F3). */
   exportAs: (format: ExportFormat, scope: ExportScope) => void;
+  /**
+   * Export of one connected table over a sheet's cells: such a table is not part of its sheet's file. `name` is the one it takes (the
+   * selected one, or the only one of the sheet), null when it must be chosen first. Null: no such table on the open sheet.
+   */
+  exportTable?: { name: string | null; start: (format: ExportFormat) => void } | null;
   /** File > Import file… may start (S4 F4): a writer with no import dialog open. */
   canImport: boolean;
   /** Opens the file picker; the picked file goes to the import preview. */
@@ -273,6 +278,20 @@ function exportAction(id: string, label: string, format: ExportFormat, scope: Ex
   };
 }
 
+/** A connected table over the cells of a sheet, which "Export tab" leaves out. */
+function exportTableAction(id: string, as: string, format: ExportFormat): ShellAction {
+  return {
+    id,
+    menu: "File",
+    label: `Export table as ${as}`,
+    labelFor: ctx => (ctx.exportTable?.name == null ? `Export table as ${as}` : `Export table “${ctx.exportTable.name}” as ${as}`),
+    hidden: ctx => !ctx.canExport || ctx.exportTable == null,
+    enabled: ctx => ctx.exportTable?.name != null,
+    why: () => SELECT_TABLE_WHY,
+    run: ctx => ctx.exportTable?.start(format),
+  };
+}
+
 function mergeAction(id: string, label: string, mode: MergeMode): ShellAction {
   const toolbar: ToolbarSpec = { icon: Merge, group: "cells", overflow: "Merge" };
   return {
@@ -315,6 +334,8 @@ export function buildActions(): ShellAction[] {
     exportAction("file.export-csv", "Export tab as CSV", "csv", "tab"),
     exportAction("file.export-sel-xlsx", "Export selection as Excel (.xlsx)", "xlsx", "selection"),
     exportAction("file.export-sel-csv", "Export selection as CSV", "csv", "selection"),
+    exportTableAction("file.export-table-xlsx", "Excel (.xlsx)", "xlsx"),
+    exportTableAction("file.export-table-csv", "CSV", "csv"),
     { id: "file.history", menu: "File", label: "Version history", enabled: always, run: ctx => ctx.togglePanel("history"), separatorBefore: true },
     {
       id: "file.trash",
@@ -347,9 +368,9 @@ export function buildActions(): ShellAction[] {
       id: "view.editor",
       menu: "View",
       label: "Pivot or chart editor",
-      enabled: ctx => ctx.tab === "pivot" || ctx.tab === "chart" || (ctx.pivotEditorWhy === null && ctx.sheetGrid?.pivot != null),
-      why: ctx => ctx.pivotEditorWhy ?? (ctx.pivotEditorWhy === null ? "Select a cell of a pivot table to use this" : "Open a pivot table or chart tab to use this"),
-      run: ctx => ctx.togglePanel(ctx.tab === "chart" ? "chart" : "pivot"),
+      enabled: ctx => ctx.tab === "pivot" || ctx.tab === "chart" || (ctx.pivotEditorWhy === null && (ctx.sheetGrid?.pivot != null || ctx.sheetGrid?.object?.type === "chart")),
+      why: ctx => ctx.pivotEditorWhy ?? (ctx.pivotEditorWhy === null ? "Select a cell of a pivot table, or a chart, to use this" : "Open a pivot table or chart tab to use this"),
+      run: ctx => ctx.togglePanel(ctx.tab === "chart" || ctx.sheetGrid?.object?.type === "chart" ? "chart" : "pivot"),
       checked: ctx => ctx.panel === "pivot" || ctx.panel === "chart",
     },
     ...ZOOM_LEVELS.map(z => ({ id: `view.zoom.${z}`, menu: "View" as const, label: `${z}%`, sub: "Zoom", separatorBefore: z === ZOOM_LEVELS[0], enabled: always, run: (ctx: ShellContext) => ctx.setZoom(z), checked: (ctx: ShellContext) => ctx.zoom === z, toolbar: { icon: ZoomIn, group: "zoom" as const, overflow: "Zoom" as const } })),
