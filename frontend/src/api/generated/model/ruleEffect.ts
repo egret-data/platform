@@ -9,6 +9,7 @@ import type { EffectCatalog } from './effectCatalog';
 import type { EffectKind } from './effectKind';
 import type { ExistingMask } from './existingMask';
 import type { NotEnforced } from './notEnforced';
+import type { OlderVersions } from './olderVersions';
 
 /**
  * The rule's effect: reach, enforcement, exemptions and overlapping masks.
@@ -50,4 +51,10 @@ export interface RuleEffect {
      * (50), the classifications read (1000) or the entries listed (20).
      */
   truncated: boolean;
+  /**
+     * The masked columns that kept snapshots of their tables have under the
+     * same name: what deleting this rule would show to time travel. And the
+     * columns and fields its own expression names that are others there.
+     */
+  olderVersions: OlderVersions;
 }

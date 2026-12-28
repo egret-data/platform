@@ -3523,6 +3523,25 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             }
         });
     }
+    // Columns renamed before their old names kept a classification (migration
+    // 0314): once, and off the boot path like the recompile above.
+    {
+        let pool = db.pool.clone();
+        tokio::spawn(async move {
+            match egret_perm_compile::older_versions::backfill_older_names(&pool).await {
+                Ok(b) if b.written == 0 && b.refused == 0 => {}
+                Ok(b) => tracing::info!(
+                    written = b.written,
+                    refused = b.refused,
+                    "older names of renamed columns were given their classifications"
+                ),
+                Err(e) => tracing::warn!(
+                    error = %e,
+                    "the older names of renamed columns were not read; retried at the next boot"
+                ),
+            }
+        });
+    }
     // Design R5 (2026-10-17): one `warn!` per group membership whose
     // provenance is unknown — local groups with OIDC-provider members (a login
     // before R1 may have added them), and local users in OIDC groups (no login

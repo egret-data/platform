@@ -83,7 +83,7 @@ const SR_ENGINE = { id: E_SR, name: "lake-sr", type: "starrocks", origin: "provi
 function writeResponse(over: Partial<EngineGrantWriteResponse> = {}): EngineGrantWriteResponse {
   return {
     id: "g-new",
-    compile: { services: [2], created: 1, updated: 0, deleted: 0, unchanged: 0, skipped: [] },
+    compile: { services: [2], created: 1, updated: 0, deleted: 0, unchanged: 0, skipped: [], older_versions: { checked: true, total: 0, columns: [] } },
     reach: { engines: [{ id: E_TR, name: "lake-trino", origin: "provisioned" }], sharedProfile: false },
     ...over,
   };
@@ -314,6 +314,7 @@ describe("Grant dialog: writes and the three outcomes (Q4)", () => {
                 { source_kind: "grant", id: "g-new", reason: "a data grant of the same id" },
                 { source_kind: "engine_grant", id: "g-new", reason: "user ub has no username" },
               ],
+              older_versions: { checked: true, total: 0, columns: [] },
             },
           }),
         ),

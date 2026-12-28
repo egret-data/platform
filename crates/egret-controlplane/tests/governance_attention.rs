@@ -2305,3 +2305,64 @@ async fn a_grant_moved_on_again_still_reports_the_name_it_left() {
                 "ref": {"type": "object", "catalog": "lake", "schema": "sales", "object": "t_old"}}])
     );
 }
+
+/// What a rename leaves on a column's old name for the older versions of the
+/// table is there on purpose: no finding while such a version is kept and the
+/// new name has the same, a finding again when either is not so.
+#[tokio::test]
+async fn names_older_versions_still_have_are_no_finding() {
+    let _serial = SERIAL.lock().await;
+    let Some(f) = setup().await else { return };
+    let (warehouse, lk) = stub_warehouse(&f, "lake").await;
+    let orders =
+        lakekeeper_stub::add_table(&f.db, lk, &["sales"], "orders", &["id", "email"]).await;
+    let field =
+        |id: i64, name: &str| json!({"id": id, "name": name, "type": "string", "required": false});
+    lakekeeper_stub::set_schema(
+        &f.db,
+        lk,
+        orders,
+        1,
+        json!({"type": "struct", "schema-id": 1, "fields": [field(1, "id"), field(2, "mail")]}),
+    )
+    .await;
+    lakekeeper_stub::add_snapshot(&f.db, lk, orders, 1, 0).await;
+    let pii: Uuid =
+        sqlx::query_scalar("INSERT INTO tags (key, name) VALUES ('k_older', 'Older') RETURNING id")
+            .fetch_one(&f.db.pool)
+            .await
+            .unwrap();
+    let cat = catalog_id(&f, "lake").await;
+    classify(&f, pii, warehouse, "orders", "email").await;
+    path_mask(&f, cat, "older-email", "orders", "email").await;
+    let tag_reader = session(&f, &["tag:read"]).await;
+    let policy_reader = session(&f, &["policy:read"]).await;
+    let st = state(&f).await;
+    let found = |body: &Value, kind: &str| finding(body, kind).map(|x| x["count"].clone());
+    const TAGS: &str = "classifications_on_missing_columns";
+    const RULES: &str = "permissions_on_missing_columns";
+
+    // The new name has neither: both are reported.
+    let (_, body) = attention(&st, &tag_reader).await;
+    assert_eq!(found(&body, TAGS), Some(json!(1)), "{body}");
+    let (_, body) = attention(&st, &policy_reader).await;
+    assert_eq!(found(&body, RULES), Some(json!(1)), "{body}");
+
+    classify(&f, pii, warehouse, "orders", "mail").await;
+    path_mask(&f, cat, "older-mail", "orders", "mail").await;
+    let (_, body) = attention(&st, &tag_reader).await;
+    assert_eq!(found(&body, TAGS), None, "{body}");
+    let (_, body) = attention(&st, &policy_reader).await;
+    assert_eq!(found(&body, RULES), None, "{body}");
+
+    // The snapshot expired: what is left on the old name can go.
+    sqlx::query("DELETE FROM lakekeeper.table_snapshot WHERE table_id = $1")
+        .bind(orders)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let (_, body) = attention(&st, &tag_reader).await;
+    assert_eq!(found(&body, TAGS), Some(json!(1)), "{body}");
+    let (_, body) = attention(&st, &policy_reader).await;
+    assert_eq!(found(&body, RULES), Some(json!(1)), "{body}");
+}
