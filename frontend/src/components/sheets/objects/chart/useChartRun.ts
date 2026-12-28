@@ -4,7 +4,7 @@ import { useParams } from "react-router-dom";
 import type { OpenTabResponse, SheetColumnMeta, SheetTab, VizRunResponse } from "@/api/generated/model";
 import { sourceForbiddenObject } from "@/api/sheets";
 import { sheetErrorText } from "../../sheetErrors";
-import { resolveChartSource } from "../../viz/chartSource";
+import { CELLS_GONE, resolveChartSource } from "../../viz/chartSource";
 import type { ChartViewStatus } from "../../viz/ChartView";
 import { sourceSessionKey, useSourceSession } from "../../viz/linking";
 import type { RunQueue } from "../../viz/runQueue";
@@ -107,7 +107,7 @@ export function useChartRun({ workbookId, chart, tabs, queue, visible, editing =
 
   let status: ChartViewStatus = { kind: "ok" };
   if (refused) status = { kind: "no_access" };
-  else if ((!source.ok && source.gone) || failure?.code === "viz_source_missing") status = { kind: "source_deleted" };
+  else if ((!source.ok && source.gone) || failure?.code === "viz_source_missing") status = { kind: "source_deleted", message: !source.ok && source.message === CELLS_GONE ? CELLS_GONE : undefined };
   else if (!source.ok) status = { kind: "error", message: source.message };
   else if (!supported) status = { kind: "error", message: TYPE_TEXT };
   else if (open.error !== undefined) status = { kind: "error", message: sheetErrorText(open.error, "The source could not be opened. Try again.") };

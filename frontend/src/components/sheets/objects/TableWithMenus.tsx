@@ -1,5 +1,5 @@
 import type { GridSelection, Rectangle } from "@glide-grid";
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject, type SyntheticEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import type { SortSpec } from "@/api/generated/model";
 import { ColumnMenu, type MenuAnchor } from "../ColumnMenu";
@@ -30,21 +30,26 @@ const keepIn = (event: SyntheticEvent) => event.stopPropagation();
  */
 export function TableWithMenus({ handle, onChange, live, ...table }: TableWithMenusProps) {
   const { table: doc, canWrite, box, zoom = 1 } = table;
+  const rules = table.rules ?? table.header?.cond_formats;
   const { id } = doc;
   const may = canWrite && onChange !== undefined;
   const [read, setRead] = useState<TableRead>({ source: null, meta: null, asOf: null, error: null });
   const [picked, setPicked] = useState<GridSelection | null>(null);
   const [menu, setMenu] = useState<({ column: string } & MenuAnchor) | null>(null);
-  /** Why the last sort was taken back: in the menu it was picked from. */
-  const [refused, setRefused] = useState<{ column: string; text: string } | null>(null);
+  const menuNow = useRef(menu);
+  useLayoutEffect(() => {
+    menuNow.current = menu;
+  });
+  /** Why the last sort was taken back: in the menu it was picked from, else (`below`) under the table. */
+  const [refused, setRefused] = useState<{ column: string; text: string; below: boolean } | null>(null);
   const [unsortable, setUnsortable] = useState<ReadonlySet<string>>(() => new Set());
   const attempt = useRef<{ column: string; before: SortSpec[]; anchor: MenuAnchor } | null>(null);
 
   const columns = useMemo(() => (read.meta === null ? [] : viewColumns(tableTab(doc), read.meta)), [doc, read.meta]);
   const titles = useMemo(() => new Map(columns.map(c => [c.id, columnTitle(c)])), [columns]);
   useEffect(() => {
-    live?.set(id, { source: read.source, meta: read.meta, columns: columns.filter(c => !c.hidden), asOf: read.asOf, selection: picked });
-  }, [columns, id, live, picked, read]);
+    live?.set(id, { source: read.source, meta: read.meta, columns: columns.filter(c => !c.hidden), asOf: read.asOf, selection: picked, rules });
+  }, [columns, id, live, picked, read, rules]);
   useEffect(() => () => live?.rest(id), [id, live]);
   const change = useCallback((fn: (t: TableObjectDoc) => TableObjectDoc) => (onChange === undefined ? Promise.resolve(false) : onChange(id, fn)), [id, onChange]);
 
@@ -73,8 +78,10 @@ export function TableWithMenus({ handle, onChange, live, ...table }: TableWithMe
     const before = pick?.column === column ? pick.before : null;
     setUnsortable(known => new Set(known).add(column));
     void change(t => editTable(t, tab => ({ ...tab, sort: before ?? (tab.sort ?? []).filter(s => s.column !== column) })));
-    setRefused({ column, text: unsortableText(titles.get(column) ?? column) });
-    if (pick !== null && before !== null) setMenu({ column, ...pick.anchor });
+    // A menu opened since then, or a filter being typed, is not taken away.
+    const again = pick !== null && before !== null && menuNow.current === null;
+    setRefused({ column, text: unsortableText(titles.get(column) ?? column), below: !again });
+    if (again) setMenu({ column, ...pick.anchor });
   }, [canWrite, change, doc.sort, onChange, read.error, titles]);
 
   // Other rows come first now.
@@ -110,24 +117,24 @@ export function TableWithMenus({ handle, onChange, live, ...table }: TableWithMe
           // eslint-disable-next-line jsx-a11y/no-static-element-interactions
           <div className="contents" onFocus={keepIn} onPointerDown={keepIn}>
             <ColumnMenu
-              key={`${menu.column}:${menu.x}:${menu.y}:${refused?.text ?? ""}`}
+              key={`${menu.column}:${menu.x}:${menu.y}`}
               column={shown}
               anchor={menu}
               sort={doc.sort?.[0]}
               actions={actions}
               canWrite={may}
               sortable={!unsortable.has(menu.column)}
-              notice={refused?.column === menu.column ? refused.text : null}
+              notice={refused?.below === false && refused.column === menu.column ? refused.text : null}
               onClose={() => {
                 setMenu(null);
-                setRefused(null);
+                setRefused(why => (why?.below === true ? why : null));
                 giveFocus();
               }}
             />
           </div>,
           document.body,
         )}
-      {menu === null && refused !== null && (
+      {refused?.below === true && (
         <p role="alert" className="absolute inset-x-0 bottom-0 z-10 border-t bg-background p-2 text-sm text-destructive">
           {refused.text}
         </p>

@@ -192,12 +192,12 @@ describe("MenuBar", () => {
     await waitFor(() => expect(ctx.sheetGrid!.focus).toHaveBeenCalled());
   });
 describe("MenuBar: the Format menu is grouped", () => {
-  it("shows Number, Text, Alignment, Merge cells, Borders, the two colours, Paint format and Clear formatting, in that order", async () => {
+  it("shows Number, Text, Alignment, Merge cells, Borders, the two colours, Paint format, Alternating colours and Clear formatting, in that order", async () => {
     const { u } = setup();
     await openFormat(u);
     const menu = await screen.findByRole("menu", { name: "Format" });
     expect(within(menu).getAllByRole("menuitem").map(i => i.textContent!.replace("Ctrl+\\", ""))).toEqual([
-      "Number", "Text", "Alignment", "Merge cells", "Borders", "Text colour", "Fill colour", "Paint format", "Clear formatting",
+      "Number", "Text", "Alignment", "Merge cells", "Borders", "Text colour", "Fill colour", "Paint format", "Alternating colours…", "Clear formatting",
     ]);
     expect(within(menu).queryByRole("menuitemcheckbox", { name: "Bold" })).toBeNull();
   });

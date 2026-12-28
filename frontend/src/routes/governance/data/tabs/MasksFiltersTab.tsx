@@ -36,6 +36,9 @@ import { tagUnresolved } from "@/routes/governance/ruleMatch";
 import { TERM } from "@/routes/governance/glossary";
 import { NotEnforcedBadge, useRuleEnforcementIn, type EnforcementAnswer } from "@/routes/governance/NotEnforced";
 import { ENTITY_LINK_CLASS } from "@/components/ui/entity-link";
+import { OlderVersionsNotice } from "@/components/access/OlderVersionsNotice";
+import { reportOlderVersions } from "@/components/access/reportOlderVersions";
+import { useRuleOlderVersions } from "@/routes/governance/useRuleOlderVersions";
 
 /**
  * What a viewer without `policy:read` reads instead of the rules. Also this
@@ -147,9 +150,11 @@ function Rules({
   const [dialog, setDialog] = useState<RuleEntry | null>(null);
   const [deleting, setDeleting] = useState<RuleView | null>(null);
   const queryClient = useQueryClient();
+  const older = useRuleOlderVersions(deleting?.id ?? "", deleting !== null);
   const deleteRule = usePermDeleteRule({
     mutation: {
-      onSuccess: (_data, { id }) => {
+      onSuccess: (answer, { id }) => {
+        reportOlderVersions(answer);
         void queryClient.invalidateQueries({ queryKey: getPermListRulesQueryKey() });
         const name = rulesQ.data?.status === 200 ? rulesQ.data.data.find((r) => r.id === id)?.name : undefined;
         toast.success(name ? `${TERM.rule} ${name} deleted.` : `${TERM.rule} deleted.`);
@@ -269,11 +274,15 @@ function Rules({
         description={deleteDescription(deleting)}
         confirmText={deleting?.name ?? "delete"}
         confirmLabel={TERM.delete}
+        confirmDisabled={older.checking}
         onConfirm={() => {
           if (deleting) deleteRule.mutate({ id: deleting.id });
           setDeleting(null);
         }}
-      />
+      >
+        {older.checking ? <p>Checking older versions…</p> : null}
+        <OlderVersionsNotice older={older.older} />
+      </ConfirmDeleteDialog>
     </div>
   );
 }

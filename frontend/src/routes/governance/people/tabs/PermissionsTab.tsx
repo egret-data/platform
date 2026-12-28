@@ -35,6 +35,7 @@ import {
 import { appliedText } from "@/routes/governance/people/tabs/OverviewTab";
 import { engineUrl } from "@/routes/governance/engines/engineUrl";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { reportOlderVersions } from "@/components/access/reportOlderVersions";
 
 export const GROUP_TITLE: Record<ReachGroup, string> = {
   direct: "Directly",
@@ -133,7 +134,8 @@ function DataGrants({ principal, onEdit }: { principal: Principal; onEdit: (gran
   const [deleting, setDeleting] = useState<GrantView | null>(null);
   const deleteGrant = usePermDeleteGrant({
     mutation: {
-      onSuccess: () => {
+      onSuccess: (answer) => {
+        reportOlderVersions(answer);
         void queryClient.invalidateQueries({ queryKey: getPermListGrantsQueryKey() });
         toast.success("Grant deleted.");
       },

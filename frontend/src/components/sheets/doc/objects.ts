@@ -15,6 +15,11 @@ export function tableObjects(doc: WorkbookDoc): { host: SheetTab; table: TableOb
   return (doc.tabs ?? []).flatMap(host => (host.objects ?? []).flatMap(o => (o.type === "table" ? [{ host, table: o }] : [])));
 }
 
+/** The connected tables among these that stand over cells: not the one that fills its sheet, which is read and exported as a data tab. */
+export function tablesOverCells(objects: readonly SheetObject[] | null | undefined): TableObject[] {
+  return (objects ?? []).filter((o): o is TableObject => o.type === "table" && o.fill_sheet !== true);
+}
+
 /** The object with this id and its sheet. A sheet's own key never names the object in it. */
 export function findObject(doc: WorkbookDoc, id: string): { host: SheetTab; object: SheetObject } | null {
   for (const host of doc.tabs ?? []) {

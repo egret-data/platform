@@ -1,5 +1,7 @@
+import { useEffect, useRef, useState } from "react";
 import { Download, Loader2, X } from "lucide-react";
-import type { ExportJob } from "@/api/generated/model";
+import type { ExportJob, ExportWarning, ExportWarningCode } from "@/api/generated/model";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { isActive, type ExportEntry } from "./useExportJob";
 
@@ -42,6 +44,51 @@ function failure(entry: ExportEntry): string | null {
   return null;
 }
 
+/** Rows of a table that are not in the file, first; then what else the file has differently; then what is only good to know. */
+const RANK: Partial<Record<ExportWarningCode, number>> = { table_not_exported: 0, table_rows_not_exported: 1, table_latest_data: 3 };
+const rank = (w: ExportWarning) => RANK[w.code] ?? 2;
+/** Notes shown at once: a sheet can have many tables, and each may have its own. */
+const SHOWN_NOTES = 3;
+
+/** What a finished file holds differently from the tab. The place is there while the export runs, so a screen reader hears what comes into it. */
+function ExportNotes({ job }: { job: ExportJob }) {
+  const [all, setAll] = useState(false);
+  const firstMore = useRef<HTMLLIElement | null>(null);
+  // The button that had the focus is gone.
+  useEffect(() => {
+    if (all) firstMore.current?.focus();
+  }, [all]);
+  const done = job.state === "done";
+  const notes = done ? [...(job.warnings ?? [])].sort((a, b) => rank(a) - rank(b)) : [];
+  const more = all ? 0 : notes.length - SHOWN_NOTES;
+  return (
+    <div aria-live="polite" data-name="export-notes" className="space-y-1 text-xs">
+      {done && job.truncated && <p className="text-foreground">{truncatedText(job.rows_written)}</p>}
+      {notes.length > 0 && (
+        <ul aria-label={`Notes on ${job.file_name}`} className="max-h-60 space-y-1 overflow-y-auto">
+          {notes.slice(0, more > 0 ? SHOWN_NOTES : undefined).map((note, i) => (
+            <li
+              // The list never changes order, and two notes may have the same words.
+              key={i}
+              ref={i === SHOWN_NOTES ? firstMore : undefined}
+              tabIndex={i === SHOWN_NOTES ? -1 : undefined}
+              className={cn("break-words outline-none", note.code === "table_latest_data" ? "text-muted-foreground" : "text-foreground")}
+            >
+              {rank(note) < 2 ? <span className="font-medium">Missing: </span> : note.code === "table_latest_data" ? <span className="font-medium">Note: </span> : null}
+              {note.message}
+            </li>
+          ))}
+        </ul>
+      )}
+      {more > 0 && (
+        <Button type="button" size="sm" variant="link" className="h-auto p-0 text-xs" onClick={() => setAll(true)}>
+          {`Show ${more} more ${more === 1 ? "note" : "notes"}`}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 /**
  * The downloads toast (S4 F3): one line per export with rows written and Cancel while it runs, the capped-rows warning
  * and what the file leaves out when done, and the server's sentence when it failed. It belongs to the workbook screen, so switching tabs keeps it.
@@ -49,7 +96,7 @@ function failure(entry: ExportEntry): string | null {
 export function ExportToast({ entries, onCancel, onDismiss }: { entries: readonly ExportEntry[]; onCancel: (key: number) => void; onDismiss: (key: number) => void }) {
   if (entries.length === 0) return null;
   return (
-    <section aria-label="Downloads" className="fixed bottom-4 right-4 z-50 flex w-80 flex-col gap-2">
+    <section aria-label="Downloads" className="flex flex-col gap-2">
       {entries.map(entry => {
         const job = entry.job;
         const name = job?.file_name ?? "export";
@@ -62,13 +109,7 @@ export function ExportToast({ entries, onCancel, onDismiss }: { entries: readonl
               <p role="status" className="break-words">
                 {job === null ? (why === null ? "Starting export…" : "Export not started") : line(job)}
               </p>
-              {job?.state === "done" && job.truncated && <p className="text-xs text-warning">{truncatedText(job.rows_written)}</p>}
-              {job?.state === "done" &&
-                (job.warnings ?? []).map(w => (
-                  <p key={w.message} className="break-words text-xs text-warning">
-                    {w.message}
-                  </p>
-                ))}
+              {job !== null && <ExportNotes job={job} />}
               {why !== null && (
                 <p role="alert" className="text-xs text-destructive">
                   {why}

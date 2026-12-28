@@ -383,6 +383,32 @@ describe("what a chart says in place of its drawing", () => {
     expect(runs).toEqual([]);
   });
 
+  it("a chart whose cells were deleted says the cells sentence, not the general one", async () => {
+    const range = { r0: 0, c0: 0, r1: 4, c1: 1 };
+    await mount([chart("a", { viz: { ...A.viz, source: { range: { tab: "s2", range, headers: true, gone: true } } } })], {}, NONE, [DATA, DATA2, { key: "s2", name: "Calc", kind: "sheet" }]);
+    await waitFor(() => expect(says()).toContain("The cells this chart uses were deleted. Pick another source."));
+    expect(says()).not.toContain("The source of this chart was deleted");
+    await settle(100);
+    expect(runs).toEqual([]);
+  });
+
+  it("a chart whose pivot was deleted keeps the general sentence", async () => {
+    await mount([chart("a", { viz: { ...A.viz, source: { pivot: "p1" } } })]);
+    await waitFor(() => expect(says()).toContain("The source of this chart was deleted. Pick another source."));
+    expect(says()).not.toContain("The cells this chart uses were deleted");
+    await settle(100);
+    expect(runs).toEqual([]);
+  });
+
+  it("a chart whose sheet was deleted keeps the general sentence", async () => {
+    const range = { r0: 0, c0: 0, r1: 4, c1: 1 };
+    await mount([chart("a", { viz: { ...A.viz, source: { range: { tab: "s9", range, headers: true } } } })]);
+    await waitFor(() => expect(says()).toContain("The source of this chart was deleted. Pick another source."));
+    expect(says()).not.toContain("The cells this chart uses were deleted");
+    await settle(100);
+    expect(runs).toEqual([]);
+  });
+
   it("an engine error in the server's words, and Retry", async () => {
     answer = (id, n) => (n === 1 ? { status: 400, body: { error: "Column region has no numbers.", code: "viz_aggregate_not_allowed" } } : rowsOf(id));
     await mount();

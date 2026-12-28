@@ -2,7 +2,7 @@ import { CompactSelection, DataEditor, type DataEditorProps, type DataEditorRef,
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { flushSync } from "react-dom";
 import { sourceForbiddenObject } from "@/api/sheets";
-import type { EdgeDir, ObjectHeader, SheetColumnMeta } from "@/api/generated/model";
+import type { CondRule, CondSkip, EdgeDir, ObjectHeader, SheetColumnMeta } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
 import { copyNotice } from "../copyNotice";
 import { columnTitle, viewColumns, type ViewColumn } from "../doc/docOps";
@@ -11,6 +11,7 @@ import { cellDisplayText } from "../grid/cellMapping";
 import type { CopyOutcome } from "../grid/clipboard/copySelection";
 import { useDataCopy } from "../grid/clipboard/useDataCopy";
 import { dataGridCell, dataGridColumns, drawDataHeader } from "../grid/dataGridCells";
+import { drawCondLines, withCond } from "../format/tablePaint";
 import { MaskedColumnsA11y } from "../grid/maskedHeader";
 import { useGridRows, useSheetTokens } from "../grid/SheetGrid";
 import { isMovedOn, SHEET_MOVED_ON_TEXT } from "../grid/sheet/readRetry";
@@ -37,6 +38,12 @@ export interface TableRead {
   meta: readonly SheetColumnMeta[] | null;
   asOf: string | null;
   error: unknown;
+}
+
+/** What a mounted table says of itself to the panel of its rules. */
+export interface TableTold {
+  skipped: readonly CondSkip[];
+  columns: readonly { id: string; title: string }[];
 }
 
 export interface TableObjectProps {
@@ -79,6 +86,10 @@ export interface TableObjectProps {
   chips?: ReactNode;
   /** The menu in the caption (G6: Extract, Explode). */
   menu?: ReactNode;
+  /** The table's conditional formats after the edits since the sheet was opened; absent: as `header` has them. */
+  rules?: readonly CondRule[];
+  /** Hears the table's columns by name, and which rules did not run for this viewer (G7b); must be stable. */
+  onTold?: (id: string, told: TableTold) => void;
 }
 
 /** Rows asked for beyond the visible ones, so a short scroll lands on loaded rows. */
@@ -91,6 +102,7 @@ const NOTHING: GridSelection = { columns: CompactSelection.empty(), rows: Compac
 const KEYBINDINGS = { copy: false, paste: false, cut: false, delete: false, search: false } as const;
 const EMPTY_SOURCE: CellSource = { columns: [], rowCount: () => null, peek: () => undefined, ensure: async () => {}, subscribe: () => () => {} };
 
+const NO_SKIPS: readonly CondSkip[] = [];
 const isAbort = (error: unknown) => (error as { name?: unknown } | null)?.name === "AbortError";
 /** From the grid or the table itself, not from its caption's menu or a button. The grid gives the focus to its canvas or to the cell inside it that screen readers read. */
 const fromGrid = (event: KeyboardEvent) => event.target === event.currentTarget || (event.target instanceof Element && event.target.closest("canvas") !== null);
@@ -102,7 +114,7 @@ const OPEN_FAILED = "This table could not be read from its source.";
  * Its columns are as wide as the sheet's under it, so the sheet's letters line up; the ones past its last sheet column are
  * reached by scrolling sideways inside. Cells are read-only.
  */
-export function TableObject({ ws, workbookId, table, header, box, captionHeight, headerHeight, colWidths, mode, canWrite, active, handleRef, bridge, onSelection, onSelect, onHeaderMenu, onRead, onGoToRow, again: readAgain = 0, gridlines = true, zoom = 1, movable, chips, menu }: TableObjectProps) {
+export function TableObject({ ws, workbookId, table, header, box, captionHeight, headerHeight, colWidths, mode, canWrite, active, handleRef, bridge, onSelection, onSelect, onHeaderMenu, onRead, onGoToRow, again: readAgain = 0, gridlines = true, zoom = 1, movable, chips, menu, rules: condRules, onTold }: TableObjectProps) {
   // The server could not describe the table for this viewer. Someone without access is not asked again; after another failure
   // Retry asks; a save that got in between is simply read again.
   // What it said holds for the source the table had then: one changed since is asked itself.
@@ -114,7 +126,7 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
   const refused = holds && header?.error === "source_forbidden";
   const [retried, setRetried] = useState(false);
   const unread = holds && header?.error === "source_error" && !retried;
-  const { source, ready, meta, asOf, error: openError, retry } = useTableSource({ ws, workbookId, table, header, enabled: !refused && !unread, again: readAgain });
+  const { source, ready, meta, asOf, error: openError, retry } = useTableSource({ ws, workbookId, table, header, rules: condRules, enabled: !refused && !unread, again: readAgain });
   const [windowError, setWindowError] = useState<{ source: CellSource; error: unknown } | null>(null);
   const failedWindow = windowError !== null && windowError.source === source ? windowError.error : null;
 
@@ -186,6 +198,12 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
 
   // `updateCells` paints the rows; the cells that screen readers read are written when the grid is given anew what its cells hold.
   const [arrived, setArrived] = useState(0);
+  const skipped = useSyncExternalStore(useCallback(notify => read.subscribe(notify), [read]), () => (source === null ? NO_SKIPS : source.condSkipped()));
+  useEffect(() => onTold?.(table.id, { skipped, columns: allColumns.map(c => ({ id: c.id, title: columnTitle(c) })) }), [onTold, table.id, skipped, allColumns]);
+  const condAt = (col: number, row: number) => {
+    const column = columns[col];
+    return column === undefined ? undefined : source?.condAt(row, column.index);
+  };
 
   const [selection, setSelection] = useState<GridSelection>(NOTHING);
   useEffect(() => onSelection?.(active ? selection : null), [active, selection, onSelection]);
@@ -276,8 +294,9 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
   });
 
   // A new painter (comment marks that came) needs a new function too: the grid repaints for one, not for the other.
+  // `condAt` reads the same source, which says that rows and the colours of rules came by one notice; new rules are a new source.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const getCellContent = useCallback((item: Item) => dataGridCell(read, columns, item), [read, columns, arrived, rowComments.drawCell]);
+  const getCellContent = useCallback((item: Item) => withCond(dataGridCell(read, columns, item), condAt(item[0], item[1]), theme, zoom), [read, columns, arrived, theme, zoom, rowComments.drawCell]);
 
   const drawHeader = useCallback<NonNullable<DataEditorProps["drawHeader"]>>(
     (args, drawContent) => {
@@ -462,7 +481,15 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
                 smoothScrollX
                 smoothScrollY
                 drawHeader={drawHeader}
-                drawCell={rowComments.drawCell}
+                drawCell={(args, drawContent) => {
+                  const draw = () => {
+                    drawContent();
+                    const cond = condAt(args.col, args.row);
+                    if (cond !== undefined) drawCondLines(args.ctx, args.rect, args.cell, cond, args.theme.textDark, zoom);
+                  };
+                  if (rowComments.drawCell === undefined) draw();
+                  else rowComments.drawCell(args, draw);
+                }}
                 onCellContextMenu={rowComments.onCellContextMenu}
                 getCellsForSelection
                 spanRangeBehavior="allowPartial"

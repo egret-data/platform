@@ -49,6 +49,7 @@ import { useFocusAfterMenu } from "@/components/sheets/useFocusAfterMenu";
 import { ExportToast } from "@/components/sheets/export/ExportToast";
 import { useExportJobs } from "@/components/sheets/export/useExportJob";
 import { ImportPreviewDialog } from "@/components/sheets/import/ImportPreviewDialog";
+import { ImportToast, type ImportedFile } from "@/components/sheets/import/ImportToast";
 import { IMPORT_ACCEPT, useImport } from "@/components/sheets/import/useImport";
 import { isSaved } from "@/components/sheets/import/pendingImport";
 import { isTextEntry, tabStep } from "@/components/sheets/tabKeys";
@@ -93,7 +94,7 @@ import {
   validateTabName,
   viewColumns,
 } from "@/components/sheets/doc/docOps";
-import { editTable, fillTable, findObject, footprintOf, tableObjects, tableTab, unfilled, type TableObject as TableObjectDoc } from "@/components/sheets/doc/objects";
+import { editTable, fillTable, findObject, footprintOf, tableObjects, tablesOverCells, tableTab, unfilled, type TableObject as TableObjectDoc } from "@/components/sheets/doc/objects";
 import { LiveTables } from "@/components/sheets/objects/liveTables";
 import { optionsTable } from "@/components/sheets/objects/optionsAction";
 import { TablePane } from "@/components/sheets/objects/TablePanel";
@@ -553,6 +554,7 @@ function Workbench({
   const afterMenu = useFocusAfterMenu(giveFocusToGrid);
   const sidePanel = useSidePanel();
   const historyOpen = sidePanel.panel?.kind === "history";
+  const [condHost, setCondHost] = useState<HTMLElement | null>(null);
   const columnsOpen = sidePanel.panel?.kind === "columns";
   const vizPanelOpen = sidePanel.panel?.kind === "pivot" || sidePanel.panel?.kind === "chart";
   const togglePanel = (kind: PanelKind) => (sidePanel.panel?.kind === kind ? sidePanel.close() : sidePanel.open({ kind, tabKey: kind === "pivot" || kind === "chart" ? (sheetGridRef.current?.pivot?.id ?? (sheetGridRef.current?.object?.type === "chart" ? sheetGridRef.current.object.id : activeKey)) : undefined }));
@@ -560,6 +562,10 @@ function Workbench({
   const [editorHost, setEditorHost] = useState<HTMLElement | null>(null);
   const [optionsId, setOptionsId] = useState<string | null>(null);
   const [menu, setMenu] = useState<({ id: string } & MenuAnchor) | null>(null);
+  const menuNow = useRef(menu);
+  useLayoutEffect(() => {
+    menuNow.current = menu;
+  });
   // Why the last sort was undone, said inside the column menu it was picked from.
   const [menuNotice, setMenuNotice] = useState<{ column: string; text: string } | null>(null);
   // Said under the toolbar when an undone sort was not picked from a column menu (the Columns panel, a saved doc).
@@ -880,7 +886,11 @@ function Workbench({
 
   const rejection = editor.rejection;
   const rejected = useMemo(() => resolveCalcRejection(rejection, editor.value), [editor.value, rejection]);
-  const columns = useMemo(() => (tab !== undefined && meta !== null ? viewColumns(tab, meta) : []), [tab, meta]);
+  // While a sort or a filter opens the tab anew, the columns of the session before stay: a filter being typed is about one of them.
+  const [known, setKnown] = useState<{ key: string; meta: SheetColumnMeta[] } | null>(null);
+  if (meta !== null && (known?.meta !== meta || known.key !== dataKey)) setKnown({ key: dataKey, meta });
+  const shownMeta = meta ?? (known?.key === dataKey && forbidden === null ? known.meta : null);
+  const columns = useMemo(() => (tab !== undefined && shownMeta !== null ? viewColumns(tab, shownMeta) : []), [tab, shownMeta]);
   const visible = useMemo(() => columns.filter(c => !c.hidden), [columns]);
 
   // The row count follows the window replies; the status bar and Go to row read it.
@@ -1083,8 +1093,8 @@ function Workbench({
       addCalc: after => setAddCalcAfter({ after }),
       editFormula: focusFormula,
       renameCalc: (col, name) => {
-        if (tab === undefined || meta === null) return null;
-        const problem = calcNameError(name, tab, meta, col);
+        if (tab === undefined || shownMeta === null) return null;
+        const problem = calcNameError(name, tab, shownMeta, col);
         if (problem !== null) return problem;
         change(t => renameCalcColumn(t, col, name), true);
         return null;
@@ -1099,7 +1109,7 @@ function Workbench({
       freezeUpTo: col => change(t => setFrozen(t, visible.findIndex(c => c.id === col) + 1)),
       move: (col, delta) => {
         const at = columns.findIndex(c => c.id === col);
-        if (at >= 0 && meta !== null) change(t => moveColumn(t, meta, col, at + delta));
+        if (at >= 0 && shownMeta !== null) change(t => moveColumn(t, shownMeta, col, at + delta));
       },
       format: (col, choice) => {
         const picked = FORMAT_CHOICES[choice];
@@ -1107,7 +1117,7 @@ function Workbench({
       },
       filter: filter => change(t => addFilter(t, filter), true),
     }),
-    [change, columns, focusFormula, meta, startSort, tab, visible],
+    [change, columns, focusFormula, shownMeta, startSort, tab, visible],
   );
 
   // A refused sort column: put the sort back as it was before the pick, disable Sort for that column, and say why at the
@@ -1124,7 +1134,8 @@ function Workbench({
     const reverted = attempt !== null && attempt.column === column ? attempt.previous : (savedTab?.sort ?? []).filter(s => s.column !== column);
     change(t => ({ ...t, sort: reverted }), true);
     const text = unsortableText(titles.get(column) ?? column);
-    if (attempt?.anchor != null && attempt.column === column) {
+    // A menu or a filter being typed since then is not taken away.
+    if (attempt?.anchor != null && attempt.column === column && menuNow.current === null) {
       setMenu({ id: column, ...attempt.anchor });
       setMenuNotice({ column, text });
     } else {
@@ -1510,7 +1521,7 @@ function Workbench({
   };
   // A table over a sheet's cells is not in the sheet's file: it has its own, with the rows of the session on screen.
   const exportTable = (key: string, format: ExportFormat) => exportJobs.start({ tab: key, format, scope: "tab", selection: null, session: liveTables.get(key)?.source?.session() ?? null });
-  const overCells = sheetTables.filter(t => t.fill_sheet !== true);
+  const overCells = tablesOverCells(sheetTables);
   const tableToExport = overCells.find(t => t.id === optionsTable(selectedTable, overCells).id);
   // Import (S4 F4): File > Import file… or a file dropped on the grid area → preview → a new sheet tab, one undo step.
   // The imported tab until a save holds it: a version conflict on that save reloads the workbook and appends it once more.
@@ -1529,12 +1540,14 @@ function Workbench({
       ),
     [edit],
   );
-  const onImported = (tab: SheetTab) => {
+  const [importedFiles, setImportedFiles] = useState<readonly ImportedFile[]>([]);
+  const onImported = (tab: SheetTab, late: string[], fileName: string) => {
     pendingImport.current = { tab, key: tab.key, retried: false };
+    if (late.length > 0) setImportedFiles(all => [...all, { key: (all.at(-1)?.key ?? 0) + 1, fileName, notices: late }]);
     appendImported(tab);
   };
   const importMaxMb = useSheetsImportMaxMb(ws);
-  const importer = useImport(ws, id, { maxMb: importMaxMb, onImported });
+  const importer = useImport(ws, id, { maxMb: importMaxMb, onImported, gate: lease.gate });
   const importInput = useRef<HTMLInputElement>(null);
   const canImport = writable && importer.state.phase === "idle" && tabsNow.length < maxTabs;
   useEffect(() => {
@@ -2048,6 +2061,7 @@ function Workbench({
               commentMarks={tabMarks}
               onAddComment={canAddComment ? openCommentBox : undefined}
               charts={chartScreen}
+              condHost={condHost}
             />
           ) : forbidden !== null ? (
             <div className="p-4">
@@ -2308,6 +2322,7 @@ function Workbench({
               refresh={hasRefreshSettings ? <RefreshSection ws={ws} id={id} canWrite={writable} tabs={[...tableNames, ...tabsNow]} onRefreshed={onRefreshed} onReadAgain={sheetTab ? refreshSheet : retry} onSettings={() => setRefreshSettingsOpen(true)} /> : null}
             />
           )}
+          {sidePanel.panel?.kind === "cond" && (sheetTab && ownChart === null ? <div ref={setCondHost} data-name="cond-host" /> : <p className="p-3 text-sm text-muted-foreground">Open a sheet with cells to see its rules.</p>)}
           {columnsOpen && <ColumnsPanel columns={columns} sort={tab?.sort?.[0]} actions={actions} canWrite={writable} openId={optionsId} onOpenChange={setOptionsId} />}
         </SidePanel>
         {canShare && (
@@ -2352,7 +2367,10 @@ function Workbench({
         onOpenChange={setGoToOpen}
         onCloseFocus={() => (statusTable === null ? giveFocusToGrid() : void sheetGrid?.focusTable?.(statusTable))}
       />
-      <ExportToast entries={exportJobs.entries} onCancel={exportJobs.cancel} onDismiss={exportJobs.dismiss} />
+      <div className="fixed bottom-4 right-4 z-50 flex w-80 flex-col gap-2">
+        <ImportToast items={importedFiles} onDismiss={key => setImportedFiles(all => all.filter(f => f.key !== key))} />
+        <ExportToast entries={exportJobs.entries} onCancel={exportJobs.cancel} onDismiss={exportJobs.dismiss} />
+      </div>
       <input
         ref={importInput}
         type="file"

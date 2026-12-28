@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { ColumnTypeSelect } from "./ColumnTypeSelect";
+import { importNotices, keptText } from "./importNotices";
 import type { ImportFlow } from "./useImport";
 
 const DATE_ORDERS: { value: ImportDateOrder; label: string }[] = [
@@ -148,6 +149,7 @@ function PreviewForm({
   const [types, setTypes] = useState<Record<string, ImportColumnType>>({});
   const [dateOrderSet, setDateOrder] = useState<ImportDateOrder | null>(null);
   const [decimalSet, setDecimal] = useState<ImportDecimalSep | null>(null);
+  const [keepFormats, setKeepFormats] = useState(true);
   const [tabNameSet, setTabName] = useState<string | null>(null);
   const header = headerSet ?? preview.header;
   const dateOrder = dateOrderSet ?? preview.date_order;
@@ -155,7 +157,8 @@ function PreviewForm({
   const tabName = tabNameSet ?? defaultTabName(preview.sheet ?? fileBase(fileName), tabs);
   const csv = preview.format !== "xlsx";
   const tooMany = preview.warnings.find(w => w.code === "too_many_cells") ?? null;
-  const otherWarnings = preview.warnings.filter(w => w.code !== "too_many_cells");
+  const notices = importNotices(preview, keepFormats);
+  const kept = csv || !keepFormats ? null : keptText(preview.formats);
   const nameError = validateTabName(tabName, tabs, null);
   const typeOf = (c: { index: number; name: string; detected: ImportColumnType }) => types[columnId(c)] ?? c.detected;
   const nameOf = (index: number, name: string) => (header && name.trim() !== "" ? name : columnLetter(index));
@@ -170,6 +173,7 @@ function PreviewForm({
       date_order: dateOrder,
       decimal_sep: decimal,
       tab_name: tabName.trim(),
+      ...(csv ? {} : { keep_formats: keepFormats }),
     });
 
   return (
@@ -258,6 +262,15 @@ function PreviewForm({
           </Label>
         </div>
       </div>
+      {!csv && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <Switch id={`${ids}-formats`} aria-label="Keep formatting" checked={keepFormats} disabled={disabled} onCheckedChange={setKeepFormats} />
+          <Label htmlFor={`${ids}-formats`} className="shrink-0 text-sm font-normal">
+            Keep formatting
+          </Label>
+          <p className="text-xs text-muted-foreground">{keepFormats ? kept : "Values only: no fonts, colours, number formats, merged cells or column widths."}</p>
+        </div>
+      )}
       {!header && <p className="text-xs text-muted-foreground">The first row is imported as data.</p>}
 
       <section aria-label="Preview" aria-busy={busy === "refetch"} className="max-h-80 overflow-x-auto overflow-y-auto rounded-md border">
@@ -305,10 +318,10 @@ function PreviewForm({
       <p className="text-xs text-muted-foreground">
         {count(preview.total_rows)} rows · {count(preview.cells)} filled cells
       </p>
-      {otherWarnings.length > 0 && (
-        <ul className="list-disc space-y-0.5 pl-5 text-xs text-muted-foreground">
-          {otherWarnings.map((w, i) => (
-            <li key={i}>{w.message}</li>
+      {notices.length > 0 && (
+        <ul aria-label="What the import changes" className="list-disc space-y-0.5 pl-5 text-xs text-muted-foreground">
+          {notices.map((text, i) => (
+            <li key={i}>{text}</li>
           ))}
         </ul>
       )}

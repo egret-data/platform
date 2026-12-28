@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { CellRange, ExportFormat, LinkedBlock, ExtractMode, SheetObject, SheetSnapshot } from "@/api/generated/model";
 import { PHONE_VIEWPORT_PX, useIsNarrowViewport } from "@/lib/useIsNarrowViewport";
-import type { TableObject } from "../doc/objects";
+import { tablesOverCells, type TableObject } from "../doc/objects";
 import type { SheetOps } from "../grid/sheet/useSheetOps";
 import type { SheetGridApi } from "../shell/gridApi";
 import { ExtractDialog } from "./ExtractDialog";
@@ -76,7 +76,7 @@ export function useExtractHost({ ws, workbookId, tab, objects, selectedId, links
   onRange: (range: CellRange | null) => void;
   tableMenu: ((table: TableObject) => ReactNode) | undefined;
 } {
-  const tables = useMemo(() => objects.filter((o): o is TableObject => o.type === "table" && o.fill_sheet !== true), [objects]);
+  const tables = useMemo(() => tablesOverCells(objects), [objects]);
   const [asked, setAsked] = useState<Asked | null>(null);
   const range = useRef<CellRange | null>(null);
   const grid = useRef<SheetGridApi | null>(null);
@@ -117,7 +117,12 @@ export function useExtractHost({ ws, workbookId, tab, objects, selectedId, links
   const close = useCallback(() => setAsked(null), []);
   const focusGrid = useCallback(() => grid.current?.focus(), []);
 
-  const tableMenu = useMemo(() => (canWrite && !narrow ? (table: TableObject) => <TableMenu name={table.name} canExport={canExport} onPick={mode => api.open(mode, table.id)} onMove={onMove === undefined ? undefined : () => onMove(table.id)} onFill={onFill === undefined ? undefined : () => onFill(table.id)} onOptions={onOptions === undefined ? undefined : () => onOptions(table.id)} onPivot={onPivot === undefined ? undefined : () => onPivot(table.id)} onDelete={onDelete === undefined ? undefined : () => onDelete(table.id)} onDownload={onDownload === undefined ? undefined : format => onDownload(table.id, format)} /> : undefined), [canWrite, canExport, narrow, api, onMove, onFill, onOptions, onPivot, onDelete, onDownload]);
+  const tableMenu = useMemo(() => {
+    if (canWrite && !narrow) return (table: TableObject) => <TableMenu name={table.name} canExport={canExport} onPick={mode => api.open(mode, table.id)} onMove={onMove === undefined ? undefined : () => onMove(table.id)} onFill={onFill === undefined ? undefined : () => onFill(table.id)} onOptions={onOptions === undefined ? undefined : () => onOptions(table.id)} onPivot={onPivot === undefined ? undefined : () => onPivot(table.id)} onDelete={onDelete === undefined ? undefined : () => onDelete(table.id)} onDownload={onDownload === undefined ? undefined : format => onDownload(table.id, format)} />;
+    // A reader exports too, and a phone: a notice of the sheet's CSV sends people here for all the rows.
+    if (canExport && onDownload !== undefined) return (table: TableObject) => <TableMenu name={table.name} canExport onDownload={format => onDownload(table.id, format)} />;
+    return undefined;
+  }, [canWrite, canExport, narrow, api, onMove, onFill, onOptions, onPivot, onDelete, onDownload]);
   const dialog = asked === null || !canWrite ? null : <ExtractDialog ws={ws} workbookId={workbookId} tab={tab} mode={asked.mode} tables={tables} tableId={tables.some(t => t.id === asked.tableId) ? asked.tableId : null} link={asked.link} active={asked.active} run={once} onClose={close} focusGrid={focusGrid} />;
   return { dialog, onApi: passApi, onRange: passRange, tableMenu };
 }
