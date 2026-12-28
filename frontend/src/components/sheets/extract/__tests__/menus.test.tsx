@@ -81,6 +81,15 @@ describe("the table's own menu", () => {
     expect(screen.queryByRole("menuitem", { name: /^Download/ })).toBeNull();
   });
 
+  it("for a reader it has the downloads and nothing else", async () => {
+    const onDownload = vi.fn();
+    const u = userEvent.setup();
+    render(<TableMenu name="Orders" canExport onDownload={onDownload} />);
+    await u.click(screen.getByRole("button", { name: "Actions for Orders" }));
+    expect((await screen.findAllByRole("menuitem")).map(i => i.textContent)).toEqual(["Download as CSV", "Download as Excel (.xlsx)"]);
+    expect(screen.queryByRole("separator")).toBeNull();
+  });
+
   it("without the export right it says why and does nothing", async () => {
     const onPick = vi.fn();
     const u = userEvent.setup();
@@ -125,6 +134,15 @@ describe("useExtractHost", () => {
     act(() => passed!.extract!.open("update"));
     render(<>{result.current.host.dialog}</>);
     expect(await screen.findByRole("dialog", { name: "Update the cells from Orders" })).toBeInTheDocument();
+  });
+
+  it("a reader and a phone get a menu with the downloads; without the right to export they get none", () => {
+    const onDownload = vi.fn();
+    expect(setup({ canWrite: false, onDownload }).result.current.host.tableMenu).toBeDefined();
+    expect(setup({ canWrite: false, canExport: false, onDownload }).result.current.host.tableMenu).toBeUndefined();
+    wide(true);
+    expect(setup({ onDownload }).result.current.host.tableMenu).toBeDefined();
+    expect(setup({ canExport: false, onDownload }).result.current.host.tableMenu).toBeUndefined();
   });
 
   it("with a table selected, a linked block selected before is not offered for an update", () => {

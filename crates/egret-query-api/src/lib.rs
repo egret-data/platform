@@ -35,7 +35,8 @@ pub mod catalog_listing;
 
 pub mod port;
 pub use port::{
-    iceberg_schema_log_sql, iceberg_snapshot_sql, QueryExecPort, SchemaLogLine, SCHEMA_LOG_MAX,
+    iceberg_columns_sql, iceberg_schema_log_sql, iceberg_snapshot_sql, QueryExecPort,
+    SchemaLogLine, SCHEMA_LOG_MAX,
 };
 
 pub mod tracked;
