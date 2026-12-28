@@ -66,6 +66,21 @@ describe("the table's own menu", () => {
     expect(onPick).toHaveBeenLastCalledWith("explode");
   });
 
+  it("downloads the table in either format, for whoever may export", async () => {
+    const onDownload = vi.fn();
+    const u = userEvent.setup();
+    const view = render(<TableMenu name="Orders" canExport onPick={vi.fn()} onDownload={onDownload} />);
+    for (const [name, format] of [["Download as CSV", "csv"], ["Download as Excel (.xlsx)", "xlsx"]] as const) {
+      await u.click(screen.getByRole("button", { name: "Actions for Orders" }));
+      await u.click(await screen.findByRole("menuitem", { name }));
+      expect(onDownload).toHaveBeenLastCalledWith(format);
+    }
+    view.rerender(<TableMenu name="Orders" canExport={false} onPick={vi.fn()} onDownload={onDownload} />);
+    await u.click(screen.getByRole("button", { name: "Actions for Orders" }));
+    await screen.findByRole("menuitem", { name: "Extract to cells…" });
+    expect(screen.queryByRole("menuitem", { name: /^Download/ })).toBeNull();
+  });
+
   it("without the export right it says why and does nothing", async () => {
     const onPick = vi.fn();
     const u = userEvent.setup();

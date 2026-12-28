@@ -27,6 +27,10 @@ interface Props {
   canWrite: boolean;
   /** A new viz for the chart (the caller writes it into the doc). */
   onChange: (viz: SheetViz) => void;
+  /** Whoever takes a picked source over: it may keep the fields the new source has. Without it the chart starts empty on the new one. */
+  onSource?: (source: VizSource) => void;
+  /** The source shown as picked; the chart's own unless one is on its way. */
+  source?: VizSource;
 }
 
 const NO_UNITS: Record<string, string> = {};
@@ -37,7 +41,7 @@ const noUnitRow = () => null;
  * The chart editor (G5 T4): the source picker, Explore's chart type gallery and `StudioPanel`. It only turns edits into
  * a new viz; the run and the drawing belong to `ChartView`, so the same editor serves a chart tab and a chart object.
  */
-export function ChartEditor({ viz, tabs, fields, answer, canWrite, onChange }: Props) {
+export function ChartEditor({ viz, tabs, fields, answer, canWrite, onChange, onSource, source }: Props) {
   const vizType = viz?.viz_type ?? "";
   const supported = isSheetChartType(vizType);
   const descriptor = supported ? getDescriptor(vizType) : undefined;
@@ -80,7 +84,7 @@ export function ChartEditor({ viz, tabs, fields, answer, canWrite, onChange }: P
 
   return (
     <>
-      {viz !== undefined && <SourcePicker tabs={tabs as SheetTab[]} source={viz.source} writable={canWrite} onChange={onPickSource} />}
+      {viz !== undefined && <SourcePicker tabs={tabs as SheetTab[]} source={source ?? viz.source} writable={canWrite} onChange={onSource ?? onPickSource} />}
       <ChartTypeButton viz={vizType} onPick={onPickType} />
       {descriptor !== undefined && config !== undefined && fields !== null && (
         <StudioPanel

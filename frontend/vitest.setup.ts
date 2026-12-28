@@ -73,3 +73,7 @@ beforeEach(() => {
   if (!HTMLElement.prototype.releasePointerCapture) HTMLElement.prototype.releasePointerCapture = () => undefined;
   if (!HTMLElement.prototype.scrollIntoView) HTMLElement.prototype.scrollIntoView = () => undefined;
 });
+
+// The sheet each person looked at last is kept in this browser per workbook (`components/sheets/doc/viewedTab.ts`). The workbook tests of one
+// file share a workbook: without this, one would open on the sheet the one before it left.
+beforeEach(() => globalThis.localStorage?.removeItem("egret.sheets.viewed-tabs"));

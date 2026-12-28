@@ -46,6 +46,12 @@ export function emptyVizParams(viz: VizType): SheetViz["params"] {
   return { version: 2, spec: { ...spec, filters: [] }, settings: descriptor.toSettings(config) };
 }
 
+/** A viz that names no field: there is nothing to run. */
+export function hasNoFields(params: SheetViz["params"]): boolean {
+  const spec = (params as { spec?: Record<string, unknown> } | undefined)?.spec ?? {};
+  return Object.entries(spec).every(([key, value]) => key === "row_limit" || value === null || value === undefined || (typeof value === "object" && Object.keys(value).length === 0));
+}
+
 /** Which tab a source reads and how. */
 export function vizSourceOf(source: VizSource): { kind: "tab" | "pivot" | "range"; key: string } {
   if ("tab" in source) return { kind: "tab", key: source.tab };

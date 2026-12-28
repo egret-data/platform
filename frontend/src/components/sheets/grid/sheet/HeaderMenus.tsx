@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { columnLetter } from "../theme/sheetTheme";
 import { headerOps, type Axis, type HeaderAction, type SizeBook } from "./headerOps";
@@ -19,13 +19,16 @@ interface HeaderMenuProps {
   /** "Add comment" on the cell or row the menu was opened on (S5 F4); absent when this person cannot comment. */
   onAddComment?: () => void;
   onClose: () => void;
+  /** After a pick or Escape the keys go back to the grid. Not after "Add comment", nor a press elsewhere: the focus is where that took it. */
+  onCloseFocus?: () => void;
 }
 
 const name = (axis: Axis, i: number) => (axis === "col" ? columnLetter(i) : String(i + 1));
 
 /** The menu a row or column header opens: insert, delete, hide, freeze. Resizing is the drag and double-click on the header edge. */
-export function HeaderMenu({ axis, from, to, anchor, frozen, canWrite, sizes, onOps, onAddComment, onClose }: HeaderMenuProps) {
+export function HeaderMenu({ axis, from, to, anchor, frozen, canWrite, sizes, onOps, onAddComment, onClose, onCloseFocus }: HeaderMenuProps) {
   const [open, setOpen] = useState(true);
+  const elsewhere = useRef(false);
   const count = to - from + 1;
   const noun = axis === "col" ? "column" : "row";
   const span = from === to ? name(axis, from) : `${name(axis, from)}–${name(axis, to)}`;
@@ -49,11 +52,20 @@ export function HeaderMenu({ axis, from, to, anchor, frozen, canWrite, sizes, on
       <DropdownMenuTrigger asChild>
         <span aria-hidden style={{ position: "fixed", left: anchor.x, top: anchor.y, width: 1, height: 1, pointerEvents: "none" }} />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" sideOffset={2} aria-label={title} aria-labelledby={undefined} className="w-60" data-name="header-menu" onCloseAutoFocus={e => e.preventDefault()}>
+      <DropdownMenuContent align="start" sideOffset={2} aria-label={title} aria-labelledby={undefined} className="w-60" data-name="header-menu"
+        onInteractOutside={() => {
+          elsewhere.current = true;
+        }}
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          if (!elsewhere.current) onCloseFocus?.();
+        }}
+      >
         {onAddComment !== undefined && (
           <>
             <DropdownMenuItem
               onSelect={() => {
+                elsewhere.current = true;
                 setOpen(false);
                 onClose();
                 onAddComment();

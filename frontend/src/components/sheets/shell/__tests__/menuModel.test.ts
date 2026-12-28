@@ -62,6 +62,8 @@ describe("menuModel", () => {
       "Export tab as CSV",
       "Export selection as Excel (.xlsx)",
       "Export selection as CSV",
+      "Export table as Excel (.xlsx)",
+      "Export table as CSV",
       "Version history",
       "Move to trash",
     ]);
@@ -95,13 +97,20 @@ describe("menuModel", () => {
       expect(isHidden(byId(id), makeCtx({ canExport: false }))).toBe(true);
       expect(isHidden(byId(id), makeCtx({ canExport: true }))).toBe(false);
     }
+    // Only where a table stands over a sheet's cells: the sheet's own file leaves it out.
+    for (const id of ["file.export-table-xlsx", "file.export-table-csv"]) {
+      const exportTable = { name: "Orders", start: vi.fn() };
+      expect(isHidden(byId(id), makeCtx({ canExport: true }))).toBe(true);
+      expect(isHidden(byId(id), makeCtx({ canExport: false, exportTable }))).toBe(true);
+      expect(isHidden(byId(id), makeCtx({ canExport: true, exportTable }))).toBe(false);
+    }
     // Only where one table fills the sheet is there something to show as a table.
     expect(isHidden(byId("data.unfill"), makeCtx())).toBe(true);
     expect(isHidden(byId("data.unfill"), makeCtx({ unfill: () => undefined }))).toBe(false);
     // A workbook without tables on its sheets has no such pane.
     expect(isHidden(byId("data.table-options"), makeCtx())).toBe(true);
     // Everything else is always shown.
-    for (const a of actions.filter(a => !EXPORTS.includes(a.id) && !["data.unfill", "data.table-options"].includes(a.id))) expect(isHidden(a, makeCtx({ canExport: false }))).toBe(false);
+    for (const a of actions.filter(a => !EXPORTS.includes(a.id) && !["data.unfill", "data.table-options", "file.export-table-xlsx", "file.export-table-csv"].includes(a.id))) expect(isHidden(a, makeCtx({ canExport: false }))).toBe(false);
   });
 
   it("Table options… is for a viewer too, and says why when no table is meant", () => {
