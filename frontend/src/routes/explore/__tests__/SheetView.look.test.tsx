@@ -158,6 +158,35 @@ describe("workbook screen: looking at a sheet is not an edit", () => {
     await untouched();
   });
 
+  it("a formula begun while someone else's save is being read is not lost with their sheet", async () => {
+    const u = user();
+    renderScreen();
+    await u.click(await tab("Notes"));
+    // Longer than an autosave waits, so that a click that was an edit would be saved by now.
+    await wait(3000);
+    let read!: () => void;
+    server.delay = (method, path) => (method === "GET" && path.split("?")[0] === WB_URL ? new Promise<void>(resolve => (read = resolve)) : null);
+    server.rev += 1;
+    server.workbook = { ...server.workbook, doc_rev: 9, doc: { ...server.workbook.doc, active_tab: "a" } } as typeof server.workbook;
+    push("hello", editState({ rev: server.rev - 1 }));
+    push("rev", { rev: server.rev, version: 4, layout_rev: 1, doc_rev: 9, refresh_min_ms: 1000 });
+    await waitFor(() => expect(read).toBeDefined());
+    const canvas = document.querySelector<HTMLElement>("[data-name='sheet-tab-grid'] canvas")!;
+    act(() => canvas.focus());
+    fireEvent.keyDown(canvas, { key: "=", code: "Equal" });
+    const editor = await screen.findByRole("textbox", { name: "Formula" });
+    await u.type(editor, "SUM(1)");
+    server.delay = null;
+    await act(async () => read());
+    await wait(500);
+    expect(open()).toBe("Notes");
+    expect(editor).toBeInTheDocument();
+    expect(editor).toHaveValue("=SUM(1)");
+    await u.keyboard("{Enter}");
+    await waitFor(() => expect(server.sheetOps).toHaveLength(1));
+    expect(server.sheetOps[0]).toMatchObject({ tab: "b", body: { ops: [{ op: "set", r: 0, c: 0, input: "=SUM(1)" }] } });
+  });
+
   it("the open sheet deleted by someone else: the next one is shown, with the reason", async () => {
     const u = user();
     renderScreen();
