@@ -139,6 +139,18 @@ function rowsOf(op: CellOp, room: number): OpRow[] {
       return one("", "Resized a table, pivot or chart");
     case "pivot_toggle":
       return one("", "Opened or closed a group of a pivot");
+    case "cond_insert":
+      return one("", "Added a conditional formatting rule");
+    case "cond_update":
+      return one("", "Changed a conditional formatting rule");
+    case "cond_delete":
+      return one("", "Deleted a conditional formatting rule");
+    case "cond_move":
+      return one("", "Moved a conditional formatting rule");
+    case "band_set":
+      return one(rangeName(op.band.range), "Set alternating colours");
+    case "band_delete":
+      return one("", "Removed alternating colours");
     case "object_delete":
       return one("", "Deleted a table, pivot or chart");
     default:

@@ -13,12 +13,18 @@ export interface UseFormatViewOptions {
   session: string | null;
   /** The revision of the values on screen. */
   rev: number;
+  /** The values were read without being told their revision: it is `rev` or a later one, and an answer may be of either. */
+  atLeast?: boolean;
+  /** Goes up each time values were read again without a new revision: their colours are asked for again. */
+  read?: number;
   /** Changes when rows, columns or rules moved: an address is another cell then, so its colour goes at once. */
   layout: string | number;
   /** The sheet has rules; without any nothing is asked. */
   hasRules: boolean;
   /** The rows and columns on screen; null before the grid knows. */
   area: CellRange | null;
+  /** Cells outside `area` that are on screen too: frozen columns, and the first cell of a merged area that begins further up. */
+  also?: readonly CellRange[];
 }
 
 export interface FormatView {
@@ -27,18 +33,22 @@ export interface FormatView {
   skipped: readonly CondSkip[];
   /** The colours could not be read; the values are not concerned. */
   failed: boolean;
+  /** Asks again after a failure. */
+  retry: () => void;
 }
 
 interface Shown {
   scope: string;
   rev: number;
+  read: number;
   area: CellRange | null;
+  also: readonly CellRange[];
   styles: ReadonlyMap<string, CondStyle>;
   skipped: readonly CondSkip[];
   failed: boolean;
 }
 
-const NOTHING: Shown = { scope: "", rev: -1, area: null, styles: new Map(), skipped: [], failed: false };
+const NOTHING: Shown = { scope: "", rev: -1, read: 0, area: null, also: [], styles: new Map(), skipped: [], failed: false };
 
 /** The area in requests of at most `FORMAT_MAX_CELLS` cells, whole rows each where a row fits. */
 export function splitArea({ r0, c0, r1, c1 }: CellRange): CellRange[] {
@@ -51,13 +61,14 @@ export function splitArea({ r0, c0, r1, c1 }: CellRange): CellRange[] {
   return out;
 }
 
+const NO_MORE: readonly CellRange[] = [];
 const covers = (a: CellRange, b: CellRange) => b.r0 >= a.r0 && b.r1 <= a.r1 && b.c0 >= a.c0 && b.c1 <= a.c1;
 
 /**
  * The rules' colours for the cells on screen, worked out by the server from this viewer's own values. After an edit the colours of
  * before stay until the answer, and go when there is none to use: it failed, or it is of another revision.
  */
-export function useFormatView({ post, session, rev, layout, hasRules, area }: UseFormatViewOptions): FormatView {
+export function useFormatView({ post, session, rev, atLeast = false, read = 0, layout, hasRules, area, also = NO_MORE }: UseFormatViewOptions): FormatView {
   const postRef = useRef(post);
   useEffect(() => {
     postRef.current = post;
@@ -69,30 +80,34 @@ export function useFormatView({ post, session, rev, layout, hasRules, area }: Us
     known.current = next;
     setShown(next);
   }, []);
-  const at = area === null ? null : `${area.r0},${area.c0},${area.r1},${area.c1}`;
+  const at = area === null ? null : JSON.stringify([area, ...also]);
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt(n => n + 1), []);
 
   useEffect(() => {
     if (!hasRules || at === null) return;
-    const [r0, c0, r1, c1] = at.split(",").map(Number) as [number, number, number, number];
-    const wanted = { r0, c0, r1, c1 };
+    const [wanted, ...more] = JSON.parse(at) as [CellRange, ...CellRange[]];
     const { current } = known;
-    if (current.scope === scope && current.rev === rev && !current.failed && current.area !== null && covers(current.area, wanted)) return;
+    if (current.scope === scope && current.rev === rev && current.read === read && !current.failed && current.area !== null) {
+      const known = [current.area, ...current.also];
+      if ([wanted, ...more].every(w => known.some(k => covers(k, w)))) return;
+    }
     const ctl = new AbortController();
     const timer = setTimeout(() => {
-      Promise.all(splitArea(wanted).map(range => postRef.current({ session, range }, ctl.signal))).then(
+      Promise.all([wanted, ...more].flatMap(splitArea).map(range => postRef.current({ session, range }, ctl.signal))).then(
         replies => {
           if (ctl.signal.aborted) return;
-          if (replies.some(reply => reply.rev !== rev)) {
+          if (replies.some(reply => (atLeast ? reply.rev < rev || reply.rev !== replies[0]!.rev : reply.rev !== rev))) {
             show({ ...NOTHING, scope });
             return;
           }
           const styles = new Map<string, CondStyle>();
           const skipped = new Map<string, CondSkip>();
           for (const reply of replies) {
-            for (const [r, c, i] of reply.cells) if (reply.styles[i] !== undefined) styles.set(`${r}:${c}`, reply.styles[i]);
+            for (const [r, c, i] of reply.cells as [number, number, number][]) if (reply.styles[i] !== undefined) styles.set(`${r}:${c}`, reply.styles[i]);
             for (const skip of reply.skipped) skipped.set(skip.rule, skip);
           }
-          show({ scope, rev, area: wanted, styles, skipped: [...skipped.values()], failed: false });
+          show({ scope, rev, read, area: wanted, also: more, styles, skipped: [...skipped.values()], failed: false });
         },
         () => {
           if (!ctl.signal.aborted) {
@@ -107,8 +122,8 @@ export function useFormatView({ post, session, rev, layout, hasRules, area }: Us
       clearTimeout(timer);
       ctl.abort();
     };
-  }, [hasRules, at, rev, scope, session, show]);
+  }, [hasRules, at, rev, atLeast, read, attempt, scope, session, show]);
 
   const now = hasRules && shown.scope === scope ? shown : NOTHING;
-  return useMemo(() => ({ styleAt: (row, col) => now.styles.get(`${row}:${col}`), skipped: now.skipped, failed: now.failed }), [now]);
+  return useMemo(() => ({ styleAt: (row, col) => now.styles.get(`${row}:${col}`), skipped: now.skipped, failed: now.failed, retry }), [now, retry]);
 }
