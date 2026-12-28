@@ -25,7 +25,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { usePolicyPermissions, refusalMessage } from "@/routes/governance/policyWrites";
 import { rulesOnTag } from "@/routes/governance/ruleMatch";
 import { TERM } from "@/routes/governance/glossary";
-import { OLDER_VERSIONS_UNKNOWN, OlderVersionsNotice } from "@/components/access/OlderVersionsNotice";
+import { OLDER_VERSIONS_UNKNOWN, olderOfAssignment, OlderVersionsNotice } from "@/components/access/OlderVersionsNotice";
 import { reportOlderVersions } from "@/components/access/reportOlderVersions";
 
 /*
@@ -102,10 +102,10 @@ export function RemoveClassificationDialog({
   if (!onTable && !checking) {
     if (tagsQ.data?.status !== 200) older = OLDER_VERSIONS_UNKNOWN;
     else {
-      const column = tagsQ.data.data.find(
+      const found = tagsQ.data.data.find(
         (a) => a.tag.id === tag.id && a.column.toLowerCase() === target.column!.toLowerCase(),
-      )?.older_version;
-      if (column) older = { checked: true, total: 1, columns: [column] };
+      );
+      older = olderOfAssignment(found);
     }
   }
 

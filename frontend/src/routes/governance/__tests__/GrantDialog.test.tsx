@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, test, vi } from "vitest";
@@ -477,5 +477,32 @@ describe("GrantDialog — older versions", () => {
 
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(warning).toHaveBeenCalledWith("Older versions", expect.anything()));
+  });
+
+  test("says before saving what will become of the older names, and after it what did", async () => {
+    const warning = vi.spyOn(toast, "warning");
+    const older_names = [
+      { column: "salary", outcome: "covered", id: "not-yet" },
+      { column: "wage", outcome: "differs", id: "g2" },
+    ];
+    previewMutateAsync.mockResolvedValueOnce({
+      status: 200,
+      data: { ...OK_PREVIEW.data, compile: { ...OK_PREVIEW.data.compile, older_names } },
+    });
+    patchMutateAsync.mockResolvedValueOnce({ status: 200, data: { compile: { older_names } } });
+    const user = userEvent.setup();
+    renderDialog({ existing: EXISTING });
+
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+    const notice = await screen.findByRole("group", { name: "Older names" });
+    expect(notice).toHaveTextContent("Will also be restricted on salary.");
+    expect(notice).toHaveTextContent("Will not be changed on wage. Check what restricts it.");
+    // A copy that is not written yet has no page to open.
+    expect(within(notice).getAllByRole("link").map((l) => l.getAttribute("href"))).toEqual(["/governance/grants/g2"]);
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(warning).toHaveBeenCalledWith("Older versions", expect.anything()));
+    const description = warning.mock.lastCall![1]!.description as React.ReactElement<{ children: React.ReactElement<{ kind: string }>[] }>;
+    expect(description.props.children[1].props.kind).toBe("grant");
   });
 });

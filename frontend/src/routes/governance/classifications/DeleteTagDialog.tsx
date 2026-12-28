@@ -66,6 +66,19 @@ export function DeleteTagDialog({
     lines.push(
       `Removes it from ${n(data.tableCount, "table", "tables")} and ${n(data.columnCount, "column", "columns")}.`,
     );
+    // Renamed columns whose old names are classified for kept snapshots. A name the server cannot tell of is not one.
+    const kept = data.tables.flatMap((t) =>
+      (t.missingColumns ?? [])
+        .filter((m) => m.inOlderVersions)
+        .map((m) => `${t.catalogName}.${t.schema}.${t.table}.${m.column}`),
+    );
+    if (kept.length > 0) {
+      lines.push(
+        <span key="older" className="break-words">
+          {`Older versions of the table lose its protection too, under the names kept for them: ${kept.join(", ")}.`}
+        </span>,
+      );
+    }
     const extra = [
       bi.unreadable.count > 0 ? `${bi.unreadable.count} you cannot read` : null,
       bi.remaining > 0 ? `${bi.remaining} not checked` : null,
