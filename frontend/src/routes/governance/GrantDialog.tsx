@@ -29,6 +29,8 @@ import {
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { formatActions, formatScope } from "./permFormat";
+import { OlderVersionsNotice } from "@/components/access/OlderVersionsNotice";
+import { reportOlderVersions } from "@/components/access/reportOlderVersions";
 
 const EMPTY_SCOPE: Scope = { catalog_id: "" };
 const EMPTY_PRINCIPALS: PrincipalSet = { include: [], exclude: [] };
@@ -201,11 +203,11 @@ function GrantForm({
   async function save() {
     setSaveError(null);
     try {
-      if (existing) {
-        await patchGrant.mutateAsync({ id: existing.id, data: body });
-      } else {
-        await createGrant.mutateAsync({ data: body });
-      }
+      reportOlderVersions(
+        existing
+          ? await patchGrant.mutateAsync({ id: existing.id, data: body })
+          : await createGrant.mutateAsync({ data: body }),
+      );
       toast.success(existing ? "Grant updated." : "Grant created.");
       onOpenChange(false);
     } catch (e) {
@@ -325,6 +327,7 @@ function GrantForm({
                   created {preview.compile.created} · updated {preview.compile.updated} · deleted{" "}
                   {preview.compile.deleted} · unchanged {preview.compile.unchanged}
                 </p>
+                <OlderVersionsNotice older={preview.compile.older_versions} />
                 {preview.compile.skipped.length > 0 && (
                   <ul className="list-disc space-y-0.5 pl-5 text-muted-foreground">
                     {/* The index is part of the key on purpose (SP4b-2

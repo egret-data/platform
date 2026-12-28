@@ -30,6 +30,7 @@ import type { CellRange, ExportFormat, ExportScope } from "@/api/generated/model
 import { SHORTCUT_FORMATS } from "../grid/sheet/formats";
 import { fontStack } from "../grid/sheet/cellPaint";
 import { ZOOM_LEVELS } from "./zoom";
+import { TABLES_IN_FILE } from "../export/ExportMenu";
 import { extractActions } from "../extract/extractActions";
 import { alternatingAction, condFormatAction } from "../format/condActions";
 import { moveTableAction } from "../objects/moveActions";
@@ -114,8 +115,7 @@ export interface ShellContext {
   /** Starts an export of the active tab, or of `exportSelection` with scope `selection` (S4 F3). */
   exportAs: (format: ExportFormat, scope: ExportScope) => void;
   /**
-   * Export of one connected table over a sheet's cells: such a table is not part of its sheet's file. `name` is the one it takes (the
-   * selected one, or the only one of the sheet), null when it must be chosen first. Null: no such table on the open sheet.
+   * Export of one connected table over a sheet's cells, all its rows by itself. `name` is the one it takes (the selected one, or the only one of the sheet), null when it must be chosen first. Null: no such table on the open sheet.
    */
   exportTable?: { name: string | null; start: (format: ExportFormat) => void } | null;
   /** File > Import file… may start (S4 F4): a writer with no import dialog open. */
@@ -275,11 +275,12 @@ function exportAction(id: string, label: string, format: ExportFormat, scope: Ex
     hidden: ctx => !ctx.canExport,
     enabled: scope === "tab" ? ctx => ctx.tab !== null : ctx => (ctx.tab === "data" || ctx.tab === "sheet") && ctx.exportSelection !== null,
     why: scope === "tab" ? () => "Open a tab to export it" : () => SELECTION_WHY,
+    note: ctx => (scope === "tab" && ctx.exportTable != null ? TABLES_IN_FILE[format] : null),
     run: ctx => ctx.exportAs(format, scope),
   };
 }
 
-/** A connected table over the cells of a sheet, which "Export tab" leaves out. */
+/** A connected table over the cells of a sheet by itself: in a CSV of the sheet a long one may have only its first rows. */
 function exportTableAction(id: string, as: string, format: ExportFormat): ShellAction {
   return {
     id,

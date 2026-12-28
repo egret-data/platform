@@ -91,7 +91,11 @@
 //!    recompiles with no overlay.
 //!
 //! A schema commit (an update or a multi-table commit) that renames a
-//! classified column moves that column's rows the same way. A rename is a field
+//! classified column copies that column's rows the same way, and the old name
+//! KEEPS its own: the table's older snapshots still have the column under it,
+//! and an engine matches a policy by the name it reads. Path rules and column
+//! denies already stay on both names (grants-follow D1). Both names count
+//! against the ceilings, during the hold as after it. A rename is a field
 //! id present in both the stored current schema and the commit's new one under
 //! another folded name; it is classified when the old name carries a column
 //! row, or when the table carries a whole-table row and a StarRocks engine is
@@ -1116,12 +1120,17 @@ fn push_table(out: &mut Vec<(String, String)>, schema: String, table: String) {
 
 /// The target state (rename spec §5.2): every row on a move's source
 /// re-pointed to its destination, each copy keeping its column spelling (for a
-/// table move) and its `from_lineage`; every other row as it is. One row per
+/// table move) and its `from_lineage`; every other row as it is. A column
+/// move's source rows stay as well: older snapshots have the old name. One row per
 /// exact key; a moved row that lands on a row already there is that row (C1).
 fn target_of(before: &[Assignment], moves: &[(Coordinate, Coordinate)]) -> Vec<Assignment> {
     let mut out: Vec<Assignment> = before
         .iter()
-        .filter(|row| !moves.iter().any(|(from, _)| from.holds(row)))
+        .filter(|row| {
+            !moves
+                .iter()
+                .any(|(from, _)| from.column.is_none() && from.holds(row))
+        })
         .cloned()
         .collect();
     for row in before {
@@ -1488,10 +1497,16 @@ impl TableHook {
                     .await
                     .map_err(|e| check(&e))?;
             let mut classified: Vec<&(String, String)> = Vec::new();
+            // Old names that keep a row, a rule or a deny of their own: they
+            // are policies after the commit too, so they count (module doc).
+            let mut staying: Vec<String> = Vec::new();
             for (pair, rename) in carried.moves.into_iter().zip(&renames) {
                 let is_classified =
                     masks_per_column || rows.iter().any(|r| fold(&r.3) == fold(&rename.0));
                 let carries = pair.has_work() || pair.refusal().is_some();
+                if pair.follow.copies() || rows.iter().any(|r| fold(&r.3) == fold(&rename.0)) {
+                    staying.push(fold(&rename.0));
+                }
                 if is_classified {
                     classified_any = true;
                 }
@@ -1533,7 +1548,9 @@ impl TableHook {
                 columns: Some(columns),
                 leaving: old_names
                     .into_iter()
-                    .filter(|o| !new_names.iter().any(|n| fold(n) == fold(o)))
+                    .filter(|o| {
+                        !new_names.iter().any(|n| fold(n) == fold(o)) && !staying.contains(&fold(o))
+                    })
                     .collect(),
                 leaving_table: false,
             });
@@ -1942,8 +1959,8 @@ impl TableHook {
         }
     }
 
-    /// After the 2xx (rename spec §5.3 step 8): delete `Before \ Target` (the
-    /// sources' rows), re-tag the views that read the old names, recompile
+    /// After the 2xx (rename spec §5.3 step 8): delete `Before \ Target` (a
+    /// table move's source rows; a column's stay), re-tag the views that read the old names, recompile
     /// with no overlay, and record one `tag:move` event per moved coordinate
     /// by `caller` (C6, R7). A failure is logged and recorded as each
     /// profile's failed compile: the old rows stay, which over-tags and never
@@ -2526,9 +2543,10 @@ async fn record_moves(
                 serde_json::json!({"tag": tag(r.0), "column": column})
             })
             .collect();
-        let source_kept = kept
-            .iter()
-            .any(|(s, t)| fold(s) == fold(&from.schema) && fold(t) == fold(&from.table));
+        let source_kept = from.column.is_some()
+            || kept
+                .iter()
+                .any(|(s, t)| fold(s) == fold(&from.schema) && fold(t) == fold(&from.table));
         let trigger = if from.column.is_some() {
             "iceberg_column_rename"
         } else {

@@ -570,3 +570,23 @@ async fn a_table_elsewhere_is_pinned_only_when_the_log_proves_it() {
         assert!(pinned_ids(&f.engine.sqls_as(f.viewer)).is_empty(), "{why}");
     }
 }
+
+/// The snapshot of a session is gone: it expired, or the table was dropped and made again. Every
+/// read of the session answers 410, so the table opens again by itself; an engine that fails for
+/// another reason does not.
+#[tokio::test]
+async fn a_session_whose_snapshot_is_gone_ends() {
+    let f = common::fixture_with(|st| st.sheets.doc_schema = 2).await;
+    let wb = workbook(&f, "elsewhere").await;
+    let (_, v) = f.open(wb, "orders", &f.owner_tok).await;
+    let session = v["session"].clone();
+    *f.engine.reject_snapshot.lock().unwrap() = Some(1);
+    // An export needs a file store, which this server has not.
+    let reads = reads_of_the_table(&session);
+    for (tab, what, body) in reads.into_iter().filter(|(_, what, _)| *what != "export") {
+        let path = format!("/{wb}/tabs/{tab}/{what}");
+        let (s, v) = f.call("POST", &path, &f.owner_tok, Some(body)).await;
+        assert_eq!(s, StatusCode::GONE, "{tab}/{what}: {v}");
+        assert_eq!(v["code"], json!("session_expired"), "{tab}/{what}");
+    }
+}

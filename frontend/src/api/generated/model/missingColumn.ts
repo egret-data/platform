@@ -17,4 +17,9 @@ export interface MissingColumn {
      * @nullable
      */
   renamedTo?: string | null;
+  /**
+     * Kept snapshots of the table still have a column of this name: the
+     * classification protects those versions, so keep it until they expire.
+     */
+  inOlderVersions: boolean;
 }

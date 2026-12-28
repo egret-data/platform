@@ -18,6 +18,7 @@ use egret_core::http::ErrorBody;
 use serde::Serialize;
 use uuid::Uuid;
 
+use egret_perm_compile::older_versions::in_kept_snapshots_via;
 use egret_perm_compile::table_columns::{
     missing_columns_via, table_states_via, TableKey, TableState,
 };
@@ -96,6 +97,9 @@ pub struct MissingColumn {
     /// The current name of the field that last carried this name, when it is
     /// still in the table: a candidate a steward confirms, never applied.
     pub renamed_to: Option<String>,
+    /// Kept snapshots of the table still have a column of this name: the
+    /// classification protects those versions, so keep it until they expire.
+    pub in_older_versions: bool,
 }
 
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
@@ -195,11 +199,18 @@ async fn table_states(
             asked.push((key(&tables[i]), tables[i].columns.clone()));
         }
     }
-    for m in missing_columns_via(conn, &asked).await? {
+    let missing = missing_columns_via(conn, &asked).await?;
+    let names: Vec<(TableKey, String)> = missing
+        .iter()
+        .map(|m| (m.key.clone(), m.column.clone()))
+        .collect();
+    let in_older = in_kept_snapshots_via(conn, &names).await?;
+    for (m, in_older_versions) in missing.into_iter().zip(in_older) {
         if let Some(t) = tables.iter_mut().find(|t| key(t) == m.key) {
             t.missing_columns.push(MissingColumn {
                 column: m.column,
                 renamed_to: m.renamed_to,
+                in_older_versions,
             });
         }
     }

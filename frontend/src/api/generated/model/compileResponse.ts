@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.
  * OpenAPI spec version: 0.1.0
  */
+import type { OlderVersions } from './olderVersions';
 import type { SkipReport } from './skipReport';
 
 /**
@@ -23,4 +24,12 @@ export interface CompileResponse {
   /** @minimum 0 */
   unchanged: number;
   skipped: SkipReport[];
+  /**
+     * The columns this write stopped restricting (a mask or deny deleted, or
+     * moved to another column) that kept snapshots of their tables still have
+     * under that name, and the columns and fields a rule's own expression (a
+     * row filter, a custom mask) names that are others there. Time travel to
+     * those versions is not restricted as today's data is.
+     */
+  older_versions: OlderVersions;
 }

@@ -31,6 +31,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use egret_auth::principal::Auth;
 use egret_core::http::ErrorBody;
+use egret_perm_compile::older_versions::in_kept_snapshots_via;
 use egret_perm_compile::table_columns::{
     missing_columns_via, table_states_ns_via, table_states_via, NsTableKey, TableKey, TableState,
 };
@@ -1577,6 +1578,33 @@ async fn classifications_on_missing_columns(
         })
         .collect();
     let missing = missing_columns_via(c, &asked).await?;
+    // A name older versions of the table still have keeps its classification
+    // on purpose, once the column's new name (if any) has it too.
+    let names: Vec<(TableKey, String)> = missing
+        .iter()
+        .map(|m| (m.key.clone(), m.column.clone()))
+        .collect();
+    let in_older = in_kept_snapshots_via(c, &names).await?;
+    let missing: Vec<_> = missing
+        .into_iter()
+        .zip(in_older)
+        .filter(|(m, older)| {
+            let tags = |column: &str| -> Vec<Uuid> {
+                live.iter()
+                    .filter(|t| t.key == m.key)
+                    .flat_map(|t| &t.columns)
+                    .filter(|(name, _)| name.to_lowercase() == column.to_lowercase())
+                    .flat_map(|(_, tags)| tags.iter().map(|(id, _)| *id))
+                    .collect()
+            };
+            let follows = m.renamed_to.as_deref().is_none_or(|to| {
+                let on_new = tags(to);
+                tags(&m.column).iter().all(|t| on_new.contains(t))
+            });
+            !(*older && follows)
+        })
+        .map(|(m, _)| m)
+        .collect();
     let n = missing.len();
     let renamed = missing.iter().filter(|m| m.renamed_to.is_some()).count();
     let mut sample = Vec::new();
@@ -2052,16 +2080,48 @@ async fn permissions_on_missing_columns(
         .map(|r| (r.key.clone(), vec![r.column.clone().unwrap_or_default()]))
         .collect();
     let missing = missing_columns_via(c, &asked).await?;
+    let names: Vec<(TableKey, String)> = missing
+        .iter()
+        .map(|m| (m.key.clone(), m.column.clone()))
+        .collect();
+    let in_older = in_kept_snapshots_via(c, &names).await?;
+    // `deny grant`, `mask rule`: what a row is, without its name.
+    let kind = |r: &NamedTable| {
+        r.what
+            .split(' ')
+            .take(2)
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    // As for classifications: a restriction on a name older versions still
+    // have is there on purpose, once the new name (if any) has one like it.
+    let on_purpose = |r: &NamedTable, i: usize| {
+        in_older[i]
+            && r.what != "allow grant"
+            && missing[i].renamed_to.as_deref().is_none_or(|to| {
+                live.iter().any(|o| {
+                    o.key == r.key
+                        && kind(o) == kind(r)
+                        && o.column
+                            .as_deref()
+                            .is_some_and(|c| c.to_lowercase() == to.to_lowercase())
+                })
+            })
+    };
     let mut sample = Vec::new();
     let mut renamed = 0;
     for r in &live {
         let column = r.column.clone().unwrap_or_default();
-        let Some(m) = missing
+        let Some(i) = missing
             .iter()
-            .find(|m| m.key == r.key && m.column == column)
+            .position(|m| m.key == r.key && m.column == column)
         else {
             continue;
         };
+        if on_purpose(r, i) {
+            continue;
+        }
+        let m = &missing[i];
         if m.renamed_to.is_some() {
             renamed += 1;
         }

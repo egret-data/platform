@@ -22097,11 +22097,11 @@
         },
         "responses": {
           "200": {
-            "description": "Tag removed from the catalog resource (idempotent)",
+            "description": "Tag removed from the catalog resource (idempotent). `older_versions` names the column when kept snapshots of the table still have it under this name",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Ack"
+                  "$ref": "#/components/schemas/UnassignResourceTagResponse"
                 }
               }
             }
@@ -92378,7 +92378,8 @@
           "updated",
           "deleted",
           "unchanged",
-          "skipped"
+          "skipped",
+          "older_versions"
         ],
         "properties": {
           "services": {
@@ -92410,6 +92411,10 @@
             "items": {
               "$ref": "#/components/schemas/SkipReport"
             }
+          },
+          "older_versions": {
+            "$ref": "#/components/schemas/OlderVersions",
+            "description": "The columns this write stopped restricting (a mask or deny deleted, or\nmoved to another column) that kept snapshots of their tables still have\nunder that name, and the columns and fields a rule's own expression (a\nrow filter, a custom mask) names that are others there. Time travel to\nthose versions is not restricted as today's data is."
           }
         }
       },
@@ -116759,7 +116764,8 @@
         "type": "object",
         "description": "A tagged column its live table does not have (rename spec R8).",
         "required": [
-          "column"
+          "column",
+          "inOlderVersions"
         ],
         "properties": {
           "column": {
@@ -116771,6 +116777,10 @@
               "null"
             ],
             "description": "The current name of the field that last carried this name, when it is\nstill in the table: a candidate a steward confirms, never applied."
+          },
+          "inOlderVersions": {
+            "type": "boolean",
+            "description": "Kept snapshots of the table still have a column of this name: the\nclassification protects those versions, so keep it until they expire."
           }
         }
       },
@@ -117955,6 +117965,93 @@
           "authorize_url": {
             "type": "string",
             "description": "The OIDC authorize URL (carries the sealed impersonation intent in `state`)."
+          }
+        }
+      },
+      "OlderVersionColumn": {
+        "type": "object",
+        "description": "A column name that kept snapshots of a table have.",
+        "required": [
+          "catalog",
+          "schema",
+          "table",
+          "column",
+          "reason",
+          "snapshots",
+          "newest_snapshot_at",
+          "same_column_now"
+        ],
+        "properties": {
+          "catalog": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          },
+          "column": {
+            "type": "string",
+            "description": "The column's name in those versions; `column.field` for a field inside a\nstruct, a list or a map."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/OlderVersionReason"
+          },
+          "snapshots": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many kept snapshots have a column of this name."
+          },
+          "newest_snapshot_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the newest of them was written: the name is needed until snapshots\nup to this time have expired."
+          },
+          "same_column_now": {
+            "type": "boolean",
+            "description": "Whether the table's column of this name today is the same column in\nevery one of those versions, with every field they have inside it.\n`false`: it, or a field inside it, was renamed, dropped or replaced, so only the older versions show it and nothing on today's\ntable tells that this name still protects them."
+          },
+          "renamed_to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "That column's name today, when it was renamed and still exists."
+          }
+        }
+      },
+      "OlderVersionReason": {
+        "type": "string",
+        "description": "Why a column is listed.",
+        "enum": [
+          "restricted",
+          "named_in_expression"
+        ]
+      },
+      "OlderVersions": {
+        "type": "object",
+        "description": "What kept snapshots still have of the columns a restriction names.",
+        "required": [
+          "checked",
+          "total",
+          "columns"
+        ],
+        "properties": {
+          "checked": {
+            "type": "boolean",
+            "description": "`false`: egret could not tell for every table (the catalog is not one\negret holds, or it could not be read), so an empty list proves nothing."
+          },
+          "total": {
+            "type": "integer",
+            "description": "How many columns there are; `columns` lists at most 100 of them, those\nthat are no longer the same column first.",
+            "minimum": 0
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OlderVersionColumn"
+            }
           }
         }
       },
@@ -121744,6 +121841,17 @@
           },
           "tag": {
             "$ref": "#/components/schemas/TagDto"
+          },
+          "older_version": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OlderVersionColumn",
+                "description": "Set when kept snapshots of the table have a column of this name: they\nlose the classification's protection when it is removed here. Absent for\na table-level tag, and when egret cannot tell."
+              }
+            ]
           }
         }
       },
@@ -122262,7 +122370,8 @@
           "exemptMembers",
           "exemptEveryone",
           "alreadyMasked",
-          "truncated"
+          "truncated",
+          "olderVersions"
         ],
         "properties": {
           "kind": {
@@ -122330,6 +122439,10 @@
           "truncated": {
             "type": "boolean",
             "description": "`alreadyMasked` may be incomplete: a cap cut the columns examined\n(50), the classifications read (1000) or the entries listed (20)."
+          },
+          "olderVersions": {
+            "$ref": "#/components/schemas/OlderVersions",
+            "description": "The masked columns that kept snapshots of their tables have under the\nsame name: what deleting this rule would show to time travel. And the\ncolumns and fields its own expression names that are others there."
           }
         }
       },
@@ -127983,6 +128096,23 @@
           },
           "request": {
             "$ref": "#/components/schemas/TryRequestEcho"
+          }
+        }
+      },
+      "UnassignResourceTagResponse": {
+        "type": "object",
+        "description": "The answer of `DELETE …/resource-tags`.",
+        "required": [
+          "ok",
+          "older_versions"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "older_versions": {
+            "$ref": "#/components/schemas/OlderVersions",
+            "description": "The column, when kept snapshots of the table still have it under this\nname: time travel to them is no longer protected by the classification."
           }
         }
       },

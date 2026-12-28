@@ -535,7 +535,7 @@ impl egret_query_api::QueryExecPort for EngineState {
         };
         let res = run_bounded(&spec, &sql, &[], limits).await?;
         let at = |r: &[serde_json::Value], i: usize| r.get(i).and_then(whole_number);
-        Ok(res
+        let mut log: Vec<_> = res
             .rows
             .iter()
             .map(|r| egret_query_api::SchemaLogLine {
@@ -544,8 +544,30 @@ impl egret_query_api::QueryExecPort for EngineState {
                 // An unreadable count is never the "exactly one" a caller looks for.
                 entries: at(r, 2).unwrap_or(0),
             })
-            .collect())
+            .collect();
+        // Only a log that would prove the columns unchanged is worth two more questions.
+        if let Some(newest) = log.first_mut().filter(|l| l.entries == 1) {
+            if let Some(snapshot) = newest.snapshot {
+                let connector = build_connector(&spec);
+                let (then, now) =
+                    egret_query_api::iceberg_columns_sql(catalog, schema, table, snapshot);
+                let (then, now) = tokio::try_join!(
+                    describe_bounded(connector.describe(&then, DESCRIBE_TIMEOUT)),
+                    describe_bounded(connector.describe(&now, DESCRIBE_TIMEOUT)),
+                )?;
+                newest.entries += i64::from(!same_columns(&then, &now));
+            }
+        }
+        Ok(log)
     }
+}
+
+/// The same columns in the same order. A type has the names of the fields inside it.
+fn same_columns(a: &[ColumnMeta], b: &[ColumnMeta]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| a.name == b.name && a.ty == b.ty)
 }
 
 /// A whole number as an engine answers it: Trino sends a bigint as a number or as text.
@@ -661,6 +683,37 @@ async fn run_bounded_mapped(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn columns_are_the_same_by_name_type_and_order() {
+        let of = |l: &[(&str, &str)]| -> Vec<super::ColumnMeta> {
+            let one = |(n, t): &(&str, &str)| {
+                serde_json::from_value(serde_json::json!({"name": n, "type": t})).unwrap()
+            };
+            l.iter().map(one).collect()
+        };
+        let was = [("id", "bigint"), ("pay", "bigint"), ("p", "row(a integer)")];
+        assert!(super::same_columns(&of(&was), &of(&was)));
+        for now in [
+            &[
+                ("id", "bigint"),
+                ("wage", "bigint"),
+                ("p", "row(a integer)"),
+            ][..],
+            // Swapped names, a renamed field inside a column, a column added or dropped.
+            &[("pay", "bigint"), ("id", "bigint"), ("p", "row(a integer)")],
+            &[("id", "bigint"), ("pay", "bigint"), ("p", "row(b integer)")],
+            &[
+                ("id", "bigint"),
+                ("pay", "bigint"),
+                ("p", "row(a integer)"),
+                ("x", "date"),
+            ],
+            &[("id", "bigint"), ("pay", "bigint")],
+        ] {
+            assert!(!super::same_columns(&of(&was), &of(now)), "{now:?}");
+        }
+    }
+
     use super::{describe_error, execute_error, viz_execute_error, TRINO_RESOURCE_LIMITS};
     use crate::execution::EngineError;
     use egret_core::{ColumnMeta, Error};

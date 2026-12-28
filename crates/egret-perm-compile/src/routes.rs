@@ -358,6 +358,9 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         PreviewResponse,
         AffectedProfile,
         crate::effect::RuleEffect,
+        crate::older_versions::OlderVersions,
+        crate::older_versions::OlderVersionColumn,
+        crate::older_versions::OlderVersionReason,
         crate::effect::EffectCatalog,
         crate::effect::EffectEngine,
         crate::effect::ExistingMask,
@@ -1283,6 +1286,12 @@ pub struct CompileResponse {
     pub deleted: usize,
     pub unchanged: usize,
     pub skipped: Vec<SkipReport>,
+    /// The columns this write stopped restricting (a mask or deny deleted, or
+    /// moved to another column) that kept snapshots of their tables still have
+    /// under that name, and the columns and fields a rule's own expression (a
+    /// row filter, a custom mask) names that are others there. Time travel to
+    /// those versions is not restricted as today's data is.
+    pub older_versions: crate::older_versions::OlderVersions,
 }
 
 impl CompileResponse {
@@ -1322,11 +1331,14 @@ pub(crate) struct WriteOutcome {
     pub(crate) id: Uuid,
     pub(crate) services: Vec<i64>,
     pub(crate) summaries: Vec<CompileSummary>,
+    /// What the write stopped covering in older versions of its tables.
+    pub(crate) older_versions: crate::older_versions::OlderVersions,
 }
 
 impl WriteOutcome {
     fn into_compile_response(self) -> (Uuid, CompileResponse) {
-        let compile = CompileResponse::from_summaries(self.services, &self.summaries);
+        let mut compile = CompileResponse::from_summaries(self.services, &self.summaries);
+        compile.older_versions = self.older_versions;
         (self.id, compile)
     }
 }
@@ -1585,6 +1597,13 @@ pub(crate) async fn write_grant(
     // DG #3: the governance event, on this transaction, after the row write and
     // before the recompile — a recompile that refuses the write (409) takes the
     // event with it, and `preview` rolls both back.
+    let older_versions = match &before {
+        Some(b) if b.effect == egret_perm::Effect::Deny && b.scope.column.is_some() => {
+            let still = (g.effect == egret_perm::Effect::Deny).then_some(&g.scope);
+            crate::older_versions::of_scope_via(tx, &b.scope, still).await?
+        }
+        _ => crate::older_versions::OlderVersions::nothing(),
+    };
     let before = match before {
         Some(b) => Some(crate::governance_events::grant_summary(tx, &b).await?),
         None => None,
@@ -1609,6 +1628,7 @@ pub(crate) async fn write_grant(
         id,
         services,
         summaries,
+        older_versions,
     })
 }
 
@@ -2008,6 +2028,7 @@ pub(crate) async fn write_rule(
         },
     };
     let (id, before) = id;
+    let older_versions = crate::older_versions::of_rule_write_via(tx, before.as_ref(), &r).await?;
     // DG #3: as in `write_grant`.
     let before = match before {
         Some(b) => Some(crate::governance_events::rule_summary(tx, &b).await?),
@@ -2033,6 +2054,7 @@ pub(crate) async fn write_rule(
         id,
         services,
         summaries,
+        older_versions,
     })
 }
 
@@ -2216,6 +2238,11 @@ async fn delete_grant(
     if !delete_grant_in_tx(&mut tx, id).await? {
         return Err(PermHttpError::NotFound);
     }
+    let older_versions = if g.effect == egret_perm::Effect::Deny && g.scope.column.is_some() {
+        crate::older_versions::of_scope_via(&mut tx, &g.scope, None).await?
+    } else {
+        crate::older_versions::OlderVersions::nothing()
+    };
     let before = crate::governance_events::grant_summary(&mut tx, &g).await?;
     crate::governance_events::record(
         &mut tx,
@@ -2227,7 +2254,8 @@ async fn delete_grant(
     )
     .await?;
     let summaries = recompile_services_in_tx(&mut tx, &services).await?;
-    let compile = CompileResponse::from_summaries(services, &summaries);
+    let mut compile = CompileResponse::from_summaries(services, &summaries);
+    compile.older_versions = older_versions;
     tx.commit().await.map_err(PermHttpError::db)?;
     Ok(Json(compile))
 }
@@ -2696,6 +2724,7 @@ async fn delete_rule(
     if !delete_rule_in_tx(&mut tx, id).await? {
         return Err(PermHttpError::NotFound);
     }
+    let older_versions = crate::older_versions::of_rule_via(&mut tx, &r).await?;
     let before = crate::governance_events::rule_summary(&mut tx, &r).await?;
     crate::governance_events::record(
         &mut tx,
@@ -2707,7 +2736,8 @@ async fn delete_rule(
     )
     .await?;
     let summaries = recompile_services_in_tx(&mut tx, &services).await?;
-    let compile = CompileResponse::from_summaries(services, &summaries);
+    let mut compile = CompileResponse::from_summaries(services, &summaries);
+    compile.older_versions = older_versions;
     tx.commit().await.map_err(PermHttpError::db)?;
     Ok(Json(compile))
 }

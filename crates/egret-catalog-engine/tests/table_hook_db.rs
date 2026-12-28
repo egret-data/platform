@@ -2512,6 +2512,7 @@ impl Env {
 }
 
 /// R3: a renamed column keeps its classification, on Trino before the commit.
+/// The old name keeps it too: older snapshots of the table still have it.
 #[tokio::test]
 async fn a_renamed_column_keeps_its_classification() {
     let Some(env) = env().await else { return };
@@ -2525,17 +2526,19 @@ async fn a_renamed_column_keeps_its_classification() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         env.rows().await,
-        sorted(vec![row(a, "orders", ""), row(b, "orders", "mail")])
+        sorted(vec![
+            row(a, "orders", ""),
+            row(b, "orders", "email"),
+            row(b, "orders", "mail"),
+        ])
     );
     let served = env.served_trino_resources().await;
-    assert!(
-        served.contains(&("orders".into(), "mail".into())),
-        "{served:?}"
-    );
-    assert!(
-        !served.contains(&("orders".into(), "email".into())),
-        "{served:?}"
-    );
+    for column in ["mail", "email"] {
+        assert!(
+            served.contains(&("orders".into(), column.into())),
+            "{column}: {served:?}"
+        );
+    }
     let reached = env.reached();
     assert!(trino.report_of(reached.tag_version).await < reached.at);
 }
@@ -2577,9 +2580,10 @@ async fn a_column_rename_on_a_whole_table_classification_waits_for_starrocks() {
     assert_eq!(env.masked_columns(a, "orders").await, vec!["id", "mail"]);
 }
 
-/// R3: two columns swapping names in one commit swap their classifications.
+/// R3: two columns swapping names in one commit: each name carries both
+/// classifications, as swapped columns carry both sets of path rules.
 #[tokio::test]
-async fn swapped_column_names_swap_their_classifications() {
+async fn swapped_column_names_carry_both_classifications() {
     let Some(env) = env().await else { return };
     env.create_table("orders", &[(1, "id"), (2, "a"), (3, "b")])
         .await;
@@ -2594,7 +2598,12 @@ async fn swapped_column_names_swap_their_classifications() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         env.rows().await,
-        sorted(vec![row(b_tag, "orders", "b"), row(c_tag, "orders", "a")])
+        sorted(vec![
+            row(b_tag, "orders", "a"),
+            row(b_tag, "orders", "b"),
+            row(c_tag, "orders", "a"),
+            row(c_tag, "orders", "b"),
+        ])
     );
 }
 
@@ -2632,7 +2641,12 @@ async fn a_multi_table_commit_moves_each_tables_renamed_columns() {
     assert!(status.is_success(), "commit: {status} {body}");
     assert_eq!(
         env.rows().await,
-        sorted(vec![row(b, "orders", "mail"), row(k, "events", "type")])
+        sorted(vec![
+            row(b, "orders", "email"),
+            row(b, "orders", "mail"),
+            row(k, "events", "kind"),
+            row(k, "events", "type"),
+        ])
     );
 }
 
@@ -3485,7 +3499,11 @@ async fn an_error_after_a_committed_column_rename_finishes_the_move() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     assert_eq!(
         env.rows().await,
-        sorted(vec![row(a, "orders", ""), row(b, "orders", "mail")])
+        sorted(vec![
+            row(a, "orders", ""),
+            row(b, "orders", "email"),
+            row(b, "orders", "mail"),
+        ])
     );
 }
 
@@ -3554,7 +3572,11 @@ async fn a_column_renamed_onto_a_dropped_fields_name_carries_both() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         env.rows().await,
-        sorted(vec![row(on_a, "orders", "b"), row(on_b, "orders", "b")])
+        sorted(vec![
+            row(on_a, "orders", "a"),
+            row(on_a, "orders", "b"),
+            row(on_b, "orders", "b"),
+        ])
     );
 }
 
@@ -5520,4 +5542,205 @@ async fn table_states_follow_lakekeeper_at_any_depth() {
         .await
         .expect("states")
     );
+}
+
+// ── older versions keep the names of their time ────────────────────────────
+
+impl Env {
+    /// A write to `sales.{table}`: snapshot `id`, under the schema `schema_id`.
+    async fn write_snapshot(&self, table: &str, id: i64, schema_id: i64) {
+        let snapshot = json!({ "updates": [
+            { "action": "add-snapshot", "snapshot": {
+                "snapshot-id": id, "sequence-number": id, "schema-id": schema_id,
+                "timestamp-ms": chrono::Utc::now().timestamp_millis(),
+                "manifest-list": format!("s3://stub/snap-{id}.avro"),
+                "summary": { "operation": "append" } } },
+            { "action": "set-snapshot-ref", "ref-name": "main", "type": "branch",
+              "snapshot-id": id }
+        ], "requirements": [] });
+        let (status, body) = self
+            .call_raw(
+                "POST",
+                &format!("namespaces/sales/tables/{table}"),
+                Some(snapshot),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "write: {body}");
+    }
+
+    async fn older(
+        &self,
+        table: &str,
+        columns: &[&str],
+    ) -> Vec<(String, i64, bool, Option<String>)> {
+        let mut conn = self.db.pool.acquire().await.expect("conn");
+        let found = egret_perm_compile::older_versions::of_columns_via(
+            &mut conn,
+            self.warehouse_id,
+            "sales",
+            table,
+            columns,
+        )
+        .await
+        .expect("older versions");
+        assert!(found.checked);
+        found
+            .columns
+            .into_iter()
+            .map(|c| (c.column, c.snapshots, c.same_column_now, c.renamed_to))
+            .collect()
+    }
+}
+
+/// The drift guard of `older_versions`: what Lakekeeper itself keeps of
+/// snapshots and their schemas is what a removed restriction is judged by, and
+/// an expired snapshot no longer counts.
+#[tokio::test]
+async fn older_versions_follow_the_snapshots_lakekeeper_keeps() {
+    let Some(env) = env().await else { return };
+    env.create_table("orders", &[(1, "id"), (2, "email")]).await;
+    env.write_snapshot("orders", 71, 0).await;
+    let (status, body) = env
+        .commit_schema("orders", 1, &[(1, "id"), (2, "mail")])
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    env.write_snapshot("orders", 72, 1).await;
+
+    let asked = ["Email", "mail", "id", "ghost"];
+    let id = ("id".to_string(), 2, true, None);
+    let mail = ("mail".to_string(), 1, true, None);
+    assert_eq!(
+        env.older("ORDERS", &asked).await,
+        vec![
+            ("email".to_string(), 1, false, Some("mail".to_string())),
+            id,
+            mail.clone()
+        ]
+    );
+    let expire = json!({ "updates": [{"action": "remove-snapshots", "snapshot-ids": [71]}],
+                         "requirements": [] });
+    let (status, body) = env
+        .call_raw("POST", "namespaces/sales/tables/orders", Some(expire))
+        .await;
+    assert_eq!(status, StatusCode::OK, "expire: {body}");
+    assert_eq!(
+        env.older("orders", &asked).await,
+        vec![("id".to_string(), 1, true, None), mail]
+    );
+}
+
+/// Both names of a renamed column are policies from then on, so both count: a
+/// rename that would cross a ceiling is refused before it commits, instead of
+/// leaving a profile no later change can be compiled for.
+#[tokio::test]
+async fn a_column_rename_counts_the_name_that_stays() {
+    let Some(env) = env().await else { return };
+    // One classification with a StarRocks mask on 500 columns, its ceiling.
+    let f = fields(500);
+    env.create_table("wide", &refs(&f)).await;
+    let tag = env.classify_column("wide", &f[0].1).await;
+    for (_, column) in &f[1..] {
+        env.assign(tag, "wide", column).await;
+    }
+    let key: String = sqlx::query_scalar("SELECT key FROM tags WHERE id = $1")
+        .bind(tag)
+        .fetch_one(&env.db.pool)
+        .await
+        .expect("key");
+    // No clearance here: the mask rule alone is counted.
+    sqlx::query("DELETE FROM classification_policies WHERE tag_id = $1")
+        .bind(tag)
+        .execute(&env.db.pool)
+        .await
+        .expect("no clearance");
+    egret_perm::PermStore::new(env.db.pool.clone())
+        .create_rule(&egret_perm::Rule {
+            id: Uuid::nil(),
+            name: unique("wide-mask"),
+            kind: egret_perm::RuleKind::Mask {
+                mask_type: "MASK_NULL".into(),
+                value_expr: None,
+            },
+            selector: egret_perm::Selector::Tag { key },
+            exempt: Default::default(),
+        })
+        .await
+        .expect("rule");
+    env.recompile_all().await;
+    let _plugins = env.start_plugins().await;
+    let before = env.rows().await;
+
+    let mut renamed = f.clone();
+    renamed[0].1 = "renamed".into();
+    let (status, body) = env.commit_schema("wide", 1, &refs(&renamed)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let message = body["error"]["message"].as_str().expect("message");
+    assert!(message.contains("501"), "{message}");
+    assert_eq!(env.rows().await, before);
+    env.recompile_all().await;
+}
+
+/// Columns renamed before old names kept a classification get it back once;
+/// what is removed afterwards stays removed, and no name in use is touched.
+#[tokio::test]
+async fn older_names_get_their_classification_once() {
+    let Some(env) = env().await else { return };
+    env.create_table("orders", &[(1, "id"), (2, "email"), (3, "a"), (4, "b")])
+        .await;
+    env.write_snapshot("orders", 81, 0).await;
+    // As an older egret left it: renamed, the classification on the new name;
+    // `a` and `b` swapped, with only the column now called `b` classified.
+    let (status, body) = env
+        .call_raw(
+            "POST",
+            "namespaces/sales/tables/orders",
+            Some(schema_commit(schema(
+                1,
+                &[(1, "id"), (2, "mail"), (3, "b"), (4, "a")],
+            ))),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let pii = env.classify_column("orders", "mail").await;
+    let swapped = env.classify_column("orders", "b").await;
+    env.recompile_all().await;
+    let tag_version = env.tag_version().await;
+
+    let run = || egret_perm_compile::older_versions::backfill_older_names(&env.db.pool);
+    let done = run().await.expect("backfill");
+    assert_eq!((done.written, done.refused), (1, 0));
+    let both = sorted(vec![
+        row(pii, "orders", "email"),
+        row(pii, "orders", "mail"),
+        row(swapped, "orders", "b"),
+    ]);
+    assert_eq!(env.rows().await, both);
+    assert!(env.tag_version().await > tag_version, "plugins ask again");
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit.audit_log WHERE action = 'tag:assign' AND resource_id = $1",
+    )
+    .bind(format!("{}:sales.orders.email", env.warehouse_id))
+    .fetch_one(&env.db.pool)
+    .await
+    .expect("audit");
+    assert_eq!(audited, 1);
+
+    sqlx::query("DELETE FROM catalog_tag_assignments WHERE tag_id = $1 AND column_name = 'email'")
+        .bind(pii)
+        .execute(&env.db.pool)
+        .await
+        .expect("an administrator removes it");
+    let done = run().await.expect("second start");
+    assert_eq!((done.written, done.refused), (0, 0));
+    assert_eq!(env.rows().await.len(), 2);
+
+    // The migration itself may run twice.
+    const MIGRATION: &str = include_str!("../../../migrations/0314_older_column_names.sql");
+    for _ in 0..2 {
+        sqlx::raw_sql(MIGRATION)
+            .execute(&env.db.pool)
+            .await
+            .expect("migration 0314");
+    }
+    assert_eq!(run().await.expect("third start").written, 0);
 }
