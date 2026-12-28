@@ -1478,6 +1478,21 @@ pub(crate) async fn update_workbook(
     let mut doc = parse_doc(&raw, &relaxed)?;
     at_schema(&st, &mut doc);
     check_schema_kept(&st, Some(&stored.doc), &doc)?;
+    // In co-edit mode a document save changes nothing but the name: every other change has an
+    // op. The active tab is local to each browser (C9).
+    if crate::coedit::mode_of(&st, ctx.workspace_id).await? == crate::collab::dto::EditMode::Coedit
+    {
+        let mut same = doc == stored.doc;
+        if !same {
+            let mut with_old_active = doc.clone();
+            with_old_active.active_tab = stored.doc.active_tab.clone();
+            same = with_old_active == stored.doc;
+        }
+        if !same {
+            return Err(domain(SheetsHttpError::CoeditActive));
+        }
+        doc.active_tab = stored.doc.active_tab.clone();
+    }
     // G7b: a table's rules are for people who can read its source, as in the ops route.
     let mut forget = Vec::new();
     for o in doc.tabs.iter().flat_map(|t| &t.objects) {
@@ -2005,7 +2020,9 @@ pub(crate) async fn restore_version(
         .await?
         .ok_or_else(|| Error::NotFound("version".into()))?;
     source::require_sql_authoring(&*st.pdp, &ctx, &version, Some(&wb.doc)).await?;
-    match store::restore_version(
+    let reset = crate::coedit::mode_of(&st, ctx.workspace_id).await?
+        == crate::collab::dto::EditMode::Coedit;
+    match store::restore_version_logged(
         &st.db,
         ctx.workspace_id,
         wb.id,
@@ -2014,6 +2031,7 @@ pub(crate) async fn restore_version(
         v,
         &caps,
         wb.rev,
+        reset,
     )
     .await?
     {

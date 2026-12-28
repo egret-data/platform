@@ -740,7 +740,7 @@ fn sanitise_tab_name(name: &str) -> String {
 
 /// `base`, or `base (2)`, `base (3)`, … when its folded form is taken; the result fits the
 /// name limit and is added to `taken`.
-fn unique_tab_name(base: &str, taken: &mut Vec<String>) -> String {
+pub(crate) fn unique_tab_name(base: &str, taken: &mut Vec<String>) -> String {
     use crate::sheet::model::{fold_tab_name, MAX_TAB_NAME};
     let mut candidate = base.to_string();
     let mut n = 2u32;

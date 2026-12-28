@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::coedit::steps::{BandAction, RuleAction, Step};
 use crate::dto::{CellOp, CellSource, SheetObject, TabBanding, TabCondFormats};
 use crate::sheet::cond::{Banding, CondRule};
 use crate::sheet::cond_rules::{self, Issue, Moved, Place};
@@ -59,8 +60,17 @@ pub(super) fn apply(
     let object = match op {
         CellOp::BandSet { band, .. } => {
             let grid = grid_mut(grids, key);
+            let stored = cond_rules::stored_band(band);
             let inverse = set_band(index, grid, band)?;
             applied.cond.band_ops += 1;
+            if inverse.as_ref() != Some(&stored) {
+                applied.cur.tail.push(Step::Band {
+                    tab: key.to_string(),
+                    id: stored.id.clone(),
+                    action: BandAction::Set,
+                    range: stored.range,
+                });
+            }
             return Ok(vec![match inverse {
                 Some(band) => CellOp::BandSet { tab, band },
                 None => CellOp::BandDelete {
@@ -79,6 +89,12 @@ pub(super) fn apply(
             };
             applied.cond.band_ops += 1;
             let band = grid.banding.remove(at);
+            applied.cur.tail.push(Step::Band {
+                tab: key.to_string(),
+                id: band.id.clone(),
+                action: BandAction::Delete,
+                range: band.range,
+            });
             return Ok(vec![CellOp::BandSet { tab, band }]);
         }
         CellOp::CondInsert { object, .. }
@@ -100,6 +116,9 @@ pub(super) fn apply(
                 &tab,
                 &place,
                 &mut grid_mut(grids, key).cond_formats,
+                key,
+                None,
+                applied,
             )?
         }
         Some(id) => {
@@ -109,7 +128,16 @@ pub(super) fn apply(
             let Some(SheetObject::Table { cond_formats, .. }) = found else {
                 return Err(invalid(index, format!("No table `{id}` on this sheet")));
             };
-            let inverse = edit_rules(index, op, &tab, &Place::Table, cond_formats)?;
+            let inverse = edit_rules(
+                index,
+                op,
+                &tab,
+                &Place::Table,
+                cond_formats,
+                key,
+                Some(id.as_str()),
+                applied,
+            )?;
             applied.object_tabs.insert(key.to_string());
             inverse
         }
@@ -130,13 +158,27 @@ fn sheet_names(
 }
 
 /// Apply a rule op to one list; returns its inverse.
+#[allow(clippy::too_many_arguments)]
 fn edit_rules(
     index: usize,
     op: &CellOp,
     tab: &Option<String>,
     place: &Place<'_>,
     rules: &mut Vec<CondRule>,
+    key: &str,
+    object: Option<&str>,
+    applied: &mut Applied,
 ) -> Result<CellOp, OpFailure> {
+    let record = |applied: &mut Applied, id: &str, action: RuleAction, at: usize, len: usize| {
+        applied.cur.tail.push(Step::Rule {
+            tab: key.to_string(),
+            object: object.map(str::to_string),
+            id: id.to_string(),
+            action,
+            at: at as u32,
+            len: len as u32,
+        });
+    };
     let find = |rules: &[CondRule], id: &str| {
         let at = rules.iter().position(|r| r.id == id);
         at.ok_or_else(|| invalid(index, format!("No rule `{id}` here")))
@@ -168,6 +210,7 @@ fn edit_rules(
             }
             rules.insert(at, cond_rules::stored_rule(rule));
             counts(rules)?;
+            record(applied, &rule.id, RuleAction::Inserted, at, rules.len());
             Ok(CellOp::CondDelete {
                 tab,
                 object: object.clone(),
@@ -177,8 +220,12 @@ fn edit_rules(
         CellOp::CondUpdate { object, rule, .. } => {
             let at = find(rules, &rule.id)?;
             cond_rules::check_rule(rule, place).map_err(|e| input(index, "rule", e))?;
-            let old = std::mem::replace(&mut rules[at], cond_rules::stored_rule(rule));
+            let new = cond_rules::stored_rule(rule);
+            let old = std::mem::replace(&mut rules[at], new.clone());
             counts(rules)?;
+            if old != new {
+                record(applied, &rule.id, RuleAction::Updated, at, rules.len());
+            }
             Ok(CellOp::CondUpdate {
                 tab,
                 object: object.clone(),
@@ -187,10 +234,12 @@ fn edit_rules(
         }
         CellOp::CondDelete { object, id, .. } => {
             let at = find(rules, id)?;
+            let removed = rules.remove(at);
+            record(applied, id, RuleAction::Deleted, at, rules.len());
             Ok(CellOp::CondInsert {
                 tab,
                 object: object.clone(),
-                rule: put_back(rules.remove(at)),
+                rule: put_back(removed),
                 at: at as u32,
             })
         }
@@ -201,6 +250,9 @@ fn edit_rules(
             }
             let rule = rules.remove(at);
             rules.insert(*to as usize, rule);
+            if *to as usize != at {
+                record(applied, id, RuleAction::Moved, *to as usize, rules.len());
+            }
             Ok(CellOp::CondMove {
                 tab,
                 object: object.clone(),

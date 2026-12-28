@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use super::links;
 use super::plan::Extracted;
+use crate::coedit::steps::{CellWhat, LinkAction, OpChange, Step};
 use crate::dto::{
     CellOp, CellRange, ClearWhat, ExtractBlock, ExtractBlockKind, ExtractLink, SheetObject,
     StylePatch,
@@ -155,7 +156,7 @@ pub fn apply(
     let mut inverse = undo(key, grid, x);
     inverse.append(&mut applied.inverse);
     applied.inverse = inverse;
-    let touched = applied.touched.entry(key.to_string()).or_default();
+    let mut written: Vec<(u32, u32)> = Vec::with_capacity(x.cells.len());
     for (r, c, v) in &x.cells {
         let at = (x.range.r0 + r, x.range.c0 + c);
         // A colour or border already on the empty cell stays.
@@ -168,11 +169,54 @@ pub fn apply(
         style.num_fmt = v.num_fmt.map(str::to_string);
         let input = v.text.clone();
         grid.cells.insert(at, GridCell { input, style });
-        touched.insert(at);
+        written.push(at);
     }
+    applied
+        .touched
+        .entry(key.to_string())
+        .or_default()
+        .extend(written.iter().copied());
     // The undo clears the whole block, which takes the link off with it.
     grid.extracts.extend(how.link.clone());
     applied.tabs.insert(key.to_string());
+    // One op's steps: what its inner ops did (an explode's delete, an update's clear), the cells
+    // it wrote and the link it added or replaced.
+    let mut combined = OpChange::new(0);
+    for c in std::mem::take(&mut applied.changes) {
+        combined.head.extend(c.head);
+        combined.tail.extend(
+            c.tail
+                .into_iter()
+                .filter(|s| !matches!(s, Step::Link { .. })),
+        );
+        for (tab, cells) in c.cells.into_iter().chain(c.rewrote) {
+            combined.cells.entry(tab).or_default().extend(cells);
+        }
+    }
+    combined.what = CellWhat::Both;
+    combined
+        .cells
+        .entry(key.to_string())
+        .or_default()
+        .extend(written);
+    if let Some(link) = &how.link {
+        let action = if how.replaces.is_some() {
+            LinkAction::Updated
+        } else {
+            LinkAction::Added
+        };
+        combined.tail.push(Step::Link {
+            tab: key.to_string(),
+            id: link.id.clone(),
+            object: link.object.clone(),
+            range: link.range,
+            header: link.header,
+            action,
+        });
+    }
+    if !combined.is_empty() {
+        applied.changes.push(combined);
+    }
     Ok(applied)
 }
 

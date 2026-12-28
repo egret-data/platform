@@ -6,6 +6,7 @@
 
 pub mod dto;
 pub mod routes;
+pub mod steps;
 
 use egret_core::ids::WorkspaceId;
 

@@ -357,18 +357,20 @@ async fn what_is_not_built_says_so_and_writes_nothing() {
             "{v}"
         );
     }
+    assert_eq!(b.rev().await, 1);
+    // T8 built the ops on sheets; only `base_rev` waits for T7.
     let one = Bench::new(false).await;
     for bench in [&b, &one] {
         for op in sheet_ops() {
-            let body = json!({ "ops": [set(), op] });
-            let (s, v) = bench.write(&[("if-match", "1")], body).await;
-            assert_eq!(
+            let body = json!({ "ops": [op] });
+            let rev = bench.rev().await.to_string();
+            let (s, v) = bench.write(&[("if-match", rev.as_str())], body).await;
+            assert_ne!(
                 (s, v["code"].as_str()),
                 (501, Some("not_implemented")),
                 "{op}: {v}"
             );
         }
-        assert_eq!(bench.rev().await, 1);
     }
 }
 

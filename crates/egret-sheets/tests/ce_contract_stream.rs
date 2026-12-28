@@ -240,8 +240,9 @@ async fn from_is_for_co_editing_only() {
         .starts_with("event: hello\nid: 1\ndata: {\"status\""));
     let from = format!("client={CLIENT}&from=1");
     assert_eq!(stream(&f, wb, &from).await, plain, "nothing to send after");
-    let (s, _) = stream(&f, wb, &format!("client={CLIENT}&from=x")).await;
-    assert_eq!(s, 400);
+    // With one editor at a time `from` is ignored, as the server before co-editing did.
+    let (s, bad) = stream(&f, wb, &format!("client={CLIENT}&from=x")).await;
+    assert_eq!((s, bad.as_str()), (plain.0, plain.1.as_str()));
 
     let (f, wb) = bench(true).await;
     let (s, hello) = stream(&f, wb, &format!("client={CLIENT}")).await;
@@ -250,6 +251,8 @@ async fn from_is_for_co_editing_only() {
     let (s, v) = stream(&f, wb, &from).await;
     assert_eq!(s, 501, "{v}");
     assert!(v.contains("not_implemented"), "{v}");
+    let (s, _) = stream(&f, wb, &format!("client={CLIENT}&from=x")).await;
+    assert_eq!(s, 400);
 }
 
 // ── cells/read ──────────────────────────────────────────────────────────────
