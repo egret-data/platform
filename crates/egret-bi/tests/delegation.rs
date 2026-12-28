@@ -288,7 +288,6 @@ async fn schema_browse_conn_spec_applies_delegation() {
 /// password and runs as the caller, as SQL Lab does. It must carry no JWT: an
 /// engine that takes only passwords refuses one, and the dataset answers 502.
 #[tokio::test]
-#[ignore = "open fault: BI ignores options.impersonate"]
 async fn impersonate_connection_runs_as_the_caller_without_a_token() {
     let Some(url) = egret_test_db::url().await else {
         eprintln!("skip: DATABASE_URL not set");
