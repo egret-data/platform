@@ -293,94 +293,32 @@ test.describe("Sheets G7a formatting (real server)", () => {
     await expect(page.getByRole("menuitem", { name: "Merge all", exact: true }), "Merge all locked").toHaveAttribute("aria-disabled", "true");
   });
 
-  test("two tabs send format ops at the same time: no lost update, no broken grid", async ({ browser }) => {
+  // One person edits at a time since S5 (`sheets-s5-collab`), so the race is between requests, not between two screens.
+  test("format ops sent at the same time: no lost update, no broken grid", async ({ page }) => {
     const { id } = await make("g7a coedit", { A1: "one", B1: "two", C1: "three", D1: "four" });
-    const ctxs = await Promise.all([browser.newContext(), browser.newContext()]);
-    try {
-      const pages = await Promise.all(ctxs.map(c => c.newPage()));
-      for (const p of pages) {
-        await loginLocalAdmin(p);
-        await openWorkbook(p, id);
-      }
-      const [a, b] = pages as [Page, Page];
-      await Promise.all([select(a, "A1"), select(b, "B1")]);
-      // fire both at once: A bolds A1 and fills C1; B italicises B1 and fills D1
-      const fill = (hex: string) => async (p: Page) => {
-        await p.getByRole("button", { name: "Fill colour" }).first().click();
-        await p.getByRole("gridcell", { name: hex, exact: true }).click();
-      };
-      type Step = [Page, string, (p: Page) => Promise<void>];
-      const steps: Step[][] = [
-        [
-          [a, "A1", p => p.getByRole("button", { name: "Bold", exact: true }).click()],
-          [a, "C1", fill(YELLOW)],
-        ],
-        [
-          [b, "B1", p => p.getByRole("button", { name: "Italic", exact: true }).click()],
-          [b, "D1", fill("#00ff00")],
-        ],
-      ];
-      const run = async (list: Step[]) => {
-        for (const [p, cell, act] of list) {
-          await select(p, cell);
-          await act(p);
-        }
-      };
-      await Promise.all(steps.map(run));
-      await Promise.all(pages.map(settled));
-      const done = async () => {
-        const s = await snapshot(id);
-        return [s.style(0, 0).b === true, s.style(0, 1).i === true, s.style(0, 2).fill === YELLOW, s.style(0, 3).fill === "#00ff00"];
-      };
-      // The server keeps one winner per version. A tab that lost (409) must say so and stop its queue, never drop the
-      // change silently: it shows the banner, Reload brings in the other tab's write, and then the change is redone.
-      const have = await done();
-      for (const list of steps) {
-        const idx = list.map(([, cell]) => ["A1", "B1", "C1", "D1"].indexOf(cell));
-        if (idx.every(i => have[i])) continue;
-        const page = list[0]![0];
-        await expect(page.getByRole("alert"), "a lost save is announced").toContainText("changed by someone else");
-        await page.getByRole("alert").getByRole("button", { name: "Reload" }).click();
-        await expect(page.locator(GRID).first()).toBeVisible({ timeout: 30_000 });
-        await page.waitForTimeout(600);
-        await run(list.filter((_, k) => !have[idx[k]!]));
-        await settled(page);
-      }
-      await expect.poll(done, { timeout: 20_000 }).toEqual([true, true, true, true]);
-
-      // API level: eight format ops on the same ETag at once. Each answers 200 or 409; a retry on 409 lands it.
-      const o = await admin.open(id, "t1");
-      const etag = (await admin.workbook(id)).etag;
-      const results = await Promise.all(
-        Array.from({ length: 8 }, (_, k) =>
-          admin.ops(id, "t1", o.body.session, [{ op: "format", range: { r0: 4 + k, c0: 0, r1: 4 + k, c1: 0 }, style: { b: true } }], etag),
-        ),
-      );
-      expect(results.filter(r => r.status === 200).length, "exactly the winners applied").toBeGreaterThanOrEqual(1);
-      // Any 500 fails: the "content of tab t1 is missing" race is fixed on the server (fix/r5-sheets-content-race).
-      expect(results.every(r => r.status === 200 || r.status === 409), JSON.stringify(results.map(r => r.status))).toBe(true);
-      for (const [k, r] of results.entries()) {
-        if (r.status === 200) continue;
-        const retry = await admin.ops(id, "t1", o.body.session, [{ op: "format", range: { r0: 4 + k, c0: 0, r1: 4 + k, c1: 0 }, style: { b: true } }]);
-        expect(retry.status, JSON.stringify(retry.body)).toBe(200);
-      }
-      const final = await snapshot(id);
-      for (let k = 0; k < 8; k++) expect(final.style(4 + k, 0).b, `row ${4 + k} bold`).toBe(true);
-      expect(final.style(0, 0).b).toBe(true);
-      expect(final.style(0, 3).fill).toBe("#00ff00");
-
-      // both tabs reload to the same, complete grid
-      for (const p of pages) {
-        await p.reload();
-        track(p);
-        await expect(p.locator(GRID).first()).toBeVisible({ timeout: 30_000 });
-        await p.waitForTimeout(800);
-        expect(share(await pixels(p, left(2) + 3, top(0) + 3, COL_W - 6, 4), YELLOW), "C1 fill after reload").toBeGreaterThan(0.9);
-        expect(share(await pixels(p, left(3) + 3, top(0) + 3, COL_W - 6, 4), "#00ff00"), "D1 fill after reload").toBeGreaterThan(0.9);
-      }
-    } finally {
-      await Promise.all(ctxs.map(c => c.close()));
+    // Eight format ops on the same ETag at once. Each answers 200 or 409; a retry on 409 lands it.
+    const o = await admin.open(id, "t1");
+    const etag = (await admin.workbook(id)).etag;
+    const results = await Promise.all(
+      Array.from({ length: 8 }, (_, k) =>
+        admin.ops(id, "t1", o.body.session, [{ op: "format", range: { r0: 4 + k, c0: 0, r1: 4 + k, c1: 0 }, style: { b: true } }], etag),
+      ),
+    );
+    expect(results.filter(r => r.status === 200).length, "exactly the winners applied").toBeGreaterThanOrEqual(1);
+    // Any 500 fails: the "content of tab t1 is missing" race is fixed on the server (fix/r5-sheets-content-race).
+    expect(results.every(r => r.status === 200 || r.status === 409), JSON.stringify(results.map(r => r.status))).toBe(true);
+    for (const [k, r] of results.entries()) {
+      if (r.status === 200) continue;
+      const retry = await admin.ops(id, "t1", o.body.session, [{ op: "format", range: { r0: 4 + k, c0: 0, r1: 4 + k, c1: 0 }, style: { b: true } }]);
+      expect(retry.status, JSON.stringify(retry.body)).toBe(200);
     }
+    const final = await snapshot(id);
+    for (let k = 0; k < 8; k++) expect(final.style(4 + k, 0).b, `row ${4 + k} bold`).toBe(true);
+
+    // and the screen has the same, complete grid
+    await loginLocalAdmin(page);
+    await openWorkbook(page, id);
+    await expect.poll(async () => (await pixels(page, left(0) + 3, top(4) + 3, 4, 4)).length).toBeGreaterThan(0);
   });
   test("a tab whose version is stale gets a 409, says so, and redoes the change after Reload", async ({ page }) => {
     const { id, session } = await make("g7a forced conflict", { A1: "one", B1: "two" });

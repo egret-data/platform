@@ -127,8 +127,13 @@ test.describe("Sheets S2 (real stack)", () => {
       const masked = await value(east, "=COUNTA(Orders[customer_email])");
       expect(masked).toEqual({ t: "e", v: "#VALUE!", m: "The column customer_email is masked for you" });
       // denied read on the table: the data is refused (lift.rs: #REF! + "You do not have access to <catalog.schema.table>")
-      const denied = await value(none, "=COUNT(Orders[id])");
-      expect(denied).toEqual({ t: "e", v: "#REF!", m: "You do not have access to demo_warehouse.sheets_e2e.orders" });
+      // They cannot make such a workbook themselves, so one is shared with them.
+      const id = await make(admin, "s2 lift denied", [dataTab([]), sheetTab("ts", "Calc")]);
+      const owned = await admin.open(id, "ts");
+      await admin.ops(id, "ts", owned.body.session, [{ op: "set", r: 0, c: 0, input: "=COUNT(Orders[id])" }]);
+      const seen = await none.open(id, "ts");
+      expect(seen.status, JSON.stringify(seen.body)).toBe(200);
+      expect(cellAt(seen.body.sheet.cells, 0, 0)?.v).toEqual({ t: "e", v: "#REF!", m: "You do not have access to demo_warehouse.sheets_e2e.orders" });
     } finally {
       await Promise.all([east.dispose(), west.dispose(), none.dispose()]);
     }

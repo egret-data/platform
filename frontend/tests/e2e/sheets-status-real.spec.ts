@@ -51,17 +51,20 @@ test.describe("Sheets status bar, go to row, Ctrl+Arrow (real stack)", () => {
     const { box } = await open(page);
     await page.mouse.click(box.x + GUTTER + 60, box.y + HEADER / 2, { button: "right" });
     await page.getByRole("menuitem", { name: "Sort Z → A" }).click();
-    await page.mouse.click(box.x + GUTTER + 40, box.y + HEADER + ROW + 10);
+    // "You are editing" comes with the sort and moves the grid down.
+    await expect(page.locator('[data-name="edit-bar"]')).toContainText("You are editing");
+    const now = (await page.locator('[data-name="sheet-grid"]').boundingBox())!;
+    await page.mouse.click(now.x + GUTTER + 40, now.y + HEADER + ROW + 10);
     const edge = page.waitForResponse((r) => r.url().endsWith("/edge") && r.status() === 200, { timeout: 120_000 });
     await page.keyboard.press("Control+ArrowDown");
     const { row } = (await (await edge).json()) as { row: number };
 
-    const count = await page.evaluate(async ([ws, wb]) => {
-      const tabs = await fetch(`/api/v1/ws/${ws}/sheets/${wb}`, { credentials: "include" }).then((r) => r.json());
-      const tab = tabs.doc.tabs[0].key as string;
-      const res = await fetch(`/api/v1/ws/${ws}/sheets/${wb}/tabs/${tab}/count`, { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: "{}" });
-      return (await res.json()).total as number;
-    }, [WS, WORKBOOK] as const);
+    const csrf = (await page.context().cookies()).find((c) => c.name.endsWith("egret_csrf"))?.value ?? "";
+    const at = `/api/v1/ws/${WS}/sheets/${WORKBOOK}`;
+    const sheet = (await (await page.request.get(at)).json()).doc.tabs[0];
+    // A filled sheet holds its table under the key the data tab had.
+    const res = await page.request.post(`${at}/tabs/${sheet.objects?.[0]?.id ?? sheet.key}/count`, { data: {}, headers: { "X-Egret-CSRF": csrf } });
+    const count = (await res.json()).total as number;
 
     expect(row).toBe(count - 1);
     await expect(cell(page, 0, count - 1)).toHaveAttribute("aria-selected", "true", { timeout: 60_000 });

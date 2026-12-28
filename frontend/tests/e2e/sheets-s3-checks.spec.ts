@@ -5,7 +5,7 @@ import { Api, ADMIN, USERS, S3_ENABLED, WS, DATABASE, S3_TABLE, tableSource, piv
 /**
  * S3 checks after the main sync (R5 S3 E2E re-run), against a REAL server and the demo Trino. Opt-in:
  * EGRET_E2E_SHEETS_S3=1 on a stack seeded with `deploy/demo/sheets-e2e/seed-s3.sh`.
- *   (A) the seed's chart tab t3 on the pivot t2 draws (ex-bug A: "This chart cannot be calculated.");
+ *   (A) the seed's chart t3 on the pivot t2 draws, saved as a tab of format 1 and shown as an object on its sheet (ex-bug A: "This chart cannot be calculated.");
  *   (B) count distinct past the engine's memory: the pivot tab and a chart tab show their fixed 422 sentence. Needs the
  *       10M-row table of `seed-10m-s3.sh` (its own engine `sheets-perf-s3`); skipped without it;
  *   (C) a dashboard tile seen by a viewer who may read the dashboard but not the workbook (O3): it draws, is titled
@@ -58,7 +58,7 @@ test.describe("Sheets S3 checks (real stack)", () => {
       const body = await run;
       expect(body.rows.length, "t3 returned rows").toBeGreaterThan(0);
       await expect(page.getByText("This chart cannot be calculated.")).toHaveCount(0);
-      await expect(page.getByTestId("chart-preview").locator('[aria-label^="Bar chart"]')).toBeVisible({ timeout: 30_000 });
+      await expect(page.locator('[data-object-id="t3"]').getByRole("img", { name: /^Bar chart/ })).toBeVisible({ timeout: 30_000 });
     } finally {
       await close();
     }
