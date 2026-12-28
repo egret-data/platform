@@ -11331,7 +11331,7 @@ async fn a_changed_deny_takes_its_copy_on_the_older_name_along() {
     )
     .await;
     assert_eq!(dry["compile"]["older_names"], want);
-    assert_eq!(denied_on(&f, "salary").await, [a.clone()]);
+    assert_eq!(denied_on(&f, "salary").await, std::slice::from_ref(&a));
 
     let out = done(&f, &token, "PATCH", &path, Some(change.clone())).await;
     assert_eq!(out["older_names"], want);
@@ -11530,7 +11530,7 @@ async fn removing_a_restriction_lists_what_stays_on_the_older_name() {
     let copy = deny_id_on(&f, "salary").await;
     let gone = done(&f, &token, "DELETE", &path, None).await;
     assert_eq!(gone["older_names"], kept(copy));
-    assert_eq!(denied_on(&f, "salary").await, [a.clone()]);
+    assert_eq!(denied_on(&f, "salary").await, std::slice::from_ref(&a));
     let gone = done(&f, &token, "DELETE", &format!("/perm/grants/{copy}"), None).await;
     assert!(gone.get("older_names").is_none(), "{gone}");
 
