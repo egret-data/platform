@@ -795,6 +795,21 @@ The shown sheet is always: the server's cells at `rev` R + my unanswered edits, 
 as today. **`off_is_byte_identical`** exists since T1a as `tests/ce_off_same.rs`: 108 answers, stream frames and audit entries
 recorded on the server before T1. T7 adds that no log row exists.
 
+## Changed while building T8
+
+| Was | Is | Why |
+|---|---|---|
+| `sheets.coedit = off`: "No log row is written"; migration `0316`: rows only while co-editing is on | `tab_delete` writes one `sheets.workbook_ops` row at the write's `rev` in both modes (`steps: [{"step": "tab", "deleted": {tab, index, active}}]`) and pins the deleted tab's content 24 h. T2/T7 read `deleted` as the sheet's definition | `tab_restore` sends only `key` and `seq` (frozen contract) and must work with one editor at a time and after 200 versions; versions coalesce and are pruned, so the deleted sheet's definition has nowhere else to outlive them |
+| No code given for a `tab_restore` `seq` not in the log, or a `tab_insert` `content` not stored for the workbook | `tab_restore` with a `seq` outside the 24 h log: 409 `version_too_old` (`details.current_rev`); `tab_insert` with a `content` ref not stored for this workbook: 400 `invalid_op` (not silently emptied as a PUT) | A missing record is the log gap of §"Together with the lease"; a foreign ref is refused, never turned into an empty tab |
+| Batches of sheet ops beside other ops | A request carrying a sheet op must carry sheet ops only; a mixed batch is 400 `invalid_op` "A sheet op must be sent alone" | T8 edits the document before the grid model; T3/T5's transform can lift this |
+| `tab_duplicate` carries only `from, key, name, ids` | The server copies today's frontend `duplicateTab`: unique table names (a filling table takes the sheet's name), a chart reading the copied sheet gets the new tab key, copied tables lose their conditional rules; `ids` names every object of `from` | Same stored document as a PUT; GET strips table rules, so a PUT copy never carries them |
+| `tab_rename` and active tab not said | `tab_rename` also renames a filling table; `tab_insert`, `tab_duplicate` and `chart_own_sheet` make the new tab active; `tab_delete` and `chart_move_back` move active like `removeTab`/`moveBack`; `tab_restore` restores active when the deleted sheet was active | Same stored document as PUT. C9 keeps the browser's own active tab; the stored document still moves like today |
+| `chart_move_back` names any `to_tab` | `to_tab` equal to the chart's own sheet is 400 `invalid_op` | The contract deletes the sheet it leaves; G5's same-sheet fallback needs its own op or decision |
+| `restoring_a_sheet_needs_its_sources`: "every table source as for a new table" | `tab_restore` probes every table source of the restored sheet (`probe_source`, not only sources new to the document) before validate/store; 403 `source_forbidden`; `tab_delete` and `tab_restore` answers carry no object, rule or filter | The caller's right can be gone since the delete, and the person who deleted it is checked again; a rule or filter never leaks in an answer |
+| "a restore writes `Reset`" | Version restore writes one `workbook_ops` row at the new `rev`, `steps: [{"step": "reset"}]`, in co-edit mode only | Same log without gaps; with `off` answers stay byte-identical |
+| `PUT` in co-edit mode refuses more than the name | Compared ignoring `active_tab` (C9); a name-only save keeps stored `active_tab` | Browsers differ in active tab; the stored document keeps the server's |
+| `tab_restore` undo and table rules | Restored tables keep their rules in the stored document from the delete record; every answer (success, 403, delete) has no rules, filters or objects | Undo keeps a table's rules for those who read its source; readers never see them in answers |
+
 ## Not verified in this plan
 
 - Recalculation was measured without tables, pivots and rules, on one sheet, on a busy machine. T11 measures again with them.
