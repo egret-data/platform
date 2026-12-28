@@ -18,7 +18,9 @@ use axum::routing::get;
 use axum::{Json, Router};
 use egret_auth::principal::Auth;
 use egret_metastore::Db;
-use egret_perm_compile::older_versions::{of_columns_via, OlderVersionColumn, OlderVersions};
+use egret_perm_compile::older_versions::{
+    of_columns_via, older_names_via, OlderVersionColumn, OlderVersions,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -166,24 +168,33 @@ impl CatalogTagRepo {
                 .map_err(crate::error::BiError::from)?;
         // An admin's assignment of a coordinate the lineage already derived
         // makes it a manual one (migration 0188), so no retag removes it.
-        sqlx::query(
-            "INSERT INTO catalog_tag_assignments \
+        //
+        // The names older versions of the table have for the column get it too,
+        // unless another column has such a name today.
+        let older = older_names_via(&mut tx, warehouse_id, schema, table, column)
+            .await
+            .map_err(crate::error::BiError::from)?;
+        let free = older.iter().flatten().filter(|(_, in_use)| !in_use);
+        for name in std::iter::once(column).chain(free.map(|(name, _)| name.as_str())) {
+            sqlx::query(
+                "INSERT INTO catalog_tag_assignments \
                  (tag_id, warehouse_id, schema_name, table_name, column_name, assigned_by) \
              VALUES ($1, $2, $3, $4, $5, $6) \
              ON CONFLICT (tag_id, warehouse_id, schema_name, table_name, column_name) \
              DO UPDATE SET from_lineage = false, assigned_by = EXCLUDED.assigned_by, \
                            assigned_at = now() \
              WHERE catalog_tag_assignments.from_lineage",
-        )
-        .bind(tag_id)
-        .bind(warehouse_id)
-        .bind(schema)
-        .bind(table)
-        .bind(column)
-        .bind(assigned_by)
-        .execute(&mut *tx)
-        .await
-        .map_err(crate::error::BiError::from)?;
+            )
+            .bind(tag_id)
+            .bind(warehouse_id)
+            .bind(schema)
+            .bind(table)
+            .bind(name)
+            .bind(assigned_by)
+            .execute(&mut *tx)
+            .await
+            .map_err(crate::error::BiError::from)?;
+        }
         reach
             .retag_bump_and_recompile(&mut tx)
             .await
@@ -198,9 +209,11 @@ impl CatalogTagRepo {
                 };
                 crate::error::BiError::from_assignment_check(e, &format!("this tag to {at}"))
             })?;
-        let notices = clearance_mask_notices(&mut tx, tag_id, warehouse_id, schema, table, column)
-            .await
-            .map_err(crate::error::BiError::from)?;
+        let mut notices =
+            clearance_mask_notices(&mut tx, tag_id, warehouse_id, schema, table, column)
+                .await
+                .map_err(crate::error::BiError::from)?;
+        notices.extend(older_name_notices(schema, table, column, older.as_deref()));
         tx.commit().await.map_err(crate::error::BiError::from)?;
         Ok(notices)
     }
@@ -324,10 +337,61 @@ impl CatalogTagRepo {
 /// Something an assignment that succeeded wants its author to know.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct AssignNotice {
-    /// Stable, for programs: `clearance_masks_pending_table` or `clearance_on_view`.
+    /// Stable, for programs: `clearance_masks_pending_table`, `clearance_on_view`,
+    /// `older_names_covered`, `older_name_in_use` or `older_names_unknown`.
     pub code: String,
     /// The sentence a person reads.
     pub message: String,
+}
+
+/// What a person should know of the older names of a column they classified
+/// ([`older_names_via`]; `None`: they could not be read).
+fn older_name_notices(
+    schema: &str,
+    table: &str,
+    column: &str,
+    older: Option<&[(String, bool)]>,
+) -> Vec<AssignNotice> {
+    let notice = |code: &str, message: String| AssignNotice {
+        code: code.to_string(),
+        message,
+    };
+    let Some(older) = older else {
+        return vec![notice(
+            "older_names_unknown",
+            format!(
+                "Attached. egret could not check whether older versions of {schema}.{table} have \
+                 {column} under another name."
+            ),
+        )];
+    };
+    let named = |used: bool| -> Vec<&str> {
+        let of = older.iter().filter(|(_, in_use)| *in_use == used);
+        of.map(|(name, _)| name.as_str()).collect()
+    };
+    let mut out = Vec::new();
+    let covered = named(false);
+    if !covered.is_empty() {
+        out.push(notice(
+            "older_names_covered",
+            format!(
+                "Also attached to {}: older versions of {schema}.{table} have this column under \
+                 that name.",
+                covered.join(", ")
+            ),
+        ));
+    }
+    for name in named(true) {
+        out.push(notice(
+            "older_name_in_use",
+            format!(
+                "Not attached to {name}: older versions of {schema}.{table} have this column \
+                 under that name, but another column has it today. Attach the classification to \
+                 {name} too, which restricts today's {name} as well, or expire those versions."
+            ),
+        ));
+    }
+    out
 }
 
 /// [`AssignNotice::code`] of KI-307's notice.
@@ -696,7 +760,7 @@ async fn require_warehouse_and_tag(
     params(("warehouse_id" = Uuid, Path, description = "Warehouse id")),
     request_body = ResourceTagBody,
     responses(
-        (status = 200, description = "Tag assigned to the catalog resource (idempotent). `notices` lists what the author should know about an assignment that succeeded: `clearance_masks_pending_table` when a whole-table classification with a clearance is attached to a table a StarRocks engine serves but the catalog does not have yet (unknown, a staged create): the select deny is compiled, the column NULL masks only once the table exists, so a view over it shows the values until then; `clearance_on_view` when the name is a view in the catalog: only the select deny on its name is compiled, never column masks, so the message points at classifying the table the view reads", body = AssignResourceTagResponse),
+        (status = 200, description = "Tag assigned to the catalog resource (idempotent). `notices` lists what the author should know about an assignment that succeeded: `clearance_masks_pending_table` when a whole-table classification with a clearance is attached to a table a StarRocks engine serves but the catalog does not have yet (unknown, a staged create): the select deny is compiled, the column NULL masks only once the table exists, so a view over it shows the values until then; `clearance_on_view` when the name is a view in the catalog: only the select deny on its name is compiled, never column masks, so the message points at classifying the table the view reads; `older_names_covered` and `older_name_in_use` when older versions of the table have the column under another name, which got the classification too or, being another column's today, did not; `older_names_unknown` when that could not be read", body = AssignResourceTagResponse),
         (status = 400, description = "The coordinate cannot be stored (an empty schema or table, or `*`/`?` in any level — see migration 0177), or the tag is being attached to a whole TABLE while a tag-addressed mask names it, which would make that table unreadable rather than masked (code `table_tag_mask_conflict`, with `tag`, `tagId`, `schema`, `table`, `mask`, `maskOrigin`; `warehouseId` is null)", body = egret_core::http::ErrorBody),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing catalog_registry:update permission", body = egret_core::http::ErrorBody),

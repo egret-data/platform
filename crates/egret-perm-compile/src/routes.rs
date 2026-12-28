@@ -361,6 +361,8 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         crate::older_versions::OlderVersions,
         crate::older_versions::OlderVersionColumn,
         crate::older_versions::OlderVersionReason,
+        crate::older_versions::OlderName,
+        crate::older_versions::OlderNameOutcome,
         crate::effect::EffectCatalog,
         crate::effect::EffectEngine,
         crate::effect::ExistingMask,
@@ -1292,6 +1294,11 @@ pub struct CompileResponse {
     /// row filter, a custom mask) names that are others there. Time travel to
     /// those versions is not restricted as today's data is.
     pub older_versions: crate::older_versions::OlderVersions,
+    /// A mask or a deny written on a column: the names older versions of the
+    /// table have for that column, and whether the restriction was put on each
+    /// too. Absent when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub older_names: Vec<crate::older_versions::OlderName>,
 }
 
 impl CompileResponse {
@@ -1333,14 +1340,26 @@ pub(crate) struct WriteOutcome {
     pub(crate) summaries: Vec<CompileSummary>,
     /// What the write stopped covering in older versions of its tables.
     pub(crate) older_versions: crate::older_versions::OlderVersions,
+    /// Older names of a column that was restricted.
+    pub(crate) older_names: Vec<crate::older_versions::OlderName>,
 }
 
 impl WriteOutcome {
     fn into_compile_response(self) -> (Uuid, CompileResponse) {
         let mut compile = CompileResponse::from_summaries(self.services, &self.summaries);
         compile.older_versions = self.older_versions;
+        compile.older_names = self.older_names;
         (self.id, compile)
     }
+}
+
+/// Whether a write that restricts a column restricts its older names too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OlderNames {
+    /// A person's write.
+    Restrict,
+    /// A migration: what it writes must equal what was there.
+    Leave,
 }
 
 /// Take `egret_auth::groups`' per-group membership lock for every non-`public`
@@ -1384,6 +1403,7 @@ pub(crate) async fn write_grant(
     id: Option<Uuid>,
     body: NewGrant,
     p: &egret_core::Principal,
+    names: OlderNames,
 ) -> Result<WriteOutcome, PermHttpError> {
     // The workspace containment, first thing and on the BODY's catalog, so a
     // confined caller is refused before this function reads or writes anything —
@@ -1597,7 +1617,10 @@ pub(crate) async fn write_grant(
     // DG #3: the governance event, on this transaction, after the row write and
     // before the recompile — a recompile that refuses the write (409) takes the
     // event with it, and `preview` rolls both back.
-    let older_versions = match &before {
+    let newly_denied = before
+        .as_ref()
+        .is_none_or(|b| b.effect != g.effect || b.scope != g.scope);
+    let mut older_versions = match &before {
         Some(b) if b.effect == egret_perm::Effect::Deny && b.scope.column.is_some() => {
             let still = (g.effect == egret_perm::Effect::Deny).then_some(&g.scope);
             crate::older_versions::of_scope_via(tx, &b.scope, still).await?
@@ -1623,13 +1646,55 @@ pub(crate) async fn write_grant(
         p,
     )
     .await?;
+    let newly = names == OlderNames::Restrict && newly_denied;
+    let row = crate::follow::PermRow::Grant(g);
+    let older_names =
+        restrict_older_names(tx, newly.then_some(&row), &mut older_versions, p).await?;
     let summaries = recompile_services_in_tx(tx, &services).await?;
     Ok(WriteOutcome {
         id,
         services,
         summaries,
         older_versions,
+        older_names,
     })
+}
+
+/// Put `row` on the older names of its column, record each rule or grant that
+/// makes, and take the names it covers out of `left` (what the same write
+/// stopped covering). See [`crate::older_versions::restrict_older_names_in_tx`].
+async fn restrict_older_names(
+    tx: &mut Transaction<'_, Postgres>,
+    row: Option<&crate::follow::PermRow>,
+    left: &mut crate::older_versions::OlderVersions,
+    p: &egret_core::Principal,
+) -> Result<Vec<crate::older_versions::OlderName>, PermHttpError> {
+    use egret_audit::governance::{action, resource};
+    let Some(row) = row else {
+        return Ok(Vec::new());
+    };
+    let (names, copies) = crate::older_versions::restrict_older_names_in_tx(tx, row).await?;
+    for (_, id) in &copies.grants {
+        if let Some(g) = get_grant_via(tx, *id).await? {
+            let after = crate::governance_events::grant_summary(tx, &g).await?;
+            let detail = crate::governance_events::before_after(None, Some(after));
+            let (a, r) = (action::GRANT_CREATE, resource::PERM_GRANT);
+            crate::governance_events::record(tx, a, r, id.to_string(), detail, p).await?;
+        }
+    }
+    for (_, id) in &copies.rules {
+        if let Some(r) = get_rule_via(tx, *id).await? {
+            let after = crate::governance_events::rule_summary(tx, &r).await?;
+            let detail = crate::governance_events::before_after(None, Some(after));
+            let (a, r) = (action::RULE_CREATE, resource::PERM_RULE);
+            crate::governance_events::record(tx, a, r, id.to_string(), detail, p).await?;
+        }
+    }
+    // Names come only with a restriction on a path.
+    if !names.is_empty() {
+        left.covered(row.scope(), &names);
+    }
+    Ok(names)
 }
 
 /// Refuse (409, code `table_change_held`) a grant or rule write that names a
@@ -1870,6 +1935,7 @@ pub(crate) async fn write_rule(
     id: Option<Uuid>,
     body: NewRule,
     p: &egret_core::Principal,
+    names: OlderNames,
 ) -> Result<WriteOutcome, PermHttpError> {
     // Same containment, same position and same reason as [`write_grant`]'s.
     confine_rule_selector(tx, p, &body.selector).await?;
@@ -2028,7 +2094,11 @@ pub(crate) async fn write_rule(
         },
     };
     let (id, before) = id;
-    let older_versions = crate::older_versions::of_rule_write_via(tx, before.as_ref(), &r).await?;
+    let newly_masked = before
+        .as_ref()
+        .is_none_or(|b| b.selector != r.selector || !matches!(b.kind, RuleKind::Mask { .. }));
+    let mut older_versions =
+        crate::older_versions::of_rule_write_via(tx, before.as_ref(), &r).await?;
     // DG #3: as in `write_grant`.
     let before = match before {
         Some(b) => Some(crate::governance_events::rule_summary(tx, &b).await?),
@@ -2049,12 +2119,17 @@ pub(crate) async fn write_rule(
         p,
     )
     .await?;
+    let newly = names == OlderNames::Restrict && newly_masked;
+    let row = crate::follow::PermRow::Rule(r);
+    let older_names =
+        restrict_older_names(tx, newly.then_some(&row), &mut older_versions, p).await?;
     let summaries = recompile_services_in_tx(tx, &services).await?;
     Ok(WriteOutcome {
         id,
         services,
         summaries,
         older_versions,
+        older_names,
     })
 }
 
@@ -2146,7 +2221,7 @@ async fn create_grant(
     // recompile — see `write_grant`, which is the same code the patch and
     // preview routes run.
     let mut tx = st.perm.pool().begin().await.map_err(PermHttpError::db)?;
-    let (id, compile) = write_grant(&mut tx, None, body, &p)
+    let (id, compile) = write_grant(&mut tx, None, body, &p, OlderNames::Restrict)
         .await?
         .into_compile_response();
     tx.commit().await.map_err(PermHttpError::db)?;
@@ -2197,7 +2272,7 @@ async fn patch_grant(
 ) -> Result<Json<CompileResponse>, PermHttpError> {
     egret_core::authz::require(&*st.pdp, &p, "policy:update").await?;
     let mut tx = st.perm.pool().begin().await.map_err(PermHttpError::db)?;
-    let (_, compile) = write_grant(&mut tx, Some(id), body, &p)
+    let (_, compile) = write_grant(&mut tx, Some(id), body, &p, OlderNames::Restrict)
         .await?
         .into_compile_response();
     tx.commit().await.map_err(PermHttpError::db)?;
@@ -2525,7 +2600,7 @@ async fn create_rule(
 ) -> Result<(axum::http::StatusCode, Json<CreatedResponse>), PermHttpError> {
     egret_core::authz::require(&*st.pdp, &p, "policy:update").await?;
     let mut tx = st.perm.pool().begin().await.map_err(PermHttpError::db)?;
-    let (id, compile) = write_rule(&mut tx, None, body, &p)
+    let (id, compile) = write_rule(&mut tx, None, body, &p, OlderNames::Restrict)
         .await?
         .into_compile_response();
     tx.commit().await.map_err(PermHttpError::db)?;
@@ -2573,7 +2648,7 @@ async fn patch_rule(
 ) -> Result<Json<CompileResponse>, PermHttpError> {
     egret_core::authz::require(&*st.pdp, &p, "policy:update").await?;
     let mut tx = st.perm.pool().begin().await.map_err(PermHttpError::db)?;
-    let (_, compile) = write_rule(&mut tx, Some(id), body, &p)
+    let (_, compile) = write_rule(&mut tx, Some(id), body, &p, OlderNames::Restrict)
         .await?
         .into_compile_response();
     tx.commit().await.map_err(PermHttpError::db)?;
@@ -2824,8 +2899,8 @@ async fn preview(
         _ => None,
     };
     let outcome = match (grant, rule) {
-        (Some(g), None) => write_grant(&mut tx, id, g, &p).await?,
-        (None, Some(r)) => write_rule(&mut tx, id, r, &p).await?,
+        (Some(g), None) => write_grant(&mut tx, id, g, &p, OlderNames::Restrict).await?,
+        (None, Some(r)) => write_rule(&mut tx, id, r, &p, OlderNames::Restrict).await?,
         _ => {
             return Err(PermHttpError::BadRequest(
                 "a preview must name exactly one of `grant` or `rule`".into(),

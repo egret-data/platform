@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.
  * OpenAPI spec version: 0.1.0
  */
+import type { OlderName } from './olderName';
 import type { OlderVersions } from './olderVersions';
 import type { SkipReport } from './skipReport';
 
@@ -32,4 +33,10 @@ export interface CompileResponse {
      * those versions is not restricted as today's data is.
      */
   older_versions: OlderVersions;
+  /**
+     * A mask or a deny written on a column: the names older versions of the
+     * table have for that column, and whether the restriction was put on each
+     * too. Absent when there are none.
+     */
+  older_names?: OlderName[];
 }

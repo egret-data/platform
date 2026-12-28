@@ -5745,6 +5745,66 @@ async fn older_names_get_their_classification_once() {
     assert_eq!(run().await.expect("third start").written, 0);
 }
 
+/// A server of an older version, running beside a new one after the list was
+/// made, moves a classification without leaving it on the old name: the next
+/// run finds the move. A column dropped after its rename counts too.
+#[tokio::test]
+async fn moves_of_an_older_server_and_dropped_columns_are_found() {
+    let Some(env) = env().await else { return };
+    env.create_table("orders", &[(1, "id"), (2, "email"), (3, "fax")])
+        .await;
+    env.write_snapshot("orders", 91, 0).await;
+    let raw = |id: i64, fields: &[(i64, &str)]| schema_commit(schema(id, fields));
+    for (id, fields) in [
+        (1, vec![(1, "id"), (2, "email"), (3, "telefax")]),
+        (2, vec![(1, "id"), (2, "email")]),
+    ] {
+        let (status, body) = env
+            .call_raw(
+                "POST",
+                "namespaces/sales/tables/orders",
+                Some(raw(id, &fields)),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let run = || egret_perm_compile::older_versions::backfill_older_names(&env.db.pool);
+    // Classified as `telefax`, which only a schema without a snapshot had.
+    let fax = env.classify_column("orders", "telefax").await;
+    env.recompile_all().await;
+    assert_eq!(run().await.expect("first").written, 1);
+    assert!(env.rows().await.contains(&row(fax, "orders", "fax")));
+
+    // The older server: `email` renamed, its row moved, the move recorded.
+    let (status, body) = env
+        .call_raw(
+            "POST",
+            "namespaces/sales/tables/orders",
+            Some(raw(3, &[(1, "id"), (2, "mail")])),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let pii = env.classify_column("orders", "mail").await;
+    env.recompile_all().await;
+    assert_eq!(run().await.expect("nothing recorded").written, 0);
+    sqlx::query(
+        "INSERT INTO audit.audit_log (kind, action, resource_type, resource_id, detail) \
+         VALUES ('mutation', 'tag:move', 'catalog', $1, $2)",
+    )
+    .bind(format!("{}:sales.orders", env.warehouse_id))
+    .bind(json!({
+        "before": {"schema": "sales", "table": "orders", "column": "email"},
+        "after": {"schema": "sales", "table": "orders", "column": "mail"},
+        "tags": [{"id": pii, "name": "x"}], "rows": 1, "kept": [], "source_kept": false,
+        "trigger": "iceberg_column_rename",
+    }))
+    .execute(&env.db.pool)
+    .await
+    .expect("event");
+    assert_eq!(run().await.expect("recorded").written, 1);
+    assert!(env.rows().await.contains(&row(pii, "orders", "email")));
+}
+
 // ── engines on OPA ──────────────────────────────────────────────────────────
 
 impl Env {

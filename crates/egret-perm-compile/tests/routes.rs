@@ -10955,19 +10955,24 @@ async fn a_mask_that_goes_names_what_it_covered_in_older_versions() {
     let moved = create("ov", Some("pay"));
     let dry = json!({"id": made["id"], "rule": moved});
     let dry = done(&f, &token, "POST", "/perm/preview", Some(dry)).await;
-    assert_eq!(
-        older_of(&dry["compile"]["older_versions"]),
-        vec![salary.clone()]
-    );
+    // The move leaves `salary`, which is an older name of `pay`: it gets the mask again.
+    let again = json!([{"column": "salary", "outcome": "covered"}]);
+    assert_eq!(older_of(&dry["compile"]["older_versions"]), vec![]);
+    assert_eq!(dry["compile"]["older_names"], again);
     // An edit that still masks the name leaves nothing open.
     let same = create("ov2", Some("salary"));
     let kept = done(&f, &token, "PATCH", &rule, Some(same)).await;
     assert_eq!(older_of(&kept["older_versions"]), vec![]);
     let patched = done(&f, &token, "PATCH", &rule, Some(moved)).await;
-    assert_eq!(older_of(&patched["older_versions"]), vec![salary.clone()]);
+    assert_eq!(older_of(&patched["older_versions"]), vec![]);
+    assert_eq!(patched["older_names"], again);
     // `pay` is in no kept snapshot.
     let gone = done(&f, &token, "DELETE", &rule, None).await;
     assert_eq!(older_of(&gone["older_versions"]), vec![]);
+    for (id, _) in masks_on(&f, "salary").await {
+        let gone = done(&f, &token, "DELETE", &format!("/perm/rules/{id}"), None).await;
+        assert_eq!(older_of(&gone["older_versions"]), vec![salary.clone()]);
+    }
 
     for (column, want) in [
         // The same column then and now: told, and told apart.
@@ -11101,4 +11106,128 @@ async fn a_catalog_that_cannot_be_asked_is_not_checked() {
         gone["older_versions"],
         json!({"checked": false, "total": 0, "columns": []})
     );
+}
+
+/// The masks on `sales.staff.{column}`: id and mask type.
+async fn masks_on(f: &Fixture, column: &str) -> Vec<(Uuid, String)> {
+    sqlx::query_as(
+        "SELECT id, mask_type FROM perm.rules \
+          WHERE catalog_id = $1 AND kind = 'mask' AND column_name = $2 ORDER BY name",
+    )
+    .bind(f.catalog_id)
+    .bind(column)
+    .fetch_all(&f.db.pool)
+    .await
+    .unwrap()
+}
+
+/// A restriction written after the rename reaches the older versions too, is
+/// recorded and compiled like any other, and is never written twice.
+#[tokio::test]
+async fn a_restriction_added_after_a_rename_covers_the_older_name() {
+    let Some(f) = setup().await else { return };
+    let token = admin_session(&f).await;
+    renamed_table(&f).await;
+    let covered = json!([{"column": "salary", "outcome": "covered"}]);
+
+    let body = mask_on(&f, &unique("late"), "staff", Some("PAY"));
+    let dry = done(
+        &f,
+        &token,
+        "POST",
+        "/perm/preview",
+        Some(json!({"rule": body})),
+    )
+    .await;
+    assert_eq!(dry["compile"]["older_names"], covered);
+    assert_eq!(
+        masks_on(&f, "salary").await,
+        vec![],
+        "a dry run writes nothing"
+    );
+    let made = done(&f, &token, "POST", "/perm/rules", Some(body.clone())).await;
+    assert_eq!(made["compile"]["older_names"], covered);
+    let copies = masks_on(&f, "salary").await;
+    assert_eq!(copies.len(), 1);
+    let compiled = f
+        .compiled_policy_body(&format!("{COMPILER_RULE_PREFIX}{}", copies[0].0))
+        .await;
+    assert!(compiled.to_string().contains("salary"), "{compiled}");
+    let recorded: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit.audit_log WHERE resource_id = $1 AND action = 'perm_rule:create'",
+    )
+    .bind(copies[0].0.to_string())
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(recorded, 1);
+    // An edit that changes no column writes nothing more.
+    let path = format!("/perm/rules/{}", made["id"].as_str().unwrap());
+    let same = done(&f, &token, "PATCH", &path, Some(body.clone())).await;
+    assert!(same.get("older_names").is_none(), "{same}");
+    assert_eq!(masks_on(&f, "salary").await, copies);
+    // Nor does it bring back one that was removed on purpose.
+    let on_salary = format!("/perm/rules/{}", copies[0].0);
+    done(&f, &token, "DELETE", &on_salary, None).await;
+    done(&f, &token, "PATCH", &path, Some(body)).await;
+    assert_eq!(masks_on(&f, "salary").await, vec![]);
+
+    // A deny is added to what is there; an allow opens nothing in older versions.
+    let user = known_user(&f, unique("late-user")).await;
+    for (effect, want) in [("deny", Some(&covered)), ("allow", None)] {
+        let grant = json!({
+            "effect": effect, "actions": ["read"],
+            "scope": {"catalog_id": f.catalog_id, "schema": "sales", "table": "staff", "column": "pay"},
+            "principals": {"include": [{"kind": "user", "ref": user}], "exclude": []},
+        });
+        let made = done(&f, &token, "POST", "/perm/grants", Some(grant)).await;
+        assert_eq!(made["compile"].get("older_names"), want, "{effect}");
+    }
+    let on_salary: Vec<String> = sqlx::query_scalar(
+        "SELECT effect::text FROM perm.grants WHERE catalog_id = $1 AND column_name = 'salary'",
+    )
+    .bind(f.catalog_id)
+    .fetch_all(&f.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(on_salary, ["deny"]);
+}
+
+/// An older name that cannot simply take the restriction is told, not touched.
+#[tokio::test]
+async fn an_older_name_in_use_or_with_another_mask_is_told() {
+    let Some(f) = setup().await else { return };
+    let token = admin_session(&f).await;
+    let (_, lk) = stub_catalog(&f).await;
+    let t = lakekeeper_stub::add_table(&f.db, lk, &["sales"], "staff", &["id", "a", "b"]).await;
+    lakekeeper_stub::add_snapshot(&f.db, lk, t, 1, 0).await;
+    // `a` and `b` swapped their names.
+    lakekeeper_stub::set_columns(&f.db, lk, t, 1, &["id", "b", "a"]).await;
+    let body = mask_on(&f, &unique("used"), "staff", Some("b"));
+    let made = done(&f, &token, "POST", "/perm/rules", Some(body)).await;
+    assert_eq!(
+        made["compile"]["older_names"],
+        json!([{"column": "a", "outcome": "in_use"}])
+    );
+    assert_eq!(
+        masks_on(&f, "a").await,
+        vec![],
+        "today's `a` stays readable"
+    );
+
+    let t2 = lakekeeper_stub::add_table(&f.db, lk, &["sales"], "teams", &["id", "x"]).await;
+    lakekeeper_stub::add_snapshot(&f.db, lk, t2, 2, 0).await;
+    lakekeeper_stub::set_columns(&f.db, lk, t2, 1, &["id", "y"]).await;
+    let mut hash = mask_on(&f, &unique("hash"), "teams", Some("x"));
+    hash["kind"]["mask_type"] = json!("MASK_HASH");
+    done(&f, &token, "POST", "/perm/rules", Some(hash)).await;
+    let body = mask_on(&f, &unique("null"), "teams", Some("y"));
+    let made = done(&f, &token, "POST", "/perm/rules", Some(body)).await;
+    assert_eq!(
+        made["compile"]["older_names"],
+        json!([{"column": "x", "outcome": "other_mask"}])
+    );
+    let on_x = masks_on(&f, "x").await;
+    assert_eq!(on_x.len(), 1);
+    assert_eq!(on_x[0].1, "MASK_HASH");
 }
