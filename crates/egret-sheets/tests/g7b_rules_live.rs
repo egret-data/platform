@@ -1,6 +1,6 @@
 //! G7b — a change of rules or alternating colours reaches the others who have the workbook open:
 //! the `rev` event of the live stream moves `doc_rev`, which makes a client open the tab again.
-//! The event tells nothing about the rule.
+//! The event tells nothing about the rule. So does a table or a pivot changed where it stands.
 
 mod common;
 mod g4_common;
@@ -142,4 +142,44 @@ async fn others_are_told_to_read_changed_rules_again() {
     let (v, _) = t.open(&t.f.viewer_tok, "data").await;
     assert_eq!(v["sheet"]["cond_formats"][0]["id"], "a", "{v}");
     assert_eq!(v["objects"][0]["cond_formats"][0]["when"]["op"], "lt");
+}
+
+#[tokio::test]
+async fn others_are_told_to_read_a_changed_table_or_pivot_again() {
+    let t = T::new(vec![], vec![]).await;
+    let add = json!([{ "op": "object_insert", "object": pivot("p1", 40, 10) }]);
+    t.ops(&t.f.owner_tok, "data", None, add).await.ok();
+    let mut s = Stream::open(&t, &t.f.viewer_tok).await;
+    let path = format!("/{}", t.wb);
+    let (_, wb) = t.f.call("GET", &path, &t.f.owner_tok, None).await;
+    let objects = wb["doc"]["tabs"][2]["objects"].as_array().unwrap();
+    let object = |id: &str| objects.iter().find(|o| o["id"] == id).unwrap().clone();
+    let (table, pivot) = (object("t1"), object("p1"));
+    let with = |of: &Value, key: &str, value: Value| {
+        let mut o = of.clone();
+        o[key] = value;
+        json!([{ "op": "object_update", "object": o }])
+    };
+    let part = json!([{ "part": "values", "style": { "b": true } }]);
+    for ops in [
+        with(
+            &table,
+            "sort",
+            json!([{ "column": "amount", "dir": "desc" }]),
+        ),
+        with(
+            &table,
+            "filters",
+            json!([{ "column": "amount", "op": "gt", "values": ["48151623"] }]),
+        ),
+        with(&table, "frozen", json!({ "columns": 1 })),
+        with(&pivot, "styles", part),
+    ] {
+        let (yes, inverse) = told(&t, &mut s, ops.clone()).await;
+        assert!(yes, "{ops}");
+        assert!(told(&t, &mut s, inverse).await.0, "undo of {ops}");
+    }
+    // The same table once more changes nothing.
+    let same = json!([{ "op": "object_update", "object": table }]);
+    assert!(!told(&t, &mut s, same).await.0, "nothing changed");
 }

@@ -70,7 +70,7 @@ pub fn fills_sheet(obj: &SheetObject) -> bool {
     )
 }
 
-fn meets(a: &CellRange, b: &CellRange) -> bool {
+pub(crate) fn meets(a: &CellRange, b: &CellRange) -> bool {
     a.r0 <= b.r1 && b.r0 <= a.r1 && a.c0 <= b.c1 && b.c0 <= a.c1
 }
 
