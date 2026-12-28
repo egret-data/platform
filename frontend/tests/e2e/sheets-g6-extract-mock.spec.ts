@@ -224,12 +224,19 @@ test.describe("Sheets G6 extract and explode (mock API)", () => {
     await expect.poll(() => ops(scene).at(-1)).toMatchObject({ op: "set", input: "on" });
   });
 
-  test("390 px: the workbook is for reading: no table menu, and the Data menu says why", async ({ page }) => {
+  test("390 px: the table menu has only the downloads, and the Data menu says why", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     const scene = await workbook(page);
-    await expect(page.getByRole("button", { name: "Actions for Orders" })).toHaveCount(0);
+    const tableMenu = async () => {
+      const menu = page.getByRole("menu");
+      await expect(menu).toBeVisible();
+      await expect(menu.getByRole("menuitem")).toHaveText(["Download as CSV", "Download as Excel (.xlsx)"]);
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("menu")).toHaveCount(0);
+    };
+    await expect(page.getByRole("button", { name: "Actions for Orders" })).toHaveCount(1);
     await page.locator('[data-name="table-caption"]').click({ button: "right", position: { x: 20, y: 8 } });
-    await expect(page.getByRole("menu")).toHaveCount(0);
+    await tableMenu();
     const data = page.getByRole("menuitem", { name: "Data", exact: true });
     await data.click();
     for (const name of ["Extract to cells…", "Explode table…"]) {
