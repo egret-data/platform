@@ -5,6 +5,7 @@ export function workbook(over: Partial<WorkbookSummary> = {}): WorkbookSummary {
     id: "w1",
     name: "Revenue 2026",
     folder_id: null,
+    bookmarked: false,
     created_by: "u-test",
     created_by_name: null,
     created_at: "2026-12-20T08:00:00Z",

@@ -11,6 +11,8 @@ pub const RESOURCE_TYPE: &str = "sheet";
 pub const CREATE: &str = "sheet.create";
 pub const UPDATE: &str = "sheet.update";
 pub const DUPLICATE: &str = "sheet.duplicate";
+/// A workbook moved into a folder, or back to Uncategorized (`folder_id: null`).
+pub const FOLDER: &str = "sheet.folder";
 pub const TRASH: &str = "sheet.trash";
 pub const RESTORE: &str = "sheet.restore";
 pub const DELETE: &str = "sheet.delete";

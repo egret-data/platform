@@ -14,6 +14,8 @@ export interface WorkbookSummary {
   name: string;
   /** @nullable */
   folder_id?: string | null;
+  /** Whether the CALLER has bookmarked this workbook. */
+  bookmarked: boolean;
   created_by: string;
   /**
      * The creator's display name (`users.name`), so a reader without

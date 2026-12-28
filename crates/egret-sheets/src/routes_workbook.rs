@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use egret_core::authz::{require, require_object, Decision, ObjectRef, Pdp, Resource, Subject};
 use egret_core::http::{ApiError, ErrorBody};
-use egret_core::{Error, WorkspaceContext};
+use egret_core::{Ack, Error, WorkspaceContext};
 use egret_workspace::context::WsContext;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -1233,6 +1233,21 @@ async fn check_folder(
     }
 }
 
+/// Whether the caller may write in a folder (a folder share or the workspace role cascades).
+async fn may_write_folder(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    folder_id: Uuid,
+) -> SheetsResult<bool> {
+    let obj = ObjectRef {
+        kind: "folder".into(),
+        id: folder_id,
+        folder_id: None,
+        workspace_id: ctx.workspace_id,
+    };
+    object_allowed(st, ctx, PERM_WRITE, obj).await
+}
+
 async fn require_owner_or_manage(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
@@ -1286,6 +1301,7 @@ pub(crate) async fn list_workbooks(
         store::list(
             &st.db,
             ctx.workspace_id,
+            ctx.principal.user_id,
             q.folder_id,
             q.q.as_deref(),
             q.trash,
@@ -1608,11 +1624,19 @@ pub(crate) async fn duplicate_workbook(
     })?;
     let name = validate_name(&body.0.name)?;
     source::require_sql_authoring(&*st.pdp, &ctx, &source.doc, None).await?;
-    // Same folder rule as create (existence, workspace, kind). The folder API has no per-folder
-    // write permission to check yet.
-    if let Some(fid) = source.folder_id {
-        check_folder(&st, &ctx, fid).await?;
-    }
+    // Same folder rule as create (existence, workspace, kind); the copy keeps the folder
+    // only when the caller may write there.
+    let folder_id = match source.folder_id {
+        Some(fid) => {
+            check_folder(&st, &ctx, fid).await?;
+            if may_write_folder(&st, &ctx, fid).await? {
+                Some(fid)
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
     let caps = doc_caps(&st, &limits);
     let copy = match store::duplicate(
         &st.db,
@@ -1620,6 +1644,7 @@ pub(crate) async fn duplicate_workbook(
         ctx.principal.user_id,
         id,
         &name,
+        folder_id,
         &caps,
     )
     .await?
@@ -1637,6 +1662,114 @@ pub(crate) async fn duplicate_workbook(
         json!({ "from": source.id }),
     );
     Ok((StatusCode::CREATED, Json(sent(copy))))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/ws/{ws}/sheets/{id}/folder",
+    summary = "Move a workbook to a folder",
+    description = "Moves the workbook into a sheet folder of this workspace, or back to Uncategorized with `folder_id: null`. Changes no document, history version, rev or edit lease.",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("id" = Uuid, Path, description = "Workbook id"),
+    ),
+    request_body = WorkbookSetFolder,
+    responses(
+        (status = 200, description = "Workbook moved to folder", body = Ack),
+        (status = 400, description = "`invalid_input`: `folder_id` is not a UUID", body = ErrorBody),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Not the owner, or missing sheet:manage", body = ErrorBody),
+        (status = 404, description = "No such workbook, or the folder is not a sheet folder of this workspace", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn set_folder(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> SheetsResult<Json<Ack>> {
+    let (obj, wb) = resolve(&st, &ctx, id).await?;
+    require_object(&*st.pdp, &ctx, PERM_WRITE, obj).await?;
+    require_owner_or_manage(&st, &ctx, &wb).await?;
+    let raw = read_json(body)?;
+    let folder_id = parse_folder_id(&raw)?;
+    if let Some(fid) = folder_id {
+        check_folder(&st, &ctx, fid).await?;
+    }
+    let old_folder_id = wb.folder_id;
+    if !store::set_folder(&st.db, ctx.workspace_id, id, folder_id).await? {
+        return Err(Error::NotFound("sheet".into()).into());
+    }
+    audit::emit(
+        &st.audit,
+        &ctx,
+        audit::FOLDER,
+        wb.id,
+        wb.version,
+        json!({ "folder_id": folder_id, "old_folder_id": old_folder_id }),
+    );
+    Ok(Json(Ack::ok()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/ws/{ws}/sheets/{id}/bookmark",
+    summary = "Bookmark a workbook",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("id" = Uuid, Path, description = "Workbook id"),
+    ),
+    responses(
+        (status = 200, description = "Workbook bookmarked for the caller", body = Ack),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "No read access to this workbook", body = ErrorBody),
+        (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn bookmark_add(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
+) -> SheetsResult<Json<Ack>> {
+    let (obj, _) = resolve(&st, &ctx, id).await?;
+    require_object(&*st.pdp, &ctx, PERM_READ, obj).await?;
+    store::add_bookmark(&st.db, ctx.principal.user_id, id).await?;
+    Ok(Json(Ack::ok()))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/ws/{ws}/sheets/{id}/bookmark",
+    summary = "Remove a workbook bookmark",
+    tag = "sheets",
+    params(
+        ("ws" = String, Path, description = "Workspace id or slug"),
+        ("id" = Uuid, Path, description = "Workbook id"),
+    ),
+    responses(
+        (status = 200, description = "Workbook bookmark removed for the caller", body = Ack),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "No read access to this workbook", body = ErrorBody),
+        (status = 404, description = "No such workbook in this workspace", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn bookmark_remove(
+    State(st): State<SheetsApiState>,
+    WsContext(ctx): WsContext,
+    Path((_workspace, id)): Path<(String, Uuid)>,
+) -> SheetsResult<Json<Ack>> {
+    let (obj, _) = resolve(&st, &ctx, id).await?;
+    require_object(&*st.pdp, &ctx, PERM_READ, obj).await?;
+    store::remove_bookmark(&st.db, ctx.principal.user_id, id).await?;
+    Ok(Json(Ack::ok()))
 }
 
 #[utoipa::path(

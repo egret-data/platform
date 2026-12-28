@@ -45,11 +45,12 @@ const TRASHED = [workbook({ id: "w9", name: "Old export", deleted_at: "2026-12-2
 
 function defaultReply(path: string, init?: RequestInit): unknown {
   const method = init?.method ?? "GET";
+  if (method === "GET" && path.includes("/folders/")) return [];
   if (path.includes("/databases")) return [{ id: "db1", name: "Warehouse" }];
   if (path.includes("/datasets")) return [{ id: "ds1", name: "Orders", database_id: "db1" }];
   if (path.includes("/sqllab/queries")) return [{ id: "q1", name: "Top customers", database_id: "db1", sql: "select 1" }];
   if (method === "POST" && /\/sheets$/.test(path.split("?")[0])) return workbook({ id: "new1", name: "x" });
-  if (method === "GET" && path.includes("/sheets")) return { items: path.includes("trash=true") ? TRASHED : LIVE };
+  if (method === "GET" && path.includes("/sheets") && !path.includes("/folders/")) return { items: path.includes("trash=true") ? TRASHED : LIVE };
   return undefined;
 }
 
@@ -177,7 +178,7 @@ describe("Trash toolbar button (sheet:write or sheet:manage)", () => {
     h.perms = new Set(["sheet:read"]);
     h.userId = "u-me";
     h.reply = (path, init) =>
-      (init?.method ?? "GET") === "GET" && path.includes("/sheets")
+      (init?.method ?? "GET") === "GET" && path.includes("/sheets") && !path.includes("/folders/")
         ? { items: path.includes("trash=true")
             ? [workbook({ id: "w8", name: "Mine", created_by: "u-me", deleted_at: "2026-12-21T10:00:00Z" })]
             : [workbook({ created_by: "u-me" })] }
@@ -201,7 +202,7 @@ describe("Trash toolbar button (sheet:write or sheet:manage)", () => {
   it("a ws_editor non-owner sees no Trash and no per-item Move to Trash; the owner sees Move to Trash", async () => {
     h.perms = new Set(["sheet:read", "sheet:write"]);
     h.reply = (path, init) =>
-      (init?.method ?? "GET") === "GET" && path.includes("/sheets") && !path.includes("trash=true")
+      (init?.method ?? "GET") === "GET" && path.includes("/sheets") && !path.includes("/folders/") && !path.includes("trash=true")
         ? { items: [workbook({ created_by: "u-other" })] }
         : defaultReply(path, init);
     h.userId = "u-me";
@@ -222,7 +223,7 @@ describe("Trash toolbar button (sheet:write or sheet:manage)", () => {
 
 describe("Owner column", () => {
   const listReply = (items: unknown[]) => (path: string, init?: RequestInit) =>
-    (init?.method ?? "GET") === "GET" && path.includes("/sheets") && !path.includes("trash=true")
+    (init?.method ?? "GET") === "GET" && path.includes("/sheets") && !path.includes("/folders/") && !path.includes("trash=true")
       ? { items }
       : defaultReply(path, init);
 
@@ -278,7 +279,7 @@ describe("Move to Trash permission (owner or sheet:manage, spec §5 API table)",
   // Revenue 2026 is u-me's own workbook; Churn cohort belongs to someone else.
   beforeEach(() => {
     h.reply = (path, init) =>
-      (init?.method ?? "GET") === "GET" && path.includes("/sheets") && !path.includes("trash=true")
+      (init?.method ?? "GET") === "GET" && path.includes("/sheets") && !path.includes("/folders/") && !path.includes("trash=true")
         ? { items: [workbook({ created_by: "u-me" }), workbook({ id: "w2", name: "Churn cohort", created_by: "u-other" })] }
         : defaultReply(path, init);
   });
@@ -394,6 +395,7 @@ describe("New workbook (OpenSourceDialog)", () => {
   }
   const createBody = () => posts().find((c) => /\/sheets$/.test(c.path))!.body as {
     name: string;
+    folder_id?: string | null;
     doc: { schema: number; active_tab: string; tabs: { key: string; name: string; kind: string; source: unknown }[] };
   };
 
@@ -475,6 +477,25 @@ describe("New workbook (OpenSourceDialog)", () => {
     expect(dlg.getByLabelText("Catalog")).toHaveValue("ice");
     expect(dlg.getByLabelText("Schema")).toHaveValue("sales");
     expect(dlg.getByLabelText("Table")).toHaveValue("orders");
+  });
+
+  it("creates the workbook inside the folder a File → New workbook link names", async () => {
+    renderPage("/explore/eng/sheets?new=1&folder=f1");
+    const dlg = within(await screen.findByRole("dialog"));
+    await userEvent.click(dlg.getByRole("tab", { name: "Dataset" }));
+    await pick("Dataset", "Orders");
+    await userEvent.click(dlg.getByRole("button", { name: "Create" }));
+    await screen.findByText("workbook screen");
+    expect(createBody().folder_id).toBe("f1");
+  });
+
+  it("sends no folder when the dialog was not opened from a folder", async () => {
+    const dlg = within(await openDialog());
+    await userEvent.click(dlg.getByRole("tab", { name: "Dataset" }));
+    await pick("Dataset", "Orders");
+    await userEvent.click(dlg.getByRole("button", { name: "Create" }));
+    await screen.findByText("workbook screen");
+    expect(createBody().folder_id).toBeUndefined();
   });
 });
 

@@ -1612,6 +1612,7 @@ export * from './workbookDashboards';
 export * from './workbookDoc';
 export * from './workbookDuplicate';
 export * from './workbookList';
+export * from './workbookSetFolder';
 export * from './workbookSummary';
 export * from './workbookUpdate';
 export * from './workflowAggregateFlowMetricParams';

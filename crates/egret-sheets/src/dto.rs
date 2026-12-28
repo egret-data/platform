@@ -63,6 +63,8 @@ pub struct WorkbookSummary {
     pub id: Uuid,
     pub name: String,
     pub folder_id: Option<Uuid>,
+    /// Whether the CALLER has bookmarked this workbook.
+    pub bookmarked: bool,
     pub created_by: Uuid,
     /// The creator's display name (`users.name`), so a reader without
     /// `workspace:manage_members` can show an owner. `null` when the creator
@@ -282,6 +284,12 @@ pub struct WorkbookUpdate {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct WorkbookDuplicate {
     pub name: String,
+}
+
+/// Move a workbook into a folder, or back to Uncategorized with `folder_id: null`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WorkbookSetFolder {
+    pub folder_id: Option<Uuid>,
 }
 
 /// One entry of the version history (GET `…/versions`).
