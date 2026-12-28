@@ -228,7 +228,8 @@ test("two people at once, one with the tab they had open before the upgrade: bot
   const w = await made("two");
   const a = await visit(browser, "all", w.id, "old", "old");
   await show(a.page, "Notes");
-  // The previous release takes control with a click on a tab.
+  // Looking takes no control: the same text typed again does, and leaves the workbook as it was.
+  await type(a.page, "A3", "Typed");
   await a.page.getByRole("button", { name: "Done editing" }).click();
   await expect(a.page.getByRole("button", { name: "Done editing" })).toHaveCount(0);
   a.moveTo("new");

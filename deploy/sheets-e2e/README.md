@@ -96,7 +96,8 @@ makes its own workbook, or only reads the one above.
 `deploy/sheets-e2e/upgrade.sh` runs `sheets-schema2-upgrade-real.spec.ts`: a workbook the previous release made, met by a viewer, an
 editor, two people, a tab from before, a dashboard tile, a schedule, an export and a restored version, on the previous release, the new
 server and a new server set back to 1, over one database. It needs a binary and a `frontend/dist` of the previous release; the
-head of the script says how to name them.
+head of the script says how to name them. When the new release added migrations, also set `SHEETS_E2E_OLD_SCHEMA` to the previous
+release's last one: an old program does not start on a newer database, so this stands for a replica that was up before the upgrade.
 
 ## The older specs
 
