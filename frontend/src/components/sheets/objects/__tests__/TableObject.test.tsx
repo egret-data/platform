@@ -12,7 +12,7 @@ import { sheetDoc } from "../../grid/__tests__/fakeObjectsServer";
 import { TableObject, type TableHandle, type TableObjectProps } from "../TableObject";
 
 /** The grid's props as the table hands them over; the grid itself is the real one. */
-const grids = vi.hoisted(() => ({ last: new Map<string, Record<string, unknown>>() }));
+const grids = vi.hoisted(() => ({ last: new Map<string, Record<string, unknown>>(), visible: [] as number[] }));
 vi.mock("@glide-grid", async load => {
   const real = await load<typeof import("@glide-grid")>();
   const { createElement, forwardRef } = await import("react");
@@ -21,7 +21,12 @@ vi.mock("@glide-grid", async load => {
     DataEditor: forwardRef((props: Record<string, unknown>, ref) => {
       grids.last.set((props.columns as { id: string }[]).map(c => c.id).join(), props);
       grids.last.set("last", props);
-      return createElement(real.DataEditor as never, { ...props, ref } as never);
+      const heard = props.onVisibleRegionChanged as ((range: { y: number }, ...rest: unknown[]) => void) | undefined;
+      const onVisibleRegionChanged = (range: { y: number }, ...rest: unknown[]) => {
+        grids.visible.push(range.y);
+        heard?.(range, ...rest);
+      };
+      return createElement(real.DataEditor as never, { ...props, onVisibleRegionChanged, ref } as never);
     }),
   };
 });
@@ -44,6 +49,7 @@ beforeEach(() => {
   server = new FakeSheetsServer();
   server.installFetch(vi.stubGlobal);
   grids.last.clear();
+  grids.visible.length = 0;
   vi.stubGlobal("ResizeObserver", class {
     constructor(private readonly cb: ResizeObserverCallback) {}
     observe(target: Element) {
@@ -482,6 +488,222 @@ describe("TableObject: control, focus and zoom", () => {
     await loaded();
     act(() => ref.current!.scrollToRow(5_000_000));
     await waitFor(() => expect(sent("window").some(r => { const b = r.body as { offset: number; limit: number }; return b.offset <= 5_000_000 && b.offset + b.limit > 5_000_000; })).toBe(true));
+  });
+
+  it("a jump to a row before the first answer is kept, and the grid goes there once the rows are known", async () => {
+    server.total = 12_000_000;
+    const ref = createRef<TableHandle>();
+    const windows: (() => void)[] = [];
+    const counts: (() => void)[] = [];
+    server.windowReplyDelay = () => new Promise<void>(resolve => windows.push(resolve));
+    server.countReplyDelay = () => new Promise<void>(resolve => counts.push(resolve));
+    mount({ handleRef: ref });
+    await loaded();
+    act(() => ref.current!.scrollToRow(5_000_000));
+    const covers = (row: number) => sent("window").some(r => { const b = r.body as { offset: number; limit: number }; return b.offset <= row && b.offset + b.limit > row; });
+    await waitFor(() => expect(covers(5_000_000)).toBe(true));
+    expect(ref.current!.view().firstRow).toBeGreaterThan(4_990_000);
+    expect(grids.visible.some(y => y > 4_990_000)).toBe(false);
+    // Once the replies name the total, the grid can scroll that far; the jump is not taken away.
+    server.windowReplyDelay = null;
+    server.countReplyDelay = null;
+    await act(async () => { counts.splice(0).forEach(resolve => resolve()); windows.splice(0).forEach(resolve => resolve()); });
+    await waitFor(() => expect(grid().rows).toBe(12_000_000));
+    await waitFor(() => expect(grids.visible.some(y => y > 4_990_000)).toBe(true));
+    expect(covers(5_000_000)).toBe(true);
+  });
+
+  it("a jump past the total goes to the last row when the count answers, and the table stays readable", async () => {
+    server.total = 100;
+    const ref = createRef<TableHandle>();
+    const windows: (() => void)[] = [];
+    const counts: (() => void)[] = [];
+    server.windowReplyDelay = () => new Promise<void>(resolve => windows.push(resolve));
+    server.countReplyDelay = () => new Promise<void>(resolve => counts.push(resolve));
+    mount({ handleRef: ref });
+    await loaded();
+    act(() => ref.current!.scrollToRow(5_000_000));
+    const covers = (row: number) => sent("window").some(r => { const b = r.body as { offset: number; limit: number }; return b.offset <= row && b.offset + b.limit > row; });
+    await waitFor(() => expect(covers(5_000_000)).toBe(true));
+    server.windowReplyDelay = null;
+    server.countReplyDelay = null;
+    await act(async () => { counts.splice(0).forEach(resolve => resolve()); windows.splice(0).forEach(resolve => resolve()); });
+    await waitFor(() => expect(grid().rows).toBe(100));
+    // The grid is sent to the last row, and the table is no longer locked: the next visible region is heard.
+    await waitFor(() => expect(grids.visible.some(y => y >= 90 && y <= 99)).toBe(true));
+    await act(async () => grid().onVisibleRegionChanged({ x: 0, y: 40, width: 3, height: 10 }));
+    expect(ref.current!.view().firstRow).toBe(40);
+  });
+
+  it("a jump on a table whose count is 0 is released and does not lock the table", async () => {
+    server.total = 0;
+    const ref = createRef<TableHandle>();
+    const windows: (() => void)[] = [];
+    const counts: (() => void)[] = [];
+    server.windowReplyDelay = () => new Promise<void>(resolve => windows.push(resolve));
+    server.countReplyDelay = () => new Promise<void>(resolve => counts.push(resolve));
+    mount({ handleRef: ref });
+    await loaded();
+    act(() => ref.current!.scrollToRow(5_000_000));
+    server.windowReplyDelay = null;
+    server.countReplyDelay = null;
+    await act(async () => { counts.splice(0).forEach(resolve => resolve()); windows.splice(0).forEach(resolve => resolve()); });
+    await waitFor(() => expect(grid().rows).toBe(0));
+    await act(async () => grid().onVisibleRegionChanged({ x: 0, y: 0, width: 3, height: 10 }));
+    expect(ref.current!.view().firstRow).toBe(0);
+    expect(grids.visible.some(y => y > 0)).toBe(false);
+  });
+
+  it("a jump is released when the row count fails", async () => {
+    server.total = null;
+    server.trueTotal = 5_000;
+    server.onCount = () => ({ status: 500, body: { error: "no", code: "x" } });
+    server.windowReplyDelay = () => new Promise(() => {});
+    const counts: (() => void)[] = [];
+    server.countReplyDelay = () => new Promise<void>(resolve => counts.push(resolve));
+    const ref = createRef<TableHandle>();
+    mount({ handleRef: ref });
+    await loaded();
+    act(() => ref.current!.scrollToRow(5_000_000));
+    expect(ref.current!.view().firstRow).toBeGreaterThan(4_990_000);
+    server.countReplyDelay = null;
+    await act(async () => counts.splice(0).forEach(resolve => resolve()));
+    await waitFor(() => expect(count()).toBe("row count unavailable"));
+    await act(async () => grid().onVisibleRegionChanged({ x: 0, y: 700, width: 3, height: 10 }));
+    expect(ref.current!.view().firstRow).toBe(700);
+    expect(grids.visible.some(y => y > 4_990_000)).toBe(false);
+  });
+
+  it("a jump asked after the row count already failed is not kept either", async () => {
+    server.total = null;
+    server.trueTotal = 5_000;
+    server.onCount = () => ({ status: 500, body: { error: "no", code: "x" } });
+    server.windowReplyDelay = () => new Promise(() => {});
+    const ref = createRef<TableHandle>();
+    mount({ handleRef: ref });
+    await waitFor(() => expect(count()).toBe("row count unavailable"));
+    await loaded();
+    act(() => ref.current!.scrollToRow(5_000_000));
+    await act(async () => grid().onVisibleRegionChanged({ x: 0, y: 700, width: 3, height: 10 }));
+    expect(ref.current!.view().firstRow).toBe(700);
+    expect(grids.visible.some(y => y > 4_990_000)).toBe(false);
+  });
+
+  it("a jump is released when the row count never answers", async () => {
+    vi.useFakeTimers();
+    server.total = null;
+    server.trueTotal = 5_000;
+    server.countReplyDelay = () => new Promise(() => {});
+    server.windowReplyDelay = () => new Promise(() => {});
+    const ref = createRef<TableHandle>();
+    mount({ handleRef: ref });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(20)));
+    act(() => ref.current!.scrollToRow(5_000_000));
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    expect(sent("window").some(r => { const b = r.body as { offset: number; limit: number }; return b.offset <= 5_000_000 && b.offset + b.limit > 5_000_000; })).toBe(true);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
+    expect(count()).toBe("row count unavailable");
+    await act(async () => grid().onVisibleRegionChanged({ x: 0, y: 700, width: 3, height: 10 }));
+    expect(ref.current!.view().firstRow).toBe(700);
+  });
+
+  it.each([
+    ["wheel", () => fireEvent.wheel(document.querySelector("[data-name='table-object']")!)],
+    ["scrollbar", () => {
+      const scroller = document.querySelector<HTMLElement>("[data-name='table-object'] .dvn-scroller");
+      expect(scroller).not.toBeNull();
+      fireEvent.pointerDown(scroller!);
+    }],
+    ["keys", () => fireEvent.keyDown(document.querySelector("[data-name='table-object']")!, { key: "ArrowDown" })],
+    ["touch", () => fireEvent.touchStart(document.querySelector("[data-name='table-object']")!)],
+  ])("a person's scroll by %s drops a waiting jump", async (_how, scroll) => {
+    server.total = 12_000_000;
+    const ref = createRef<TableHandle>();
+    const windows: (() => void)[] = [];
+    const counts: (() => void)[] = [];
+    server.windowReplyDelay = () => new Promise<void>(resolve => windows.push(resolve));
+    server.countReplyDelay = () => new Promise<void>(resolve => counts.push(resolve));
+    mount({ handleRef: ref });
+    await loaded();
+    act(() => ref.current!.scrollToRow(5_000_000));
+    const covers = (row: number) => sent("window").some(r => { const b = r.body as { offset: number; limit: number }; return b.offset <= row && b.offset + b.limit > row; });
+    await waitFor(() => expect(covers(5_000_000)).toBe(true));
+    expect(ref.current!.view().firstRow).toBeGreaterThan(4_990_000);
+    scroll();
+    await act(async () => grid().onVisibleRegionChanged({ x: 0, y: 700, width: 3, height: 10 }));
+    expect(ref.current!.view().firstRow).toBe(700);
+    server.windowReplyDelay = null;
+    server.countReplyDelay = null;
+    await act(async () => { counts.splice(0).forEach(resolve => resolve()); windows.splice(0).forEach(resolve => resolve()); });
+    await waitFor(() => expect(grid().rows).toBe(12_000_000));
+    expect(ref.current!.view().firstRow).toBe(700);
+    expect(grids.visible.some(y => y > 4_990_000)).toBe(false);
+    expect(covers(700)).toBe(true);
+  });
+
+  it("a source change drops a waiting jump", async () => {
+    server.total = 12_000_000;
+    const ref = createRef<TableHandle>();
+    const windows: (() => void)[] = [];
+    const counts: (() => void)[] = [];
+    server.windowReplyDelay = () => new Promise<void>(resolve => windows.push(resolve));
+    server.countReplyDelay = () => new Promise<void>(resolve => counts.push(resolve));
+    const view = mount({ handleRef: ref, table: table() });
+    await loaded();
+    act(() => ref.current!.scrollToRow(5_000_000));
+    const covers = (row: number) => sent("window").some(r => { const b = r.body as { offset: number; limit: number }; return b.offset <= row && b.offset + b.limit > row; });
+    await waitFor(() => expect(covers(5_000_000)).toBe(true));
+    view.update({ table: table({ sort: [{ column: "order_id", dir: "desc" }] }) });
+    await waitFor(() => expect(sent("open")).toHaveLength(2));
+    const session = (r: { body?: unknown }) => (r.body as { session?: string }).session;
+    await waitFor(() => expect(sent("window").some(r => session(r) === "s2")).toBe(true));
+    await waitFor(() => expect(sent("count").some(r => session(r) === "s2")).toBe(true));
+    server.windowReplyDelay = null;
+    server.countReplyDelay = null;
+    await act(async () => { counts.splice(0).forEach(resolve => resolve()); windows.splice(0).forEach(resolve => resolve()); });
+    await waitFor(() => expect(grid().rows).toBe(12_000_000));
+    expect(grids.visible.some(y => y > 4_990_000)).toBe(false);
+    await act(async () => grid().onVisibleRegionChanged({ x: 0, y: 50, width: 3, height: 10 }));
+    expect(ref.current!.view().firstRow).toBe(50);
+  });
+
+  it("a new jump asked after a source change is kept and moves the new table", async () => {
+    server.total = 12_000_000;
+    const ref = createRef<TableHandle>();
+    const windows: (() => void)[] = [];
+    const counts: (() => void)[] = [];
+    server.windowReplyDelay = () => new Promise<void>(resolve => windows.push(resolve));
+    server.countReplyDelay = () => new Promise<void>(resolve => counts.push(resolve));
+    const view = mount({ handleRef: ref, table: table() });
+    await loaded();
+    act(() => ref.current!.scrollToRow(5_000_000));
+    await waitFor(() => expect(sent("window").some(r => { const b = r.body as { offset: number; limit: number }; return b.offset <= 5_000_000 && b.offset + b.limit > 5_000_000; })).toBe(true));
+    view.update({ table: table({ sort: [{ column: "order_id", dir: "desc" }] }) });
+    await waitFor(() => expect(sent("open")).toHaveLength(2));
+    const session = (r: { body?: unknown }) => (r.body as { session?: string }).session;
+    await waitFor(() => expect(sent("window").some(r => session(r) === "s2")).toBe(true));
+    await waitFor(() => expect(sent("count").some(r => session(r) === "s2")).toBe(true));
+    act(() => ref.current!.scrollToRow(4_000_000));
+    server.windowReplyDelay = null;
+    server.countReplyDelay = null;
+    await act(async () => { counts.splice(0).forEach(resolve => resolve()); windows.splice(0).forEach(resolve => resolve()); });
+    await waitFor(() => expect(grid().rows).toBe(12_000_000));
+    await waitFor(() => expect(grids.visible.some(y => y > 3_990_000 && y < 4_010_000)).toBe(true));
+    expect(grids.visible.some(y => y > 4_990_000)).toBe(false);
+  });
+
+  it("scrollToRow(0) after a sort change on a table with 0 rows does not lock the table", async () => {
+    server.total = 0;
+    const ref = createRef<TableHandle>();
+    const view = mount({ handleRef: ref, table: table() });
+    await waitFor(() => expect(count()).toBe("0 rows"));
+    await waitFor(() => expect(grid().rows).toBe(0));
+    act(() => ref.current!.scrollToRow(0));
+    view.update({ table: table({ sort: [{ column: "order_id", dir: "desc" }] }) });
+    await waitFor(() => expect(sent("open")).toHaveLength(2));
+    await waitFor(() => expect(grid().rows).toBe(0));
+    await act(async () => grid().onVisibleRegionChanged({ x: 0, y: 0, width: 3, height: 10 }));
+    expect(ref.current!.view().firstRow).toBe(0);
   });
 
   it.each([[0.5, 11, "6.5px", 50], [1, 21, "13px", 100], [2, 42, "26px", 200]])("at zoom %s: rows, font and widths are drawn scaled", async (zoom, row, font, width) => {

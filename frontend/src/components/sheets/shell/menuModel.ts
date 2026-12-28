@@ -114,6 +114,8 @@ export interface ShellContext {
   exportSelection: CellRange | null;
   /** Starts an export of the active tab, or of `exportSelection` with scope `selection` (S4 F3). */
   exportAs: (format: ExportFormat, scope: ExportScope) => void;
+  /** Rows one export may write (the workspace's `export_max_rows`), named in the export hints. */
+  exportMaxRows: number;
   /**
    * Export of one connected table over a sheet's cells, all its rows by itself. `name` is the one it takes (the selected one, or the only one of the sheet), null when it must be chosen first. Null: no such table on the open sheet.
    */
@@ -275,7 +277,7 @@ function exportAction(id: string, label: string, format: ExportFormat, scope: Ex
     hidden: ctx => !ctx.canExport,
     enabled: scope === "tab" ? ctx => ctx.tab !== null : ctx => (ctx.tab === "data" || ctx.tab === "sheet") && ctx.exportSelection !== null,
     why: scope === "tab" ? () => "Open a tab to export it" : () => SELECTION_WHY,
-    note: ctx => (scope === "tab" && ctx.exportTable != null ? TABLES_IN_FILE[format] : null),
+    note: ctx => (scope === "tab" && ctx.exportTable != null ? TABLES_IN_FILE[format](ctx.exportMaxRows) : null),
     run: ctx => ctx.exportAs(format, scope),
   };
 }
