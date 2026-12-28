@@ -861,6 +861,7 @@ pub(crate) async fn apply_ops(
                 reason: "A sheet op must be sent alone".into(),
             }));
         }
+        find_tab(&wb.doc, &tab)?;
         return apply_sheet_ops(&st, &ctx, &ws_settings, &wb, expected, &guard, req, &tab).await;
     }
     if req.ops.len() > 1 && req.ops.iter().any(CellOp::reads_source) {

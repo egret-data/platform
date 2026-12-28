@@ -124,7 +124,11 @@ async fn send_ops(
 }
 
 async fn ok_ops(f: &Fixture, wb: Uuid, tok: &str, rev: i64, ops: Value) -> Value {
-    let (s, v) = send_ops(f, wb, "s1", tok, rev, ops).await;
+    ok_ops_on(f, wb, "s1", tok, rev, ops).await
+}
+
+async fn ok_ops_on(f: &Fixture, wb: Uuid, tab: &str, tok: &str, rev: i64, ops: Value) -> Value {
+    let (s, v) = send_ops(f, wb, tab, tok, rev, ops).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     v
 }
@@ -136,7 +140,18 @@ async fn refused_ops(
     rev: i64,
     ops: Value,
 ) -> (StatusCode, Value) {
-    let (s, v) = send_ops(f, wb, "s1", tok, rev, ops).await;
+    refused_ops_on(f, wb, "s1", tok, rev, ops).await
+}
+
+async fn refused_ops_on(
+    f: &Fixture,
+    wb: Uuid,
+    tab: &str,
+    tok: &str,
+    rev: i64,
+    ops: Value,
+) -> (StatusCode, Value) {
+    let (s, v) = send_ops(f, wb, tab, tok, rev, ops).await;
     assert!(s != StatusCode::OK, "the ops must be refused: {v}");
     (s, v)
 }
@@ -202,8 +217,12 @@ async fn same_as_put(
         );
     }
     let undo = v["inverse"].clone();
+    let undo_tab = stored_doc(&t.f, a).await["active_tab"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let ra = rev(&t.f, a).await;
-    ok_ops(&t.f, a, &t.f.owner_tok, ra, undo).await;
+    ok_ops_on(&t.f, a, &undo_tab, &t.f.owner_tok, ra, undo).await;
     assert_eq!(
         stored_text(&t.f, a).await,
         initial,
@@ -408,7 +427,7 @@ async fn restoring_a_sheet_checks_every_source_and_names_no_rule() {
 
     // Someone who cannot read the table's source may not bring it back.
     t.e.forbidden.lock().unwrap().insert(t.f.editor);
-    let (s, v) = refused_ops(&t.f, wb, &t.f.editor_tok, r, restore.clone()).await;
+    let (s, v) = refused_ops_on(&t.f, wb, "s2", &t.f.editor_tok, r, restore.clone()).await;
     assert_eq!(
         (s, v["code"].as_str()),
         (StatusCode::FORBIDDEN, Some("source_forbidden")),
@@ -420,7 +439,7 @@ async fn restoring_a_sheet_checks_every_source_and_names_no_rule() {
 
     // Even the person who deleted it is checked again.
     t.e.forbidden.lock().unwrap().insert(t.f.owner);
-    let (s, v) = refused_ops(&t.f, wb, &t.f.owner_tok, r, restore.clone()).await;
+    let (s, v) = refused_ops_on(&t.f, wb, "s2", &t.f.owner_tok, r, restore.clone()).await;
     assert_eq!(
         (s, v["code"].as_str()),
         (StatusCode::FORBIDDEN, Some("source_forbidden")),
@@ -431,7 +450,7 @@ async fn restoring_a_sheet_checks_every_source_and_names_no_rule() {
 
     // Allowed: restored with its table and rules stored, its answer still clean.
     t.e.forbidden.lock().unwrap().remove(&t.f.owner);
-    let v = ok_ops(&t.f, wb, &t.f.owner_tok, r, restore).await;
+    let v = ok_ops_on(&t.f, wb, "s2", &t.f.owner_tok, r, restore).await;
     clean("tab_restore", &v);
     let stored = stored_doc(&t.f, wb).await;
     let s1 = stored["tabs"]
@@ -534,9 +553,10 @@ async fn a_deleted_sheets_content_stays_for_a_day() {
     );
 
     let r = rev(&t.f, wb).await;
-    ok_ops(
+    ok_ops_on(
         &t.f,
         wb,
+        "s2",
         &t.f.owner_tok,
         r,
         json!([{ "op": "tab_restore", "key": "s1", "seq": seq }]),
@@ -859,7 +879,7 @@ async fn twenty_sheets_is_the_end() {
         json!({ "op": "tab_duplicate", "from": "t1", "key": "t21", "name": "Copy", "ids": {} }),
     ] {
         let r = rev(&t.f, wb).await;
-        let (s, v) = refused_ops(&t.f, wb, &t.f.owner_tok, r, json!([op])).await;
+        let (s, v) = refused_ops_on(&t.f, wb, "t1", &t.f.owner_tok, r, json!([op])).await;
         assert_eq!(
             (s, v["code"].as_str()),
             (StatusCode::BAD_REQUEST, Some("invalid_input")),
@@ -945,6 +965,196 @@ async fn a_chart_keeps_its_id_wherever_it_goes() {
     assert_eq!(
         host["objects"][0]["id"], "c1",
         "the chart keeps its id going back"
+    );
+}
+
+// ── every inverse restores the document byte for byte ─────────────────────
+
+async fn inverse_restores(t: &T, doc: Value, op: Value) {
+    let wb = create_wb(&t.f, doc).await;
+    let before = stored_text(&t.f, wb).await;
+    let tab = stored_doc(&t.f, wb).await["active_tab"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r = rev(&t.f, wb).await;
+    let v = ok_ops_on(&t.f, wb, &tab, &t.f.owner_tok, r, json!([op.clone()])).await;
+    let inverse = v["inverse"].clone();
+    let undo_tab = stored_doc(&t.f, wb).await["active_tab"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r = rev(&t.f, wb).await;
+    ok_ops_on(&t.f, wb, &undo_tab, &t.f.owner_tok, r, inverse.clone()).await;
+    assert_eq!(
+        stored_text(&t.f, wb).await,
+        before,
+        "inverse of {op} restores the document byte for byte: {inverse}"
+    );
+}
+
+async fn restore_inverse_restores(t: &T, doc: Value, key: &str, active_after: &str) {
+    let wb = create_wb(&t.f, doc).await;
+    let r = rev(&t.f, wb).await;
+    let deleted = ok_ops(
+        &t.f,
+        wb,
+        &t.f.owner_tok,
+        r,
+        json!([{ "op": "tab_delete", "key": key }]),
+    )
+    .await;
+    let seq = deleted["rev"].as_i64().unwrap();
+    let mut changed = stored_doc(&t.f, wb).await;
+    changed["active_tab"] = json!(active_after);
+    let r = rev(&t.f, wb).await;
+    let (s, v) = put_doc(&t.f, wb, &t.f.owner_tok, r, changed).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let before = stored_text(&t.f, wb).await;
+    let r = rev(&t.f, wb).await;
+    let v = ok_ops_on(
+        &t.f,
+        wb,
+        active_after,
+        &t.f.owner_tok,
+        r,
+        json!([{ "op": "tab_restore", "key": key, "seq": seq }]),
+    )
+    .await;
+    let inverse = v["inverse"].clone();
+    let undo_tab = stored_doc(&t.f, wb).await["active_tab"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r = rev(&t.f, wb).await;
+    ok_ops_on(&t.f, wb, &undo_tab, &t.f.owner_tok, r, inverse.clone()).await;
+    assert_eq!(
+        stored_text(&t.f, wb).await,
+        before,
+        "inverse of tab_restore {key} restores the document byte for byte: {inverse}"
+    );
+}
+
+/// The first, middle and last place of the tab or object each op acts on.
+#[tokio::test]
+async fn every_sheet_ops_inverse_restores_the_document_byte_for_byte_from_first_middle_and_last() {
+    let t = T::new(vec![], vec![]).await;
+    let three = |active: &str| {
+        base(
+            vec![tab("s1", "One"), tab("s2", "Two"), tab("s3", "Three")],
+            active,
+        )
+    };
+
+    for at in [0, 1, 3] {
+        inverse_restores(
+            &t,
+            three("s2"),
+            json!({ "op": "tab_insert", "key": "s9", "name": "Nine", "index": at }),
+        )
+        .await;
+    }
+    for from in ["s1", "s2", "s3"] {
+        inverse_restores(
+            &t,
+            three("s1"),
+            json!({ "op": "tab_duplicate", "from": from, "key": "s9", "name": "Copy",
+                    "ids": {} }),
+        )
+        .await;
+    }
+    for key in ["s1", "s2", "s3"] {
+        inverse_restores(
+            &t,
+            three("s2"),
+            json!({ "op": "tab_rename", "key": key, "name": "Renamed" }),
+        )
+        .await;
+    }
+    for (key, index) in [("s1", 2u32), ("s2", 0), ("s3", 1)] {
+        inverse_restores(
+            &t,
+            three("s2"),
+            json!({ "op": "tab_move", "key": key, "index": index }),
+        )
+        .await;
+    }
+    for key in ["s1", "s2", "s3"] {
+        inverse_restores(&t, three("s2"), json!({ "op": "tab_delete", "key": key })).await;
+    }
+    restore_inverse_restores(&t, three("s1"), "s1", "s3").await;
+    restore_inverse_restores(&t, three("s2"), "s2", "s1").await;
+    restore_inverse_restores(&t, three("s3"), "s3", "s1").await;
+
+    for id in ["c1", "c2", "c3"] {
+        let doc = base(
+            vec![
+                tab_obj(
+                    "s1",
+                    "One",
+                    vec![
+                        chart("c1", "s1", 1, 1),
+                        chart("c2", "s1", 3, 1),
+                        chart("c3", "s1", 5, 1),
+                    ],
+                ),
+                tab("s2", "Two"),
+                tab("s3", "Three"),
+            ],
+            "s2",
+        );
+        inverse_restores(
+            &t,
+            doc,
+            json!({ "op": "chart_own_sheet", "id": id, "key": "s9", "name": "Own" }),
+        )
+        .await;
+    }
+
+    for own_at in [0, 1, 3] {
+        let mut own_chart = chart("c1", "s2", 2, 3);
+        own_chart["fill_sheet"] = json!(true);
+        own_chart["anchor"] = json!({ "r": 2, "c": 3 });
+        own_chart["home"] = json!({ "tab": "s1", "anchor": { "r": 1, "c": 2 } });
+        let own = tab_obj("own", "Own", vec![own_chart]);
+        let mut tabs = vec![tab("s1", "One"), tab("s2", "Two"), tab("s3", "Three")];
+        tabs.insert(own_at, own);
+        inverse_restores(
+            &t,
+            base(tabs, "s3"),
+            json!({ "op": "chart_move_back", "id": "c1", "to_tab": "s2",
+                    "anchor": { "r": 5, "c": 5 } }),
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn a_sheet_op_on_an_unknown_tab_is_404_and_changes_nothing() {
+    let t = T::new(vec![], vec![]).await;
+    let wb = create_wb(&t.f, base(vec![tab("s1", "One"), tab("s2", "Two")], "s1")).await;
+    let before = stored_text(&t.f, wb).await;
+    let r = rev(&t.f, wb).await;
+    let _ = t.f.drain_audit().await;
+    let rt = r.to_string();
+    let (s, _, v) =
+        t.f.call_with(
+            "POST",
+            &format!("/{wb}/tabs/nope/cells"),
+            &t.f.owner_tok,
+            &[("If-Match", rt.as_str())],
+            Some(
+                json!({ "ops": [{ "op": "tab_insert", "key": "s9", "name": "Nine",
+                                    "index": 1 }] }),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+    assert_eq!(stored_text(&t.f, wb).await, before);
+    assert_eq!(rev(&t.f, wb).await, r, "the rev did not move");
+    assert!(
+        t.f.drain_audit().await.is_empty(),
+        "no audit record was written"
     );
 }
 

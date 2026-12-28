@@ -597,7 +597,7 @@ fn tab_steps(ops: &[CellOp], before: &WorkbookDoc, after: &WorkbookDoc) -> Vec<S
                 }
                 cur.tabs.insert(to, tab);
             }
-            CellOp::TabDelete { key } => {
+            CellOp::TabDelete { key, .. } => {
                 let Some((at, t)) = tab_at(&cur, key) else {
                     continue;
                 };
@@ -632,7 +632,7 @@ fn tab_steps(ops: &[CellOp], before: &WorkbookDoc, after: &WorkbookDoc) -> Vec<S
                 ));
                 cur.tabs.insert(at, t.clone());
             }
-            CellOp::ChartOwnSheet { id, key, name } => {
+            CellOp::ChartOwnSheet { id, key, name, .. } => {
                 let Some((host, anchor)) = find_chart(&cur, id) else {
                     continue;
                 };
@@ -688,7 +688,9 @@ fn tab_steps(ops: &[CellOp], before: &WorkbookDoc, after: &WorkbookDoc) -> Vec<S
                     cur.tabs.push(t);
                 }
             }
-            CellOp::ChartMoveBack { id, to_tab, anchor } => {
+            CellOp::ChartMoveBack {
+                id, to_tab, anchor, ..
+            } => {
                 let Some((host, from)) = find_chart(&cur, id) else {
                     continue;
                 };

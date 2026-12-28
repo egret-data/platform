@@ -9,7 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::dto::{
-    Anchor, CellOp, ChartHome, SheetObject, SheetTab, TabKind, VizSource, WorkbookDoc,
+    Anchor, CellOp, ChartBackRestore, ChartHome, ChartOwnRestore, SheetObject, SheetTab, TabKind,
+    VizSource, WorkbookDoc,
 };
 use crate::sheet::model::fold_tab_name;
 use crate::sheet::objects::MAX_OBJECTS_PER_SHEET;
@@ -52,6 +53,13 @@ fn taken_ids(doc: &WorkbookDoc) -> BTreeSet<String> {
 
 fn tab_index(doc: &WorkbookDoc, key: &str) -> Option<usize> {
     doc.tabs.iter().position(|t| t.key == key)
+}
+
+/// The tab `tab_delete` leaves active after removing `key` at `at`: the next one, or the last.
+fn delete_active(doc: &WorkbookDoc, key: &str, at: usize) -> Option<String> {
+    let rest: Vec<&SheetTab> = doc.tabs.iter().filter(|t| t.key != key).collect();
+    let last = rest.len().checked_sub(1)?;
+    Some(rest[at.min(last)].key.clone())
 }
 
 fn check_new_id(index: usize, doc: &WorkbookDoc, key: &str) -> Result<(), OpFailure> {
@@ -132,6 +140,7 @@ fn apply_one(
                 }
             }
             let at = (*at as usize).min(doc.tabs.len());
+            let active_before = doc.active_tab.clone();
             let tab = SheetTab {
                 key: key.clone(),
                 name: name.clone(),
@@ -149,7 +158,12 @@ fn apply_one(
             };
             doc.tabs.insert(at, tab);
             doc.active_tab = key.clone();
-            vec![CellOp::TabDelete { key: key.clone() }]
+            let active = (delete_active(doc, key, at).as_deref() != Some(active_before.as_str()))
+                .then_some(active_before);
+            vec![CellOp::TabDelete {
+                key: key.clone(),
+                active,
+            }]
         }
         CellOp::TabDuplicate {
             from,
@@ -230,6 +244,7 @@ fn apply_one(
                 }
                 objects.push(object);
             }
+            let active_before = doc.active_tab.clone();
             let copy = SheetTab {
                 key: key.clone(),
                 name: name.clone(),
@@ -237,9 +252,15 @@ fn apply_one(
                 objects,
                 ..src
             };
-            doc.tabs.insert(from_at + 1, copy);
+            let at = from_at + 1;
+            doc.tabs.insert(at, copy);
             doc.active_tab = key.clone();
-            vec![CellOp::TabDelete { key: key.clone() }]
+            let active = (delete_active(doc, key, at).as_deref() != Some(active_before.as_str()))
+                .then_some(active_before);
+            vec![CellOp::TabDelete {
+                key: key.clone(),
+                active,
+            }]
         }
         CellOp::TabRename { key, name } => {
             let Some(at) = tab_index(doc, key) else {
@@ -281,7 +302,10 @@ fn apply_one(
                 index: old,
             }]
         }
-        CellOp::TabDelete { key } => {
+        CellOp::TabDelete {
+            key,
+            active: restore_active,
+        } => {
             let Some(at) = tab_index(doc, key) else {
                 return Err(invalid(
                     index,
@@ -296,6 +320,15 @@ fn apply_one(
             if active {
                 let next = at.min(doc.tabs.len() - 1);
                 doc.active_tab = doc.tabs[next].key.clone();
+            }
+            if let Some(want) = restore_active {
+                if !doc.tabs.iter().any(|t| t.key == *want) {
+                    return Err(invalid(
+                        index,
+                        format!("No sheet tab `{want}` in this workbook"),
+                    ));
+                }
+                doc.active_tab = want.clone();
             }
             let record = DeletedTabRecord {
                 tab,
@@ -329,13 +362,24 @@ fn apply_one(
                 }
             }
             let at = (record.index as usize).min(doc.tabs.len());
+            let active_before = doc.active_tab.clone();
             doc.tabs.insert(at, record.tab.clone());
             if record.active {
                 doc.active_tab = key.clone();
             }
-            vec![CellOp::TabDelete { key: key.clone() }]
+            let active = (delete_active(doc, key, at).as_deref() != Some(active_before.as_str()))
+                .then_some(active_before);
+            vec![CellOp::TabDelete {
+                key: key.clone(),
+                active,
+            }]
         }
-        CellOp::ChartOwnSheet { id, key, name } => {
+        CellOp::ChartOwnSheet {
+            id,
+            key,
+            name,
+            restore,
+        } => {
             let mut found = None;
             for (host, tab) in doc.tabs.iter().enumerate() {
                 for (place, object) in tab.objects.iter().enumerate() {
@@ -361,47 +405,102 @@ fn apply_one(
                 return Err(invalid(index, "That chart already has a sheet of its own"));
             }
             let old_anchor = *anchor;
+            let active_before = doc.active_tab.clone();
             check_new_id(index, doc, key)?;
             let host_key = doc.tabs[host_idx].key.clone();
             doc.tabs[host_idx].objects.remove(place);
+            let remaining = doc.tabs[host_idx].objects.len() as u32;
             let mut own = object;
-            if let SheetObject::Chart {
-                anchor,
-                fill_sheet,
-                home,
-                ..
-            } = &mut own
-            {
-                *anchor = Anchor { r: 0, c: 0 };
-                *fill_sheet = true;
-                *home = Some(ChartHome {
-                    tab: host_key.clone(),
-                    anchor: old_anchor,
+            let restoring = restore.is_some();
+            if let Some(r) = restore {
+                if let SheetObject::Chart {
+                    anchor,
+                    fill_sheet,
+                    home,
+                    ..
+                } = &mut own
+                {
+                    *anchor = r.anchor;
+                    *fill_sheet = true;
+                    *home = r.home.clone();
+                }
+                let at = (r.index as usize).min(doc.tabs.len());
+                doc.tabs.insert(
+                    at,
+                    SheetTab {
+                        key: key.clone(),
+                        name: name.clone(),
+                        kind: TabKind::Sheet,
+                        source: None,
+                        calculated: Vec::new(),
+                        content: None,
+                        columns: Vec::new(),
+                        order: Vec::new(),
+                        frozen: Default::default(),
+                        sort: Vec::new(),
+                        filters: Vec::new(),
+                        viz: None,
+                        objects: vec![own],
+                    },
+                );
+                if !doc.tabs.iter().any(|t| t.key == r.active) {
+                    return Err(invalid(
+                        index,
+                        format!("No sheet tab `{}` in this workbook", r.active),
+                    ));
+                }
+                doc.active_tab = r.active.clone();
+            } else {
+                if let SheetObject::Chart {
+                    anchor,
+                    fill_sheet,
+                    home,
+                    ..
+                } = &mut own
+                {
+                    *anchor = Anchor { r: 0, c: 0 };
+                    *fill_sheet = true;
+                    *home = Some(ChartHome {
+                        tab: host_key.clone(),
+                        anchor: old_anchor,
+                    });
+                }
+                doc.tabs.push(SheetTab {
+                    key: key.clone(),
+                    name: name.clone(),
+                    kind: TabKind::Sheet,
+                    source: None,
+                    calculated: Vec::new(),
+                    content: None,
+                    columns: Vec::new(),
+                    order: Vec::new(),
+                    frozen: Default::default(),
+                    sort: Vec::new(),
+                    filters: Vec::new(),
+                    viz: None,
+                    objects: vec![own],
                 });
+                doc.active_tab = key.clone();
             }
-            doc.tabs.push(SheetTab {
-                key: key.clone(),
-                name: name.clone(),
-                kind: TabKind::Sheet,
-                source: None,
-                calculated: Vec::new(),
-                content: None,
-                columns: Vec::new(),
-                order: Vec::new(),
-                frozen: Default::default(),
-                sort: Vec::new(),
-                filters: Vec::new(),
-                viz: None,
-                objects: vec![own],
-            });
-            doc.active_tab = key.clone();
+            let restore_back = (!restoring
+                && (place as u32 != remaining || active_before != host_key))
+                .then_some(ChartBackRestore {
+                    index: place as u32,
+                    active: active_before,
+                });
             vec![CellOp::ChartMoveBack {
                 id: id.clone(),
                 to_tab: host_key,
                 anchor: old_anchor,
+                restore: restore_back,
             }]
         }
-        CellOp::ChartMoveBack { id, to_tab, anchor } => {
+        CellOp::ChartMoveBack {
+            id,
+            to_tab,
+            anchor,
+            restore,
+        } => {
             let mut found = None;
             for (host, tab) in doc.tabs.iter().enumerate() {
                 for (place, object) in tab.objects.iter().enumerate() {
@@ -418,7 +517,10 @@ fn apply_one(
                 return Err(invalid(index, format!("No chart `{id}` in this workbook")));
             };
             let SheetObject::Chart {
-                fill_sheet: true, ..
+                fill_sheet: true,
+                anchor: orig_anchor,
+                home: orig_home,
+                ..
             } = &object
             else {
                 return Err(invalid(
@@ -426,6 +528,8 @@ fn apply_one(
                     "Only a chart with a sheet of its own moves back",
                 ));
             };
+            let orig_anchor = *orig_anchor;
+            let orig_home = orig_home.clone();
             let Some(target_at) = tab_index(doc, to_tab) else {
                 return Err(invalid(
                     index,
@@ -468,6 +572,7 @@ fn apply_one(
                 ));
             }
             let host = doc.tabs[host_idx].clone();
+            let active_before = doc.active_tab.clone();
             let mut chart = object;
             if let SheetObject::Chart {
                 anchor: to,
@@ -486,12 +591,42 @@ fn apply_one(
                 target_at
             };
             doc.tabs.remove(host_idx);
-            doc.tabs[target_idx].objects.push(chart);
-            doc.active_tab = to_tab.clone();
+            let restoring = restore.is_some();
+            if let Some(r) = restore {
+                let at = (r.index as usize).min(doc.tabs[target_idx].objects.len());
+                doc.tabs[target_idx].objects.insert(at, chart);
+                if !doc.tabs.iter().any(|t| t.key == r.active) {
+                    return Err(invalid(
+                        index,
+                        format!("No sheet tab `{}` in this workbook", r.active),
+                    ));
+                }
+                doc.active_tab = r.active.clone();
+            } else {
+                doc.tabs[target_idx].objects.push(chart);
+                doc.active_tab = to_tab.clone();
+            }
+            let natural_index = doc.tabs.len() as u32;
+            let natural_home = Some(ChartHome {
+                tab: to_tab.clone(),
+                anchor: *anchor,
+            });
+            let restore_own = (!restoring
+                && (host_idx as u32 != natural_index
+                    || orig_anchor != Anchor { r: 0, c: 0 }
+                    || orig_home != natural_home
+                    || active_before != host.key))
+                .then_some(ChartOwnRestore {
+                    index: host_idx as u32,
+                    anchor: orig_anchor,
+                    home: orig_home,
+                    active: active_before,
+                });
             vec![CellOp::ChartOwnSheet {
                 id: id.clone(),
                 key: host.key,
                 name: host.name,
+                restore: restore_own,
             }]
         }
         _ => {

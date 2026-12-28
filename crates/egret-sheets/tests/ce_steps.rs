@@ -1769,7 +1769,13 @@ fn all_tags() -> Vec<(&'static str, CellOp)> {
             index: 0,
         },
     );
-    add("tab_delete", TabDelete { key: "s1".into() });
+    add(
+        "tab_delete",
+        TabDelete {
+            key: "s1".into(),
+            active: None,
+        },
+    );
     add(
         "tab_restore",
         TabRestore {
@@ -1783,6 +1789,7 @@ fn all_tags() -> Vec<(&'static str, CellOp)> {
             id: "c1".into(),
             key: "s2".into(),
             name: "m".into(),
+            restore: None,
         },
     );
     add(
@@ -1791,6 +1798,7 @@ fn all_tags() -> Vec<(&'static str, CellOp)> {
             id: "c1".into(),
             to_tab: "s1".into(),
             anchor: anchor(0, 0),
+            restore: None,
         },
     );
     v
