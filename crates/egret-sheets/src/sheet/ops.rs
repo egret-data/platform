@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::coedit::steps::{kind_of, LinkAction, ObjectAction, ObjectKind, Step};
 use crate::dto::{
     Anchor, BorderSide, BordersPatch, CellOp, CellRange, ClearWhat, CopyMode, MergeMode,
     SheetObject, StylePatch,
@@ -251,6 +252,25 @@ pub struct Applied {
     pub cond: cond_ops::Changes,
     /// Copies that pasted a pivot's values (G4): data pastes, as those from a data tab are.
     pub pivot_pastes: Vec<PivotPaste>,
+    /// What each op changed, for co-editing steps (T2): one entry per op that did something.
+    /// Recorded as the ops run; `coedit::steps::steps_of` turns it into `Step`s only when
+    /// co-editing is on, so a normal write pays no more than a small record per op.
+    pub changes: Vec<crate::coedit::steps::OpChange>,
+    /// The change of the op being applied (moved into `changes` by [`Applied::end_op`]).
+    pub(crate) cur: crate::coedit::steps::OpChange,
+}
+
+impl Applied {
+    pub(crate) fn begin_op(&mut self, index: usize) {
+        self.cur = crate::coedit::steps::OpChange::new(index);
+    }
+
+    pub(crate) fn end_op(&mut self) {
+        let cur = std::mem::take(&mut self.cur);
+        if !cur.is_empty() {
+            self.changes.push(cur);
+        }
+    }
 }
 
 /// Values of a pivot that op `index` pasted.
@@ -559,9 +579,10 @@ pub(super) fn apply_patch(s: &mut StyleAttrs, p: &StylePatch) {
 /// patched default is not the default.
 fn patch_range(
     grid: &mut Grid,
+    key: &str,
     range: &CellRange,
     patch: &StylePatch,
-    touched: &mut BTreeSet<(u32, u32)>,
+    applied: &mut Applied,
 ) {
     let mut patched_default = StyleAttrs::default();
     apply_patch(&mut patched_default, patch);
@@ -573,7 +594,7 @@ fn patch_range(
                     if cell.input.is_empty() && cell.style.is_default() {
                         grid.cells.remove(&(r, c));
                     }
-                    touched.insert((r, c));
+                    touch(applied, key, (r, c));
                 }
                 None if !patched_default.is_default() => {
                     grid.cells.insert(
@@ -583,7 +604,7 @@ fn patch_range(
                             style: patched_default.clone(),
                         },
                     );
-                    touched.insert((r, c));
+                    touch(applied, key, (r, c));
                 }
                 None => {}
             }
@@ -868,6 +889,7 @@ pub fn apply_in(
         .collect();
     let cond_before = cond_ops::lists(grids);
     for (index, op) in ops.iter().enumerate() {
+        applied.begin_op(index);
         let key = op_tab(op, default_tab).to_string();
         if env.data_tabs.contains(&key) {
             return Err(invalid(
@@ -902,16 +924,19 @@ pub fn apply_in(
                 objects,
                 &mut applied,
             )?);
+            applied.end_op();
             continue;
         }
         if is_object_op(op) {
             let inv = object_op(index, op, &key, grids, env, objects, &mut applied)?;
             undo.push(inv);
+            applied.end_op();
             continue;
         }
         // S5 B6: no cell changes; the store moves the threads (`collab::places`).
         if let CellOp::CommentAttach { items, .. } = op {
             crate::collab::places::check_attach(items).map_err(|r| invalid(index, r))?;
+            applied.end_op();
             continue;
         }
         // G6: a link to a table that is gone is of no use; the cells of the undo still come back.
@@ -922,6 +947,7 @@ pub fn apply_in(
         {
             let same = links::cells_hash(grid_mut(grids, &key), &step.link.range) == step.cells;
             if !same || !has_table(env, objects, ops, &step.link.object) {
+                applied.end_op();
                 continue;
             }
         }
@@ -940,8 +966,7 @@ pub fn apply_in(
             _ => {
                 let charts = size_charts(index, op, &key, grids, objects, &mut applied)?;
                 let grid = grid_mut(grids, &key);
-                let touched = applied.touched.entry(key.clone()).or_default();
-                let mut inv = one_tab(index, op, &key, grid, env, touched)?;
+                let mut inv = one_tab(index, op, &key, grid, env, &mut applied)?;
                 inv.extend(charts);
                 inv
             }
@@ -959,6 +984,7 @@ pub fn apply_in(
         check_cells_vs_objects(index, grids, objects, env.pivots, &applied.touched)?;
         applied.tabs.insert(key);
         undo.push(inv);
+        applied.end_op();
     }
     applied.inverse = undo.into_iter().rev().flatten().collect();
     applied.touched.retain(|_, v| !v.is_empty());
@@ -1187,6 +1213,66 @@ fn same_kind(a: &SheetObject, b: &SheetObject) -> bool {
     std::mem::discriminant(a) == std::mem::discriminant(b)
 }
 
+fn table_rules(o: &SheetObject) -> &[crate::sheet::cond::CondRule] {
+    match o {
+        SheetObject::Table { cond_formats, .. } => cond_formats.as_slice(),
+        _ => &[],
+    }
+}
+
+fn without_rules(o: &SheetObject) -> SheetObject {
+    let mut copy = o.clone();
+    if let SheetObject::Table { cond_formats, .. } = &mut copy {
+        cond_formats.clear();
+    }
+    copy
+}
+
+/// Rule steps for a table's rule list that was changed by an `object_update`: the same ids in
+/// order give updates; otherwise what left, what came, what moved.
+fn push_rule_diff(
+    out: &mut Vec<Step>,
+    tab: &str,
+    object: &str,
+    old: &[crate::sheet::cond::CondRule],
+    new: &[crate::sheet::cond::CondRule],
+) {
+    use crate::coedit::steps::RuleAction;
+    let rule = |id: &str, action: RuleAction, at: usize| Step::Rule {
+        tab: tab.to_string(),
+        object: Some(object.to_string()),
+        id: id.to_string(),
+        action,
+        at: at as u32,
+        len: new.len() as u32,
+    };
+    if old.len() == new.len() && old.iter().zip(new.iter()).all(|(a, b)| a.id == b.id) {
+        for (at, (a, b)) in old.iter().zip(new.iter()).enumerate() {
+            if a != b {
+                out.push(rule(&a.id, RuleAction::Updated, at));
+            }
+        }
+        return;
+    }
+    for (at, a) in old.iter().enumerate() {
+        if !new.iter().any(|b| b.id == a.id) {
+            out.push(rule(&a.id, RuleAction::Deleted, at));
+        }
+    }
+    for (at, b) in new.iter().enumerate() {
+        match old.iter().position(|a| a.id == b.id) {
+            None => out.push(rule(&b.id, RuleAction::Inserted, at)),
+            Some(old_at) => {
+                if old_at != at {
+                    out.push(rule(&b.id, RuleAction::Moved, at));
+                } else if old[old_at] != *b {
+                    out.push(rule(&b.id, RuleAction::Updated, at));
+                }
+            }
+        }
+    }
+}
+
 /// Apply one object op; returns its inverse. Records the changed sheets in `applied`.
 fn object_op(
     index: usize,
@@ -1244,6 +1330,17 @@ fn object_op(
             let list = object_host(index, objects, &host)?;
             list.push(object.clone());
             mark(applied, &host);
+            applied.cur.tail.push(Step::Object {
+                tab: host.clone(),
+                id: id.clone(),
+                kind: kind_of(object),
+                action: ObjectAction::Inserted,
+                from_tab: None,
+                from: None,
+                to: Some(object_anchor(object)),
+                index: None,
+                key: None,
+            });
             vec![CellOp::ObjectDelete {
                 tab: Some(host),
                 id,
@@ -1259,6 +1356,17 @@ fn object_op(
             // restores the z-order without a position on the wire.
             let above: Vec<SheetObject> = list[pos..].to_vec();
             mark(applied, &host);
+            applied.cur.tail.push(Step::Object {
+                tab: host.clone(),
+                id: id.clone(),
+                kind: kind_of(&object),
+                action: ObjectAction::Deleted,
+                from_tab: None,
+                from: Some(object_anchor(&object)),
+                to: None,
+                index: None,
+                key: None,
+            });
             let mut inverse = vec![CellOp::ObjectInsert {
                 tab: Some(host.clone()),
                 blocked: may_be_blocked(env, &object),
@@ -1352,6 +1460,19 @@ fn object_op(
                 mark(applied, &target);
             }
             mark(applied, &host);
+            if target != host || old != *anchor {
+                applied.cur.tail.push(Step::Object {
+                    tab: target.clone(),
+                    id: id.clone(),
+                    kind: kind_of(&before),
+                    action: ObjectAction::Moved,
+                    from_tab: (target != host).then(|| host.clone()),
+                    from: Some(old),
+                    to: Some(*anchor),
+                    index: None,
+                    key: None,
+                });
+            }
             vec![CellOp::ObjectMove {
                 tab: Some(target.clone()),
                 id: id.clone(),
@@ -1368,12 +1489,14 @@ fn object_op(
                 return Err(invalid(index, format!("No object `{id}` on this sheet")));
             };
             let mut next = list[pos].clone();
+            let resized: bool;
             let inverse = match &mut next {
                 SheetObject::Table { size: s, .. } => {
                     let Some(new) = size else {
                         return Err(invalid(index, "A table resizes with `size`"));
                     };
                     let old = std::mem::replace(s, *new);
+                    resized = old != *new;
                     CellOp::ObjectResize {
                         tab: Some(host.clone()),
                         id: id.clone(),
@@ -1386,6 +1509,7 @@ fn object_op(
                         return Err(invalid(index, "A chart resizes with `px`"));
                     };
                     let old = std::mem::replace(p, *new);
+                    resized = old != *new;
                     CellOp::ObjectResize {
                         tab: Some(host.clone()),
                         id: id.clone(),
@@ -1411,8 +1535,23 @@ fn object_op(
                 env.pivots,
                 false,
             )?;
+            let anchor = object_anchor(&next);
+            let kind = kind_of(&next);
             object_host(index, objects, &host)?[pos] = next;
             mark(applied, &host);
+            if resized {
+                applied.cur.tail.push(Step::Object {
+                    tab: host.clone(),
+                    id: id.clone(),
+                    kind,
+                    action: ObjectAction::Resized,
+                    from_tab: None,
+                    from: None,
+                    to: Some(anchor),
+                    index: None,
+                    key: None,
+                });
+            }
             vec![inverse]
         }
         CellOp::ObjectUpdate { object, .. } => {
@@ -1459,6 +1598,60 @@ fn object_op(
                     *new = std::mem::take(old);
                 }
             }
+            let old_rules = table_rules(&previous).to_vec();
+            let new_rules = table_rules(&object).to_vec();
+            let rules_changed = old_rules != new_rules;
+            let def_changed = without_rules(&previous) != without_rules(&object);
+            if def_changed {
+                applied.cur.tail.push(Step::Object {
+                    tab: host.clone(),
+                    id: id.clone(),
+                    kind: kind_of(&object),
+                    action: ObjectAction::Updated,
+                    from_tab: None,
+                    from: None,
+                    to: Some(object_anchor(&object)),
+                    index: None,
+                    key: None,
+                });
+                if let (
+                    SheetObject::Table {
+                        name: old_name,
+                        columns: old_cols,
+                        ..
+                    },
+                    SheetObject::Table {
+                        name: new_name,
+                        columns: new_cols,
+                        ..
+                    },
+                ) = (&previous, &object)
+                {
+                    if old_name != new_name {
+                        applied.cur.tail.push(Step::Renamed {
+                            kind: crate::coedit::steps::RenameKind::Table,
+                            from: old_name.clone(),
+                            to: new_name.clone(),
+                            tab: Some(host.clone()),
+                            object: Some(id.clone()),
+                        });
+                    }
+                    for (a, b) in old_cols.iter().zip(new_cols.iter()) {
+                        if a.id != b.id {
+                            applied.cur.tail.push(Step::Renamed {
+                                kind: crate::coedit::steps::RenameKind::Column,
+                                from: a.id.clone(),
+                                to: b.id.clone(),
+                                tab: Some(host.clone()),
+                                object: Some(id.clone()),
+                            });
+                        }
+                    }
+                }
+            }
+            if rules_changed {
+                push_rule_diff(&mut applied.cur.tail, &host, &id, &old_rules, &new_rules);
+            }
             object_host(index, objects, &host)?[pos] = object;
             mark(applied, &host);
             vec![CellOp::ObjectUpdate {
@@ -1486,10 +1679,22 @@ fn object_op(
                 ));
             };
             let by_label = env.pivots.by_label(object);
+            let at_anchor = object_anchor(object);
             if let SheetObject::Pivot { viz, .. } = object {
                 pivot_ops::toggle(viz, &key, &by_label).map_err(|reason| invalid(index, reason))?;
             }
             mark(applied, &host);
+            applied.cur.tail.push(Step::Object {
+                tab: host.clone(),
+                id: id.clone(),
+                kind: ObjectKind::Pivot,
+                action: ObjectAction::Toggled,
+                from_tab: None,
+                from: None,
+                to: Some(at_anchor),
+                index: None,
+                key: Some(key.clone()),
+            });
             vec![CellOp::PivotToggle {
                 tab: Some(host),
                 id: id.clone(),
@@ -1505,7 +1710,22 @@ fn object_op(
             if list[from].id() == id {
                 return Ok(Vec::new());
             }
+            let (kind, anchor) = match list.iter().find(|o| o.id() == id) {
+                Some(o) => (kind_of(o), object_anchor(o)),
+                None => unreachable!("restack found the object"),
+            };
             mark(applied, &host);
+            applied.cur.tail.push(Step::Object {
+                tab: host.clone(),
+                id: id.clone(),
+                kind,
+                action: ObjectAction::Ordered,
+                from_tab: None,
+                from: None,
+                to: Some(anchor),
+                index: Some(*to),
+                key: None,
+            });
             vec![CellOp::ObjectOrder {
                 tab: Some(host),
                 id: id.clone(),
@@ -1640,13 +1860,14 @@ pub(super) fn name_of<'a>(env: &Env<'a>, key: &'a str) -> &'a str {
 }
 
 /// The ops that change one tab only.
+#[allow(clippy::too_many_arguments)]
 fn one_tab(
     index: usize,
     op: &CellOp,
     key: &str,
     grid: &mut Grid,
     env: &Env<'_>,
-    touched: &mut BTreeSet<(u32, u32)>,
+    applied: &mut Applied,
 ) -> Result<Vec<CellOp>, OpFailure> {
     let key = key.to_string();
     Ok(match op {
@@ -1659,7 +1880,11 @@ fn one_tab(
                 .map(|x| x.input.clone())
                 .unwrap_or_default();
             set_input(grid, *r, *c, input);
-            touched.insert((*r, *c));
+            touch(applied, &key, (*r, *c));
+            applied.cur.what = crate::coedit::steps::CellWhat::Text;
+            if old == *input {
+                applied.cur.cells.remove(&key);
+            }
             vec![CellOp::Set {
                 tab: Some(key.clone()),
                 r: *r,
@@ -1706,19 +1931,47 @@ fn one_tab(
                     .is_some_and(|v| !v.is_empty())
             })?;
             let restore = input_restore(&key, grid, &range);
+            let mut changed = BTreeSet::new();
             for (dr, row) in inputs.iter().enumerate() {
                 for (dc, input) in row.iter().enumerate() {
                     let (rr, cc) = (r + dr as u32, c + dc as u32);
+                    let old = grid.cells.get(&(rr, cc)).map_or("", |x| x.input.as_str());
+                    if old != input {
+                        changed.insert((rr, cc));
+                    }
                     set_input(grid, rr, cc, input);
-                    touched.insert((rr, cc));
+                    touch(applied, &key, (rr, cc));
                 }
+            }
+            applied.cur.what = crate::coedit::steps::CellWhat::Text;
+            if changed.is_empty() {
+                applied.cur.cells.remove(&key);
+            } else {
+                applied.cur.cells.insert(key.clone(), changed);
             }
             vec![restore]
         }
         CellOp::Clear { range, what, .. } => {
             check_range(index, range)?;
+            applied.cur.what = match what {
+                ClearWhat::Contents => crate::coedit::steps::CellWhat::Text,
+                ClearWhat::Formats => crate::coedit::steps::CellWhat::Style,
+                ClearWhat::All => crate::coedit::steps::CellWhat::Both,
+            };
             let mut inv = Vec::new();
             if matches!(what, ClearWhat::Contents | ClearWhat::All) {
+                let gone: Vec<crate::dto::ExtractLink> = grid
+                    .extracts
+                    .iter()
+                    .filter(|l| merges::contains(range, &l.range))
+                    .cloned()
+                    .collect();
+                for l in &gone {
+                    applied
+                        .cur
+                        .tail
+                        .push(link_step(&key, l, LinkAction::Removed));
+                }
                 inv.push(input_restore(&key, grid, range));
                 inv.extend(links::cleared(grid, &key, range));
             }
@@ -1737,15 +1990,16 @@ fn one_tab(
                         grid.cells.remove(&k);
                     }
                 }
-                touched.insert(k);
+                touch(applied, &key, k);
             }
             inv
         }
         CellOp::Format { range, style, .. } => {
             validate_patch(index, style)?;
             check_range(index, range)?;
+            applied.cur.what = crate::coedit::steps::CellWhat::Style;
             let inv = style_restore(&key, grid, range);
-            patch_range(grid, range, style, touched);
+            patch_range(grid, &key, range, style, applied);
             inv
         }
         CellOp::Borders {
@@ -1758,6 +2012,7 @@ fn one_tab(
             if let Some(side) = side {
                 validate_side(index, "side", side)?;
             }
+            applied.cur.what = crate::coedit::steps::CellWhat::Style;
             let patches = borders::expand_borders(range, *preset, side.as_ref());
             // `none` also edits the cells just outside the range: restore them too.
             let inv = borders::bounds(&patches)
@@ -1768,43 +2023,77 @@ fn one_tab(
                     borders: Some(Some(p.clone())),
                     ..StylePatch::default()
                 };
-                patch_range(grid, r, &patch, touched);
+                patch_range(grid, &key, r, &patch, applied);
             }
             inv
         }
         CellOp::ExtractUnlink { id, .. } => {
-            vec![links::unlink(grid, &key, id).map_err(|r| invalid(index, r))?]
+            let link = links::find(grid, id)
+                .map_err(|r| invalid(index, r))?
+                .clone();
+            let inv = links::unlink(grid, &key, id).map_err(|r| invalid(index, r))?;
+            applied
+                .cur
+                .tail
+                .push(link_step(&key, &link, LinkAction::Removed));
+            vec![inv]
         }
         CellOp::ExtractRelink { step, .. } => {
             let step = step.as_ref();
             let step = step.ok_or_else(|| invalid(index, "A link comes from an undo step only"))?;
-            vec![links::attach(grid, &key, &step.link).map_err(|r| invalid(index, r))?]
+            let existed = grid.extracts.iter().any(|l| l.id == step.link.id);
+            let inv = links::attach(grid, &key, &step.link).map_err(|r| invalid(index, r))?;
+            let action = if existed {
+                LinkAction::Updated
+            } else {
+                LinkAction::Added
+            };
+            applied.cur.tail.push(link_step(&key, &step.link, action));
+            vec![inv]
         }
         CellOp::Resize { cols, rows, .. } => {
             let empty = BTreeMap::new();
             let cols = parse_sizes(index, "cols", cols.as_ref().unwrap_or(&empty), MAX_COLS)?;
             let rows = parse_sizes(index, "rows", rows.as_ref().unwrap_or(&empty), MAX_ROWS)?;
             let mut old_cols = BTreeMap::new();
+            let mut changed_cols = Vec::new();
             for (i, w) in cols {
                 let old = grid
                     .col_widths
                     .get(&i)
                     .copied()
                     .unwrap_or(DEFAULT_COL_WIDTH);
+                if old != w {
+                    changed_cols.push(i);
+                }
                 old_cols.insert(i.to_string(), old);
                 grid.col_widths.insert(i, w);
             }
             let mut old_rows = BTreeMap::new();
+            let mut changed_rows = Vec::new();
             for (i, h) in rows {
                 let old = grid
                     .row_heights
                     .get(&i)
                     .copied()
                     .unwrap_or(DEFAULT_ROW_HEIGHT);
+                if old != h {
+                    changed_rows.push(i);
+                }
                 old_rows.insert(i.to_string(), old);
                 grid.row_heights.insert(i, h);
             }
             grid.normalise();
+            changed_cols.sort_unstable();
+            changed_rows.sort_unstable();
+            if !changed_cols.is_empty() || !changed_rows.is_empty() {
+                applied.cur.head.push(Step::Layout {
+                    tab: key.clone(),
+                    rows: changed_rows,
+                    cols: changed_cols,
+                    frozen: None,
+                });
+            }
             vec![CellOp::Resize {
                 tab: Some(key.clone()),
                 cols: (!old_cols.is_empty()).then_some(old_cols),
@@ -1818,6 +2107,17 @@ fn one_tab(
             let old = grid.frozen;
             grid.frozen.rows = *rows;
             grid.frozen.columns = *columns;
+            if old.rows != *rows || old.columns != *columns {
+                applied.cur.head.push(Step::Layout {
+                    tab: key.clone(),
+                    rows: Vec::new(),
+                    cols: Vec::new(),
+                    frozen: Some(crate::coedit::steps::FrozenStep {
+                        rows: *rows,
+                        columns: *columns,
+                    }),
+                });
+            }
             vec![CellOp::Freeze {
                 tab: Some(key.clone()),
                 rows: old.rows,
@@ -1826,6 +2126,7 @@ fn one_tab(
         }
         CellOp::Merge { range, mode, .. } => {
             check_range(index, range)?;
+            applied.cur.what = crate::coedit::steps::CellWhat::Text;
             let new = merges::areas(range, *mode);
             if new.is_empty() {
                 return Err(invalid(index, "Select at least two cells to merge."));
@@ -1873,7 +2174,7 @@ fn one_tab(
                         input: old,
                     });
                     set_input(grid, r, c, "");
-                    touched.insert((r, c));
+                    touch(applied, &key, (r, c));
                 }
             }
             inv.extend(replaced.iter().map(|m| CellOp::Merge {
@@ -1881,6 +2182,18 @@ fn one_tab(
                 range: *m,
                 mode: MergeMode::All,
             }));
+            let sorted = |list: &[CellRange]| {
+                let mut v = list.to_vec();
+                v.sort_by_key(|m| (m.r0, m.c0, m.r1, m.c1));
+                v
+            };
+            if sorted(&new) != sorted(&replaced) {
+                applied.cur.head.push(Step::Merged {
+                    tab: key.clone(),
+                    added: new.clone(),
+                    removed: replaced.clone(),
+                });
+            }
             grid.merges = kept;
             grid.merges.extend(new);
             merges::normalise(&mut grid.merges);
@@ -1893,6 +2206,12 @@ fn one_tab(
                 .iter()
                 .copied()
                 .partition(|m| merges::intersects(range, m));
+            if !removed.is_empty() {
+                applied.cur.head.push(Step::Unmerged {
+                    tab: key.clone(),
+                    ranges: removed.clone(),
+                });
+            }
             grid.merges = kept;
             removed
                 .into_iter()
@@ -1916,6 +2235,17 @@ fn one_tab(
         }
         _ => unreachable!("reference-shifting ops are applied by `shifting`"),
     })
+}
+
+fn link_step(key: &str, l: &crate::dto::ExtractLink, action: LinkAction) -> Step {
+    Step::Link {
+        tab: key.to_string(),
+        id: l.id.clone(),
+        object: l.object.clone(),
+        range: l.range,
+        header: l.header,
+        action,
+    }
 }
 
 /// Positions of the stored cells inside `range`.
@@ -1946,6 +2276,18 @@ fn touch(applied: &mut Applied, key: &str, pos: (u32, u32)) {
         .entry(key.to_string())
         .or_default()
         .insert(pos);
+    applied.cur.cell(key, pos);
+}
+
+/// A cell whose formula text a line or move op rewrote (a `Cells` step of its own, never the
+/// cells that only moved).
+fn touch_rewrote(applied: &mut Applied, key: &str, pos: (u32, u32)) {
+    applied
+        .touched
+        .entry(key.to_string())
+        .or_default()
+        .insert(pos);
+    applied.cur.rewrote(key, pos);
 }
 
 /// `input` copied `dr` rows and `dc` columns away (only formulas change).
@@ -1977,7 +2319,7 @@ fn rewrite_all(
                     c: pos.1,
                     input: old,
                 });
-                applied.touched.entry(key.clone()).or_default().insert(*pos);
+                touch_rewrote(applied, key, *pos);
                 applied.tabs.insert(key.clone());
             }
         }
@@ -2160,6 +2502,37 @@ fn line_op(axis: Axis, insert: bool, key: &str, at: u32, count: u32) -> CellOp {
     }
 }
 
+fn line_axis(axis: Axis) -> crate::coedit::dto::LineAxis {
+    match axis {
+        Axis::Rows => crate::coedit::dto::LineAxis::Rows,
+        Axis::Cols => crate::coedit::dto::LineAxis::Cols,
+    }
+}
+
+/// Link steps after lines moved: each link whose range changed or that went.
+fn record_link_shifts(
+    applied: &mut Applied,
+    key: &str,
+    before: &[crate::dto::ExtractLink],
+    after: &[crate::dto::ExtractLink],
+) {
+    for old in before {
+        match after.iter().find(|l| l.id == old.id) {
+            Some(new) if new.range != old.range => {
+                applied
+                    .cur
+                    .tail
+                    .push(link_step(key, new, LinkAction::Updated))
+            }
+            Some(_) => {}
+            None => applied
+                .cur
+                .tail
+                .push(link_step(key, old, LinkAction::Removed)),
+        }
+    }
+}
+
 fn axis_word(axis: Axis) -> &'static str {
     match axis {
         Axis::Rows => "row",
@@ -2189,19 +2562,35 @@ fn shifting(
                 .filter(|m| merges::intersects(m, range))
                 .copied()
                 .collect();
+            let mut changed = BTreeSet::new();
             for r in range.r0..=range.r1 {
                 for c in range.c0..=range.c1 {
                     if merges::hidden_owner(&inside, r, c).is_some() {
                         continue;
                     }
                     let v = offset(input, i64::from(r - range.r0), i64::from(c - range.c0));
+                    let old = grid.cells.get(&(r, c)).map_or("", |x| x.input.as_str());
+                    if old != v {
+                        changed.insert((r, c));
+                    }
                     set_input(grid, r, c, &v);
                     touch(applied, key, (r, c));
                 }
             }
+            applied.cur.what = crate::coedit::steps::CellWhat::Text;
+            if changed.is_empty() {
+                applied.cur.cells.remove(key);
+            } else {
+                applied.cur.cells.insert(key.to_string(), changed);
+            }
             Ok(inv)
         }
         CellOp::Copy { src, dst, mode, .. } => {
+            applied.cur.what = match mode {
+                CopyMode::All => crate::coedit::steps::CellWhat::Both,
+                CopyMode::Formats => crate::coedit::steps::CellWhat::Style,
+                CopyMode::Formulas | CopyMode::Values => crate::coedit::steps::CellWhat::Text,
+            };
             let source = source_grid(index, grids, env, &src.tab)?;
             check_range(index, &src.range)?;
             check_range(index, dst)?;
@@ -2351,6 +2740,18 @@ fn shifting(
                     for k in cleared {
                         touch(applied, key, k);
                     }
+                    let sorted = |list: &[CellRange]| {
+                        let mut v = list.to_vec();
+                        v.sort_by_key(|m| (m.r0, m.c0, m.r1, m.c1));
+                        v
+                    };
+                    if sorted(&new_merges) != sorted(&old_dst) {
+                        applied.cur.head.push(Step::Merged {
+                            tab: key.to_string(),
+                            added: new_merges.clone(),
+                            removed: old_dst.clone(),
+                        });
+                    }
                 }
                 inv.extend(old_dst.iter().map(|m| merge_op(key, *m)));
             } else {
@@ -2385,6 +2786,13 @@ fn shifting(
             if src.tab == key && dr == 0 && dc == 0 {
                 return Ok(Vec::new());
             }
+            applied.cur.what = crate::coedit::steps::CellWhat::Text;
+            applied.cur.head.push(Step::Move {
+                from: src.tab.clone(),
+                src: src.range,
+                to: key.to_string(),
+                dst: *dst,
+            });
             // Merges inside the source move with it; merges the destination covers go.
             let moved_merges: Vec<CellRange> = {
                 let s = grid_mut(grids, &src.tab);
@@ -2434,6 +2842,14 @@ fn shifting(
                 v
             };
             let lifted = links::lift(grid_mut(grids, &src.tab), &src.range);
+            let lifted_links: Vec<crate::dto::ExtractLink> =
+                lifted.iter().map(|r| r.link.clone()).collect();
+            let covered_links: Vec<crate::dto::ExtractLink> = grid_mut(grids, key)
+                .extracts
+                .iter()
+                .filter(|l| merges::contains(&to_rect, &l.range))
+                .cloned()
+                .collect();
             let covered = links::cleared(grid_mut(grids, key), key, &to_rect);
             let moved: Vec<((u32, u32), GridCell)> = {
                 let s = grid_mut(grids, &src.tab);
@@ -2455,19 +2871,25 @@ fn shifting(
                 touch(applied, key, k);
             }
             for ((r, c), mut cell) in moved {
+                let mut changed_formula = false;
                 if let Some(v) = shift::rewrite(&cell.input, &from, &edit) {
                     cell.input = v;
+                    changed_formula = true;
                 }
                 if src.tab != key {
                     if let Some(v) =
                         shift::rewrite(&cell.input, &from, &Edit::Qualify { tab: &from })
                     {
                         cell.input = v;
+                        changed_formula = true;
                     }
                 }
                 let pos = ((i64::from(r) + dr) as u32, (i64::from(c) + dc) as u32);
                 grid.cells.insert(pos, cell);
                 touch(applied, key, pos);
+                if changed_formula {
+                    touch_rewrote(applied, key, pos);
+                }
             }
             if any_merges {
                 let shifted = |m: &CellRange| CellRange {
@@ -2476,12 +2898,33 @@ fn shifting(
                     r1: (i64::from(m.r1) + dr) as u32,
                     c1: (i64::from(m.c1) + dc) as u32,
                 };
+                let shifted_merges: Vec<CellRange> = moved_merges.iter().map(&shifted).collect();
                 let s = grid_mut(grids, &src.tab);
                 s.merges.retain(|m| !moved_merges.contains(m));
                 let d = grid_mut(grids, key);
                 d.merges.retain(|m| !old_dst.contains(m));
-                d.merges.extend(moved_merges.iter().map(shifted));
+                d.merges.extend(shifted_merges.iter().copied());
                 merges::normalise(&mut d.merges);
+                let sorted = |list: &[CellRange]| {
+                    let mut v = list.to_vec();
+                    v.sort_by_key(|m| (m.r0, m.c0, m.r1, m.c1));
+                    v
+                };
+                if !moved_merges.is_empty() {
+                    applied.cur.head.push(Step::Unmerged {
+                        tab: src.tab.clone(),
+                        ranges: moved_merges.clone(),
+                    });
+                }
+                if (!shifted_merges.is_empty() || !old_dst.is_empty())
+                    && sorted(&shifted_merges) != sorted(&old_dst)
+                {
+                    applied.cur.head.push(Step::Merged {
+                        tab: key.to_string(),
+                        added: shifted_merges,
+                        removed: old_dst.clone(),
+                    });
+                }
                 if d.merges.len() > merges::MAX_MERGES {
                     return Err(invalid(
                         index,
@@ -2494,6 +2937,37 @@ fn shifting(
             let way = (src.tab.as_str(), key);
             let landed = links::land(grid_mut(grids, key), lifted, covered, way, (dr, dc));
             inv.extend(landed.map_err(|r| invalid(index, r))?);
+            let landed_now = grid_mut(grids, key).extracts.clone();
+            for old in &lifted_links {
+                let Some(new) = landed_now.iter().find(|l| l.id == old.id) else {
+                    continue;
+                };
+                if src.tab == key {
+                    if new.range != old.range {
+                        applied
+                            .cur
+                            .tail
+                            .push(link_step(key, new, LinkAction::Updated));
+                    }
+                } else {
+                    applied
+                        .cur
+                        .tail
+                        .push(link_step(&src.tab, old, LinkAction::Removed));
+                    applied
+                        .cur
+                        .tail
+                        .push(link_step(key, new, LinkAction::Added));
+                }
+            }
+            for old in &covered_links {
+                if !landed_now.iter().any(|l| l.id == old.id) {
+                    applied
+                        .cur
+                        .tail
+                        .push(link_step(key, old, LinkAction::Removed));
+                }
+            }
             applied.tabs.insert(src.tab.clone());
             inv.extend(cond_ops::follow_block(grids, env, src, key, dr, dc));
             let block = Edit::Move {
@@ -2507,11 +2981,13 @@ fn shifting(
             let ranges = ranges.map_err(|r| invalid(index, r))?;
             count_moved(ranges.moved, &mut BTreeSet::new(), applied);
             inv.extend(ranges.undo);
+            applied.cur.cells = std::mem::take(&mut applied.cur.rewrote);
             Ok(inv)
         }
         CellOp::Fill {
             src, dst, series, ..
         } => {
+            applied.cur.what = crate::coedit::steps::CellWhat::Both;
             let list = objects.get(key).map_or(&[][..], Vec::as_slice);
             let why = env.pivots.refuse_source(list, src, "filled from");
             refuse_pivot(index, why)?;
@@ -2642,6 +3118,13 @@ fn insert_lines(
             ),
         ));
     }
+    applied.cur.head.push(Step::Insert {
+        tab: key.to_string(),
+        axis: line_axis(axis),
+        at,
+        count,
+    });
+    applied.cur.what = crate::coedit::steps::CellWhat::Text;
     let name = name_of(env, key).to_string();
     let edit = Edit::Insert {
         tab: &name,
@@ -2670,13 +3153,30 @@ fn insert_lines(
         .collect();
     // The delete that undoes this shrinks grown merges back and moves moved ones back.
     grid.merges = merges::shift(&grid.merges, axis, at, count, true);
+    let links_before = grid.extracts.clone();
     links::lines(grid, axis, at, count, true);
+    record_link_shifts(applied, key, &links_before, &grid.extracts);
     let mut inv = vec![line_op(axis, false, key, at, count)];
     inv.extend(restores);
     inv.extend(anchors);
     inv.extend(cond_ops::follow_lines(
         grids, env, key, axis, at, count, true,
     ));
+    if let Some(cells) = applied.cur.rewrote.remove(key) {
+        let shifted: BTreeSet<(u32, u32)> = cells
+            .into_iter()
+            .map(|p| {
+                let line = line_of(axis, p);
+                if line >= at {
+                    with_line(axis, p, line + count)
+                } else {
+                    p
+                }
+            })
+            .collect();
+        applied.cur.rewrote.insert(key.to_string(), shifted);
+    }
+    applied.cur.cells = std::mem::take(&mut applied.cur.rewrote);
     Ok(inv)
 }
 
@@ -2700,6 +3200,13 @@ fn delete_lines(
             format!("Delete {count} at {at} is outside the sheet"),
         ));
     };
+    applied.cur.head.push(Step::Delete {
+        tab: key.to_string(),
+        axis: line_axis(axis),
+        at,
+        count,
+    });
+    applied.cur.what = crate::coedit::steps::CellWhat::Text;
     let deleted = |v: u32| v >= at && v < end;
     let lines = grid_mut(grids, key);
     let anchors = shift_objects(
@@ -2797,12 +3304,33 @@ fn delete_lines(
         .collect();
     grid.merges = merges::shift(&grid.merges, axis, at, count, false);
     inv.extend(crossed.into_iter().map(|m| merge_op(key, m)));
+    let links_before = grid.extracts.clone();
     links::lines(grid, axis, at, count, false);
+    record_link_shifts(applied, key, &links_before, &grid.extracts);
     inv.extend(links_back);
     inv.extend(anchors);
     inv.extend(cond_ops::follow_lines(
         grids, env, key, axis, at, count, false,
     ));
+    if let Some(cells) = applied.cur.rewrote.remove(key) {
+        let shifted: BTreeSet<(u32, u32)> = cells
+            .into_iter()
+            .filter(|p| {
+                let line = line_of(axis, *p);
+                !(line >= at && line < end)
+            })
+            .map(|p| {
+                let line = line_of(axis, p);
+                if line >= end {
+                    with_line(axis, p, line - count)
+                } else {
+                    p
+                }
+            })
+            .collect();
+        applied.cur.rewrote.insert(key.to_string(), shifted);
+    }
+    applied.cur.cells = std::mem::take(&mut applied.cur.rewrote);
     Ok(inv)
 }
 
