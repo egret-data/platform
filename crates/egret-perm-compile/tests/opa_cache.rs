@@ -1181,6 +1181,13 @@ impl Process {
         self.post(st, &st.ann, "/row_filters", action).await
     }
 
+    async fn column_mask(&self, st: &Store, column: &str) -> (u16, Value) {
+        let action = json!({"operation": "GetColumnMask", "resource": {"column":
+            {"catalogName": st.lake, "schemaName": "s", "tableName": "t",
+             "columnName": column, "columnType": "varchar"}}});
+        self.post(st, &st.ann, "/column_mask", action).await
+    }
+
     /// Wait until `ann` is allowed, or refused.
     async fn until(&self, st: &Store, allowed: bool) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
@@ -1441,5 +1448,72 @@ async fn a_first_refresh_that_hangs_still_runs_the_clock() {
     assert!(p.cache.unreported_for().is_some());
     lock.commit().await.expect("unlock");
     p.until(&st, true).await;
+    p.end().await;
+}
+
+/// A column that was renamed while a process did not report: its new data
+/// cannot be built, so the data it keeps still masks the old name only. The
+/// process must refuse rather than answer the new name from it.
+#[tokio::test]
+async fn a_lapse_drops_rules_older_than_what_the_process_was_renamed_past() {
+    let _serial = SERIAL.lock().await;
+    let db = db().await;
+    let mut names = Names::default();
+    let st = opa_store(&db, "ra9", &mut names).await;
+    let mut tx = db.pool.begin().await.expect("tx");
+    let masked = rule(
+        &mut tx,
+        "ra9.mask",
+        mask("MASK_NULL", None),
+        Selector::Path(scope(st.catalog, Some("s"), Some("t"), Some("salary"))),
+        set(&[], &[]),
+        &mut names,
+    )
+    .await;
+    tx.commit().await.expect("commit");
+    let p = process(&db, TICK, Duration::from_secs(3));
+    p.until(&st, true).await;
+    let (status, v) = p.column_mask(&st, "salary").await;
+    assert_eq!((status, &v["result"]["expression"]), (200, &json!("NULL")), "{v}");
+
+    raw(&db, REFUSE_REPORTS).await;
+    p.until(&st, false).await;
+    // The column is renamed: its rule follows. The same change leaves data
+    // that cannot be lowered.
+    let mut tx = db.pool.begin().await.expect("tx");
+    sqlx::query("UPDATE perm.rules SET column_name = 'pay' WHERE id = $1")
+        .bind(masked)
+        .execute(&mut *tx)
+        .await
+        .expect("rename");
+    grant(
+        &mut tx,
+        "ra9.bad",
+        Effect::Allow,
+        &[Action::Read],
+        scope(st.catalog, None, None, None),
+        set(&[user_ref("bad@ref")], &[]),
+        &mut names,
+    )
+    .await;
+    tx.commit().await.expect("commit");
+    bump(&db, st.profile).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while compile_error(&db, st.profile).await.is_none() {
+        assert!(tokio::time::Instant::now() < deadline, "never spliced");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    raw(&db, ACCEPT_REPORTS).await;
+    while p.cache.unreported_for().is_some() {
+        assert!(tokio::time::Instant::now() < deadline, "never reported");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let (status, v) = p.column_mask(&st, "pay").await;
+    assert_eq!(status, 403, "answered the new name from the old rules: {v}");
+    assert!(!p.allows(&st, &st.ann).await);
+    // It says it holds nothing, so a later change does not wait for it.
+    assert_eq!(p.cache.held().iter().find(|(id, _)| *id == st.profile), Some(&(st.profile, None)));
     p.end().await;
 }

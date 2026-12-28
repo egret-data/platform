@@ -75,6 +75,7 @@
 //! every request ([`SnapshotCache::unreported_for`]). It answers again after a
 //! new report AND a refresh made after that report: a rename that did not see
 //! the row committed before that refresh, and a later one waits for the row.
+//! A snapshot that refresh could not bring to the current versions is dropped.
 //! For the same reason a profile is reported, with no rules, before it is
 //! first built.
 //!
@@ -270,14 +271,15 @@ impl SnapshotCache {
         }
     }
 
-    /// After a lapse: the report made at `at` was followed by a refresh that
-    /// could not read `unread`. Their held snapshots may predate a change that
-    /// did not wait for this process, so they are dropped.
-    fn answers_again(&self, at: Instant, unread: &[i64]) {
+    /// After a lapse: the report made at `at` was followed by a refresh. A
+    /// held snapshot that is not at its entry's versions (the refresh could not
+    /// read it, or could not build its data and kept the previous one) may
+    /// predate a change that did not wait for this process, so it is dropped.
+    fn answers_again(&self, at: Instant) {
         {
             let mut state = self.state.write().unwrap_or_else(|p| p.into_inner());
-            for id in unread {
-                if let Some(e) = state.entries.get_mut(id) {
+            for e in state.entries.values_mut() {
+                if e.snapshot.as_ref().is_some_and(|s| Some(s.key()) != e.key) {
                     e.snapshot = None;
                 }
             }
@@ -931,8 +933,8 @@ impl Reporter {
             let Some(at) = self.report(&mut last).await else {
                 return;
             };
-            if let Some(read) = self.refresh().await {
-                self.cache.answers_again(at, &read.unread);
+            if self.refresh().await.is_some() {
+                self.cache.answers_again(at);
             }
             return;
         }
@@ -1415,7 +1417,7 @@ mod tests {
         assert!(is_ready(&cache));
 
         // Act
-        cache.answers_again(Instant::now(), &[ID]);
+        cache.answers_again(Instant::now());
 
         // Assert
         assert!(cache.unreported_for().is_none());
