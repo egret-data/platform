@@ -28840,7 +28840,7 @@
           "sheets"
         ],
         "summary": "Export a tab as CSV or XLSX",
-        "description": "Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. An XLSX of a sheet tab keeps its formats, merged cells and sizes, and every cell stays at its own address, in a selection too; a CSV holds values only. A pivot in the sheet is written as the caller sees it; one without a result leaves its error in the file and a `pivot_without_result` warning on the job. Pivot and chart tabs export their flat result and offer no `selection`.",
+        "description": "Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. An XLSX of a sheet tab keeps its formats, merged cells and sizes, and every cell stays at its own address, in a selection too; a CSV holds values only. A pivot in the sheet is written as the caller sees it; one without a result leaves its error in the file and a `pivot_without_result` warning on the job. The rows of a connected table on the sheet are not in the file, which a `table_not_exported` warning says; export the table by its own id. Pivot and chart tabs export their flat result and offer no `selection`.",
         "operationId": "start_export",
         "parameters": [
           {
@@ -112113,7 +112113,8 @@
           "merges_not_exported",
           "rules_not_exported",
           "formats_not_in_csv",
-          "pivot_without_result"
+          "pivot_without_result",
+          "table_not_exported"
         ]
       },
       "ExtractBlock": {
@@ -131986,7 +131987,7 @@
           "doc_rev": {
             "type": "integer",
             "format": "int64",
-            "description": "S5 §5: the last `rev` made by a document PUT or a version restore, or by cell ops that\nchanged conditional formatting rules or alternating colours: open the tab again."
+            "description": "S5 §5: the last `rev` made by a document PUT or a version restore, or by cell ops that\nchanged a table, pivot or chart where it stands, conditional formatting rules or\nalternating colours: open the tab again."
           }
         }
       },

@@ -536,3 +536,32 @@ async fn a_pivot_exported_alone_is_its_flat_result() {
     let lines = csv(&bytes);
     assert_eq!(lines[1..], ["north,1", "south,2", "Total,3"], "{lines:?}");
 }
+
+/// A connected table lies over its cells, so a file of the sheet has nothing where it stands.
+#[tokio::test]
+async fn a_file_of_a_sheet_names_the_table_it_leaves_out() {
+    let t = T::new(vec![], vec![]).await;
+    let tok = t.f.owner_tok.clone();
+    let codes = |job: &Value| -> Vec<String> {
+        let list = job["warnings"].as_array().cloned().unwrap_or_default();
+        list.iter()
+            .map(|w| format!("{}: {}", w["code"].as_str().unwrap(), w["message"]))
+            .collect()
+    };
+    for format in ["csv", "xlsx"] {
+        for body in [whole(format), part(format, (4, 1, 9, 6))] {
+            let (job, _) = exported(&t, &tok, "data", body.clone()).await;
+            let said = codes(&job);
+            assert_eq!(said.len(), 1, "{body}: {job}");
+            assert!(
+                said[0].starts_with("table_not_exported") && said[0].contains("Orders"),
+                "{body}: {said:?}"
+            );
+        }
+        // Beside the table, and the table by its own id: nothing is left out.
+        let (job, _) = exported(&t, &tok, "data", part(format, (0, 2, 9, 6))).await;
+        assert!(codes(&job).is_empty(), "{job}");
+        let (job, _) = exported(&t, &tok, "t1", whole(format)).await;
+        assert!(codes(&job).is_empty(), "{job}");
+    }
+}

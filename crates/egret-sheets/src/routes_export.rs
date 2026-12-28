@@ -23,7 +23,8 @@ use uuid::Uuid;
 
 use crate::dto::{
     Cell, CellRange, ColumnType, ExportFormat, ExportJob, ExportRequest, ExportScope, ExportState,
-    ExportWarning, SheetTab, TabKind, VizColumn, VizRunRequest, Workbook,
+    ExportWarning, ExportWarningCode, SheetObject, SheetTab, TabKind, VizColumn, VizRunRequest,
+    Workbook,
 };
 use crate::export::job::{self, InsertError, JobRow};
 use crate::export::run::{run_job, AuditInfo, ExportPlan, JobInput, RowMap};
@@ -37,14 +38,14 @@ use crate::routes_workbook::{
 };
 use crate::session::SessionError;
 use crate::sheet::cache::CacheKey;
-use crate::sheet::content;
+use crate::sheet::{content, objects};
 use crate::{seek, settings, window};
 
 #[utoipa::path(
     post,
     path = "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/export",
     summary = "Export a tab as CSV or XLSX",
-    description = "Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. An XLSX of a sheet tab keeps its formats, merged cells and sizes, and every cell stays at its own address, in a selection too; a CSV holds values only. A pivot in the sheet is written as the caller sees it; one without a result leaves its error in the file and a `pivot_without_result` warning on the job. Pivot and chart tabs export their flat result and offer no `selection`.",
+    description = "Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. An XLSX of a sheet tab keeps its formats, merged cells and sizes, and every cell stays at its own address, in a selection too; a CSV holds values only. A pivot in the sheet is written as the caller sees it; one without a result leaves its error in the file and a `pivot_without_result` warning on the job. The rows of a connected table on the sheet are not in the file, which a `table_not_exported` warning says; export the table by its own id. Pivot and chart tabs export their flat result and offer no `selection`.",
     tag = "sheets",
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
@@ -144,7 +145,8 @@ pub(crate) async fn start_export(
             }
             TabKind::Sheet => {
                 let (c, p, n) = sheet_plan(&st, &ctx, &wb, &tab, &req, selection, cap).await?;
-                notices = n;
+                notices = tables_left_out(&tab, selection);
+                notices.extend(n);
                 (c, p, "sheet")
             }
             TabKind::Pivot | TabKind::Chart => {
@@ -778,6 +780,27 @@ async fn sheet_plan(
         },
         notices,
     ))
+}
+
+/// The connected tables on the exported part of a sheet. They lie over its cells, so the file has
+/// nothing where they stand: without a word it would look complete.
+fn tables_left_out(tab: &SheetTab, selection: Option<CellRange>) -> Vec<ExportWarning> {
+    let on = |o: &&SheetObject| {
+        matches!(o, SheetObject::Table { .. })
+            && objects::footprint(o, (content::MAX_ROWS, content::MAX_COLS))
+                .is_some_and(|f| selection.is_none_or(|s| objects::meets(&f, &s)))
+    };
+    let left_out = |o: &SheetObject| {
+        ExportWarning {
+        code: ExportWarningCode::TableNotExported,
+        message: format!(
+            "The connected table \"{}\" is not in this file. To have its rows in the file, extract them to cells first.",
+            o.name()
+        ),
+        count: None,
+    }
+    };
+    tab.objects.iter().filter(on).map(left_out).collect()
 }
 
 fn letter_columns(range: std::ops::Range<u32>) -> Vec<ExportColumn> {
