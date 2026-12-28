@@ -23,6 +23,7 @@ import type { FolderDto } from "./generated/model";
 import { alertsSetFolder, getAlertsListQueryKey } from "./generated/alerts/alerts";
 import { appsSetFolder, getAppsListQueryKey } from "./generated/apps/apps";
 import { sqllabSqSetFolder } from "./generated/sqllab/sqllab";
+import { getSheetsListWorkbooksQueryKey, sheetsSetFolder } from "./generated/sheets/sheets";
 
 export type EntityKind =
   | "charts"
@@ -30,7 +31,8 @@ export type EntityKind =
   | "datasets"
   | "saved_queries"
   | "alerts"
-  | "apps";
+  | "apps"
+  | "sheets";
 
 /**
  * Every `{kind}` the GENERIC folder router accepts — `egret-bi`'s `kind_perms`
@@ -59,6 +61,8 @@ const listKeyOf: Record<EntityKind, (ws: string) => readonly unknown[]> = {
   alerts: (ws) => getAlertsListQueryKey(ws),
   // Prefix key: the live list and the trash (`{trashed: true}`) invalidate together.
   apps: (ws) => getAppsListQueryKey(ws),
+  // Prefix key: the live list and the trash (`?trash=true`) invalidate together.
+  sheets: (ws) => getSheetsListWorkbooksQueryKey(ws),
 };
 
 /** `PATCH /ws/{ws}/{kind}/{id}/folder` via each domain's generated fetch fn. */
@@ -69,6 +73,7 @@ const setFolderOf: Record<EntityKind, (ws: string, id: string, folderId: string 
   saved_queries: (ws, id, folder_id) => sqllabSqSetFolder(ws, id, { folder_id }),
   alerts: (ws, id, folder_id) => alertsSetFolder(ws, id, { folder_id }),
   apps: (ws, id, folder_id) => appsSetFolder(ws, id, { folder_id }),
+  sheets: (ws, id, folder_id) => sheetsSetFolder(ws, id, { folder_id }),
 };
 
 export const folderKeys = { list: (ws: string, kind: FolderKind) => getFoldersFoldersListQueryKey(ws, kind) };

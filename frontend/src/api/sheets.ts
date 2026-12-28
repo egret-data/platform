@@ -4,6 +4,8 @@ import { ApiError } from "./client";
 import type { TabSource, WorkbookSummary } from "./generated/model";
 import {
   getSheetsListWorkbooksQueryKey,
+  sheetsBookmarkAdd,
+  sheetsBookmarkRemove,
   sheetsCreateWorkbook,
   sheetsDeleteWorkbook,
   sheetsDuplicateWorkbook,
@@ -70,9 +72,10 @@ export const FIRST_TAB_KEY = "t1";
  * The workbook body for a new workbook whose only tab reads `source`. Always schema 1: the client does not know the server's
  * `sheets.doc_schema`. At 1 the server refuses a schema-2 body; at 2 it answers this one as schema 2, with the tab as a table.
  */
-export function newWorkbookBody(name: string, source: TabSource) {
+export function newWorkbookBody(name: string, source: TabSource, folder_id?: string | null) {
   return {
     name,
+    ...(folder_id ? { folder_id } : {}),
     doc: {
       schema: 1,
       active_tab: FIRST_TAB_KEY,
@@ -84,8 +87,8 @@ export function newWorkbookBody(name: string, source: TabSource) {
 export function useWorkbookMutations(ws: string) {
   const qc = useQueryClient();
   const invalidate = () => qc.invalidateQueries({ queryKey: getSheetsListWorkbooksQueryKey(ws) });
-  const create = useMutation<{ id: string }, ApiError, { name: string; source: TabSource }>({
-    mutationFn: async ({ name, source }) => (await sheetsCreateWorkbook(ws, newWorkbookBody(name, source))).data as { id: string },
+  const create = useMutation<{ id: string }, ApiError, { name: string; source: TabSource; folder_id?: string | null }>({
+    mutationFn: async ({ name, source, folder_id }) => (await sheetsCreateWorkbook(ws, newWorkbookBody(name, source, folder_id))).data as { id: string },
     onSuccess: invalidate,
   });
   const duplicate = useMutation<{ id: string }, ApiError, { id: string; name: string }>({
@@ -104,7 +107,15 @@ export function useWorkbookMutations(ws: string) {
     mutationFn: async (id) => { await sheetsDeleteWorkbook(ws, id); },
     onSuccess: invalidate,
   });
-  return { create, duplicate, trash, restore, remove };
+  const addBookmark = useMutation<void, ApiError, string>({
+    mutationFn: async (id) => { await sheetsBookmarkAdd(ws, id); },
+    onSuccess: invalidate,
+  });
+  const removeBookmark = useMutation<void, ApiError, string>({
+    mutationFn: async (id) => { await sheetsBookmarkRemove(ws, id); },
+    onSuccess: invalidate,
+  });
+  return { create, duplicate, trash, restore, remove, addBookmark, removeBookmark };
 }
 
 /** The object a `403 source_forbidden` names (`{ object }` in the problem body), when this is one. */

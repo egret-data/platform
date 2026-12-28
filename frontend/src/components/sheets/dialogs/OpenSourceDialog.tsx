@@ -66,6 +66,7 @@ function SourceForm({
   words,
   tabs,
   initial,
+  folderId,
 }: {
   ws: string;
   onOpenChange: (open: boolean) => void;
@@ -75,6 +76,8 @@ function SourceForm({
   words: PickWords;
   tabs: readonly { key: string; name: string }[];
   initial?: OpenSourceInitial;
+  /** The sheet folder the new workbook is created in, when the dialog was opened from a folder. */
+  folderId?: string | null;
 }) {
   const nameErrorId = useId();
   const [type, setType] = useState<SourceType>(initial?.type ?? "table");
@@ -153,7 +156,7 @@ function SourceForm({
       return;
     }
     try {
-      const w = await create.mutateAsync({ name: name.trim(), source });
+      const w = await create.mutateAsync({ name: name.trim(), source, folder_id: folderId ?? null });
       onOpenChange(false);
       onCreated(w.id);
     } catch (e) {
@@ -280,6 +283,7 @@ export function OpenSourceDialog({
   words = NEW_TAB,
   tabs = [],
   initial,
+  folderId,
 }: {
   ws: string;
   open: boolean;
@@ -293,6 +297,8 @@ export function OpenSourceDialog({
   /** The open workbook's tabs (and tables), whose names a new one must not repeat (with `onPicked`). */
   tabs?: readonly { key: string; name: string }[];
   initial?: OpenSourceInitial;
+  /** The sheet folder the new workbook is created in, when the dialog was opened from a folder. */
+  folderId?: string | null;
 }) {
   // While the server is asked, Escape and a press outside do not close: a refusal would be lost, and the form with it.
   const [asking, setAsking] = useState(false);
@@ -305,7 +311,7 @@ export function OpenSourceDialog({
             {onPicked ? words.description : "Choose the data the first tab shows. It stays read-only and follows its source."}
           </DialogDescription>
         </DialogHeader>
-        <SourceForm ws={ws} onOpenChange={onOpenChange} onCreated={onCreated} onPicked={onPicked} onAsking={setAsking} words={words} tabs={tabs} initial={initial} />
+        <SourceForm ws={ws} onOpenChange={onOpenChange} onCreated={onCreated} onPicked={onPicked} onAsking={setAsking} words={words} tabs={tabs} initial={initial} folderId={folderId} />
       </DialogContent>
     </Dialog>
   );
