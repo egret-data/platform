@@ -11,7 +11,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { DEFAULT_MAX_TABS } from "@/api/sheets";
+import { DEFAULT_EXPORT_MAX_ROWS, DEFAULT_MAX_TABS } from "@/api/sheets";
 import { tabKind, validateTabName, type TabKindName } from "@/components/sheets/doc/docOps";
 import { tablesOverCells } from "@/components/sheets/doc/objects";
 import { tabStep } from "@/components/sheets/tabKeys";
@@ -60,6 +60,8 @@ interface TabStripProps {
   onNewDataTab: () => void;
   /** The workspace's `max_tabs`: at this many tabs nothing adds another. */
   maxTabs?: number;
+  /** The workspace's `export_max_rows`, named in the Excel download hint. */
+  exportMaxRows?: number;
   /** Downloads tab `key` (S4 export); given only to a holder of `sheet:export`, who gets the tab menu even as a viewer. */
   onDownload?: (key: string, format: ExportFormat) => void;
 }
@@ -127,6 +129,7 @@ export function TabStrip({
   onNewSheetTab,
   onNewDataTab,
   maxTabs = DEFAULT_MAX_TABS,
+  exportMaxRows = DEFAULT_EXPORT_MAX_ROWS,
   onDownload,
 }: TabStripProps) {
   const hasMenu = writable || onDownload !== undefined;
@@ -393,7 +396,7 @@ export function TabStrip({
             {onDownload !== undefined && (
               <>
                 {writable && <DropdownMenuSeparator />}
-                <DownloadItems data={tabKind(menuTab) === "chart"} tables={tablesOverCells(menuTab.objects).length > 0} onDownload={format => onDownload(menuTab.key, format)} />
+                <DownloadItems data={tabKind(menuTab) === "chart"} tables={tablesOverCells(menuTab.objects).length > 0} maxRows={exportMaxRows} onDownload={format => onDownload(menuTab.key, format)} />
               </>
             )}
           </DropdownMenuContent>

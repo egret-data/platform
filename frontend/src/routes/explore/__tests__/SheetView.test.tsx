@@ -571,6 +571,23 @@ describe("workbook screen: keyboard and focus", () => {
       expect(field).toHaveValue("99");
       expect(screen.getByText(/can't be sorted/)).toBeInTheDocument();
     });
+
+    it("a sort refused meanwhile leaves a filter being typed in the side panel with its text and focus", async () => {
+      const u = user();
+      server.onOpen = n => (n === 2 ? { status: 400, body: { error: "cannot order", code: "invalid_input", details: { field: "sort[0].column" } } } : null);
+      renderScreen();
+      const sort = await sortHeld(u);
+      await openColumnOptions(u, "status");
+      const field = screen.getByRole("textbox", { name: "Filter value" });
+      await u.type(field, "paid");
+      await sort.save();
+      await sort.answer();
+      expect(field).toBeInTheDocument();
+      expect(field).toHaveValue("paid");
+      expect(field).toHaveFocus();
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(screen.getByText(/can't be sorted/)).toBeInTheDocument();
+    });
   });
 
   it("the first ArrowDown in the column menu moves focus to the first item", async () => {
