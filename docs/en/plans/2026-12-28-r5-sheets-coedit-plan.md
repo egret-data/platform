@@ -810,6 +810,23 @@ recorded on the server before T1. T7 adds that no log row exists.
 | `PUT` in co-edit mode refuses more than the name | Compared ignoring `active_tab` (C9); a name-only save keeps stored `active_tab` | Browsers differ in active tab; the stored document keeps the server's |
 | `tab_restore` undo and table rules | Restored tables keep their rules in the stored document from the delete record; every answer (success, 403, delete) has no rules, filters or objects | Undo keeps a table's rules for those who read its source; readers never see them in answers |
 
+## Changed while building T2
+
+**Built 2026-12-29** on `feat/r5-sheets-coedit-t2`, from T8 `a67119d3b`.
+
+| Was | Is | Why |
+|---|---|---|
+| C1's 13 step kinds list no layout kind; `resize`/`freeze` pushed into none | Added `Step::Layout { tab, rows, cols, frozen }` (wire `Sheet`) | T3 transforms a late `resize` against lines ("line numbers shift", last resize/freeze wins); the step must say which rows/cols or freezing changed |
+| 44 ops → steps; `comment_attach` listed among the ops | `comment_attach` writes no `Step` | Comments already travel on S5's `comments` event (store notifies `LiveKind::Comments`); a late `comment_attach` is transformed against the lines/move/merge steps, and nothing else needs its position |
+| `Cells` carried only ranges | Log `Cells` also carries `what: "text" \| "style"` (omitted when both); `wire` drops it | T9 undo checks text vs format separately ("a format change protects nothing"), T3 needs to know whether a style-only write protects text |
+| Steps were just "the step", order unspecified | Per op: head (lines/move/merged/unmerged/layout), then `Cells` (tabs by key), then tail (object/rules/bands/links/renames). `wire` keeps positional steps in order and appends one `Sheet` per tab in first-seen order, then one `Doc` | Deterministic replay order and one read hint per tab; table rules (`object: Some(table)`) produce no wire step |
+| Insert/delete/move would record touched cells | They record only formulas actually rewritten (`rewrote`), at final coordinates; moved cells ride the `Lines`/`Moved` step | Touched cells include old and new positions of moved cells; a receiver shifts them with the line/move step |
+| `object_update` always an Object step | If only a table's `cond_formats` differ (ignoring rules), it emits `Rule` steps scoped to the table and no Object step; definition changes emit `Object Updated` plus `Renamed` for table name or column-id changes | Silent rule change on a refused table (T10), and T4's "an update that does not tell of hidden rules" / second-update conflict must not fire on a rules-only edit |
+| Links only on extract ops | Any op that moves, removes or adds a link emits `Link Updated/Removed/Added` (lines, move, clear, unlink, relink, extract/update); an extract update emits one `Updated`, not the inner clear's `Removed` | T5 must see "link moved or gone"; internal ops of an extract are not separate user steps |
+| `tab_delete` only | All 8 sheet ops emit `Tab` steps (`deleted` keeps T8's exact stored JSON `{"step":"tab","deleted":{...}}`; optional `inserted`/`restored`/`moved`/`chart_own`/`chart_back` under the same tag) or `Renamed` for a tab rename; chart own/move back also emit `Object Moved` | T5 needs the tab list evolution; T8's `load_deleted_tabs` stays byte-compatible |
+| "an op that changes nothing gives no step" only named move-onto-itself | Also no step for: set/set_range/set_all with the same text, fill `src == dst`, unmerge of no merges, merge of the identical area, resize/freeze to the same value, `cond_update` same rule, `cond_move` to the same place, `band_set` same band, `object_order` no move, `object_move` same place, extract_relink with other cells | Same outcome, none observable |
+| T2 files: `coedit/steps.rs`, ops/cond_ops/write | Also added `Extracted::from_cells` in `extract/plan.rs` | Lets `tests/ce_steps.rs` exercise extract/update/explode without an engine |
+
 ## Not verified in this plan
 
 - Recalculation was measured without tables, pivots and rules, on one sheet, on a busy machine. T11 measures again with them.
