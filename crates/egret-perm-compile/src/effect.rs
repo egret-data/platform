@@ -99,6 +99,10 @@ pub struct RuleEffect {
     /// `alreadyMasked` may be incomplete: a cap cut the columns examined
     /// (50), the classifications read (1000) or the entries listed (20).
     pub truncated: bool,
+    /// The masked columns that kept snapshots of their tables have under the
+    /// same name: what deleting this rule would show to time travel. And the
+    /// columns and fields its own expression names that are others there.
+    pub older_versions: crate::older_versions::OlderVersions,
 }
 
 /// One catalog a rule reaches, and who enforces it there.
@@ -276,6 +280,17 @@ pub async fn rule_effect(
         (Vec::new(), false)
     };
 
+    let as_stored = Rule {
+        id: editing.unwrap_or_default(),
+        name: rule.name.clone(),
+        kind: rule.kind.clone(),
+        selector: rule.selector.clone(),
+        exempt: rule.exempt.clone(),
+    };
+    let older_versions = crate::older_versions::of_rule_via(conn, &as_stored)
+        .await?
+        .and(crate::older_versions::of_expression_via(conn, &as_stored).await?);
+
     Ok(RuleEffect {
         kind: if is_mask {
             EffectKind::Mask
@@ -291,6 +306,7 @@ pub async fn rule_effect(
         exempt_everyone,
         already_masked,
         truncated: is_mask && (reach.targets_truncated || scan_truncated),
+        older_versions,
     })
 }
 

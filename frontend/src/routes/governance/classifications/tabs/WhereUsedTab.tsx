@@ -67,9 +67,16 @@ function MissingColumnBadge({ t, column }: { t: TableUsage; column: string }) {
   const missing = t.missingColumns?.find((m) => m.column === column);
   if (!missing) return null;
   return (
-    <StatusBadge tone="highlight" className="ml-1">
-      {missing.renamedTo ? `Renamed to ${missing.renamedTo}` : "Not in the table"}
-    </StatusBadge>
+    <>
+      <StatusBadge tone="highlight" className="ml-1">
+        {missing.renamedTo ? `Renamed to ${missing.renamedTo}` : "Not in the table"}
+      </StatusBadge>
+      {missing.inOlderVersions ? (
+        <StatusBadge tone="inactive" className="ml-1">
+          Kept for older versions
+        </StatusBadge>
+      ) : null}
+    </>
   );
 }
 
@@ -96,6 +103,7 @@ function Carries({ t }: { t: TableUsage }) {
       </span>,
     );
   }
+  const kept = (t.missingColumns ?? []).filter((m) => m.inOlderVersions && columns.includes(m.column));
   return (
     <>
       {parts.map((p, i) => (
@@ -103,6 +111,11 @@ function Carries({ t }: { t: TableUsage }) {
           {i > 0 ? " · " : null}
           {p}
         </Fragment>
+      ))}
+      {kept.map((m) => (
+        <p key={m.column} className="mt-1 text-xs text-muted-foreground">
+          {`Older versions of the table are read under the name ${m.column}, and this classification protects them there. Keep it until they expire.`}
+        </p>
       ))}
     </>
   );

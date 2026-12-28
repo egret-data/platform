@@ -62,6 +62,8 @@ export interface FakeData {
   rules?: Answer | Answer[];
   /** `GET …/perm/rules/enforcement?ids=`; none is a 404 (so nothing is said about enforcement). */
   ruleEnforcement?: Answer;
+  /** `GET …/perm/rules/{id}/effect`; none is a 404. */
+  ruleEffect?: Answer;
   /** Every rule write (`POST …/perm/rules`, `PATCH`/`DELETE …/perm/rules/{id}`); default 200 `{}`. */
   ruleWrite?: Answer;
   /** `POST …/perm/explain`; none is a 404. A function answers each call when the promise it returns settles. */
@@ -196,6 +198,7 @@ export function serveData(data: FakeData): DataCalls {
           return reply(Array.isArray(a) ? a[Math.min(asked, a.length - 1)] : a);
         }
         if (call === "GET /perm/rules/enforcement") return reply(data.ruleEnforcement);
+        if (data.ruleEffect && /^GET \/perm\/rules\/[^/]+\/effect$/.test(call)) return reply(data.ruleEffect);
         if (call === "POST /perm/preview") return reply(data.preview);
         if (call === "POST /perm/explain") {
           const e = data.explain;

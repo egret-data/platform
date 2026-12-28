@@ -25,6 +25,7 @@ import { Detail, ItemHeader, ItemMissing, type ItemBack } from "@/routes/governa
 import { dataBackFrom } from "@/routes/governance/data/objectPath";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { reportOlderVersions } from "@/components/access/reportOlderVersions";
 
 /** What a workspace-assignment grant says instead of Edit and Delete. Also this module's bundle marker. */
 export const ASSIGNMENT_READ_ONLY =
@@ -49,7 +50,8 @@ export default function GrantPage() {
   const deleteGrant = usePermDeleteGrant({
     mutation: {
       // Stays on the page, which then says the id names no grant; the toast says why.
-      onSuccess: () => {
+      onSuccess: (answer) => {
+        reportOlderVersions(answer);
         void queryClient.invalidateQueries({ queryKey: getPermListGrantsQueryKey() });
         toast.success("Grant deleted.");
       },

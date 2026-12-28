@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.
  * OpenAPI spec version: 0.1.0
  */
+import type { OlderVersionColumn } from './olderVersionColumn';
 import type { TagDto } from './tagDto';
 
 /**
@@ -17,4 +18,5 @@ export interface ResourceTagDto {
   table: string;
   column: string;
   tag: TagDto;
+  older_version?: null | OlderVersionColumn;
 }

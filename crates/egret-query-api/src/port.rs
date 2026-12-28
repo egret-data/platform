@@ -134,6 +134,23 @@ pub fn iceberg_schema_log_sql(catalog: &str, schema: &str, table: &str) -> Strin
     )
 }
 
+/// The two statements whose columns [`QueryExecPort::schema_log_as_service`] compares, described
+/// and never run: the table at `snapshot`, and as it is.
+pub fn iceberg_columns_sql(
+    catalog: &str,
+    schema: &str,
+    table: &str,
+    snapshot: i64,
+) -> (String, String) {
+    let now = format!(
+        "SELECT * FROM {}.{}.{}",
+        quote_ident(Engine::Trino, catalog),
+        quote_ident(Engine::Trino, schema),
+        quote_ident(Engine::Trino, table),
+    );
+    (format!("{now} FOR VERSION AS OF {snapshot}"), now)
+}
+
 /// The most lines [`QueryExecPort::schema_log_as_service`] reads: Iceberg keeps 100 by default.
 pub const SCHEMA_LOG_MAX: usize = 1_000;
 
@@ -146,6 +163,9 @@ pub struct SchemaLogLine {
     /// The schema of that snapshot, not the table's: a change of the columns alone writes a line
     /// with the same snapshot and the same schema.
     pub schema: Option<i64>,
+    /// How often they stand in the log. One more for the newest snapshot when the table's columns
+    /// are not those it was written with: a commit can add rows and change the columns at once,
+    /// which leaves one entry.
     pub entries: i64,
 }
 

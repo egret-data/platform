@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { SheetObject, SheetTab } from "../../src/api/generated/model";
 import { FakeObjectsServer } from "../../src/components/sheets/grid/__tests__/fakeObjectsServer";
 import { WB_URL, WORKBOOK, WS } from "../../src/components/sheets/grid/__tests__/fakeSheetsServer";
@@ -60,6 +60,16 @@ async function undoAll(page: Page, server: FakeObjectsServer): Promise<number> {
     await undo(page);
     await expect.poll(() => server.rev, { message: `undo ${n + 1} is saved` }).toBeGreaterThan(before);
   }
+}
+/** A menu moves the focus in a timer after an arrow key, and a busy page runs it late: each key waits for the move before the next. */
+async function arrowTo(page: Page, item: Locator) {
+  await expect(page.locator('[role="menu"]:focus, [role="menu"] :focus')).toHaveCount(1);
+  for (let i = 0; i < 14 && !(await item.evaluate(e => e === document.activeElement)); i++) {
+    const was = await page.evaluateHandle(() => document.activeElement);
+    await page.keyboard.press("ArrowDown");
+    await page.waitForFunction(e => document.activeElement !== e, was);
+  }
+  await expect(item).toBeFocused();
 }
 async function serious(page: Page, of: string) {
   await page.addScriptTag({ path: AXE });
@@ -135,8 +145,7 @@ test.describe("Sheets G5: the whole way of a chart", () => {
     await press("Enter");
     await expect(page.locator('[data-object-id="o1"] :focus')).toHaveCount(1);
     await press("Alt+Shift+I");
-    await expect(page.getByRole("menuitem", { name: "Chart", exact: true })).toBeVisible();
-    for (let i = 0; i < 12 && !(await page.getByRole("menuitem", { name: "Chart", exact: true }).evaluate(e => e === document.activeElement)); i++) await press("ArrowDown");
+    await arrowTo(page, page.getByRole("menuitem", { name: "Chart", exact: true }));
     await press("Enter");
     await expect.poll(() => charts(server).length).toBe(2);
     const id = charts(server).find(c => c !== "c1")!;
@@ -163,15 +172,7 @@ test.describe("Sheets G5: the whole way of a chart", () => {
     await expect(frame(page, id)).toBeFocused();
     const item = async (name: string) => {
       await press("Shift+F10");
-      const at = page.getByRole("menuitem", { name, exact: true });
-      await expect(at).toBeVisible();
-      await expect(page.locator('[role="menu"]:focus, [role="menu"] :focus')).toHaveCount(1);
-      // The menu moves the focus a moment after the key.
-      for (let i = 0; i < 14 && !(await at.evaluate(e => e === document.activeElement)); i++) {
-        await press("ArrowDown");
-        await page.waitForTimeout(60);
-      }
-      await expect(at).toBeFocused();
+      await arrowTo(page, page.getByRole("menuitem", { name, exact: true }));
       await press("Enter");
     };
     await item("Send to back");

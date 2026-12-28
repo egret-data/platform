@@ -10843,3 +10843,262 @@ async fn ki443_preview_rule_with_unknown_tag_key_is_400_and_stores_nothing() {
         "the refused preview must not have stored a rule"
     );
 }
+
+// ── what a removed restriction covered in older versions ───────────────────
+
+/// One write as `token`, which must succeed.
+async fn done(f: &Fixture, token: &str, method: &str, path: &str, body: Option<Value>) -> Value {
+    let (status, v) = into_json(
+        f.app()
+            .oneshot(req(method, path, token, body))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(status.is_success(), "{method} {path}: {status} {v}");
+    v
+}
+
+fn mask_on(f: &Fixture, name: &str, table: &str, column: Option<&str>) -> Value {
+    json!({
+        "name": name,
+        "kind": {"type": "mask", "mask_type": "MASK_NULL"},
+        "selector": {"type": "path", "catalog_id": f.catalog_id, "schema": "sales",
+                     "table": table, "column": column},
+        "exempt": {"include": [], "exclude": []},
+    })
+}
+
+/// `(column, same column now, new name)` of an answer.
+fn older_of(v: &Value) -> Vec<(String, bool, Option<String>)> {
+    assert_eq!(v["checked"], true, "{v}");
+    let columns = v["columns"].as_array().expect("columns");
+    assert_eq!(v["total"], columns.len());
+    columns
+        .iter()
+        .map(|c| {
+            (
+                c["column"].as_str().unwrap().to_string(),
+                c["same_column_now"].as_bool().unwrap(),
+                c["renamed_to"].as_str().map(str::to_string),
+            )
+        })
+        .collect()
+}
+
+/// `sales.staff` with a kept snapshot of `id, salary, hours, bonus` and
+/// `person(region, name, pin)`. Now `salary` is `pay`, `hours` was dropped and
+/// made again, `bonus` was dropped, and in `person` the names `region` and
+/// `name` were swapped and `pin` was dropped.
+async fn renamed_table(f: &Fixture) {
+    let (_, lk) = stub_catalog(f).await;
+    let t = lakekeeper_stub::add_table(
+        &f.db,
+        lk,
+        &["sales"],
+        "staff",
+        &["id", "salary", "hours", "bonus"],
+    )
+    .await;
+    let field =
+        |id: i64, name: &str| json!({"id": id, "name": name, "type": "string", "required": false});
+    let person = |fields: Value| {
+        json!({"id": 5, "name": "person", "required": false,
+                                        "type": {"type": "struct", "fields": fields}})
+    };
+    // Schema 2 is the one the kept snapshot was written with.
+    lakekeeper_stub::set_schema(
+        &f.db,
+        lk,
+        t,
+        2,
+        json!({"type": "struct", "schema-id": 2,
+               "fields": [field(1, "id"), field(2, "salary"), field(3, "hours"), field(6, "bonus"),
+                          person(json!([field(7, "region"), field(8, "name"), field(9, "pin")]))]}),
+    )
+    .await;
+    lakekeeper_stub::add_snapshot(&f.db, lk, t, 1, 2).await;
+    lakekeeper_stub::set_schema(
+        &f.db,
+        lk,
+        t,
+        3,
+        json!({"type": "struct", "schema-id": 3,
+               "fields": [field(1, "id"), field(2, "pay"), field(4, "hours"),
+                          person(json!([field(7, "name"), field(8, "region")]))]}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_mask_that_goes_names_what_it_covered_in_older_versions() {
+    let Some(f) = setup().await else { return };
+    let token = admin_session(&f).await;
+    renamed_table(&f).await;
+    let salary = ("salary".to_string(), false, Some("pay".to_string()));
+    let create = |name: &str, column: Option<&str>| mask_on(&f, &unique(name), "staff", column);
+
+    let made = done(
+        &f,
+        &token,
+        "POST",
+        "/perm/rules",
+        Some(create("ov", Some("Salary"))),
+    )
+    .await;
+    assert_eq!(older_of(&made["compile"]["older_versions"]), vec![]);
+    let rule = format!("/perm/rules/{}", made["id"].as_str().unwrap());
+
+    // Known before the rule is deleted, and by a dry run of the move.
+    let effect = done(&f, &token, "GET", &format!("{rule}/effect"), None).await;
+    assert_eq!(older_of(&effect["olderVersions"]), vec![salary.clone()]);
+    let moved = create("ov", Some("pay"));
+    let dry = json!({"id": made["id"], "rule": moved});
+    let dry = done(&f, &token, "POST", "/perm/preview", Some(dry)).await;
+    assert_eq!(
+        older_of(&dry["compile"]["older_versions"]),
+        vec![salary.clone()]
+    );
+    // An edit that still masks the name leaves nothing open.
+    let same = create("ov2", Some("salary"));
+    let kept = done(&f, &token, "PATCH", &rule, Some(same)).await;
+    assert_eq!(older_of(&kept["older_versions"]), vec![]);
+    let patched = done(&f, &token, "PATCH", &rule, Some(moved)).await;
+    assert_eq!(older_of(&patched["older_versions"]), vec![salary.clone()]);
+    // `pay` is in no kept snapshot.
+    let gone = done(&f, &token, "DELETE", &rule, None).await;
+    assert_eq!(older_of(&gone["older_versions"]), vec![]);
+
+    for (column, want) in [
+        // The same column then and now: told, and told apart.
+        (Some("id"), vec![("id".to_string(), true, None)]),
+        // Another column took the name.
+        (Some("hours"), vec![("hours".to_string(), false, None)]),
+        // Dropped, and dropped inside the column.
+        (Some("bonus"), vec![("bonus".to_string(), false, None)]),
+        (Some("person"), vec![("person".to_string(), false, None)]),
+        (Some("sal*"), vec![salary.clone()]),
+        // A pattern lists only what today's table does not show.
+        (Some("i*"), vec![]),
+        (
+            None,
+            vec![
+                ("bonus".to_string(), false, None),
+                ("hours".to_string(), false, None),
+                ("person".to_string(), false, None),
+                salary.clone(),
+            ],
+        ),
+    ] {
+        let made = done(
+            &f,
+            &token,
+            "POST",
+            "/perm/rules",
+            Some(create("ov", column)),
+        )
+        .await;
+        let rule = format!("/perm/rules/{}", made["id"].as_str().unwrap());
+        let gone = done(&f, &token, "DELETE", &rule, None).await;
+        assert_eq!(older_of(&gone["older_versions"]), want, "{column:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_column_deny_and_a_tag_mask_that_go_name_older_versions_too() {
+    let Some(f) = setup().await else { return };
+    let token = admin_session(&f).await;
+    renamed_table(&f).await;
+    let salary = vec![("salary".to_string(), false, Some("pay".to_string()))];
+    let user = known_user(&f, unique("ov-user")).await;
+    let grant = |effect: &str| {
+        json!({
+            "effect": effect, "actions": ["read"],
+            "scope": {"catalog_id": f.catalog_id, "schema": "sales", "table": "staff",
+                      "column": "salary"},
+            "principals": {"include": [{"kind": "user", "ref": user}], "exclude": []},
+        })
+    };
+    for (effect, want) in [("deny", salary.clone()), ("allow", vec![])] {
+        let id = create_grant_returning_id(&f, &token, grant(effect)).await;
+        let gone = done(&f, &token, "DELETE", &format!("/perm/grants/{id}"), None).await;
+        assert_eq!(older_of(&gone["older_versions"]), want, "{effect}");
+    }
+
+    let _alone = exclusive(&f).await;
+    let key = unique("ov").replace('_', "-");
+    let (warehouse,): (Uuid,) =
+        sqlx::query_as("SELECT warehouse_id FROM registry.catalogs WHERE id = $1")
+            .bind(f.catalog_id)
+            .fetch_one(&f.db.pool)
+            .await
+            .unwrap();
+    sqlx::query(
+        "WITH t AS (INSERT INTO tags (key, name) VALUES ($1,$1) RETURNING id) \
+         INSERT INTO catalog_tag_assignments \
+             (tag_id, warehouse_id, schema_name, table_name, column_name) \
+         SELECT id, $2, 'sales', 'staff', c FROM t, unnest(ARRAY['salary','pay']) c",
+    )
+    .bind(&key)
+    .bind(warehouse)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    let mut rule = mask_on(&f, &unique("ov"), "staff", None);
+    rule["selector"] = json!({"type": "tag", "key": key});
+    let made = done(&f, &token, "POST", "/perm/rules", Some(rule)).await;
+    let rule = format!("/perm/rules/{}", made["id"].as_str().unwrap());
+    let gone = done(&f, &token, "DELETE", &rule, None).await;
+    assert_eq!(older_of(&gone["older_versions"]), salary);
+}
+
+#[tokio::test]
+async fn an_expression_names_columns_and_fields_that_were_others_in_older_versions() {
+    let Some(f) = setup().await else { return };
+    let token = admin_session(&f).await;
+    renamed_table(&f).await;
+    let filter = |e: &str| json!({"type": "row_filter", "filter_expr": e});
+    let custom = |e: &str| json!({"type": "mask", "mask_type": "CUSTOM", "value_expr": e});
+    for (kind, want) in [
+        (filter("person.region <> 'east'"), vec!["person.region"]),
+        (
+            custom("CASE WHEN person.region = 'east' THEN {col} END"),
+            vec!["person.region"],
+        ),
+        (custom("substr({col}, 1, 2)"), vec![]),
+        (filter("hours > 3"), vec!["hours"]),
+        (filter("\"Hours\" > 3 AND id > 1"), vec!["hours"]),
+        // Not there at all in the older version: the engine refuses the read.
+        (filter("pay > 3 AND id > 1"), vec![]),
+    ] {
+        let of_mask = (kind["type"] == "mask").then_some("pay");
+        let mut rule = mask_on(&f, &unique("ovf"), "staff", of_mask);
+        rule["kind"] = kind.clone();
+        let made = done(&f, &token, "POST", "/perm/rules", Some(rule)).await;
+        let older = &made["compile"]["older_versions"];
+        let names: Vec<String> = older_of(older).into_iter().map(|o| o.0).collect();
+        assert_eq!(names, want, "{kind}");
+        for c in older["columns"].as_array().unwrap() {
+            assert_eq!(c["reason"], "named_in_expression");
+        }
+        let rule = format!("/perm/rules/{}", made["id"].as_str().unwrap());
+        let gone = done(&f, &token, "DELETE", &rule, None).await;
+        assert_eq!(older_of(&gone["older_versions"]), vec![]);
+    }
+}
+
+/// A catalog egret does not hold cannot be asked: the write goes through and
+/// says that nothing was checked.
+#[tokio::test]
+async fn a_catalog_that_cannot_be_asked_is_not_checked() {
+    let Some(f) = setup().await else { return };
+    let token = admin_session(&f).await;
+    let rule = mask_on(&f, &unique("ov"), "staff", Some("salary"));
+    let made = done(&f, &token, "POST", "/perm/rules", Some(rule)).await;
+    let rule = format!("/perm/rules/{}", made["id"].as_str().unwrap());
+    let gone = done(&f, &token, "DELETE", &rule, None).await;
+    assert_eq!(
+        gone["older_versions"],
+        json!({"checked": false, "total": 0, "columns": []})
+    );
+}

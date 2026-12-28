@@ -903,3 +903,90 @@ async fn a_clearance_on_a_table_not_in_the_catalog_answers_a_notice() {
     let json = answer(app.clone().oneshot(put("ghost2", "email")).await.unwrap()).await;
     assert_eq!(json["notices"], serde_json::json!([]), "{json}");
 }
+
+/// Removing a classification from a name that kept snapshots still have says
+/// so, before (on the listed row) and after.
+#[tokio::test]
+async fn removing_a_classification_names_the_older_versions_it_protected() {
+    let Some(url) = egret_test_db::url().await else {
+        eprintln!("skip: DATABASE_URL not set");
+        return;
+    };
+    let db = Db::connect(&url, 5).await.expect("connect");
+    db.migrate().await.expect("migrate");
+    let admin = seed_user(&db, true).await;
+    let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
+        egret_auth::pdp::CedarPdp::build(db.clone(), &egret_events::EventBus::new())
+            .await
+            .expect("build CedarPdp"),
+    );
+    let st = build_state(db.clone(), pdp);
+    let token = session_for(&st.sessions.clone(), admin).await;
+    let app = egret_bi::resource_tags_router().with_state(st);
+    let wh = egret_test_db::seed_warehouse(&db.pool).await;
+    let lk = lakekeeper_stub::link_warehouse(&db, wh).await;
+    let t = lakekeeper_stub::add_table(&db, lk, &["sales"], "orders", &["id", "email"]).await;
+    lakekeeper_stub::add_snapshot(&db, lk, t, 1, 0).await;
+    lakekeeper_stub::add_snapshot(&db, lk, t, 2, 0).await;
+    // `email` renamed.
+    lakekeeper_stub::set_columns(&db, lk, t, 1, &["id", "mail"]).await;
+    let suffix = Uuid::new_v4().simple().to_string()[..12].to_string();
+    let tag: Uuid = sqlx::query_scalar("INSERT INTO tags (key, name) VALUES ($1,$1) RETURNING id")
+        .bind(format!("ov-{suffix}"))
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let uri = format!("/control-plane/warehouses/{wh}/resource-tags");
+    let send = |method: &'static str, uri: String, body: Option<serde_json::Value>| {
+        let (app, token) = (app.clone(), token.clone());
+        async move {
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header("Cookie", format!("egret_session={token}"))
+                        .header("Content-Type", "application/json")
+                        .body(body.map_or(Body::empty(), |b| Body::from(b.to_string())))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            serde_json::from_str::<serde_json::Value>(&body_string(resp).await).unwrap()
+        }
+    };
+    let on = |column: &str| serde_json::json!({"schema": "sales", "table": "orders", "column": column, "tag_id": tag});
+    for column in ["email", "mail", ""] {
+        send("PUT", uri.clone(), Some(on(column))).await;
+    }
+
+    let listed = send("GET", format!("{uri}?schema=sales&table=orders"), None).await;
+    let row = |column: &str| {
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["column"] == column)
+            .unwrap()
+            .clone()
+    };
+    let older = &row("email")["older_version"];
+    assert_eq!(older["snapshots"], 2, "{older}");
+    assert_eq!(older["same_column_now"], false);
+    assert_eq!(older["renamed_to"], "mail");
+    assert_eq!(older["newest_snapshot_at"], "1970-01-01T00:00:02Z");
+    for column in ["mail", ""] {
+        assert!(row(column).get("older_version").is_none(), "{column}");
+    }
+
+    let gone = send("DELETE", uri.clone(), Some(on("mail"))).await;
+    assert_eq!(gone["ok"], true);
+    assert_eq!(
+        gone["older_versions"],
+        serde_json::json!({"checked": true, "total": 0, "columns": []})
+    );
+    let gone = send("DELETE", uri.clone(), Some(on("email"))).await;
+    assert_eq!(gone["older_versions"]["total"], 1);
+    assert_eq!(gone["older_versions"]["columns"][0], *older);
+}
