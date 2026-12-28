@@ -712,8 +712,9 @@ pub struct SheetsConfig {
     /// `EGRET_SHEETS__MAX_STREAMS`, default 1000, 0–20,000). `0` turns streams off; clients poll.
     pub max_streams: u32,
     /// Document schema the server reads and writes (`EGRET_SHEETS__DOC_SCHEMA`, 1 or 2,
-    /// default 1). With 1 documents stay schema 1 and object ops answer 409 `doc_schema`; with
-    /// 2 a schema-1 document is upgraded on read and save (G2). Flipped to 2 by the G3 UI.
+    /// default 2). With 2 a schema-1 document is read as schema 2 and stored so at its next save
+    /// (G2). With 1 a schema-1 document stays one and object ops on it answer 409 `doc_schema`;
+    /// a document stored at schema 2 stays that, and can still be edited.
     pub doc_schema: u32,
 }
 
@@ -727,7 +728,7 @@ impl SheetsConfig {
     /// Largest `max_streams`.
     pub const MAX_STREAMS_LIMIT: u32 = 20_000;
     /// Default `doc_schema`.
-    pub const DEFAULT_DOC_SCHEMA: u32 = 1;
+    pub const DEFAULT_DOC_SCHEMA: u32 = 2;
 
     fn validate(&self) -> Result<(), String> {
         if !(16..=65_536).contains(&self.model_cache_mb) {
@@ -3784,14 +3785,17 @@ mod tests {
     }
 
     #[test]
-    fn sheets_doc_schema_defaults_to_1_reads_the_env_and_allows_only_1_or_2() {
+    fn sheets_doc_schema_defaults_to_2_reads_the_env_and_allows_only_1_or_2() {
         figment::Jail::expect_with(|jail| {
             jail.clear_env();
-            assert_eq!(Config::load()?.sheets.doc_schema, 1);
-            jail.set_env("EGRET_SHEETS__DOC_SCHEMA", "2");
-            let cfg = Config::load()?;
-            assert_eq!(cfg.sheets.doc_schema, 2);
-            assert!(cfg.sheets.validate().is_ok());
+            assert_eq!(Config::load()?.sheets.doc_schema, 2);
+            // Someone who set 1 on purpose keeps 1.
+            for kept in [1, 2] {
+                jail.set_env("EGRET_SHEETS__DOC_SCHEMA", kept.to_string());
+                let cfg = Config::load()?;
+                assert_eq!(cfg.sheets.doc_schema, kept);
+                assert!(cfg.sheets.validate().is_ok());
+            }
             for bad in [0, 3] {
                 let s = SheetsConfig {
                     doc_schema: bad,
