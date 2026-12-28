@@ -116,8 +116,8 @@ describe("Where used: stale tables and columns", () => {
       columns: ["email", "ghost", "id"],
       state: "live",
       missingColumns: [
-        { column: "email", renamedTo: "mail" },
-        { column: "ghost", renamedTo: null },
+        { column: "email", renamedTo: "mail", inOlderVersions: true },
+        { column: "ghost", renamedTo: null, inOlderVersions: false },
       ],
     },
     { catalogId: "x", catalogName: "ext", warehouseId: "x", schema: "s", table: "plain", onTable: true, columns: [] },

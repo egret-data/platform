@@ -18,6 +18,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use egret_auth::principal::Auth;
 use egret_metastore::Db;
+use egret_perm_compile::older_versions::{of_columns_via, OlderVersionColumn, OlderVersions};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -220,7 +221,7 @@ impl CatalogTagRepo {
         schema: &str,
         table: &str,
         column: &str,
-    ) -> Result<(), BiApiError> {
+    ) -> Result<OlderVersions, BiApiError> {
         let mut tx = self
             .db
             .pool
@@ -248,8 +249,11 @@ impl CatalogTagRepo {
             .retag_bump_and_recompile(&mut tx)
             .await
             .map_err(reach_error)?;
+        let older = of_columns_via(&mut tx, warehouse_id, schema, table, &[column])
+            .await
+            .map_err(crate::error::BiError::from)?;
         tx.commit().await.map_err(crate::error::BiError::from)?;
-        Ok(())
+        Ok(older)
     }
 
     /// The tags carried by one EXACT resource (`column = ""` ⇒ the table itself),
@@ -544,6 +548,11 @@ pub struct ResourceTagDto {
     pub table: String,
     pub column: String,
     pub tag: TagDto,
+    /// Set when kept snapshots of the table have a column of this name: they
+    /// lose the classification's protection when it is removed here. Absent for
+    /// a table-level tag, and when egret cannot tell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub older_version: Option<OlderVersionColumn>,
 }
 
 impl From<CatalogTagAssignment> for ResourceTagDto {
@@ -553,6 +562,7 @@ impl From<CatalogTagAssignment> for ResourceTagDto {
             table: a.table,
             column: a.column,
             tag: a.tag.into(),
+            older_version: None,
         }
     }
 }
@@ -614,7 +624,29 @@ async fn list_resource_tags(
     let rows = CatalogTagRepo::new(st.db.clone())
         .tags_for_table(warehouse_id, &q.schema, &q.table)
         .await?;
-    Ok(Json(rows.into_iter().map(ResourceTagDto::from).collect()))
+    let columns: Vec<&str> = rows.iter().map(|r| r.column.as_str()).collect();
+    let mut conn = st
+        .db
+        .pool
+        .acquire()
+        .await
+        .map_err(crate::error::BiError::from)?;
+    let older = of_columns_via(&mut conn, warehouse_id, &q.schema, &q.table, &columns)
+        .await
+        .map_err(crate::error::BiError::from)?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| {
+                let mut dto = ResourceTagDto::from(r);
+                dto.older_version = older
+                    .columns
+                    .iter()
+                    .find(|o| o.column.to_lowercase() == dto.column.to_lowercase())
+                    .cloned();
+                dto
+            })
+            .collect(),
+    ))
 }
 
 /// A `…/resource-tags` write must name a warehouse and a classification that
@@ -706,6 +738,15 @@ async fn assign_resource_tag(
     Ok(Json(AssignResourceTagResponse { ok: true, notices }))
 }
 
+/// The answer of `DELETE …/resource-tags`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct UnassignResourceTagResponse {
+    pub ok: bool,
+    /// The column, when kept snapshots of the table still have it under this
+    /// name: time travel to them is no longer protected by the classification.
+    pub older_versions: OlderVersions,
+}
+
 #[utoipa::path(
     delete,
     path = "/api/control-plane/warehouses/{warehouse_id}/resource-tags",
@@ -714,7 +755,7 @@ async fn assign_resource_tag(
     params(("warehouse_id" = Uuid, Path, description = "Warehouse id")),
     request_body = ResourceTagBody,
     responses(
-        (status = 200, description = "Tag removed from the catalog resource (idempotent)", body = egret_core::Ack),
+        (status = 200, description = "Tag removed from the catalog resource (idempotent). `older_versions` names the column when kept snapshots of the table still have it under this name", body = UnassignResourceTagResponse),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
         (status = 403, description = "Missing catalog_registry:update permission", body = egret_core::http::ErrorBody),
         (status = 404, description = "`code` is `warehouse_not_found` or `tag_not_found`, as for the assignment", body = egret_core::http::ErrorBody),
@@ -727,11 +768,11 @@ async fn unassign_resource_tag(
     Auth(p): Auth,
     Path(warehouse_id): Path<Uuid>,
     Json(b): Json<ResourceTagBody>,
-) -> Result<Json<serde_json::Value>, BiApiError> {
+) -> Result<Json<UnassignResourceTagResponse>, BiApiError> {
     egret_core::authz::require(&*st.pdp, &p, WAREHOUSE_WRITE).await?;
     require_warehouse_and_tag(&st.db, warehouse_id, b.tag_id).await?;
     let column = b.column.as_deref().unwrap_or("");
-    CatalogTagRepo::new(st.db.clone())
+    let older_versions = CatalogTagRepo::new(st.db.clone())
         .unassign_catalog(b.tag_id, warehouse_id, &b.schema, &b.table, column)
         .await?;
     st.audit.emit(egret_audit::mutation_for(
@@ -745,7 +786,10 @@ async fn unassign_resource_tag(
         )),
         serde_json::json!({ "tag_id": b.tag_id }),
     ));
-    Ok(Json(serde_json::json!({ "ok": true })))
+    Ok(Json(UnassignResourceTagResponse {
+        ok: true,
+        older_versions,
+    }))
 }
 
 /// OpenAPI fragment for the catalog resource-tag router (Access P3.2). Merged
@@ -757,7 +801,11 @@ async fn unassign_resource_tag(
         ResourceTagDto,
         ResourceTagBody,
         AssignResourceTagResponse,
-        AssignNotice
+        AssignNotice,
+        UnassignResourceTagResponse,
+        OlderVersions,
+        OlderVersionColumn,
+        egret_perm_compile::older_versions::OlderVersionReason
     ))
 )]
 pub struct CatalogTagsApi;

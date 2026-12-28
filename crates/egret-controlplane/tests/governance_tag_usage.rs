@@ -541,6 +541,8 @@ async fn where_used_lists_missing_columns_with_their_new_name() {
         ]}),
     )
     .await;
+    // One snapshot from before the rename is still kept.
+    lakekeeper_stub::add_snapshot(&f.db, lk, orders, 1, 0).await;
     lakekeeper_stub::add_table(&f.db, lk, &["s"], "fine", &["id"]).await;
     for (table, column) in [
         ("orders", "email"),
@@ -557,7 +559,10 @@ async fn where_used_lists_missing_columns_with_their_new_name() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         table(&body, "orders")["missingColumns"],
-        json!([{"column": "email", "renamedTo": "mail"}, {"column": "ghost", "renamedTo": null}])
+        json!([
+            {"column": "email", "renamedTo": "mail", "inOlderVersions": true},
+            {"column": "ghost", "renamedTo": null, "inOlderVersions": false},
+        ])
     );
     assert!(
         table(&body, "fine").get("missingColumns").is_none(),
