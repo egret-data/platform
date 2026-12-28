@@ -65,9 +65,12 @@ test.describe("Sheets G5: a chart's own sheet", () => {
       expect(Math.abs((await filled()).width - area.width)).toBeLessThan(3);
       expect(Math.abs((await filled()).height - area.height)).toBeLessThan(3);
       await shot(page, `own-${theme}`);
-      const inner = (await drawing(page).boundingBox())!.width;
+      // At 1000 px the app's sidebar gets narrower too, a moment later, so the area is what to compare with, not a number of pixels.
+      const margin = async () => (await page.getByTestId("workbook-grid").boundingBox())!.width - (await drawing(page).boundingBox())!.width;
+      const [inner, around] = [(await drawing(page).boundingBox())!.width, await margin()];
       await page.setViewportSize({ width: 1000, height: 700 });
-      await expect.poll(async () => (await drawing(page).boundingBox())!.width).toBeLessThan(inner - 200);
+      await expect.poll(async () => (await drawing(page).boundingBox())!.width).toBeLessThan(inner - 100);
+      await expect.poll(async () => Math.abs((await margin()) - around)).toBeLessThan(3);
       await page.setViewportSize({ width: 1280, height: 800 });
       await menu(page);
       await shot(page, `own-menu-${theme}`);
