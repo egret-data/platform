@@ -1267,6 +1267,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           onOps={send}
           onAddComment={onAddComment !== undefined && menu.comment !== undefined ? () => onAddComment(menu.comment!) : undefined}
           onClose={() => setMenu(null)}
+          onCloseFocus={() => gridRef.current?.focus()}
         />
       )}
     </div>

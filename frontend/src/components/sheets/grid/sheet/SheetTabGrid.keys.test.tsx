@@ -715,3 +715,29 @@ describe("SheetTabGrid: what screen readers read of the cells", () => {
     await vi.waitFor(() => expect(read(canvas, 0, 0)).toBe("3"));
   });
 });
+
+describe("SheetTabGrid: the focus after a header menu", () => {
+  it.each(["Insert 1 column left", "Delete column C", "Hide column C"])("%s gives it back to the grid, so Ctrl+Z works at once", async item => {
+    const { ops, canvas } = await mount();
+    canvas.focus();
+    fireEvent.keyDown(canvas, { key: "F10", shiftKey: true });
+    const u = userEvent.setup();
+    await screen.findByRole("menu");
+    // The focus is in the menu, which is gone with the pick.
+    act(() => screen.getByRole("menuitem", { name: item }).focus());
+    await u.keyboard("{Enter}");
+    expect(ops.submit).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(canvas).toContainElement(document.activeElement as HTMLElement));
+    fireEvent.keyDown(document.activeElement!, { key: "z", ctrlKey: true });
+    expect(ops.undo).toHaveBeenCalledTimes(1);
+  });
+
+  it("closing it with Escape does too", async () => {
+    const { canvas } = await mount();
+    canvas.focus();
+    fireEvent.keyDown(canvas, { key: "F10", shiftKey: true });
+    await screen.findByRole("menu");
+    await userEvent.setup().keyboard("{Escape}");
+    await vi.waitFor(() => expect(canvas).toContainElement(document.activeElement as HTMLElement));
+  });
+});
