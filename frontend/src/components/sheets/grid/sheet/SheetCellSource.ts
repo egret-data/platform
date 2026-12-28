@@ -47,6 +47,17 @@ function abortError(): Error {
   return new DOMException("The operation was aborted.", "AbortError");
 }
 
+/** Sizes by line after `by` lines came in at `at` (negative: went from there). A new line has the default size. */
+function shiftSizes(sizes: Readonly<Record<string, number>>, at: number, by: number): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [line, size] of Object.entries(sizes)) {
+    const n = Number(line);
+    if (n < at) out[line] = size;
+    else if (by > 0 || n >= at - by) out[String(n + by)] = size;
+  }
+  return out;
+}
+
 /**
  * The S1 `CellSource` over a sheet tab: the snapshot, `cells/read` for the rows a truncated snapshot left out, and the
  * `changed` cells of every `ApplyOpsResponse`. Typed text shows at once as "pending" until the server's value replaces it.
@@ -467,7 +478,7 @@ export class SheetCellSource implements CellSource {
     return unknownStyle;
   }
 
-  /** Brings a successful `resize` or `freeze` op into the source (the reply does not carry them). */
+  /** Brings the sizes and frozen panes that successful ops changed into the source (the reply does not carry them). */
   applyLayout(ops: readonly CellOp[]): void {
     let changed = false;
     for (const op of ops) {
@@ -478,6 +489,12 @@ export class SheetCellSource implements CellSource {
         changed = true;
       } else if (op.op === "freeze") {
         this.frozen = { rows: op.rows, columns: op.columns };
+        changed = true;
+      } else if (op.op === "insert_rows" || op.op === "delete_rows") {
+        this.rowHeights = shiftSizes(this.rowHeights, op.at, op.op === "insert_rows" ? op.count : -op.count);
+        changed = true;
+      } else if (op.op === "insert_cols" || op.op === "delete_cols") {
+        this.colWidths = shiftSizes(this.colWidths, op.at, op.op === "insert_cols" ? op.count : -op.count);
         changed = true;
       }
     }

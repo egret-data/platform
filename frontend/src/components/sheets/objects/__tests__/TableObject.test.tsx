@@ -589,6 +589,104 @@ describe("TableObject: control, focus and zoom", () => {
     expect(grids.visible.some(y => y > 4_990_000)).toBe(false);
   });
 
+  /** A table whose count failed, with `rows` rows that only the windows can tell of. */
+  async function uncounted(rows: number) {
+    server.total = null;
+    server.trueTotal = rows;
+    server.onCount = () => ({ status: 500, body: { error: "no", code: "x" } });
+    const ref = createRef<TableHandle>();
+    const bridge = { register: vi.fn(), leave: vi.fn(), hold: vi.fn(), sheet: () => ({ rows: 100, cols: 10 }), say: vi.fn() };
+    mount({ handleRef: ref, bridge });
+    await waitFor(() => expect(count()).toBe("row count unavailable"));
+    await waitFor(() => expect(text(0, 0)).toMatch(/\d/));
+    return { ref, said: () => bridge.say.mock.calls.map(c => c[0]).filter(Boolean) };
+  }
+  const asked = (row: number) => sent("window").some(r => { const b = r.body as { offset: number; limit: number }; return b.offset <= row && b.offset + b.limit > row; });
+  /** Holds the replies of the windows that have `row`; the others answer at once. */
+  const holdWindows = (row: number) => {
+    const held: (() => void)[] = [];
+    server.windowReplyDelay = async () => {
+      const b = server.requests.at(-1)!.body as { offset: number; limit: number };
+      if (b.offset <= row && b.offset + b.limit > row) await new Promise<void>(resolve => held.push(resolve));
+    };
+    return () => act(async () => {
+      server.windowReplyDelay = null;
+      held.splice(0).forEach(resolve => resolve());
+    });
+  };
+
+  it("without a row count, a jump beyond the loaded rows goes as far as is known, asks for the row, and gets there", async () => {
+    const { ref, said } = await uncounted(5_000);
+    const loadedRows = grid().rows;
+    const answer = holdWindows(3_000);
+    act(() => ref.current!.scrollToRow(3_000));
+    await waitFor(() => expect(asked(3_000)).toBe(true));
+    await waitFor(() => expect(grids.visible.some(y => y > loadedRows - 100)).toBe(true));
+    await answer();
+    await waitFor(() => expect(grids.visible.some(y => y > 2_950 && y <= 3_000)).toBe(true));
+    expect(said()).toEqual([]);
+    expect(count()).toBe("row count unavailable");
+  });
+
+  it("without a row count, a row past the end is said to be out of reach, and nothing stays waiting", async () => {
+    const { ref, said } = await uncounted(5_000);
+    act(() => ref.current!.scrollToRow(3_000_000));
+    await waitFor(() => expect(said()).toEqual(["Row 3,000,001 could not be reached."]));
+    expect(grid().rows).toBeLessThan(10_000);
+    expect(count()).toBe("row count unavailable");
+    await act(async () => grid().onVisibleRegionChanged({ x: 0, y: 40, width: 3, height: 10 }));
+    expect(ref.current!.view().firstRow).toBe(40);
+  });
+
+  it("without a row count, a jump whose window shows the end goes to the last row and says how many there are", async () => {
+    const { ref, said } = await uncounted(3_000);
+    act(() => ref.current!.scrollToRow(3_010));
+    await waitFor(() => expect(said()).toEqual(["The table has 3,000 rows, so row 3,011 could not be reached."]));
+    await waitFor(() => expect(grids.visible.some(y => y > 2_950 && y < 3_000)).toBe(true));
+  });
+
+  it("without a row count, a row that cannot be read is said to be out of reach", async () => {
+    const { ref, said } = await uncounted(5_000);
+    server.onWindow = () => ({ status: 503, body: { error: "x", code: "window_build_unavailable" } });
+    act(() => ref.current!.scrollToRow(3_000));
+    await waitFor(() => expect(said()).toEqual(["Row 3,001 could not be reached."]));
+  });
+
+  it("the row count failing under a jump past the end says so too", async () => {
+    server.total = null;
+    server.trueTotal = 5_000;
+    server.onCount = () => ({ status: 500, body: { error: "no", code: "x" } });
+    const counts: (() => void)[] = [];
+    server.countReplyDelay = () => new Promise<void>(resolve => counts.push(resolve));
+    const ref = createRef<TableHandle>();
+    const say = vi.fn();
+    mount({ handleRef: ref, bridge: { register: vi.fn(), leave: vi.fn(), hold: vi.fn(), sheet: () => ({ rows: 100, cols: 10 }), say } });
+    await loaded();
+    act(() => ref.current!.scrollToRow(3_000_000));
+    await waitFor(() => expect(asked(3_000_000)).toBe(true));
+    server.countReplyDelay = null;
+    await act(async () => counts.splice(0).forEach(resolve => resolve()));
+    await waitFor(() => expect(say).toHaveBeenCalledWith("Row 3,000,001 could not be reached."));
+    expect(count()).toBe("row count unavailable");
+  });
+
+  it.each([
+    ["wheel", () => fireEvent.wheel(document.querySelector("[data-name='table-object']")!)],
+    ["drag-select", () => fireEvent.pointerDown(document.querySelector("[data-name='table-object'] canvas")!, { button: 0 })],
+    ["a new jump", null],
+  ])("without a row count, %s after a jump keeps it from moving the table later", async (_how, scroll) => {
+    const { ref, said } = await uncounted(5_000);
+    const answer = holdWindows(3_000);
+    act(() => ref.current!.scrollToRow(3_000));
+    await waitFor(() => expect(asked(3_000)).toBe(true));
+    if (scroll === null) act(() => ref.current!.scrollToRow(10));
+    else scroll();
+    await answer();
+    await act(async () => void (await new Promise(resolve => setTimeout(resolve, 20))));
+    expect(grids.visible.some(y => y > 2_950)).toBe(false);
+    expect(said()).toEqual([]);
+  });
+
   it("a jump is released when the row count never answers", async () => {
     vi.useFakeTimers();
     server.total = null;
@@ -615,6 +713,9 @@ describe("TableObject: control, focus and zoom", () => {
       fireEvent.pointerDown(scroller!);
     }],
     ["keys", () => fireEvent.keyDown(document.querySelector("[data-name='table-object']")!, { key: "ArrowDown" })],
+    ["Enter", () => fireEvent.keyDown(document.querySelector("[data-name='table-object']")!, { key: "Enter" })],
+    ["drag-select", () => fireEvent.pointerDown(document.querySelector("[data-name='table-object'] canvas")!, { button: 0 })],
+    ["middle click", () => fireEvent.pointerDown(document.querySelector("[data-name='table-object'] canvas")!, { button: 1 })],
     ["touch", () => fireEvent.touchStart(document.querySelector("[data-name='table-object']")!)],
   ])("a person's scroll by %s drops a waiting jump", async (_how, scroll) => {
     server.total = 12_000_000;

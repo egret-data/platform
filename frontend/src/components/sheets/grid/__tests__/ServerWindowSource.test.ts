@@ -64,6 +64,19 @@ describe("ServerWindowSource: columns and totals", () => {
     expect(source.rowEstimate()).toBe(3);
   });
 
+  it("an empty window far past the rows read is not taken as the end of the table", async () => {
+    const server = new FakeSheetsServer();
+    server.total = null;
+    server.trueTotal = 1000;
+    server.countReplyDelay = () => new Promise(() => {});
+    const source = newSource(server);
+    await source.ensure(0, 50);
+    const estimate = source.rowEstimate();
+    await source.ensure(3_000_000, 120);
+    expect(source.rowCount()).toBeNull();
+    expect(source.rowEstimate()).toBe(estimate);
+  });
+
   it("a failed count leaves the grid usable and says the count is unavailable", async () => {
     const server = new FakeSheetsServer();
     server.total = null;

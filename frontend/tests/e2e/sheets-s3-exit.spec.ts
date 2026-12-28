@@ -1,7 +1,7 @@
 import { test, expect, type Browser, type Page } from "@playwright/test";
 import {
-  Api, ADMIN, USERS, S3_ENABLED, WS, DATABASE, S3_TABLE, tableSource, pivotViz, chartViz, grandTotal, cents,
-  sumRows, byDim, seed, totalsFor, loginAs, nextRun, type Json,
+  Api, ADMIN, USERS, S3_ENABLED, WS, DATABASE, S3_TABLE, tableSource, pivotViz, chartViz, cents,
+  sumRows, byDim, seed, totalsFor, loginAs, nextRun, goTo, type Json,
 } from "./sheetsS3Real";
 
 /**
@@ -11,6 +11,7 @@ import {
  * shares it with two users whose row filters differ, and saves the line chart to a dashboard. Each user's grand total must equal the seed's direct SQL as that
  * user; after the seed adds rows, Refresh on the source tab redraws pivot and chart without a page reload, and the
  * dashboard tile shows each viewer their own total. Last: the seed's no-values check (nothing evaluated is stored).
+ * The workbook is sent in format 1, as clients from before did; the server keeps it in format 2, so each tab is a sheet with one object.
  * Not serial on purpose: a red test must not skip the ones after it (run with --workers=1; each beforeAll makes its own
  * workbook and reads fresh totals). Re-run seed-s3.sh between runs: it removes seed-more-s3.sh's rows.
  */
@@ -75,8 +76,27 @@ test.describe("Sheets S3 exits (real stack)", () => {
     return run;
   }
 
-  const grandCell = (page: Page) =>
-    page.getByTestId("pivot-result").getByRole("row").filter({ hasText: "Grand totals" }).getByRole("cell").last();
+  /** The pivot's grand total as this person's screen says it: the last cell of its last row. */
+  async function pivotTotal(page: Page, user: { email: string; password: string }): Promise<string> {
+    await page.getByRole("tab", { name: "Paid by region", exact: true }).click();
+    const api = await Api.login(user.email, user);
+    try {
+      const host = (await api.workbook(workbookId)).doc.tabs.find((t: Json) => t.objects?.some((o: Json) => o.id === "tpivot")).key;
+      let opened = (await api.open(workbookId, host)).body;
+      if (opened.pivots_pending === true) {
+        await api.call("POST", `/api/v1/ws/${WS}/sheets/${workbookId}/tabs/${host}/pivots/run`, { session: opened.session, pivots: [] });
+        opened = (await api.open(workbookId, host)).body;
+      }
+      const cells = opened.sheet.cells as Json[];
+      const [r, c] = [Math.max(...cells.map((x) => x.r)), Math.max(...cells.map((x) => x.c))];
+      await goTo(page, `${String.fromCharCode(65 + c)}${r + 1}`);
+    } finally {
+      await api.dispose();
+    }
+    const said = page.locator('[data-name="active-cell-live"]');
+    await expect(said).toContainText(/\d[\d,]*\.\d/, { timeout: 60_000 });
+    return /-?\d[\d,]*\.\d+/.exec((await said.textContent())!)![0].replace(/,/g, "");
+  }
 
   test("(1) two users, one shared pivot + chart: each grand total = direct SQL", async ({ browser }) => {
     const users = [USERS.a, USERS.b];
@@ -87,10 +107,8 @@ test.describe("Sheets S3 exits (real stack)", () => {
         const { page } = sessions[i]!;
         const want = totalsFor(before, u.email).grand;
         await page.goto(`/explore/${WS}/sheets/${workbookId}`);
-        const pivot = await openVizTab(page, "Paid by region", "tpivot");
-        expect(cents(grandTotal(pivot, METRIC)), `${u.email} pivot grand total`).toBe(cents(want));
-        await expect(grandCell(page)).toBeVisible({ timeout: 30_000 });
-        seen.push(grandTotal(pivot, METRIC));
+        await expect.poll(async () => cents(await pivotTotal(page, u)), { message: `${u.email} pivot grand total`, timeout: 60_000 }).toBe(cents(want));
+        seen.push(want);
 
         const chart = await openVizTab(page, "Paid total", "tchart");
         expect(sumRows(chart, METRIC), `${u.email} chart total`).toBe(cents(want));
@@ -128,7 +146,7 @@ test.describe("Sheets S3 exits (real stack)", () => {
         const regions = Object.keys(byDim(run, "region", METRIC));
         expect(regions, `${u.email}: the seed has a NULL region this viewer can read`).toContain("(blank)");
         // ECharts writes the chart's description (one entry per drawn bar) on its root as aria-label
-        const drawn = page.getByTestId("chart-preview").locator('[aria-label^="Bar chart"]');
+        const drawn = page.locator('[data-object-id="tbar"]').getByRole("img", { name: /^Bar chart/ });
         await expect(drawn, `${u.email}: one bar per region`).toHaveAttribute("aria-label", new RegExp(`\\. ${regions.length} values:`), { timeout: 30_000 });
         await expect(drawn, `${u.email}: the NULL region is drawn as (blank)`).toHaveAttribute("aria-label", /[:,] \(blank\) /);
       } finally {
@@ -144,8 +162,7 @@ test.describe("Sheets S3 exits (real stack)", () => {
       for (const [i, u] of users.entries()) {
         const { page } = sessions[i]!;
         await page.goto(`/explore/${WS}/sheets/${workbookId}`);
-        const pivot = await openVizTab(page, "Paid by region", "tpivot");
-        expect(cents(grandTotal(pivot, METRIC)), `${u.email} pivot before`).toBe(cents(totalsFor(before, u.email).grand));
+        await expect.poll(async () => cents(await pivotTotal(page, u)), { message: `${u.email} pivot before`, timeout: 60_000 }).toBe(cents(totalsFor(before, u.email).grand));
         await openVizTab(page, "Paid total", "tchart");
       }
       // more rows arrive; each user presses Refresh on the source tab; no page reload
@@ -164,8 +181,7 @@ test.describe("Sheets S3 exits (real stack)", () => {
         await page.getByRole("button", { name: /^Refresh/ }).click({ timeout: 15_000 });
         await refreshed;
 
-        const pivot = await openVizTab(page, "Paid by region", "tpivot");
-        expect(cents(grandTotal(pivot, METRIC)), `${u.email} pivot after refresh`).toBe(cents(want));
+        await expect.poll(async () => cents(await pivotTotal(page, u)), { message: `${u.email} pivot after refresh`, timeout: 60_000 }).toBe(cents(want));
         const chart = await openVizTab(page, "Paid total", "tchart");
         expect(sumRows(chart, METRIC), `${u.email} chart after refresh`).toBe(cents(want));
         expect(navigations, "no page reload").toBe(0);
@@ -196,7 +212,8 @@ test.describe("Sheets S3 exits (real stack)", () => {
     try {
       await page.goto(`/explore/${WS}/sheets/${workbookId}`);
       await openVizTab(page, "Paid total", "tchart");
-      const save = page.getByRole("button", { name: "Save to dashboard" });
+      await page.getByRole("button", { name: "Actions for Paid total" }).click();
+      const save = page.getByRole("menuitem", { name: "Save to dashboard" });
       await expect(save, "a ws_admin may manage dashboards").toBeEnabled({ timeout: 30_000 });
       await save.click();
       const dialog = page.getByRole("dialog", { name: "Save to dashboard" });

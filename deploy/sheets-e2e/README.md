@@ -23,14 +23,14 @@ just sheets-e2e-stop        # removes all of it, the volumes included
 | `SHEETS_E2E_WORKERS` | Browser tests at a time (4) |
 | `SHEETS_E2E_UI=0` | No web app: API tests, or your own Vite server |
 | `SHEETS_E2E_PORT`, `SHEETS_E2E_API_PORT` | Web app (28181) and API (28182), on 127.0.0.1 only |
-| `SHEETS_E2E_PROJECT`, `SHEETS_E2E_ENGINE` | Compose project (`egret-sheets-e2e`) and engine name (`sheets-e2e-rights`), for a second stack on one machine |
+| `SHEETS_E2E_PROJECT`, `SHEETS_E2E_ENGINE` | Compose project (`egret-sheets-e2e`) and engine name (`sheets-e2e-rights`), for a second stack on one machine. The project is `egret-sheets-e2e` or `egret-sheets-e2e-<suffix>`; the scripts refuse any other name |
 | `SHEETS_E2E_ENGINE_HEAP` | The engine's Java heap (`3G`). The 1G of a plain engine runs full after one or two runs of the specs |
 | `SHEETS_E2E_FIXTURE` | Where the ids go; default `/tmp/egret-sheets-e2e.json` |
 
 The images are built only when they are missing, through `egret-build` where that is installed. After a change of the code:
 `docker compose -p egret-sheets-e2e -f deploy/sheets-e2e/docker-compose.yml build`.
 
-The server of this stack makes new workbooks in format 2 (`sheets.doc_schema`), whatever the default of the build is.
+The stack does not set `sheets.doc_schema`: its server makes new workbooks in the format the build defaults to (2).
 
 ## How long
 
@@ -96,7 +96,8 @@ makes its own workbook, or only reads the one above.
 `deploy/sheets-e2e/upgrade.sh` runs `sheets-schema2-upgrade-real.spec.ts`: a workbook the previous release made, met by a viewer, an
 editor, two people, a tab from before, a dashboard tile, a schedule, an export and a restored version, on the previous release, the new
 server and a new server set back to 1, over one database. It needs a binary and a `frontend/dist` of the previous release; the
-head of the script says how to name them.
+head of the script says how to name them. When the new release added migrations, also set `SHEETS_E2E_OLD_SCHEMA` to the previous
+release's last one: an old program does not start on a newer database, so this stands for a replica that was up before the upgrade.
 
 ## The older specs
 

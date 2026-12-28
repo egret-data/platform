@@ -97,7 +97,7 @@ const PREFETCH_ROWS = 60;
 /** Keys that would change cells, by their action. */
 const EDIT_KEYS = new Set(["edit.delete", "edit.fill-down", "edit.fill-right"]);
 /** Keys the grid scrolls on, which are a person's scroll while a jump waits. */
-const SCROLL_KEYS = new Set([" ", "PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
+const SCROLL_KEYS = new Set([" ", "PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter"]);
 /** A screen reader hears of the cell once the cursor has rested, as in the sheet's own grid. */
 const SPOKEN_AFTER_MS = 150;
 const NOTHING: GridSelection = { columns: CompactSelection.empty(), rows: CompactSelection.empty() };
@@ -235,10 +235,42 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
     },
     [request, scrollGridTo],
   );
+  // Without a row count the grid ends at an estimate: a jump past it asks for the target's rows itself, and ends with their answer.
+  const following = useRef<AbortController | null>(null);
+  const [answer, setAnswer] = useState<{ row: number; asked: AbortController } | null>(null);
+  useEffect(() => () => following.current?.abort(), [read]);
+  const reach = useCallback(
+    (row: number) => {
+      releaseJump();
+      if (rows > 0) scrollGridTo(rows - 1);
+      const asked = new AbortController();
+      following.current = asked;
+      const settled = () => {
+        if (!asked.signal.aborted) setAnswer({ row, asked });
+      };
+      // Its own signal: what the grid reads as it scrolls must not cancel this.
+      read.ensure(Math.max(0, row - PREFETCH_ROWS), visible.current.height + 2 * PREFETCH_ROWS, asked.signal).then(settled, settled);
+    },
+    [read, releaseJump, rows, scrollGridTo],
+  );
+  const say = bridge?.say;
+  useLayoutEffect(() => {
+    if (answer === null || answer.asked.signal.aborted) return;
+    answer.asked.abort();
+    const { row } = answer;
+    const total = read.rowCount();
+    const name = (row + 1).toLocaleString("en-US");
+    if (total !== null && row >= total) {
+      if (total > 0) revealRow(total - 1);
+      say?.(`The table has ${total.toLocaleString("en-US")} rows, so row ${name} could not be reached.`);
+    } else if (total !== null || read.peek(row, 0) !== undefined) revealRow(row);
+    else say?.(`Row ${name} could not be reached.`);
+  }, [answer, read, revealRow, say]);
   const scrollToRow = useCallback(
     (row: number) => {
+      following.current?.abort();
       if (rows <= row && read.rowCount() === null && countState === "unavailable") {
-        releaseJump();
+        reach(row);
         return;
       }
       visible.current = { ...visible.current, y: Math.max(0, row - Math.floor(visible.current.height / 2)) };
@@ -247,10 +279,11 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
       if (rows > row) scrollGridTo(row);
       else pendingRow.current = { row, source: read };
     },
-    [countState, read, releaseJump, request, rows, scrollGridTo],
+    [countState, reach, read, request, rows, scrollGridTo],
   );
   // A person's own scroll wins over a jump still waiting: theirs replaces it instead of being swallowed as the grid's clamped report.
   const letScrollWin = useCallback(() => {
+    following.current?.abort();
     if (pendingRow.current !== null) releaseJump();
   }, [releaseJump]);
   useLayoutEffect(() => {
@@ -261,8 +294,8 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
       return;
     }
     const total = read.rowCount();
-    if (total === null && countState === "unavailable") {
-      releaseJump();
+    if (total === null && countState === "unavailable" && rows <= jump.row) {
+      reach(jump.row);
       return;
     }
     if (total !== null && jump.row >= total) {
@@ -274,7 +307,7 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
     if (rows <= jump.row) return;
     pendingRow.current = null;
     scrollGridTo(jump.row);
-  }, [read, rows, countState, revealRow, releaseJump, scrollGridTo]);
+  }, [read, rows, countState, reach, revealRow, releaseJump, scrollGridTo]);
   const select = useCallback((row: number, col: number) => setSelection({ ...NOTHING, current: { cell: [col, row], range: { x: col, y: row, width: 1, height: 1 }, rangeStack: [] } }), []);
   const root = useRef<HTMLDivElement | null>(null);
   const focusTable = useCallback(() => (gridRef.current === null ? root.current?.focus() : gridRef.current.focus()), []);
@@ -369,7 +402,6 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
     const column = columns[col];
     if (column !== undefined && canWrite) onHeaderMenu?.(column.id, bounds);
   };
-  const say = bridge?.say;
   useEffect(() => say?.(null), [say, selection]);
   const origin = useMemo(() => ({ ws, workbook: workbookId, tab: table.id, kind: "data" as const }), [ws, workbookId, table.id]);
   const onCopy = useCallback((outcome: CopyOutcome) => say?.(copyNotice(outcome)?.text ?? null), [say]);
@@ -400,7 +432,7 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
   };
   // Before the grid: the keys that leave the table, the ones it has another way for, and the ones that would change a cell.
   const onKeyDownCapture = (event: KeyboardEvent) => {
-    if (pendingRow.current !== null && fromGrid(event) && SCROLL_KEYS.has(event.key)) letScrollWin();
+    if (fromGrid(event) && SCROLL_KEYS.has(event.key)) letScrollWin();
     if (bridge === undefined || !fromGrid(event) || overlayOpen()) return;
     const native = browserKey({ key: event.key, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey, altKey: event.altKey, rawEvent: event });
     if (native.isComposing || native.keyCode === 229) return;
@@ -477,7 +509,8 @@ export function TableObject({ ws, workbookId, table, header, box, captionHeight,
   const takeFocus = () => gridRef.current?.focus();
   const onPointerDown = (event: ReactPointerEvent) => {
     const target = event.target instanceof Element ? event.target : null;
-    if (target !== null && target.closest(".dvn-scroller") !== null && target.closest("canvas") === null) letScrollWin();
+    // On the scrollbar, or on the canvas where a drag selects and a middle click scrolls.
+    if (target !== null && target.closest(".dvn-scroller, canvas") !== null) letScrollWin();
     takeFocus();
   };
   // A press on the caption, or on a message in place of the grid, lands on the table itself (`tabIndex`), not on the page behind:

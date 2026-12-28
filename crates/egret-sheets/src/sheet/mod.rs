@@ -88,7 +88,8 @@ pub struct SheetService {
     /// `sheet.refresh_notify_failed`.
     pub notifier: Option<Arc<dyn crate::refresh::schedule::SheetNotifier>>,
     /// Rollout switch `sheets.doc_schema` (G2): 2 upgrades documents to schema 2 on read and
-    /// save; 0 (the default here) or 1 keeps schema 1 and answers object ops 409 `doc_schema`.
+    /// save; 1 keeps schema 1 and answers object ops 409 `doc_schema`. The server's default is 2
+    /// (`egret-config`); 1 here is what tests start from.
     pub doc_schema: u32,
     /// Whether `sheets.coedit = on` is taken and obeyed: [`crate::coedit::READY`]. False here, so
     /// a test that needs co-editing says so.

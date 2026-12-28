@@ -57,6 +57,10 @@ sharedStore:
 frontend:
   image: { repository: ghcr.io/egret-data/egret-frontend, tag: "", pullPolicy: IfNotPresent }
   nodePort: 30080
+sheets:
+  # Format of stored workbooks. Empty: the server's default, 2 (tables, pivots and charts stand on sheets).
+  # "1" keeps workbooks as they were before; one that was already saved at 2 stays at 2.
+  docSchema: ""
 renderer:
   image: { repository: ghcr.io/egret-data/egret-renderer, tag: "", pullPolicy: IfNotPresent }
   replicas: 1
