@@ -43,6 +43,7 @@ import { insertChartTab, insertPivotTab } from "@/components/sheets/viz/vizTabs"
 import type { SheetOps, UseSheetOpsOptions } from "@/components/sheets/grid/sheet/useSheetOps";
 import { ContentReadError, latestContent } from "@/components/sheets/doc/duplicateSheetTab";
 import { TabStrip } from "@/components/sheets/TabStrip";
+import { useFocusAfterMenu } from "@/components/sheets/useFocusAfterMenu";
 import { ExportToast } from "@/components/sheets/export/ExportToast";
 import { useExportJobs } from "@/components/sheets/export/useExportJob";
 import { ImportPreviewDialog } from "@/components/sheets/import/ImportPreviewDialog";
@@ -513,6 +514,7 @@ function Workbench({
   const pickEditsFormula = useRef(false);
   const gridArea = useRef<HTMLDivElement | null>(null);
   const giveFocusToGrid = useCallback(() => gridHandle.current?.focus(), []);
+  const afterMenu = useFocusAfterMenu(giveFocusToGrid);
   const sidePanel = useSidePanel();
   const historyOpen = sidePanel.panel?.kind === "history";
   const columnsOpen = sidePanel.panel?.kind === "columns";
@@ -1901,6 +1903,7 @@ function Workbench({
                     menuFromGrid.current = active === null || active === document.body || gridArea.current?.contains(active) === true;
                     pickChangesSession.current = false;
                     pickEditsFormula.current = false;
+                    afterMenu.keep();
                     setMenu({ id: col, x: bounds.x, y: bounds.y + bounds.height });
                   }}
                   onLoadError={setLoadError}
@@ -1933,7 +1936,7 @@ function Workbench({
               // The menu and its dialogs let go of focus without returning it: the grid's active cell gets it back.
               // A sort swaps the grid for a skeleton and back: then the focus waits for the new grid.
               if (menuFromGrid.current && pickChangesSession.current) refocusClaim.current = true;
-              if (!pickEditsFormula.current) setTimeout(giveFocusToGrid, 0);
+              if (!pickEditsFormula.current) afterMenu.give();
             }}
           />
         )}
