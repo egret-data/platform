@@ -89,6 +89,34 @@ pub fn not_exported(name: &str, why: LeftOut) -> dto::ExportWarning {
     }
 }
 
+/// The file has `rows` rows of the table and more are not there, or `columns` of so many.
+pub fn first_rows(name: &str, rows: u64, columns: Option<(usize, usize)>) -> dto::ExportWarning {
+    let n = crate::routes_workbook::thousands;
+    let all = |what: &str| {
+        format!("For all {what}, export the sheet as Excel or download the table by itself.")
+    };
+    let message = match columns {
+        Some((shown, of)) => format!(
+            "The file has the first {shown} of {of} columns of \"{name}\". {}",
+            all("columns")
+        ),
+        None if rows == 0 => format!(
+            "The file has no rows of \"{name}\": there are too many cells of tables. {}",
+            all("rows")
+        ),
+        None => format!(
+            "The file has the first {} rows of \"{name}\". {}",
+            n(rows),
+            all("rows")
+        ),
+    };
+    dto::ExportWarning {
+        code: dto::ExportWarningCode::TableRowsNotExported,
+        message,
+        count: Some(rows),
+    }
+}
+
 pub fn latest_data(name: &str) -> dto::ExportWarning {
     dto::ExportWarning {
         code: dto::ExportWarningCode::TableLatestData,
@@ -286,11 +314,12 @@ pub struct PlacedCell {
 }
 
 /// The cells of `t` in its place, as far as they are on `part`: `caption`, and for a table that is
-/// read its header and `rows`.
+/// read the header of its first `width` columns and `rows`.
 pub fn cells_in_place(
     t: &SheetTable,
     caption: String,
     read: Option<&TableRead>,
+    width: usize,
     rows: &[Vec<Value>],
     part: Option<CellRange>,
     out: &mut Vec<PlacedCell>,
@@ -310,7 +339,7 @@ pub fn cells_in_place(
         Look::Caption,
     );
     let Some(read) = read else { return };
-    let columns = || (p.c0..=p.c1).zip(&read.columns);
+    let columns = || (p.c0..).zip(&read.columns).take(width);
     for (c, col) in columns() {
         let label = Value::String(col.label.clone());
         put(p.r0 + 1, c, label, ColumnType::S, Look::Header);
@@ -338,6 +367,8 @@ pub struct Told<'a> {
     pub columns: usize,
     /// The row limit cut the table.
     pub cut: bool,
+    /// More is not in the file, and not for the row limit.
+    pub partial: bool,
     /// The worksheet that has all of it.
     pub worksheet: Option<&'a str>,
     pub latest: bool,
@@ -372,6 +403,12 @@ pub fn caption(name: &str, t: Told<'_>) -> String {
             "only the first {} rows, by the row limit.",
             n(t.rows)
         )),
+        (None, false) if t.partial && t.shown < t.rows => Some("rows not in this file".into()),
+        (None, false) if t.partial && t.shown_columns < t.columns => Some(format!(
+            "first {} of {} columns",
+            t.shown_columns, t.columns
+        )),
+        (None, false) if t.partial => Some(format!("first {} rows", n(t.shown))),
         (None, false) => None,
     };
     let latest = if t.latest {

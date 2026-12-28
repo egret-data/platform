@@ -56,7 +56,7 @@ pub enum Guard {
 /// The most characters Excel takes in one text of a formula.
 const MAX_FORMULA_TEXT: usize = 255;
 
-pub(super) fn holds(r: &CellRange, at: (u32, u32)) -> bool {
+pub(crate) fn holds(r: &CellRange, at: (u32, u32)) -> bool {
     (r.r0..=r.r1).contains(&at.0) && (r.c0..=r.c1).contains(&at.1)
 }
 

@@ -42,6 +42,8 @@ pub struct StreamCall {
     pub max_rows: usize,
 }
 
+type Rows = Vec<Vec<Value>>;
+
 pub struct ExportEngine {
     pub calls: Mutex<Vec<StreamCall>>,
     pub executes: Mutex<Vec<(Uuid, String)>>,
@@ -64,7 +66,7 @@ pub struct ExportEngine {
     pub snap: AtomicI64,
     /// Rows of the tables whose statement contains the text, before `rows_for`: for one person,
     /// or with `None` for everyone else.
-    pub rows_of: Mutex<Vec<(String, Option<Uuid>, Vec<Vec<Value>>)>>,
+    pub rows_of: Mutex<Vec<(String, Option<Uuid>, Rows)>>,
     /// Statements with one of these texts are refused to the person when they are read (the
     /// describe works), or with `true` already when they are described.
     pub refused: Mutex<Vec<(String, Uuid, bool)>>,

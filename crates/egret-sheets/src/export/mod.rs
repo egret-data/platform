@@ -25,7 +25,7 @@ pub mod format;
 pub mod job;
 pub mod rules;
 pub mod run;
-mod sheet_run;
+pub mod sheet_run;
 pub mod styled;
 pub mod sweep;
 pub mod tables;
@@ -226,6 +226,10 @@ pub trait TableWriter: Send {
     fn header(&mut self, cols: &[ExportColumn]) -> Result<()>;
     /// One batch of rows, each aligned to the header (a short row is padded with empty cells).
     fn rows(&mut self, rows: &[Vec<Value>]) -> Result<()>;
+    /// Rows whose cells each have a type of their own: the lines of a sheet.
+    fn cells(&mut self, _rows: &[Vec<(Value, ColumnType)>]) -> Result<()> {
+        Err(WriteError::OutOfOrder("cells in a file of columns"))
+    }
     /// Data rows written so far.
     fn rows_written(&self) -> u64;
     /// What was changed so far (truncated text, `NaN`s).

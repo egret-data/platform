@@ -23,14 +23,14 @@ use uuid::Uuid;
 
 use crate::dto::{
     Cell, CellRange, ColumnType, ExportFormat, ExportJob, ExportRequest, ExportScope, ExportState,
-    ExportWarning, ExportWarningCode, SheetObject, SheetTab, TabKind, VizColumn, VizRunRequest,
-    Workbook,
+    ExportWarning, SheetCell, SheetObject, SheetTab, TabKind, VizColumn, VizRunRequest, Workbook,
 };
 use crate::export::job::{self, InsertError, JobRow};
 use crate::export::run::{run_job, AuditInfo, ExportPlan, JobInput, RowMap};
+use crate::export::sheet_run::LineCell;
 use crate::export::styled::{has_formats, rules_on, StyledSheet};
 use crate::export::tables::{self, RowQuery, SheetRead};
-use crate::export::{safe_file_name, ExportColumn, XLSX_MAX_DATA_ROWS};
+use crate::export::{rules, safe_file_name, ExportColumn, XLSX_MAX_DATA_ROWS};
 use crate::pivot_engine::{self, Wait, Want};
 use crate::routes_cells::{check_session, with_model};
 use crate::routes_format_view::{around, under_tables};
@@ -47,7 +47,7 @@ use crate::{seek, settings, window};
     post,
     path = "/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/export",
     summary = "Export a tab as CSV or XLSX",
-    description = "Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. An XLSX of a sheet tab keeps its formats, merged cells, sizes and conditional formatting rules (alternating colours as fills), and every cell stays at its own address, in a selection too; a CSV holds values only. A pivot in the sheet is written as the caller sees it; one without a result leaves its error in the file and a `pivot_without_result` warning on the job. A connected table on the sheet is read as the caller, at the data the sheet's formulas use. An XLSX shows it in its place, and one that is longer or wider than its place has a worksheet with all its rows; `export_max_rows` counts the rows of the sheet and of its tables together. A CSV does not have its rows, which a `table_not_exported` warning says. That warning also names a table the caller may not read, of which the file has only the name; `table_latest_data` names one read at later data than the session's. Pivot and chart tabs export their flat result and offer no `selection`.",
+    description = "Starts a job that writes the tab as the caller sees it (filters, sort, visible columns, masks), at the session's snapshot. Needs read on the workbook and `sheet:export`. An XLSX of a sheet tab keeps its formats, merged cells, sizes and conditional formatting rules (alternating colours as fills), and every cell stays at its own address, in a selection too; a CSV holds values only. A pivot in the sheet is written as the caller sees it; one without a result leaves its error in the file and a `pivot_without_result` warning on the job. A connected table on the sheet is read as the caller, at the data the sheet's formulas use. An XLSX shows it in its place, and one that is longer or wider than its place has a worksheet with all its rows; `export_max_rows` counts the rows of the sheet and of its tables together. A CSV has it in place too, and one table that is longer runs on below its place when nothing stands there; otherwise the file has its first rows and a `table_rows_not_exported` warning. A table the caller may not read leaves only its name and a `table_not_exported` warning; `table_latest_data` names one read at later data than the session's. Pivot and chart tabs export their flat result and offer no `selection`.",
     tag = "sheets",
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
@@ -700,6 +700,13 @@ async fn sheet_plan(
         req.session.as_deref(),
         &pins,
     );
+    let at = SheetRead {
+        pins: &pins,
+        moved: &moved,
+        pinned: issued_at.is_some() || !pins.is_empty(),
+        now: crate::calc::now_for(issued_at, chrono::Utc::now()),
+    };
+    let max_calc = limits.max_calc_columns;
     let tab_key = tab.key.clone();
     let want = Want::new(&tab.key, Wait::Full);
     let pivots = pivot_engine::prepare(st, ctx, wb, want, &pins, issued_at).await?;
@@ -730,13 +737,6 @@ async fn sheet_plan(
         .await?;
         st.sheets.cache.put(key, model);
         let sheet = sheet.ok_or_else(gone)?;
-        let at = SheetRead {
-            pins: &pins,
-            moved: &moved,
-            pinned: issued_at.is_some() || !pins.is_empty(),
-            now: crate::calc::now_for(issued_at, chrono::Utc::now()),
-        };
-        let max_calc = limits.max_calc_columns;
         let (tables, mut told) = tables::plan(st, ctx, wb, tab, selection, at, max_calc).await?;
         told.extend(notices);
         let c0 = selection.map_or(0, |r| r.c0);
@@ -775,77 +775,64 @@ async fn sheet_plan(
     .await?;
     st.sheets.cache.put(key, model);
     let ((formatted, rules), cells) = cells.ok_or_else(gone)?;
-    let mut told = tables_left_out(tab, selection);
+    let (tables, mut told) = tables::plan(st, ctx, wb, tab, selection, at, max_calc).await?;
     told.extend(notices);
-    let notices = told;
-    let (r0, c0, r1, c1) = match selection {
-        Some(r) => (r.r0, r.c0, r.r1, r.c1),
-        None => {
-            let used = cells.iter().filter(|c| !matches!(c.v, Cell::Null));
-            let (mut rmax, mut cmax, mut any) = (0, 0, false);
-            for c in used {
-                rmax = rmax.max(c.r);
-                cmax = cmax.max(c.c);
-                any = true;
-            }
-            if !any {
-                return Ok((
-                    Vec::new(),
-                    ExportPlan::Sheet {
-                        cells: Vec::new(),
-                        n_rows: 0,
-                        width: 0,
-                        formatted,
-                        rules,
-                    },
-                    notices,
-                ));
-            }
-            (0, 0, rmax, cmax)
-        }
-    };
-    let width = (c1 - c0 + 1) as usize;
+    // A table lies over the cells of its place.
+    let places = under_tables(tab);
+    let under = |c: &SheetCell| places.iter().any(|p| rules::holds(p, (c.r, c.c)));
+    let (r0, c0) = selection.map_or((0, 0), |r| (r.r0, r.c0));
     // `read` yields the filled cells by row, then column.
-    let filled: Vec<(u32, u32, Value)> = cells
-        .iter()
-        .filter(|c| c.r >= r0 && c.r <= r1 && c.c >= c0 && c.c <= c1)
-        .map(|c| (c.r - r0, c.c - c0, cell_value(&c.v)))
+    let filled: Vec<LineCell> = cells
+        .into_iter()
+        .filter(|c| c.v != Cell::Null && !under(c))
+        .map(|c| LineCell {
+            r: c.r - r0,
+            c: c.c - c0,
+            ty: value_type(&c.v),
+            v: cell_value(&c.v),
+        })
         .collect();
+    let (n_rows, width) = match selection {
+        Some(r) => (u64::from(r.r1 - r.r0) + 1, (r.c1 - r.c0 + 1) as usize),
+        None => (
+            filled.last().map_or(0, |c| u64::from(c.r) + 1),
+            filled.iter().map(|c| c.c as usize + 1).max().unwrap_or(0),
+        ),
+    };
+    let limits = (content::MAX_ROWS, content::MAX_COLS);
+    let pivots = tab.objects.iter().filter_map(|o| match o {
+        SheetObject::Pivot { .. } => objects::footprint(o, limits),
+        _ => None,
+    });
+    let pivots = pivots.collect();
     Ok((
-        letter_columns(c0..c1 + 1),
+        letter_columns(c0..c0 + width as u32),
         ExportPlan::Sheet {
             cells: filled,
-            n_rows: u64::from(r1 - r0) + 1,
+            n_rows,
             width,
+            tables,
+            pivots,
+            selection,
             formatted,
             rules,
         },
-        notices,
+        told,
     ))
 }
 
-/// The connected tables on the exported part of a sheet. They lie over its cells, so the file has
-/// nothing where they stand: without a word it would look complete.
-fn tables_left_out(tab: &SheetTab, selection: Option<CellRange>) -> Vec<ExportWarning> {
-    let on = |o: &&SheetObject| {
-        matches!(o, SheetObject::Table { .. })
-            && objects::footprint(o, (content::MAX_ROWS, content::MAX_COLS))
-                .is_some_and(|f| selection.is_none_or(|s| objects::meets(&f, &s)))
-    };
-    let left_out = |o: &SheetObject| {
-        ExportWarning {
-        code: ExportWarningCode::TableNotExported,
-        message: format!(
-            "The connected table \"{}\" is not in this file. To have its rows in the file, extract them to cells first.",
-            o.name()
-        ),
-        count: None,
+/// What a value of the sheet is: text that looks like a number stays text.
+fn value_type(c: &Cell) -> ColumnType {
+    match c {
+        Cell::N { .. } => ColumnType::N,
+        Cell::B { .. } => ColumnType::B,
+        Cell::D { .. } => ColumnType::D,
+        Cell::Ts { .. } => ColumnType::Ts,
+        Cell::S { .. } | Cell::E { .. } | Cell::Null => ColumnType::S,
     }
-    };
-    tab.objects.iter().filter(on).map(left_out).collect()
 }
 
-fn letter_columns(range: std::ops::Range<u32>) -> Vec<ExportColumn> {
+pub(crate) fn letter_columns(range: std::ops::Range<u32>) -> Vec<ExportColumn> {
     range
         .map(|c| ExportColumn {
             label: column_letters(c),

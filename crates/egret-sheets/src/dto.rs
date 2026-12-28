@@ -2879,6 +2879,10 @@ pub enum ExportWarningCode {
     /// sheet was opened, or of the last refresh, can no longer be read. The message names it; one
     /// per table.
     TableLatestData,
+    /// The file has only the first rows, or not all columns, of a connected table that is larger
+    /// than its place: in a CSV, where it cannot run on below its place. `count` is the rows in the
+    /// file. The message names the table; one per table.
+    TableRowsNotExported,
 }
 
 /// One notice about a finished export (G7b): a fixed code, a sentence and a count.

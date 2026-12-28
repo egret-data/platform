@@ -18,4 +18,5 @@ export const ExportWarningCode = {
   pivot_without_result: 'pivot_without_result',
   table_not_exported: 'table_not_exported',
   table_latest_data: 'table_latest_data',
+  table_rows_not_exported: 'table_rows_not_exported',
 } as const;

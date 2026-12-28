@@ -20,13 +20,13 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::job::{self, JobRow, PROGRESS_EVERY, TIMEOUT_MESSAGE};
-use super::sheet_run::{self, SheetFile};
+use super::sheet_run::{self, LineCell, Lines, SheetFile};
 use super::styled::{formats_not_in_csv, rules_not_exported, StyledSheet};
 use super::tables::{RowQuery, SheetTable};
 use super::{
     csv_writer, xlsx_writer, ExportColumn, ExportWarning, TableWriter, WriteError, Written,
 };
-use crate::dto::{CellRange, ExportFormat};
+use crate::dto::{CellRange, ColumnType, ExportFormat};
 use crate::routes_workbook::SheetsApiState;
 
 /// Maps one engine row (source columns, then the calc triples) to the exported cells.
@@ -41,14 +41,19 @@ pub enum ExportPlan {
         /// Conditional formatting rules of the table, which no file has.
         rules: u64,
     },
-    /// A sheet tab: the viewer's evaluated values of the range. Only the filled cells are kept
-    /// (`(row, col, value)` relative to the range, sorted by row then column); the rows,
-    /// blank ones included, are built a chunk at a time while writing, so memory follows the
-    /// filled cells and the row limit, never the size of the rectangle.
+    /// A sheet tab as CSV: the viewer's evaluated values of the range and its connected tables.
+    /// Only the filled cells are kept (relative to the range, sorted by row then column); the
+    /// rows, blank ones included, are built a chunk at a time while writing, so memory follows
+    /// the filled cells and the row limit, never the size of the rectangle.
     Sheet {
-        cells: Vec<(u32, u32, Value)>,
+        cells: Vec<LineCell>,
+        /// Rows and columns of the sheet's own cells, or of the selection.
         n_rows: u64,
         width: usize,
+        tables: Vec<SheetTable>,
+        /// Where its pivots stand.
+        pivots: Vec<CellRange>,
+        selection: Option<CellRange>,
         /// The range has formats, which a CSV cannot hold.
         formatted: bool,
         /// Rules and alternating colours on the range, which no file has.
@@ -72,14 +77,16 @@ impl ExportPlan {
     /// The connected tables of a sheet tab; `None` when it has none on the exported part.
     fn tables(&self) -> Option<&[SheetTable]> {
         match self {
-            Self::Styled { tables, .. } if !tables.is_empty() => Some(tables),
+            Self::Styled { tables, .. } | Self::Sheet { tables, .. } if !tables.is_empty() => {
+                Some(tables)
+            }
             _ => None,
         }
     }
 }
 
 /// Cells a sheet export builds per batch of rows.
-const SHEET_BATCH_CELLS: usize = 65_536;
+pub(super) const SHEET_BATCH_CELLS: usize = 65_536;
 
 /// What the audit row says about the export (never a value or the file name).
 #[derive(Debug, Clone)]
@@ -171,6 +178,8 @@ pub(super) fn write_stop(e: &WriteError) -> Stop {
 /// A batch for the writer thread, or the end of the rows.
 pub(crate) enum Msg {
     Rows(Vec<Vec<Value>>),
+    /// The lines of a sheet, each cell with its type.
+    Cells(Vec<Vec<(Value, ColumnType)>>),
     Finish,
 }
 
@@ -206,6 +215,7 @@ pub(crate) fn write_file(
         loop {
             match rx.blocking_recv() {
                 Some(Msg::Rows(batch)) => w.rows(&batch)?,
+                Some(Msg::Cells(batch)) => w.cells(&batch)?,
                 Some(Msg::Finish) => {
                     let (rows, warnings) = (w.rows_written(), w.warnings());
                     return Ok(Some(Written {
@@ -304,36 +314,9 @@ async fn produce(
             drop(rows);
             over || port_cut
         }
-        ExportPlan::Sheet {
-            cells,
-            n_rows,
-            width,
-            ..
-        } => {
-            let take = (*n_rows).min(cap);
-            // About 64k cells per batch, whatever the width.
-            let step = (SHEET_BATCH_CELLS / (*width).max(1)).max(1) as u64;
-            let mut at = 0usize;
-            let mut from = 0u64;
-            while from < take {
-                let to = (from + step).min(take);
-                let mut batch = vec![vec![Value::Null; *width]; (to - from) as usize];
-                while let Some((r, c, v)) = cells.get(at) {
-                    if u64::from(*r) >= to {
-                        break;
-                    }
-                    batch[(u64::from(*r) - from) as usize][*c as usize] = v.clone();
-                    at += 1;
-                }
-                send(batch).await?;
-                let before = written;
-                written = to;
-                progress(st, job.id, before, written).await?;
-                from = to;
-            }
-            *n_rows > take
+        ExportPlan::Styled { .. } | ExportPlan::Sheet { .. } => {
+            unreachable!("written by `sheet_run`")
         }
-        ExportPlan::Styled { .. } => unreachable!("written by `sheet_run`"),
         ExportPlan::Viz { rows, .. } => {
             let take = rows.len().min(usize::try_from(cap).unwrap_or(usize::MAX));
             for chunk in rows[..take].chunks(PROGRESS_EVERY as usize) {
@@ -410,6 +393,7 @@ pub async fn run_job(st: SheetsApiState, input: JobInput, cancel: CancellationTo
             truncated,
             table_rows,
             notices,
+            columns,
         }) => {
             let Written { rows, bytes, .. } = file;
             let mut warnings = input.notices.clone();
@@ -424,7 +408,7 @@ pub async fn run_job(st: SheetsApiState, input: JobInput, cancel: CancellationTo
                         "format": ext,
                         "scope": a.scope,
                         "rows": rows,
-                        "columns": input.columns.len(),
+                        "columns": columns,
                         "truncated": truncated,
                         "bytes": bytes,
                         "job": id,
@@ -495,9 +479,28 @@ async fn run_marked(
             let sel = *selection;
             sheet_run::write_book(st, input, sheet, tables, sel, path, deadline, cancel).await?
         }
+        ExportPlan::Sheet {
+            cells,
+            n_rows,
+            width,
+            tables,
+            pivots,
+            selection,
+            ..
+        } => {
+            let own = Lines {
+                cells,
+                rows: *n_rows,
+                width: *width,
+                pivots,
+                selection: *selection,
+            };
+            sheet_run::write_lines(st, input, own, tables, path, deadline, cancel).await?
+        }
         _ => {
             let (truncated, file) = write_rows(st, input, path, deadline, cancel).await?;
             SheetFile {
+                columns: input.columns.len(),
                 file,
                 truncated,
                 table_rows: 0,
@@ -556,37 +559,45 @@ async fn write_rows(
     deadline: tokio::time::Instant,
     cancel: &CancellationToken,
 ) -> Result<(bool, Written), Stop> {
+    let make = factory(input.job.format(), input.sheet_name.clone());
+    let cols = input.columns.clone();
+    let work = |tx| async move { produce(st, input, &tx).await };
+    let ((rows, truncated), file) = pump(make, cols, path, deadline, cancel, work).await?;
+    debug_assert_eq!(file.rows, rows);
+    Ok((truncated, file))
+}
+
+/// Write the file of `make` at `path` from the messages `work` sends. Whatever ends it early, the
+/// writing thread is done with the file when this returns.
+pub(super) async fn pump<T, F: std::future::Future<Output = Result<T, Stop>>>(
+    make: Factory,
+    cols: Vec<ExportColumn>,
+    path: &Path,
+    deadline: tokio::time::Instant,
+    cancel: &CancellationToken,
+    work: impl FnOnce(mpsc::Sender<Msg>) -> F,
+) -> Result<(T, Written), Stop> {
     let (tx, rx) = mpsc::channel::<Msg>(4);
     let writer_path = path.to_path_buf();
-    let cols = input.columns.clone();
-    let make = factory(input.job.format(), input.sheet_name.clone());
     let writer = tokio::task::spawn_blocking(move || write_file(&writer_path, make, &cols, rx));
-    let work = async {
-        let (rows, truncated) = produce(st, input, &tx).await?;
-        drop(tx);
-        Ok::<_, Stop>((rows, truncated))
-    };
     let produced = tokio::select! {
         biased;
         _ = cancel.cancelled() => Err(Stop::Cancelled),
-        r = tokio::time::timeout_at(deadline, work) => r.unwrap_or(Err(Stop::Timeout)),
+        r = tokio::time::timeout_at(deadline, work(tx)) => r.unwrap_or(Err(Stop::Timeout)),
     };
     // The sender is gone either way: the thread finishes or deletes its partial file.
     let written = writer.await;
-    let (rows, truncated) = produced?;
-    let file = match written {
-        Ok(Ok(Some(file))) => file,
-        Ok(Err(e)) => return Err(write_stop(&e)),
-        Ok(Ok(None)) | Err(_) => return Err(write_failed()),
-    };
-    debug_assert_eq!(file.rows, rows);
-    Ok((truncated, file))
+    let produced = produced?;
+    match written {
+        Ok(Ok(Some(file))) => Ok((produced, file)),
+        Ok(Err(e)) => Err(write_stop(&e)),
+        Ok(Ok(None)) | Err(_) => Err(write_failed()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dto::ColumnType;
 
     fn cols() -> Vec<ExportColumn> {
         vec![ExportColumn {
