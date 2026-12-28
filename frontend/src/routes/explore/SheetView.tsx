@@ -94,7 +94,7 @@ import {
   validateTabName,
   viewColumns,
 } from "@/components/sheets/doc/docOps";
-import { editTable, fillTable, findObject, footprintOf, tableObjects, tableTab, unfilled, type TableObject as TableObjectDoc } from "@/components/sheets/doc/objects";
+import { editTable, fillTable, findObject, footprintOf, tableObjects, tablesOverCells, tableTab, unfilled, type TableObject as TableObjectDoc } from "@/components/sheets/doc/objects";
 import { LiveTables } from "@/components/sheets/objects/liveTables";
 import { optionsTable } from "@/components/sheets/objects/optionsAction";
 import { TablePane } from "@/components/sheets/objects/TablePanel";
@@ -1521,7 +1521,7 @@ function Workbench({
   };
   // A table over a sheet's cells is not in the sheet's file: it has its own, with the rows of the session on screen.
   const exportTable = (key: string, format: ExportFormat) => exportJobs.start({ tab: key, format, scope: "tab", selection: null, session: liveTables.get(key)?.source?.session() ?? null });
-  const overCells = sheetTables.filter(t => t.fill_sheet !== true);
+  const overCells = tablesOverCells(sheetTables);
   const tableToExport = overCells.find(t => t.id === optionsTable(selectedTable, overCells).id);
   // Import (S4 F4): File > Import file… or a file dropped on the grid area → preview → a new sheet tab, one undo step.
   // The imported tab until a save holds it: a version conflict on that save reloads the workbook and appends it once more.
