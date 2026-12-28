@@ -399,6 +399,12 @@ async fn a_failed_build_still_drops_a_disabled_admins_all_access() {
     // Assert
     assert_eq!(listed(&report, st.profile), vec!["spliced"], "{report:?}");
     let snap = ready(&cache, st.profile);
+    // What a change of the rules waits for: the versions the held data was read at, not those the
+    // refresh saw.
+    let held = cache.held();
+    let of_profile = held.iter().find(|(id, _)| *id == st.profile);
+    assert_eq!(of_profile, Some(&(st.profile, Some(snap.key()))));
+    assert!(snap.key() < key_of(&db, st.profile).await, "{held:?}");
     let d = snap.decide("oc4_root", "CreateTable", &create);
     assert!(!is_allow(&d), "a disabled admin keeps all-access: {d:?}");
     let d = snap.decide(&st.ann, "SelectFromColumns", &ann_reads);
