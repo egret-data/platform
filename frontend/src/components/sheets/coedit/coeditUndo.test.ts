@@ -48,7 +48,6 @@ class Harness {
     this.server = options.server ?? new CoeditMockServer();
     this.server.refreshMinMs = 0;
     this.holdSend = options.holdSend === true;
-    const that = this;
     this.controller = new CoeditController({
       tab: "s1",
       client: CLIENT,
@@ -74,10 +73,10 @@ class Harness {
         this.overlay = cells;
       },
       onReload: () => {
-        that.reloads += 1;
+        this.reloads += 1;
       },
       onWorkbookReload: () => {
-        that.workbookReloads += 1;
+        this.workbookReloads += 1;
       },
     });
   }

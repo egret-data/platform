@@ -13,7 +13,7 @@ import {
 import { StepStore } from "../doc/stepStore";
 import type { ApplyOpsResponse, CellOp } from "../grid/sheet/types";
 
-export type CoeditStep = Step<unknown, CellOp>;
+export type CoeditStep = Extract<Step<unknown, CellOp>, { kind: "cells" }>;
 export type HistorySide = "undo" | "redo";
 
 export class CoeditUndo {
