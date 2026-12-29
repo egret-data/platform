@@ -1135,6 +1135,8 @@ enum Save<'a> {
     Put {
         max_filled_cells: u64,
         max_sheet_rows: u32,
+        /// Edited together: the save gets a log row of its own, with no steps.
+        logged: bool,
     },
     /// A cell-ops save: the server built the refs and brings the new contents. `layout`: the
     /// ops inserted or deleted rows or columns (S5 `layout_rev`). `rules`: a sheet's rules or
@@ -1165,7 +1167,7 @@ pub async fn update(
     let limit = crate::sheet::MAX_FILLED_CELLS;
     let rows = content::MAX_ROWS;
     let guard = WriteGuard::none(author);
-    update_doc(db, ws, id, &guard, name, doc, expected_rev, limit, rows).await
+    update_doc(db, ws, id, &guard, name, doc, expected_rev, limit, rows, false).await
 }
 
 /// [`update`] with the workspace's filled-cell and row limits for the sheet tabs.
@@ -1183,10 +1185,12 @@ pub async fn update_doc(
     expected_rev: i64,
     max_filled_cells: u64,
     max_sheet_rows: u32,
+    logged: bool,
 ) -> Result<UpdateOutcome> {
     let save = Save::Put {
         max_filled_cells,
         max_sheet_rows,
+        logged,
     };
     let mut rewrote = false;
     save_doc_flagged(
@@ -1319,6 +1323,7 @@ async fn save_doc_flagged(
     together: Option<&log::Write>,
 ) -> Result<UpdateOutcome> {
     let author = guard.user;
+    let logged = matches!(save, Save::Put { logged: true, .. });
     let mut doc = doc.clone();
     let mut tx = db.pool.begin().await.map_err(row_err)?;
     // The row lock serialises concurrent saves; `rev` is the token the caller read.
@@ -1368,6 +1373,7 @@ async fn save_doc_flagged(
         Save::Put {
             max_filled_cells,
             max_sheet_rows,
+            ..
         } => {
             let previous = load(&mut tx, ws, id).await?.map(|w| w.doc);
             settle_sheet_refs(&mut tx, id, &mut doc, previous.as_ref()).await?;
@@ -1554,6 +1560,17 @@ async fn save_doc_flagged(
         let mut write = write.clone();
         write.inverse.extend(job.attach.iter().cloned());
         log::append(&mut tx, id, wb.rev, author.0, wb.version, &write).await?;
+    } else if logged {
+        // Where people edit together every rev has its row: a hole reads as a lost write.
+        let bare = log::Write {
+            client: Uuid::nil(),
+            write_id: Uuid::new_v4(),
+            steps: Vec::new(),
+            inverse: Vec::new(),
+            rows: 0,
+            cols: 0,
+        };
+        log::append(&mut tx, id, wb.rev, author.0, wb.version, &bare).await?;
     }
     tx.commit().await.map_err(row_err)?;
     Ok(UpdateOutcome::Updated(wb))
