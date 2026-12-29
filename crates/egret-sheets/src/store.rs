@@ -1167,7 +1167,19 @@ pub async fn update(
     let limit = crate::sheet::MAX_FILLED_CELLS;
     let rows = content::MAX_ROWS;
     let guard = WriteGuard::none(author);
-    update_doc(db, ws, id, &guard, name, doc, expected_rev, limit, rows, false).await
+    update_doc(
+        db,
+        ws,
+        id,
+        &guard,
+        name,
+        doc,
+        expected_rev,
+        limit,
+        rows,
+        false,
+    )
+    .await
 }
 
 /// [`update`] with the workspace's filled-cell and row limits for the sheet tabs.
@@ -1299,12 +1311,12 @@ async fn together_refusal(
     tx: &mut sqlx::PgConnection,
     ws: WorkspaceId,
     id: Uuid,
-    write: &log::Write,
+    author: Uuid,
 ) -> Result<Option<UpdateOutcome>> {
     if settings::load_in(tx, ws).await?.coedit != CoeditSetting::On {
         return Ok(Some(UpdateOutcome::CoeditOff));
     }
-    let others = log::other_editors(tx, id, write.client).await?;
+    let others = log::other_editors(tx, id, author).await?;
     Ok((others >= i64::from(MAX_EDITORS)).then_some(UpdateOutcome::CoeditFull))
 }
 
@@ -1346,8 +1358,8 @@ async fn save_doc_flagged(
     // S5 §4.5: the lease, right after the workbook lock (lock order: workbook, then lease).
     // Where people edit together there is no lease: the row stays as it is.
     let check = match together {
-        Some(write) => {
-            if let Some(refused) = together_refusal(&mut tx, ws, id, write).await? {
+        Some(_) => {
+            if let Some(refused) = together_refusal(&mut tx, ws, id, guard.user.0).await? {
                 return Ok(refused);
             }
             LeaseCheck::Free
@@ -2203,8 +2215,8 @@ pub async fn save_tab_ops(
         return Ok(UpdateOutcome::NotFound);
     }
     let check = match together {
-        Some(write) => {
-            if let Some(refused) = together_refusal(&mut tx, ws, id, write).await? {
+        Some(_) => {
+            if let Some(refused) = together_refusal(&mut tx, ws, id, guard.user.0).await? {
                 return Ok(refused);
             }
             LeaseCheck::Free
