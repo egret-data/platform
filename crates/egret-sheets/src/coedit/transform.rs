@@ -19,11 +19,16 @@ use uuid::Uuid;
 use crate::coedit::dto::{DropReason, Dropped, LineAxis, OpRejected, RejectReason};
 use crate::coedit::steps::{RenameKind, Step};
 use crate::collab::dto::Person;
+use crate::collab::places::{self, Place};
 use crate::dto::{
-    BorderPreset, BorderSide, CellAddr, CellOp, CellRange, CellSource, ClearWhat, CopyMode,
-    SheetObject, StylePatch, WorkbookDoc,
+    BorderPreset, BorderSide, CellAddr, CellOp, CellRange, CellSource, ClearWhat,
+    CommentAttachItem, CopyMode, MergeMode, Relink, SheetObject, StylePatch, WorkbookDoc,
 };
+use crate::extract::links as elinks;
+use crate::sheet::cond::{Banding, CondRule, CondTarget};
+use crate::sheet::cond_rules;
 use crate::sheet::content::{MAX_COLS, MAX_ROWS};
+use crate::sheet::merges;
 use crate::sheet::ops::op_tab;
 use crate::sheet::shift::{self, Axis, Edit};
 use crate::sheet::MAX_CELLS_PER_REQUEST;
@@ -119,8 +124,8 @@ pub struct Rebased {
     pub dropped: Vec<Dropped>,
 }
 
-/// Why a batch cannot be rebased. `NotImplemented` is for the op tags T4 and T5 own, so an op
-/// no rule covers never passes through unchanged.
+/// Why a batch cannot be rebased. `NotImplemented` is for the op tags T5 owns, so an op no rule
+/// covers never passes through unchanged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rejected {
     OpRejected(OpRejected),
@@ -269,7 +274,67 @@ fn check_bounds(index: usize, op: &CellOp) -> Result<(), Rejected> {
             }
             Ok(())
         }
-        _ => unreachable!("only T3 ops reach check_bounds"),
+        CellOp::CondInsert { rule, .. } | CellOp::CondUpdate { rule, .. } => match &rule.target {
+            CondTarget::Cells { ranges } => {
+                for r in ranges {
+                    range(r)?;
+                }
+                Ok(())
+            }
+            CondTarget::Columns { .. } => Ok(()),
+        },
+        CellOp::CondDelete { .. } | CellOp::CondMove { .. } | CellOp::BandDelete { .. } => Ok(()),
+        CellOp::BandSet { band, .. } => range(&band.range),
+        CellOp::CommentAttach { items, .. } => {
+            for it in items {
+                if it.r >= MAX_ROWS || it.c.is_some_and(|c| c >= MAX_COLS) {
+                    return bad(&format!(
+                        "outside the sheet ({MAX_ROWS} rows × {MAX_COLS} columns)"
+                    ));
+                }
+            }
+            Ok(())
+        }
+        CellOp::Extract { at, .. } => cell(at.r, at.c),
+        CellOp::ExtractUpdate { .. }
+        | CellOp::ExtractUnlink { .. }
+        | CellOp::ExtractRelink { .. }
+        | CellOp::Explode { .. } => Ok(()),
+        CellOp::ObjectInsert { object, .. } => {
+            let anchor = match object {
+                SheetObject::Table { anchor, .. }
+                | SheetObject::Pivot { anchor, .. }
+                | SheetObject::Chart { anchor, .. } => *anchor,
+            };
+            cell(anchor.r, anchor.c)
+        }
+        CellOp::ObjectMove { anchor, home, .. } => {
+            cell(anchor.r, anchor.c)?;
+            if let Some(h) = home {
+                cell(h.anchor.r, h.anchor.c)?;
+            }
+            Ok(())
+        }
+        CellOp::ObjectUpdate { object, .. } => {
+            let anchor = match object {
+                SheetObject::Table { anchor, .. }
+                | SheetObject::Pivot { anchor, .. }
+                | SheetObject::Chart { anchor, .. } => *anchor,
+            };
+            cell(anchor.r, anchor.c)
+        }
+        CellOp::ObjectOrder { .. }
+        | CellOp::ObjectResize { .. }
+        | CellOp::ObjectDelete { .. }
+        | CellOp::PivotToggle { .. }
+        | CellOp::TabInsert { .. }
+        | CellOp::TabDuplicate { .. }
+        | CellOp::TabRename { .. }
+        | CellOp::TabMove { .. }
+        | CellOp::TabDelete { .. }
+        | CellOp::TabRestore { .. }
+        | CellOp::ChartOwnSheet { .. } => Ok(()),
+        CellOp::ChartMoveBack { anchor, .. } => cell(anchor.r, anchor.c),
     }
 }
 
@@ -293,6 +358,25 @@ pub fn is_t3_op(op: &CellOp) -> bool {
             | CellOp::Freeze { .. }
             | CellOp::Borders { .. }
     )
+}
+
+/// The op tags T4 transforms (T3's and its own). Other tags fail in the open until T5.
+fn is_t4_op(op: &CellOp) -> bool {
+    is_t3_op(op)
+        || matches!(
+            op,
+            CellOp::Merge { .. }
+                | CellOp::Unmerge { .. }
+                | CellOp::CondInsert { .. }
+                | CellOp::CondUpdate { .. }
+                | CellOp::CondDelete { .. }
+                | CellOp::CondMove { .. }
+                | CellOp::BandSet { .. }
+                | CellOp::BandDelete { .. }
+                | CellOp::ExtractUnlink { .. }
+                | CellOp::ExtractRelink { .. }
+                | CellOp::CommentAttach { .. }
+        )
 }
 
 pub fn rebase(batch: Vec<CellOp>, log: &[Entry], names: &Names) -> Result<Rebased, Rejected> {
@@ -321,7 +405,7 @@ pub fn rebase_in(
         return Err(Rejected::VersionTooOld { current_rev: head });
     }
     for (index, op) in batch.iter().enumerate() {
-        if !is_t3_op(op) {
+        if !is_t4_op(op) {
             return Err(Rejected::NotImplemented {
                 index,
                 tag: op_tag_of(op),
@@ -396,7 +480,25 @@ fn resolve_tabs(op: &CellOp, default_tab: &str) -> CellOp {
         | CellOp::DeleteCols { tab, .. }
         | CellOp::Resize { tab, .. }
         | CellOp::Freeze { tab, .. }
-        | CellOp::Borders { tab, .. } => fill(tab),
+        | CellOp::Borders { tab, .. }
+        | CellOp::Merge { tab, .. }
+        | CellOp::Unmerge { tab, .. }
+        | CellOp::ObjectInsert { tab, .. }
+        | CellOp::ObjectMove { tab, .. }
+        | CellOp::ObjectOrder { tab, .. }
+        | CellOp::ObjectResize { tab, .. }
+        | CellOp::ObjectUpdate { tab, .. }
+        | CellOp::ObjectDelete { tab, .. }
+        | CellOp::CommentAttach { tab, .. }
+        | CellOp::PivotToggle { tab, .. }
+        | CellOp::ExtractUnlink { tab, .. }
+        | CellOp::ExtractRelink { tab, .. }
+        | CellOp::CondInsert { tab, .. }
+        | CellOp::CondUpdate { tab, .. }
+        | CellOp::CondDelete { tab, .. }
+        | CellOp::CondMove { tab, .. }
+        | CellOp::BandSet { tab, .. }
+        | CellOp::BandDelete { tab, .. } => fill(tab),
         _ => {}
     }
     op
@@ -1898,10 +2000,7 @@ fn line_op(tab: &str, axis: Axis, insert: bool, at: u32, count: u32) -> CellOp {
 
 fn transform_line_op(index: usize, op: &CellOp, log: &[Entry]) -> Result<Rebased, Rejected> {
     let Some((tab, axis, insert)) = line_op_tab(op) else {
-        return Err(Rejected::NotImplemented {
-            index,
-            tag: op_tag_of(op),
-        });
+        unreachable!("only line ops reach transform_line_op: {}", op_tag_of(op));
     };
     let tab = tab.to_string();
     let (mut at, count) = match op {
@@ -2485,11 +2584,1167 @@ fn transform_op(
         }
         CellOp::Resize { .. } => transform_resize(index, op, log),
         CellOp::Freeze { .. } => transform_freeze(index, op, log),
+        CellOp::Merge { .. } | CellOp::Unmerge { .. } => transform_merge(index, op, log),
+        CellOp::CondInsert { .. }
+        | CellOp::CondUpdate { .. }
+        | CellOp::CondDelete { .. }
+        | CellOp::CondMove { .. }
+        | CellOp::BandSet { .. }
+        | CellOp::BandDelete { .. } => transform_rule_op(index, op, log, names),
+        CellOp::ExtractUnlink { .. } => transform_unlink(index, op, log),
+        CellOp::ExtractRelink { .. } => transform_relink(index, op, log),
+        CellOp::CommentAttach { .. } => transform_comment(index, op, log),
         _ => Err(Rejected::NotImplemented {
             index,
             tag: op_tag_of(op),
         }),
     }
+}
+
+// ── merge and unmerge ───────────────────────────────────────────────────────
+
+fn transform_merge(index: usize, op: &CellOp, log: &[Entry]) -> Result<Rebased, Rejected> {
+    let (mut tab, mut range, mode, is_merge) = match op {
+        CellOp::Merge { tab, range, mode } => {
+            (tab.clone().unwrap_or_default(), *range, Some(*mode), true)
+        }
+        CellOp::Unmerge { tab, range } => (tab.clone().unwrap_or_default(), *range, None, false),
+        _ => unreachable!("only merge and unmerge reach here"),
+    };
+    let mut dropped: Vec<Dropped> = Vec::new();
+    let mut dropped_op = false;
+    // Text written since the base rev, in current coordinates (`cleared` removes it again).
+    let mut text_rects: Vec<(String, CellRange, Option<Person>)> = Vec::new();
+    // Merges that came or went since the base rev, in current coordinates.
+    let mut known_merges: Vec<(String, CellRange, Option<Person>)> = Vec::new();
+    // Areas whose merges were removed since the base rev (for a redundant unmerge).
+    let mut removal_ranges: Vec<(String, CellRange, Option<Person>)> = Vec::new();
+
+    for entry in log {
+        let author = entry.author.clone();
+        for step in &entry.steps {
+            match step {
+                Step::Insert {
+                    tab: st,
+                    axis,
+                    at,
+                    count,
+                } => {
+                    let axis = axis_of(*axis);
+                    if !dropped_op && tab == *st {
+                        match merges::shift_range(&range, axis, *at, *count, true) {
+                            Some(next) => range = next,
+                            None => {
+                                dropped.push(appeared_dropped(
+                                    author.as_ref(),
+                                    index,
+                                    0,
+                                    DropReason::Deleted,
+                                ));
+                                dropped_op = true;
+                            }
+                        }
+                        if !dropped_op && is_merge {
+                            let m = mode.expect("merge mode");
+                            if merges::areas(&range, m).is_empty() {
+                                dropped.push(appeared_dropped(
+                                    author.as_ref(),
+                                    index,
+                                    0,
+                                    DropReason::Deleted,
+                                ));
+                                dropped_op = true;
+                            }
+                        }
+                    }
+                    text_rects = text_rects
+                        .into_iter()
+                        .filter_map(|(t, r, by)| {
+                            if t != *st {
+                                return Some((t, r, by));
+                            }
+                            merges::shift_range(&r, axis, *at, *count, true).map(|n| (t, n, by))
+                        })
+                        .collect();
+                    known_merges = known_merges
+                        .into_iter()
+                        .filter_map(|(t, r, by)| {
+                            if t != *st {
+                                return Some((t, r, by));
+                            }
+                            merges::shift_range(&r, axis, *at, *count, true).map(|n| (t, n, by))
+                        })
+                        .collect();
+                    removal_ranges = removal_ranges
+                        .into_iter()
+                        .filter_map(|(t, r, by)| {
+                            if t != *st {
+                                return Some((t, r, by));
+                            }
+                            merges::shift_range(&r, axis, *at, *count, true).map(|n| (t, n, by))
+                        })
+                        .collect();
+                }
+                Step::Delete {
+                    tab: st,
+                    axis,
+                    at,
+                    count,
+                } => {
+                    let axis = axis_of(*axis);
+                    if !dropped_op && tab == *st {
+                        match merges::shift_range(&range, axis, *at, *count, false) {
+                            Some(next) => {
+                                range = next;
+                                if is_merge {
+                                    let m = mode.expect("merge mode");
+                                    if merges::areas(&range, m).is_empty() {
+                                        dropped.push(appeared_dropped(
+                                            author.as_ref(),
+                                            index,
+                                            0,
+                                            DropReason::Deleted,
+                                        ));
+                                        dropped_op = true;
+                                    }
+                                }
+                            }
+                            None => {
+                                dropped.push(appeared_dropped(
+                                    author.as_ref(),
+                                    index,
+                                    0,
+                                    DropReason::Deleted,
+                                ));
+                                dropped_op = true;
+                            }
+                        }
+                    }
+                    text_rects = text_rects
+                        .into_iter()
+                        .filter_map(|(t, r, by)| {
+                            if t != *st {
+                                return Some((t, r, by));
+                            }
+                            merges::shift_range(&r, axis, *at, *count, false).map(|n| (t, n, by))
+                        })
+                        .collect();
+                    known_merges = known_merges
+                        .into_iter()
+                        .filter_map(|(t, r, by)| {
+                            if t != *st {
+                                return Some((t, r, by));
+                            }
+                            merges::shift_range(&r, axis, *at, *count, false).map(|n| (t, n, by))
+                        })
+                        .collect();
+                    removal_ranges = removal_ranges
+                        .into_iter()
+                        .filter_map(|(t, r, by)| {
+                            if t != *st {
+                                return Some((t, r, by));
+                            }
+                            merges::shift_range(&r, axis, *at, *count, false).map(|n| (t, n, by))
+                        })
+                        .collect();
+                }
+                Step::Move { from, src, to, dst } => {
+                    if !dropped_op && tab == *from && intersects(&range, src) {
+                        if contains_rect(src, &range) {
+                            range = mapped_rect(&range, src, dst);
+                            tab = to.clone();
+                        } else if is_merge {
+                            return Err(reject_op(index, RejectReason::Changed, author.as_ref()));
+                        }
+                    }
+                    let dst_rect = CellRange {
+                        r0: dst.r,
+                        c0: dst.c,
+                        r1: dst.r + (src.r1 - src.r0),
+                        c1: dst.c + (src.c1 - src.c0),
+                    };
+                    let mut next = Vec::new();
+                    for (t, r, by) in text_rects {
+                        if t == *from {
+                            if let Some(i) = intersect(&r, src) {
+                                for stay in subtract_rect(r, &i) {
+                                    next.push((t.clone(), stay, by.clone()));
+                                }
+                                next.push((to.clone(), mapped_rect(&i, src, dst), by));
+                            } else {
+                                next.push((t, r, by));
+                            }
+                        } else if t == *to {
+                            for stay in subtract_rect(r, &dst_rect) {
+                                next.push((t.clone(), stay, by.clone()));
+                            }
+                        } else {
+                            next.push((t, r, by));
+                        }
+                    }
+                    text_rects = next;
+                }
+                Step::Merged {
+                    tab: st,
+                    added,
+                    removed,
+                } => {
+                    known_merges.retain(|(t, r, _)| !(t == st && removed.contains(r)));
+                    for r in removed {
+                        removal_ranges.push((st.clone(), *r, author.clone()));
+                    }
+                    for r in added {
+                        known_merges.push((st.clone(), *r, author.clone()));
+                    }
+                }
+                Step::Unmerged { tab: st, ranges } => {
+                    known_merges.retain(|(t, r, _)| !(t == st && ranges.contains(r)));
+                    for r in ranges {
+                        removal_ranges.push((st.clone(), *r, author.clone()));
+                    }
+                }
+                Step::Cells {
+                    tab: st,
+                    ranges,
+                    what,
+                    cleared,
+                } => {
+                    if *what == Some(crate::coedit::steps::CellChange::Style) {
+                        continue;
+                    }
+                    if *cleared {
+                        let mut next = Vec::new();
+                        for (t, r, by) in text_rects.drain(..) {
+                            if t != *st {
+                                next.push((t, r, by));
+                                continue;
+                            }
+                            let mut kept = vec![r];
+                            for cut in ranges {
+                                let mut inner = Vec::new();
+                                for k in kept {
+                                    inner.extend(subtract_rect(k, cut));
+                                }
+                                kept = inner;
+                            }
+                            for k in kept {
+                                next.push((t.clone(), k, by.clone()));
+                            }
+                        }
+                        text_rects = next;
+                    } else {
+                        for r in ranges {
+                            text_rects.push((st.clone(), *r, author.clone()));
+                        }
+                    }
+                }
+                Step::Tab { .. } => {
+                    for gone in deleted_tabs(step) {
+                        if gone == tab && !dropped_op {
+                            dropped.push(appeared_dropped(
+                                author.as_ref(),
+                                index,
+                                0,
+                                DropReason::Deleted,
+                            ));
+                            dropped_op = true;
+                        }
+                        text_rects.retain(|(t, _, _)| t != &gone);
+                        known_merges.retain(|(t, _, _)| t != &gone);
+                        removal_ranges.retain(|(t, _, _)| t != &gone);
+                    }
+                }
+                _ => {}
+            }
+            if dropped_op {
+                // Keep scanning only the steps that may clear others' text? No: once dropped
+                // nothing more matters for this op.
+                break;
+            }
+        }
+        if dropped_op {
+            break;
+        }
+    }
+
+    if dropped_op {
+        return Ok(Rebased {
+            ops: Vec::new(),
+            dropped,
+        });
+    }
+    if is_merge {
+        let mode = mode.expect("merge mode");
+        let areas = merges::areas(&range, mode);
+        let mut equal_by: Option<Option<Person>> = None;
+        for (ktab, kr, kby) in &known_merges {
+            if *ktab != tab {
+                continue;
+            }
+            for area in &areas {
+                if !intersects(area, kr) {
+                    continue;
+                }
+                if area == kr {
+                    if equal_by.is_none() {
+                        equal_by = Some(kby.clone());
+                    }
+                } else {
+                    return Err(reject_op(index, RejectReason::Changed, kby.as_ref()));
+                }
+            }
+        }
+        let all_equal = !areas.is_empty()
+            && areas.iter().all(|area| {
+                known_merges
+                    .iter()
+                    .any(|(ktab, kr, _)| *ktab == tab && kr == area)
+            });
+        if all_equal {
+            let hidden: u64 = areas.iter().map(|a| area_of(a) - 1).sum();
+            return Ok(Rebased {
+                ops: Vec::new(),
+                dropped: vec![appeared_dropped(
+                    equal_by.as_ref().and_then(|o| o.as_ref()),
+                    index,
+                    hidden,
+                    DropReason::Merged,
+                )],
+            });
+        }
+        let hidden = hidden_rects(&areas);
+        if let Some((_, _, by)) = text_rects
+            .iter()
+            .find(|(t, r, _)| *t == tab && hidden.iter().any(|h| intersects(h, r)))
+        {
+            return Err(reject_op(
+                index,
+                RejectReason::TextWouldBeHidden,
+                by.as_ref(),
+            ));
+        }
+        return Ok(Rebased {
+            ops: vec![CellOp::Merge {
+                tab: Some(tab),
+                range,
+                mode,
+            }],
+            dropped,
+        });
+    }
+    // Unmerge: redundant when every merge it could remove was already removed and none came
+    // since inside its range.
+    let mut remaining = vec![range];
+    for (rtab, rr, _) in &removal_ranges {
+        if *rtab != tab {
+            continue;
+        }
+        let mut next = Vec::new();
+        for r in remaining {
+            next.extend(subtract_rect(r, rr));
+        }
+        remaining = next;
+    }
+    let any_known = known_merges
+        .iter()
+        .any(|(ktab, kr, _)| *ktab == tab && intersects(kr, &range));
+    if remaining.is_empty() && !any_known {
+        let by = removal_ranges
+            .iter()
+            .rev()
+            .find(|(t, _, _)| *t == tab)
+            .and_then(|(_, _, by)| by.clone());
+        return Ok(Rebased {
+            ops: Vec::new(),
+            dropped: vec![appeared_dropped(by.as_ref(), index, 0, DropReason::Merged)],
+        });
+    }
+    Ok(Rebased {
+        ops: vec![CellOp::Unmerge {
+            tab: Some(tab),
+            range,
+        }],
+        dropped,
+    })
+}
+
+// ── conditional formatting rules and alternating colours ────────────────────
+
+fn transform_rule_op(
+    index: usize,
+    op: &CellOp,
+    log: &[Entry],
+    base_names: &Names,
+) -> Result<Rebased, Rejected> {
+    let mut names = base_names.clone();
+    let tab = match op {
+        CellOp::CondInsert { tab, .. }
+        | CellOp::CondUpdate { tab, .. }
+        | CellOp::CondDelete { tab, .. }
+        | CellOp::CondMove { tab, .. }
+        | CellOp::BandSet { tab, .. }
+        | CellOp::BandDelete { tab, .. } => tab.clone().unwrap_or_default(),
+        _ => unreachable!("only rule ops reach here"),
+    };
+    let mut cur_tab = tab.clone();
+    let object = match op {
+        CellOp::CondInsert { object, .. }
+        | CellOp::CondUpdate { object, .. }
+        | CellOp::CondDelete { object, .. }
+        | CellOp::CondMove { object, .. } => object.clone(),
+        _ => None,
+    };
+    let rule_id = match op {
+        CellOp::CondInsert { rule, .. } | CellOp::CondUpdate { rule, .. } => Some(rule.id.clone()),
+        CellOp::CondDelete { id, .. } | CellOp::CondMove { id, .. } => Some(id.clone()),
+        CellOp::BandSet { band, .. } => Some(band.id.clone()),
+        CellOp::BandDelete { id, .. } => Some(id.clone()),
+        _ => None,
+    };
+    let is_update = matches!(op, CellOp::CondUpdate { .. });
+    let is_delete = matches!(op, CellOp::CondDelete { .. } | CellOp::BandDelete { .. });
+    let is_move = matches!(op, CellOp::CondMove { .. });
+    let is_band = matches!(op, CellOp::BandSet { .. } | CellOp::BandDelete { .. });
+
+    let mut rule: Option<CondRule> = match op {
+        CellOp::CondInsert { rule, .. } | CellOp::CondUpdate { rule, .. } => Some(rule.clone()),
+        _ => None,
+    };
+    let mut band: Option<Banding> = match op {
+        CellOp::BandSet { band, .. } => Some(band.clone()),
+        _ => None,
+    };
+    let mut pos: Option<u32> = match op {
+        CellOp::CondInsert { at, .. } => Some(*at),
+        CellOp::CondMove { to, .. } => Some(*to),
+        _ => None,
+    };
+    let mut list_len: Option<u32> = None;
+    let mut last_action: Option<(crate::coedit::steps::RuleAction, Option<Person>)> = None;
+    let mut band_last: Option<(crate::coedit::steps::BandAction, Option<Person>)> = None;
+    let mut table_dead: Option<Option<Person>> = None;
+    let mut dropped: Vec<Dropped> = Vec::new();
+    let mut dropped_op = false;
+
+    for entry in log {
+        let author = entry.author.clone();
+        for step in &entry.steps {
+            match step {
+                Step::Tab { .. } => {
+                    if deleted_tabs(step).iter().any(|k| k == &cur_tab) && !dropped_op {
+                        dropped.push(appeared_dropped(
+                            author.as_ref(),
+                            index,
+                            0,
+                            DropReason::Deleted,
+                        ));
+                        dropped_op = true;
+                    }
+                }
+                Step::Object {
+                    tab: st,
+                    id,
+                    action,
+                    ..
+                } => {
+                    if let Some(obj) = &object {
+                        if id == obj {
+                            if *action == crate::coedit::steps::ObjectAction::Deleted {
+                                table_dead = Some(author.clone());
+                            } else {
+                                cur_tab = st.clone();
+                            }
+                        }
+                    }
+                }
+                Step::Renamed {
+                    kind,
+                    from,
+                    to,
+                    object: step_object,
+                    ..
+                } => {
+                    if let Some(rule) = rule.as_mut() {
+                        match kind {
+                            RenameKind::Tab => {
+                                let sheets = [(from.clone(), to.clone())];
+                                let edit = Edit::Rename {
+                                    sheets: &sheets,
+                                    tables: &[],
+                                };
+                                cond_rules::rename(std::slice::from_mut(rule), &edit);
+                            }
+                            RenameKind::Table => {
+                                let tables = [(from.clone(), to.clone())];
+                                let edit = Edit::Rename {
+                                    sheets: &[],
+                                    tables: &tables,
+                                };
+                                cond_rules::rename(std::slice::from_mut(rule), &edit);
+                            }
+                            RenameKind::Column => {
+                                if let Some(obj) = &object {
+                                    if step_object.as_deref() == Some(obj.as_str()) {
+                                        if let CondTarget::Columns { columns } = &mut rule.target {
+                                            for c in columns.iter_mut() {
+                                                if c == from {
+                                                    *c = to.clone();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    names.follow_rename(step);
+                }
+                Step::Insert {
+                    tab: st,
+                    axis,
+                    at,
+                    count,
+                } => {
+                    if dropped_op || *st != cur_tab {
+                        continue;
+                    }
+                    let here = names.tab(&cur_tab);
+                    let moved = cond_rules::Moved::Lines {
+                        tab: &here,
+                        axis: axis_of(*axis),
+                        at: *at,
+                        count: *count,
+                        insert: true,
+                    };
+                    if let Some(r) = rule.as_mut() {
+                        match cond_rules::follow(r, &here, &moved) {
+                            Some(new) => *r = new,
+                            None => {
+                                dropped.push(appeared_dropped(
+                                    author.as_ref(),
+                                    index,
+                                    0,
+                                    DropReason::Deleted,
+                                ));
+                                dropped_op = true;
+                            }
+                        }
+                    } else if let Some(b) = band.as_mut() {
+                        let next = cond_rules::follow_bands(std::slice::from_ref(b), &here, &moved);
+                        match next.into_iter().next() {
+                            Some(new) => *b = new,
+                            None => {
+                                dropped.push(appeared_dropped(
+                                    author.as_ref(),
+                                    index,
+                                    0,
+                                    DropReason::Deleted,
+                                ));
+                                dropped_op = true;
+                            }
+                        }
+                    }
+                }
+                Step::Delete {
+                    tab: st,
+                    axis,
+                    at,
+                    count,
+                } => {
+                    if dropped_op || *st != cur_tab {
+                        continue;
+                    }
+                    let here = names.tab(&cur_tab);
+                    let moved = cond_rules::Moved::Lines {
+                        tab: &here,
+                        axis: axis_of(*axis),
+                        at: *at,
+                        count: *count,
+                        insert: false,
+                    };
+                    if let Some(r) = rule.as_mut() {
+                        match cond_rules::follow(r, &here, &moved) {
+                            Some(new) => *r = new,
+                            None => {
+                                dropped.push(appeared_dropped(
+                                    author.as_ref(),
+                                    index,
+                                    0,
+                                    DropReason::Deleted,
+                                ));
+                                dropped_op = true;
+                            }
+                        }
+                    } else if let Some(b) = band.as_mut() {
+                        let next = cond_rules::follow_bands(std::slice::from_ref(b), &here, &moved);
+                        match next.into_iter().next() {
+                            Some(new) => *b = new,
+                            None => {
+                                dropped.push(appeared_dropped(
+                                    author.as_ref(),
+                                    index,
+                                    0,
+                                    DropReason::Deleted,
+                                ));
+                                dropped_op = true;
+                            }
+                        }
+                    }
+                }
+                Step::Move { from, src, to, dst } => {
+                    if dropped_op {
+                        continue;
+                    }
+                    let here = names.tab(&cur_tab);
+                    let from_name = names.tab(from);
+                    let to_name = names.tab(to);
+                    let moved = cond_rules::Moved::Block {
+                        from: &from_name,
+                        src: *src,
+                        to: &to_name,
+                        dr: i64::from(dst.r) - i64::from(src.r0),
+                        dc: i64::from(dst.c) - i64::from(src.c0),
+                    };
+                    if let Some(r) = rule.as_mut() {
+                        if let Some(new) = cond_rules::follow(r, &here, &moved) {
+                            *r = new;
+                        }
+                    } else if let Some(b) = band.as_mut() {
+                        if let Some(new) =
+                            cond_rules::follow_bands(std::slice::from_ref(b), &here, &moved)
+                                .into_iter()
+                                .next()
+                        {
+                            *b = new;
+                        }
+                    }
+                }
+                Step::Rule {
+                    tab: st,
+                    object: sobj,
+                    id: sid,
+                    action,
+                    at,
+                    len,
+                } => {
+                    if *st != cur_tab || *sobj != object {
+                        continue;
+                    }
+                    list_len = Some(*len);
+                    if rule_id.as_deref() == Some(sid.as_str()) {
+                        last_action = Some((*action, author.clone()));
+                    }
+                    if let Some(p) = pos.as_mut() {
+                        match action {
+                            crate::coedit::steps::RuleAction::Inserted if *at <= *p => {
+                                *p = p.saturating_add(1);
+                            }
+                            crate::coedit::steps::RuleAction::Deleted if *at < *p => {
+                                *p -= 1;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Step::Band {
+                    tab: st,
+                    id: sid,
+                    action,
+                    ..
+                } => {
+                    if !is_band || *st != cur_tab {
+                        continue;
+                    }
+                    if let Some(bid) = &rule_id {
+                        if bid == sid {
+                            if *action == crate::coedit::steps::BandAction::Set && !is_delete {
+                                return Err(reject_op(
+                                    index,
+                                    RejectReason::Changed,
+                                    author.as_ref(),
+                                ));
+                            }
+                            band_last = Some((*action, author.clone()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if dropped_op {
+                break;
+            }
+        }
+        if dropped_op {
+            break;
+        }
+    }
+
+    if dropped_op {
+        return Ok(Rebased {
+            ops: Vec::new(),
+            dropped,
+        });
+    }
+    if let Some(by) = table_dead {
+        return Ok(Rebased {
+            ops: Vec::new(),
+            dropped: vec![appeared_dropped(by.as_ref(), index, 0, DropReason::Deleted)],
+        });
+    }
+    if let Some((action, by)) = &last_action {
+        use crate::coedit::steps::RuleAction;
+        if *action == RuleAction::Deleted && (is_update || is_delete || is_move) {
+            return Ok(Rebased {
+                ops: Vec::new(),
+                dropped: vec![appeared_dropped(by.as_ref(), index, 0, DropReason::Deleted)],
+            });
+        }
+        if *action == RuleAction::Updated && is_update {
+            return Err(reject_op(index, RejectReason::Changed, by.as_ref()));
+        }
+    }
+    if let Some((action, by)) = &band_last {
+        if *action == crate::coedit::steps::BandAction::Delete && is_delete {
+            return Ok(Rebased {
+                ops: Vec::new(),
+                dropped: vec![appeared_dropped(by.as_ref(), index, 0, DropReason::Deleted)],
+            });
+        }
+    }
+    if let Some(len) = list_len {
+        if let Some(p) = pos.as_mut() {
+            match op {
+                CellOp::CondInsert { .. } => *p = (*p).min(len),
+                CellOp::CondMove { .. } => {
+                    if len == 0 {
+                        return Ok(Rebased {
+                            ops: Vec::new(),
+                            dropped: vec![appeared_dropped(None, index, 0, DropReason::Deleted)],
+                        });
+                    }
+                    *p = (*p).min(len.saturating_sub(1));
+                }
+                _ => {}
+            }
+        }
+    }
+    let out = match op {
+        CellOp::CondInsert { .. } => {
+            let mut out = op.clone();
+            if let CellOp::CondInsert {
+                at,
+                rule: r,
+                tab: t,
+                ..
+            } = &mut out
+            {
+                if let Some(p) = pos {
+                    *at = p;
+                }
+                if let Some(new) = rule {
+                    *r = new;
+                }
+                *t = Some(cur_tab.clone());
+            }
+            out
+        }
+        CellOp::CondUpdate { .. } => {
+            let mut out = op.clone();
+            if let CellOp::CondUpdate {
+                rule: r, tab: t, ..
+            } = &mut out
+            {
+                if let Some(new) = rule {
+                    *r = new;
+                }
+                *t = Some(cur_tab.clone());
+            }
+            out
+        }
+        CellOp::CondMove { .. } => {
+            let mut out = op.clone();
+            if let CellOp::CondMove { to, tab: t, .. } = &mut out {
+                if let Some(p) = pos {
+                    *to = p;
+                }
+                *t = Some(cur_tab.clone());
+            }
+            out
+        }
+        CellOp::CondDelete { .. } => {
+            let mut out = op.clone();
+            if let CellOp::CondDelete { tab: t, .. } = &mut out {
+                *t = Some(cur_tab.clone());
+            }
+            out
+        }
+        CellOp::BandSet { .. } => {
+            let mut out = op.clone();
+            if let CellOp::BandSet {
+                band: b, tab: t, ..
+            } = &mut out
+            {
+                if let Some(new) = band {
+                    *b = new;
+                }
+                *t = Some(cur_tab.clone());
+            }
+            out
+        }
+        CellOp::BandDelete { .. } => {
+            let mut out = op.clone();
+            if let CellOp::BandDelete { tab: t, .. } = &mut out {
+                *t = Some(cur_tab.clone());
+            }
+            out
+        }
+        _ => unreachable!(),
+    };
+    Ok(Rebased {
+        ops: vec![out],
+        dropped,
+    })
+}
+
+// ── extract links ───────────────────────────────────────────────────────────
+
+fn transform_unlink(index: usize, op: &CellOp, log: &[Entry]) -> Result<Rebased, Rejected> {
+    let CellOp::ExtractUnlink { tab, id } = op else {
+        unreachable!("only extract_unlink reaches here");
+    };
+    let mut cur_tab = tab.clone().unwrap_or_default();
+    let mut alive = true;
+    let mut dead_by: Option<Person> = None;
+    for entry in log {
+        let author = entry.author.as_ref();
+        for step in &entry.steps {
+            match step {
+                Step::Link {
+                    tab: st,
+                    id: sid,
+                    action,
+                    ..
+                } if sid == id => match action {
+                    crate::coedit::steps::LinkAction::Removed => {
+                        if alive {
+                            alive = false;
+                            if dead_by.is_none() {
+                                dead_by = author.cloned();
+                            }
+                        }
+                    }
+                    crate::coedit::steps::LinkAction::Added
+                    | crate::coedit::steps::LinkAction::Updated => {
+                        cur_tab = st.clone();
+                        alive = true;
+                        dead_by = None;
+                    }
+                },
+                Step::Tab { .. } if alive && deleted_tabs(step).iter().any(|k| k == &cur_tab) => {
+                    alive = false;
+                    if dead_by.is_none() {
+                        dead_by = author.cloned();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if alive {
+        return Ok(Rebased {
+            ops: vec![CellOp::ExtractUnlink {
+                tab: Some(cur_tab),
+                id: id.clone(),
+            }],
+            dropped: Vec::new(),
+        });
+    }
+    Ok(Rebased {
+        ops: Vec::new(),
+        dropped: vec![appeared_dropped(
+            dead_by.as_ref(),
+            index,
+            0,
+            DropReason::Deleted,
+        )],
+    })
+}
+
+fn transform_relink(index: usize, op: &CellOp, log: &[Entry]) -> Result<Rebased, Rejected> {
+    let CellOp::ExtractRelink { tab, seal, step } = op else {
+        unreachable!("only extract_relink reaches here");
+    };
+    let mut cur_tab = tab.clone().unwrap_or_default();
+    let Some(inner) = step else {
+        return Ok(Rebased {
+            ops: vec![op.clone()],
+            dropped: Vec::new(),
+        });
+    };
+    let mut link = inner.link.clone();
+    let cells = inner.cells.clone();
+    let mut dropped: Vec<Dropped> = Vec::new();
+    let mut dropped_op = false;
+    for entry in log {
+        let author = entry.author.as_ref();
+        for st in &entry.steps {
+            match st {
+                Step::Tab { .. } => {
+                    if deleted_tabs(st).iter().any(|k| k == &cur_tab) {
+                        dropped.push(appeared_dropped(author, index, 0, DropReason::Deleted));
+                        dropped_op = true;
+                    }
+                }
+                Step::Insert {
+                    tab: st_tab,
+                    axis,
+                    at,
+                    count,
+                } if st_tab == &cur_tab => {
+                    if let Some(next) =
+                        elinks::follow_lines(&link, axis_of(*axis), *at, *count, true)
+                    {
+                        link = next;
+                    } else {
+                        dropped.push(appeared_dropped(author, index, 0, DropReason::Deleted));
+                        dropped_op = true;
+                    }
+                }
+                Step::Delete {
+                    tab: st_tab,
+                    axis,
+                    at,
+                    count,
+                } if st_tab == &cur_tab => {
+                    if let Some(next) =
+                        elinks::follow_lines(&link, axis_of(*axis), *at, *count, false)
+                    {
+                        link = next;
+                    } else {
+                        dropped.push(appeared_dropped(author, index, 0, DropReason::Deleted));
+                        dropped_op = true;
+                    }
+                }
+                Step::Move { from, src, to, dst } => {
+                    let (next_tab, next_link) =
+                        elinks::follow_move(&cur_tab, &link, from, to, *src, *dst);
+                    cur_tab = next_tab;
+                    link = next_link;
+                }
+                _ => {}
+            }
+            if dropped_op {
+                break;
+            }
+        }
+        if dropped_op {
+            break;
+        }
+    }
+    if dropped_op {
+        return Ok(Rebased {
+            ops: Vec::new(),
+            dropped,
+        });
+    }
+    Ok(Rebased {
+        ops: vec![CellOp::ExtractRelink {
+            tab: Some(cur_tab),
+            seal: seal.clone(),
+            step: Some(Box::new(Relink { link, cells })),
+        }],
+        dropped,
+    })
+}
+
+// ── comments ────────────────────────────────────────────────────────────────
+
+struct CommentItem {
+    thread: Uuid,
+    tab: String,
+    r: u32,
+    c: Option<u32>,
+}
+
+fn comment_op(tab: &str, items: &[CommentItem]) -> CellOp {
+    CellOp::CommentAttach {
+        tab: Some(tab.to_string()),
+        items: items
+            .iter()
+            .map(|it| CommentAttachItem {
+                thread: it.thread,
+                r: it.r,
+                c: it.c,
+            })
+            .collect(),
+    }
+}
+
+fn transform_comment(index: usize, op: &CellOp, log: &[Entry]) -> Result<Rebased, Rejected> {
+    let CellOp::CommentAttach { tab, items } = op else {
+        unreachable!("only comment_attach reaches here");
+    };
+    let tab = tab.clone().unwrap_or_default();
+    let mut state: Vec<Option<CommentItem>> = items
+        .iter()
+        .map(|it| {
+            Some(CommentItem {
+                thread: it.thread,
+                tab: tab.clone(),
+                r: it.r,
+                c: it.c,
+            })
+        })
+        .collect();
+    let mut dead = 0u32;
+    let mut dead_by: Option<Person> = None;
+    let mut note_dead = |n: u32, author: Option<&Person>| {
+        if n > 0 {
+            dead += n;
+            if dead_by.is_none() {
+                dead_by = author.cloned();
+            }
+        }
+    };
+    for entry in log {
+        let author = entry.author.as_ref();
+        for step in &entry.steps {
+            match step {
+                Step::Tab { .. } => {
+                    let gone = deleted_tabs(step);
+                    if gone.is_empty() {
+                        continue;
+                    }
+                    let mut n = 0u32;
+                    for slot in state.iter_mut() {
+                        if let Some(it) = slot {
+                            if gone.iter().any(|k| k == &it.tab) {
+                                *slot = None;
+                                n += 1;
+                            }
+                        }
+                    }
+                    note_dead(n, author);
+                }
+                Step::Insert {
+                    tab: st,
+                    axis,
+                    at,
+                    count,
+                } => {
+                    let synth = line_op(st, axis_of(*axis), true, *at, *count);
+                    let detached = follow_comments(&mut state, &synth);
+                    for i in detached {
+                        if state[i].take().is_some() {
+                            note_dead(1, author);
+                        }
+                    }
+                }
+                Step::Delete {
+                    tab: st,
+                    axis,
+                    at,
+                    count,
+                } => {
+                    let synth = line_op(st, axis_of(*axis), false, *at, *count);
+                    let detached = follow_comments(&mut state, &synth);
+                    for i in detached {
+                        if state[i].take().is_some() {
+                            note_dead(1, author);
+                        }
+                    }
+                }
+                Step::Move { from, src, to, dst } => {
+                    let synth = CellOp::Move {
+                        tab: Some(to.clone()),
+                        src: CellSource {
+                            tab: from.clone(),
+                            range: *src,
+                        },
+                        dst: *dst,
+                    };
+                    let detached = follow_comments(&mut state, &synth);
+                    for i in detached {
+                        if state[i].take().is_some() {
+                            note_dead(1, author);
+                        }
+                    }
+                }
+                Step::Merged { tab: st, added, .. } => {
+                    for area in added {
+                        let synth = CellOp::Merge {
+                            tab: Some(st.clone()),
+                            range: *area,
+                            mode: MergeMode::All,
+                        };
+                        let detached = follow_comments(&mut state, &synth);
+                        for i in detached {
+                            if state[i].take().is_some() {
+                                note_dead(1, author);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut by_tab: BTreeMap<String, Vec<CommentItem>> = BTreeMap::new();
+    for it in state.into_iter().flatten() {
+        by_tab.entry(it.tab.clone()).or_default().push(it);
+    }
+    let ops: Vec<CellOp> = by_tab
+        .iter()
+        .filter(|(_, items)| !items.is_empty())
+        .map(|(tab, items)| comment_op(tab, items))
+        .collect();
+    let dropped = if dead > 0 {
+        vec![appeared_dropped(
+            dead_by.as_ref(),
+            index,
+            0,
+            DropReason::Deleted,
+        )]
+    } else {
+        Vec::new()
+    };
+    Ok(Rebased { ops, dropped })
+}
+
+/// Shift every alive comment item through one synthetic op; returns the indices of items the
+/// op detached (their line was deleted, a move overwrote them or pushed them off the sheet).
+fn follow_comments(state: &mut [Option<CommentItem>], op: &CellOp) -> Vec<usize> {
+    let alive: Vec<usize> = state
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| s.is_some().then_some(i))
+        .collect();
+    let places: Vec<Place> = alive
+        .iter()
+        .map(|&i| {
+            let it = state[i].as_ref().expect("alive");
+            Place {
+                thread: it.thread,
+                tab: it.tab.clone(),
+                r: Some(it.r),
+                c: it.c,
+                detached: None,
+            }
+        })
+        .collect();
+    let shifted = places::shift_places(&places, std::slice::from_ref(op), "", (MAX_ROWS, MAX_COLS));
+    let mut detached = Vec::new();
+    for (&i, p) in alive.iter().zip(shifted) {
+        if p.detached.is_some() || p.r.is_none() {
+            detached.push(i);
+            continue;
+        }
+        let it = state[i].as_mut().expect("alive");
+        it.tab = p.tab;
+        it.r = p.r.unwrap_or(it.r);
+        it.c = p.c;
+    }
+    detached
 }
 
 // ── carrying the log through a batch op ─────────────────────────────────────
@@ -2723,7 +3978,12 @@ fn carry_line_step(step: Step, op: &CellOp) -> Vec<Step> {
         _ => return vec![step],
     };
     match step {
-        Step::Cells { tab, ranges, what } if tab.as_str() == otab => {
+        Step::Cells {
+            tab,
+            ranges,
+            what,
+            cleared,
+        } if tab.as_str() == otab => {
             let mut out_ranges = Vec::new();
             if insert {
                 for rect in ranges {
@@ -2743,6 +4003,7 @@ fn carry_line_step(step: Step, op: &CellOp) -> Vec<Step> {
                     tab,
                     ranges: out_ranges,
                     what,
+                    cleared,
                 }]
             }
         }
@@ -2872,9 +4133,19 @@ fn carry_move_step(step: Step, op: &CellOp, default_tab: &str) -> Vec<Step> {
         out
     };
     match step {
-        Step::Cells { tab, ranges, what } => map_rects(&tab, &ranges)
+        Step::Cells {
+            tab,
+            ranges,
+            what,
+            cleared,
+        } => map_rects(&tab, &ranges)
             .into_iter()
-            .map(|(tab, ranges)| Step::Cells { tab, ranges, what })
+            .map(|(tab, ranges)| Step::Cells {
+                tab,
+                ranges,
+                what,
+                cleared,
+            })
             .collect(),
         Step::Merged {
             tab,
