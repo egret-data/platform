@@ -341,6 +341,10 @@ in the path and 175 under dbt [C, `openapi.json`].
 
 ### 6.2 What runs other schedules afterwards
 
+**Principle (owner, 2026-12-29).** Egret's internal jobs run inside Egret; only ETL runs on Airflow. A workspace
+that does no ETL needs no Airflow. What runs the internal jobs stays minimal: a table, a loop and a claim per
+purpose, in `egret-automation`. No general workflow engine is built again, and nothing is ported from the old one.
+
 - **Sheets refresh.** S4 plans a hidden managed flow behind `SheetRefreshFlowPort` [C,
   `egret-analytics-api/src/sheet_refresh.rs`]. After this programme a small scheduler in
   `egret-automation`, which already has its own ticker and due-claim logic [C, `runner.rs`,
