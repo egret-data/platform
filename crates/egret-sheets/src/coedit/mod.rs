@@ -9,6 +9,7 @@ pub mod dto;
 pub mod lane;
 pub(crate) mod log;
 pub mod position;
+pub(crate) mod presence;
 pub mod routes;
 pub mod steps;
 pub mod sweep;

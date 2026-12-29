@@ -1499,8 +1499,9 @@ pub(crate) async fn update_workbook(
     check_schema_kept(&st, Some(&stored.doc), &doc)?;
     // In co-edit mode a document save changes nothing but the name: every other change has an
     // op. The active tab is local to each browser (C9).
-    if crate::coedit::mode_of(&st, ctx.workspace_id).await? == crate::collab::dto::EditMode::Coedit
-    {
+    let coedit = crate::coedit::mode_of(&st, ctx.workspace_id).await?
+        == crate::collab::dto::EditMode::Coedit;
+    if coedit {
         let mut same = doc == stored.doc;
         if !same {
             let mut with_old_active = doc.clone();
@@ -1547,6 +1548,7 @@ pub(crate) async fn update_workbook(
         expected,
         st.sheets.limits.max_filled_cells.min(limits.max_cells),
         limits.max_sheet_rows.min(crate::sheet::content::MAX_ROWS),
+        coedit,
     )
     .await?;
     match outcome {

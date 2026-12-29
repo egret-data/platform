@@ -11,7 +11,7 @@ use std::time::Duration;
 use axum::body::{Body, Bytes};
 use axum::http::{Request, StatusCode};
 use axum::Router;
-use common::{fixture_with, Fixture};
+use common::{fixture_fresh_with, fixture_with, Fixture};
 use egret_sheets::sheets_app;
 use s5_common::*;
 use serde_json::{json, Value};
@@ -438,33 +438,93 @@ async fn twenty_writers_two_replicas() {
 
 // ── who may write ───────────────────────────────────────────────────────────
 
+/// A new workspace editor and their session.
+async fn member(f: &Fixture, wb: Uuid) -> (Uuid, String) {
+    let email = format!("{}@ce.local", Uuid::new_v4().simple());
+    let uid: Uuid =
+        sqlx::query_scalar("INSERT INTO users (provider, email) VALUES ('local', $1) RETURNING id")
+            .bind(email)
+            .fetch_one(&f.db.pool)
+            .await
+            .unwrap();
+    grant_object(f, wb, uid, "ws_editor").await;
+    let tok = f
+        .state
+        .sessions
+        .create(egret_core::ids::UserId(uid), "test", "127.0.0.1")
+        .await
+        .unwrap()
+        .token;
+    (uid, tok)
+}
+
 #[tokio::test]
 async fn the_21st_editor_is_told_the_workbook_is_full() {
     let b = Bench::new().await;
-    let mut editors = Vec::new();
-    for i in 0..20 {
-        let one = b.writer();
+    let mut people = Vec::new();
+    for _ in 0..20 {
+        people.push(member(&b.f, b.wb).await);
+    }
+    let editors: Vec<_> = people.iter().map(|(_, tok)| b.writer_as(tok)).collect();
+    for (i, one) in (0..20).zip(&editors) {
         one.ok(1 + i, json!([put(i as u32, 0, "x")])).await;
-        editors.push(one);
     }
     let late = b.writer();
     let (s, v) = late.write(21, json!([put(30, 0, "y")])).await;
     assert_eq!((s, v["code"].as_str()), (409, Some("coedit_full")), "{v}");
     assert_eq!(v["details"]["limit"], 20, "{v}");
     assert_eq!((b.rev().await, b.log().await.len()), (21, 20));
-    // Someone already there goes on.
-    editors[0].ok(21, json!([put(31, 0, "z")])).await;
+    // Someone already there goes on, from this tab or another.
+    b.writer_as(&people[0].1)
+        .ok(21, json!([put(31, 0, "z")]))
+        .await;
     // One stops for over a minute.
     sqlx::query(
         "UPDATE sheets.workbook_ops SET created_at = now() - interval '61 seconds' \
-          WHERE workbook_id = $1 AND client = $2",
+          WHERE workbook_id = $1 AND author = $2",
     )
     .bind(b.wb)
-    .bind(editors[1].client)
+    .bind(people[1].0)
     .execute(&b.f.db.pool)
     .await
     .unwrap();
     late.ok(22, json!([put(30, 0, "y")])).await;
+}
+
+#[tokio::test]
+async fn one_person_with_many_tabs_counts_once() {
+    let b = Bench::new().await;
+    for i in 0..21 {
+        b.writer().ok(1 + i, json!([put(i as u32, 0, "x")])).await;
+    }
+    let (_, tok) = member(&b.f, b.wb).await;
+    b.writer_as(&tok).ok(22, json!([put(40, 0, "y")])).await;
+}
+
+#[tokio::test]
+async fn a_write_keeps_the_client_it_was_sent_with() {
+    let b = Bench::new().await;
+    let owner = b.writer();
+    owner.ok(1, json!([put(0, 0, "a")])).await;
+    let (other, tok) = member(&b.f, b.wb).await;
+    let mut copied = b.writer_as(&tok);
+    copied.client = owner.client;
+    copied.ok(2, json!([put(1, 0, "b")])).await;
+    // Author and client together name the tab: the owner's tab sees another author.
+    let last = b.log().await.pop().unwrap();
+    assert_eq!((last.1, last.2), (other, owner.client));
+    owner.ok(3, json!([put(2, 0, "c")])).await;
+    assert_eq!(b.log().await.pop().unwrap().2, owner.client);
+}
+
+#[tokio::test]
+async fn the_nil_client_is_refused() {
+    let b = Bench::new().await;
+    let mut nil = b.writer();
+    nil.client = Uuid::nil();
+    let (s, v) = nil.write(1, json!([put(0, 0, "a")])).await;
+    assert_eq!((s, v["code"].as_str()), (400, Some("invalid_input")), "{v}");
+    assert_eq!((b.rev().await, b.log().await.len()), (1, 0));
 }
 
 #[tokio::test]
@@ -728,4 +788,146 @@ async fn a_workbook_another_replica_is_sweeping_is_left_to_it() {
     tx.rollback().await.unwrap();
     egret_sheets::coedit::sweep::sweep(&b.f.db).await.unwrap();
     assert_eq!(kept(&b).await.len(), 0);
+}
+
+// ── a retry that races its own first try ────────────────────────────────────
+
+/// A replica stores a write between another replica's retry lookup and its head read. Simulated:
+/// the log row is under another id until the retry is waiting for the workbooks table.
+async fn retried_while_the_first_commits(setup: Value, ops: Value) {
+    let b = Bench::new().await;
+    b.writer().ok(1, setup).await;
+    let one = b.writer();
+    let id = Uuid::new_v4();
+    let base = b.rev().await;
+    let (s, first) = one.write_as(id, base, ops.clone()).await;
+    assert_eq!(s, 200, "{first}");
+    let after = b.rev().await;
+    let cells = b.cells().await;
+    let rename = "UPDATE sheets.workbook_ops SET write_id = $3 WHERE workbook_id = $1 AND seq = $2";
+    sqlx::query(rename)
+        .bind(b.wb)
+        .bind(after)
+        .bind(Uuid::new_v4())
+        .execute(&b.f.db.pool)
+        .await
+        .unwrap();
+
+    let body = json!({ "ops": ops, "base_rev": base, "client": one.client }).to_string();
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let stream = futures_util::stream::once(async move {
+        rx.await.unwrap();
+        Ok::<_, std::io::Error>(Bytes::from(body))
+    });
+    let req = one
+        .request(&[(WRITE, &id.to_string())])
+        .body(Body::from_stream(stream))
+        .unwrap();
+    let app = b.replica();
+    let retry = tokio::spawn(async move { app.oneshot(req).await.unwrap() });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut lock = b.f.db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE sheets.workbooks IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    tx.send(()).unwrap();
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    sqlx::query(rename)
+        .bind(b.wb)
+        .bind(after)
+        .bind(id)
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    lock.commit().await.unwrap();
+
+    let resp = retry.await.unwrap();
+    let status = resp.status().as_u16();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 22)
+        .await
+        .unwrap();
+    let again: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(again["rev"], first["rev"], "{again}");
+    assert!(again["dropped"].is_null(), "{again}");
+    assert_eq!((b.rev().await, b.cells().await), (after, cells));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_retried_set_is_not_moved_past_itself() {
+    retried_while_the_first_commits(json!([put(0, 0, "seed")]), json!([put(1, 0, "a")])).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_retried_row_insert_is_made_once() {
+    let insert = json!([{ "op": "insert_rows", "at": 1, "count": 1 }]);
+    retried_while_the_first_commits(json!([put(3, 0, "seed")]), insert).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_retried_row_delete_is_made_once() {
+    let delete = json!([{ "op": "delete_rows", "at": 1, "count": 1 }]);
+    retried_while_the_first_commits(json!([put(3, 0, "seed")]), delete).await;
+}
+
+#[tokio::test]
+async fn one_workbook_that_cannot_be_swept_does_not_end_the_sweep() {
+    let f = fixture_fresh_with(|_| {}).await;
+    let (a, z) = (sheet_workbook(&f).await, sheet_workbook(&f).await);
+    let (bad, good) = (a.min(z), a.max(z));
+    for wb in [bad, good] {
+        sqlx::query(
+            "INSERT INTO sheets.workbook_ops \
+             (workbook_id, seq, author, client, write_id, steps, created_at) \
+             VALUES ($1, 1, $2, $2, gen_random_uuid(), '[]', now() - interval '25 hours')",
+        )
+        .bind(wb)
+        .bind(f.owner)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    }
+    let refuse = format!(
+        "CREATE FUNCTION sheets.refuse() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN IF OLD.workbook_id = '{bad}' THEN RAISE 'no'; END IF; RETURN OLD; END $$; \
+         CREATE TRIGGER refuse BEFORE DELETE ON sheets.workbook_ops \
+         FOR EACH ROW EXECUTE FUNCTION sheets.refuse()"
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(refuse))
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    egret_sheets::coedit::sweep::sweep(&f.db).await.unwrap();
+    let left: Vec<Uuid> = sqlx::query_scalar("SELECT workbook_id FROM sheets.workbook_ops")
+        .fetch_all(&f.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, [bad]);
+}
+
+// ── several ops in one write ────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_late_write_of_several_ops_passes_two_committed_line_ops() {
+    let b = Bench::new().await;
+    let one = b.writer();
+    let filled: Vec<Value> = (0..12).map(|r| put(r, 0, &format!("id{r}"))).collect();
+    one.ok(1, json!(filled)).await;
+    let other = b.writer();
+    other
+        .ok(2, json!([{ "op": "insert_rows", "at": 0, "count": 5 }]))
+        .await;
+    other
+        .ok(3, json!([{ "op": "delete_rows", "at": 10, "count": 1 }]))
+        .await;
+    let late = json!([{ "op": "insert_rows", "at": 8, "count": 1 }, put(6, 0, "C")]);
+    let got = one.ok(2, late).await;
+    assert!(got["dropped"].is_null(), "{got}");
+    let cells = b.cells().await;
+    let texts: Vec<&str> = cells.values().map(String::as_str).collect();
+    assert_eq!(
+        texts,
+        ["id0", "id1", "id2", "id3", "id4", "C", "id7", "id8", "id9", "id10", "id11"]
+    );
 }

@@ -228,6 +228,7 @@ fn link_on(grids: &[(String, String, Grid)], tab: &str, id: &str) -> SheetsResul
 }
 
 /// An extract op whose checks passed and whose rows are read, waiting for the workbook's model.
+#[derive(Clone)]
 pub(crate) struct Prepared {
     pub cells: Extracted,
     pub how: How,
@@ -235,6 +236,17 @@ pub(crate) struct Prepared {
 }
 
 impl Prepared {
+    /// For rows read before the write had its turn: the caller's rights, asked again.
+    pub(crate) async fn still_allowed(
+        &self,
+        st: &SheetsApiState,
+        ctx: &WorkspaceContext,
+        wb: &Workbook,
+        settings: &SheetsSettings,
+    ) -> SheetsResult<()> {
+        extract::still_allowed(st, ctx, wb, &self.object, settings).await
+    }
+
     /// The audit action and its detail: ids and counts, never a value or a column.
     pub fn audit(&self, tab: &str) -> (&'static str, Value) {
         let r = &self.cells.report;

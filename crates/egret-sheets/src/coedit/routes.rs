@@ -10,6 +10,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::coedit::dto::PresenceRequest;
+use crate::coedit::presence;
 use crate::collab::dto::EditMode;
 use crate::dto::{CellRange, ValidationError};
 use crate::routes_workbook::{domain, read_json, readable_workbook, SheetsHttpError, SheetsResult};
@@ -50,7 +51,6 @@ fn check_selection(r: &CellRange) -> Result<(), ValidationError> {
         (status = 409, description = "`coedit_off`: one person edits at a time here", body = ErrorBody,
          example = json!({ "error": "Editing together is off. Reload the page to continue.", "code": "coedit_off", "details": {} })),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "`not_implemented`: part of the contract, not built yet", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
     ),
 )]
@@ -69,12 +69,20 @@ pub(crate) async fn send_presence(
     if crate::coedit::mode_of(&st, ctx.workspace_id).await? == EditMode::Lease {
         return Err(domain(SheetsHttpError::CoeditOff));
     }
+    if req.client.is_nil() {
+        return Err(ValidationError::new("client", "client must not be the nil UUID").into());
+    }
     if !wb.doc.tabs.iter().any(|t| t.key == req.tab) {
         return Err(ValidationError::new("tab", "no such sheet in this workbook").into());
     }
     if let Some(sel) = &req.sel {
         check_selection(sel)?;
     }
-    // Built by T10.
-    Err(domain(SheetsHttpError::NotImplemented))
+    let (client, user) = (req.client, ctx.principal.user_id.0);
+    // A client that is someone else's, or too fast, is not told it: there is nothing to retry.
+    if st.hub.admit_presence(wb.id, client, user) {
+        let event = presence::event(&st, &ctx, &wb, req).await?;
+        st.hub.publish_presence(wb.id, user, event).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
