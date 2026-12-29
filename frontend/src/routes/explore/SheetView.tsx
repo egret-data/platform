@@ -100,7 +100,7 @@ import { optionsTable } from "@/components/sheets/objects/optionsAction";
 import { TablePane } from "@/components/sheets/objects/TablePanel";
 import { TableStatus } from "@/components/sheets/objects/TableStatus";
 import { RefreshSection } from "@/components/sheets/refresh/RefreshSection";
-import { StepStores } from "@/components/sheets/doc/stepStore";
+import { StepStore, StepStores } from "@/components/sheets/doc/stepStore";
 import { redoFrom, undoFrom } from "@/components/sheets/doc/docHistory";
 import { useInsertTable } from "@/components/sheets/objects/useInsertTable";
 import type { InsertPlace } from "@/components/sheets/objects/insertTable";
@@ -133,13 +133,14 @@ import { insertTableChoice } from "@/components/sheets/objects/insertChoice";
 import type { EnterRequest } from "@/components/sheets/objects/useEnterTable";
 import { FORMAT_CHOICES } from "@/components/sheets/doc/formatCell";
 import { hostKey } from "@/components/sheets/doc/viewedTab";
-import { useWorkbookEditor, type SaveStatus } from "@/components/sheets/doc/useWorkbookEditor";
+import { useWorkbookEditor, type SaveStatus, type WorkbookEditorCoedit } from "@/components/sheets/doc/useWorkbookEditor";
 import { forgetWorkbook } from "@/components/sheets/collab/forgetWorkbook";
 import { useActiveTab } from "@/components/sheets/collab/useActiveTab";
 import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
 import { PresenceAvatars } from "@/components/sheets/coedit/PresenceAvatars";
 import { usePresenceRoster, usePresenceSender, usePresenceStore, type PresenceEntry } from "@/components/sheets/coedit/presenceStore";
 import { createCoeditBus } from "@/components/sheets/coedit/useCoedit";
+import { splitOpsByKind } from "@/components/sheets/coedit/docOps";
 import { COEDIT_GATE } from "@/components/sheets/collab/gate";
 import { createCommentsClient, useComments } from "@/components/sheets/collab/comments/useComments";
 import { THREAD_GONE_TEXT, useLinkedThread } from "@/components/sheets/collab/comments/linkedThread";
@@ -387,12 +388,28 @@ function Workbench({
   // The edit lease (spec §4) is built after the editor and the ops, which it needs to save; they reach it through this gate.
   const leaseGate = useGateProxy();
   const sheetOps = useRef<SheetOps | null>(null);
+  const coeditRef = useRef(false);
+  const [coeditSteps] = useState(() => new StepStore());
+  const coeditEditor = useMemo<WorkbookEditorCoedit>(
+    () => ({
+      active: () => coeditRef.current,
+      onDocOps: async ops => {
+        const current = sheetOps.current;
+        if (current === null) throw new Error("No sheet tab is open for this document change.");
+        let reply: unknown;
+        for (const run of splitOpsByKind(ops)) reply = await current.change(run);
+        return reply;
+      },
+    }),
+    [],
+  );
   const editor = useWorkbookEditor({
     ws,
     workbook,
     canWrite,
     etag,
     gate: leaseGate.gate,
+    coedit: coeditEditor,
     openTab: linkedObject ?? askedTab,
     onSaved: () => {
       sheetOps.current?.noteSave();
@@ -445,7 +462,6 @@ function Workbench({
   // Presence of the other browser tabs: off until `useWorkbookLive` hears `EditState.mode = coedit`.
   const presenceStore = usePresenceStore(clientId, me?.user_id ?? null);
   const [editingNow, setEditingNow] = useState(false);
-  const coeditRef = useRef(false);
   const sheetSource = useRef<SheetCellSource | null>(null);
   const onSource = useCallback((source: SheetCellSource | null) => {
     sheetSource.current = source;
@@ -667,6 +683,7 @@ function Workbench({
   });
   // Edited together (`EditState.mode` is coedit): only then do presence ui, cursors and sending exist.
   const coedit = live.state?.mode === "coedit";
+  const activeSteps = coedit ? coeditSteps : steps;
   const presenceRoster = usePresenceRoster(coedit ? presenceStore : null);
   const sendPresence = usePresenceSender(ws, id, clientId, coedit);
   useEffect(() => {
@@ -736,8 +753,8 @@ function Workbench({
   const lease = useEditLease({ ws, id, clientId, live: live.state, flushAll, syncTo, isQuiet });
   const bindGate = leaseGate.bind;
   useEffect(() => {
-    bindGate(lease.gate);
-  }, [bindGate, lease.gate]);
+    bindGate(coedit ? COEDIT_GATE : lease.gate);
+  }, [bindGate, coedit, lease.gate]);
   // Control is back (or free) and a save was refused meanwhile: send it now.
   const { flushNow } = editor;
   const regained = lease.canEdit;
@@ -802,7 +819,7 @@ function Workbench({
     undoNow.current = undoAny;
   });
   const redoAny = () => {
-    const next = redoFrom(sheetOps.current === null ? {} : steps.tops, editor.tops());
+    const next = redoFrom(sheetOps.current === null ? {} : activeSteps.tops, editor.tops());
     if (next === "own") void sheetOps.current?.redo();
     else if (next === "doc") editor.redo();
   };
@@ -1738,7 +1755,7 @@ function Workbench({
     trashing: trash.isPending,
     tab: tab === undefined ? null : tabKind(tab),
     canUndo: objectEdits.waiting || editor.canUndo || sheetUndo.canUndo,
-    canRedo: (editor.canRedo || sheetUndo.canRedo) && redoFrom(sheetUndo.canRedo || sheetUndo.canUndo ? steps.tops : {}, editorTops) !== null,
+    canRedo: (editor.canRedo || sheetUndo.canRedo) && redoFrom(sheetUndo.canRedo || sheetUndo.canUndo ? activeSteps.tops : {}, editorTops) !== null,
     undo: undoAny,
     redo: redoAny,
     sheetGrid: sheetTab ? sheetGrid : null,
@@ -2053,7 +2070,7 @@ function Workbench({
               onDocStep={onDocStep}
               onOps={onOps}
               onReload={retry}
-              steps={steps}
+              steps={activeSteps}
               tabNames={tabsNow.map(t => t.name)}
               tabKeys={tabsNow.map(t => t.key)}
             />
@@ -2144,7 +2161,7 @@ function Workbench({
               liveTables={liveTables}
               onGoToRow={openGoToRow}
               readAgain={readAgain}
-              steps={steps}
+              steps={activeSteps}
               tabNames={tabsNow.map(t => t.name)}
               tabKeys={tabsNow.map(t => t.key)}
               namedTables={namedTables}

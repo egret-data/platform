@@ -14,6 +14,8 @@ import { replayDoc } from "./replayDoc";
 import { sortFilterKey, tabByKey } from "./docOps";
 import { toSchema2, setObjects, withObjects, withObjectsOver, type SchemaMove } from "./objects";
 import { asStored, asViewed, hostKey, readViewedTab, writeViewedTab } from "./viewedTab";
+import type { CellOp } from "../grid/sheet/types";
+import { sameDocument, toOps, UnmappedDocEdit } from "../coedit/docOps";
 
 /** Quiet time after the last change before the workbook is saved. */
 export const AUTOSAVE_DEBOUNCE_MS = 1500;
@@ -38,6 +40,12 @@ export interface UnsavedCopy {
   value: EditorDoc;
   /** The document `value` was made from (what the server held when this tab last read or saved it): the base of the merge. */
   base: EditorDoc;
+}
+
+/** Edited together: document changes go through the sheet's op queue; only the name saves with PUT. */
+export interface WorkbookEditorCoedit {
+  active: () => boolean;
+  onDocOps: (ops: CellOp[]) => Promise<unknown>;
 }
 
 export interface SaveRejection {
@@ -117,6 +125,8 @@ interface Options {
   gate?: LeaseGate;
   /** The sheet (or the object on one) a link asks to open first. */
   openTab?: string | null;
+  /** Edited together: document changes become ops; the editor keeps no document undo steps. */
+  coedit?: WorkbookEditorCoedit;
 }
 
 const asValue = (workbook: Workbook): EditorDoc => ({ name: workbook.name, doc: workbook.doc });
@@ -161,7 +171,7 @@ const viewedValue = (value: EditorDoc, viewed: string): EditorDoc => {
  * with a single request in flight, `If-Match` on every PUT, and the three ways a save can go wrong (a newer version
  * on the server, no permission, no network).
  */
-export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate = OPEN_GATE, openTab = null }: Options): WorkbookEditor {
+export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate = OPEN_GATE, openTab = null, coedit }: Options): WorkbookEditor {
   const id = workbook.id;
   const [history, setHistory] = useState(() => createHistory(asValue(workbook)));
   // The same value, not an equal one: a reload before the first change would else keep an "unsaved copy" of nothing.
@@ -198,6 +208,8 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
   const lastCoalesce = useRef<{ key: string; at: number } | null>(null);
   // The save timers call through this ref, so `flush` can re-arm itself without referring to itself.
   const flushRef = useRef<() => Promise<void>>(async () => {});
+  // A document op answered with `reload`: read the server's document again (assigned after `reload` is built).
+  const reloadRef = useRef<() => Promise<void>>(async () => {});
   // The tail of the write queue: a document save and a cell-ops request both move the ETag, so they take turns.
   const writeTail = useRef<Promise<unknown>>(Promise.resolve());
   // Counts every change of the token by a write, so a slower read of the token can tell it was overtaken.
@@ -426,6 +438,28 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       if (changed === before) return;
       const doc = asStored(changed.doc, before.doc, present.doc.active_tab);
       const next = doc === changed.doc ? changed : { ...changed, doc };
+      const together = coedit?.active() === true;
+      if (together && !sameDocument(before.doc, next.doc)) {
+        // Every document change is ops; an unmapped one throws instead of coming through as a silent PUT.
+        const ops = toOps(before.doc, next.doc);
+        if (ops.length === 0) throw new UnmappedDocEdit("The document change maps to no op");
+        // The screen shows the change at once; the answer (or an error) reads the server's document again.
+        presentRef.current = next;
+        leftAt.current.set(present, viewedRef.current);
+        const goes = changed.doc.active_tab;
+        if (goes !== undefined && goes !== before.doc.active_tab) look(goes);
+        setHistory(h => ({ ...h, present: next, future: [], futureAt: [] }));
+        void Promise.resolve(coedit!.onDocOps(ops)).then(
+          reply => {
+            if (typeof reply === "object" && reply !== null && (reply as { reload?: boolean }).reload === true) void reloadRef.current();
+          },
+          () => {
+            // Refused or refused offline: the server's copy is what is there; put the screen back to it.
+            void reloadRef.current();
+          },
+        );
+        return;
+      }
       presentRef.current = next;
       leftAt.current.set(present, viewedRef.current);
       const goes = changed.doc.active_tab;
@@ -435,12 +469,15 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       // `replace`: another undo stack owns this step (the sheet tab's mixed stack), so the document's own history only follows it
       // and never holds it twice; true, or a callback that sees the change and says so.
       const replaces = typeof options?.replace === "function" ? options.replace(before, changed) : options?.replace === true;
-      const joins = replaces || (options?.coalesce !== undefined && lastCoalesce.current?.key === options.coalesce && now - lastCoalesce.current.at < 1000);
+      const joins =
+        together ||
+        replaces ||
+        (options?.coalesce !== undefined && lastCoalesce.current?.key === options.coalesce && now - lastCoalesce.current.at < 1000);
       lastCoalesce.current = options?.coalesce === undefined ? null : { key: options.coalesce, at: now };
-      setHistory(h => (joins ? { ...h, present: next } : commit(h, next)));
+      setHistory(h => (joins ? (together ? { ...h, present: next, future: [], futureAt: [] } : { ...h, present: next }) : commit(h, next)));
       schedule(options?.now === true);
     },
-    [look, schedule],
+    [coedit, look, schedule],
   );
 
   const stepHistory = useCallback(
@@ -540,7 +577,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
     clearTimer();
     const lost = presentRef.current;
     const base = savedRef.current;
-    if (lost !== base) {
+    if (coedit?.active() !== true && lost !== base) {
       copyId.current += 1;
       setCopies(list => [{ id: copyId.current, at: new Date(), value: lost, base }, ...list]);
     }
@@ -548,7 +585,11 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
     presentRef.current = value;
     setHistory(createHistory(value));
     setStatusBoth(writableRef.current ? "saved" : "readonly");
-  }, [adopt, clearTimer, exclusive, id, setStatusBoth, ws]);
+  }, [adopt, clearTimer, coedit, exclusive, id, setStatusBoth, ws]);
+
+  useEffect(() => {
+    reloadRef.current = reload;
+  }, [reload]);
 
   const restoreVersion = useCallback(
     async (target: number) => {
