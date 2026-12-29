@@ -160,8 +160,9 @@ fn left_in_place(
             stay = follow(stay, &step);
         }
     }
-    let mut cells: BTreeMap<(String, Option<Uuid>), (Option<Person>, BTreeSet<(u32, u32)>)> =
-        BTreeMap::new();
+    // By tab and person, the person's name and cells.
+    type Theirs = (Option<Person>, BTreeSet<(u32, u32)>);
+    let mut cells: BTreeMap<(String, Option<Uuid>), Theirs> = BTreeMap::new();
     for h in stay {
         let of = (h.tab, h.by.as_ref().map(|p| p.id));
         let (_, at) = cells.entry(of).or_insert((h.by, BTreeSet::new()));
