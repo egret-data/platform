@@ -281,6 +281,8 @@ export class CoeditController {
     this.coordRev = host.initialRev;
     this.refreshMinMs = host.refreshMinMs ?? 250;
     this.restore();
+    // What a reload kept is shown in its cells while it waits.
+    if (this.queue.length > 0) this.recomputeOverlay();
     this.snap = this.build();
     if (this.queue.length > 0) void this.pump();
   }
@@ -299,11 +301,14 @@ export class CoeditController {
     }
     for (const write of saved.writes) {
       if (write.ops.length === 0) continue;
-      const work = this.work("edit", write.ops, () => undefined, () => undefined, null);
-      work.baseRev = write.baseRev;
-      if (write.writeId !== null) work.requestId = write.writeId;
-      if (write.tab != null) work.tab = write.tab;
-      this.queue.push(work);
+      // Text typed before this module loaded was stored unsplit; only a write within the limits can have been sent.
+      splitOps(write.ops).forEach((ops, i) => {
+        const work = this.work("edit", ops, () => undefined, () => undefined, null);
+        work.baseRev = write.baseRev;
+        if (i === 0 && write.writeId !== null) work.requestId = write.writeId;
+        if (write.tab != null) work.tab = write.tab;
+        this.queue.push(work);
+      });
     }
   }
 
@@ -373,7 +378,7 @@ export class CoeditController {
   // --- writing -----------------------------------------------------------------------------------------------------------
 
   /** Sends `ops` as batches within the request limits, one request at a time, in order. Resolves when they are answered or refused. */
-  submit(ops: CellOp[]): Promise<void> {
+  submit(ops: CellOp[], writeId?: string): Promise<void> {
     if (ops.length === 0) return Promise.resolve();
     if (this.readOnly !== null) {
       // The offline backlog is full: what is typed now is listed for the person to copy, not dropped.
@@ -408,9 +413,12 @@ export class CoeditController {
         left -= 1;
         if (left === 0) resolve();
       };
-      for (const chunk of chunks) {
-        this.queue.push(this.work("edit", chunk, settle, () => settle(), null, group));
-      }
+      chunks.forEach((chunk, i) => {
+        const work = this.work("edit", chunk, settle, () => settle(), null, group);
+        // Sent once before, by another queue: the same id, so a write that landed is not applied twice.
+        if (i === 0 && writeId !== undefined) work.requestId = writeId;
+        this.queue.push(work);
+      });
       this.recomputeOverlay();
       if (this.offline || this.offlineWait) {
         if (this.queuedOps() >= COEDIT_OFFLINE_MAX_OPS) this.setOfflineReadOnly();
@@ -1192,6 +1200,11 @@ export class CoeditController {
     this.answered = this.answered.filter(w => (w.answerRev ?? 0) > this.coordRev);
     this.recomputeOverlay();
     this.notify();
+  }
+
+  /** The source's cells were read again: what waits is shown on them again. */
+  redraw(): void {
+    if (!this.disposed) this.recomputeOverlay();
   }
 
   /** The tab was opened again: the source holds the cells of `rev`. */

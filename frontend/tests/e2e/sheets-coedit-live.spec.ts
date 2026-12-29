@@ -309,6 +309,154 @@ test.describe("Sheets: editing together on the real server (T17)", () => {
     }
   });
 
+  // The three below force the timing instead of waiting for a busy machine to hit it. They need a built app (the queue is its own chunk).
+  const QUEUE_CHUNK = "**/assets/coeditQueue-*.js";
+  const saveState = (page: Page) => page.locator('[data-name="title-row"] [role="status"]');
+
+  test("typed while the queue's module is still loading: shown, not Saved, and it lands once", async ({ browser }) => {
+    const owner = await signIn("all");
+    const book = await Book.make(owner, "coedit slow module", plainSheet());
+    const [a, b] = await Promise.all([browserOf(browser, "all"), browserOf(browser, "north")]);
+    let release = () => {};
+    const held = new Promise<void>(resolve => (release = resolve));
+    let asked = 0;
+    let writes = 0;
+    await a.context.route(QUEUE_CHUNK, async route => {
+      asked += 1;
+      await held;
+      await route.continue();
+    });
+    a.page.on("request", request => {
+      if (request.method() === "POST" && new URL(request.url()).pathname.endsWith("/cells")) writes += 1;
+    });
+    try {
+      await Promise.all([openBook(a.page, book), openBook(b.page, book)]);
+      await expect.poll(() => asked, { timeout: 30_000 }).toBeGreaterThan(0);
+      await typeAt(a.page, "A1", "early");
+      expect(await cellValue(a.page, "A1")).toBe("early");
+      await expect(saveState(a.page)).not.toHaveText("Saved");
+      release();
+      await expectCell(b.page, "A1", "early", 45_000);
+      await expect(saveState(a.page)).toHaveText("Saved");
+      expect(writes).toBe(1);
+    } finally {
+      release();
+      await Promise.all([a.context.close(), b.context.close()]);
+      await owner.trash(book.id);
+      await owner.dispose();
+    }
+  });
+
+  test("the queue's module does not load: the text is kept, the page reloads on reconnect and sends it", async ({ browser }) => {
+    const owner = await signIn("all");
+    const book = await Book.make(owner, "coedit lost module", plainSheet());
+    const [a, b] = await Promise.all([browserOf(browser, "all"), browserOf(browser, "north")]);
+    let block = true;
+    let failed = 0;
+    await a.context.route(QUEUE_CHUNK, route => {
+      if (!block) return route.continue();
+      failed += 1;
+      return route.abort("internetdisconnected");
+    });
+    try {
+      await Promise.all([openBook(a.page, book), openBook(b.page, book)]);
+      await expect.poll(() => failed, { timeout: 30_000 }).toBeGreaterThan(0);
+      await expect(a.page.getByText("Editing together could not load.").first()).toBeVisible({ timeout: 20_000 });
+      await a.context.setOffline(true);
+      await typeAt(a.page, "A1", "kept text");
+      expect(await cellValue(a.page, "A1")).toBe("kept text");
+      await expect(saveState(a.page)).not.toHaveText("Saved");
+      expect(await cellValue(b.page, "A1")).toBe("");
+
+      block = false;
+      const reloaded = a.page.waitForEvent("load", { timeout: 30_000 });
+      await a.context.setOffline(false);
+      await reloaded;
+      await expectCell(b.page, "A1", "kept text", 45_000);
+      await expectCell(a.page, "A1", "kept text");
+      await expect(saveState(a.page)).toHaveText("Saved", { timeout: 30_000 });
+    } finally {
+      await a.context.setOffline(false).catch(() => undefined);
+      await Promise.all([a.context.close(), b.context.close()]);
+      await owner.trash(book.id);
+      await owner.dispose();
+    }
+  });
+
+  test("a write whose answer is lost is not called Saved, and lands once", async ({ browser }) => {
+    const owner = await signIn("all");
+    const book = await Book.make(owner, "coedit lost answer", plainSheet());
+    const [a, b] = await Promise.all([browserOf(browser, "all"), browserOf(browser, "north")]);
+    const ids: string[] = [];
+    let drop = true;
+    await a.context.route(/\/tabs\/[^/]+\/cells$/, async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      ids.push(route.request().headers()["x-egret-sheet-write"] ?? "");
+      if (!drop) return route.continue();
+      await route.fetch(); // the server has it
+      return route.abort("internetdisconnected");
+    });
+    try {
+      await Promise.all([openBook(a.page, book), openBook(b.page, book)]);
+      await Promise.all([presence(a.page, 1), presence(b.page, 1)]);
+      await typeAt(a.page, "A1", "once");
+      await expectCell(b.page, "A1", "once", 45_000);
+      await expect.poll(() => ids.length).toBeGreaterThan(0);
+      await expect(saveState(a.page)).not.toHaveText("Saved");
+      expect(await cellValue(a.page, "A1")).toBe("once");
+      drop = false;
+      await expect(saveState(a.page)).toHaveText("Saved", { timeout: 60_000 });
+      expect(new Set(ids).size).toBe(1);
+      await expectCell(a.page, "A1", "once");
+    } finally {
+      await Promise.all([a.context.close(), b.context.close()]);
+      await owner.trash(book.id);
+      await owner.dispose();
+    }
+  });
+
+  for (const failure of ["offline", "lost answer"] as const) {
+    test(`typed before the screen knows the workbook is shared (${failure}): not dropped, and it lands once`, async ({ browser }) => {
+      const owner = await signIn("all");
+      const book = await Book.make(owner, `coedit early ${failure}`, plainSheet());
+      const [a, b] = await Promise.all([browserOf(browser, "all"), browserOf(browser, "north")]);
+      let release = () => {};
+      const held = new Promise<void>(resolve => (release = resolve));
+      // The stream's first message is what says the workbook is edited together.
+      await a.context.route(/\/stream(\?|$)/, async route => {
+        await held;
+        await route.continue();
+      });
+      const ids: string[] = [];
+      let drop = true;
+      await a.context.route(/\/tabs\/[^/]+\/cells$/, async route => {
+        if (route.request().method() !== "POST") return route.continue();
+        ids.push(route.request().headers()["x-egret-sheet-write"] ?? "");
+        if (!drop) return route.continue();
+        drop = false;
+        if (failure === "lost answer") await route.fetch(); // the server has it
+        return route.abort("internetdisconnected");
+      });
+      try {
+        await Promise.all([openBook(a.page, book), openBook(b.page, book)]);
+        await typeAt(a.page, "A1", "early");
+        await expect.poll(() => ids.length).toBeGreaterThan(0);
+        await expect(saveState(a.page)).not.toHaveText("Saved");
+        release();
+        await expectCell(b.page, "A1", "early", 45_000);
+        await expectCell(a.page, "A1", "early");
+        await expect(saveState(a.page)).toHaveText("Saved", { timeout: 30_000 });
+        expect(ids).toHaveLength(2);
+        expect(ids[1]).toBe(ids[0]);
+      } finally {
+        release();
+        await Promise.all([a.context.close(), b.context.close()]);
+        await owner.trash(book.id);
+        await owner.dispose();
+      }
+    });
+  }
+
   test("reload with unsent work sends it again with the same write id", async ({ browser }) => {
     const owner = await signIn("all");
     const book = await Book.make(owner, "coedit reload", plainSheet());

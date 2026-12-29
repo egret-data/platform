@@ -7,8 +7,9 @@ import type { Workbook } from "@/api/generated/model";
 import { apiFetch } from "@/api/client";
 import type { EditsEvent, ResyncEvent } from "@/api/generated/model";
 import { describeOps } from "../collab/reapply";
-import { onSignOut } from "../collab/signOutSync";
-import { listCoeditUnsentTabs, loadCoeditUnsent } from "../collab/unsentStore";
+import { isSignedOut, onSignOut } from "../collab/signOutSync";
+import { listCoeditUnsentTabs, loadCoeditUnsent, saveCoeditUnsent } from "../collab/unsentStore";
+import { cellsOf } from "../grid/sheet/cellsOf";
 import type { ApplyOpsResponse, CellOp } from "../grid/sheet/types";
 import type { KeptView, SheetOps, UseSheetOpsOptions } from "../grid/sheet/useSheetOps";
 import type { CoeditController, CoeditHost, CoeditSnapshot } from "./coeditQueue";
@@ -91,7 +92,17 @@ export function createCoeditBus(): CoeditBus {
   };
 }
 
-export const COEDIT_LOAD_FAILED_TEXT = "Editing together could not load. Copy your text and reload the page.";
+type CoeditModule = Pick<typeof import("./coeditQueue"), "CoeditController">;
+
+export const COEDIT_LOAD_FAILED_TEXT = "Editing together could not load. Your text is kept and is sent once it loads. You can also copy it and reload the page.";
+
+/** Set in session storage before the one automatic reload, cleared once the module loads: never a reload loop. */
+const RELOADED_KEY = "egret:sheets:coedit-reloaded";
+
+function newWriteId(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  return `held-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
 
 const EMPTY: CoeditSnapshot = {
   pending: 0,
@@ -110,24 +121,25 @@ const EMPTY: CoeditSnapshot = {
   storeTrimmed: false,
 };
 
+/** Text typed while the queue's module is not there: held here, stored for a reload, shown in its cells. */
+interface HeldWrite {
+  ops: CellOp[];
+  writeId: string;
+  baseRev: number;
+  resolve: () => void;
+  reject: (error: unknown) => void;
+}
+
 interface Buffered {
-  submit: { ops: CellOp[]; resolve: () => void; reject: (error: unknown) => void }[];
+  submit: HeldWrite[];
   ask: { make: () => CellOp[]; resolve: () => void; reject: (error: unknown) => void }[];
   once: { ops: CellOp[]; resolve: (reply: ApplyOpsResponse) => void; reject: (error: unknown) => void }[];
+  /** Listed for the person to copy, never sent. */
+  kept: CellOp[];
 }
 
 function emptyBuffer(): Buffered {
-  return { submit: [], ask: [], once: [] };
-}
-
-function failedSnapshot(held: Buffered): CoeditSnapshot {
-  const rows = held.submit.flatMap(item => describeOps(item.ops)).map(row => ({ ...row, now: "" }));
-  return {
-    ...EMPTY,
-    unsent: rows.length > 0,
-    problem: { kind: "error", message: COEDIT_LOAD_FAILED_TEXT, unsent: held.submit.map(item => item.ops), uncertain: false },
-    kept: rows.length === 0 ? null : { rows, total: rows.length, copyText: rows.map(r => `${r.cell}\t${r.text}`).join("\n"), canReapply: false, why: COEDIT_LOAD_FAILED_TEXT },
-  };
+  return { submit: [], ask: [], once: [], kept: [] };
 }
 
 /** Kept text of one sheet tab, for the workbook-level list when its pane is not on screen. */
@@ -156,6 +168,10 @@ export interface CoeditWorkbookSnapshot {
   kept: CoeditWorkbookKept[];
   problems: CoeditWorkbookProblem[];
   trimmed?: CoeditWorkbookTrimmed[];
+  /** Some sheet holds text the server has not confirmed (waiting, or listed to copy). */
+  unsent?: boolean;
+  /** Some of it waits for the connection. */
+  offline?: boolean;
 }
 
 export interface TabCoeditEntry {
@@ -165,6 +181,10 @@ export interface TabCoeditEntry {
   creating: boolean;
   failed: boolean;
   disposed: boolean;
+  /** How many of the stored kept ops are this buffer's own. */
+  storedKept: number;
+  /** The held text could not be stored: a reload would lose it. */
+  unstored: boolean;
   /** The tab's pane is on screen: calls that touch its source do nothing while it is not. */
   mounted: boolean;
   snap: CoeditSnapshot | null;
@@ -192,7 +212,13 @@ export class CoeditRegistry {
   private warningAttached = false;
   private readonly unsubscribeSignOut: () => void;
 
-  constructor(options: { client: string; bus: CoeditBus; ws?: string | null; workbookId?: string | null; user?: string | null }) {
+  private readonly load: () => Promise<CoeditModule>;
+  private readonly reloadPage: () => void;
+  private listensOnline = false;
+
+  constructor(options: { client: string; bus: CoeditBus; ws?: string | null; workbookId?: string | null; user?: string | null; load?: () => Promise<CoeditModule>; reloadPage?: () => void }) {
+    this.reloadPage = options.reloadPage ?? (() => window.location.reload());
+    this.load = options.load ?? (() => import("./coeditQueue"));
     this.client = options.client;
     this.bus = options.bus;
     this.ws = options.ws ?? null;
@@ -258,7 +284,16 @@ export class CoeditRegistry {
 
   /** Signing out drops the kept text of every tab, as with one editor at a time. */
   private onSignOut(): void {
-    for (const entry of this.entries.values()) entry.controller?.clearKeptOnSignOut();
+    for (const entry of this.entries.values()) {
+      if (entry.controller !== null) entry.controller.clearKeptOnSignOut();
+      else {
+        for (const item of entry.buffer.submit) item.resolve();
+        entry.buffer = emptyBuffer();
+        entry.storedKept = 0;
+        entry.snap = this.heldSnapshot(entry);
+        this.changed(entry);
+      }
+    }
   }
 
   /** Write access is gone for this workbook: every open sheet goes read-only and lists what waits. */
@@ -276,6 +311,8 @@ export class CoeditRegistry {
         creating: false,
         failed: false,
         disposed: false,
+        storedKept: 0,
+        unstored: false,
         mounted: false,
         snap: null,
         buffer: emptyBuffer(),
@@ -305,16 +342,20 @@ export class CoeditRegistry {
     const kept: CoeditWorkbookKept[] = [];
     const problems: CoeditWorkbookProblem[] = [];
     const trimmed: CoeditWorkbookTrimmed[] = [];
+    let unsent = false;
+    let offline = false;
     for (const entry of this.entries.values()) {
       const snap = entry.snap;
       if (snap === null) continue;
+      if (snap.unsent) unsent = true;
+      if (snap.offline) offline = true;
       const name = this.nameFor(entry.tab);
       if (snap.kept !== null) kept.push({ tab: entry.tab, name, kept: snap.kept });
       const message = snap.readOnly ?? snap.problem?.message ?? null;
       if (message !== null) problems.push({ tab: entry.tab, name, message, readOnly: snap.readOnly });
       if (snap.storeTrimmed) trimmed.push({ tab: entry.tab, name });
     }
-    return { kept, problems, trimmed };
+    return { kept, problems, trimmed, unsent, offline };
   }
 
   subscribeWorkbook(listener: () => void): () => void {
@@ -345,8 +386,9 @@ export class CoeditRegistry {
       const options = optionsRef.current;
       entry.controller.rebind(options.rev ?? options.currentRev?.() ?? 0);
       this.changed(entry);
-    } else if (!entry.creating && !entry.failed && !entry.disposed) {
-      this.start(entry);
+    } else {
+      this.showHeld(entry);
+      if (!entry.creating && !entry.failed && !entry.disposed) this.start(entry);
     }
     return entry;
   }
@@ -361,6 +403,7 @@ export class CoeditRegistry {
     if (this.disposed) return;
     this.disposed = true;
     this.unsubscribeSignOut();
+    if (this.listensOnline) window.removeEventListener("online", this.retryFailed);
     for (const entry of this.entries.values()) {
       entry.disposed = true;
       entry.unsubscribeBus?.();
@@ -411,11 +454,112 @@ export class CoeditRegistry {
     return ws !== null && ws !== "" && workbookId !== null && workbookId !== "" && user !== null && user !== "";
   }
 
+  /** Keeps `ops` while the module is not there. Resolves once they are sent, or at once when it did not load. */
+  hold(entry: TabCoeditEntry, ops: CellOp[], writeId: string = newWriteId()): Promise<void> {
+    if (ops.length === 0) return Promise.resolve();
+    const options = entry.optionsRef?.current;
+    return new Promise<void>((resolve, reject) => {
+      entry.buffer.submit.push({ ops, writeId, baseRev: options?.currentRev?.() ?? options?.rev ?? 0, resolve, reject });
+      this.holding(entry);
+      if (entry.failed) resolve();
+    });
+  }
+
+  /** Lists `ops` for the person to copy while the module is not there. */
+  holdAside(entry: TabCoeditEntry, ops: readonly CellOp[]): void {
+    if (ops.length === 0) return;
+    entry.buffer.kept.push(...ops);
+    this.holding(entry);
+  }
+
+  /** The source's cells were read again: what waits is shown on them again. */
+  redraw(entry: TabCoeditEntry): void {
+    if (entry.controller !== null) entry.controller.redraw();
+    else this.showHeld(entry);
+  }
+
+  private holding(entry: TabCoeditEntry): void {
+    this.storeHeld(entry, true);
+    this.showHeld(entry);
+    entry.snap = this.heldSnapshot(entry);
+    this.changed(entry);
+  }
+
+  private showHeld(entry: TabCoeditEntry): void {
+    const options = entry.optionsRef?.current;
+    if (!entry.mounted || options === undefined) return;
+    options.source?.setPending(entry.buffer.submit.flatMap(item => item.ops.flatMap(cellsOf)));
+  }
+
+  private storeKey(entry: TabCoeditEntry): { user: string; wb: string } | null {
+    const options = entry.optionsRef?.current;
+    const user = options?.user ?? this.user;
+    const wb = options?.workbookId ?? this.workbookId;
+    return user == null || user === "" || wb == null || wb === "" ? null : { user, wb };
+  }
+
+  /** Writes the held text beside what the tab's copy already has, or (`include: false`) takes it out again. */
+  private storeHeld(entry: TabCoeditEntry, include: boolean): void {
+    // Nothing of this buffer's to take out: the stored copy is the controller's to read, not to rewrite.
+    if (!include && entry.buffer.submit.length === 0 && entry.buffer.kept.length === 0) return;
+    const key = this.storeKey(entry);
+    if (key === null || isSignedOut()) {
+      entry.unstored = entry.buffer.submit.length + entry.buffer.kept.length > 0;
+      return;
+    }
+    const saved = loadCoeditUnsent(key.user, key.wb, entry.tab);
+    const held = new Set(entry.buffer.submit.map(item => item.writeId));
+    const writes = (saved?.writes ?? []).filter(write => write.writeId === null || !held.has(write.writeId));
+    const before = saved?.kept?.ops ?? [];
+    const kept = before.slice(0, Math.max(0, before.length - entry.storedKept));
+    if (include) {
+      writes.push(...entry.buffer.submit.map(({ ops, baseRev, writeId }) => ({ ops, baseRev, writeId })));
+      kept.push(...entry.buffer.kept);
+    }
+    entry.storedKept = include ? entry.buffer.kept.length : 0;
+    const name = this.nameFor(entry.tab) ?? saved?.name;
+    const result = saveCoeditUnsent(key.user, key.wb, entry.tab, {
+      writes,
+      ...(kept.length === 0 ? {} : { kept: { ops: kept, why: saved?.kept?.why ?? null } }),
+      ...(name === undefined ? {} : { name }),
+    });
+    entry.unstored = include && result !== "saved";
+  }
+
+  /** What the screen shows while there is no controller: nothing that waits may look saved. */
+  private heldSnapshot(entry: TabCoeditEntry): CoeditSnapshot {
+    const { submit, ask, once, kept } = entry.buffer;
+    const held = new Set(submit.map(item => item.writeId));
+    const key = this.storeKey(entry);
+    const saved = key === null ? null : loadCoeditUnsent(key.user, key.wb, entry.tab);
+    const stored = (saved?.writes ?? []).filter(write => write.writeId === null || !held.has(write.writeId));
+    const waiting = [...stored.map(write => write.ops), ...submit.map(item => item.ops)];
+    const pending = waiting.length + ask.length + once.length;
+    const snap: CoeditSnapshot = { ...EMPTY, pending, unsent: pending + kept.length > 0, storeTrimmed: entry.unstored };
+    const listed = entry.failed ? [...waiting.flat(), ...kept] : [...kept];
+    const rows = describeOps(listed).map(row => ({ ...row, now: "" }));
+    if (rows.length > 0) snap.kept = { rows, total: rows.length, copyText: rows.map(r => `${r.cell}\t${r.text}`).join("\n"), canReapply: false, why: entry.failed ? COEDIT_LOAD_FAILED_TEXT : null };
+    if (entry.failed) snap.problem = { kind: "error", message: COEDIT_LOAD_FAILED_TEXT, unsent: waiting, uncertain: false };
+    return snap;
+  }
+
   private start(entry: TabCoeditEntry): void {
     entry.creating = true;
-    void import("./coeditQueue").then(({ CoeditController: Controller }) => {
+    if (!entry.failed) {
+      entry.snap = this.heldSnapshot(entry);
+      this.changed(entry);
+    }
+    void this.load().then(({ CoeditController: Controller }) => {
       entry.creating = false;
       if (this.disposed || entry.disposed || entry.controller !== null || !this.canStart(entry)) return;
+      entry.failed = false;
+      try {
+        window.sessionStorage.removeItem(RELOADED_KEY);
+      } catch {
+        // Storage that cannot be written holds no mark.
+      }
+      // Out of the stored copy first: the controller sends what it finds there, and these are handed to it below.
+      this.storeHeld(entry, false);
       const ctl = new Controller(this.hostFor(entry));
       entry.controller = ctl;
       entry.unsubscribeSnap = ctl.subscribe(() => {
@@ -434,21 +578,49 @@ export class CoeditRegistry {
       entry.snap = ctl.getSnapshot();
       const held = entry.buffer;
       entry.buffer = emptyBuffer();
-      for (const item of held.submit) void ctl.submit(item.ops).then(item.resolve, item.reject);
+      entry.unstored = false;
+      ctl.setAside(held.kept);
+      for (const item of held.submit) void ctl.submit(item.ops, item.writeId).then(item.resolve, item.reject);
       for (const item of held.ask) void ctl.ask(item.make).then(item.resolve, item.reject);
       for (const item of held.once) void ctl.once(item.ops).then(item.resolve, item.reject);
       this.changed(entry);
     }, () => {
       entry.creating = false;
       if (this.disposed || entry.disposed) return;
+      const again = entry.failed;
       entry.failed = true;
-      const held = entry.buffer;
-      entry.buffer = emptyBuffer();
-      entry.snap = failedSnapshot(held);
-      for (const item of held.submit) item.resolve();
-      for (const item of [...held.ask, ...held.once]) item.reject(new Error(COEDIT_LOAD_FAILED_TEXT));
+      // Text stays held; only the calls with someone waiting on an answer are refused.
+      for (const item of entry.buffer.submit) item.resolve();
+      for (const item of [...entry.buffer.ask, ...entry.buffer.once]) item.reject(new Error(COEDIT_LOAD_FAILED_TEXT));
+      entry.buffer.ask = [];
+      entry.buffer.once = [];
+      entry.snap = this.heldSnapshot(entry);
       this.changed(entry);
+      if (!this.listensOnline) {
+        this.listensOnline = true;
+        window.addEventListener("online", this.retryFailed);
+      }
+      if (again) this.reloadOnce();
     });
+  }
+
+  private retryFailed = (): void => {
+    for (const entry of this.entries.values()) if (entry.failed && !entry.creating && !entry.disposed) this.start(entry);
+  };
+
+  /** A browser may remember a failed import for the page's life: only a new page asks for the module again. */
+  private reloadOnce(): void {
+    if (navigator.onLine === false) return;
+    for (const entry of this.entries.values()) if (entry.unstored) return;
+    try {
+      if (window.sessionStorage.getItem(RELOADED_KEY) !== null) return;
+      window.sessionStorage.setItem(RELOADED_KEY, "1");
+    } catch {
+      return;
+    }
+    // Everything held is stored and goes after the reload: nothing to warn about.
+    this.attachWarning(false);
+    this.reloadPage();
   }
 
   private hostFor(entry: TabCoeditEntry): CoeditHost {
@@ -588,6 +760,7 @@ export function useCoedit(options: UseSheetOpsOptions): SheetOps | null {
   }, [enabled, client, bus, fallback]);
   const tab = options.tab;
   const entryRef = useRef<TabCoeditEntry | null>(null);
+  const registryRef = useRef<CoeditRegistry | null>(null);
   const [snap, setSnap] = useState<CoeditSnapshot | null>(null);
 
   useEffect(() => {
@@ -596,6 +769,7 @@ export function useCoedit(options: UseSheetOpsOptions): SheetOps | null {
     if (registry === null) return;
     const entry = registry.attach(tab, optionsRef);
     entryRef.current = entry;
+    registryRef.current = registry;
     const unsubscribe = registry.subscribe(tab, () => setSnap(entry.snap));
     setSnap(entry.snap);
     return () => {
@@ -608,12 +782,13 @@ export function useCoedit(options: UseSheetOpsOptions): SheetOps | null {
 
   const currentController = useCallback((): CoeditController | null => entryRef.current?.controller ?? null, []);
 
-  const submit = useCallback((ops: CellOp[]): Promise<void> => {
+  const submit = useCallback((ops: CellOp[], writeId?: string): Promise<void> => {
     const entry = entryRef.current;
     const current = entry?.controller ?? null;
-    if (current !== null) return current.submit(ops);
-    if (entry === null || entry.failed) return Promise.reject(new Error(COEDIT_LOAD_FAILED_TEXT));
-    return new Promise<void>((resolve, reject) => entry.buffer.submit.push({ ops, resolve, reject }));
+    if (current !== null) return current.submit(ops, writeId);
+    const registry = registryRef.current;
+    if (entry === null || registry === null) return Promise.reject(new Error(COEDIT_LOAD_FAILED_TEXT));
+    return registry.hold(entry, ops, writeId);
   }, []);
   const ask = useCallback((make: () => CellOp[]): Promise<void> => {
     const entry = entryRef.current;
@@ -655,14 +830,23 @@ export function useCoedit(options: UseSheetOpsOptions): SheetOps | null {
   const layoutMoved = useCallback(() => false, []);
   const noteSave = useCallback(() => undefined, []);
   const layoutEpoch = useCallback(() => 0, []);
-  const setAside = useCallback((ops: CellOp[]) => currentController()?.setAside(ops), [currentController]);
+  const setAside = useCallback((ops: CellOp[]) => {
+    const entry = entryRef.current;
+    if (entry === null) return;
+    if (entry.controller !== null) entry.controller.setAside(ops);
+    else registryRef.current?.holdAside(entry, ops);
+  }, []);
+  const redraw = useCallback(() => {
+    const entry = entryRef.current;
+    if (entry !== null) registryRef.current?.redraw(entry);
+  }, []);
   const idle = useCallback(() => {
     const current = currentController();
     return current === null ? Promise.resolve() : current.idle();
   }, [currentController]);
   const settled = useCallback(() => {
     const current = currentController();
-    return current === null ? true : current.settled();
+    return current === null ? entryRef.current?.snap?.unsent !== true : current.settled();
   }, [currentController]);
   const recordDocStep = useCallback(() => undefined, []);
   const dismissProblem = useCallback(() => currentController()?.dismissProblem(), [currentController]);
@@ -694,6 +878,7 @@ export function useCoedit(options: UseSheetOpsOptions): SheetOps | null {
     noteSave,
     layoutEpoch,
     setAside,
+    redraw,
     idle,
     settled,
     recordDocStep,
