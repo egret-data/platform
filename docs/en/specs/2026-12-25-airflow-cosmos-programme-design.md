@@ -356,6 +356,12 @@ purpose, in `egret-automation`. No general workflow engine is built again, and n
   moved to the new one.
   A1 also repairs a gap in S4: the chart leaves the workflow worker and scheduler off [C,
   `values.yaml`], so a Helm installation saves a schedule that never runs. `egret-automation` is on by default.
+  *2026-12-29, A1 landed:* the port's two additions are `ScheduledRun { fired_at, attempt }` and `AfterRun
+  { Next, RetryAfter(Duration), Stop }` on `RefreshOutcome` (plan D5); S4's hidden managed flow is gone
+  (migration 0319 ends unfinished `egret.sheets` executions as `KILLED`, deletes the flows and narrows
+  `managed_by` back to `('dbt', 'release')`; `egret.sheets` stays a reserved namespace until A2). The
+  scheduler's table is `automation.sheet_refreshes`, kept equal to `sheets.refresh_policies` by a repair
+  loop, and it runs when `[automation] enabled` is true (D12).
 - **Alerts and reports.** Already on `egret-automation`; no dependency on the engine [C]. Only the dbt
   alert's data source changes.
 - **Data Apps.** Independent of the engine; mentions are comments [C].
