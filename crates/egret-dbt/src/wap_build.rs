@@ -21,7 +21,8 @@ use crate::engine::{DbtEngineTokens, EngineDirectory};
 use crate::job_runner::{with_defer, JobExecutor, StepEnd};
 use crate::run_store::RunPlanRow;
 use crate::wap_deploy::{
-    manifest_macro_conflict, AuditOut, AuditTest, BuildOut, DeployJob, WapBuilder, WapModel,
+    manifest_macro_conflict, AuditOut, AuditTest, BeforeBuild, BuildOut, DeployJob, WapBuilder,
+    WapModel,
 };
 
 /// What `dbt` built or tested, read from `run_results.json` and `manifest.json`.
@@ -386,39 +387,26 @@ impl Pod<'_> {
     }
 }
 
+impl Pod<'_> {
+    /// What `state:modified+` picks, from a compile with the same baseline as the build. `None`
+    /// (every model) when the compile cannot say.
+    async fn selected(&mut self) -> Result<Option<Vec<String>>, String> {
+        if !self.step("compile --select state:modified+").await? {
+            return Ok(None);
+        }
+        Ok(self
+            .artifact("run_results.json")
+            .await
+            .and_then(|r| Some(results_of(&r).ok()?.into_iter().map(|(id, _)| id).collect())))
+    }
+}
+
 fn first_line(s: &str) -> String {
     s.lines().next().unwrap_or("").chars().take(300).collect()
 }
 
 #[async_trait::async_trait]
 impl WapBuilder for PodWapBuilder {
-    /// What `state:modified+` picks, from a compile with the same baseline as the build. `None`
-    /// (every model) without a baseline, or when the compile cannot say.
-    async fn selected(&self, j: &DeployJob) -> Result<Option<Vec<String>>, String> {
-        if j.full {
-            return Ok(None);
-        }
-        let mut pod = self.open(j).await?;
-        let out = async {
-            if pod.state.is_none() || !pod.step("compile --select state:modified+").await? {
-                return Ok(None);
-            }
-            Ok(pod.artifact("run_results.json").await.and_then(|r| {
-                let v: serde_json::Value = serde_json::from_slice(&r).ok()?;
-                Some(
-                    v.get("results")?
-                        .as_array()?
-                        .iter()
-                        .filter_map(|x| x.get("unique_id")?.as_str().map(str::to_string))
-                        .collect(),
-                )
-            }))
-        }
-        .await;
-        pod.close().await;
-        out
-    }
-
     async fn schemas(&self, j: &DeployJob) -> Result<Vec<String>, String> {
         // The release's compiled manifest, when there is one: a project that has its own
         // `generate_schema_name` cannot be built into one schema. One without a manifest is
@@ -433,7 +421,7 @@ impl WapBuilder for PodWapBuilder {
         Ok(vec![j.schema.clone()])
     }
 
-    async fn write(&self, j: &DeployJob) -> Result<BuildOut, String> {
+    async fn write(&self, j: &DeployJob, before: &dyn BeforeBuild) -> Result<BuildOut, String> {
         let release_schema = j.release_schema(&j.schema);
         let mut pod = self.open(j).await?;
         let out = async {
@@ -457,6 +445,16 @@ impl WapBuilder for PodWapBuilder {
             } else {
                 ""
             };
+            let selected = if select.is_empty() {
+                None
+            } else {
+                pod.selected().await?
+            };
+            before
+                .run(&manifest, selected.as_deref(), self.timeout)
+                .await?;
+            // The build's own time starts now: what ran before it does not count against it.
+            pod.deadline = Instant::now() + self.timeout;
             let ok = pod
                 .step(&format!("build{select} --exclude resource_type:test"))
                 .await?;

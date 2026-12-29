@@ -5,7 +5,8 @@ mod common;
 use axum::http::StatusCode;
 use common::{engine, Fixture, User};
 use egret_dbt::wap_deploy::{
-    drive, drive_due, AuditOut, AuditTest, BuildOut, DeployDeps, DeployJob, WapBuilder, WapModel,
+    drive, drive_due, AuditOut, AuditTest, BeforeBuild, BuildOut, DeployDeps, DeployJob,
+    WapBuilder, WapModel,
 };
 use egret_dbt::{sweep_red_wap_schemas, CiSchemaGuard, CiSchemaRequest, Retry, WapSql, WapTarget};
 use serde_json::{json, Value};
@@ -35,6 +36,28 @@ struct Faults {
     views_unreadable: bool,
     /// A copied table does not come out like its source.
     unfaithful_copy: bool,
+    /// The copy of a table's rows never finishes.
+    hang_copy: bool,
+    /// The build's manifest cannot be read.
+    manifest_unreadable: bool,
+}
+
+/// How long the fake build may take.
+const BUILD_LIMIT: Duration = Duration::from_secs(3 * 3600);
+
+/// The build's manifest: an incremental model, a snapshot and a plain table.
+fn history_manifest() -> Vec<u8> {
+    let node = |kind: &str, name: &str, materialized: &str| {
+        json!({"resource_type": kind, "name": name, "alias": name, "schema": "mart__r2",
+            "config": {"materialized": materialized}})
+    };
+    json!({"nodes": {
+        "model.s.events": node("model", "events", "incremental"),
+        "snapshot.s.snap": node("snapshot", "snap", "snapshot"),
+        "model.s.orders": node("model", "orders", "table"),
+    }})
+    .to_string()
+    .into_bytes()
 }
 
 struct Sql {
@@ -68,6 +91,18 @@ impl WapSql for Sql {
             return Err("engine down\nmore".into());
         }
         Ok(())
+    }
+    async fn execute_within(
+        &self,
+        t: &WapTarget,
+        sql: &str,
+        limit: Duration,
+    ) -> Result<(), String> {
+        self.log.push(format!("limit:{}", limit.as_secs()));
+        if self.faults.hang_copy {
+            std::future::pending::<()>().await;
+        }
+        self.execute(t, sql).await
     }
     /// The views as the statements so far left them, and the tables a copy asks about.
     async fn query(
@@ -159,7 +194,13 @@ impl WapBuilder for Builder {
     async fn schemas(&self, j: &DeployJob) -> Result<Vec<String>, String> {
         Ok(vec![j.schema.clone()])
     }
-    async fn write(&self, j: &DeployJob) -> Result<BuildOut, String> {
+    async fn write(&self, j: &DeployJob, before: &dyn BeforeBuild) -> Result<BuildOut, String> {
+        let manifest = if self.faults.manifest_unreadable {
+            b"not json".to_vec()
+        } else {
+            history_manifest()
+        };
+        before.run(&manifest, None, BUILD_LIMIT).await?;
         self.log
             .push(format!("write:{}", j.release_schema(&j.schema)));
         if self.faults.hang == Some("write") {
@@ -1421,8 +1462,8 @@ async fn qa_probe_5_a_rerun_does_not_promote_an_environment_that_follows_it() {
 
 #[tokio::test]
 async fn a_redeploy_carries_incremental_and_snapshot_tables_into_the_fresh_schema() {
-    let (c, env, _r1, r2) = two_releases().await;
-    give_history(&c, env, r2).await;
+    let (c, env, _r1, _r2) = two_releases().await;
+    give_history(&c, env).await;
     let (s, d) = c.redeploy(env).await;
     assert_eq!(s, StatusCode::CREATED, "{d}");
     c.run(
@@ -1470,8 +1511,8 @@ async fn a_redeploy_carries_incremental_and_snapshot_tables_into_the_fresh_schem
 
 #[tokio::test]
 async fn a_table_that_cannot_be_copied_faithfully_ends_the_rerun_before_the_build() {
-    let (c, env, _r1, r2) = two_releases().await;
-    give_history(&c, env, r2).await;
+    let (c, env, _r1, _r2) = two_releases().await;
+    give_history(&c, env).await;
     let views = c.views(env).await;
     let (s, d) = c.redeploy(env).await;
     assert_eq!(s, StatusCode::CREATED, "{d}");
@@ -1494,25 +1535,8 @@ async fn a_table_that_cannot_be_copied_faithfully_ends_the_rerun_before_the_buil
     assert_eq!(c.views(env).await, views);
 }
 
-/// Gives release `r2` an incremental model, a snapshot and a plain table, the first two published.
-async fn give_history(c: &Ctx, env: Uuid, r2: Uuid) {
-    let manifest = json!({"nodes": {
-        "model.s.events": {"resource_type": "model", "name": "events", "alias": "events",
-            "schema": "mart__r2", "config": {"materialized": "incremental"}},
-        "snapshot.s.snap": {"resource_type": "snapshot", "name": "snap", "alias": "snap",
-            "schema": "mart__r2", "config": {"materialized": "snapshot"}},
-        "model.s.orders": {"resource_type": "model", "name": "orders", "alias": "orders",
-            "schema": "mart__r2", "config": {"materialized": "table"}}
-    }});
-    sqlx::query(
-        "INSERT INTO dbt.release_manifests (project_id, release_id, content) VALUES ($1,$2,$3)",
-    )
-    .bind(c.project)
-    .bind(r2)
-    .bind(manifest.to_string().into_bytes())
-    .execute(&c.fx.db.pool)
-    .await
-    .unwrap();
+/// Publishes the incremental model and the snapshot of [`history_manifest`].
+async fn give_history(c: &Ctx, env: Uuid) {
     sqlx::query(
         "UPDATE dbt.environments SET wap = jsonb_set(wap, '{views}', \
          (wap->'views') || '{\"mart.events\":\"mart_live\",\"mart.snap\":\"mart_live\"}'::jsonb) \
@@ -1881,4 +1905,153 @@ async fn a_worker_that_lost_its_deployment_changes_nothing_more() {
         1,
         "only the first deploy"
     );
+}
+
+// ---- QA review 2 -----------------------------------------------------------------------------
+
+/// Publishes `mart.events` as if an earlier build had made it.
+async fn publish_events(c: &Ctx, env: Uuid) {
+    sqlx::query(
+        "UPDATE dbt.environments SET wap = jsonb_set(wap, '{views}', \
+         (wap->'views') || '{\"mart.events\":\"mart_live\"}'::jsonb) WHERE id = $1",
+    )
+    .bind(env)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_rerun_of_a_release_with_no_cached_manifest_still_carries_its_history() {
+    let c = setup().await;
+    let (env, d2) = c.rerun().await;
+    publish_events(&c, env).await;
+    c.run(d2, None, false, false, &[]).await;
+    assert_eq!(c.dep(d2).await["status"], "active");
+    let log = c.log.all();
+    assert!(
+        log.iter()
+            .any(|l| l.starts_with("sql:INSERT INTO") && l.contains("\"events\"")),
+        "{log:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_release_promoted_again_after_a_red_audit_builds_in_an_empty_schema() {
+    let (c, env, _r1, r2) = two_releases_first_red().await;
+    let (s, d) = c.deploy_kind(env, r2, "promote").await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    let before = c.log.all().len();
+    c.run(
+        d["id"].as_str().unwrap().parse().unwrap(),
+        None,
+        false,
+        false,
+        &[],
+    )
+    .await;
+    let log = c.log.all().split_off(before);
+    assert!(
+        log.iter().any(|l| l.starts_with("write:mart__r2_")),
+        "{log:?}"
+    );
+}
+
+/// `r1` running, and a promotion of `r2` that ended in a red audit.
+async fn two_releases_first_red() -> (Ctx, Uuid, Uuid, Uuid) {
+    let c = setup().await;
+    let (env, r1, d1) = c.deployment(true).await;
+    c.run(d1, None, false, false, &[]).await;
+    let r2 = c.release_of('b').await;
+    let (s, d) = c.deploy_kind(env, r2, "promote").await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    let dep: Uuid = d["id"].as_str().unwrap().parse().unwrap();
+    c.run(dep, None, true, false, &[]).await;
+    assert_eq!(c.dep(dep).await["failed_phase"], "auditing");
+    (c, env, r1, r2)
+}
+
+/// An adopted environment about to promote a new release, with history published and no
+/// manifest cached for anything.
+async fn promotion_with_history() -> (Ctx, Uuid, Uuid) {
+    let (c, env, _r1, _r2) = two_releases().await;
+    give_history(&c, env).await;
+    let r3 = c.release_of('c').await;
+    let (s, d) = c.deploy_kind(env, r3, "promote").await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    (c, env, d["id"].as_str().unwrap().parse().unwrap())
+}
+
+#[tokio::test]
+async fn a_build_whose_manifest_cannot_be_read_never_runs() {
+    let (c, env, dep) = promotion_with_history().await;
+    let views = c.views(env).await;
+    let before = c.log.all().len();
+    c.drive_with(
+        dep,
+        &Faults {
+            manifest_unreadable: true,
+            ..Faults::default()
+        },
+    )
+    .await;
+    let got = c.dep(dep).await;
+    assert_eq!(got["status"], "failed", "{got}");
+    assert_eq!(got["failed_phase"], "writing", "{got}");
+    let log = c.log.all().split_off(before);
+    assert!(!log.iter().any(|l| l.starts_with("write:")), "{log:?}");
+    assert_eq!(c.views(env).await, views);
+}
+
+#[tokio::test]
+async fn the_copy_of_a_history_table_has_the_builds_limit() {
+    let (c, _env, dep) = promotion_with_history().await;
+    let before = c.log.all().len();
+    c.run(dep, None, false, false, &[]).await;
+    assert_eq!(c.dep(dep).await["status"], "active");
+    let limits: Vec<u64> = c
+        .log
+        .all()
+        .split_off(before)
+        .iter()
+        .filter_map(|l| l.strip_prefix("limit:")?.parse().ok())
+        .collect();
+    assert_eq!(limits.len(), 2, "{limits:?}");
+    assert!(
+        limits
+            .iter()
+            .all(|s| *s > BUILD_LIMIT.as_secs() - 60 && *s <= BUILD_LIMIT.as_secs()),
+        "{limits:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_copy_stops_when_the_deployment_is_taken_from_the_worker() {
+    let (c, env, dep) = promotion_with_history().await;
+    let views = c.views(env).await;
+    let before = c.log.all().len();
+    let faults = Faults {
+        hang_copy: true,
+        ..Faults::default()
+    };
+    let steal = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        sqlx::query(
+            "UPDATE dbt.deployments SET wap = wap || '{\"claim\":\"another\"}' WHERE id = $1",
+        )
+        .bind(dep)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(c.drive_with(dep, &faults), steal)
+    })
+    .await
+    .expect("the copy went on after the deployment was lost");
+    assert_eq!(c.dep(dep).await["status"], "deploying");
+    let log = c.log.all().split_off(before);
+    assert!(log.iter().any(|l| l.starts_with("limit:")), "{log:?}");
+    assert!(!log.iter().any(|l| l.starts_with("write:")), "{log:?}");
+    assert_eq!(c.views(env).await, views);
 }

@@ -384,3 +384,22 @@ describe("Safe publish on the Jobs tab", () => {
     expect((await screen.findByTestId("job-wap-refusal", undefined, LONG)).textContent).toContain("Run the current release again");
   });
 });
+
+describe("rolling back with safe publish", () => {
+  const WARNING = "Safe publish shows that release's older tables again, without the rows added since.";
+  const rollingBack = (wap: boolean) => (s: FakeDbtServer) => {
+    s.environments.push(env({ release_id: "rel2", wap: { enabled: wap, adopted: wap } }));
+    s.releases.push(release(2), release(1));
+    s.deployments.push(deployment("dep2"));
+  };
+
+  it.each([
+    [true, 1],
+    [false, 0],
+  ])("says what data the rollback shows (safe publish %s)", async (wap, times) => {
+    open("deploy", DEPLOYER, rollingBack(wap));
+    await userEvent.click(await screen.findByRole("button", { name: "Roll back prod" }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryAllByText(WARNING, { exact: false })).toHaveLength(times);
+  });
+});

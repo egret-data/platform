@@ -14,6 +14,8 @@ use egret_dbt_api::{
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use crate::ci_guard::{wap_build_schema_name, wap_schema_name, CiSchemaGuard, CiSchemaRequest};
@@ -139,20 +141,31 @@ pub struct AuditOut {
     pub tests: Vec<AuditTest>,
 }
 
+/// What has to happen between `dbt parse` and `dbt build`: the tables that hold history are
+/// copied into the build schema.
+#[async_trait::async_trait]
+pub trait BeforeBuild: Send + Sync {
+    /// `manifest` is the build's own `manifest.json`, `selected` the unique ids the build picks
+    /// (`None`: all of them) and `limit` how long the build itself may take. On an error the
+    /// build must not run.
+    async fn run(
+        &self,
+        manifest: &[u8],
+        selected: Option<&[String]>,
+        limit: Duration,
+    ) -> Result<(), String>;
+}
+
 /// The seam to the dbt pod.
 #[async_trait::async_trait]
 pub trait WapBuilder: Send + Sync {
     /// The published schemas the build writes to (each gets a `__r<n>` twin).
     async fn schemas(&self, job: &DeployJob) -> Result<Vec<String>, String>;
-    /// `dbt build --select state:modified+ --defer …` into the `__r<n>` schemas.
-    async fn write(&self, job: &DeployJob) -> Result<BuildOut, String>;
+    /// `dbt parse`, then `before`, then `dbt build --select state:modified+ --defer …` into the
+    /// `__r<n>` schemas.
+    async fn write(&self, job: &DeployJob, before: &dyn BeforeBuild) -> Result<BuildOut, String>;
     /// The tests of the build: every node must pass.
     async fn audit(&self, job: &DeployJob) -> Result<AuditOut, String>;
-    /// The unique ids `write` will build, when it builds only part of the release; `None` when
-    /// that cannot be said beforehand (every model is then treated as built).
-    async fn selected(&self, _job: &DeployJob) -> Result<Option<Vec<String>>, String> {
-        Ok(None)
-    }
 }
 
 pub struct DeployDeps<'a> {
@@ -320,20 +333,18 @@ fn line(s: &str) -> String {
 }
 
 /// Copies the published table of every incremental model and snapshot this deployment is about to
-/// build into the build schema, so `dbt build` adds to it instead of starting empty. The source is
-/// the schema the published view points at now.
-async fn carry_history_tables(deps: &DeployDeps<'_>, j: &DeployJob) -> Result<(), String> {
-    let manifest: Option<Vec<u8>> = sqlx::query_scalar(
-        "SELECT content FROM dbt.release_manifests WHERE project_id = $1 AND release_id = $2",
-    )
-    .bind(j.project)
-    .bind(j.release)
-    .fetch_optional(deps.pool)
-    .await
-    .map_err(|e| e.to_string())?;
-    let Some(manifest) = manifest else {
-        return Ok(());
-    };
+/// build into the build schema, so `dbt build` adds to it instead of starting empty. Which models
+/// those are comes from `manifest`, the build's own; `selected` is what the build picks (`None`:
+/// everything). The source is the schema the published view points at now. All copies together
+/// may take `limit`.
+async fn carry_history_tables(
+    deps: &DeployDeps<'_>,
+    j: &DeployJob,
+    manifest: &[u8],
+    selected: Option<&[String]>,
+    limit: Duration,
+) -> Result<(), String> {
+    let deadline = Instant::now() + limit;
     let views: Value = sqlx::query_scalar(
         "SELECT COALESCE(wap->'views', '{}'::jsonb) FROM dbt.environments WHERE id = $1",
     )
@@ -348,43 +359,71 @@ async fn carry_history_tables(deps: &DeployDeps<'_>, j: &DeployJob) -> Result<()
             .and_then(Value::as_str)
             .filter(|s| *s != target_schema)
     };
-    let held: Vec<_> = crate::wap_carry::history_nodes(&manifest)?
-        .into_iter()
-        .filter(|n| !n.full_refresh)
-        .filter_map(|n| {
-            let src = published(&n.name).or_else(|| published(&n.relation))?;
-            Some((n, src.to_string()))
-        })
-        .collect();
-    if held.is_empty() {
-        return Ok(());
-    }
-    // A rerun builds everything; an ordinary deployment only what changed.
-    let selected = if j.full {
-        None
-    } else {
-        deps.builder.selected(j).await?
-    };
     let target = j.target();
-    for (node, src) in held {
-        if selected
-            .as_ref()
-            .is_some_and(|s| !s.contains(&node.unique_id))
-        {
+    for node in crate::wap_carry::history_nodes(manifest)? {
+        if node.full_refresh || selected.is_some_and(|s| !s.contains(&node.unique_id)) {
             continue;
+        }
+        let Some(src) = published(&node.name).or_else(|| published(&node.relation)) else {
+            continue;
+        };
+        let failed = |e: String| format!("could not carry {} into the build: {e}", node.relation);
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(failed("the copy timed out".into()));
         }
         crate::wap_carry::copy_table(
             deps.sql,
             &target,
             &j.catalog,
-            &src,
+            src,
             &target_schema,
             &node.relation,
+            left,
         )
         .await
-        .map_err(|e| format!("could not carry {} into the build: {e}", node.relation))?;
+        .map_err(failed)?;
     }
     Ok(())
+}
+
+/// The carry of history tables, run by the builder between `dbt parse` and `dbt build`.
+struct Carry<'m, 'a, 'b> {
+    machine: &'m Machine<'a, 'b>,
+    failed: AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl BeforeBuild for Carry<'_, '_, '_> {
+    async fn run(
+        &self,
+        manifest: &[u8],
+        selected: Option<&[String]>,
+        limit: Duration,
+    ) -> Result<(), String> {
+        let m = self.machine;
+        // A copy can run for hours: stop it (and its statement) once the deployment is no longer
+        // this worker's, because it was ended or taken over.
+        let lost = async {
+            let every = m.deps.beat.min(Duration::from_secs(5));
+            loop {
+                tokio::time::sleep(every).await;
+                if matches!(m.owned().await, Ok(false)) {
+                    break;
+                }
+            }
+        };
+        let out = tokio::select! {
+            out = carry_history_tables(m.deps, &m.job, manifest, selected, limit) => out,
+            () = lost => Err("the deployment was taken from this worker".into()),
+        };
+        self.failed.store(out.is_err(), Ordering::Relaxed);
+        out?;
+        match m.owned().await {
+            Ok(true) => Ok(()),
+            _ => Err("the deployment was taken from this worker".into()),
+        }
+    }
 }
 
 impl<'a, 'b> Machine<'a, 'b> {
@@ -471,15 +510,21 @@ impl<'a, 'b> Machine<'a, 'b> {
             full: kind == "redeploy",
         };
         // `<schema>__r<n>` may be what readers see: adoption moves the live tables there, and a
-        // release promoted again was built there before. Such a build gets a schema of its own.
+        // release deployed before may have built there. Such a build gets a schema of its own.
         if job.build.is_none() && !job.rollback && phase.as_deref() != Some("publishing") {
             let taken: bool = !job.adopted
                 || sqlx::query_scalar(
+                    // An earlier deployment that failed published nothing, so it is in no
+                    // ledger row, and its tables are still in the schema it named.
                     "SELECT EXISTS (SELECT 1 FROM dbt.release_schema_refs \
-                      WHERE environment_id = $1 AND release_id = $2)",
+                      WHERE environment_id = $1 AND release_id = $2) \
+                     OR EXISTS (SELECT 1 FROM dbt.deployments \
+                      WHERE environment_id = $1 AND release_id = $2 AND id <> $3 \
+                        AND wap ?| array['schemas', 'abandoned'])",
                 )
                 .bind(environment)
                 .bind(release)
+                .bind(deployment)
                 .fetch_one(deps.pool)
                 .await?;
             if taken {
@@ -849,16 +894,21 @@ impl<'a, 'b> Machine<'a, 'b> {
             .await?;
         }
         self.event("write_started", None).await?;
-        if let Err(e) = carry_history_tables(d, j).await {
-            return Ok(Err(Stop {
-                kind: Some("copy_failed"),
-                ..Stop::new("writing", "build_failed", e)
-            }));
-        }
-        self.alive().await?;
-        let built = match d.builder.write(j).await {
+        let carry = Carry {
+            machine: self,
+            failed: AtomicBool::new(false),
+        };
+        let built = match d.builder.write(j, &carry).await {
             Ok(b) => b,
-            Err(e) => return Ok(Err(stop("writing", "build_failed", e))),
+            Err(e) => {
+                return Ok(Err(Stop {
+                    kind: carry
+                        .failed
+                        .load(Ordering::Relaxed)
+                        .then_some("copy_failed"),
+                    ..Stop::new("writing", "build_failed", e)
+                }))
+            }
         };
         self.alive().await?;
         sqlx::query(

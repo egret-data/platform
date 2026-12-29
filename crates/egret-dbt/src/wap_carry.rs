@@ -7,6 +7,7 @@
 //! that fails the deployment by name, before anything is built.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -109,7 +110,8 @@ async fn properties(
 
 /// Copies `catalog.from.table` into `catalog.to.table`. `to` is a build schema no view points at:
 /// a table left there by an interrupted attempt is replaced. A source that is a view (the model
-/// was not materialized like this before) is not copied and `false` is returned.
+/// was not materialized like this before) is not copied and `false` is returned. The rows may take
+/// up to `limit` to copy.
 pub async fn copy_table(
     sql: &dyn WapSql,
     t: &WapTarget,
@@ -117,6 +119,7 @@ pub async fn copy_table(
     from: &str,
     to: &str,
     table: &str,
+    limit: Duration,
 ) -> Result<bool, String> {
     let name = |s: &str| ident(s).map(str::to_string).map_err(|e| e.to_string());
     let (catalog, from, to, table) = (name(catalog)?, name(from)?, name(to)?, name(table)?);
@@ -180,8 +183,12 @@ pub async fn copy_table(
             differ.join(", ")
         ));
     }
-    sql.execute(t, &format!("INSERT INTO {target} SELECT * FROM {source}"))
-        .await?;
+    sql.execute_within(
+        t,
+        &format!("INSERT INTO {target} SELECT * FROM {source}"),
+        limit,
+    )
+    .await?;
     Ok(true)
 }
 
@@ -295,7 +302,16 @@ mod tests {
         };
         let tables = std::env::var("EGRET_TRINO_TABLES").expect("EGRET_TRINO_TABLES");
         for table in tables.split(',') {
-            let copied = copy_table(&sql, &t, "iceberg", "mart__r1", "mart__r2", table).await;
+            let copied = copy_table(
+                &sql,
+                &t,
+                "iceberg",
+                "mart__r1",
+                "mart__r2",
+                table,
+                Duration::from_secs(600),
+            )
+            .await;
             assert_eq!(copied, Ok(true), "{table}");
         }
     }
