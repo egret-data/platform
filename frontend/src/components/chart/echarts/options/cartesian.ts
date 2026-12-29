@@ -84,6 +84,8 @@ export interface CartesianBuildConfig {
    * happened to return, which is exactly the defect PR #394 fixed. See `sortCategories`.
    */
   preserveCategoryOrder?: boolean;
+  /** The rows come as typed cells: their order is the axis order, numbers and dates too. */
+  keepRowOrder?: boolean;
   /**
    * The same bargain as `preserveCategoryOrder`, for the BANDS a breakout draws — and a narrower
    * question than the one above, deliberately, because the two are not the same question.
@@ -1108,7 +1110,8 @@ const distinct = (vals: unknown[]) => {
  * different route, and one shared function is what stops the two drifting apart — the box plot's
  * categories must sort exactly as a bar chart's do, including the temporal and numeric branches.
  */
-export function sortCategories(cats: unknown[], type: string, preserve?: boolean): unknown[] {
+export function sortCategories(cats: unknown[], type: string, preserve?: boolean, asGiven?: boolean): unknown[] {
+  if (asGiven) return cats;
   if (isTemporalType(type)) return [...cats].sort(byDerivedKey((v) => Date.parse(String(v))));
   if (isNumericType(type)) return [...cats].sort(byDerivedKey(Number));
   if (preserve) return cats;
@@ -1814,7 +1817,7 @@ export function buildCartesianOption(
   const xType = columns[xi].type;
   const xrows = rows.filter((r) => r[xi] != null);
   const catKey = (v: unknown) => String(v);
-  let categories = sortCategories(distinct(xrows.map((r) => r[xi])), xType, cfg.preserveCategoryOrder);
+  let categories = sortCategories(distinct(xrows.map((r) => r[xi])), xType, cfg.preserveCategoryOrder, cfg.keepRowOrder);
 
 
   // Breakout: one ECharts series per distinct series value (first y-metric only).

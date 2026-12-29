@@ -120,6 +120,7 @@ import { chartFrame } from "@/components/sheets/objects/chart/chartKeys";
 import type { ChartObjectDoc } from "@/components/sheets/objects/chart/chartOps";
 import type { ChartSelect } from "@/components/sheets/objects/chart/useChartHost";
 import { chartAnchor, chartFrom, insertChartObject, withChartSheet } from "@/components/sheets/objects/chart/insertChart";
+import { rangeStartParams } from "@/components/sheets/viz/rangeChart";
 import { BackToSheetDialog } from "@/components/sheets/objects/chart/BackToSheetDialog";
 import { RANGE_REST_MS, refreshRangeCharts } from "@/components/sheets/objects/chart/RangeCharts";
 import { ChartSheetPane } from "@/components/sheets/objects/chart/ChartSheetPane";
@@ -1350,17 +1351,19 @@ function Workbench({
   const placeChart = async () => {
     if (chartChoice.source === null) return;
     const { source: from, beside } = chartChoice;
+    // A range starts with its X and Y picked, in the same step as the chart, so one Undo takes both.
+    const start = rangeStartParams(from, (r, c) => sheetSource.current?.peek(r, c));
     if (filled !== null) {
-      const made = withChartSheet(editor.docNow(), from);
+      const made = withChartSheet(editor.docNow(), from, start);
       objectMade.current = made.chart.id;
       setChartMade(m => ({ id: made.chart.id, seq: (m?.seq ?? 0) + 1 }));
-      edit(c => ({ ...c, doc: withChartSheet(c.doc, from).doc }), { now: true });
+      edit(c => ({ ...c, doc: withChartSheet(c.doc, from, start).doc }), { now: true });
       return;
     }
     setTabNotice(null);
     const cells = sheetSource.current;
     const at = chartAnchor(beside, { rows: cells?.rowCount() ?? 1000, cols: cells?.colCount() ?? 26 });
-    const reply = await insertChart(activeKey, JSON.stringify([activeKey, from, at]), doc => insertChartObject(doc, activeKey, from, at));
+    const reply = await insertChart(activeKey, JSON.stringify([activeKey, from, at]), doc => insertChartObject(doc, activeKey, from, at, start));
     if ("refusal" in reply) return setTabNotice(reply.refusal);
     objectMade.current = reply.id;
     setChartMade(m => ({ id: reply.id, seq: (m?.seq ?? 0) + 1 }));
