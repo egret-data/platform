@@ -272,6 +272,16 @@ async fn seed_roles(db: &Db) {
             "dbt_d_blind".into(),
             vec!["dbt:read", "dbt:cr:read", "dbt:cr:create"],
         ),
+        // Slice A10 (planning): read, write, and write without `dbt:cr:read`.
+        ("dbt_plan_reader".into(), vec!["dbt:read", "dbt:plan:read"]),
+        (
+            "dbt_plan_writer".into(),
+            vec!["dbt:read", "dbt:plan:read", "dbt:plan:write", "dbt:cr:read"],
+        ),
+        (
+            "dbt_plan_writer_nocr".into(),
+            vec!["dbt:read", "dbt:plan:read", "dbt:plan:write"],
+        ),
     ];
     // R1.5 PR3: may validate a pipeline file, with and without the right to run queries.
     roles.push(("dbt_dev_noquery".into(), vec!["dbt:read", "dbt:develop"]));

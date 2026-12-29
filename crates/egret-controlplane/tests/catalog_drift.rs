@@ -106,6 +106,9 @@ const EXTRA_FILES: &[&str] = &[
     // `dbt:design:read`, `dbt:design:write` and `dbt:design:approve` (data designs): the same
     // `need_to(...)` helper, in the design routes.
     "../egret-dbt/src/design_api.rs",
+    // `dbt:plan:read` and `dbt:plan:write` (slice A10): the same `need_to(...)` helper, in
+    // the planning module's gates.
+    "../egret-dbt/src/planning/mod.rs",
     // `app:read` (run mode) and `app:write` (edit mode) are gated on the Data
     // Apps query gateway via `authz::require` with the `APP_READ`/`APP_WRITE`
     // consts. The caller holds an app-session bearer token, not a

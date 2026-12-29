@@ -327,8 +327,9 @@ mod tests {
             // `dbt:design:approve`): feature permissions like `dbt:manage`, so typed-EP, not
             // object grants + the four Egret Sheets S1 keys (`sheet:read`, `sheet:write`,
             // `sheet:manage` are object grants on `sheet`, `sheet:export` is typed) + the S5
-            // `sheet:comment` (typed: commenting never implies read).
-            101,
+            // `sheet:comment` (typed: commenting never implies read) + the two slice A10
+            // planning keys (`dbt:plan:read`, `dbt:plan:write`; typed, feature permissions).
+            103,
             "rbac::PERMISSIONS changed — classify() must be reviewed"
         );
     }

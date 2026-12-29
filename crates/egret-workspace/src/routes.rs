@@ -179,6 +179,8 @@ pub const PAGE_PERMISSIONS: &[&str] = &[
     "dbt:design:read",
     "dbt:design:write",
     "dbt:design:approve",
+    "dbt:plan:read",
+    "dbt:plan:write",
     "pipeline:manage",
     "pipeline:backfill",
     "alert:manage",
