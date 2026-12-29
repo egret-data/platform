@@ -1165,9 +1165,14 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         if (object !== null && event.target.closest("[data-object-id]") === null) onCells?.();
       }}
       onKeyDown={event => {
-        if (!(event.target instanceof Element) || event.target.closest("[data-object-id]") === null || overlayOpen()) return;
+        if (!(event.target instanceof Element) || overlayOpen()) return;
         const id = match(browserKey(event), "grid", isMacPlatform());
+        const objectTarget = event.target.closest("[data-object-id]") !== null;
+        // Glide moves focus to the focused cell's accessibility <td> inside the canvas after a commit; the canvas's own
+        // keydown never sees those keys, so undo/redo are taken here when the target is not the canvas itself.
+        const cellTarget = event.target.tagName === "TD" && event.target.closest("canvas") !== null;
         if (id !== "edit.undo" && id !== "edit.redo") return;
+        if (!objectTarget && !cellTarget) return;
         event.preventDefault();
         if (id === "edit.undo") undo();
         else redo();

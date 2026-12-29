@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "@/api/client";
 import { sheetsOpenTab, sheetsReadCells } from "@/api/generated/sheets/sheets";
 import type { ExportFormat, ObjectHeader, SheetObject, SheetSnapshot, TabWarning } from "@/api/generated/model";
@@ -27,9 +27,9 @@ import { usePivotHost, type PivotDrill, type PivotHostOptions } from "../../obje
 import { RangeCharts } from "../../objects/chart/RangeCharts";
 import { useExtractHost, useExtractLinks } from "../../extract/useExtractHost";
 import { useSheetOps, type SheetOps, type UseSheetOpsOptions } from "./useSheetOps";
+import { CoeditBanner } from "../../coedit/CoeditBanner";
 import type { CoeditMode } from "../../coedit/useCoedit";
 
-const CoeditBanner = lazy(() => import("../../coedit/CoeditBanner").then(m => ({ default: m.CoeditBanner })));
 
 export interface SheetTabPaneProps {
   ws: string;
@@ -283,11 +283,7 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
   const links = useExtractLinks(opened.snapshot);
   const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onObjects, onExtracts: links.set, onConflict, reloadWorkbook, refreshRev, exclusive, gate, user, layoutRev, tabNames: tabNamesNow, tabKeys: tabKeysNow, onReload: onReopen, onReply, onDocStep, steps, coedit });
   const { ask, canUndo, canRedo, undo, redo, idle, settled, recordDocStep, reopen, readOnly } = ops;
-  const coeditBanner = coedit?.enabled === true ? (
-    <Suspense fallback={null}>
-      <CoeditBanner ops={ops} />
-    </Suspense>
-  ) : undefined;
+  const coeditBanner = coedit?.enabled === true ? <CoeditBanner ops={ops} /> : undefined;
   const canWriteNow = canWrite && readOnly == null;
   // After the ops hook's own effects, so its next request already has the new session when the re-open is reported done.
   const shown = useRef(opened);
