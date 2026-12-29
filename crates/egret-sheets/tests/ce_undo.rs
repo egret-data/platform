@@ -931,3 +931,135 @@ async fn a_cut_another_person_took_back_does_not_protect() {
     assert_eq!(dropped(&v), [], "{v}");
     assert_eq!(b.cells().await, texts(&[]));
 }
+
+// ── at random ───────────────────────────────────────────────────────────────
+
+/// A merge of all of the block.
+fn merge(r0: u32, c0: u32, r1: u32, c1: u32) -> Value {
+    json!({ "op": "merge", "range": area(r0, c0, r1, c1), "mode": "all" })
+}
+
+/// A fixed run of numbers for a seed.
+struct Lcg(u64);
+impl Lcg {
+    fn n(&mut self, n: u64) -> u32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((self.0 >> 33) % n) as u32
+    }
+}
+
+fn random_op(g: &mut Lcg, merges: bool, text: &mut impl FnMut() -> String) -> Value {
+    let (r, c) = (g.n(6), g.n(4));
+    let (h, w) = (g.n(3), g.n(2));
+    match g.n(if merges { 12 } else { 10 }) {
+        0 | 1 => put(r, c, &text()),
+        2 => json!({ "op": "set_range", "r": r, "c": c,
+                     "inputs": [[text(), text()], [text(), text()]] }),
+        3 => json!({ "op": "set_all", "range": area(r, c, r + h, c + w), "input": text() }),
+        4 => json!({ "op": "clear", "range": area(r, c, r + h, c + w), "what": "contents" }),
+        5 => lines("insert_rows", r, 1 + h),
+        6 => lines("delete_rows", r, 1 + w),
+        7 => lines("insert_cols", c, 1),
+        8 => lines("delete_cols", c, 1),
+        9 => json!({ "op": "move", "src": { "tab": "s1", "range": area(r, c, r + w, c + w) },
+                     "dst": { "r": g.n(6), "c": g.n(4) } }),
+        10 => merge(r, c, r + w, c + 1),
+        _ => json!({ "op": "unmerge", "range": area(r, c, r + h, c + 1) }),
+    }
+}
+
+fn count_of(cells: &BTreeMap<(u64, u64), String>, mine: char) -> BTreeMap<String, usize> {
+    let mut out = BTreeMap::new();
+    for t in cells.values().filter(|t| t.starts_with(mine)) {
+        *out.entry(t.clone()).or_insert(0) += 1;
+    }
+    out
+}
+
+/// Two people write, undo and redo on current and old revs, then the first takes back all of
+/// theirs: no text of the second may be gone, or be there less often. The seeds are fixed; those
+/// named lost text before.
+async fn undo_all_keeps_the_others_text(seeds: &[u64], merges: bool) {
+    for &seed in seeds {
+        let mut g = Lcg(seed.wrapping_mul(2654435761) + 7);
+        let b = Bench::new().await;
+        let who = [b.writer(), b.writer_as(&b.f.editor_tok)];
+        let mut stacks: [Vec<Value>; 2] = [Vec::new(), Vec::new()];
+        let mut redos: [Vec<Value>; 2] = [Vec::new(), Vec::new()];
+        let (mut head, mut seen) = (1i64, [1i64, 1]);
+        let mut trail = Vec::new();
+        let mut n = 0;
+        for _ in 0..24 {
+            let i = g.n(2) as usize;
+            let kind = g.n(10);
+            let (s, v, sent) = if kind == 0 && !stacks[i].is_empty() {
+                let of = stacks[i].pop().unwrap();
+                let (s, v) = who[i]
+                    .try_undo(of["rev"].as_i64().unwrap(), &of["inverse"])
+                    .await;
+                if s == 200 {
+                    redos[i].push(v.clone());
+                }
+                (s, v, format!("undo of {}", of["rev"]))
+            } else if kind == 1 && !redos[i].is_empty() {
+                let of = redos[i].pop().unwrap();
+                let (s, v) = who[i]
+                    .try_undo(of["rev"].as_i64().unwrap(), &of["inverse"])
+                    .await;
+                if s == 200 {
+                    stacks[i].push(v.clone());
+                }
+                (s, v, format!("redo of {}", of["rev"]))
+            } else {
+                let p = if i == 0 { 'a' } else { 'b' };
+                let mut text = || {
+                    n += 1;
+                    format!("{p}{n}")
+                };
+                let op = random_op(&mut g, merges, &mut text);
+                let base = if g.n(3) == 0 { seen[i] } else { head };
+                let (s, v) = who[i].write(base, json!([op])).await;
+                if s == 200 && v["inverse"].as_array().is_some_and(|x| !x.is_empty()) {
+                    stacks[i].push(v.clone());
+                    redos[i].clear();
+                }
+                (s, v, format!("base {base} {op}"))
+            };
+            assert!(s < 500, "seed {seed}: {s} {v} {sent} {trail:#?}");
+            if s == 200 {
+                head = head.max(v["rev"].as_i64().unwrap_or(head));
+                seen[i] = head;
+            }
+            trail.push(format!("{i} {sent} -> {s} rev {}", v["rev"]));
+        }
+        let before = count_of(&b.cells().await, 'b');
+        while let Some(of) = stacks[0].pop() {
+            let (s, v) = who[0]
+                .try_undo(of["rev"].as_i64().unwrap(), &of["inverse"])
+                .await;
+            assert!(s < 500, "seed {seed}: {s} {v} {trail:#?}");
+            trail.push(format!("0 undo all, of {} -> {s}", of["rev"]));
+            let after = count_of(&b.cells().await, 'b');
+            let kept = |(t, n): (&String, &usize)| after.get(t).is_some_and(|m| m >= n);
+            assert!(
+                before.iter().all(kept),
+                "seed {seed}: {before:?} became {after:?}\n{trail:#?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn undo_of_all_keeps_the_others_text_past_moves() {
+    let seeds = [238, 523, 564, 670, 0, 1, 2, 3, 4, 5, 6, 7];
+    undo_all_keeps_the_others_text(&seeds, false).await;
+}
+
+#[tokio::test]
+async fn undo_of_all_keeps_the_others_text_past_moves_and_merges() {
+    let seeds = [105, 200, 327, 352, 548, 8, 9, 10, 11, 12, 13, 14];
+    undo_all_keeps_the_others_text(&seeds, true).await;
+}
