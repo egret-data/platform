@@ -38,6 +38,8 @@ export interface SheetOpsProblem {
   code?: string;
   /** Every batch not applied, in order: the failed one and the ones queued behind it. */
   unsent: CellOp[][];
+  /** The revision the first unsent batch was typed on; zero or absent when the screen did not know it. */
+  baseRev?: number;
   /** The request for the first of them got no answer (the network or the server failed): the server may have applied it. */
   uncertain?: boolean;
 }
@@ -93,7 +95,7 @@ export interface UseSheetOpsOptions {
 }
 
 /** `epoch`: the layout the batch was made on (see `SheetOps.layoutEpoch`). */
-type Batch = ({ kind: "edit"; ops: CellOp[]; ask?: Ask } | { kind: "undo" } | { kind: "redo" }) & { epoch: number };
+type Batch = ({ kind: "edit"; ops: CellOp[]; ask?: Ask } | { kind: "undo" } | { kind: "redo" }) & { epoch: number; baseRev: number };
 
 /** A batch whose asker waits for the answer: it is told of a refusal, and holds what to send again itself. */
 interface Ask {
@@ -129,8 +131,8 @@ export interface SheetOps {
   /** The key of the sheet these are the ops of. */
   tab: string;
   /** Sends one batch as one request and one undo step (a paste or fill is one batch). Refused while a problem stands. */
-  /** `writeId`: only for text the one-editor queue sent already and got no success for. */
-  submit: (ops: CellOp[], writeId?: string) => Promise<void>;
+  /** `writeId` and `typedRev`: only for text the one-editor queue sent already and got no success for. */
+  submit: (ops: CellOp[], writeId?: string, typedRev?: number) => Promise<void>;
   /**
    * Sends one extract op (G6) by itself, after the edits before it. It is one undo step. A refusal is thrown to the caller, who tells the
    * person: the op is never queued, kept in this browser or sent again, because it reads the table anew each time.
@@ -293,6 +295,10 @@ function canHandOver(problem: SheetOpsProblem): boolean {
   // Not an answer about the text itself: none at all, a version that moved, or another's control.
   const unanswered = problem.uncertain === true || problem.code === "version_conflict" || problem.code === "edit_locked";
   return unanswered && problem.unsent.length > 0 && problem.unsent.every(ops => ops.every(op => holdsText(op) || op.op === "clear"));
+}
+
+function knownRev(rev: number | undefined): rev is number {
+  return typeof rev === "number" && Number.isFinite(rev) && rev > 0;
 }
 
 /**
@@ -595,6 +601,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
 
   const fail = useCallback((error: unknown) => {
     const { source } = optionsRef.current;
+    const failedBase = queue.current[0]?.baseRev ?? baseRef.current;
     const unsent = waiting();
     refuseAsks(new NotSent());
     queue.current = [];
@@ -620,6 +627,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
       message: lease !== null ? (lease === "edit_lost" ? TEXT.lost : ((optionsRef.current.gate ?? OPEN_GATE).refusal() ?? "Someone else is editing this workbook.")) : (pasteProblemText(error instanceof ApiError && unsent[0]?.some(op => op.op === "set_range" && op.from_data_tab != null) === true ? error.code : undefined) ?? sheetOpsErrorText(error, "The change did not save.")),
       code: error instanceof ApiError ? error.code : undefined,
       unsent,
+      baseRev: failedBase,
       uncertain: !(error instanceof ApiError && error.status < 500),
     };
     // What was not answered stays in this tab's storage: a reload, a sign-in again or a tab that lost control finds it there.
@@ -960,7 +968,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
       optionsRef.current.source.setPending(ops.flatMap(cellsOf));
       carry.current = null;
       if (queue.current.length === 0) baseRef.current = typedOn();
-      queue.current.push({ kind: "edit", ops, epoch: epoch.current });
+      queue.current.push({ kind: "edit", ops, epoch: epoch.current, baseRev: baseRef.current });
       countPending();
       keep(waiting(), baseRef.current);
       await pump();
@@ -980,7 +988,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
         setProblem(null);
         carry.current = null;
         if (queue.current.length === 0) baseRef.current = typedOn();
-        queue.current.push({ kind: "edit", ops: [], ask: { make, addressed, resolve, reject }, epoch: epoch.current });
+        queue.current.push({ kind: "edit", ops: [], ask: { make, addressed, resolve, reject }, epoch: epoch.current, baseRev: baseRef.current });
         countPending();
         void pump();
       }),
@@ -993,7 +1001,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
       const now = unanswered();
       if (kind === "undo" ? now.changes + now.steps === 0 : !canRedoStep(steps.current)) return;
       if (queue.current.length === 0) baseRef.current = typedOn();
-      queue.current.push({ kind, epoch: epoch.current });
+      queue.current.push({ kind, epoch: epoch.current, baseRev: baseRef.current });
       countPending();
       keep(waiting(), baseRef.current);
       await pump();
@@ -1161,8 +1169,11 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
       if (!canHandOver(failed)) return;
       problemRef.current = null;
       setProblem(null);
-      for (const ops of failed.unsent) void handOver?.(ops, writeIdFor(ops)).catch(() => undefined);
-      keep([], baseRef.current);
+      const failedBase = failed.baseRev ?? baseRef.current;
+      if (knownRev(failedBase)) {
+        for (const ops of failed.unsent) void handOver?.(ops, writeIdFor(ops), failedBase).catch(() => undefined);
+        keep([], failedBase);
+      } else list(failed.unsent, failedBase, failed.uncertain === true);
       countPending();
       return;
     }
@@ -1171,15 +1182,23 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     optionsRef.current.source.clearPending();
     for (const batch of works) {
       if (batch.kind !== "edit") continue;
+      const typedBase = batch.baseRev ?? baseRef.current;
       if (batch.ask !== undefined) {
         const ask = batch.ask;
-        if (batch.ops.length > 0) void handOver?.(batch.ops, writeIdFor(batch.ops)).then(ask.resolve, ask.reject);
-        else if (coeditAsk !== undefined) void coeditAsk(ask.make).then(ask.resolve, ask.reject);
-      } else if (batch.ops.length > 0) void handOver?.(batch.ops, writeIdFor(batch.ops)).catch(() => undefined);
+        if (batch.ops.length > 0 && knownRev(typedBase)) void handOver?.(batch.ops, writeIdFor(batch.ops), typedBase).then(ask.resolve, ask.reject);
+        else if (batch.ops.length === 0 && coeditAsk !== undefined) void coeditAsk(ask.make).then(ask.resolve, ask.reject);
+        else if (batch.ops.length > 0) {
+          list([batch.ops], typedBase, false);
+          ask.resolve();
+        }
+      } else if (batch.ops.length > 0) {
+        if (knownRev(typedBase)) void handOver?.(batch.ops, writeIdFor(batch.ops), typedBase).catch(() => undefined);
+        else list([batch.ops], typedBase, false);
+      }
     }
     keep([], baseRef.current);
     countPending();
-  }, [coeditOps, coeditAsk, handOver, problem, pending, keep, countPending]);
+  }, [coeditOps, coeditAsk, handOver, problem, pending, keep, list, countPending]);
   if (coeditOps !== null && !early) return coeditOps;
 
   const own = {
