@@ -6,7 +6,7 @@ import { SheetOpsBanner } from "../grid/sheet/SheetOpsBanner";
 import { useSheetOps } from "../grid/sheet/useSheetOps";
 
 export interface FillTablePaneProps
-  extends Pick<SheetTabPaneProps, "ws" | "workbookId" | "tab" | "currentRev" | "onRev" | "onObjects" | "onConflict" | "reloadWorkbook" | "refreshRev" | "exclusive" | "gate" | "user" | "layoutRev" | "onDocStep" | "onOps" | "steps" | "tabNames" | "tabKeys"> {
+  extends Pick<SheetTabPaneProps, "ws" | "workbookId" | "tab" | "currentRev" | "onRev" | "onObjects" | "onConflict" | "reloadWorkbook" | "refreshRev" | "exclusive" | "gate" | "user" | "layoutRev" | "onDocStep" | "onOps" | "steps" | "tabNames" | "tabKeys" | "coedit"> {
   /** The workbook moved under the table: its rows are to be read again. */
   onReload: () => void;
 }

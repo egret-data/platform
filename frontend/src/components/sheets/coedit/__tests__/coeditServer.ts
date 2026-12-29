@@ -69,7 +69,7 @@ function coveredBy(op: Record<string, unknown>): number {
 export interface MockDropped {
   index: number;
   cells: number;
-  reason: "deleted";
+  reason: "deleted" | "changed_by_other";
   by?: MockPerson;
 }
 
@@ -233,7 +233,7 @@ export class CoeditMockServer {
       this.nextError = null;
       if (over !== null) return over;
     }
-    const reply = this.applyInternal(req.tab, client, req.body.ops, baseRev);
+    const reply = this.applyInternal(req.tab, client, req.body.ops, baseRev, undefined, req.body.undo === true);
     this.answers.set(answerKey, reply);
     if (this.loseNextAnswer !== null) {
       const lose = this.loseNextAnswer;
@@ -254,7 +254,7 @@ export class CoeditMockServer {
   }
 
   /** Applies a write with the person of `client`, answering its steps and event. */
-  applyInternal(tab: string, client: string, ops: Record<string, unknown>[], baseRev: number, author?: MockPerson): Record<string, unknown> {
+  applyInternal(tab: string, client: string, ops: Record<string, unknown>[], baseRev: number, author?: MockPerson, undo = false): Record<string, unknown> {
     const who = author ?? this.authorOf(client);
     const t = this.tab(tab);
     const steps: MockWireStep[] = [];
@@ -266,23 +266,58 @@ export class CoeditMockServer {
 
     const dropped: MockDropped[] = [];
     const carried: Record<string, unknown>[] = [];
+    const origin: number[] = [];
+    const keptByOther = new Map<string, { index: number; cells: number; by: MockPerson }>();
+    /** Another client's write to this cell after base_rev: an undo leaves it and names its author. */
+    const protectedBy = (tabKey: string, r: number, c: number): MockPerson | null => {
+      let keep: MockPerson | null = null;
+      for (const entry of this.log) {
+        if (entry.seq <= baseRev || entry.client === client) continue;
+        for (const step of entry.steps) {
+          if (step.step !== "cells") continue;
+          const stepTab = typeof step.tab === "string" ? step.tab : tab;
+          if (stepTab !== tabKey) continue;
+          const ranges = step.ranges as MockRange[] | undefined;
+          if (ranges?.some(rg => r >= rg.r0 && r <= rg.r1 && c >= rg.c0 && c <= rg.c1)) keep = entry.author;
+        }
+      }
+      return keep;
+    };
+    const dropOther = (index: number, by: MockPerson): void => {
+      const at = `${index}\u0000${by.id}`;
+      const held = keptByOther.get(at);
+      if (held === undefined) keptByOther.set(at, { index, cells: 1, by });
+      else held.cells += 1;
+    };
     ops.forEach((raw, index) => {
       // Rebase cells and ranges through the steps of the writes after base_rev.
       if (typeof raw.tab === "string" && raw.tab !== tab) {
         carried.push({ ...raw });
+        origin.push(index);
         return;
       }
       const moved = rebaseOp(raw, later);
       if (moved.lost > 0) dropped.push({ index, cells: moved.lost, reason: "deleted" });
       if (JSON.stringify(moved.ops) !== JSON.stringify([raw])) rebased = true;
-      carried.push(...moved.ops);
+      for (const op of moved.ops) {
+        carried.push(op);
+        origin.push(index);
+      }
     });
 
-    for (const op of carried) {
+    for (const [at, op] of carried.entries()) {
+      const opIndex = origin[at] ?? 0;
       if (op.op === "set") {
         const r = Number(op.r);
         const c = Number(op.c);
         const input = String(op.input ?? "");
+        if (undo) {
+          const by = protectedBy(tab, r, c);
+          if (by !== null) {
+            dropOther(opIndex, by);
+            continue;
+          }
+        }
         const old = t.cells.get(key(r, c));
         inverse.push(old === undefined ? { op: "set", r, c, input: "" } : { op: "set", r, c, input: old.i ?? "" });
         if (input === "") t.cells.delete(key(r, c));
@@ -298,6 +333,13 @@ export class CoeditMockServer {
           row.forEach((input, j) => {
             const r = r0 + i;
             const c = c0 + j;
+            if (undo) {
+              const by = protectedBy(tab, r, c);
+              if (by !== null) {
+                dropOther(opIndex, by);
+                return;
+              }
+            }
             const old = t.cells.get(key(r, c));
             inverse.push(old === undefined ? { op: "set", r, c, input: "" } : { op: "set", r, c, input: old.i ?? "" });
             if (input === "") t.cells.delete(key(r, c));
@@ -313,6 +355,13 @@ export class CoeditMockServer {
         const ranges: MockRange[] = [];
         for (let r = range.r0; r <= range.r1; r++) {
           for (let c = range.c0; c <= range.c1; c++) {
+            if (undo) {
+              const by = protectedBy(tab, r, c);
+              if (by !== null) {
+                dropOther(opIndex, by);
+                continue;
+              }
+            }
             const old = t.cells.get(key(r, c));
             inverse.push(old === undefined ? { op: "set", r, c, input: "" } : { op: "set", r, c, input: old.i ?? "" });
             if (input === "") t.cells.delete(key(r, c));
@@ -326,6 +375,13 @@ export class CoeditMockServer {
         const range = op.range as MockRange;
         for (let r = range.r0; r <= range.r1; r++) {
           for (let c = range.c0; c <= range.c1; c++) {
+            if (undo) {
+              const by = protectedBy(tab, r, c);
+              if (by !== null) {
+                dropOther(opIndex, by);
+                continue;
+              }
+            }
             const old = t.cells.get(key(r, c));
             if (old === undefined) continue;
             inverse.push({ op: "set", r, c, input: old.i ?? "" });
@@ -370,6 +426,7 @@ export class CoeditMockServer {
         steps.push({ step: "lines", tab, axis: "cols", at, count, insert });
       }
     }
+    for (const keep of keptByOther.values()) dropped.push({ index: keep.index, cells: keep.cells, reason: "changed_by_other", by: keep.by });
     for (const op of carried) if (op.op === "move") this.applyMove(tab, op, steps, touched);
     for (const k of touched) {
       const cell = t.cells.get(k);

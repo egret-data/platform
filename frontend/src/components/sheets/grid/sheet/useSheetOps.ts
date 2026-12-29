@@ -187,6 +187,10 @@ export interface SheetOps {
   dismissRefusal?: () => void;
   /** Edited together: a short message for the status bar or the top of the grid (`Lan changed C4`, dropped cells). */
   notice?: string | null;
+  /** Edited together: the co-edit banner replaces the one-editor banner. */
+  coedit?: boolean;
+  /** Edited together: the sheet is read-only while this sentence stands. */
+  readOnly?: string | null;
   /** Edited together: a cell of mine another person changed, to flash in their colour. */
   flash?: { tab: string; r: number; c: number; color: number; who: string } | null;
   dismissNotice?: () => void;

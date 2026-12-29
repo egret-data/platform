@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkbookDoc } from "@/api/generated/model";
 import type { CellOp } from "../grid/sheet/types";
-import { UNSENT_MAX_BYTES, clearAllUnsent, clearUnsent, clearUnsentExcept, loadUnsent, saveUnsent, type Unsent } from "./unsentStore";
+import { UNSENT_MAX_BYTES, clearAllUnsent, clearUnsent, clearUnsentExcept, listCoeditUnsentTabs, loadUnsent, saveCoeditUnsent, saveUnsent, type Unsent } from "./unsentStore";
 
 const U1 = "11111111-1111-4111-8111-111111111111";
 const U2 = "22222222-2222-4222-8222-222222222222";
@@ -154,6 +154,17 @@ describe("clearUnsent", () => {
     expect(loadUnsent(U1, WB2)).toBeNull();
     expect(loadUnsent(U2, WB)).not.toBeNull();
     expect(sessionStorage.getItem("other-app")).toBe("keep");
+  });
+});
+
+describe("listCoeditUnsentTabs", () => {
+  it("lists the tabs of this user and workbook with a stored copy only", () => {
+    const write = (input: string, writeId: string) => ({ writes: [{ ops: [set(0, 0, input)], baseRev: 1, writeId }] });
+    saveCoeditUnsent(U1, WB, "s1", write("a", "w1"));
+    saveCoeditUnsent(U1, WB, "s2", { writes: [], kept: { ops: [set(0, 0, "b")], why: null } });
+    saveCoeditUnsent(U1, WB2, "s3", write("c", "w3"));
+    saveCoeditUnsent(U2, WB, "s4", write("d", "w4"));
+    expect(listCoeditUnsentTabs(U1, WB).sort()).toEqual(["s1", "s2"]);
   });
 });
 

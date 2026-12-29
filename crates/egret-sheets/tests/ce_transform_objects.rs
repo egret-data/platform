@@ -1163,6 +1163,25 @@ fn an_extract_is_reviewed_again() {
         check(extract_op("t1", (3, 0)), &log),
         Ok(extract_op("t1", (3, 0)))
     );
+    // Cells moved onto the target (from another sheet or within it): review changed.
+    let log = vec![entry(
+        6,
+        Some(lan()),
+        vec![moved("s2", rng(0, 0, 0, 0), "s1", addr(3, 0))],
+    )];
+    assert!(matches!(
+        check(extract_op("t1", (3, 0)), &log),
+        Err(Rejected::ExtractReviewChanged { by: Some(ref p), .. }) if p.id == lan().id
+    ));
+    let log = vec![entry(
+        7,
+        Some(lan()),
+        vec![moved("s1", rng(0, 0, 0, 0), "s1", addr(3, 0))],
+    )];
+    assert!(matches!(
+        check(extract_op("t1", (3, 0)), &log),
+        Err(Rejected::ExtractReviewChanged { .. })
+    ));
     // Table moved or changed: review changed.
     let log = vec![entry(
         5,
@@ -1618,6 +1637,31 @@ fn a_sheet_with_new_text_is_not_deleted() {
     let r = rejected(tab_delete("s2"), &log);
     assert_eq!(r.reason, RejectReason::SheetInUse);
     assert_eq!(r.by, Some(lan()));
+    // Text moved onto the sheet (from another sheet or within it): same.
+    let log = vec![entry(
+        6,
+        Some(lan()),
+        vec![moved("s1", rng(0, 0, 1, 1), "s2", addr(1, 1))],
+    )];
+    let r = rejected(tab_delete("s2"), &log);
+    assert_eq!(r.reason, RejectReason::SheetInUse);
+    assert_eq!(r.by, Some(lan()));
+    let log = vec![entry(
+        7,
+        Some(lan()),
+        vec![moved("s2", rng(0, 0, 0, 0), "s2", addr(1, 1))],
+    )];
+    let r = rejected(tab_delete("s2"), &log);
+    assert_eq!(r.reason, RejectReason::SheetInUse);
+    assert_eq!(r.by, Some(lan()));
+    // Text moved off the sheet leaves none behind: the delete applies.
+    let log = vec![entry(
+        8,
+        Some(lan()),
+        vec![moved("s2", rng(0, 0, 0, 0), "s1", addr(1, 1))],
+    )];
+    let x = tab_delete("s2");
+    assert_eq!(rebase1(x.clone(), &log).ops, vec![x]);
     // An object added there: same.
     let log = vec![entry(
         5,
