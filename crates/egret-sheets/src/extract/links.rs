@@ -212,6 +212,18 @@ fn cut_columns(l: &mut ExtractLink, at: u32, count: u32, insert: bool) {
     l.columns.drain(i..end);
 }
 
+/// `range` after `count` rows or columns were inserted or deleted at `at`; `None` when no cell
+/// of it is left. The same rule [`lines`] applies to every link.
+pub fn range_after_lines(
+    range: &CellRange,
+    axis: Axis,
+    at: u32,
+    count: u32,
+    insert: bool,
+) -> Option<CellRange> {
+    merges::shift_range(range, axis, at, count, insert)
+}
+
 /// `link` after `count` rows or columns were inserted or deleted at `at` of its sheet; `None`
 /// when no cell of its block is left. The same rule [`lines`] applies to every link.
 pub fn follow_lines(

@@ -21,8 +21,9 @@ use crate::coedit::steps::{RenameKind, Step};
 use crate::collab::dto::Person;
 use crate::collab::places::{self, Place};
 use crate::dto::{
-    BorderPreset, BorderSide, CellAddr, CellOp, CellRange, CellSource, ClearWhat,
-    CommentAttachItem, CopyMode, MergeMode, Relink, SheetObject, StylePatch, WorkbookDoc,
+    Anchor, BorderPreset, BorderSide, CellAddr, CellOp, CellRange, CellSource, ChartHome,
+    ClearWhat, CommentAttachItem, CopyMode, MergeMode, Relink, SheetObject, StylePatch, TableSize,
+    VizSource, WorkbookDoc,
 };
 use crate::extract::links as elinks;
 use crate::sheet::cond::{Banding, CondRule, CondTarget};
@@ -60,6 +61,8 @@ impl Entry {
 pub struct Names {
     pub tabs: BTreeMap<String, String>,
     pub tables: BTreeMap<String, String>,
+    /// The kind of each object of the document at the base rev, by id.
+    pub kinds: BTreeMap<String, crate::coedit::steps::ObjectKind>,
 }
 
 impl Names {
@@ -71,6 +74,10 @@ impl Names {
                 if let SheetObject::Table { id, name, .. } = object {
                     names.tables.insert(id.clone(), name.clone());
                 }
+                names.kinds.insert(
+                    object.id().to_string(),
+                    crate::coedit::steps::kind_of(object),
+                );
             }
         }
         names
@@ -123,13 +130,43 @@ pub struct Rebased {
     pub dropped: Vec<Dropped>,
 }
 
-/// Why a batch cannot be rebased. `NotImplemented` is for the op tags T5 owns, so an op no rule
-/// covers never passes through unchanged.
+/// Why a batch cannot be rebased: a refusal from a rule, a log too old, or an extract whose
+/// review no longer holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rejected {
     OpRejected(OpRejected),
-    VersionTooOld { current_rev: i64 },
-    NotImplemented { index: usize, tag: &'static str },
+    VersionTooOld {
+        current_rev: i64,
+    },
+    /// 409 `extract_review_changed`: what the extract's preview showed is no longer true.
+    ExtractReviewChanged {
+        index: usize,
+        by: Option<Person>,
+    },
+    /// 409 `extract_source_gone`: the linked table is no longer in the workbook.
+    ExtractSourceGone {
+        index: usize,
+        by: Option<Person>,
+    },
+}
+
+/// The pivot groups the writer saw at its base rev, by pivot id and the cell relative to its
+/// anchor. A late `pivot_toggle` with `at` names its group by this key before the transform.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PivotGroups {
+    pub at: BTreeMap<(String, u32, u32), String>,
+}
+
+impl PivotGroups {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `at` (relative to the pivot's anchor) is the group `key` on the writer's base.
+    pub fn with(mut self, pivot: &str, r: u32, c: u32, key: &str) -> Self {
+        self.at.insert((pivot.to_string(), r, c), key.to_string());
+        self
+    }
 }
 
 /// The op tags T3 transforms.
@@ -154,27 +191,19 @@ pub fn is_t3_op(op: &CellOp) -> bool {
     )
 }
 
-/// The op tags T4 transforms (T3's and its own). Other tags fail in the open until T5.
-fn is_t4_op(op: &CellOp) -> bool {
-    is_t3_op(op)
-        || matches!(
-            op,
-            CellOp::Merge { .. }
-                | CellOp::Unmerge { .. }
-                | CellOp::CondInsert { .. }
-                | CellOp::CondUpdate { .. }
-                | CellOp::CondDelete { .. }
-                | CellOp::CondMove { .. }
-                | CellOp::BandSet { .. }
-                | CellOp::BandDelete { .. }
-                | CellOp::ExtractUnlink { .. }
-                | CellOp::ExtractRelink { .. }
-                | CellOp::CommentAttach { .. }
-        )
+pub fn rebase(batch: Vec<CellOp>, log: &[Entry], names: &Names) -> Result<Rebased, Rejected> {
+    rebase_with_pivots(batch, log, names, &PivotGroups::new())
 }
 
-pub fn rebase(batch: Vec<CellOp>, log: &[Entry], names: &Names) -> Result<Rebased, Rejected> {
-    rebase_in(batch, "", log, names)
+/// [`rebase`] with the writer's base pivot groups, for a late `pivot_toggle` that names its group
+/// by a cell.
+pub fn rebase_with_pivots(
+    batch: Vec<CellOp>,
+    log: &[Entry],
+    names: &Names,
+    pivots: &PivotGroups,
+) -> Result<Rebased, Rejected> {
+    rebase_in_with_pivots(batch, "", log, names, pivots)
 }
 
 /// [`rebase`] with the request path's tab for ops that leave `tab` out. T7 resolves the path tab
@@ -184,6 +213,17 @@ pub fn rebase_in(
     default_tab: &str,
     log: &[Entry],
     names: &Names,
+) -> Result<Rebased, Rejected> {
+    rebase_in_with_pivots(batch, default_tab, log, names, &PivotGroups::new())
+}
+
+/// [`rebase_in`] with the writer's base pivot groups.
+pub fn rebase_in_with_pivots(
+    batch: Vec<CellOp>,
+    default_tab: &str,
+    log: &[Entry],
+    names: &Names,
+    pivots: &PivotGroups,
 ) -> Result<Rebased, Rejected> {
     let head = log.last().map_or(0, |e| e.seq);
     for pair in log.windows(2) {
@@ -198,14 +238,6 @@ pub fn rebase_in(
     {
         return Err(Rejected::VersionTooOld { current_rev: head });
     }
-    for (index, op) in batch.iter().enumerate() {
-        if !is_t4_op(op) {
-            return Err(Rejected::NotImplemented {
-                index,
-                tag: op_tag_of(op),
-            });
-        }
-    }
     if log.is_empty() {
         return Ok(Rebased {
             ops: batch,
@@ -219,7 +251,7 @@ pub fn rebase_in(
     let total = batch.len();
     for (index, op) in batch.into_iter().enumerate() {
         let resolved = resolve_tabs(&op, default_tab);
-        let got = transform_op(index, &resolved, &current_log, names)?;
+        let got = transform_op(index, &resolved, &current_log, names, default_tab, pivots)?;
         out.extend(got.ops);
         dropped.extend(got.dropped);
         if out.len() > 5000 {
@@ -2259,6 +2291,8 @@ fn transform_op(
     op: &CellOp,
     log: &[Entry],
     names: &Names,
+    default_tab: &str,
+    pivots: &PivotGroups,
 ) -> Result<Rebased, Rejected> {
     match op {
         CellOp::Set { .. }
@@ -2286,10 +2320,24 @@ fn transform_op(
         CellOp::ExtractUnlink { .. } => transform_unlink(index, op, log),
         CellOp::ExtractRelink { .. } => transform_relink(index, op, log),
         CellOp::CommentAttach { .. } => transform_comment(index, op, log),
-        _ => Err(Rejected::NotImplemented {
-            index,
-            tag: op_tag_of(op),
-        }),
+        CellOp::ObjectInsert { .. }
+        | CellOp::ObjectMove { .. }
+        | CellOp::ObjectOrder { .. }
+        | CellOp::ObjectResize { .. }
+        | CellOp::ObjectUpdate { .. }
+        | CellOp::ObjectDelete { .. } => transform_object_op(index, op, log, names),
+        CellOp::PivotToggle { .. } => transform_pivot_toggle(index, op, log, names, pivots),
+        CellOp::Extract { .. } | CellOp::ExtractUpdate { .. } | CellOp::Explode { .. } => {
+            transform_extract_op(index, op, log, names, default_tab)
+        }
+        CellOp::TabInsert { .. }
+        | CellOp::TabDuplicate { .. }
+        | CellOp::TabRename { .. }
+        | CellOp::TabMove { .. }
+        | CellOp::TabDelete { .. }
+        | CellOp::TabRestore { .. }
+        | CellOp::ChartOwnSheet { .. }
+        | CellOp::ChartMoveBack { .. } => transform_sheet_op(index, op, log, names),
     }
 }
 
@@ -3437,6 +3485,1464 @@ fn follow_comments(state: &mut [Option<CommentItem>], op: &CellOp) -> Vec<usize>
         it.c = p.c;
     }
     detached
+}
+
+// ── T5: objects, extracts, sheets ───────────────────────────────────────────
+
+#[derive(Debug, Clone)]
+struct ObjRec {
+    kind: crate::coedit::steps::ObjectKind,
+    tab: String,
+    anchor: Anchor,
+    alive: bool,
+    deleted_by: Option<Person>,
+    added_by: Option<Person>,
+    updated_by: Option<Person>,
+    toggled_by: Option<Person>,
+    size: Option<TableSize>,
+    own: Option<bool>,
+    own_by: Option<Person>,
+}
+
+#[derive(Debug, Clone)]
+struct LinkRec {
+    tab: String,
+    object: String,
+    range: CellRange,
+    alive: bool,
+    changed: bool,
+    changed_by: Option<Person>,
+    removed_by: Option<Person>,
+}
+
+#[derive(Debug, Default)]
+struct Replay {
+    objs: BTreeMap<String, ObjRec>,
+    tabs: BTreeMap<String, String>,
+    table_names: BTreeMap<String, String>,
+    tab_name_by: BTreeMap<String, Option<Person>>,
+    table_name_by: BTreeMap<String, Option<Person>>,
+    tab_deleted: BTreeMap<String, Option<Person>>,
+    links: BTreeMap<String, LinkRec>,
+    text_rects: Vec<(String, CellRange, Option<Person>)>,
+    touched: BTreeMap<String, Option<Person>>,
+    obj_changed: BTreeMap<String, Option<Person>>,
+}
+
+fn object_kind_anchor(o: &SheetObject) -> (crate::coedit::steps::ObjectKind, Anchor) {
+    use crate::coedit::steps::ObjectKind;
+    match o {
+        SheetObject::Table { anchor, .. } => (ObjectKind::Table, *anchor),
+        SheetObject::Pivot { anchor, .. } => (ObjectKind::Pivot, *anchor),
+        SheetObject::Chart { anchor, .. } => (ObjectKind::Chart, *anchor),
+    }
+}
+
+fn set_object_anchor(o: &mut SheetObject, at: Anchor) {
+    match o {
+        SheetObject::Table { anchor, .. }
+        | SheetObject::Pivot { anchor, .. }
+        | SheetObject::Chart { anchor, .. } => *anchor = at,
+    }
+}
+
+fn step_tabs(step: &Step) -> Vec<String> {
+    let mut out = Vec::new();
+    match step {
+        Step::Insert { tab, .. }
+        | Step::Delete { tab, .. }
+        | Step::Cells { tab, .. }
+        | Step::Merged { tab, .. }
+        | Step::Unmerged { tab, .. }
+        | Step::Layout { tab, .. }
+        | Step::Rule { tab, .. }
+        | Step::Band { tab, .. }
+        | Step::Link { tab, .. } => out.push(tab.clone()),
+        Step::Move { from, to, .. } => {
+            out.push(from.clone());
+            out.push(to.clone());
+        }
+        Step::Object { tab, from_tab, .. } => {
+            out.push(tab.clone());
+            if let Some(t) = from_tab {
+                out.push(t.clone());
+            }
+        }
+        Step::Tab {
+            deleted,
+            inserted,
+            restored,
+            moved,
+            chart_own,
+            chart_back,
+        } => {
+            if let Some(d) = deleted {
+                out.push(d.tab.key.clone());
+            }
+            if let Some(t) = inserted {
+                out.push(t.key.clone());
+            }
+            if let Some(t) = restored {
+                out.push(t.key.clone());
+            }
+            if let Some(t) = moved {
+                out.push(t.key.clone());
+            }
+            if let Some(c) = chart_own {
+                out.push(c.from_tab.clone());
+                out.push(c.tab.clone());
+            }
+            if let Some(c) = chart_back {
+                out.push(c.from_tab.clone());
+                out.push(c.tab.clone());
+            }
+        }
+        Step::Renamed { tab, .. } => {
+            if let Some(t) = tab {
+                out.push(t.clone());
+            }
+        }
+        Step::Reset => {}
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+impl Replay {
+    fn build(log: &[Entry], names: &Names) -> Self {
+        let mut r = Replay {
+            tabs: names.tabs.clone(),
+            table_names: names.tables.clone(),
+            ..Replay::default()
+        };
+        for entry in log {
+            let author = entry.author.clone();
+            for step in &entry.steps {
+                for t in step_tabs(step) {
+                    r.touched.entry(t).or_insert_with(|| author.clone());
+                }
+                match step {
+                    Step::Insert {
+                        tab: st,
+                        axis,
+                        at,
+                        count,
+                    } => {
+                        let axis = axis_of(*axis);
+                        for o in r.objs.values_mut() {
+                            if o.tab == *st && o.alive {
+                                let line = match axis {
+                                    Axis::Rows => o.anchor.r,
+                                    Axis::Cols => o.anchor.c,
+                                };
+                                let nl = crate::sheet::objects::floating_line(
+                                    axis, line, *at, *count, true,
+                                );
+                                if axis == Axis::Rows {
+                                    o.anchor.r = nl;
+                                } else {
+                                    o.anchor.c = nl;
+                                }
+                            }
+                        }
+                        r.text_rects = r
+                            .text_rects
+                            .into_iter()
+                            .filter_map(|(t, rect, by)| {
+                                if t != *st {
+                                    return Some((t, rect, by));
+                                }
+                                merges::shift_range(&rect, axis, *at, *count, true)
+                                    .map(|n| (t, n, by))
+                            })
+                            .collect();
+                        for l in r.links.values_mut() {
+                            if l.tab == *st && l.alive {
+                                if let Some(next) =
+                                    elinks::range_after_lines(&l.range, axis, *at, *count, true)
+                                {
+                                    if next != l.range {
+                                        l.changed = true;
+                                        l.changed_by = author.clone();
+                                        l.range = next;
+                                    }
+                                } else {
+                                    l.alive = false;
+                                    l.removed_by = author.clone();
+                                }
+                            }
+                        }
+                    }
+                    Step::Delete {
+                        tab: st,
+                        axis,
+                        at,
+                        count,
+                    } => {
+                        let axis = axis_of(*axis);
+                        let end = at + count;
+                        for o in r.objs.values_mut() {
+                            if o.tab == *st && o.alive {
+                                let line = match axis {
+                                    Axis::Rows => o.anchor.r,
+                                    Axis::Cols => o.anchor.c,
+                                };
+                                let nl = crate::sheet::objects::floating_line(
+                                    axis, line, *at, *count, false,
+                                );
+                                if axis == Axis::Rows {
+                                    o.anchor.r = nl;
+                                } else {
+                                    o.anchor.c = nl;
+                                }
+                                let _ = end;
+                            }
+                        }
+                        r.text_rects = r
+                            .text_rects
+                            .into_iter()
+                            .filter_map(|(t, rect, by)| {
+                                if t != *st {
+                                    return Some((t, rect, by));
+                                }
+                                merges::shift_range(&rect, axis, *at, *count, false)
+                                    .map(|n| (t, n, by))
+                            })
+                            .collect();
+                        for l in r.links.values_mut() {
+                            if l.tab == *st && l.alive {
+                                if let Some(next) =
+                                    elinks::range_after_lines(&l.range, axis, *at, *count, false)
+                                {
+                                    if next != l.range {
+                                        l.changed = true;
+                                        l.changed_by = author.clone();
+                                        l.range = next;
+                                    }
+                                } else {
+                                    l.alive = false;
+                                    l.removed_by = author.clone();
+                                }
+                            }
+                        }
+                    }
+                    Step::Move { from, src, to, dst } => {
+                        let dst_rect = CellRange {
+                            r0: dst.r,
+                            c0: dst.c,
+                            r1: dst.r + (src.r1 - src.r0),
+                            c1: dst.c + (src.c1 - src.c0),
+                        };
+                        let mut next = Vec::new();
+                        for (t, rect, by) in r.text_rects.drain(..) {
+                            if t == *from {
+                                if let Some(i) = intersect(&rect, src) {
+                                    for stay in subtract_rect(rect, &i) {
+                                        next.push((t.clone(), stay, by.clone()));
+                                    }
+                                    next.push((to.clone(), mapped_rect(&i, src, dst), by));
+                                } else {
+                                    next.push((t, rect, by));
+                                }
+                            } else if t == *to {
+                                for stay in subtract_rect(rect, &dst_rect) {
+                                    next.push((t.clone(), stay, by.clone()));
+                                }
+                            } else {
+                                next.push((t, rect, by));
+                            }
+                        }
+                        r.text_rects = next;
+                        for l in r.links.values_mut() {
+                            if !l.alive {
+                                continue;
+                            }
+                            if l.tab == *from && contains_rect(src, &l.range) {
+                                l.range = mapped_rect(&l.range, src, dst);
+                                l.tab = to.clone();
+                                l.changed = true;
+                                l.changed_by = author.clone();
+                            } else if l.tab == *from && intersects(src, &l.range) {
+                                l.changed = true;
+                                l.changed_by = author.clone();
+                            } else if l.tab == *to && intersects(&dst_rect, &l.range) {
+                                l.alive = false;
+                                l.removed_by = author.clone();
+                            }
+                        }
+                    }
+                    Step::Merged { tab: st, .. } => {
+                        let _ = st;
+                    }
+                    Step::Cells {
+                        tab: st,
+                        ranges,
+                        what,
+                        cleared,
+                    } => {
+                        if *what == Some(crate::coedit::steps::CellChange::Style) {
+                            continue;
+                        }
+                        if *cleared {
+                            let mut next = Vec::new();
+                            for (t, rect, by) in r.text_rects.drain(..) {
+                                if t != *st {
+                                    next.push((t, rect, by));
+                                    continue;
+                                }
+                                let mut kept = vec![rect];
+                                for cut in ranges {
+                                    let mut inner = Vec::new();
+                                    for k in kept {
+                                        inner.extend(subtract_rect(k, cut));
+                                    }
+                                    kept = inner;
+                                }
+                                for k in kept {
+                                    next.push((t.clone(), k, by.clone()));
+                                }
+                            }
+                            r.text_rects = next;
+                        } else {
+                            for rect in ranges {
+                                r.text_rects.push((st.clone(), *rect, author.clone()));
+                            }
+                        }
+                    }
+                    Step::Object {
+                        tab,
+                        id,
+                        kind,
+                        action,
+                        from_tab,
+                        from,
+                        to,
+                        size,
+                        ..
+                    } => {
+                        if *action != crate::coedit::steps::ObjectAction::Deleted {
+                            r.obj_changed
+                                .entry(id.clone())
+                                .or_insert_with(|| author.clone());
+                        }
+                        let rec = r.objs.entry(id.clone()).or_insert_with(|| ObjRec {
+                            kind: *kind,
+                            tab: tab.clone(),
+                            anchor: from.or(*to).unwrap_or(Anchor { r: 0, c: 0 }),
+                            alive: true,
+                            deleted_by: None,
+                            added_by: from_tab.as_ref().map(|_| author.clone()).unwrap_or(None),
+                            updated_by: None,
+                            toggled_by: None,
+                            size: None,
+                            own: None,
+                            own_by: None,
+                        });
+                        match action {
+                            crate::coedit::steps::ObjectAction::Inserted => {
+                                *rec = ObjRec {
+                                    kind: *kind,
+                                    tab: tab.clone(),
+                                    anchor: to.unwrap_or(Anchor { r: 0, c: 0 }),
+                                    alive: true,
+                                    deleted_by: None,
+                                    added_by: author.clone(),
+                                    updated_by: None,
+                                    toggled_by: None,
+                                    size: *size,
+                                    own: None,
+                                    own_by: None,
+                                };
+                            }
+                            crate::coedit::steps::ObjectAction::Moved => {
+                                rec.kind = *kind;
+                                rec.tab = tab.clone();
+                                rec.anchor = to.unwrap_or(rec.anchor);
+                                rec.alive = true;
+                                if from_tab.is_some() {
+                                    rec.added_by = author.clone();
+                                }
+                            }
+                            crate::coedit::steps::ObjectAction::Resized => {
+                                rec.kind = *kind;
+                                rec.anchor = to.unwrap_or(rec.anchor);
+                                rec.size = *size;
+                                rec.alive = true;
+                            }
+                            crate::coedit::steps::ObjectAction::Ordered => {
+                                rec.kind = *kind;
+                                rec.anchor = to.unwrap_or(rec.anchor);
+                                rec.alive = true;
+                            }
+                            crate::coedit::steps::ObjectAction::Updated => {
+                                rec.kind = *kind;
+                                rec.anchor = to.unwrap_or(rec.anchor);
+                                rec.alive = true;
+                                rec.updated_by = author.clone();
+                            }
+                            crate::coedit::steps::ObjectAction::Toggled => {
+                                rec.kind = *kind;
+                                rec.anchor = to.unwrap_or(rec.anchor);
+                                rec.alive = true;
+                                rec.toggled_by = author.clone();
+                            }
+                            crate::coedit::steps::ObjectAction::Deleted => {
+                                rec.kind = *kind;
+                                rec.tab = tab.clone();
+                                rec.anchor = from.unwrap_or(rec.anchor);
+                                rec.alive = false;
+                                rec.deleted_by = author.clone();
+                                r.table_names.remove(id);
+                            }
+                        }
+                    }
+                    Step::Renamed {
+                        kind,
+                        from,
+                        to,
+                        tab,
+                        object,
+                    } => {
+                        if let Some(t) = tab {
+                            r.touched.entry(t.clone()).or_insert_with(|| author.clone());
+                        }
+                        match kind {
+                            RenameKind::Tab => {
+                                let found: Option<String> = r
+                                    .tabs
+                                    .iter()
+                                    .find(|(k, n)| {
+                                        tab.as_deref() == Some(k.as_str())
+                                            || (tab.is_none() && *n == from)
+                                    })
+                                    .map(|(k, _)| k.clone());
+                                if let Some(key) = found {
+                                    r.tabs.insert(key.clone(), to.clone());
+                                    r.tab_name_by.insert(key, author.clone());
+                                }
+                                let moved_tables: Vec<String> = r
+                                    .table_names
+                                    .iter()
+                                    .filter(|(_, name)| *name == from)
+                                    .map(|(id, _)| id.clone())
+                                    .collect();
+                                for id in moved_tables {
+                                    r.table_names.insert(id.clone(), to.clone());
+                                    r.table_name_by.insert(id, author.clone());
+                                }
+                            }
+                            RenameKind::Table => {
+                                if let Some(id) = object {
+                                    r.table_names.insert(id.clone(), to.clone());
+                                    r.table_name_by.insert(id.clone(), author.clone());
+                                    r.obj_changed
+                                        .entry(id.clone())
+                                        .or_insert_with(|| author.clone());
+                                }
+                            }
+                            RenameKind::Column => {
+                                if let Some(id) = object {
+                                    r.obj_changed
+                                        .entry(id.clone())
+                                        .or_insert_with(|| author.clone());
+                                }
+                            }
+                        }
+                    }
+                    Step::Link {
+                        tab: st,
+                        id,
+                        object,
+                        range,
+                        action,
+                        ..
+                    } => match action {
+                        crate::coedit::steps::LinkAction::Added
+                        | crate::coedit::steps::LinkAction::Updated => {
+                            let rec = r.links.entry(id.clone()).or_insert_with(|| LinkRec {
+                                tab: st.clone(),
+                                object: object.clone(),
+                                range: *range,
+                                alive: true,
+                                changed: true,
+                                changed_by: None,
+                                removed_by: None,
+                            });
+                            rec.tab = st.clone();
+                            rec.object = object.clone();
+                            rec.range = *range;
+                            rec.alive = true;
+                            rec.changed = true;
+                            rec.removed_by = None;
+                            if rec.changed_by.is_none() {
+                                rec.changed_by = author.clone();
+                            }
+                        }
+                        crate::coedit::steps::LinkAction::Removed => {
+                            let rec = r.links.entry(id.clone()).or_insert_with(|| LinkRec {
+                                tab: st.clone(),
+                                object: object.clone(),
+                                range: *range,
+                                alive: false,
+                                changed: true,
+                                changed_by: None,
+                                removed_by: None,
+                            });
+                            rec.alive = false;
+                            rec.removed_by = author.clone();
+                        }
+                    },
+                    Step::Tab {
+                        deleted,
+                        inserted,
+                        restored,
+                        moved: _,
+                        chart_own,
+                        chart_back,
+                    } => {
+                        if let Some(d) = deleted {
+                            let key = d.tab.key.clone();
+                            r.tabs.remove(&key);
+                            r.tab_deleted.insert(key.clone(), author.clone());
+                            for o in &d.tab.objects {
+                                let (kind, at) = object_kind_anchor(o);
+                                if let SheetObject::Table { name, .. } = o {
+                                    r.table_names.remove(o.id());
+                                    let _ = name;
+                                }
+                                r.objs.insert(
+                                    o.id().to_string(),
+                                    ObjRec {
+                                        kind,
+                                        tab: key.clone(),
+                                        anchor: at,
+                                        alive: false,
+                                        deleted_by: author.clone(),
+                                        added_by: None,
+                                        updated_by: None,
+                                        toggled_by: None,
+                                        size: None,
+                                        own: None,
+                                        own_by: None,
+                                    },
+                                );
+                            }
+                            r.text_rects.retain(|(t, _, _)| t != &key);
+                            for l in r.links.values_mut() {
+                                if l.tab == key {
+                                    l.alive = false;
+                                    l.removed_by = author.clone();
+                                }
+                            }
+                        }
+                        if let Some(t) = inserted {
+                            r.tabs.insert(t.key.clone(), t.name.clone());
+                            r.tab_deleted.remove(&t.key);
+                            r.tab_name_by.insert(t.key.clone(), author.clone());
+                        }
+                        if let Some(t) = restored {
+                            r.tabs.insert(t.key.clone(), t.name.clone());
+                            r.tab_deleted.remove(&t.key);
+                            r.tab_name_by.insert(t.key.clone(), author.clone());
+                        }
+                        if let Some(c) = chart_own {
+                            r.tabs.insert(c.tab.clone(), c.name.clone());
+                            r.tab_deleted.remove(&c.tab);
+                            r.tab_name_by.insert(c.tab.clone(), author.clone());
+                            let rec = r.objs.entry(c.id.clone()).or_insert_with(|| ObjRec {
+                                kind: crate::coedit::steps::ObjectKind::Chart,
+                                tab: c.tab.clone(),
+                                anchor: c.anchor,
+                                alive: true,
+                                deleted_by: None,
+                                added_by: author.clone(),
+                                updated_by: None,
+                                toggled_by: None,
+                                size: None,
+                                own: None,
+                                own_by: None,
+                            });
+                            rec.own = Some(true);
+                            rec.own_by = author.clone();
+                            rec.tab = c.tab.clone();
+                            r.touched
+                                .entry(c.tab.clone())
+                                .or_insert_with(|| author.clone());
+                        }
+                        if let Some(c) = chart_back {
+                            r.tabs.remove(&c.from_tab);
+                            r.tab_deleted.insert(c.from_tab.clone(), author.clone());
+                            let rec = r.objs.entry(c.id.clone()).or_insert_with(|| ObjRec {
+                                kind: crate::coedit::steps::ObjectKind::Chart,
+                                tab: c.tab.clone(),
+                                anchor: c.anchor,
+                                alive: true,
+                                deleted_by: None,
+                                added_by: None,
+                                updated_by: None,
+                                toggled_by: None,
+                                size: None,
+                                own: None,
+                                own_by: None,
+                            });
+                            rec.own = Some(false);
+                            rec.own_by = author.clone();
+                            rec.tab = c.tab.clone();
+                            rec.anchor = c.anchor;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        r
+    }
+}
+
+fn dropped_rebased(index: usize, by: Option<Person>, reason: DropReason) -> Rebased {
+    Rebased {
+        ops: Vec::new(),
+        dropped: vec![appeared_dropped(by.as_ref(), index, 0, reason)],
+    }
+}
+
+/// Where a fresh anchor on `tab` is after the lines inserted or deleted since the base rev. A
+/// chart takes the next line when its line is deleted; a table or pivot is refused instead.
+fn follow_anchor(
+    index: usize,
+    mut at: Anchor,
+    tab: &str,
+    kind: crate::coedit::steps::ObjectKind,
+    log: &[Entry],
+) -> Result<Option<Anchor>, Rejected> {
+    for entry in log {
+        for step in &entry.steps {
+            match step {
+                Step::Tab { .. } => {
+                    if deleted_tabs(step).iter().any(|k| k == tab) {
+                        return Ok(None);
+                    }
+                }
+                Step::Insert {
+                    tab: st,
+                    axis,
+                    at: sat,
+                    count,
+                } if st == tab => {
+                    let axis = axis_of(*axis);
+                    let line = match axis {
+                        Axis::Rows => at.r,
+                        Axis::Cols => at.c,
+                    };
+                    let nl = crate::sheet::objects::floating_line(axis, line, *sat, *count, true);
+                    if axis == Axis::Rows {
+                        at.r = nl;
+                    } else {
+                        at.c = nl;
+                    }
+                }
+                Step::Delete {
+                    tab: st,
+                    axis,
+                    at: sat,
+                    count,
+                } if st == tab => {
+                    let axis = axis_of(*axis);
+                    let line = match axis {
+                        Axis::Rows => at.r,
+                        Axis::Cols => at.c,
+                    };
+                    let end = sat + count;
+                    if line >= *sat && line < end && kind != crate::coedit::steps::ObjectKind::Chart
+                    {
+                        return Err(reject_op(
+                            index,
+                            RejectReason::Changed,
+                            entry.author.as_ref(),
+                        ));
+                    }
+                    let nl = crate::sheet::objects::floating_line(axis, line, *sat, *count, false);
+                    if axis == Axis::Rows {
+                        at.r = nl;
+                    } else {
+                        at.c = nl;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(Some(at))
+}
+
+/// A chart's source range follows lines and moves on the sheet it reads, as a formula does.
+fn follow_chart_source(object: &mut SheetObject, log: &[Entry], base_names: &Names) {
+    let SheetObject::Chart { viz, .. } = object else {
+        return;
+    };
+    let VizSource::Range(src) = &mut viz.source else {
+        return;
+    };
+    let mut names = base_names.clone();
+    for entry in log {
+        for step in &entry.steps {
+            match step {
+                Step::Tab { .. } => {
+                    if deleted_tabs(step).iter().any(|k| k == &src.tab) {
+                        src.gone = true;
+                    }
+                }
+                Step::Renamed { .. } => names.follow_rename(step),
+                Step::Insert {
+                    tab,
+                    axis,
+                    at,
+                    count,
+                } if !src.gone => {
+                    let from_name = names.tab(&src.tab);
+                    let step_name = names.tab(tab);
+                    let edit = Edit::Insert {
+                        tab: &step_name,
+                        axis: axis_of(*axis),
+                        at: *at,
+                        count: *count,
+                    };
+                    match shift::follow(&from_name, &src.range, &edit) {
+                        Some((_, r)) => src.range = r,
+                        None => src.gone = true,
+                    }
+                }
+                Step::Delete {
+                    tab,
+                    axis,
+                    at,
+                    count,
+                } if !src.gone => {
+                    let from_name = names.tab(&src.tab);
+                    let step_name = names.tab(tab);
+                    let edit = Edit::Delete {
+                        tab: &step_name,
+                        axis: axis_of(*axis),
+                        at: *at,
+                        count: *count,
+                    };
+                    match shift::follow(&from_name, &src.range, &edit) {
+                        Some((_, r)) => src.range = r,
+                        None => src.gone = true,
+                    }
+                }
+                Step::Move {
+                    from,
+                    src: msrc,
+                    to,
+                    dst,
+                } if !src.gone => {
+                    let from_name = names.tab(from);
+                    let to_name = names.tab(to);
+                    let here_name = names.tab(&src.tab);
+                    let edit = Edit::Move {
+                        from: &from_name,
+                        src: *msrc,
+                        to: &to_name,
+                        dr: i64::from(dst.r) - i64::from(msrc.r0),
+                        dc: i64::from(dst.c) - i64::from(msrc.c0),
+                    };
+                    match shift::follow(&here_name, &src.range, &edit) {
+                        Some((new_name, r)) => {
+                            src.range = r;
+                            if new_name != here_name {
+                                if let Some((k, _)) =
+                                    names.tabs.iter().find(|(_, n)| **n == new_name)
+                                {
+                                    src.tab = k.clone();
+                                }
+                            }
+                        }
+                        None => src.gone = true,
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn transform_object_op(
+    index: usize,
+    op: &CellOp,
+    log: &[Entry],
+    names: &Names,
+) -> Result<Rebased, Rejected> {
+    let replay = Replay::build(log, names);
+    let tab_deleted_author = |tab: &str| replay.tab_deleted.get(tab).cloned().flatten();
+    match op {
+        CellOp::ObjectInsert {
+            tab,
+            object,
+            auto_cols,
+            blocked,
+        } => {
+            let tab_key = tab.clone().unwrap_or_default();
+            if !replay.tabs.contains_key(&tab_key) {
+                return Ok(dropped_rebased(
+                    index,
+                    tab_deleted_author(&tab_key),
+                    DropReason::Deleted,
+                ));
+            }
+            let (kind, anchor) = object_kind_anchor(object);
+            let Some(new_anchor) = follow_anchor(index, anchor, &tab_key, kind, log)? else {
+                return Ok(dropped_rebased(
+                    index,
+                    tab_deleted_author(&tab_key),
+                    DropReason::Deleted,
+                ));
+            };
+            let mut object = object.clone();
+            if new_anchor != anchor {
+                set_object_anchor(&mut object, new_anchor);
+            }
+            follow_chart_source(&mut object, log, names);
+            Ok(Rebased {
+                ops: vec![CellOp::ObjectInsert {
+                    tab: Some(tab_key),
+                    object,
+                    auto_cols: *auto_cols,
+                    blocked: *blocked,
+                }],
+                dropped: Vec::new(),
+            })
+        }
+        CellOp::ObjectMove {
+            tab,
+            id,
+            anchor,
+            to_tab,
+            blocked,
+            index: place,
+            home,
+        } => {
+            let rec = replay.objs.get(id);
+            if let Some(r) = rec {
+                if !r.alive {
+                    return Ok(dropped_rebased(
+                        index,
+                        r.deleted_by.clone(),
+                        DropReason::Deleted,
+                    ));
+                }
+            }
+            let cur_tab = rec
+                .map(|r| r.tab.clone())
+                .unwrap_or_else(|| tab.clone().unwrap_or_default());
+            if !replay.tabs.contains_key(&cur_tab) {
+                return Ok(dropped_rebased(
+                    index,
+                    tab_deleted_author(&cur_tab),
+                    DropReason::Deleted,
+                ));
+            }
+            let target = to_tab.clone().unwrap_or_else(|| cur_tab.clone());
+            if !replay.tabs.contains_key(&target) {
+                return Ok(dropped_rebased(
+                    index,
+                    tab_deleted_author(&target),
+                    DropReason::Deleted,
+                ));
+            }
+            let kind = rec
+                .map(|r| r.kind)
+                .or_else(|| names.kinds.get(id).copied())
+                .unwrap_or(crate::coedit::steps::ObjectKind::Table);
+            let Some(new_anchor) = follow_anchor(index, *anchor, &target, kind, log)? else {
+                return Ok(dropped_rebased(
+                    index,
+                    tab_deleted_author(&target),
+                    DropReason::Deleted,
+                ));
+            };
+            let mut new_home: Option<ChartHome> = home.clone();
+            if let Some(h) = new_home.as_mut() {
+                if !replay.tabs.contains_key(&h.tab) {
+                    return Err(reject_op(
+                        index,
+                        RejectReason::Changed,
+                        tab_deleted_author(&h.tab).as_ref(),
+                    ));
+                }
+                match follow_anchor(
+                    index,
+                    h.anchor,
+                    &h.tab,
+                    crate::coedit::steps::ObjectKind::Chart,
+                    log,
+                )? {
+                    Some(a) => h.anchor = a,
+                    None => {
+                        return Err(reject_op(
+                            index,
+                            RejectReason::Changed,
+                            tab_deleted_author(&h.tab).as_ref(),
+                        ));
+                    }
+                }
+            }
+            Ok(Rebased {
+                ops: vec![CellOp::ObjectMove {
+                    tab: Some(cur_tab),
+                    id: id.clone(),
+                    anchor: new_anchor,
+                    to_tab: to_tab.clone(),
+                    blocked: *blocked,
+                    index: *place,
+                    home: new_home,
+                }],
+                dropped: Vec::new(),
+            })
+        }
+        CellOp::ObjectResize { tab, id, size, px } => {
+            let (cur_tab, dropped) = object_place(&replay, id, tab, &tab_deleted_author);
+            if let Some(by) = dropped {
+                return Ok(dropped_rebased(index, by, DropReason::Deleted));
+            }
+            Ok(Rebased {
+                ops: vec![CellOp::ObjectResize {
+                    tab: Some(cur_tab),
+                    id: id.clone(),
+                    size: *size,
+                    px: *px,
+                }],
+                dropped: Vec::new(),
+            })
+        }
+        CellOp::ObjectOrder {
+            tab,
+            id,
+            index: place,
+        } => {
+            let (cur_tab, dropped) = object_place(&replay, id, tab, &tab_deleted_author);
+            if let Some(by) = dropped {
+                return Ok(dropped_rebased(index, by, DropReason::Deleted));
+            }
+            Ok(Rebased {
+                ops: vec![CellOp::ObjectOrder {
+                    tab: Some(cur_tab),
+                    id: id.clone(),
+                    index: *place,
+                }],
+                dropped: Vec::new(),
+            })
+        }
+        CellOp::ObjectDelete { tab, id } => {
+            let (cur_tab, dropped) = object_place(&replay, id, tab, &tab_deleted_author);
+            if let Some(by) = dropped {
+                return Ok(dropped_rebased(index, by, DropReason::Deleted));
+            }
+            Ok(Rebased {
+                ops: vec![CellOp::ObjectDelete {
+                    tab: Some(cur_tab),
+                    id: id.clone(),
+                }],
+                dropped: Vec::new(),
+            })
+        }
+        CellOp::ObjectUpdate { tab, object } => {
+            let id = object.id().to_string();
+            let rec = replay.objs.get(&id);
+            if let Some(r) = rec {
+                if !r.alive {
+                    return Ok(dropped_rebased(
+                        index,
+                        r.deleted_by.clone(),
+                        DropReason::Deleted,
+                    ));
+                }
+                if let Some(by) = &r.updated_by {
+                    return Err(reject_op(index, RejectReason::Changed, Some(by)));
+                }
+                if let Some(by) = &r.toggled_by {
+                    return Err(reject_op(index, RejectReason::Changed, Some(by)));
+                }
+            }
+            let cur_tab = rec
+                .map(|r| r.tab.clone())
+                .unwrap_or_else(|| tab.clone().unwrap_or_default());
+            if !replay.tabs.contains_key(&cur_tab) {
+                return Ok(dropped_rebased(
+                    index,
+                    tab_deleted_author(&cur_tab),
+                    DropReason::Deleted,
+                ));
+            }
+            let mut new_object = object.clone();
+            if let Some(r) = rec {
+                set_object_anchor(&mut new_object, r.anchor);
+                if let (SheetObject::Table { size, .. }, Some(s)) = (&mut new_object, r.size) {
+                    *size = s;
+                }
+            }
+            follow_chart_source(&mut new_object, log, names);
+            Ok(Rebased {
+                ops: vec![CellOp::ObjectUpdate {
+                    tab: Some(cur_tab),
+                    object: new_object,
+                }],
+                dropped: Vec::new(),
+            })
+        }
+        _ => unreachable!("only object ops reach here"),
+    }
+}
+
+fn object_place(
+    replay: &Replay,
+    id: &str,
+    tab: &Option<String>,
+    tab_deleted_author: &dyn Fn(&str) -> Option<Person>,
+) -> (String, Option<Option<Person>>) {
+    if let Some(rec) = replay.objs.get(id) {
+        if !rec.alive {
+            return (rec.tab.clone(), Some(rec.deleted_by.clone()));
+        }
+        if !replay.tabs.contains_key(&rec.tab) {
+            return (rec.tab.clone(), Some(tab_deleted_author(&rec.tab)));
+        }
+        return (rec.tab.clone(), None);
+    }
+    let cur_tab = tab.clone().unwrap_or_default();
+    if !replay.tabs.contains_key(&cur_tab) {
+        return (cur_tab.clone(), Some(tab_deleted_author(&cur_tab)));
+    }
+    (cur_tab, None)
+}
+
+fn transform_pivot_toggle(
+    index: usize,
+    op: &CellOp,
+    log: &[Entry],
+    names: &Names,
+    pivots: &PivotGroups,
+) -> Result<Rebased, Rejected> {
+    let CellOp::PivotToggle { tab, id, at, key } = op else {
+        unreachable!("only pivot_toggle reaches here");
+    };
+    let replay = Replay::build(log, names);
+    let tab_deleted_author = |t: &str| replay.tab_deleted.get(t).cloned().flatten();
+    if let Some(rec) = replay.objs.get(id) {
+        if !rec.alive {
+            return Ok(dropped_rebased(
+                index,
+                rec.deleted_by.clone(),
+                DropReason::Deleted,
+            ));
+        }
+    }
+    let cur_tab = replay
+        .objs
+        .get(id)
+        .map(|r| r.tab.clone())
+        .unwrap_or_else(|| tab.clone().unwrap_or_default());
+    if !replay.tabs.contains_key(&cur_tab) {
+        return Ok(dropped_rebased(
+            index,
+            tab_deleted_author(&cur_tab),
+            DropReason::Deleted,
+        ));
+    }
+    let mut key_opt = key.clone();
+    let mut at_opt = *at;
+    let mut drop_by: Option<Option<Person>> = None;
+    if key_opt.is_none() {
+        let mut layout_changed = false;
+        let mut last_by: Option<Person> = None;
+        for entry in log {
+            for step in &entry.steps {
+                if let Step::Object {
+                    id: sid, action, ..
+                } = step
+                {
+                    if sid == id
+                        && matches!(
+                            action,
+                            crate::coedit::steps::ObjectAction::Updated
+                                | crate::coedit::steps::ObjectAction::Toggled
+                        )
+                    {
+                        layout_changed = true;
+                        last_by = entry.author.clone();
+                    }
+                }
+            }
+        }
+        if layout_changed {
+            match at {
+                Some(a) => {
+                    if let Some(k) = pivots.at.get(&(id.clone(), a.r, a.c)) {
+                        key_opt = Some(k.clone());
+                        at_opt = None;
+                    } else {
+                        drop_by = Some(last_by);
+                    }
+                }
+                None => drop_by = Some(last_by),
+            }
+        }
+    }
+    if drop_by.is_none() {
+        if let Some(k) = &key_opt {
+            let mut same: Option<Option<Person>> = None;
+            for entry in log {
+                for step in &entry.steps {
+                    if let Step::Object {
+                        id: sid,
+                        action: crate::coedit::steps::ObjectAction::Toggled,
+                        key: Some(sk),
+                        ..
+                    } = step
+                    {
+                        if sid == id && sk == k {
+                            same = Some(entry.author.clone());
+                        }
+                    }
+                }
+            }
+            if same.is_some() {
+                drop_by = same;
+            }
+        }
+    }
+    if let Some(by) = drop_by {
+        return Ok(dropped_rebased(index, by, DropReason::ChangedByOther));
+    }
+    Ok(Rebased {
+        ops: vec![CellOp::PivotToggle {
+            tab: Some(cur_tab),
+            id: id.clone(),
+            at: at_opt,
+            key: key_opt,
+        }],
+        dropped: Vec::new(),
+    })
+}
+
+fn transform_extract_op(
+    index: usize,
+    op: &CellOp,
+    log: &[Entry],
+    names: &Names,
+    default_tab: &str,
+) -> Result<Rebased, Rejected> {
+    let replay = Replay::build(log, names);
+    let path_tab = default_tab.to_string();
+    let tab_deleted_author = |t: &str| replay.tab_deleted.get(t).cloned().flatten();
+    if !replay.tabs.contains_key(&path_tab) && !path_tab.is_empty() {
+        return Ok(dropped_rebased(
+            index,
+            tab_deleted_author(&path_tab),
+            DropReason::Deleted,
+        ));
+    }
+    let (mut table_id, link_id) = match op {
+        CellOp::Extract { object, .. } | CellOp::Explode { object, .. } => {
+            (Some(object.clone()), None)
+        }
+        CellOp::ExtractUpdate { id, .. } => (None, Some(id.clone())),
+        _ => unreachable!(),
+    };
+    let mut link_problem: Option<Option<Person>> = None;
+    if let Some(lid) = &link_id {
+        if let Some(l) = replay.links.get(lid) {
+            table_id = Some(l.object.clone());
+            if !l.alive {
+                link_problem = Some(l.removed_by.clone());
+            } else if l.changed || l.tab != path_tab {
+                link_problem = Some(l.changed_by.clone());
+            }
+        }
+    }
+    let mut table_deleted: Option<Option<Person>> = None;
+    let mut table_changed: Option<Option<Person>> = None;
+    if let Some(tid) = &table_id {
+        if let Some(rec) = replay.objs.get(tid) {
+            if !rec.alive {
+                table_deleted = Some(rec.deleted_by.clone());
+            } else if let Some(by) = replay.obj_changed.get(tid) {
+                table_changed = Some(by.clone());
+            } else if rec.tab != path_tab {
+                table_changed = Some(None);
+            }
+        }
+    } else if link_id.is_some() && !path_tab.is_empty() {
+        if let Some(rec) = replay
+            .objs
+            .values()
+            .find(|r| r.tab == path_tab && !r.alive && r.deleted_by.is_some())
+        {
+            table_deleted = Some(rec.deleted_by.clone());
+        }
+    }
+    if let Some(by) = table_deleted {
+        return Err(Rejected::ExtractSourceGone { index, by });
+    }
+    if let Some(by) = link_problem {
+        return Err(Rejected::ExtractReviewChanged { index, by });
+    }
+    if let Some(by) = table_changed {
+        return Err(Rejected::ExtractReviewChanged { index, by });
+    }
+    if let Some(by) = replay.touched.get(&path_tab) {
+        return Err(Rejected::ExtractReviewChanged {
+            index,
+            by: by.clone(),
+        });
+    }
+    Ok(Rebased {
+        ops: vec![op.clone()],
+        dropped: Vec::new(),
+    })
+}
+
+fn name_clash(
+    replay: &Replay,
+    candidate: &str,
+    exclude_key: Option<&str>,
+) -> Option<Option<Person>> {
+    let fold = crate::sheet::model::fold_tab_name(candidate);
+    for (k, n) in &replay.tabs {
+        if Some(k.as_str()) == exclude_key {
+            continue;
+        }
+        if crate::sheet::model::fold_tab_name(n) == fold {
+            return Some(replay.tab_name_by.get(k).cloned().flatten());
+        }
+    }
+    for (id, n) in &replay.table_names {
+        if crate::sheet::model::fold_tab_name(n) == fold {
+            return Some(replay.table_name_by.get(id).cloned().flatten());
+        }
+    }
+    None
+}
+
+fn transform_sheet_op(
+    index: usize,
+    op: &CellOp,
+    log: &[Entry],
+    names: &Names,
+) -> Result<Rebased, Rejected> {
+    let replay = Replay::build(log, names);
+    let tab_deleted_author = |t: &str| replay.tab_deleted.get(t).cloned().flatten();
+    match op {
+        CellOp::TabInsert {
+            key,
+            name,
+            index: at,
+            content,
+        } => {
+            if let Some(by) = name_clash(&replay, name, None) {
+                return Err(reject_op(index, RejectReason::NameTaken, by.as_ref()));
+            }
+            let len = replay.tabs.len() as u32;
+            Ok(Rebased {
+                ops: vec![CellOp::TabInsert {
+                    key: key.clone(),
+                    name: name.clone(),
+                    index: (*at).min(len),
+                    content: content.clone(),
+                }],
+                dropped: Vec::new(),
+            })
+        }
+        CellOp::TabDuplicate {
+            from,
+            key,
+            name,
+            ids,
+        } => {
+            if replay.tab_deleted.contains_key(from) {
+                return Ok(dropped_rebased(
+                    index,
+                    tab_deleted_author(from),
+                    DropReason::Deleted,
+                ));
+            }
+            if let Some(by) = name_clash(&replay, name, None) {
+                return Err(reject_op(index, RejectReason::NameTaken, by.as_ref()));
+            }
+            Ok(Rebased {
+                ops: vec![CellOp::TabDuplicate {
+                    from: from.clone(),
+                    key: key.clone(),
+                    name: name.clone(),
+                    ids: ids.clone(),
+                }],
+                dropped: Vec::new(),
+            })
+        }
+        CellOp::TabRename { key, name } => {
+            if replay.tab_deleted.contains_key(key) {
+                return Ok(dropped_rebased(
+                    index,
+                    tab_deleted_author(key),
+                    DropReason::Deleted,
+                ));
+            }
+            if let Some(by) = name_clash(&replay, name, Some(key.as_str())) {
+                return Err(reject_op(index, RejectReason::NameTaken, by.as_ref()));
+            }
+            Ok(Rebased {
+                ops: vec![CellOp::TabRename {
+                    key: key.clone(),
+                    name: name.clone(),
+                }],
+                dropped: Vec::new(),
+            })
+        }
+        CellOp::TabMove { key, index: at } => {
+            if replay.tab_deleted.contains_key(key) {
+                return Ok(dropped_rebased(
+                    index,
+                    tab_deleted_author(key),
+                    DropReason::Deleted,
+                ));
+            }
+            let max = (replay.tabs.len() as u32).saturating_sub(1);
+            Ok(Rebased {
+                ops: vec![CellOp::TabMove {
+                    key: key.clone(),
+                    index: (*at).min(max),
+                }],
+                dropped: Vec::new(),
+            })
+        }
+        CellOp::TabDelete { key, active } => {
+            if !replay.tabs.contains_key(key) {
+                return Ok(dropped_rebased(
+                    index,
+                    tab_deleted_author(key),
+                    DropReason::Deleted,
+                ));
+            }
+            if let Some((_, _, by)) = replay.text_rects.iter().find(|(t, _, _)| t == key) {
+                return Err(reject_op(index, RejectReason::SheetInUse, by.as_ref()));
+            }
+            if let Some(rec) = replay
+                .objs
+                .values()
+                .find(|r| r.alive && r.tab == *key && r.added_by.is_some())
+            {
+                return Err(reject_op(
+                    index,
+                    RejectReason::SheetInUse,
+                    rec.added_by.as_ref(),
+                ));
+            }
+            Ok(Rebased {
+                ops: vec![CellOp::TabDelete {
+                    key: key.clone(),
+                    active: active.clone(),
+                }],
+                dropped: Vec::new(),
+            })
+        }
+        CellOp::TabRestore { key, seq } => Ok(Rebased {
+            ops: vec![CellOp::TabRestore {
+                key: key.clone(),
+                seq: *seq,
+            }],
+            dropped: Vec::new(),
+        }),
+        CellOp::ChartOwnSheet {
+            id,
+            key,
+            name,
+            restore,
+        } => {
+            if let Some(rec) = replay.objs.get(id) {
+                if !rec.alive {
+                    return Ok(dropped_rebased(
+                        index,
+                        rec.deleted_by.clone(),
+                        DropReason::Deleted,
+                    ));
+                }
+                if rec.own == Some(true) {
+                    return Ok(dropped_rebased(
+                        index,
+                        rec.own_by.clone(),
+                        DropReason::ChangedByOther,
+                    ));
+                }
+            }
+            if let Some(by) = name_clash(&replay, name, None) {
+                return Err(reject_op(index, RejectReason::NameTaken, by.as_ref()));
+            }
+            Ok(Rebased {
+                ops: vec![CellOp::ChartOwnSheet {
+                    id: id.clone(),
+                    key: key.clone(),
+                    name: name.clone(),
+                    restore: restore.clone(),
+                }],
+                dropped: Vec::new(),
+            })
+        }
+        CellOp::ChartMoveBack {
+            id,
+            to_tab,
+            anchor,
+            restore,
+        } => {
+            if let Some(rec) = replay.objs.get(id) {
+                if !rec.alive {
+                    return Ok(dropped_rebased(
+                        index,
+                        rec.deleted_by.clone(),
+                        DropReason::Deleted,
+                    ));
+                }
+                if rec.own == Some(false) {
+                    return Ok(dropped_rebased(
+                        index,
+                        rec.own_by.clone(),
+                        DropReason::ChangedByOther,
+                    ));
+                }
+            }
+            if !replay.tabs.contains_key(to_tab) {
+                return Err(reject_op(
+                    index,
+                    RejectReason::Changed,
+                    tab_deleted_author(to_tab).as_ref(),
+                ));
+            }
+            let Some(new_anchor) = follow_anchor(
+                index,
+                *anchor,
+                to_tab,
+                crate::coedit::steps::ObjectKind::Chart,
+                log,
+            )?
+            else {
+                return Err(reject_op(
+                    index,
+                    RejectReason::Changed,
+                    tab_deleted_author(to_tab).as_ref(),
+                ));
+            };
+            Ok(Rebased {
+                ops: vec![CellOp::ChartMoveBack {
+                    id: id.clone(),
+                    to_tab: to_tab.clone(),
+                    anchor: new_anchor,
+                    restore: restore.clone(),
+                }],
+                dropped: Vec::new(),
+            })
+        }
+        _ => unreachable!("only sheet ops reach here"),
+    }
 }
 
 // ── carrying the log through a batch op ─────────────────────────────────────

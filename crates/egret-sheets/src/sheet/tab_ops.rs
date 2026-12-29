@@ -363,7 +363,18 @@ fn apply_one(
             }
             let at = (record.index as usize).min(doc.tabs.len());
             let active_before = doc.active_tab.clone();
-            doc.tabs.insert(at, record.tab.clone());
+            // The restored sheet keeps its name when it is free; another tab or table that took
+            // it since gets it first, so the sheet comes back as "Name (2)". Formulas are not
+            // rewritten by this op (E8): they keep the name they were written with.
+            let mut restored = record.tab.clone();
+            let mut taken = tab_names(doc);
+            for o in &restored.objects {
+                if let SheetObject::Table { name, .. } = o {
+                    taken.push(fold_tab_name(name));
+                }
+            }
+            restored.name = crate::doc::unique_tab_name(&restored.name, &mut taken);
+            doc.tabs.insert(at, restored);
             if record.active {
                 doc.active_tab = key.clone();
             }

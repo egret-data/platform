@@ -199,7 +199,7 @@ fn set_anchor_of(o: &mut SheetObject, to: Anchor) {
 /// Where `line`, the corner of a floating chart, is after inserting (`insert`) or deleting `count`
 /// lines at `at`: it moves with the lines before it, and takes the next line when its own is
 /// deleted. It never leaves the sheet.
-pub(super) fn floating_line(axis: Axis, line: u32, at: u32, count: u32, insert: bool) -> u32 {
+pub(crate) fn floating_line(axis: Axis, line: u32, at: u32, count: u32, insert: bool) -> u32 {
     let last = match axis {
         Axis::Rows => MAX_ROWS - 1,
         Axis::Cols => MAX_COLS - 1,
