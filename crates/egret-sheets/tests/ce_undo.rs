@@ -668,3 +668,51 @@ async fn an_undo_of_a_write_the_log_no_longer_has_is_too_old() {
     assert_eq!(v["code"], "version_too_old", "{v}");
     assert_eq!(b.cells().await, texts(&[(0, 0, "a")]));
 }
+
+fn cut(from: u32, to: u32) -> Value {
+    json!({ "op": "move", "src": { "tab": "s1", "range": area(from, 0, from, 0) },
+            "dst": { "r": to, "c": 0 } })
+}
+
+#[tokio::test]
+async fn an_undo_keeps_what_another_person_pasted_over_my_cell() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    lan.ok(1, json!([put(0, 0, "lan")])).await;
+    let mine = me.ok(2, json!([put(3, 0, "mine")])).await;
+    lan.ok(3, json!([cut(0, 3)])).await;
+
+    let v = me.undo(&mine).await;
+    assert_eq!(dropped(&v), [by_other(1)], "{v}");
+    assert_eq!(b.cells().await, texts(&[(3, 0, "lan")]));
+}
+
+#[tokio::test]
+async fn an_undo_follows_my_cell_that_another_person_cut() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let mine = me.ok(1, json!([put(0, 0, "mine")])).await;
+    lan.ok(2, json!([cut(0, 3)])).await;
+
+    let v = me.undo(&mine).await;
+    assert!(dropped(&v).is_empty(), "{v}");
+    assert_eq!(b.cells().await, texts(&[]));
+}
+
+#[tokio::test]
+async fn undo_reaches_through_an_undone_cut() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    lan.ok(1, json!([put(3, 0, "lan")])).await;
+    let mine = me.ok(2, json!([put(0, 0, "mine")])).await;
+    let moved = me.ok(3, json!([cut(0, 3)])).await;
+    me.undo(&moved).await;
+    assert_eq!(b.cells().await, texts(&[(0, 0, "mine"), (3, 0, "lan")]));
+
+    let v = me.undo(&mine).await;
+    assert!(dropped(&v).is_empty(), "{v}");
+    assert_eq!(b.cells().await, texts(&[(3, 0, "lan")]));
+}
