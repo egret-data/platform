@@ -65,7 +65,7 @@ fn value(g: &mut Rng) -> String {
 }
 
 fn table_json(id: &str, r: u32, c: u32) -> Value {
-    json!({ "type": "table", "id": id, "name": "Orders", "anchor": { "r": r, "c": c },
+    json!({ "type": "table", "id": id, "name": format!("Table {id}"), "anchor": { "r": r, "c": c },
             "size": { "rows": 2, "cols": 2 },
             "source": { "type": "sql",
                 "database_id": "00000000-0000-0000-0000-000000000001",
@@ -97,6 +97,15 @@ pub fn gen_tag_op(g: &mut Rng, tag: &str) -> CellOp {
         rng(rr, cc, rr + 1, cc + 1)
     };
     let t = tab(g);
+    let oid = ["t1", "t2"][g.below(2) as usize];
+    let cf = ["cf_1", "cf_2"][g.below(2) as usize];
+    let band_id = ["b1", "b2"][g.below(2) as usize];
+    let sheet_key = ["s3", "s4", "s5"][g.below(3) as usize];
+    let sheet_name = match sheet_key {
+        "s3" => "Three",
+        "s4" => "Four",
+        _ => "Five",
+    };
     match tag {
         "set" => op(json!({ "op": tag, "tab": t, "r": r0, "c": c0, "input": value(g) })),
         "set_range" => op(json!({ "op": tag, "tab": t, "r": r0, "c": c0,
@@ -147,14 +156,14 @@ pub fn gen_tag_op(g: &mut Rng, tag: &str) -> CellOp {
         "merge" => op(json!({ "op": tag, "tab": t, "range": two, "mode": "all" })),
         "unmerge" => op(json!({ "op": tag, "tab": t, "range": range })),
         "object_insert" => op(json!({ "op": tag, "tab": t,
-            "object": table_json("t1", r0, c0) })),
-        "object_move" => op(json!({ "op": tag, "tab": t, "id": "t1", "anchor": addr(r0, c0) })),
-        "object_order" => op(json!({ "op": tag, "tab": t, "id": "t1", "index": g.below(3) })),
-        "object_resize" => op(json!({ "op": tag, "tab": t, "id": "t1",
+            "object": table_json(oid, r0, c0) })),
+        "object_move" => op(json!({ "op": tag, "tab": t, "id": oid, "anchor": addr(r0, c0) })),
+        "object_order" => op(json!({ "op": tag, "tab": t, "id": oid, "index": g.below(3) })),
+        "object_resize" => op(json!({ "op": tag, "tab": t, "id": oid,
             "size": { "rows": 1 + g.below(4), "cols": 1 + g.below(4) } })),
         "object_update" => op(json!({ "op": tag, "tab": t,
-            "object": table_json("t1", r0, c0) })),
-        "object_delete" => op(json!({ "op": tag, "tab": t, "id": "t1" })),
+            "object": table_json(oid, r0, c0) })),
+        "object_delete" => op(json!({ "op": tag, "tab": t, "id": oid })),
         "comment_attach" => op(json!({ "op": tag, "tab": t,
             "items": [{ "thread": "00000000-0000-0000-0000-000000000001",
                         "r": r0, "c": c0 }] })),
@@ -170,23 +179,23 @@ pub fn gen_tag_op(g: &mut Rng, tag: &str) -> CellOp {
         "explode" => op(json!({ "op": tag, "object": "t1", "source_session": null,
             "review": "r", "header": false, "skip_columns": [], "accept_unknown": [] })),
         "cond_insert" => op(json!({ "op": tag, "tab": t,
-            "rule": rule_json("cf_1", range), "at": 0 })),
+            "rule": rule_json(cf, range), "at": 0 })),
         "cond_update" => op(json!({ "op": tag, "tab": t,
-            "rule": rule_json("cf_1", range) })),
-        "cond_delete" => op(json!({ "op": tag, "tab": t, "id": "cf_1" })),
-        "cond_move" => op(json!({ "op": tag, "tab": t, "id": "cf_1", "to": 0 })),
+            "rule": rule_json(cf, range) })),
+        "cond_delete" => op(json!({ "op": tag, "tab": t, "id": cf })),
+        "cond_move" => op(json!({ "op": tag, "tab": t, "id": cf, "to": 0 })),
         "band_set" => op(json!({ "op": tag, "tab": t,
-            "band": band_json("b1", range) })),
-        "band_delete" => op(json!({ "op": tag, "tab": t, "id": "b1" })),
-        "tab_insert" => op(json!({ "op": tag, "key": "s3", "name": "Three",
+            "band": band_json(band_id, range) })),
+        "band_delete" => op(json!({ "op": tag, "tab": t, "id": band_id })),
+        "tab_insert" => op(json!({ "op": tag, "key": sheet_key, "name": sheet_name,
             "index": g.below(3) })),
-        "tab_duplicate" => op(json!({ "op": tag, "from": "s1", "key": "s3",
-            "name": "Copy", "ids": {} })),
+        "tab_duplicate" => op(json!({ "op": tag, "from": "s2", "key": sheet_key,
+            "name": sheet_name, "ids": {} })),
         "tab_rename" => op(json!({ "op": tag, "key": "s1", "name": "Renamed" })),
         "tab_move" => op(json!({ "op": tag, "key": "s1", "index": g.below(2) })),
         "tab_delete" => op(json!({ "op": tag, "key": "s2" })),
         "tab_restore" => op(json!({ "op": tag, "key": "s2", "seq": 1 })),
-        "chart_own_sheet" => op(json!({ "op": tag, "id": "c1", "key": "s3",
+        "chart_own_sheet" => op(json!({ "op": tag, "id": "c1", "key": sheet_key,
             "name": "Chart 1" })),
         "chart_move_back" => op(json!({ "op": tag, "id": "c1", "to_tab": "s1",
             "anchor": addr(0, 0) })),
