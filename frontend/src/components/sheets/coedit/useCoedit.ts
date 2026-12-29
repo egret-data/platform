@@ -1,7 +1,7 @@
 // Co-editing T13: the React face of the co-edit queue. The queue and the overlay live in their
 // own module, loaded only where the workbook is edited together (`EditState.mode = "coedit"`),
 // so with the setting off none of it is loaded and nothing new is sent.
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "@/api/client";
 import type { EditsEvent, ResyncEvent } from "@/api/generated/model";
 import type { ApplyOpsResponse, CellOp } from "../grid/sheet/types";
@@ -187,65 +187,86 @@ export function useCoedit(options: UseSheetOpsOptions): SheetOps | null {
     };
   }, [enabled, client, bus]);
 
-  if (!enabled) return null;
-  const s = snap ?? EMPTY;
-  const ctl = controllerRef.current;
-
-  const submit = (ops: CellOp[]): Promise<void> => {
+  const submit = useCallback((ops: CellOp[]): Promise<void> => {
     const current = controllerRef.current;
     if (current !== null) return current.submit(ops);
     return new Promise<void>((resolve, reject) => buffer.current.submit.push({ ops, resolve, reject }));
-  };
-  const ask = (make: () => CellOp[]): Promise<void> => {
+  }, []);
+  const ask = useCallback((make: () => CellOp[]): Promise<void> => {
     const current = controllerRef.current;
     if (current !== null) return current.ask(make);
     return new Promise<void>((resolve, reject) => buffer.current.ask.push({ make, resolve, reject }));
-  };
-  const once = (op: unknown): Promise<ApplyOpsResponse> => {
+  }, []);
+  const once = useCallback((op: unknown): Promise<ApplyOpsResponse> => {
     const current = controllerRef.current;
     const ops = [op as CellOp];
     if (current !== null) return current.once(ops);
     return new Promise<ApplyOpsResponse>((resolve, reject) => buffer.current.once.push({ ops, resolve, reject }));
-  };
-  const change = (ops: CellOp[]): Promise<ApplyOpsResponse> => {
+  }, []);
+  const change = useCallback((ops: CellOp[]): Promise<ApplyOpsResponse> => {
     const current = controllerRef.current;
     if (current !== null) return current.change(ops);
     return new Promise<ApplyOpsResponse>((resolve, reject) => buffer.current.once.push({ ops, resolve, reject }));
-  };
+  }, []);
+  const undo = useCallback(() => Promise.resolve(), []);
+  const redo = useCallback(() => Promise.resolve(), []);
+  const undoTop = useCallback(() => undefined, []);
+  const reapplyKept = useCallback(() => Promise.resolve(), []);
+  const discardKept = useCallback(() => controllerRef.current?.discardKept(), []);
+  const reload = useCallback(() => controllerRef.current?.reload(), []);
+  const reopen = useCallback(async () => {
+    await optionsRef.current.onReload?.();
+  }, []);
+  const layoutMoved = useCallback(() => false, []);
+  const noteSave = useCallback(() => undefined, []);
+  const layoutEpoch = useCallback(() => 0, []);
+  const setAside = useCallback((ops: CellOp[]) => controllerRef.current?.setAside(ops), []);
+  const idle = useCallback(() => {
+    const current = controllerRef.current;
+    return current === null ? Promise.resolve() : current.idle();
+  }, []);
+  const settled = useCallback(() => {
+    const current = controllerRef.current;
+    return current === null ? true : current.settled();
+  }, []);
+  const recordDocStep = useCallback(() => undefined, []);
+  const dismissProblem = useCallback(() => controllerRef.current?.dismissProblem(), []);
+  const dismissRefusal = useCallback(() => controllerRef.current?.dismissRefusal(), []);
+  const dismissNotice = useCallback(() => controllerRef.current?.dismissNotice(), []);
 
+  if (!enabled) return null;
+  const s = snap ?? EMPTY;
   return {
     tab: options.tab,
     submit,
     once,
     change,
     ask,
-    undo: () => Promise.resolve(),
-    redo: () => Promise.resolve(),
+    undo,
+    redo,
     canUndo: false,
     canRedo: false,
-    undoTop: () => undefined,
+    undoTop,
     pending: s.pending,
     problem: s.problem,
     kept: s.kept,
     keepFailed: false,
-    reapplyKept: () => Promise.resolve(),
-    discardKept: () => ctl?.discardKept(),
-    reload: () => ctl?.reload(),
-    reopen: async () => {
-      await optionsRef.current.onReload?.();
-    },
-    layoutMoved: () => false,
-    noteSave: () => undefined,
-    layoutEpoch: () => 0,
-    setAside: ops => ctl?.setAside(ops),
-    idle: () => (ctl === null ? Promise.resolve() : ctl.idle()),
-    settled: () => (ctl === null ? true : ctl.settled()),
-    recordDocStep: () => undefined,
-    dismissProblem: () => ctl?.dismissProblem(),
+    reapplyKept,
+    discardKept,
+    reload,
+    reopen,
+    layoutMoved,
+    noteSave,
+    layoutEpoch,
+    setAside,
+    idle,
+    settled,
+    recordDocStep,
+    dismissProblem,
     refusal: s.refusal,
-    dismissRefusal: () => ctl?.dismissRefusal(),
+    dismissRefusal,
     notice: s.notice,
     flash: s.flash,
-    dismissNotice: () => ctl?.dismissNotice(),
+    dismissNotice,
   };
 }

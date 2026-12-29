@@ -159,19 +159,13 @@ const goTo = async (page: Page, address: string) => {
   await expect.poll(() => page.evaluate(() => document.querySelector('[data-name="sheet-tab-grid"]')!.contains(document.activeElement))).toBe(true);
 };
 
-const clipboard = (page: Page) => page.evaluate(() => navigator.clipboard.readText());
-
-async function copyCell(page: Page, address: string): Promise<string> {
+async function cellValue(page: Page, address: string): Promise<string> {
   await goTo(page, address);
-  await page.evaluate(() => navigator.clipboard.writeText(""));
-  await page.keyboard.press("ControlOrMeta+c");
-  await page.waitForTimeout(50);
-  await expect.poll(() => clipboard(page)).not.toBe("");
-  return (await clipboard(page)).replace(/\r?\n$/, "");
+  return page.getByRole("textbox", { name: "Formula bar" }).inputValue();
 }
 
 async function expectCell(page: Page, address: string, text: string): Promise<void> {
-  await expect.poll(async () => copyCell(page, address), { timeout: 10_000 }).toBe(text);
+  await expect.poll(async () => cellValue(page, address), { timeout: 10_000 }).toBe(text);
 }
 
 async function typeAt(page: Page, address: string, text: string) {
