@@ -877,6 +877,12 @@ recorded on the server before T1. T7 adds that no log row exists.
 | Not said: a batch whose every op is dropped | Nothing is written and `rev` stays; `rows`/`cols` 0, `reload: true`, `dropped` says who | There is no write to log |
 | Not said: `undo: true` on an old `base_rev` | 501 `not_implemented`, nothing written, until T9 | An undo must leave out what others changed since |
 | `extract_review_changed`, `extract_source_gone` from the transform | The existing answers, without the other person's name | The frozen codes have no `details` |
+| An extract reads its source in the write lane | Read before the lane and kept across the tries; rev and rights (export, paste, source access) checked inside. Column masks are not read again inside. `extract_not_alone` now also applies on the co-editing path | A one-cell write in another tab waited over 8 s |
+| Retry lookup, then head | Head, then retry lookup | A retry through a second replica answered 500 or "dropped by yourself" |
+| Write right checked once per request | Checked on every try inside the lane (one resolve and one permission check) | A right taken away between tries still wrote |
+| A failing workbook ends the sweep | The sweep logs it and goes on. No index on `created_at`: no migration was otherwise needed | One bad workbook kept every other log from being pruned |
+| Batch ops carry the log by pushing the op through each step | Two-way transform: the op moves through each committed step, the step through the op as it was before it. On a tie the committed lines come first | With two or more committed line steps, cells were dropped or written into another row |
+| S3.3 (`client` belongs to the first user; one person counts once of 20) in T7 | Done in T10 | Presence has the same rule; one place for both |
 
 Measured (D-C8): release build, one client, 100 one-cell writes per row, 10 columns with 2 formulas, no tables or rules, the
 machine busy (load 20 to 50). "Rebased" is sent 5 revisions old. Times in ms.
