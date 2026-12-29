@@ -710,7 +710,11 @@ function Workbench({
     () => (coedit ? new CoeditRegistry({ client: clientId, bus: coeditBus, ws, workbookId: id, user: me?.user_id ?? null }) : null),
     [coedit, clientId, coeditBus, ws, id, me?.user_id],
   );
-  useEffect(() => () => coeditRegistry?.dispose(), [coeditRegistry]);
+  useEffect(() => {
+    if (coeditRegistry === null) return;
+    coeditRegistry.restore();
+    return () => coeditRegistry.dispose();
+  }, [coeditRegistry]);
   const coeditWorkbook = useCoeditWorkbook(coeditRegistry);
   // Write access taken away while people type: the stream's state says so within 30 s, and every open sheet goes read-only.
   useEffect(() => {
@@ -1382,6 +1386,10 @@ function Workbench({
     if (read?.ok === true) void refreshSources(queryClient, ws, id, [read.openKey]);
   };
   const tabsNow = value.doc.tabs ?? [];
+  useEffect(() => {
+    if (coeditRegistry === null) return;
+    coeditRegistry.noteTabNames(tabsNow.map(t => t.key), tabsNow.map(t => t.name));
+  }, [coeditRegistry, tabsNow]);
   // Tables on the open sheet (G3 F11): what each has read, the one that is selected, and the side pane about one of them.
   const [liveTables] = useState(() => new LiveTables());
   const [readAgain, setReadAgain] = useState(0);
