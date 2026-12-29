@@ -1949,7 +1949,10 @@ async fn version_authors_never_include_an_email_or_a_part_of_one() {
     let body = versions_of(&f, id).await;
     let raw = body.to_string();
     for canary in &canaries {
-        assert!(!raw.contains(canary), "never an email or part of one: {raw}");
+        assert!(
+            !raw.contains(canary),
+            "never an email or part of one: {raw}"
+        );
     }
     let got = body["items"][0]["authors"].as_array().unwrap();
     assert_eq!(got.len(), 1 + members.len(), "{body}");

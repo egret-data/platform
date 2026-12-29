@@ -138,7 +138,10 @@ impl WapSql for Sql {
             })
         };
         if sql.contains("information_schema.schemata") {
-            let call = self.lookups.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let call = self
+                .lookups
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                + 1;
             self.log.push(format!("lookup:{call}"));
             if let Some((err, failures)) = self.faults.lookup_errors {
                 if call <= failures {
@@ -1839,7 +1842,8 @@ async fn qa_probe_2_a_publish_that_fails_half_way_puts_the_views_back() {
 }
 
 #[tokio::test]
-async fn a_half_done_publish_taken_over_that_cannot_restore_views_warns_views_may_show_the_new_release() {
+async fn a_half_done_publish_taken_over_that_cannot_restore_views_warns_views_may_show_the_new_release(
+) {
     let c = setup().await;
     let (_env, dep) = c.rerun().await;
     let before = c.log.all().len();
@@ -1855,7 +1859,10 @@ async fn a_half_done_publish_taken_over_that_cannot_restore_views_warns_views_ma
         ),
     )
     .await;
-    assert!(hung.is_err(), "the first worker did not hang on the second view");
+    assert!(
+        hung.is_err(),
+        "the first worker did not hang on the second view"
+    );
     let moved: Vec<String> = c
         .log
         .all()
@@ -1911,7 +1918,10 @@ async fn a_half_done_publish_taken_over_that_cannot_restore_views_warns_views_ma
         .rev()
         .find(|l| l.starts_with("sql:CREATE OR REPLACE VIEW"))
         .unwrap();
-    assert_eq!(last, &moved[0], "the moved view still points at the new release");
+    assert_eq!(
+        last, &moved[0],
+        "the moved view still points at the new release"
+    );
 }
 
 #[tokio::test]

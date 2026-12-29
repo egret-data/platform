@@ -720,9 +720,7 @@ impl<'a, 'b> Machine<'a, 'b> {
                  WHERE schema_name = '{base}'"
             );
             let unknown = |e: String| {
-                format!(
-                    "Could not check that the schema {catalog}.{base} exists. Engine: {e}"
-                )
+                format!("Could not check that the schema {catalog}.{base} exists. Engine: {e}")
             };
             if self.schema_exists(&target, &find).await.map_err(unknown)? {
                 continue;
