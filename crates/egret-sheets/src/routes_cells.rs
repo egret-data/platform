@@ -24,6 +24,10 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::audit;
+use crate::coedit::commit::Together;
+use crate::coedit::log;
+use crate::coedit::steps::{steps_of, Step};
+use crate::collab::dto::EditMode;
 use crate::collab::lease::{self, LeaseCheck};
 use crate::collab::routes_edit::{lease_refused, write_guard};
 use crate::dto::{
@@ -162,6 +166,25 @@ async fn stale_write(
             applied,
         }),
         Err(e) => e.into(),
+    }
+}
+
+/// [`stale_write`], or where people edit together, which has no lease, the bare conflict that
+/// the commit tries again.
+async fn moved(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    id: Uuid,
+    guard: &lease::WriteGuard,
+    current_rev: i64,
+    together: bool,
+) -> ApiError<SheetsHttpError> {
+    match together {
+        true => domain(SheetsHttpError::VersionConflict {
+            current_rev,
+            applied: false,
+        }),
+        false => stale_write(st, ctx, id, guard, current_rev).await,
     }
 }
 
@@ -650,7 +673,11 @@ pub(crate) async fn reads_source(
 /// Takes the rules of the tables an inverse puts back out of it for a caller who is not known to
 /// read their source (G7b). The caller could not send that inverse anyway: a table over a source
 /// they may not read is refused.
-async fn hide_rules_put_back(st: &SheetsApiState, ctx: &WorkspaceContext, inverse: &mut [CellOp]) {
+pub(crate) async fn hide_rules_put_back(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    inverse: &mut [CellOp],
+) {
     for op in inverse {
         let CellOp::ObjectInsert { object, .. } = op else {
             continue;
@@ -672,12 +699,10 @@ async fn hide_rules_put_back(st: &SheetsApiState, ctx: &WorkspaceContext, invers
 /// The body of a cells write whose caller may write. Up to the limit of every sheets route it is
 /// read as usual. A larger one has to say its size, and nothing of it is read before the lease
 /// and the rev are checked and it has a [`Place`], to be kept as long as its ops are.
-async fn read_ops_body(
+pub(crate) async fn read_ops_body(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
-    wb: &Workbook,
-    expected: i64,
-    guard: &lease::WriteGuard,
+    one_editor: Option<(&Workbook, i64, &lease::WriteGuard)>,
     mut request: Request,
 ) -> SheetsResult<(Value, Option<Arc<Place>>)> {
     let length = request.headers().get(CONTENT_LENGTH);
@@ -692,12 +717,15 @@ async fn read_ops_body(
     if said > CELLS_BODY_LIMIT_BYTES as u64 {
         return Err(domain(SheetsHttpError::PayloadTooLarge));
     }
-    let (check, row) = lease::peek(&st.db, wb.id, guard).await?;
-    if !check.accepts() {
-        return Err(lease_refused(st, ctx, wb.id, row, check == LeaseCheck::Lost).await);
-    }
-    if wb.rev != expected {
-        return Err(stale_write(st, ctx, wb.id, guard, wb.rev).await);
+    // Where people edit together there is no lease, and an old rev is moved, not refused.
+    if let Some((wb, expected, guard)) = one_editor {
+        let (check, row) = lease::peek(&st.db, wb.id, guard).await?;
+        if !check.accepts() {
+            return Err(lease_refused(st, ctx, wb.id, row, check == LeaseCheck::Lost).await);
+        }
+        if wb.rev != expected {
+            return Err(stale_write(st, ctx, wb.id, guard, wb.rev).await);
+        }
     }
     let place = st.sheets.large_bodies.take(ctx.principal.user_id.0);
     let place = place.map_err(|e| domain(SheetsHttpError::TooManyLargeEdits(e)))?;
@@ -727,9 +755,9 @@ async fn without_if_match(
         let req = ApplyOpsRequest::parse(body)?;
         crate::coedit::check_base(st, ctx.workspace_id, &req, &guard, None, head).await
     };
-    // `check_base` takes no write without `If-Match` until T7 builds them.
+    // With one editor at a time `check_base` takes no write without `If-Match`.
     let refused = refused.await.err();
-    Some(refused.unwrap_or(domain(SheetsHttpError::NotImplemented)))
+    Some(refused.unwrap_or(domain(SheetsHttpError::PreconditionRequired)))
 }
 
 /// What the blocking part of an ops request produced. Moved once, never stored.
@@ -742,6 +770,8 @@ enum OpsOutcome {
     /// An extract has something in the way.
     Blocked(ExtractBlock),
     Done {
+        /// For the co-editing log; empty where one person edits at a time.
+        steps: Vec<Step>,
         extract: Option<Prepared>,
         model: SheetModel,
         inverse: Vec<CellOp>,
@@ -823,7 +853,7 @@ enum OpsOutcome {
         (status = 408, description = "`body_timeout`: a body over about 1 MB took more than 2 minutes to arrive", body = ErrorBody),
         (status = 428, description = "`precondition_required`: If-Match is missing, and so is `base_rev`", body = ErrorBody),
         (status = 429, description = "`too_many_large_edits`: a body over about 1 MB while the caller's last one is not finished, or while the server has 2 going. It is read only after the permission, the lease and the rev are checked", body = ErrorBody),
-        (status = 501, description = "`not_implemented`: `base_rev` where the workbook is edited together: part of the contract, not built yet", body = ErrorBody,
+        (status = 501, description = "`not_implemented`: an `undo` on an old `base_rev` where the workbook is edited together: part of the contract, not built yet; nothing is written", body = ErrorBody,
          examples(("not_implemented" = (value = json!({ "error": "not implemented yet", "code": "not_implemented" }))))),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)", body = ErrorBody),
     ),
@@ -840,6 +870,10 @@ pub(crate) async fn apply_ops(
     if wb.deleted_at.is_some() {
         return Err(Error::NotFound("sheet".into()).into());
     }
+    let mode = crate::coedit::mode(&ws_settings, st.sheets.coedit_ready, st.sheets.doc_schema);
+    if mode == EditMode::Coedit {
+        return crate::coedit::commit::commit(&st, &ctx, &ws_settings, &wb, &tab, request).await;
+    }
     let expected = match if_match(request.headers()) {
         Err(ApiError::Domain(e @ SheetsHttpError::PreconditionRequired)) => {
             return Err(without_if_match(&st, &ctx, wb.rev, request)
@@ -850,7 +884,8 @@ pub(crate) async fn apply_ops(
     };
     let guard = write_guard(&ctx, request.headers())?;
     // `place` is held to the end of the request, whose own copy of the ops lives as long.
-    let (body, place) = read_ops_body(&st, &ctx, &wb, expected, &guard, request).await?;
+    let one_editor = Some((&wb, expected, &guard));
+    let (body, place) = read_ops_body(&st, &ctx, one_editor, request).await?;
     let mut req = ApplyOpsRequest::parse(body)?;
     let rev = Some(expected);
     crate::coedit::check_base(&st, ctx.workspace_id, &req, &guard, rev, wb.rev).await?;
@@ -862,14 +897,76 @@ pub(crate) async fn apply_ops(
             }));
         }
         find_tab(&wb.doc, &tab)?;
-        return apply_sheet_ops(&st, &ctx, &ws_settings, &wb, expected, &guard, req, &tab).await;
+        return apply_sheet_ops(
+            &st,
+            &ctx,
+            &ws_settings,
+            &wb,
+            expected,
+            &guard,
+            req,
+            &tab,
+            None,
+        )
+        .await;
     }
     if req.ops.len() > 1 && req.ops.iter().any(CellOp::reads_source) {
         return Err(domain(SheetsHttpError::Extract(ExtractRefused::NotAlone)));
     }
-    let path_tab = find_tab(&wb.doc, &tab)?;
+    let mut forget = BTreeSet::new();
+    let ready = ready_ops(
+        &st,
+        &ctx,
+        &wb,
+        &tab,
+        &mut req,
+        &mut forget,
+        expected,
+        &guard,
+    )
+    .await?;
+    write_cells(
+        &st,
+        &ctx,
+        &ws_settings,
+        &wb,
+        expected,
+        &guard,
+        req,
+        &tab,
+        ready,
+        forget,
+        place,
+        None,
+        None,
+    )
+    .await
+}
+
+/// What the checks before a write found.
+pub(crate) struct Ready {
+    pins: Option<BTreeMap<String, i64>>,
+    issued_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Tables whose rules the answer may name.
+    ruled: BTreeSet<String>,
+}
+
+/// The checks of a cells write against the workbook as stored: the path's sheet, the session, the
+/// sealed links and the sources. `forget` gets the tables that lose their rules.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn ready_ops(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    tab: &str,
+    req: &mut ApplyOpsRequest,
+    forget: &mut BTreeSet<String>,
+    expected: i64,
+    guard: &lease::WriteGuard,
+) -> SheetsResult<Ready> {
+    let path_tab = find_tab(&wb.doc, tab)?;
     let path_tab = &*path_tab;
-    let (pins, issued_at) = check_session(&st, &ctx, &wb, &tab, req.session.as_deref())?;
+    let (pins, issued_at) = check_session(st, ctx, wb, tab, req.session.as_deref())?;
     if path_tab.kind == TabKind::Data {
         return Err(domain(SheetsHttpError::InvalidOp {
             index: 0,
@@ -877,10 +974,10 @@ pub(crate) async fn apply_ops(
         }));
     }
     if wb.rev != expected {
-        return Err(stale_write(&st, &ctx, id, &guard, wb.rev).await);
+        return Err(stale_write(st, ctx, wb.id, guard, wb.rev).await);
     }
     let viewer = ctx.principal.user_id.0;
-    if let Err(index) = links::unseal(&mut req.ops, &tab, &st.signer, wb.id, viewer) {
+    if let Err(index) = links::unseal(&mut req.ops, tab, &st.signer, wb.id, viewer) {
         return Err(domain(SheetsHttpError::InvalidOp {
             index,
             reason: "Only undoing your own change on this sheet can put this link back".into(),
@@ -888,24 +985,63 @@ pub(crate) async fn apply_ops(
     }
     // Object ops need a schema-2 document: one that is stored as such, or any document at
     // switch 2 (`sheets.doc_schema`).
-    if !crate::routes_workbook::objects_allowed(&st, &wb.doc)
+    if !crate::routes_workbook::objects_allowed(st, &wb.doc)
         && req.ops.iter().any(ops::is_object_op)
     {
         return Err(domain(SheetsHttpError::DocSchema));
     }
-    let mut forget = BTreeSet::new();
-    let ruled = precheck_sources(&st, &ctx, &wb.doc, &mut req.ops, &mut forget).await?;
+    let ruled = precheck_sources(st, ctx, &wb.doc, &mut req.ops, forget).await?;
+    Ok(Ready {
+        pins,
+        issued_at,
+        ruled,
+    })
+}
+
+/// Applies the checked ops to `wb`, the workbook at rev `expected`, saves and answers. With
+/// `together` the write is of a workbook people edit together: it takes no lease, is logged, and
+/// its lane is left once it is stored.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn write_cells(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    ws_settings: &settings::SheetsSettings,
+    wb: &Workbook,
+    expected: i64,
+    guard: &lease::WriteGuard,
+    req: ApplyOpsRequest,
+    tab: &str,
+    ready: Ready,
+    forget: BTreeSet<String>,
+    place: Option<Arc<Place>>,
+    together: Option<Together>,
+    read: Option<routes_extract::Prepared>,
+) -> SheetsResult<Response> {
+    let Ready {
+        pins,
+        issued_at,
+        ruled,
+    } = ready;
+    let id = wb.id;
+    let viewer = ctx.principal.user_id.0;
+    let path_tab = find_tab(&wb.doc, tab)?;
+    let path_tab = &*path_tab;
+    let logged = together.is_some();
     let paste_allowed = ws_settings.paste_allowed();
     if !paste_allowed {
         if let Some(index) = ops::first_data_paste(&req.ops) {
             return Err(domain(SheetsHttpError::PasteBlocked { index }));
         }
     }
-    let extract = match req.ops.first().filter(|op| op.reads_source()) {
-        Some(op) => {
-            Some(routes_extract::prepare(&st, &ctx, &wb, path_tab, op, &guard, &ws_settings).await?)
+    let extract = match (req.ops.first().filter(|op| op.reads_source()), read) {
+        (Some(_), Some(read)) => {
+            read.still_allowed(st, ctx, wb, ws_settings).await?;
+            Some(read)
         }
-        None => None,
+        (Some(op), None) => {
+            Some(routes_extract::prepare(st, ctx, wb, path_tab, op, guard, ws_settings).await?)
+        }
+        (None, _) => None,
     };
     let limits = st.sheets.limits;
     let max_filled_cells = limits.max_filled_cells.min(ws_settings.max_cells);
@@ -920,7 +1056,7 @@ pub(crate) async fn apply_ops(
     }
 
     let held = pins;
-    let pins = crate::lift_engine::read_pins(&st, &ctx, &wb, held.clone()).await?;
+    let pins = crate::lift_engine::read_pins(st, ctx, wb, held.clone()).await?;
     let key = CacheKey::new(wb.id, wb.rev, viewer, req.session.as_deref(), &pins);
     let data_tabs: BTreeSet<String> = crate::doc::data_sources(&wb.doc)
         .iter()
@@ -935,7 +1071,7 @@ pub(crate) async fn apply_ops(
     // The merge check reads the objects live from `object_map` (G2 join).
     let footprints: BTreeMap<String, Vec<(String, CellRange)>> = BTreeMap::new();
     let op_list = req.ops.clone();
-    let path_key = tab.clone();
+    let path_key = tab.to_string();
     let mut object_map: ops::ObjectMap = wb
         .doc
         .tabs
@@ -946,11 +1082,11 @@ pub(crate) async fn apply_ops(
     // The pivots are ready before the evaluation deadline starts.
     let want = Want {
         also: pivot_engine::sheets_of_ops(&req.ops, &wb.doc),
-        ..Want::new(&tab, Wait::UpTo(pivot_engine::EDIT_WAIT))
+        ..Want::new(tab, Wait::UpTo(pivot_engine::EDIT_WAIT))
     };
-    let pivots = match pivot_engine::prepare(&st, &ctx, &wb, want, &pins, issued_at).await {
+    let pivots = match pivot_engine::prepare(st, ctx, wb, want, &pins, issued_at).await {
         Err(ApiError::Domain(SheetsHttpError::VersionConflict { current_rev, .. })) => {
-            return Err(stale_write(&st, &ctx, id, &guard, current_rev).await)
+            return Err(moved(st, ctx, id, guard, current_rev, logged).await)
         }
         done => done?,
     };
@@ -960,9 +1096,9 @@ pub(crate) async fn apply_ops(
     let (st2, ctx2, mut after) = (st.clone(), ctx.clone(), wb.clone());
     let kept = place.clone();
     let outcome = with_model(
-        &st,
-        &ctx,
-        &wb,
+        st,
+        ctx,
+        wb,
         &key,
         &pins,
         issued_at,
@@ -1074,7 +1210,14 @@ pub(crate) async fn apply_ops(
                 })
                 .collect();
             let cond = cond_ops::Outcome::of(model.tabs(), &applied);
+            // Only sheet ops read the documents before and after.
+            let steps = if logged {
+                steps_of(&op_list, &applied, &after.doc, &after.doc)
+            } else {
+                Vec::new()
+            };
             Ok(OpsOutcome::Done {
+                steps,
                 extract,
                 extracts,
                 merges,
@@ -1100,7 +1243,7 @@ pub(crate) async fn apply_ops(
     // The content a save pruned since the row was read: a stale write like any other.
     let outcome = match outcome {
         Err(ApiError::Domain(SheetsHttpError::VersionConflict { current_rev, .. })) => {
-            return Err(stale_write(&st, &ctx, id, &guard, current_rev).await)
+            return Err(moved(st, ctx, id, guard, current_rev, logged).await)
         }
         done => done?,
     };
@@ -1108,6 +1251,7 @@ pub(crate) async fn apply_ops(
         extract,
         model,
         inverse,
+        steps,
         changed,
         styles,
         contents,
@@ -1185,7 +1329,7 @@ pub(crate) async fn apply_ops(
     // Object ops store sources and definitions: the same SQL-authoring permission and document
     // validation as a PUT, before anything is stored.
     if !object_tabs.is_empty() {
-        crate::source::require_sql_authoring(&*st.pdp, &ctx, &doc, Some(&wb.doc)).await?;
+        crate::source::require_sql_authoring(&*st.pdp, ctx, &doc, Some(&wb.doc)).await?;
         let relaxed = crate::doc::Limits {
             max_calc_columns: usize::MAX,
             ..ws_settings.doc_limits()
@@ -1200,11 +1344,32 @@ pub(crate) async fn apply_ops(
     // Objects that already have the place they are sent to (G5): nothing to save, no new version.
     let orders = |op: &CellOp| matches!(op, CellOp::ObjectOrder { .. });
     let unchanged = inverse.is_empty() && req.ops.iter().all(orders);
+    let mut inverse = inverse;
+    let mut lane = None;
+    let mut dropped = Vec::new();
+    let mut rebased = false;
+    let mut write = None;
+    if let Some(t) = together {
+        (lane, dropped, rebased) = (Some(t.lane), t.dropped, t.rebased);
+        // The log keeps what the writer is answered, so both are made ready before the save.
+        hide_rules_put_back(st, ctx, &mut inverse).await;
+        links::seal(&mut inverse, &st.signer, wb.id, viewer);
+        write = Some(log::Write {
+            client: t.client,
+            write_id: t.write_id,
+            steps,
+            inverse: inverse.clone(),
+            rows: extent.0,
+            cols: extent.1,
+        });
+    }
     let (saved, rewrote, attach) = if unchanged {
-        let (check, row) = lease::peek(&st.db, wb.id, &guard).await?;
-        if !check.accepts() {
-            let lost = check == LeaseCheck::Lost;
-            return Err(lease_refused(&st, &ctx, id, row, lost).await);
+        if !logged {
+            let (check, row) = lease::peek(&st.db, wb.id, guard).await?;
+            if !check.accepts() {
+                let lost = check == LeaseCheck::Lost;
+                return Err(lease_refused(st, ctx, id, row, lost).await);
+            }
         }
         (UpdateOutcome::Updated(wb.clone()), false, Vec::new())
     } else {
@@ -1213,24 +1378,29 @@ pub(crate) async fn apply_ops(
             &st.db,
             ctx.workspace_id,
             id,
-            &guard,
+            guard,
             &doc,
             expected,
             &new,
             ops::moves_layout(&req.ops),
             cond.changed(),
             &req.ops,
-            &tab,
+            tab,
+            write.as_ref(),
         )
         .await?
     };
-    let mut inverse = inverse;
+    drop(lane);
     inverse.extend(attach);
-    hide_rules_put_back(&st, &ctx, &mut inverse).await;
-    links::seal(&mut inverse, &st.signer, wb.id, viewer);
+    if !logged {
+        hide_rules_put_back(st, ctx, &mut inverse).await;
+        links::seal(&mut inverse, &st.signer, wb.id, viewer);
+    }
     let saved = match saved {
         UpdateOutcome::Updated(w) => w,
         UpdateOutcome::NotFound => return Err(Error::NotFound("sheet".into()).into()),
+        UpdateOutcome::CoeditOff => return Err(domain(SheetsHttpError::CoeditOff)),
+        UpdateOutcome::CoeditFull => return Err(domain(SheetsHttpError::CoeditFull)),
         UpdateOutcome::VersionConflict {
             current_rev,
             applied,
@@ -1240,8 +1410,8 @@ pub(crate) async fn apply_ops(
                 applied,
             }))
         }
-        UpdateOutcome::Locked(row) => return Err(lease_refused(&st, &ctx, id, row, false).await),
-        UpdateOutcome::Lost(row) => return Err(lease_refused(&st, &ctx, id, row, true).await),
+        UpdateOutcome::Locked(row) => return Err(lease_refused(st, ctx, id, row, false).await),
+        UpdateOutcome::Lost(row) => return Err(lease_refused(st, ctx, id, row, true).await),
         UpdateOutcome::SheetTooLarge { limit, would } => {
             return Err(domain(SheetsHttpError::SheetTooLarge { limit, would }))
         }
@@ -1267,7 +1437,7 @@ pub(crate) async fn apply_ops(
     let headers = match refs {
         // A rename rewrote formulas, so what they point at is read again next time.
         Some(refs) => {
-            let sheets = pivot_engine::reaches(&refs, &tab);
+            let sheets = pivot_engine::reaches(&refs, tab);
             if !rewrote {
                 let memory = &st.sheets.viz.pivots;
                 memory.remember_refs(saved.id, saved.rev, refs);
@@ -1277,13 +1447,13 @@ pub(crate) async fn apply_ops(
             });
             // The edit is saved: nothing from here on may fail the request.
             let at = match reads_pivot {
-                true => crate::refresh::point::open_at(&st, id, false).await.ok(),
+                true => crate::refresh::point::open_at(st, id, false).await.ok(),
                 false => None,
             };
-            if let (Some(at), Ok(path_tab)) = (at, find_tab(&saved.doc, &tab)) {
+            if let (Some(at), Ok(path_tab)) = (at, find_tab(&saved.doc, tab)) {
                 let reads = crate::refresh::point::Reads::held(at, pins.clone());
                 let now = issued_at.unwrap_or_else(chrono::Utc::now);
-                object_headers(&st, &ctx, &saved, &path_tab, &reads, &placed, now).await
+                object_headers(st, ctx, &saved, &path_tab, &reads, &placed, now).await
             } else {
                 Vec::new()
             }
@@ -1291,7 +1461,7 @@ pub(crate) async fn apply_ops(
         None => Vec::new(),
     };
     let (action, detail) = match &extract {
-        Some(x) => x.audit(&tab),
+        Some(x) => x.audit(tab),
         None => {
             let mut detail = json!({ "tab": tab, "ops": req.ops.len(), "cells_touched": touched });
             if objects_changed > 0 {
@@ -1302,18 +1472,18 @@ pub(crate) async fn apply_ops(
         }
     };
     if !unchanged {
-        audit::emit(&st.audit, &ctx, action, saved.id, saved.version, detail);
+        audit::emit(&st.audit, ctx, action, saved.id, saved.version, detail);
     }
     let from_pivots = pivot_pastes
         .iter()
         .map(|p| (p.tab.as_str(), p.pivot.as_str(), p.cells));
-    for (paste_tab, from, cells) in ops::data_pastes(&req.ops, &tab)
+    for (paste_tab, from, cells) in ops::data_pastes(&req.ops, tab)
         .into_iter()
         .chain(from_pivots)
     {
         audit::emit(
             &st.audit,
-            &ctx,
+            ctx,
             audit::PASTE,
             saved.id,
             saved.version,
@@ -1369,8 +1539,8 @@ pub(crate) async fn apply_ops(
         extracts,
         cond_formats: cond.cond_formats,
         banding: cond.banding,
-        dropped: Vec::new(),
-        rebased: false,
+        dropped,
+        rebased,
     };
     Ok(([(ETAG, etag(saved.rev))], Json(body)).into_response())
 }
@@ -1406,7 +1576,7 @@ fn sheet_op_failure(f: OpFailure) -> ApiError<SheetsHttpError> {
 /// The sheet ops of a request (T8): a document change saved like a PUT, with the inverse
 /// returned and every source checked again.
 #[allow(clippy::too_many_arguments)]
-async fn apply_sheet_ops(
+pub(crate) async fn apply_sheet_ops(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     ws_settings: &settings::SheetsSettings,
@@ -1415,6 +1585,7 @@ async fn apply_sheet_ops(
     guard: &lease::WriteGuard,
     req: ApplyOpsRequest,
     tab: &str,
+    together: Option<Together>,
 ) -> SheetsResult<Response> {
     if wb.rev != expected {
         return Err(stale_write(st, ctx, wb.id, guard, wb.rev).await);
@@ -1493,6 +1664,14 @@ async fn apply_sheet_ops(
     let max_rows = ws_settings
         .max_sheet_rows
         .min(crate::sheet::content::MAX_ROWS);
+    let write = together.as_ref().map(|t| log::Write {
+        client: t.client,
+        write_id: t.write_id,
+        steps: steps_of(&req.ops, &ops::Applied::default(), &wb.doc, &applied.doc),
+        inverse: applied.inverse.clone(),
+        rows: 0,
+        cols: 0,
+    });
     let saved = store::save_tab_ops(
         &st.db,
         ctx.workspace_id,
@@ -1504,11 +1683,15 @@ async fn apply_sheet_ops(
         max_rows,
         &applied.deleted,
         req.client,
+        write.as_ref(),
     )
     .await?;
+    let (dropped, rebased) = together.map_or((Vec::new(), false), |t| (t.dropped, t.rebased));
     let saved = match saved {
         UpdateOutcome::Updated(w) => w,
         UpdateOutcome::NotFound => return Err(Error::NotFound("sheet".into()).into()),
+        UpdateOutcome::CoeditOff => return Err(domain(SheetsHttpError::CoeditOff)),
+        UpdateOutcome::CoeditFull => return Err(domain(SheetsHttpError::CoeditFull)),
         UpdateOutcome::VersionConflict {
             current_rev,
             applied,
@@ -1565,8 +1748,8 @@ async fn apply_sheet_ops(
         pivots_pending: false,
         extract: None,
         extracts: Vec::new(),
-        dropped: Vec::new(),
-        rebased: false,
+        dropped,
+        rebased,
     };
     Ok(([(ETAG, etag(saved.rev))], Json(body)).into_response())
 }

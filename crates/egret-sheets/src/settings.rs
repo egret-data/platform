@@ -421,6 +421,20 @@ impl SheetsSettings {
 }
 
 /// Read a workspace's effective sheets settings (one query, defaults for absent keys).
+/// [`load`] inside a transaction.
+pub(crate) async fn load_in(
+    tx: &mut sqlx::PgConnection,
+    ws: WorkspaceId,
+) -> Result<SheetsSettings> {
+    let stored: Option<Option<Value>> =
+        sqlx::query_scalar("SELECT settings -> 'sheets' FROM workspaces WHERE id = $1")
+            .bind(ws.0)
+            .fetch_optional(tx)
+            .await
+            .map_err(|e| Error::Internal(e.into()))?;
+    Ok(SheetsSettings::from_stored(stored.flatten().as_ref()))
+}
+
 pub async fn load(db: &Db, ws: WorkspaceId) -> Result<SheetsSettings> {
     let stored: Option<Option<Value>> =
         sqlx::query_scalar("SELECT settings -> 'sheets' FROM workspaces WHERE id = $1")

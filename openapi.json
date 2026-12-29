@@ -28980,7 +28980,7 @@
             }
           },
           "501": {
-            "description": "`not_implemented`: `base_rev` where the workbook is edited together: part of the contract, not built yet",
+            "description": "`not_implemented`: an `undo` on an old `base_rev` where the workbook is edited together: part of the contract, not built yet; nothing is written",
             "content": {
               "application/json": {
                 "schema": {

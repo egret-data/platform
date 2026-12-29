@@ -661,11 +661,22 @@ fn a_query_is_told_how_much_time_is_left() {
 
 // ---------------------------------------------------------------- cache TTL
 
+/// A cache whose clock runs ahead by the seconds in the counter, so a busy machine ages nothing.
+fn by_hand() -> (ModelCache, std::sync::Arc<std::sync::atomic::AtomicU64>) {
+    let ahead = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let by = ahead.clone();
+    let clock = std::sync::Arc::new(move || {
+        let s = by.load(std::sync::atomic::Ordering::SeqCst);
+        std::time::Instant::now() + std::time::Duration::from_secs(s)
+    });
+    (ModelCache::default().with_clock(clock), ahead)
+}
+
 #[test]
 fn a_model_with_lifted_values_is_not_served_past_the_ttl() {
     let f = Fake::new(|_, _| LiftValue::Num(7.0));
     let m = build(&[(0, 0, "=SUM(Sales[Revenue])")], sales(f));
-    let cache = ModelCache::with_lift_ttl(usize::MAX, std::time::Duration::from_millis(80));
+    let (cache, pass) = by_hand();
     let key = CacheKey::new(
         uuid::Uuid::from_u128(1),
         1,
@@ -676,7 +687,7 @@ fn a_model_with_lifted_values_is_not_served_past_the_ttl() {
     cache.put(key.clone(), m);
     let m = cache.take(&key).expect("fresh lifted model is served");
     cache.put(key.clone(), m);
-    std::thread::sleep(std::time::Duration::from_millis(160));
+    pass.store(60, std::sync::atomic::Ordering::SeqCst);
     assert!(
         cache.take(&key).is_none(),
         "a stale lifted model was served"
@@ -685,12 +696,12 @@ fn a_model_with_lifted_values_is_not_served_past_the_ttl() {
 }
 
 #[test]
-fn a_model_without_lifted_values_is_kept_past_the_ttl() {
+fn a_model_with_an_env_is_not_served_past_the_ttl() {
     let m = build(
         &[(0, 0, "=1+1")],
         env(Fake::new(|_, _| LiftValue::Empty), vec![]),
     );
-    let cache = ModelCache::with_lift_ttl(usize::MAX, std::time::Duration::from_millis(30));
+    let (cache, pass) = by_hand();
     let key = CacheKey::new(
         uuid::Uuid::from_u128(1),
         1,
@@ -699,6 +710,10 @@ fn a_model_without_lifted_values_is_kept_past_the_ttl() {
         &Default::default(),
     );
     cache.put(key.clone(), m);
-    std::thread::sleep(std::time::Duration::from_millis(90));
-    assert!(cache.take(&key).is_some());
+    pass.store(60, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        cache.take(&key).is_none(),
+        "the access decisions of an env are as old as the env"
+    );
+    assert!(cache.is_empty());
 }

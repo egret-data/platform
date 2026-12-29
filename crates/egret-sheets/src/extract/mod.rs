@@ -10,6 +10,7 @@ pub mod plan;
 pub mod values;
 pub mod write;
 
+pub(crate) use plan::still_allowed;
 pub use plan::{authorize, read, Ask, Extracted, Reviewed};
 
 /// Cells one extract may write, the header row included.

@@ -4,10 +4,14 @@
 //! `sheets.coedit` turns it on per workspace. While it is off, the default, everything works as
 //! with one editor at a time and nothing here has an effect.
 
+pub(crate) mod commit;
 pub mod dto;
+pub mod lane;
+pub(crate) mod log;
 pub mod position;
 pub mod routes;
 pub mod steps;
+pub mod sweep;
 pub mod transform;
 
 use egret_core::ids::WorkspaceId;
@@ -86,8 +90,11 @@ pub(crate) async fn check_base(
         return Err(ValidationError::new("base_rev", why).into());
     }
     match (mode_of(st, ws).await?, if_match) {
-        // Built by T7.
-        (EditMode::Coedit, _) => Err(domain(SheetsHttpError::NotImplemented)),
+        // `commit` takes these writes. Only a setting turned on during the request leads here.
+        (EditMode::Coedit, _) => Err(domain(SheetsHttpError::VersionConflict {
+            current_rev: head,
+            applied: false,
+        })),
         (EditMode::Lease, None) => Err(domain(SheetsHttpError::CoeditOff)),
         (EditMode::Lease, Some(_)) => Ok(()),
     }

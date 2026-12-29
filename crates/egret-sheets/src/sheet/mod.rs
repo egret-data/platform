@@ -70,6 +70,8 @@ pub struct SheetService {
     pub limits: SheetLimits,
     /// Writes with a body over the normal limit (G6).
     pub large_bodies: large_body::LargeBodies,
+    /// One co-edited write of a workbook at a time (`sheets.coedit`).
+    pub lanes: crate::coedit::lane::Lanes,
     /// File imports: where uploads are kept and for how long (S4 spec §5).
     pub imports: crate::import::store::ImportService,
     /// Export jobs: where files are kept, for how long, and the jobs running here (S4 §6.2).
@@ -109,6 +111,7 @@ impl SheetService {
             gate: Arc::default(),
             limits: SheetLimits::default(),
             large_bodies: Default::default(),
+            lanes: Default::default(),
             imports: Default::default(),
             exports: Default::default(),
             scales: Default::default(),
