@@ -25,7 +25,7 @@ use crate::coedit::undo::{self, Undoer};
 use crate::collab::lease::WriteGuard;
 use crate::collab::routes_edit::write_guard;
 use crate::dto::{
-    ApplyOpsRequest, ApplyOpsResponse, CellOp, ValidationError, Workbook, WorkbookDoc,
+    ApplyOpsRequest, ApplyOpsResponse, CellOp, CellRange, ValidationError, Workbook, WorkbookDoc,
 };
 use crate::routes_cells;
 use crate::routes_extract::{self, ExtractRefused, Prepared};
@@ -202,7 +202,18 @@ async fn read_early(
         author: ctx.principal.user_id.0,
         client: sent.req.client.unwrap_or(ctx.principal.user_id.0),
     };
-    rebase(&mut req, tab, tail, &head, who)?;
+    // The size of the write is not known before its read: only its first cell is checked here, and
+    // the whole of it inside the lane.
+    let first: Vec<CellRange> = match req.ops.first() {
+        Some(CellOp::Extract { at, .. }) => vec![CellRange {
+            r0: at.r,
+            c0: at.c,
+            r1: at.r,
+            c1: at.c,
+        }],
+        _ => Vec::new(),
+    };
+    rebase(&mut req, tab, tail, &head, who, Some(&first))?;
     let Some(op) = req.ops.first() else {
         return Ok(None);
     };
@@ -392,7 +403,7 @@ async fn attempt(
             }));
         }
         find_tab(&head.doc, tab)?;
-        together.moved(rebase(&mut req, tab, tail, head, who)?);
+        together.moved(rebase(&mut req, tab, tail, head, who, None)?);
         return routes_cells::apply_sheet_ops(
             st,
             ctx,
@@ -410,7 +421,12 @@ async fn attempt(
     let mut forget = BTreeSet::new();
     let ready =
         routes_cells::ready_ops(st, ctx, head, tab, &mut req, &mut forget, head.rev, guard).await?;
-    together.moved(rebase(&mut req, tab, tail, head, who)?);
+    // What the read rows cover, and the block they replace.
+    let covers: Option<Vec<CellRange>> = read.as_ref().map(|r| {
+        let replaced = r.how.replaces.as_ref().map(|link| link.range);
+        std::iter::once(r.cells.range).chain(replaced).collect()
+    });
+    together.moved(rebase(&mut req, tab, tail, head, who, covers.as_deref())?);
     if req.ops.is_empty() {
         let body = unchanged(head.rev, head.version, 0, 0, Vec::new(), together.dropped);
         return Ok(([(ETAG, etag(head.rev))], Json(body)).into_response());
@@ -469,6 +485,7 @@ fn rebase(
     tail: Vec<Entry>,
     head: &Workbook,
     who: Undoer,
+    covers: Option<&[CellRange]>,
 ) -> SheetsResult<Moved> {
     if tail.is_empty() {
         return Ok(Moved::default());
@@ -481,7 +498,10 @@ fn rebase(
         undo::rebase(ops.clone(), tab, tail, &names, who)
     } else {
         let names = names_at(&head.doc, &tail);
-        transform::rebase_in(ops.clone(), tab, &tail, &names)
+        match covers.filter(|_| ops.first().is_some_and(CellOp::reads_source)) {
+            Some(covers) => transform::rebase_extract(ops.clone(), tab, &tail, &names, covers),
+            None => transform::rebase_in(ops.clone(), tab, &tail, &names),
+        }
     }
     .map_err(|r| domain(refused(r)))?;
     let moved = done.ops != ops;
