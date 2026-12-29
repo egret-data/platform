@@ -158,11 +158,9 @@ impl JobRunner {
             return result("cancelled", None, json!({}));
         }
         if crate::wap::pipeline_step_builds_models(step_type.as_deref(), &command)
-            && self
-                .repo
-                .environment_wap_enabled(plan.environment_id)
-                .await
-                .unwrap_or(true)
+            && crate::wap::refused_on_recheck(
+                self.repo.environment_wap_enabled(plan.environment_id).await,
+            )
         {
             return result("error", Some(crate::wap::build_refused_error()), json!({}));
         }

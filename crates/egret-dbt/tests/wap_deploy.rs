@@ -5,7 +5,7 @@ mod common;
 use axum::http::StatusCode;
 use common::{engine, Fixture, User};
 use egret_dbt::wap_deploy::{
-    drive, AuditOut, AuditTest, BuildOut, DeployDeps, DeployJob, WapBuilder, WapModel,
+    drive, drive_due, AuditOut, AuditTest, BuildOut, DeployDeps, DeployJob, WapBuilder, WapModel,
 };
 use egret_dbt::{sweep_red_wap_schemas, CiSchemaGuard, CiSchemaRequest, Retry, WapSql, WapTarget};
 use serde_json::{json, Value};
@@ -24,7 +24,21 @@ impl Log {
     }
 }
 
+/// What goes wrong in one run.
+#[derive(Default, Clone)]
+struct Faults {
+    /// `protect`, `write`, `audit` or `view`: that step never returns (`view`: the second view).
+    hang: Option<&'static str>,
+    write_takes: Duration,
+    /// A `CREATE VIEW` holding all of these fails.
+    fail_view: Vec<&'static str>,
+    views_unreadable: bool,
+    /// A copied table does not come out like its source.
+    unfaithful_copy: bool,
+}
+
 struct Sql {
+    faults: Faults,
     log: Arc<Log>,
     existing: Vec<String>,
     fail_views: bool,
@@ -32,11 +46,75 @@ struct Sql {
 #[async_trait::async_trait]
 impl WapSql for Sql {
     async fn execute(&self, _: &WapTarget, sql: &str) -> Result<(), String> {
+        let view = sql.starts_with("CREATE OR REPLACE VIEW");
+        if view
+            && !self.faults.fail_view.is_empty()
+            && self.faults.fail_view.iter().all(|p| sql.contains(p))
+        {
+            self.log.push(format!("refused:{sql}"));
+            return Err("engine down".into());
+        }
+        let views = self
+            .log
+            .all()
+            .iter()
+            .filter(|l| l.contains("CREATE OR REPLACE VIEW"))
+            .count();
+        if view && self.faults.hang == Some("view") && views % 2 == 1 {
+            std::future::pending::<()>().await;
+        }
         self.log.push(format!("sql:{sql}"));
         if self.fail_views && sql.starts_with("CREATE OR REPLACE VIEW") {
             return Err("engine down\nmore".into());
         }
         Ok(())
+    }
+    /// The views as the statements so far left them, and the tables a copy asks about.
+    async fn query(
+        &self,
+        _: &WapTarget,
+        sql: &str,
+        _: usize,
+    ) -> Result<egret_dbt::Selected, String> {
+        let rows = |rows: Vec<Vec<Value>>| {
+            Ok(egret_dbt::Selected {
+                columns: vec![],
+                rows,
+                truncated: false,
+            })
+        };
+        if sql.contains("information_schema.tables") {
+            return rows(vec![vec![json!("BASE TABLE")]]);
+        }
+        if let Some(table) = sql.strip_prefix("SHOW CREATE TABLE ") {
+            return rows(vec![vec![json!(format!(
+                "CREATE TABLE {table} (\n   id bigint\n)\nWITH (\n   location = 's3://x',\n   \
+                 partitioning = ARRAY['id']\n)"
+            ))]]);
+        }
+        if sql.contains("$properties") {
+            self.log.push(format!("sql:{sql}"));
+            let format = if self.faults.unfaithful_copy && sql.contains("__r2_") {
+                "iceberg/ORC"
+            } else {
+                "iceberg/PARQUET"
+            };
+            return rows(vec![vec![json!("format"), json!(format)]]);
+        }
+        assert!(sql.contains("information_schema.views"), "{sql}");
+        if self.faults.views_unreadable {
+            return Err("access denied".into());
+        }
+        let mut views = std::collections::BTreeMap::new();
+        for l in self.log.all() {
+            if let Some(v) = l.strip_prefix("sql:CREATE OR REPLACE VIEW ") {
+                views.insert(v.split(' ').next().unwrap().to_string(), v.to_string());
+            }
+            if let Some(name) = l.strip_prefix("sql:DROP VIEW IF EXISTS ") {
+                views.remove(name);
+            }
+        }
+        rows(views.into_values().map(|v| vec![json!(v)]).collect())
     }
     async fn tables_in(&self, _: &WapTarget, s: &str) -> Result<Vec<String>, String> {
         Ok(if s.contains("__r") {
@@ -52,6 +130,7 @@ impl WapSql for Sql {
 }
 
 struct Guard {
+    faults: Faults,
     log: Arc<Log>,
     err: Option<String>,
 }
@@ -59,6 +138,9 @@ struct Guard {
 impl CiSchemaGuard for Guard {
     async fn protect(&self, r: &CiSchemaRequest) -> Result<(), String> {
         self.log.push(format!("protect:{}", r.schema));
+        if self.faults.hang == Some("protect") {
+            std::future::pending::<()>().await;
+        }
         self.err.clone().map_or(Ok(()), Err)
     }
     async fn release(&self, r: &CiSchemaRequest) -> Result<bool, String> {
@@ -68,6 +150,7 @@ impl CiSchemaGuard for Guard {
 }
 
 struct Builder {
+    faults: Faults,
     log: Arc<Log>,
     red: bool,
 }
@@ -79,6 +162,10 @@ impl WapBuilder for Builder {
     async fn write(&self, j: &DeployJob) -> Result<BuildOut, String> {
         self.log
             .push(format!("write:{}", j.release_schema(&j.schema)));
+        if self.faults.hang == Some("write") {
+            std::future::pending::<()>().await;
+        }
+        tokio::time::sleep(self.faults.write_takes).await;
         Ok(BuildOut {
             run_id: None,
             rebuilt: 2,
@@ -97,6 +184,9 @@ impl WapBuilder for Builder {
     }
     async fn audit(&self, _: &DeployJob) -> Result<AuditOut, String> {
         self.log.push("audit");
+        if self.faults.hang == Some("audit") {
+            std::future::pending::<()>().await;
+        }
         Ok(AuditOut {
             tests: vec![
                 AuditTest {
@@ -245,15 +335,18 @@ impl Ctx {
         existing: &[&str],
     ) {
         let sql = Sql {
+            faults: Faults::default(),
             log: self.log.clone(),
             existing: existing.iter().map(|s| s.to_string()).collect(),
             fail_views,
         };
         let guard = Guard {
+            faults: Faults::default(),
             log: self.log.clone(),
             err: guard_err.map(str::to_string),
         };
         let builder = Builder {
+            faults: Faults::default(),
             log: self.log.clone(),
             red,
         };
@@ -268,6 +361,7 @@ impl Ctx {
                 attempts: 2,
                 wait: Duration::from_millis(1),
             },
+            beat: Duration::from_millis(10),
         };
         drive(&deps, dep).await.unwrap();
     }
@@ -452,6 +546,8 @@ async fn the_first_deployment_adopts_the_existing_tables_before_writing() {
         .expect("renamed");
     let write = log.iter().position(|l| l.starts_with("write:")).unwrap();
     assert!(rename < write, "{log:?}");
+    // The adopted tables are what readers see, so the build goes elsewhere.
+    assert!(log[write].contains("mart__r1_"), "{log:?}");
     let adopted: Value = sqlx::query_scalar("SELECT wap FROM dbt.environments WHERE id = $1")
         .bind(env)
         .fetch_one(&c.fx.db.pool)
@@ -467,15 +563,18 @@ async fn drive_due_runs_waiting_deployments_and_fails_the_ones_whose_worker_died
     let c = setup().await;
     let (env, _rel, dep) = c.deployment(true).await;
     let sql = Sql {
+        faults: Faults::default(),
         log: c.log.clone(),
         existing: vec![],
         fail_views: false,
     };
     let guard = Guard {
+        faults: Faults::default(),
         log: c.log.clone(),
         err: None,
     };
     let builder = Builder {
+        faults: Faults::default(),
         log: c.log.clone(),
         red: false,
     };
@@ -489,6 +588,7 @@ async fn drive_due_runs_waiting_deployments_and_fails_the_ones_whose_worker_died
             attempts: 1,
             wait: Duration::from_millis(1),
         },
+        beat: Duration::from_millis(10),
     };
     let ws = Some(c.fx.ws.0);
     assert_eq!(
@@ -516,6 +616,12 @@ async fn drive_due_runs_waiting_deployments_and_fails_the_ones_whose_worker_died
     .await
     .unwrap();
     let _ = env;
+    // Taken up twice already: the third time it is given up.
+    sqlx::query("UPDATE dbt.deployments SET wap = wap || '{\"resumes\":2}' WHERE id = $1")
+        .bind(dep)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
     drive_due(&deps, ws, Duration::from_secs(1800))
         .await
         .unwrap();
@@ -732,11 +838,13 @@ impl Ctx {
 
     async fn sweep(&self) -> usize {
         let sql = Sql {
+            faults: Faults::default(),
             log: self.log.clone(),
             existing: vec![],
             fail_views: false,
         };
         let guard = Guard {
+            faults: Faults::default(),
             log: self.log.clone(),
             err: None,
         };
@@ -1070,8 +1178,25 @@ async fn a_redeploy_builds_a_fresh_schema_and_publishes_only_after_the_audit_pas
     .await
     .unwrap();
     assert!(
-        old_dropped.is_some(),
-        "the previous build schema is collected: {log:?}"
+        old_dropped.is_none(),
+        "what was live before the rerun is kept, so it can be taken back: {log:?}"
+    );
+    // The next successful rerun lets it go.
+    let (s, d) = c.redeploy(env).await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    c.run(
+        d["id"].as_str().unwrap().parse().unwrap(),
+        None,
+        false,
+        false,
+        &[],
+    )
+    .await;
+    let log = c.log.all();
+    assert!(log.iter().any(|l| l == "drop:mart__r1"), "{log:?}");
+    assert!(
+        !log.iter().any(|l| l == &format!("drop:mart{suffix}")),
+        "{log:?}"
     );
 }
 
@@ -1200,7 +1325,7 @@ async fn a_rollback_after_a_redeploy_still_works() {
 }
 
 #[tokio::test]
-async fn a_rollback_after_a_redeploy_and_a_later_release_still_works() {
+async fn qa_probe_4_a_rollback_after_a_rerun_and_a_later_release_still_works() {
     let (c, env, _r1, r2) = two_releases().await;
     let (s, d) = c.redeploy(env).await;
     assert_eq!(s, StatusCode::CREATED, "{d}");
@@ -1211,19 +1336,10 @@ async fn a_rollback_after_a_redeploy_and_a_later_release_still_works() {
         .as_str()
         .unwrap()
         .to_string();
-    // The rerun's GC collected the release's canonical schema: the views now point at the
-    // rerun schema, and that is the schema a rollback to r2 republishes.
-    let canonical: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
-        "SELECT dropped_at FROM dbt.release_schema_refs \
-          WHERE release_id = $1 AND environment_id = $2 AND schema_name = 'mart__r2'",
-    )
-    .bind(r2)
-    .bind(env)
-    .fetch_optional(&c.fx.db.pool)
-    .await
-    .unwrap()
-    .flatten();
-    assert!(canonical.is_some(), "canonical schema was collected");
+    assert!(
+        !c.log.all().iter().any(|l| l == "drop:mart__r2"),
+        "kept until the next successful deployment"
+    );
     let r3 = c.release_of('c').await;
     let (s, d) = c.deploy_kind(env, r3, "promote").await;
     assert_eq!(s, StatusCode::CREATED, "{d}");
@@ -1235,6 +1351,10 @@ async fn a_rollback_after_a_redeploy_and_a_later_release_still_works() {
         &[],
     )
     .await;
+    assert!(
+        c.log.all().iter().any(|l| l == "drop:mart__r2"),
+        "the canonical schema is collected once a later release is live"
+    );
     let before = c.log.all().len();
     let (s, r) = c.deploy_kind(env, r2, "rollback").await;
     assert_eq!(s, StatusCode::CREATED, "{r}");
@@ -1252,7 +1372,7 @@ async fn a_rollback_after_a_redeploy_and_a_later_release_still_works() {
 }
 
 #[tokio::test]
-async fn a_redeploy_does_not_promote_an_environment_that_follows_it() {
+async fn qa_probe_5_a_rerun_does_not_promote_an_environment_that_follows_it() {
     let (c, env, r1, r2) = two_releases().await;
     let (s, prod) = c
         .call(
@@ -1302,6 +1422,80 @@ async fn a_redeploy_does_not_promote_an_environment_that_follows_it() {
 #[tokio::test]
 async fn a_redeploy_carries_incremental_and_snapshot_tables_into_the_fresh_schema() {
     let (c, env, _r1, r2) = two_releases().await;
+    give_history(&c, env, r2).await;
+    let (s, d) = c.redeploy(env).await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    c.run(
+        d["id"].as_str().unwrap().parse().unwrap(),
+        None,
+        false,
+        false,
+        &["events", "snap"],
+    )
+    .await;
+    let log = c.log.all();
+    let at = |start: &str, t: &str| {
+        log.iter()
+            .position(|l| l.starts_with(start) && l.contains(&format!("\"{t}\"")))
+            .unwrap_or_else(|| panic!("{start} {t}: {log:?}"))
+    };
+    let write = log
+        .iter()
+        .rposition(|l| l.starts_with("write:mart__r2_"))
+        .unwrap();
+    for t in ["events", "snap"] {
+        let create = at("sql:CREATE TABLE \"analytics\".\"mart__r2_", t);
+        // The source's own definition, in its own place.
+        assert!(
+            log[create].contains("partitioning = ARRAY['id']") && !log[create].contains("location"),
+            "{}",
+            log[create]
+        );
+        let fill = at("sql:INSERT INTO \"analytics\".\"mart__r2_", t);
+        assert!(
+            log[fill].ends_with(&format!(
+                "SELECT * FROM \"analytics\".\"mart_live\".\"{t}\""
+            )),
+            "{}",
+            log[fill]
+        );
+        assert!(create < fill && fill < write, "{log:?}");
+    }
+    assert!(
+        !log.iter()
+            .any(|l| l.contains("CREATE TABLE") && l.contains("\"orders\"")),
+        "plain tables are rebuilt: {log:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_table_that_cannot_be_copied_faithfully_ends_the_rerun_before_the_build() {
+    let (c, env, _r1, r2) = two_releases().await;
+    give_history(&c, env, r2).await;
+    let views = c.views(env).await;
+    let (s, d) = c.redeploy(env).await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    let dep: Uuid = d["id"].as_str().unwrap().parse().unwrap();
+    let before = c.log.all().len();
+    let faults = Faults {
+        unfaithful_copy: true,
+        ..Faults::default()
+    };
+    c.drive_with(dep, &faults).await;
+    let got = c.dep(dep).await;
+    assert_eq!(got["status"], "failed", "{got}");
+    assert!(
+        got.to_string()
+            .contains("events cannot be copied faithfully"),
+        "{got}"
+    );
+    let log = c.log.all().split_off(before);
+    assert!(!log.iter().any(|l| l.starts_with("write:")), "{log:?}");
+    assert_eq!(c.views(env).await, views);
+}
+
+/// Gives release `r2` an incremental model, a snapshot and a plain table, the first two published.
+async fn give_history(c: &Ctx, env: Uuid, r2: Uuid) {
     let manifest = json!({"nodes": {
         "model.s.events": {"resource_type": "model", "name": "events", "alias": "events",
             "schema": "mart__r2", "config": {"materialized": "incremental"}},
@@ -1328,30 +1522,6 @@ async fn a_redeploy_carries_incremental_and_snapshot_tables_into_the_fresh_schem
     .execute(&c.fx.db.pool)
     .await
     .unwrap();
-    let (s, d) = c.redeploy(env).await;
-    assert_eq!(s, StatusCode::CREATED, "{d}");
-    c.run(
-        d["id"].as_str().unwrap().parse().unwrap(),
-        None,
-        false,
-        false,
-        &["events", "snap"],
-    )
-    .await;
-    let log = c.log.all();
-    let copy = |t: &str| {
-        log.iter().any(|l| {
-            l.starts_with("sql:CREATE TABLE analytics.mart__r2_")
-                && l.contains(&format!(".{t} AS SELECT * FROM analytics.mart_live.{t}"))
-        })
-    };
-    assert!(copy("events"), "incremental copied: {log:?}");
-    assert!(copy("snap"), "snapshot copied: {log:?}");
-    assert!(
-        !log.iter()
-            .any(|l| l.contains("CREATE TABLE") && l.contains(".orders ")),
-        "plain tables are rebuilt: {log:?}"
-    );
 }
 
 #[tokio::test]
@@ -1419,4 +1589,296 @@ async fn a_redeploy_needs_wap_on_and_a_current_release() {
     let (s, b) = c.redeploy(env).await;
     assert_eq!(s, StatusCode::CONFLICT, "{b}");
     assert_eq!(b["code"], "wap_no_current_release", "{b}");
+}
+
+// ---- what QA's probes did (/tmp/qa-dbt-wap-verdict.md), and the dead worker --------------------
+
+impl Ctx {
+    fn parts(&self, faults: &Faults) -> (Sql, Guard, Builder) {
+        (
+            Sql {
+                faults: faults.clone(),
+                log: self.log.clone(),
+                existing: vec![],
+                fail_views: false,
+            },
+            Guard {
+                faults: faults.clone(),
+                log: self.log.clone(),
+                err: None,
+            },
+            Builder {
+                faults: faults.clone(),
+                log: self.log.clone(),
+                red: false,
+            },
+        )
+    }
+
+    async fn drive_with(&self, dep: Uuid, faults: &Faults) {
+        let (sql, guard, builder) = self.parts(faults);
+        let deps = self.deps(&sql, &guard, &builder);
+        drive(&deps, dep).await.unwrap();
+    }
+
+    fn deps<'a>(&'a self, sql: &'a Sql, guard: &'a Guard, builder: &'a Builder) -> DeployDeps<'a> {
+        DeployDeps {
+            pool: &self.fx.db.pool,
+            sql,
+            guard,
+            builder,
+            audit: None,
+            retry: Retry {
+                attempts: 2,
+                wait: Duration::from_millis(1),
+            },
+            beat: Duration::from_millis(10),
+        }
+    }
+
+    async fn due(&self, lost_after: Duration) {
+        let (sql, guard, builder) = self.parts(&Faults::default());
+        let deps = self.deps(&sql, &guard, &builder);
+        drive_due(&deps, Some(self.fx.ws.0), lost_after)
+            .await
+            .unwrap();
+    }
+
+    async fn views(&self, env: Uuid) -> Value {
+        sqlx::query_scalar("SELECT wap->'views' FROM dbt.environments WHERE id = $1")
+            .bind(env)
+            .fetch_one(&self.fx.db.pool)
+            .await
+            .unwrap()
+    }
+
+    /// A deployed release and a rerun of it waiting to be driven.
+    async fn rerun(&self) -> (Uuid, Uuid) {
+        let (env, _rel, d1) = self.deployment(true).await;
+        self.run(d1, None, false, false, &[]).await;
+        let (s, d) = self.redeploy(env).await;
+        assert_eq!(s, StatusCode::CREATED, "{d}");
+        (env, d["id"].as_str().unwrap().parse().unwrap())
+    }
+
+    async fn age_red(&self, dep: Uuid) {
+        sqlx::query(
+            "UPDATE dbt.deployments SET finished_at = now() - interval '25 hours' WHERE id = $1",
+        )
+        .bind(dep)
+        .execute(&self.fx.db.pool)
+        .await
+        .unwrap();
+    }
+
+    async fn sweep_with(&self, faults: &Faults) {
+        let (sql, guard, _) = self.parts(faults);
+        sweep_red_wap_schemas(
+            &self.fx.db.pool,
+            &sql,
+            &guard,
+            None,
+            Duration::from_secs(24 * 3600),
+            Some(self.fx.ws.0),
+        )
+        .await
+        .unwrap();
+    }
+}
+
+fn drops(c: &Ctx) -> Vec<String> {
+    c.log
+        .all()
+        .into_iter()
+        .filter(|l| l.starts_with("drop:"))
+        .collect()
+}
+
+#[tokio::test]
+async fn qa_probe_1_a_rerun_keeps_the_schema_that_was_live_before_it() {
+    let c = setup().await;
+    let (_env, d2) = c.rerun().await;
+    c.run(d2, None, false, false, &[]).await;
+    assert_eq!(c.dep(d2).await["status"], "active");
+    assert_eq!(drops(&c), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_rerun_is_taken_back_to_the_views_it_replaced() {
+    let c = setup().await;
+    let (env, d2) = c.rerun().await;
+    let before = c.views(env).await;
+    let release = c.env_release(env).await.unwrap();
+    c.run(d2, None, false, false, &[]).await;
+    assert_ne!(c.views(env).await, before);
+    let (s, d) = c.deploy_kind(env, release, "rollback").await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    let back: Uuid = d["id"].as_str().unwrap().parse().unwrap();
+    c.run(back, None, false, false, &[]).await;
+    assert_eq!(c.dep(back).await["status"], "active");
+    assert_eq!(c.views(env).await, before);
+    // Only a rerun can be taken back: afterwards there is nothing left to take back.
+    let (s, d) = c.deploy_kind(env, release, "rollback").await;
+    assert_eq!(s, StatusCode::CONFLICT, "{d}");
+}
+
+#[tokio::test]
+async fn a_release_promoted_again_never_builds_into_the_schema_it_had() {
+    let (c, env, r1, _r2) = two_releases().await;
+    let (s, d) = c.deploy_kind(env, r1, "promote").await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    let before = c.log.all().len();
+    let dep: Uuid = d["id"].as_str().unwrap().parse().unwrap();
+    c.run(dep, None, false, false, &[]).await;
+    let log = c.log.all().split_off(before);
+    assert!(
+        log.iter().any(|l| l.starts_with("write:mart__r1_")),
+        "{log:?}"
+    );
+}
+
+#[tokio::test]
+async fn qa_probe_2_a_publish_that_fails_half_way_puts_the_views_back() {
+    let c = setup().await;
+    let (env, d2) = c.rerun().await;
+    let before = c.views(env).await;
+    let faults = Faults {
+        fail_view: vec!["\"mart\".\"orders\"", "__r1_"],
+        ..Faults::default()
+    };
+    c.drive_with(d2, &faults).await;
+    let got = c.dep(d2).await;
+    assert_eq!(got["failed_phase"], "publishing", "{got}");
+    assert_eq!(c.views(env).await, before);
+    let last = c.log.all();
+    let last = last
+        .iter()
+        .rev()
+        .find(|l| l.starts_with("sql:CREATE OR REPLACE VIEW"))
+        .unwrap();
+    assert!(
+        last.ends_with("FROM \"analytics\".\"mart__r1\".\"stg_orders\""),
+        "{last}"
+    );
+    c.age_red(d2).await;
+    c.sweep_with(&Faults::default()).await;
+    let d = drops(&c);
+    assert!(d.len() == 1 && d[0].starts_with("drop:mart__r1_"), "{d:?}");
+}
+
+#[tokio::test]
+async fn qa_probe_2_a_schema_a_view_still_reads_is_never_swept() {
+    let c = setup().await;
+    let (_env, d2) = c.rerun().await;
+    // The second view fails, and so does putting the first one back.
+    let faults = Faults {
+        fail_view: vec!["\"mart\".\"orders\"", "__r1_"],
+        ..Faults::default()
+    };
+    c.drive_with(d2, &faults).await;
+    let built = c.dep(d2).await["wap"]["schemas"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // What egret wrote down is gone; the engine's view is not.
+    c.log.push(format!(
+        "sql:CREATE OR REPLACE VIEW \"analytics\".\"mart\".\"left\" AS SELECT * FROM \"analytics\".\"{built}\".\"orders\""
+    ));
+    c.age_red(d2).await;
+    c.sweep_with(&Faults {
+        views_unreadable: true,
+        ..Faults::default()
+    })
+    .await;
+    assert_eq!(drops(&c), Vec::<String>::new(), "in doubt it is kept");
+    c.sweep_with(&Faults::default()).await;
+    assert_eq!(drops(&c), Vec::<String>::new(), "a view reads it");
+}
+
+#[tokio::test]
+async fn qa_probe_3_a_build_longer_than_the_lost_limit_is_not_declared_lost() {
+    let c = setup().await;
+    let (_env, d2) = c.rerun().await;
+    let faults = Faults {
+        write_takes: Duration::from_millis(900),
+        ..Faults::default()
+    };
+    let watch = async {
+        for _ in 0..3 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            c.due(Duration::from_millis(200)).await;
+        }
+    };
+    tokio::join!(c.drive_with(d2, &faults), watch);
+    let got = c.dep(d2).await;
+    assert_eq!(got["status"], "active", "{got}");
+    assert_eq!(
+        c.log
+            .all()
+            .iter()
+            .filter(|l| l.starts_with("write:mart__r1_"))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_dead_workers_deployment_is_taken_up_again_in_every_phase() {
+    for hang in ["protect", "write", "audit", "view"] {
+        let c = setup().await;
+        let (env, d2) = c.rerun().await;
+        // The worker stops dead: nothing of it runs again, the heartbeat it left stays.
+        let faults = Faults {
+            hang: Some(hang),
+            ..Faults::default()
+        };
+        let died =
+            tokio::time::timeout(Duration::from_millis(500), c.drive_with(d2, &faults)).await;
+        assert!(died.is_err(), "{hang}");
+        assert_eq!(c.dep(d2).await["status"], "deploying", "{hang}");
+        let before = c.log.all().len();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        c.due(Duration::from_millis(50)).await;
+        let got = c.dep(d2).await;
+        assert_eq!(got["status"], "active", "{hang}: {got}");
+        let suffix = got["wap"]["schema_suffix"].as_str().unwrap().to_string();
+        for v in c.views(env).await.as_object().unwrap().values() {
+            assert_eq!(v.as_str().unwrap(), format!("mart{suffix}"), "{hang}");
+        }
+        let log = c.log.all().split_off(before);
+        assert_eq!(
+            log.iter().any(|l| l.starts_with("write:")),
+            hang != "view",
+            "publishing is finished from what was audited, never rebuilt: {hang} {log:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_worker_that_lost_its_deployment_changes_nothing_more() {
+    let c = setup().await;
+    let (env, d2) = c.rerun().await;
+    let before = c.views(env).await;
+    let faults = Faults {
+        write_takes: Duration::from_millis(300),
+        ..Faults::default()
+    };
+    let steal = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        sqlx::query(
+            "UPDATE dbt.deployments SET wap = wap || '{\"claim\":\"another\"}' WHERE id = $1",
+        )
+        .bind(d2)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    };
+    tokio::join!(c.drive_with(d2, &faults), steal);
+    assert_eq!(c.dep(d2).await["status"], "deploying");
+    assert_eq!(c.views(env).await, before);
+    assert_eq!(
+        c.log.all().iter().filter(|l| *l == "audit").count(),
+        1,
+        "only the first deploy"
+    );
 }

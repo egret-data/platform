@@ -4066,6 +4066,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     });
     // Expired import uploads: their objects and rows go every 5 minutes.
     if let Some(api) = &sheets_api {
+        egret_sheets::coedit::sweep::spawn_sweeper(db.clone());
         egret_sheets::import::store::spawn_sweeper(db.clone(), api.sheets.imports.clone());
     }
     if let Some(api) = &sheets_api {
@@ -4414,7 +4415,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             exec,
             dbt_tokens.clone(),
             egret_dbt::EngineDirectory::new(db.clone()),
-            std::time::Duration::from_secs(60 * 60),
+            // A large rerun builds for hours; the heartbeat, not this, finds a dead worker.
+            std::time::Duration::from_secs(6 * 60 * 60),
         )),
         retry: egret_dbt::Retry::default(),
         lost_after: std::time::Duration::from_secs(15 * 60),

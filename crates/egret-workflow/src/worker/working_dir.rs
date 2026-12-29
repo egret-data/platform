@@ -1035,7 +1035,17 @@ mod tests {
     use tokio::io::AsyncReadExt;
 
     /// Runs queued ahead of the block in `the_block_settles_behind_a_deep_queue_of_older_runs`.
-    const FILLERS: usize = 600;
+    ///
+    /// 480 is the floor for a queue that still outlasts a fixed 60-tick wait: a
+    /// tick claims at most 8 runs, so 60 ticks claim 480 runs, and with 480
+    /// fillers ahead of it the block's own first claim is the 481st — a 61st
+    /// tick. The test took over a minute in CI at 600; 480 is 20% of that queue
+    /// shorter and still proves the same thing.
+    const FILLERS: usize = 480;
+
+    /// Runs queued ahead of the block in the short-deadline tests; enough that
+    /// draining them takes longer than a sub-second stall and a short hard end.
+    const DRAIN_FILLERS: usize = 16;
 
     /// The real handlers, and a record of the snapshot each child starts from,
     /// read while the child runs. The finish claim discards every snapshot once
@@ -1150,8 +1160,72 @@ mod tests {
     ///   slowly on a loaded runner while the loop spins through its ticks.
     ///
     /// A tick that did nothing sleeps briefly, so waiting does not spin.
+    ///
+    /// The deadline counts from the last **progress** — the number of open task
+    /// runs went down, or the block changed its state — and is 120 s without any;
+    /// a hard end at 8 minutes, below the 10 at which the test runner ends the test, caps the wait even while progress continues.
     async fn settle(pool: &PgPool, reg: &dyn Registry, ex: uuid::Uuid) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        settle_within(
+            pool,
+            reg,
+            ex,
+            std::time::Duration::from_secs(120),
+            std::time::Duration::from_secs(480),
+        )
+        .await;
+    }
+
+    /// The wait's deadline: `stall` without progress, and a hard `end` that
+    /// progress never extends. Pure, so its edges are walked at synthetic instants.
+    struct Deadline {
+        end: std::time::Instant,
+        stall: std::time::Duration,
+        last_progress: std::time::Instant,
+        previous: Option<(String, i64)>,
+    }
+
+    impl Deadline {
+        fn new(
+            now: std::time::Instant,
+            stall: std::time::Duration,
+            hard_end: std::time::Duration,
+        ) -> Self {
+            Self {
+                end: now + hard_end,
+                stall,
+                last_progress: now,
+                previous: None,
+            }
+        }
+
+        /// Record an observation of the block; the first is the baseline. A change
+        /// of the block's state or a fall in the open count is progress and restarts
+        /// the stall window. True when the wait must end.
+        fn expired(&mut self, now: std::time::Instant, state: &str, open: i64) -> bool {
+            let progressed = match &self.previous {
+                None => true,
+                Some((prev_state, prev_open)) => {
+                    state != prev_state || (open >= 0 && *prev_open >= 0 && open < *prev_open)
+                }
+            };
+            if progressed {
+                self.last_progress = now;
+            }
+            self.previous = Some((state.to_string(), open));
+            now >= self.end || now.duration_since(self.last_progress) >= self.stall
+        }
+    }
+
+    /// [`settle`] under explicit stall and hard-end windows, so tests can drive
+    /// both deadlines in milliseconds instead of minutes.
+    async fn settle_within(
+        pool: &PgPool,
+        reg: &dyn Registry,
+        ex: uuid::Uuid,
+        stall: std::time::Duration,
+        hard_end: std::time::Duration,
+    ) {
+        let mut deadline = Deadline::new(std::time::Instant::now(), stall, hard_end);
         loop {
             let ran = tick_with(pool, 8, reg, WorkerTiming::default())
                 .await
@@ -1166,15 +1240,15 @@ mod tests {
             if matches!(state.as_str(), "SUCCESS" | "FAILED" | "WARNING") {
                 return;
             }
-            if std::time::Instant::now() >= deadline {
+            let open: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM workflow.task_runs \
+                 WHERE state NOT IN ('SUCCESS', 'FAILED', 'WARNING', 'SKIPPED', 'KILLED', 'CANCELLED')",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap_or(-1);
+            if deadline.expired(std::time::Instant::now(), &state, open) {
                 // How deep the queue still is tells a slow child from a starved block.
-                let open: i64 = sqlx::query_scalar(
-                    "SELECT count(*) FROM workflow.task_runs \
-                     WHERE state NOT IN ('SUCCESS', 'FAILED', 'WARNING', 'SKIPPED', 'KILLED', 'CANCELLED')",
-                )
-                .fetch_one(pool)
-                .await
-                .unwrap_or(-1);
                 panic!(
                     "the block did not settle in 120 s (state {state}, {open} task runs still open in the database; -1 = count failed)"
                 );
@@ -1239,6 +1313,210 @@ mod tests {
             Some("from-namespace"),
             "{files:?}"
         );
+    }
+
+    /// The failure `settle_within` panics with, asserted by its shape and state:
+    /// the message pinned here is the one every working-dir test has always
+    /// reported on a block that never settles.
+    fn assert_settle_failure(message: &str, expected_state: &str) {
+        assert!(
+            message.starts_with(&format!(
+                "the block did not settle in 120 s (state {expected_state}, "
+            )),
+            "{message}"
+        );
+        assert!(
+            message.ends_with(" task runs still open in the database; -1 = count failed)"),
+            "{message}"
+        );
+    }
+
+    /// A pool on a private cloned database: the open-task-run count `settle`
+    /// projects is the whole database's, so a test sharing one with the binary
+    /// would see its neighbours' runs as progress.
+    async fn private_pool() -> (PgPool, egret_test_db::TestDatabase) {
+        let db = egret_test_db::fresh()
+            .await
+            .expect("a private test database");
+        let conn = egret_metastore::Db::connect(db.url(), 5)
+            .await
+            .expect("connect");
+        (conn.pool, db)
+    }
+
+    /// Queue `count` one-`Sleep` executions ahead of a `block_flow` execution in
+    /// a fresh workspace, and return the block's execution. Each filler holds its
+    /// claim for 150 ms, so `DRAIN_FILLERS` outlast a one-second stall.
+    async fn start_block_behind(
+        pool: &PgPool,
+        fs: std::sync::Arc<crate::storage::FileStore>,
+        namespace: &str,
+        count: usize,
+    ) -> (uuid::Uuid, CaptureStart) {
+        let ws = ns::workspace(pool).await;
+        let filler = "id: filler\nnamespace: w11.slow.filler\ntasks:\n  - id: t\n    type: io.kestra.plugin.core.flow.Sleep\n    duration: PT0.15S\n";
+        for _ in 0..count {
+            start_execution(pool, ws, None, filler, json!({}))
+                .await
+                .expect("a filler");
+        }
+        let reg = CaptureStart::new(fs);
+        let ex = start_execution(pool, ws, None, &block_flow(namespace, ""), json!({}))
+            .await
+            .expect("start");
+        (ex, reg)
+    }
+
+    #[test]
+    fn the_stall_deadline_runs_from_the_last_progress() {
+        let t0 = std::time::Instant::now();
+        let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+        let mut d = Deadline::new(
+            t0,
+            std::time::Duration::from_secs(120),
+            std::time::Duration::from_secs(600),
+        );
+        assert!(!d.expired(at(0), "RUNNING", 10), "baseline");
+        assert!(!d.expired(at(60_000), "RUNNING", 9), "the open count fell");
+        // 70 s after the fall, 130 s after the start: only a reset lets this stand.
+        assert!(!d.expired(at(130_000), "RUNNING", 9));
+        // An open count that rose is not progress and does not restart the stall.
+        assert!(!d.expired(at(179_999), "RUNNING", 12));
+        assert!(d.expired(at(180_000), "RUNNING", 12));
+    }
+
+    #[test]
+    fn a_state_change_counts_as_progress() {
+        let t0 = std::time::Instant::now();
+        let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+        let mut d = Deadline::new(
+            t0,
+            std::time::Duration::from_secs(120),
+            std::time::Duration::from_secs(600),
+        );
+        assert!(!d.expired(at(0), "RUNNING", 5), "baseline");
+        assert!(!d.expired(at(30_000), "KILLING", 5), "state changed");
+        assert!(!d.expired(at(120_000), "KILLING", 5));
+        assert!(d.expired(at(150_000), "KILLING", 5));
+    }
+
+    #[test]
+    fn the_hard_end_stops_the_wait_even_while_progress_continues() {
+        let t0 = std::time::Instant::now();
+        let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+        let mut d = Deadline::new(
+            t0,
+            std::time::Duration::from_secs(120),
+            std::time::Duration::from_secs(600),
+        );
+        for i in 0..6i64 {
+            assert!(
+                !d.expired(at(i as u64 * 100_000), "RUNNING", 100 - i),
+                "progress every 100 s, under the hard end"
+            );
+        }
+        // A fresh fall at 600 s is progress, yet the hard end ends the wait.
+        assert!(d.expired(at(600_000), "RUNNING", 90));
+    }
+
+    /// A block that makes no progress still fails `settle` with the same message.
+    /// A lease another worker holds makes the block's row unclaimable, so neither
+    /// its state nor the open count moves after the stall window.
+    #[tokio::test]
+    async fn a_block_that_makes_no_progress_fails_settle_with_the_same_message() {
+        install_served();
+        let (pool, _db) = private_pool().await;
+        let fs = crate::storage::install_mem_for_tests();
+        let ws = ns::workspace(&pool).await;
+        let reg = CaptureStart::new(fs.clone());
+        let ex = start_execution(&pool, ws, None, &block_flow("w11.stuck", ""), json!({}))
+            .await
+            .expect("start");
+        // `claim` only takes rows with `claimed_at IS NULL`.
+        let held = sqlx::query(
+            "UPDATE workflow.task_runs SET claimed_at = now() \
+             WHERE execution_id = $1 AND task_id = 'block' AND state = 'RUNNING'",
+        )
+        .bind(ex)
+        .execute(&pool)
+        .await
+        .expect("hold the block's lease")
+        .rows_affected();
+        assert_eq!(held, 1, "the block's run is RUNNING and unclaimed");
+
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            tokio::spawn(async move {
+                settle_within(
+                    &pool,
+                    &reg,
+                    ex,
+                    std::time::Duration::from_millis(300),
+                    std::time::Duration::from_secs(600),
+                )
+                .await;
+            }),
+        )
+        .await
+        .expect("settle failed at its stall deadline, not at the 10-minute hard end")
+        .expect_err("a stuck block fails settle")
+        .into_panic();
+        let message = outcome
+            .downcast_ref::<String>()
+            .expect("a String panic message");
+        assert_settle_failure(message, "RUNNING");
+    }
+
+    /// The stall deadline resets on progress: the open count falls as each tick
+    /// finishes older runs, so the block settles even though the whole wait is
+    /// longer than the stall window.
+    #[tokio::test]
+    async fn settle_keeps_waiting_while_the_queue_drains_past_the_stall_window() {
+        install_served();
+        let (pool, _db) = private_pool().await;
+        let fs = crate::storage::install_mem_for_tests();
+        let (ex, reg) = start_block_behind(&pool, fs, "w11.drain", DRAIN_FILLERS).await;
+        settle_within(
+            &pool,
+            &reg,
+            ex,
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(60),
+        )
+        .await;
+        let (state, _) = block_state(&pool, ex).await;
+        assert_eq!(state, "SUCCESS");
+    }
+
+    /// The hard end stops `settle` even while the queue is still draining:
+    /// progress resets the stall window but does not extend the 10-minute ceiling.
+    #[tokio::test]
+    async fn settle_stops_at_the_hard_end_even_while_the_queue_drains() {
+        install_served();
+        let (pool, _db) = private_pool().await;
+        let fs = crate::storage::install_mem_for_tests();
+        let (ex, reg) = start_block_behind(&pool, fs, "w11.hardend", DRAIN_FILLERS).await;
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            tokio::spawn(async move {
+                settle_within(
+                    &pool,
+                    &reg,
+                    ex,
+                    std::time::Duration::from_secs(60),
+                    std::time::Duration::from_millis(1),
+                )
+                .await;
+            }),
+        )
+        .await
+        .expect("settle stopped at its hard end")
+        .expect_err("the hard end fails settle")
+        .into_panic();
+        let message = outcome
+            .downcast_ref::<String>()
+            .expect("a String panic message");
+        assert_settle_failure(message, "RUNNING");
     }
 
     /// Spec §2.2 (`namespaceFiles` loads before the first child): the file

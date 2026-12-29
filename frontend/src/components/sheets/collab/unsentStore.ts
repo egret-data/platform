@@ -55,9 +55,27 @@ export function unsentOf(entries: readonly UnsentEntry[], about: Omit<Unsent, "o
 /** 1 MB of UTF-8. Above it the copy is not kept and the screen says the changes are only in this tab. */
 export const UNSENT_MAX_BYTES = 1024 * 1024;
 
+/** Co-editing: one request that has not been answered yet, with what it needs to go again after a reload. */
+export interface CoeditUnsentWrite {
+  ops: CellOp[];
+  /** The workbook rev the write was made on. */
+  baseRev: number;
+  /** The write's id (X-Egret-Sheet-Write): a retry after a reload is the same write to the server. */
+  writeId: string | null;
+  /** The sheet it goes to, when it is not this tab's own (an undo step from another sheet). */
+  tab?: string | null;
+}
+
+/** Co-editing: one sheet tab's unsent queue and kept text, kept across a reload in this browser tab. */
+export interface CoeditUnsentTab {
+  writes: CoeditUnsentWrite[];
+  kept?: { ops: CellOp[]; why: string | null };
+}
+
 const PREFIX = "egret:sheets:unsent:";
 const userPrefix = (user: string) => `${PREFIX}${encodeURIComponent(user)}:`;
 const keyOf = (user: string, wb: string) => `${userPrefix(user)}${encodeURIComponent(wb)}`;
+const coeditKeyOf = (user: string, wb: string, tab: string) => `${keyOf(user, wb)}:coedit:${encodeURIComponent(tab)}`;
 
 function storage(): Storage | null {
   try {
@@ -123,10 +141,92 @@ export function loadUnsent(user: string, wb: string): Unsent | null {
   }
 }
 
+function isCoeditUnsentTab(v: unknown): v is CoeditUnsentTab {
+  if (!isObject(v) || !Array.isArray(v.writes)) return false;
+  for (const write of v.writes) {
+    if (!isObject(write) || !Array.isArray(write.ops) || !write.ops.every(op => isObject(op) && typeof op.op === "string")) return false;
+    if (typeof write.baseRev !== "number" || !Number.isInteger(write.baseRev) || write.baseRev < 0) return false;
+    if (write.writeId !== null && typeof write.writeId !== "string") return false;
+    if (write.tab !== undefined && write.tab !== null && typeof write.tab !== "string") return false;
+  }
+  if (v.kept === undefined) return true;
+  return isObject(v.kept) && Array.isArray(v.kept.ops) && v.kept.ops.every(op => isObject(op) && typeof op.op === "string") && (v.kept.why === null || typeof v.kept.why === "string");
+}
+
+/** Co-editing: the tab keys of this user and workbook that have a stored queue or kept text. */
+export function listCoeditUnsentTabs(user: string, wb: string): string[] {
+  const prefix = `${keyOf(user, wb)}:coedit:`;
+  const tabs: string[] = [];
+  try {
+    const s = storage();
+    if (s === null) return [];
+    for (let i = 0; i < s.length; i++) {
+      const key = s.key(i);
+      if (key?.startsWith(prefix) !== true) continue;
+      try {
+        tabs.push(decodeURIComponent(key.slice(prefix.length)));
+      } catch {
+        // A key we cannot decode is not a tab we stored.
+      }
+    }
+  } catch {
+    // As in remove().
+  }
+  return [...new Set(tabs)];
+}
+
+/** Co-editing: what this tab's controller still waits to send, and kept text, or null. */
+export function loadCoeditUnsent(user: string, wb: string, tab: string): CoeditUnsentTab | null {
+  try {
+    const raw = storage()?.getItem(coeditKeyOf(user, wb, tab)) ?? null;
+    if (raw === null) return null;
+    const parsed: unknown = JSON.parse(raw);
+    return isCoeditUnsentTab(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Co-editing: keeps one tab's unsent state (replacing its earlier copy) or clears it when null. */
+export function saveCoeditUnsent(user: string, wb: string, tab: string, value: CoeditUnsentTab | null): "saved" | "too_large" {
+  const key = coeditKeyOf(user, wb, tab);
+  if (value === null || (value.writes.length === 0 && value.kept === undefined)) {
+    remove(key);
+    return "saved";
+  }
+  const text = JSON.stringify(value);
+  if (new TextEncoder().encode(text).length > UNSENT_MAX_BYTES) {
+    remove(key);
+    return "too_large";
+  }
+  try {
+    const s = storage();
+    if (s === null) return "too_large";
+    s.setItem(key, text);
+    return "saved";
+  } catch {
+    remove(key);
+    return "too_large";
+  }
+}
+
 /** Drops this user's copy for one workbook, or every copy of this user when `wb` is left out (sign-out). */
 export function clearUnsent(user: string, wb?: string): void {
   if (wb !== undefined) {
-    remove(keyOf(user, wb));
+    // The workbook's own list and its co-editing tabs' queues.
+    const prefix = keyOf(user, wb);
+    try {
+      const s = storage();
+      if (s === null) return;
+      const mine: string[] = [];
+      for (let i = 0; i < s.length; i++) {
+        const key = s.key(i);
+        if (key === prefix || key?.startsWith(`${prefix}:coedit:`) === true) mine.push(key);
+      }
+      for (const key of mine) s.removeItem(key);
+    } catch {
+      // As in remove().
+    }
     return;
   }
   try {

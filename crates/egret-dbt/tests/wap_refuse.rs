@@ -446,12 +446,53 @@ async fn a_pipeline_build_run_queued_before_wap_ends_at_the_claim_and_engine_bin
 }
 
 #[tokio::test]
+async fn wap_is_not_turned_on_while_a_build_is_running() {
+    let c = setup().await;
+    let (s, j) = c.job("nightly", json!(["build"]), true).await;
+    assert_eq!(s, StatusCode::CREATED, "{j}");
+    let job: Uuid = j["id"].as_str().unwrap().parse().unwrap();
+    let repo = RunRepo::new(c.fx.db.clone());
+    let created = repo
+        .create(
+            c.fx.ws.0,
+            c.project,
+            job,
+            Trigger::User(c.admin.id),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let egret_dbt::Created::Run(run) = created else {
+        panic!("expected a queued run");
+    };
+    assert!(repo.claim(run, "test-owner", 4).await.unwrap());
+    let (s, e) = c.enable_wap().await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["code"], "wap_build_running", "{e}");
+    repo.finish(run, egret_dbt_api::DbtRunStatus::Success, None)
+        .await
+        .unwrap();
+    let (s, e) = c.enable_wap().await;
+    assert_eq!(s, StatusCode::OK, "{e}");
+}
+
+#[tokio::test]
 async fn a_scheduled_job_in_a_wap_environment_fails_with_the_sentence_not_success() {
     let c = setup().await;
     c.pinned_release().await;
     let (s, j) = c.job("nightly_wap", json!(["build"]), true).await;
     assert_eq!(s, StatusCode::CREATED, "{j}");
     let job: Uuid = j["id"].as_str().unwrap().parse().unwrap();
+    let (s, _) = c
+        .call(
+            "PATCH",
+            &format!("/jobs/{job}"),
+            json!({"notifications": {"on_failure":
+                   [{"kind": "email", "target": "wap-nightly@example.test"}]}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
     let (s, _) = c.enable_wap().await;
     assert_eq!(s, StatusCode::OK);
     let flow: Uuid = sqlx::query_scalar(
@@ -474,12 +515,25 @@ async fn a_scheduled_job_in_a_wap_environment_fails_with_the_sentence_not_succes
     .await
     .unwrap();
     let port = egret_dbt::ScheduledJobs::new(c.fx.state.jobs.clone());
-    let err = port
+    let started = port
         .start_scheduled(c.fx.ws.0, job, execution)
         .await
-        .expect_err("a scheduled job that builds models in a WAP environment must not succeed");
-    let text = err.to_string();
-    assert!(text.contains("wap_build_refused"), "{text}");
-    assert!(text.contains("Run the current release again"), "{text}");
-    assert_eq!(c.runs().await, 0, "no run row was recorded");
+        .unwrap();
+    let egret_dbt_api::ports::ScheduledStart::Queued(run) = started else {
+        panic!("the fire is recorded as a run: {started:?}");
+    };
+    c.fx.state.jobs.tick().await.unwrap();
+    let (status, error) = c.run_status(&run.to_string()).await;
+    assert_eq!(status, "error", "never a success");
+    let error = error.unwrap_or_default();
+    assert!(error.starts_with("wap_build_refused: "), "{error}");
+    assert!(error.contains("Run the current release again"), "{error}");
+    assert!(c.exec.started.lock().unwrap().is_empty(), "no pod was made");
+    let told = common::MAIL
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|m| m.1 == "wap-nightly@example.test" && m.2 == "error")
+        .count();
+    assert_eq!(told, 1, "the job's failure targets are told once");
 }

@@ -150,6 +150,8 @@ pub mod codes {
     pub const SCHEDULE_NOT_OWNER: &str = "schedule_not_owner";
     /// 409: the redeploy schedule is not waiting for approval (already approved, or not needed).
     pub const SCHEDULE_NOT_WAITING_APPROVAL: &str = "schedule_not_waiting_approval";
+    /// 409: a run that builds models is still running, so safe publish cannot be turned on yet.
+    pub const WAP_BUILD_RUNNING: &str = "wap_build_running";
     pub const RELEASE_DATA_GONE: &str = "release_data_gone";
     /// 423: the environment is inside a freeze window; a rollback is still allowed.
     pub const FREEZE_WINDOW: &str = "freeze_window";

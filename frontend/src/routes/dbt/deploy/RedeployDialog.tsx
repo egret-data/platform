@@ -59,8 +59,9 @@ export function RedeployDialog({
         <DialogHeader>
           <DialogTitle>Run {releaseText} again?</DialogTitle>
           <DialogDescription>
-            This builds every model into a new schema and audits it before readers see it. What they read stays as it is until the audit passes. Approval
-            and access rules apply as for a deployment.
+            The current tables of snapshots and incremental models are copied into a new schema first, so their history and rows are kept and this is
+            cheaper than a full rebuild (models set to full_refresh start again). The other models are built again. What readers see stays as it is
+            until the audit passes. Approval and access rules apply as for a deployment.
           </DialogDescription>
         </DialogHeader>
         {adopts ? (

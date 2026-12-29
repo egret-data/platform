@@ -346,19 +346,8 @@ async fn a_base_that_makes_no_sense_names_its_field_in_both_modes() {
 }
 
 #[tokio::test]
-async fn what_is_not_built_says_so_and_writes_nothing() {
+async fn the_sheet_ops_are_taken_in_both_modes() {
     let b = Bench::new(true).await;
-    let id = (WRITE, WRITE_ID);
-    for heads in [vec![id], vec![id, ("if-match", "1")]] {
-        let (s, v) = b.write(&heads, based(1)).await;
-        assert_eq!(
-            (s, v["code"].as_str()),
-            (501, Some("not_implemented")),
-            "{v}"
-        );
-    }
-    assert_eq!(b.rev().await, 1);
-    // T8 built the ops on sheets; only `base_rev` waits for T7.
     let one = Bench::new(false).await;
     for bench in [&b, &one] {
         for op in sheet_ops() {

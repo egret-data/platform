@@ -118,6 +118,14 @@ impl Trigger {
     }
 }
 
+/// What [`RunRepo::claim_run`] did with a queued run.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Claim {
+    Taken,
+    Refused,
+    No,
+}
+
 /// What `create` decided.
 pub enum Created {
     Run(Uuid),
@@ -297,7 +305,10 @@ impl RunRepo {
             return Err(Error::NotFound("dbt job".into()).into());
         };
         let used_steps = steps_override.unwrap_or(&steps);
-        if wap_on && crate::wap::steps_build_models(used_steps) {
+        // A scheduled fire is recorded and refused when it is claimed, so the run is there to
+        // read as failed and the job's failure targets are told.
+        if wap_on && !matches!(by, Trigger::Schedule) && crate::wap::steps_build_models(used_steps)
+        {
             return Err(ApiError::Domain(DbtHttpError::WapBuildRefused));
         }
         if on_overlap == "skip" {
@@ -884,6 +895,12 @@ impl RunRepo {
     /// Take a queued run, unless its workspace already has `cap` runs running. The check and the
     /// update are one transaction under a per-workspace lock, so replicas cannot overshoot it.
     pub async fn claim(&self, run: Uuid, owner: &str, cap: i64) -> Result<bool> {
+        Ok(self.claim_run(run, owner, cap).await? == Claim::Taken)
+    }
+
+    /// [`Self::claim`], telling apart the one call that ended the run as refused: whoever made
+    /// that call owes the run its notice.
+    pub(crate) async fn claim_run(&self, run: Uuid, owner: &str, cap: i64) -> Result<Claim> {
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
         let ws: Option<Uuid> = sqlx::query_scalar(
             "SELECT p.workspace_id FROM dbt.job_runs r JOIN dbt.projects p ON p.id = r.project_id \
@@ -893,7 +910,7 @@ impl RunRepo {
         .fetch_optional(&mut *tx)
         .await
         .map_err(internal)?;
-        let Some(ws) = ws else { return Ok(false) };
+        let Some(ws) = ws else { return Ok(Claim::No) };
         // A run queued before write-audit-publish was switched on (or a job run made before it):
         // it builds models and this environment must not publish without the audit. End it here,
         // before any pod is made.
@@ -901,7 +918,7 @@ impl RunRepo {
             .await
             .map_err(internal)?
         {
-            sqlx::query(
+            let ended = sqlx::query(
                 "UPDATE dbt.job_runs SET status = 'error', error = $2, finished_at = now() \
                  WHERE id = $1 AND status = 'queued'",
             )
@@ -909,9 +926,14 @@ impl RunRepo {
             .bind(crate::wap::build_refused_error())
             .execute(&mut *tx)
             .await
-            .map_err(internal)?;
+            .map_err(internal)?
+            .rows_affected();
             tx.commit().await.map_err(internal)?;
-            return Ok(false);
+            return Ok(if ended == 1 {
+                Claim::Refused
+            } else {
+                Claim::No
+            });
         }
         sqlx::query(
             "SELECT pg_advisory_xact_lock(hashtextextended('dbt-run-slots:' || $1::text, 0))",
@@ -924,7 +946,7 @@ impl RunRepo {
         if crate::pool_store::acquire_in(&mut tx, run).await? == crate::pool_store::Admission::Wait
         {
             tx.commit().await.map_err(internal)?;
-            return Ok(false);
+            return Ok(Claim::No);
         }
         let res = sqlx::query(
             "UPDATE dbt.job_runs SET status='running', started_at=now(), claimed_by=$2, \
@@ -940,12 +962,12 @@ impl RunRepo {
         .await;
         match res {
             // A claim that did not happen (cap reached, taken): the slot is not kept.
-            Ok(r) if r.rows_affected() == 0 => Ok(false),
+            Ok(r) if r.rows_affected() == 0 => Ok(Claim::No),
             Ok(_) => {
                 tx.commit().await.map_err(internal)?;
-                Ok(true)
+                Ok(Claim::Taken)
             }
-            Err(sqlx::Error::Database(d)) if d.is_unique_violation() => Ok(false),
+            Err(sqlx::Error::Database(d)) if d.is_unique_violation() => Ok(Claim::No),
             Err(e) => Err(internal(e)),
         }
     }

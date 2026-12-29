@@ -425,6 +425,6 @@ async fn every_documented_operation_is_mounted() {
     }
     assert_eq!(
         checked, 179,
-        "the contract declares 179 operations (110 + 27 P4.4 stubs + 13 P4.5 + build-upstream + 15 designs + 2 legacy flows + 5 G2 external assets + 4 scheduled rerun)"
+        "the contract declares 179 operations (110 + 27 P4.4 stubs + 13 P4.5 + build-upstream + 15 designs + 2 legacy flows + 5 G2 external assets + redeploy + 4 scheduled rerun)"
     );
 }

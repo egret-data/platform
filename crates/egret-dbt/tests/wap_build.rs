@@ -495,3 +495,60 @@ async fn a_redeploy_full_builds_without_a_state_manifest_and_selects_everything(
         s2.schemas
     );
 }
+
+#[tokio::test]
+async fn what_a_deployment_will_build_is_asked_of_a_compile_against_the_running_release() {
+    let c = setup().await;
+    let mut j = c.job().await;
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let mut p = pod(&seen, "mart__r1", "pass");
+    p.written.insert(
+        "compile",
+        HashMap::from([(
+            "run_results.json",
+            results(&[("model.s.orders", "success")]),
+        )]),
+    );
+    // No release runs yet: no baseline, so everything is built.
+    assert_eq!(c.builder(p).selected(&j).await.unwrap(), None);
+    sqlx::query(
+        "INSERT INTO dbt.release_manifests (project_id, release_id, content) VALUES ($1,$2,$3)",
+    )
+    .bind(j.project)
+    .bind(j.release)
+    .bind(manifest("mart__r1"))
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE dbt.deployments SET from_release_id = release_id WHERE id = $1")
+        .bind(j.deployment)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let mut p = pod(&seen, "mart__r1", "pass");
+    p.written.insert(
+        "compile",
+        HashMap::from([(
+            "run_results.json",
+            results(&[("model.s.orders", "success")]),
+        )]),
+    );
+    assert_eq!(
+        c.builder(p).selected(&j).await.unwrap(),
+        Some(vec!["model.s.orders".to_string()])
+    );
+    assert!(seen
+        .lock()
+        .unwrap()
+        .events
+        .iter()
+        .any(|e| e.starts_with("step:compile --select state:modified+")));
+    j.full = true;
+    assert_eq!(
+        c.builder(pod(&seen, "mart__r1", "pass"))
+            .selected(&j)
+            .await
+            .unwrap(),
+        None
+    );
+}

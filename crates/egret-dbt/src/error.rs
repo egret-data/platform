@@ -241,6 +241,8 @@ pub enum DbtHttpError {
     WapNoCurrentRelease,
     /// 409: a job run or pipeline step that builds models in a write-audit-publish environment.
     WapBuildRefused,
+    /// 409: turning write-audit-publish on while a run that builds models is running.
+    WapBuildRunning,
     /// 409: the repository defines its own `generate_schema_name`, which write-audit-publish
     /// needs to own.
     WapMacroConflict,
@@ -382,6 +384,7 @@ impl DbtHttpError {
             | Self::WapNotEnabled
             | Self::WapNoCurrentRelease
             | Self::WapBuildRefused
+            | Self::WapBuildRunning
             | Self::ReleaseDataGone
             | Self::DeployWaiting(_)
             | Self::ReleaseExists
@@ -516,6 +519,7 @@ impl DbtHttpError {
             Self::WapNotEnabled => codes::WAP_NOT_ENABLED,
             Self::WapNoCurrentRelease => codes::WAP_NO_CURRENT_RELEASE,
             Self::WapBuildRefused => codes::WAP_BUILD_REFUSED,
+            Self::WapBuildRunning => codes::WAP_BUILD_RUNNING,
             Self::WapMacroConflict => codes::WAP_MACRO_CONFLICT,
             Self::WapCatalogMismatch => codes::WAP_CATALOG_MISMATCH,
             Self::WapUnsupportedEngine => codes::WAP_UNSUPPORTED_ENGINE,
@@ -704,6 +708,10 @@ impl DbtHttpError {
                 "the environment has no current release to run again"
             }
             Self::WapBuildRefused => crate::wap::BUILD_REFUSED_SENTENCE,
+            Self::WapBuildRunning => {
+                "a job or pipeline that builds models is still running in this environment; \
+                 turn safe publish on when it has finished"
+            }
             Self::WapCatalogMismatch => {
                 "the environment's catalog is not attached to the engine under that name; \
                  write-audit-publish needs the same Iceberg catalog name on every engine"
@@ -1062,6 +1070,7 @@ mod tests {
                 "wap_no_current_release",
             ),
             (DbtHttpError::WapBuildRefused, 409, "wap_build_refused"),
+            (DbtHttpError::WapBuildRunning, 409, "wap_build_running"),
             (DbtHttpError::WapMacroConflict, 409, "wap_macro_conflict"),
             (
                 DbtHttpError::WapCatalogMismatch,
