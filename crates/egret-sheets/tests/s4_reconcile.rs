@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,8 +11,10 @@ use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use common::*;
 use egret_automation::sheet_refresh::SheetRefreshScheduler;
+use egret_metastore::{Db, MIGRATOR};
 use egret_sheets::refresh::reconcile::reconcile_once;
 use serde_json::{json, Value};
+use sqlx::{ConnectOptions, Connection};
 use uuid::Uuid;
 
 static DB_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -323,4 +326,143 @@ async fn two_replicas_one_pass() {
             "a second pass must not bump the generation"
         );
     }
+}
+
+async fn pre_319_db() -> Option<sqlx::PgPool> {
+    let dsn = egret_test_db::url().await?;
+    let base = sqlx::postgres::PgConnectOptions::from_str(&dsn).ok()?;
+    let mut admin = base.clone().connect().await.ok()?;
+    let name = "egret_test_upgrade_sheets_a1";
+    let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+         WHERE datname = '{name}' AND pid <> pg_backend_pid()"
+    )))
+    .execute(&mut admin)
+    .await;
+    let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS {name}"
+    )))
+    .execute(&mut admin)
+    .await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
+        .execute(&mut admin)
+        .await
+        .ok()?;
+    let _ = admin.close().await;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(8)
+        .connect_with(base.database(name))
+        .await
+        .ok()?;
+    for m in MIGRATOR.migrations.iter().filter(|m| m.version < 319) {
+        sqlx::raw_sql(m.sql.clone())
+            .execute(&pool)
+            .await
+            .unwrap_or_else(|e| panic!("migration {} failed: {e}", m.version));
+    }
+    Some(pool)
+}
+
+async fn drop_pre_319() {
+    if let Some(dsn) = egret_test_db::url().await {
+        if let Ok(base) = sqlx::postgres::PgConnectOptions::from_str(&dsn) {
+            if let Ok(mut admin) = base.connect().await {
+                let _ = sqlx::query(
+                    "DROP DATABASE IF EXISTS egret_test_upgrade_sheets_a1 WITH (FORCE)",
+                )
+                .execute(&mut admin)
+                .await;
+                let _ = admin.close().await;
+            }
+        }
+    }
+}
+
+/// After the 0319 migration, two scheduled policies make two rows on the first repair pass.
+#[tokio::test]
+async fn upgrade_then_reconcile_makes_two_rows() {
+    let _g = DB_LOCK.lock().await;
+    let Some(pool) = pre_319_db().await else {
+        return;
+    };
+    let user: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (email, name, provider, status, password_hash) \
+         VALUES ($1, 't', 'local', 'active', 'x') RETURNING id",
+    )
+    .bind(format!("up-{}@t.local", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let ws: Uuid = Uuid::new_v4();
+    sqlx::query("INSERT INTO workspaces (id, slug, name, created_by) VALUES ($1, $2, 't', $3)")
+        .bind(ws)
+        .bind(ws.to_string())
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let schedule = json!({ "cadence": "daily", "minute": 0, "hour": 8, "weekday": null,
+                           "timezone": "Asia/Ho_Chi_Minh" });
+    for _ in 0..2 {
+        let wb = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO sheets.workbooks (id, workspace_id, name, created_by) \
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(wb)
+        .bind(ws)
+        .bind(format!("wb {wb}"))
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO sheets.refresh_policies \
+                (workbook_id, mode, schedule, enabled, updated_by) \
+             VALUES ($1, 'scheduled', $2, true, $3)",
+        )
+        .bind(wb)
+        .bind(&schedule)
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let m = MIGRATOR
+        .migrations
+        .iter()
+        .find(|m| m.version == 319)
+        .expect("0319 migration");
+    sqlx::raw_sql(m.sql.clone())
+        .execute(&pool)
+        .await
+        .expect("apply 0319");
+    // A state whose DB and flow port point at the upgraded private database.
+    let f = fixture_with(|_| {}).await;
+    let mut st = f.state.clone();
+    st.db = Db { pool: pool.clone() };
+    st.sheets.refresh_flow = Some(Arc::new(SheetRefreshScheduler::new(Db {
+        pool: pool.clone(),
+    })));
+    let out = reconcile_once(&st).await.unwrap();
+    assert_eq!(
+        (out.synced, out.removed, out.busy, out.failed),
+        (2, 0, 0, 0)
+    );
+    let rows: Vec<(String, String, bool, Option<chrono::DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT cron, timezone, enabled, next_run_at FROM automation.sheet_refreshes",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2);
+    for (cron, tz, enabled, next) in rows {
+        assert_eq!(
+            (cron.as_str(), tz.as_str()),
+            ("0 8 * * *", "Asia/Ho_Chi_Minh")
+        );
+        assert!(enabled && next.is_some());
+    }
+    drop(pool);
+    drop_pre_319().await;
 }

@@ -129,11 +129,10 @@ egret-dbt-api.workspace = true
 # `egret-dataapi` itself. `RefKind::Database`/`Dataset`/`Chart` have no such
 # port anywhere in the workspace yet and resolve to `None` (fail-closed) --
 # see `refs.rs`'s module comment for the per-kind table. (`RefKind::Notebook`
-# resolved through `egret-analytics-api` below the same way until Data Apps
-# P6 removed it; that dependency stays for the `engine_token` seam its own
-# live test, `tests/sql_starrocks_live.rs`, still uses.)
+# resolved through `egret-analytics-api` the same way until Data Apps P6
+# removed it; that crate is a dev-dependency now, for the `engine_token` seam
+# of `tests/sql_starrocks_live.rs`.)
 egret-dataapi-api.workspace = true
-egret-analytics-api.workspace = true
 
 # `refs.rs`'s `WorkflowRefs` implements `WorkflowRefPort` (async-trait), and
 # `routes.rs`'s DTO conversions from `spec::{Finding, ValidationReport}`
