@@ -746,3 +746,19 @@ describe("offline and lost access (T16)", () => {
     }
   });
 });
+
+describe("the setting changes while people type", () => {
+  it("coedit_off keeps every waiting change listed to copy and sends nothing more", async () => {
+    const h = new Harness({ holdSend: true });
+    const first = h.controller.submit([set(0, 0, "first")]);
+    const second = h.controller.submit([set(1, 0, "behind")]);
+    await flush();
+    h.held.shift()!.reject(new ApiError(409, "off", "coedit_off", { error: "off", code: "coedit_off", details: {} }));
+    await flush();
+    const snap = h.controller.getSnapshot();
+    expect(snap.problem?.message).toBe(COEDIT_SENTENCES.coeditOff);
+    expect(snap.kept?.rows.map(row => row.text)).toEqual(["first", "behind"]);
+    expect(h.sends).toHaveLength(1);
+    await Promise.all([first, second]);
+  });
+});

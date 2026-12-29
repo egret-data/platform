@@ -10,7 +10,7 @@ import { ApiError } from "@/api/client";
 import type { ApplyOpsRequest, CellRange, EditsEvent, OpRejected, Person, ResyncEvent, ResyncReason, WireStep } from "@/api/generated/model";
 import { copyTextOf, describeOps } from "../collab/reapply";
 import type { ApplyOpsResponse, CellOp } from "../grid/sheet/types";
-import { CONNECTION_LOST_TEXT, NotSent, sheetOpsErrorText } from "../grid/sheet/sheetOpsErrors";
+import { NotSent, sheetOpsErrorText } from "../grid/sheet/sheetOpsErrors";
 import { cellName } from "../grid/theme/sheetTheme";
 import type { KeptRow, KeptView, SheetOpsProblem } from "../grid/sheet/useSheetOps";
 import {
@@ -524,7 +524,7 @@ export class CoeditController {
         if (work.kind === "undo" || work.kind === "redo") {
           if (work.historyStep === undefined) {
             const step = this.history.peek(work.kind);
-            if (step === null) {
+            if (step === null || step.kind !== "cells") {
               this.queue.shift();
               work.done(null);
               continue;
@@ -667,7 +667,7 @@ export class CoeditController {
       this.waiting = "full";
       this.readOnly = { kind: "full", sentence: COEDIT_SENTENCES.coeditFull };
       this.retryLater();
-      this.setProblem({ kind: "error", message: COEDIT_SENTENCES.coeditFull, code: "coedit_full", unsent: [...this.queue.map(w => w.ops), ...this.answered.map(w => w.ops)], uncertain: false });
+      this.setProblem({ kind: "error", message: COEDIT_SENTENCES.coeditFull, code: "coedit_full", unsent: this.unsentLists(), uncertain: false });
       return "stop";
     }
     if (isApiError(error, 409, "coedit_off")) {
@@ -712,7 +712,7 @@ export class CoeditController {
       this.offlineTimer = setTimeout(() => {
         this.offlineTimer = null;
         if (this.disposed || !this.offlineWait) return;
-        this.setProblem({ kind: "error", message: COEDIT_SENTENCES.offline, code: "offline", unsent: [...this.queue.map(w => w.ops), ...this.answered.map(w => w.ops)], uncertain: true });
+        this.setProblem({ kind: "error", message: COEDIT_SENTENCES.offline, code: "offline", unsent: this.unsentLists(), uncertain: true });
         this.notify();
       }, COEDIT_OFFLINE_MS);
     }

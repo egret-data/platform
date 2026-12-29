@@ -8,6 +8,7 @@ import { ThemeProvider } from "@/components/theme-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { FakeSheetsServer, WB_URL, WORKBOOK, WS } from "@/components/sheets/grid/__tests__/fakeSheetsServer";
 import { editState } from "@/components/sheets/collab/__tests__/fixtures";
+import { saveCoeditUnsent } from "@/components/sheets/collab/unsentStore";
 import SheetView from "../SheetView";
 
 const h = vi.hoisted(() => ({ perms: new Set<string>() }));
@@ -248,5 +249,37 @@ describe("workbook screen edited together: sheets and documents (T14)", () => {
     await waitFor(() => expect(leaveWarns()).toBe(false), { timeout: 3000 });
     await waitFor(() => expect((screen.getByRole("textbox", { name: "Formula bar" }) as HTMLTextAreaElement).value).toBe("typed"), { timeout: 3000 });
     expect(sheetCells.filter(c => c.i === "typed")).toHaveLength(1);
+  });
+
+  it("write access lost while people type: read-only, its sentence and unsent listed (T16)", async () => {
+    await openCoedit();
+    await waitFor(() => expect(grid()).not.toBeNull());
+    failCells = 1;
+    const user = userEvent.setup({ advanceTimers: ms => vi.advanceTimersByTime(ms) });
+    const bar = await screen.findByRole("textbox", { name: "Formula bar" });
+    await user.type(bar, "typed{Enter}");
+    await waitFor(() => expect(cellsPosts).toHaveLength(1));
+    act(() => push("state", { ...editState({ rev: server.rev }), mode: "coedit", can: { edit: false, take_over: false, comment: true } }));
+    await wait(50);
+    await waitFor(() => expect(document.querySelector("[data-name='coedit-banner'] [role='alert']")?.textContent).toContain("You can no longer edit this workbook. Your last changes are kept for you to copy."));
+    const kept = await screen.findByLabelText("Unsaved changes");
+    expect(kept).toHaveTextContent("A1: typed");
+    expect(screen.queryByRole("textbox", { name: "Formula bar" })).toBeNull();
+  });
+
+  it("read access lost: no cell, kept text or person stays in the browser (T16)", async () => {
+    await openCoedit();
+    saveCoeditUnsent("u1", WORKBOOK, "s1", { writes: [], kept: { ops: [{ op: "set", r: 0, c: 0, input: "kept text" }], why: null } });
+    push("presence", { client: "c-lan", user: { id: "u2", name: "Lan" }, color: 1, tab: "s1", sel: null, object: null, editing: false, left: false });
+    await wait(10);
+    expect(document.querySelector("[data-name='presence-layer']")).not.toBeNull();
+    expect(sessionStorage.length).toBeGreaterThan(0);
+    act(() => push("revoked", {}));
+    expect(await screen.findByText("You no longer have access to this workbook.")).toBeInTheDocument();
+    await waitFor(() => expect(sessionStorage.length).toBe(0));
+    await waitFor(() => expect(document.querySelector("[data-name='presence-layer']")).toBeNull());
+    expect(grid()).toBeNull();
+    expect(screen.queryByText(/kept text/)).toBeNull();
+    expect(document.body.textContent).not.toContain("Lan");
   });
 });

@@ -1,0 +1,57 @@
+import { render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import type { SheetOps } from "../grid/sheet/useSheetOps";
+import { CoeditBanner } from "./CoeditBanner";
+
+const ops = (over: Partial<SheetOps> = {}): SheetOps =>
+  ({
+    kept: null,
+    keepFailed: false,
+    problem: null,
+    readOnly: null,
+    reload: vi.fn(),
+    dismissProblem: vi.fn(),
+    discardKept: vi.fn(),
+    ...over,
+  }) as unknown as SheetOps;
+
+const kept = {
+  rows: [{ tab: "", cell: "A1", text: "hello", now: "" }],
+  total: 1,
+  copyText: "A1\thello",
+  canReapply: false,
+  why: "You can no longer edit this workbook. Your last changes are kept for you to copy.",
+};
+
+describe("CoeditBanner", () => {
+  it("says nothing when there is no problem and nothing kept", () => {
+    const { container } = render(<CoeditBanner ops={ops()} />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("shows the read-only sentence and the kept rows to copy", () => {
+    render(
+      <CoeditBanner
+        ops={ops({
+          readOnly: "20 people are editing. You can read along; editing opens when someone stops.",
+          problem: { kind: "error", message: "20 people are editing. You can read along; editing opens when someone stops.", unsent: [], uncertain: false },
+          kept,
+        })}
+      />,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("20 people are editing.");
+    expect(screen.getByLabelText("Unsaved changes")).toBeInTheDocument();
+    expect(screen.getByText(/hello/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy all" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Discard" })).toBeInTheDocument();
+  });
+
+  it("offers Reload for a base that is too old and nothing for the offline sentence", () => {
+    const reload = vi.fn();
+    const { rerender } = render(<CoeditBanner ops={ops({ problem: { kind: "error", message: "old", code: "version_too_old", unsent: [], uncertain: false }, reload })} />);
+    expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
+    rerender(<CoeditBanner ops={ops({ problem: { kind: "error", message: "Offline. Your changes will be sent when you reconnect.", code: "offline", unsent: [], uncertain: true }, reload })} />);
+    expect(screen.queryByRole("button", { name: "Reload" })).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent("Offline.");
+  });
+});

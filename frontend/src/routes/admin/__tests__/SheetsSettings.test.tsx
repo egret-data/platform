@@ -170,6 +170,48 @@ describe("SheetsSettings: who may save", () => {
   });
 });
 
+describe("SheetsSettings: edit together (T16)", () => {
+  it("says what changes, shows Off by default, and saves On as coedit", async () => {
+    const user = userEvent.setup();
+    reply();
+    renderPage();
+    const pick = await screen.findByRole("combobox", { name: "Edit together" });
+    expect(pick).toHaveTextContent("Off");
+    expect(screen.getAllByText(/one person edits a workbook at a time/i).length).toBeGreaterThan(0);
+    await user.click(pick);
+    await user.click(await screen.findByRole("option", { name: "On" }));
+    await user.click(screen.getByRole("button", { name: "Save limits" }));
+    await waitFor(() => expect(h.calls.find((c) => c.method === "PUT")).toBeDefined());
+    expect(h.calls.find((c) => c.method === "PUT")!.body).toMatchObject({ coedit: "on" });
+  });
+
+  it("shows the server's 'needs document schema 2' words and keeps what was picked", async () => {
+    const user = userEvent.setup();
+    h.reply = (path, init) => {
+      if ((init?.method ?? "GET") === "PUT") {
+        return new ApiError(400, "Editing together needs document schema 2 (sheets.doc_schema)", "invalid_input", {
+          error: "Editing together needs document schema 2 (sheets.doc_schema)",
+          code: "invalid_input",
+          details: { field: "coedit" },
+        });
+      }
+      return path.includes("/schedules") ? { items: [] } : { ...SETTINGS, coedit: "off" };
+    };
+    renderPage();
+    await user.click(await screen.findByRole("combobox", { name: "Edit together" }));
+    await user.click(await screen.findByRole("option", { name: "On" }));
+    await user.click(screen.getByRole("button", { name: "Save limits" }));
+    expect(await screen.findByText("Editing together needs document schema 2 (sheets.doc_schema)")).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Edit together" })).toHaveTextContent("On");
+  });
+
+  it("shows On when the server has it on", async () => {
+    h.reply = (path) => (path.includes("/schedules") ? { items: [] } : { ...SETTINGS, coedit: "on" });
+    renderPage();
+    expect(await screen.findByRole("combobox", { name: "Edit together" })).toHaveTextContent("On");
+  });
+});
+
 describe("SheetsSettings: schedules", () => {
   it("lists workbook, owner, cadence text, next run and last status", async () => {
     renderPage();
