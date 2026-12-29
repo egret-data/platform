@@ -267,7 +267,7 @@ export default function WorkspaceRunsPage() {
               icon={History}
               title={filtered ? "No run matches these filters" : f.since === "all" ? "No runs yet" : `No runs in the ${SINCE_OPTIONS.find((o) => o.value === f.since)!.label.toLowerCase()}`}
               description={
-                filtered ? "Clear a filter to see more." : f.since === "all" ? "Runs appear here after a pipeline runs or a change request is checked." : "Look further back to see older runs."
+                filtered ? "Clear a filter to see more." : f.since === "all" ? "Runs appear here after a pipeline runs or a pull request is checked." : "Look further back to see older runs."
               }
               action={!filtered && f.since !== "all" ? <Button variant="outline" size="sm" onClick={() => set("since", f.since === "24h" ? "7d" : "all")}>{f.since === "24h" ? "Show last 7 days" : "Show all time"}</Button> : undefined}
             />

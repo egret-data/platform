@@ -64,7 +64,7 @@ export default function DbtHome() {
   return (
     <ListPageShell
       title="My work"
-      description="Deployments and backfills waiting for you, runs that failed, and change requests you are part of."
+      description="Deployments and backfills waiting for you, runs that failed, and pull requests you are part of."
       toolbar={
         items.length > 0 ? (
           <div className="flex items-center gap-2">
@@ -115,7 +115,7 @@ export default function DbtHome() {
             description={
               items.length > 0
                 ? "Choose another type to see the rest."
-                : "Deployments to approve, failed runs and open change requests show up here."
+                : "Deployments to approve, failed runs and open pull requests show up here."
             }
           />
         }

@@ -117,7 +117,7 @@ export default function ChangeRequestPage() {
   const plan = planQuery.data?.status === 200 ? planQuery.data.data : undefined;
   const projectQuery = useDbtGetProject(ws, projectId, { query: { retry: false } });
   const project = projectQuery.data?.status === 200 ? projectQuery.data.data : undefined;
-  const back = { to: changesPath(ws, projectId), label: "Changes" };
+  const back = { to: changesPath(ws, projectId), label: "Pull requests" };
 
   async function act(fn: () => Promise<unknown>, done: string, fallback: string) {
     setError(null);
@@ -134,7 +134,7 @@ export default function ChangeRequestPage() {
   }
 
   if (!can("dbt:cr:read") || (query.isError && isForbidden(query.error))) {
-    return <Forbidden reason={query.error ? refusalReason(query.error, "You need the dbt:cr:read permission to see change requests.") : "You need the dbt:cr:read permission to see change requests."} />;
+    return <Forbidden reason={query.error ? refusalReason(query.error, "You need the dbt:cr:read permission to see pull requests.") : "You need the dbt:cr:read permission to see pull requests."} />;
   }
   if (query.isLoading) {
     return (
@@ -147,9 +147,9 @@ export default function ChangeRequestPage() {
     const gone = dbtErrorKind(query.error) === "change_request_not_found" || dbtErrorKind(query.error) === "not_found";
     return (
       <PageContainer>
-        <DetailHeader back={back} title="Change request" />
+        <DetailHeader back={back} title="Pull request" />
         <Alert variant="destructive">
-          <AlertDescription>{gone ? "This change request does not exist." : dbtErrorMessage(query.error, "Could not load the change request.")}</AlertDescription>
+          <AlertDescription>{gone ? "This pull request does not exist." : dbtErrorMessage(query.error, "Could not load the pull request.")}</AlertDescription>
         </Alert>
       </PageContainer>
     );
@@ -192,7 +192,7 @@ export default function ChangeRequestPage() {
               </Button>
             ) : null}
             {actions.reopen ? (
-              <Button size="sm" disabled={reopen.isPending} onClick={() => void act(() => reopen.mutateAsync({ workspace: ws, id: projectId, n }), "Change request reopened", "Could not reopen the change request.")}>
+              <Button size="sm" disabled={reopen.isPending} onClick={() => void act(() => reopen.mutateAsync({ workspace: ws, id: projectId, n }), "Pull request reopened", "Could not reopen the pull request.")}>
                 Reopen
               </Button>
             ) : null}
@@ -229,7 +229,7 @@ export default function ChangeRequestPage() {
 
       <Tabs value={tab === "preview" && !showPreview ? "overview" : tab} onValueChange={setTab}>
         <div className="flex items-center gap-x-4 border-b">
-        <TabsList variant="underline" aria-label="Change request sections" className="min-w-0 flex-1 border-b-0">
+        <TabsList variant="underline" aria-label="Pull request sections" className="min-w-0 flex-1 border-b-0">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="files">Files</TabsTrigger>
           <TabsTrigger value="impact">Impact</TabsTrigger>
@@ -305,8 +305,8 @@ export default function ChangeRequestPage() {
         onOpenChange={setClosing}
         title={`Close ${crLabel(cr.number)}?`}
         description="The pull request is closed on the Git host and its CI schema is dropped. You can reopen it later."
-        confirmLabel="Close change request"
-        onConfirm={() => void act(() => close.mutateAsync({ workspace: ws, id: projectId, n }), "Change request closed", "Could not close the change request.")}
+        confirmLabel="Close pull request"
+        onConfirm={() => void act(() => close.mutateAsync({ workspace: ws, id: projectId, n }), "Pull request closed", "Could not close the pull request.")}
       />
     </PageContainer>
   );

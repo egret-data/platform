@@ -42,7 +42,7 @@ export const isOpenDeployment = (s: DbtDeploymentStatus) => s === "pending_appro
 export const INBOX_KIND_LABEL: Record<DbtInboxKind, string> = {
   deployment_approval: "Deployment approval",
   failed_run: "Failed run",
-  change_request: "Change request",
+  change_request: "Pull request",
   pipeline_failed: "Pipeline failed",
   backfill_failed: "Backfill failed",
   backfill_approval: "Backfill approval",

@@ -91,7 +91,7 @@ export function CiSettingsPanel({ ws, projectId }: { ws: string; projectId: stri
   return (
     <section className="mt-4 max-w-2xl space-y-6" aria-label="CI settings" data-testid="ci-settings">
       <p className="text-sm text-muted-foreground">
-        CI builds each change request in its own schema and runs the checks. It needs an environment to run in; its engine, catalog and run-as principal decide what CI can reach.
+        CI builds each pull request in its own schema and runs the checks. It needs an environment to run in; its engine, catalog and run-as principal decide what CI can reach.
       </p>
       {unset ? (
         <Alert data-testid="ci-unset">
@@ -174,7 +174,7 @@ export function CiSettingsPanel({ ws, projectId }: { ws: string; projectId: stri
           <div className="space-y-1.5">
             <Label htmlFor="ci-stale">Idle days</Label>
             <Input id="ci-stale" inputMode="numeric" value={form.staleDays} disabled={lock} aria-invalid={!!problems.staleDays} aria-describedby="ci-stale-help" onChange={(e) => edit({ staleDays: e.target.value })} />
-            <p id="ci-stale-help" className={`text-xs ${problems.staleDays ? "text-destructive" : "text-muted-foreground"}`}>{problems.staleDays ?? `A change request idle this long (${STALE_DAYS.min} to ${STALE_DAYS.max}) loses its CI schema.`}</p>
+            <p id="ci-stale-help" className={`text-xs ${problems.staleDays ? "text-destructive" : "text-muted-foreground"}`}>{problems.staleDays ?? `A pull request idle this long (${STALE_DAYS.min} to ${STALE_DAYS.max}) loses its CI schema.`}</p>
           </div>
         </div>
 

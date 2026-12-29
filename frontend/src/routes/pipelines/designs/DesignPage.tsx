@@ -155,9 +155,9 @@ export default function DesignPage() {
             <p className="text-sm text-muted-foreground">This design has no content yet.</p>
           )}
           <section aria-labelledby="design-crs" className="space-y-2">
-            <h2 id="design-crs" className="text-base font-semibold">Change requests</h2>
+            <h2 id="design-crs" className="text-base font-semibold">Pull requests</h2>
             {d.change_requests.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No change request links this design yet. Link one from its page.</p>
+              <p className="text-sm text-muted-foreground">No pull request links this design yet. Link one from its page.</p>
             ) : (
               <ul className="space-y-1 text-sm">
                 {d.change_requests.map((c) => (
@@ -200,7 +200,7 @@ export default function DesignPage() {
         onClose={() => setApproving(false)} pending={action.isPending}
         onSubmit={(comment) => run("approve", comment ? { comment } : {}, () => setApproving(false))} /> : null}
       <ConfirmActionDialog open={confirm === "reopen"} onOpenChange={(o) => !o && setConfirm(null)} title="Reopen this design?"
-        description="It goes back to a draft and loses its approval. Change requests that link it will no longer meet a design gate until it is approved again."
+        description="It goes back to a draft and loses its approval. Pull requests that link it will no longer meet a design gate until it is approved again."
         confirmLabel="Reopen" onConfirm={() => run("reopen")} />
       <ConfirmActionDialog open={confirm === "delete"} onOpenChange={(o) => !o && setConfirm(null)} title="Delete this design?"
         description="The design and its discussion are removed. This can't be undone."

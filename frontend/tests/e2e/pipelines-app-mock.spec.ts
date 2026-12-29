@@ -60,9 +60,9 @@ test.describe("Pipelines app on the mock API", () => {
     await page.goto(`/pipelines/${WS}/home`);
     const stepper = page.getByTestId("flow-stepper");
     await expect(stepper).toBeVisible();
-    await expect(stepper.getByRole("listitem")).toHaveText([/Design/, /Develop/, /Changes/, /Deploy/, /Operate/]);
+    await expect(stepper.getByRole("listitem")).toHaveText([/Design/, /Develop/, /Pull requests/, /Deploy/, /Operate/]);
     await shot(page, "pipelines-home-stepper");
-    await stepper.getByRole("link", { name: /Changes/ }).click();
+    await stepper.getByRole("link", { name: /Pull requests/ }).click();
     await expect(page).toHaveURL(new RegExp(`/pipelines/${WS}/changes$`));
   });
 

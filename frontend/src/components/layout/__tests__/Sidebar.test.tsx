@@ -104,7 +104,7 @@ describe("Sidebar – workspace zones", () => {
     );
     // There is no Workflows group, and Pipelines is not an Explore group any more: it is its own app.
     expect(screen.queryByRole("link", { name: "Workflows" })).not.toBeInTheDocument();
-    for (const label of ["Pipelines", "Changes", "Deploy", "Runs", "Develop", "Designs"]) {
+    for (const label of ["Pipelines", "Pull requests", "Deploy", "Runs", "Develop", "Designs"]) {
       expect(screen.queryByRole("link", { name: label })).not.toBeInTheDocument();
     }
   });
@@ -823,7 +823,7 @@ describe("Sidebar – workspace feature entitlements", () => {
 });
 
 describe("Sidebar – Pipelines app", () => {
-  const LABELS = ["Home", "Develop", "Changes", "Deploy", "Pipelines", "Runs", "Health", "Assets & catalog", "Connections", "Settings"];
+  const LABELS = ["Home", "Develop", "Pull requests", "Deploy", "Pipelines", "Runs", "Health", "Assets & catalog", "Connections", "Settings"];
   const current = () => LABELS.filter((l) => screen.getByRole("link", { name: l }).className.split(" ").includes("bg-accent"));
 
   it("has three groups in the flow order, each item under /pipelines/:ws", () => {
@@ -843,10 +843,10 @@ describe("Sidebar – Pipelines app", () => {
       "/pipelines/eng/connections",
       "/pipelines/eng/settings",
     ]);
-    // Order in the DOM: Develop, Changes, Deploy, then Operate.
+    // Order in the DOM: Develop, Pull requests, Deploy, then Operate.
     const text = screen.getByTestId("app-sidebar").textContent ?? "";
-    expect(text.indexOf("Develop")).toBeLessThan(text.indexOf("Changes"));
-    expect(text.indexOf("Changes")).toBeLessThan(text.indexOf("Deploy"));
+    expect(text.indexOf("Develop")).toBeLessThan(text.indexOf("Pull requests"));
+    expect(text.indexOf("Pull requests")).toBeLessThan(text.indexOf("Deploy"));
     expect(text.indexOf("Deploy")).toBeLessThan(text.indexOf("Operate"));
     expect(text.indexOf("Operate")).toBeLessThan(text.indexOf("Setup"));
   });
@@ -886,8 +886,8 @@ describe("Sidebar – Pipelines app", () => {
     ["/pipelines/eng/projects", ["Develop"]],
     ["/pipelines/eng/projects/p1/studio", ["Develop"]],
     ["/pipelines/eng/deploy", ["Deploy"]],
-    ["/pipelines/eng/changes", ["Changes"]],
-    ["/pipelines/eng/changes/p1/12", ["Changes"]],
+    ["/pipelines/eng/changes", ["Pull requests"]],
+    ["/pipelines/eng/changes/p1/12", ["Pull requests"]],
     ["/pipelines/eng/deploy/p1/deployments/d1", ["Deploy"]],
     ["/pipelines/eng/runs", ["Runs"]],
     ["/pipelines/eng/runs/p1/r1", ["Runs"]],

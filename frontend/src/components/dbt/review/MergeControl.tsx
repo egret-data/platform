@@ -59,7 +59,7 @@ export function MergeControl({ ws, projectId, cr, gate }: { ws: string; projectI
     return (
       <div className="flex max-w-xs flex-col items-start gap-1 sm:items-end" data-testid="merge-disabled">
         <Button size="sm" disabled>
-          Merge
+          Merge pull request
         </Button>
         {gate.viewer.why_not_merge ? <p className="text-xs text-muted-foreground sm:text-right">{gate.viewer.why_not_merge}</p> : null}
       </div>
@@ -109,7 +109,7 @@ export function MergeControl({ ws, projectId, cr, gate }: { ws: string; projectI
   return (
     <>
       <Button size="sm" variant={gate.viewer.can_merge ? "default" : "outline"} onClick={() => { setOverride(!gate.viewer.can_merge); setOpen(true); }} data-testid="merge-open">
-        {gate.viewer.can_merge ? "Merge" : "Merge with override…"}
+        {gate.viewer.can_merge ? "Merge pull request" : "Merge with override…"}
       </Button>
       <Dialog open={open} onOpenChange={changeOpen}>
         <DialogContent className="max-w-lg">
@@ -187,7 +187,7 @@ export function MergeControl({ ws, projectId, cr, gate }: { ws: string; projectI
               Cancel
             </Button>
             <Button variant={asOverride ? "destructive" : "default"} disabled={blocked} onClick={() => void submit()} data-testid="merge-confirm">
-              {merge.isPending ? "Merging…" : asOverride ? "Merge anyway" : "Merge"}
+              {merge.isPending ? "Merging…" : asOverride ? "Merge anyway" : "Merge pull request"}
             </Button>
           </DialogFooter>
         </DialogContent>
