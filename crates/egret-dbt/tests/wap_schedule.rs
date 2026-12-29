@@ -13,9 +13,18 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use uuid::Uuid;
 
+#[derive(Clone)]
+struct MailSent {
+    workspace: Uuid,
+    owner: Uuid,
+    environment: Uuid,
+    name: String,
+    reason: String,
+}
+
 #[derive(Default)]
 struct FakeMail {
-    sent: Mutex<Vec<(Uuid, Uuid, Uuid, String, String)>>,
+    sent: Mutex<Vec<MailSent>>,
 }
 
 #[async_trait::async_trait]
@@ -28,13 +37,13 @@ impl WapScheduleNotifier for FakeMail {
         name: &str,
         reason: &str,
     ) -> Result<(), String> {
-        self.sent.lock().unwrap().push((
+        self.sent.lock().unwrap().push(MailSent {
             workspace,
             owner,
             environment,
-            name.to_string(),
-            reason.to_string(),
-        ));
+            name: name.to_string(),
+            reason: reason.to_string(),
+        });
         Ok(())
     }
 }
@@ -586,12 +595,12 @@ async fn rule5_failure_mails_once_stays_on_and_three_in_a_row_is_shown() {
         );
     }
     assert_eq!(c.mail.sent.lock().unwrap().len(), 3);
-    let (ws, owner, env, name, reason) = c.mail.sent.lock().unwrap()[0].clone();
-    assert_eq!(ws, c.fx.ws.0);
-    assert_eq!(owner, c.admin.id);
-    assert_eq!(env, c.env);
-    assert_eq!(name, "qa");
-    assert!(reason.contains("The audit failed"));
+    let sent = c.mail.sent.lock().unwrap()[0].clone();
+    assert_eq!(sent.workspace, c.fx.ws.0);
+    assert_eq!(sent.owner, c.admin.id);
+    assert_eq!(sent.environment, c.env);
+    assert_eq!(sent.name, "qa");
+    assert!(sent.reason.contains("The audit failed"));
     // Readers still see the release that was current before the failed reruns.
     let current: Option<Uuid> =
         sqlx::query_scalar("SELECT release_id FROM dbt.environments WHERE id = $1")

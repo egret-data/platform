@@ -692,14 +692,16 @@ async fn reconcile_one(
         tx.rollback().await.ok();
         return Ok(None);
     };
-    let Some((status, error, phase, ws, project, name)): Option<(
-        String,
-        Option<String>,
-        Option<String>,
-        Uuid,
-        Uuid,
-        String,
-    )> = sqlx::query_as(
+    #[derive(FromRow)]
+    struct DepRow {
+        status: String,
+        error: Option<String>,
+        failed_phase: Option<String>,
+        workspace_id: Uuid,
+        project_id: Uuid,
+        name: String,
+    }
+    let Some(dep_row) = sqlx::query_as::<_, DepRow>(
         "SELECT d.status, d.error, d.failed_phase, p.workspace_id, e.project_id, e.name \
            FROM dbt.deployments d \
            JOIN dbt.environments e ON e.id = d.environment_id \
@@ -714,6 +716,14 @@ async fn reconcile_one(
         tx.rollback().await.ok();
         return Ok(None);
     };
+    let DepRow {
+        status,
+        error,
+        failed_phase: phase,
+        workspace_id: ws,
+        project_id: project,
+        name,
+    } = dep_row;
     let mut mail = None;
     match status.as_str() {
         "active" => {
