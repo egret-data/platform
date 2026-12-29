@@ -1047,6 +1047,79 @@ fn del_run(c: u32, inputs: Vec<String>, at: u32, count: u32) -> (Option<(u32, Ve
     (Some((nc, out_inputs)), overlap as u64)
 }
 
+/// The areas of `Merged` steps, by entry, step and place in it, that a later step takes apart.
+fn merges_taken_apart(log: &[Entry]) -> BTreeSet<(usize, usize, usize)> {
+    let mut gone = BTreeSet::new();
+    let mut merged: Vec<((usize, usize, usize), &str, CellRange)> = Vec::new();
+    for (e, entry) in log.iter().enumerate() {
+        for (s, step) in entry.steps.iter().enumerate() {
+            match step {
+                Step::Merged {
+                    tab,
+                    added,
+                    removed,
+                } => {
+                    merged.retain(|(id, t, m)| {
+                        let apart = t == tab && removed.contains(m);
+                        if apart {
+                            gone.insert(*id);
+                        }
+                        !apart
+                    });
+                    merged.extend(
+                        added
+                            .iter()
+                            .enumerate()
+                            .map(|(i, m)| ((e, s, i), tab.as_str(), *m)),
+                    );
+                }
+                Step::Unmerged { tab, ranges } => merged.retain(|(id, t, m)| {
+                    let apart = t == tab && ranges.contains(m);
+                    if apart {
+                        gone.insert(*id);
+                    }
+                    !apart
+                }),
+                // Lines move a merge and can leave one cell of it, which is no merge.
+                Step::Insert {
+                    tab,
+                    axis,
+                    at,
+                    count,
+                }
+                | Step::Delete {
+                    tab,
+                    axis,
+                    at,
+                    count,
+                } => {
+                    let insert = matches!(step, Step::Insert { .. });
+                    merged.retain_mut(|(id, t, m)| {
+                        if t != tab {
+                            return true;
+                        }
+                        let axis = axis_of(*axis);
+                        let now = if insert {
+                            Some(grow_rect_insert(*m, axis, *at, *count))
+                        } else {
+                            del_rect(*m, axis, *at, *count).0.filter(|n| area_of(n) > 1)
+                        };
+                        match now {
+                            Some(now) => *m = now,
+                            None => {
+                                gone.insert(*id);
+                            }
+                        }
+                        now.is_some()
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    gone
+}
+
 fn hidden_rects(step_ranges: &[CellRange]) -> Vec<CellRange> {
     let mut out = Vec::new();
     for m in step_ranges {
@@ -1441,8 +1514,9 @@ fn transform_write_pieces(
         )
     });
 
-    for entry in log {
-        for step in &entry.steps {
+    let gone = merges_taken_apart(log);
+    for (at_entry, entry) in log.iter().enumerate() {
+        for (at_step, step) in entry.steps.iter().enumerate() {
             let author = entry.author.as_ref();
             match step {
                 Step::Insert {
@@ -1854,7 +1928,14 @@ fn transform_write_pieces(
                     pieces = next;
                 }
                 Step::Merged { tab: mt, added, .. } => {
-                    let hidden = hidden_rects(added);
+                    // A merge that is gone again hides nothing.
+                    let stayed: Vec<CellRange> = added
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| !gone.contains(&(at_entry, at_step, *i)))
+                        .map(|(_, m)| *m)
+                        .collect();
+                    let hidden = hidden_rects(&stayed);
                     if hidden.is_empty() {
                         continue;
                     }
