@@ -259,6 +259,7 @@ describe("unsent co-edit writes (T16 fix)", () => {
     await wait(40000);
     const list = await screen.findByLabelText("Unsaved changes");
     expect(list).toHaveTextContent("precious");
+    expect(list).toHaveTextContent("Plan!A1: precious");
     expect(leaveWarns()).toBe(true);
     const writeText = vi.fn(() => Promise.resolve());
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
@@ -282,6 +283,7 @@ describe("unsent co-edit writes (T16 fix)", () => {
     await wait(8000);
     const list = await screen.findByLabelText("Unsaved changes");
     expect(list).toHaveTextContent("precious");
+    expect(list).toHaveTextContent("Plan!A1: precious");
     expect(leaveWarns()).toBe(true);
   });
 

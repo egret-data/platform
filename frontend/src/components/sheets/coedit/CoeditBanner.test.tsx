@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { SheetOps } from "../grid/sheet/useSheetOps";
-import { CoeditBanner } from "./CoeditBanner";
+import { CoeditBanner, CoeditWorkbookBanner } from "./CoeditBanner";
 
 const ops = (over: Partial<SheetOps> = {}): SheetOps =>
   ({
@@ -53,5 +53,23 @@ describe("CoeditBanner", () => {
     rerender(<CoeditBanner ops={ops({ problem: { kind: "error", message: "Offline. Your changes will be sent when you reconnect.", code: "offline", unsent: [], uncertain: true }, reload })} />);
     expect(screen.queryByRole("button", { name: "Reload" })).toBeNull();
     expect(screen.getByRole("alert")).toHaveTextContent("Offline.");
+  });
+});
+
+describe("CoeditWorkbookBanner", () => {
+  it("labels a deleted sheet by its remembered name, not its key", () => {
+    render(
+      <CoeditWorkbookBanner
+        state={{
+          kept: [{ tab: "s1", name: "Old sheet", kept }],
+          problems: [{ tab: "s1", name: "Old sheet", message: "The sheet is gone.", readOnly: null }],
+        }}
+        tabNames={{}}
+        onDiscard={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("Old sheet: The sheet is gone.");
+    expect(screen.getByLabelText("Unsaved changes")).toHaveTextContent("Old sheet!A1: hello");
+    expect(screen.queryByText(/s1:/)).toBeNull();
   });
 });
