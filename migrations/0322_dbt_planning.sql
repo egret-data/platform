@@ -64,9 +64,10 @@ CREATE INDEX dbt_plan_issues_parent ON dbt.plan_issues (parent_id);
 CREATE INDEX dbt_plan_issues_milestone ON dbt.plan_issues (milestone_id);
 
 CREATE TABLE dbt.plan_assignees (
-    issue_id uuid NOT NULL REFERENCES dbt.plan_issues(id) ON DELETE CASCADE,
-    user_id  uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    PRIMARY KEY (issue_id, user_id)
+    issue_id uuid NOT NULL, user_id uuid NOT NULL, workspace_id uuid NOT NULL,
+    PRIMARY KEY (issue_id, user_id),
+    FOREIGN KEY (issue_id, workspace_id) REFERENCES dbt.plan_issues (id, workspace_id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 CREATE INDEX dbt_plan_assignees_user ON dbt.plan_assignees (user_id);
 
@@ -115,13 +116,14 @@ CREATE INDEX dbt_plan_branches_issue ON dbt.plan_branches (issue_id);
 
 CREATE TABLE dbt.plan_timeline (
     id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    issue_id   uuid NOT NULL REFERENCES dbt.plan_issues(id) ON DELETE CASCADE,
+    issue_id   uuid NOT NULL, workspace_id uuid NOT NULL,
     kind       text NOT NULL CHECK (kind IN ('comment','event')),
     actor      uuid REFERENCES users(id) ON DELETE SET NULL,
     event      text, data jsonb,
     body_md    text CHECK (char_length(body_md) <= 10000),
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     edited_at  timestamptz, deleted_at timestamptz,
+    FOREIGN KEY (issue_id, workspace_id) REFERENCES dbt.plan_issues (id, workspace_id) ON DELETE CASCADE,
     CHECK ((kind = 'event') = (event IS NOT NULL))
 );
 CREATE INDEX dbt_plan_timeline_issue ON dbt.plan_timeline (issue_id, created_at, id);

@@ -686,6 +686,51 @@ async fn keys_stop_other_workspaces() {
         .await
         .expect("a milestone of the same workspace is accepted");
 
+    // assignees: the composite (issue_id, workspace_id) key
+    let user = seed_user(&pool).await;
+    let assignee = |issue: Uuid, user: Uuid, ws: Uuid| {
+        sqlx::query(
+            "INSERT INTO dbt.plan_assignees (issue_id, user_id, workspace_id) VALUES ($1, $2, $3)",
+        )
+        .bind(issue)
+        .bind(user)
+        .bind(ws)
+        .execute(&pool)
+    };
+    assert!(
+        assignee(a.issue, user, b.ws).await.is_err(),
+        "an assignment claiming another workspace must be refused"
+    );
+    assert!(
+        assignee(b.issue, user, a.ws).await.is_err(),
+        "an assignment of an issue from another workspace must be refused"
+    );
+    assignee(a.issue, user, a.ws)
+        .await
+        .expect("an assignment inside one workspace is accepted");
+
+    // timeline: the composite (issue_id, workspace_id) key
+    let entry = |issue: Uuid, ws: Uuid| {
+        sqlx::query(
+            "INSERT INTO dbt.plan_timeline (issue_id, workspace_id, kind, event, data) \
+             VALUES ($1, $2, 'event', 'closed', '{}'::jsonb)",
+        )
+        .bind(issue)
+        .bind(ws)
+        .execute(&pool)
+    };
+    assert!(
+        entry(a.issue, b.ws).await.is_err(),
+        "a timeline entry claiming another workspace must be refused"
+    );
+    assert!(
+        entry(b.issue, a.ws).await.is_err(),
+        "a timeline entry of an issue from another workspace must be refused"
+    );
+    entry(a.issue, a.ws)
+        .await
+        .expect("a timeline entry inside one workspace is accepted");
+
     // label
     let label = sqlx::query(
         "INSERT INTO dbt.plan_issue_labels (issue_id, label_id, workspace_id) VALUES ($1, $2, $3)",
@@ -829,17 +874,21 @@ async fn deletes_cascade_or_detach() {
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO dbt.plan_assignees (issue_id, user_id) VALUES ($1, $2)")
-        .bind(issue)
-        .bind(user)
-        .execute(&pool)
-        .await
-        .unwrap();
     sqlx::query(
-        "INSERT INTO dbt.plan_timeline (issue_id, kind, actor, event, data) \
-         VALUES ($1, 'event', $2, 'closed', '{}'::jsonb)",
+        "INSERT INTO dbt.plan_assignees (issue_id, user_id, workspace_id) VALUES ($1, $2, $3)",
     )
     .bind(issue)
+    .bind(user)
+    .bind(ws)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO dbt.plan_timeline (issue_id, workspace_id, kind, actor, event, data) \
+         VALUES ($1, $2, 'event', $3, 'closed', '{}'::jsonb)",
+    )
+    .bind(issue)
+    .bind(ws)
     .bind(user)
     .execute(&pool)
     .await
@@ -934,12 +983,15 @@ async fn deletes_cascade_or_detach() {
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO dbt.plan_assignees (issue_id, user_id) VALUES ($1, $2)")
-        .bind(w.issue)
-        .bind(other_user)
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO dbt.plan_assignees (issue_id, user_id, workspace_id) VALUES ($1, $2, $3)",
+    )
+    .bind(w.issue)
+    .bind(other_user)
+    .bind(w.ws)
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query(
         "INSERT INTO dbt.plan_issue_labels (issue_id, label_id, workspace_id) VALUES ($1, $2, $3)",
     )
@@ -972,10 +1024,11 @@ async fn deletes_cascade_or_detach() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO dbt.plan_timeline (issue_id, kind, event, data) \
-         VALUES ($1, 'event', 'closed', '{}'::jsonb)",
+        "INSERT INTO dbt.plan_timeline (issue_id, workspace_id, kind, event, data) \
+         VALUES ($1, $2, 'event', 'closed', '{}'::jsonb)",
     )
     .bind(w.issue)
+    .bind(w.ws)
     .execute(&pool)
     .await
     .unwrap();
@@ -991,15 +1044,14 @@ async fn deletes_cascade_or_detach() {
            (SELECT count(*) FROM dbt.plan_workspaces WHERE workspace_id = $1), \
            (SELECT count(*) FROM dbt.plan_milestones WHERE workspace_id = $1), \
            (SELECT count(*) FROM dbt.plan_issues WHERE workspace_id = $1), \
-           (SELECT count(*) FROM dbt.plan_assignees WHERE issue_id = $2), \
+           (SELECT count(*) FROM dbt.plan_assignees WHERE workspace_id = $1), \
            (SELECT count(*) FROM dbt.plan_labels WHERE workspace_id = $1), \
            (SELECT count(*) FROM dbt.plan_issue_labels WHERE workspace_id = $1), \
            (SELECT count(*) FROM dbt.plan_links WHERE workspace_id = $1), \
            (SELECT count(*) FROM dbt.plan_branches WHERE workspace_id = $1), \
-           (SELECT count(*) FROM dbt.plan_timeline WHERE issue_id = $2)",
+           (SELECT count(*) FROM dbt.plan_timeline WHERE workspace_id = $1)",
     )
     .bind(w.ws)
-    .bind(w.issue)
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -1067,17 +1119,21 @@ async fn texts_have_limits() {
 
     // comment: at most 10,000 characters
     let r = sqlx::query(
-        "INSERT INTO dbt.plan_timeline (issue_id, kind, body_md) VALUES ($1, 'comment', $2)",
+        "INSERT INTO dbt.plan_timeline (issue_id, workspace_id, kind, body_md) \
+         VALUES ($1, $2, 'comment', $3)",
     )
     .bind(issue)
+    .bind(ws)
     .bind("x".repeat(10_001))
     .execute(&pool)
     .await;
     assert!(r.is_err(), "a comment of 10,001 characters must be refused");
     sqlx::query(
-        "INSERT INTO dbt.plan_timeline (issue_id, kind, body_md) VALUES ($1, 'comment', $2)",
+        "INSERT INTO dbt.plan_timeline (issue_id, workspace_id, kind, body_md) \
+         VALUES ($1, $2, 'comment', $3)",
     )
     .bind(issue)
+    .bind(ws)
     .bind("x".repeat(10_000))
     .execute(&pool)
     .await
