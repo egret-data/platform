@@ -97,6 +97,8 @@ const EMPTY: CoeditSnapshot = {
   offline: false,
   rev: 0,
   unsent: false,
+  canUndo: false,
+  canRedo: false,
 };
 
 interface Buffered {
@@ -143,9 +145,10 @@ export function useCoedit(options: UseSheetOpsOptions): SheetOps | null {
         },
         initialRev,
         refreshMinMs: bus.minMs(),
-        send: async (body, headers) => {
+        steps: optionsRef.current.steps,
+        send: async (body, headers, tab) => {
           const o = optionsRef.current;
-          const path = `/v1/ws/${encodeURIComponent(o.ws)}/sheets/${encodeURIComponent(o.workbookId)}/tabs/${encodeURIComponent(o.tab)}/cells`;
+          const path = `/v1/ws/${encodeURIComponent(o.ws)}/sheets/${encodeURIComponent(o.workbookId)}/tabs/${encodeURIComponent(tab ?? o.tab)}/cells`;
           const res = await apiFetch(path, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
           return (await res.json()) as ApplyOpsResponse;
         },
@@ -178,6 +181,7 @@ export function useCoedit(options: UseSheetOpsOptions): SheetOps | null {
           await optionsRef.current.onReload();
           return rev;
         },
+        onWorkbookReload: () => optionsRef.current.reloadWorkbook?.(),
       });
       controllerRef.current = ctl;
       bus.attach(initialRev);
@@ -256,9 +260,15 @@ export function useCoedit(options: UseSheetOpsOptions): SheetOps | null {
     if (current !== null) return current.change(ops);
     return new Promise<ApplyOpsResponse>((resolve, reject) => buffer.current.once.push({ ops, resolve, reject }));
   }, []);
-  const undo = useCallback(() => Promise.resolve(), []);
-  const redo = useCallback(() => Promise.resolve(), []);
-  const undoTop = useCallback(() => undefined, []);
+  const undo = useCallback(() => {
+    const current = controllerRef.current;
+    return current === null ? Promise.resolve() : current.undo();
+  }, []);
+  const redo = useCallback(() => {
+    const current = controllerRef.current;
+    return current === null ? Promise.resolve() : current.redo();
+  }, []);
+  const undoTop = useCallback(() => controllerRef.current?.undoTop(), []);
   const reapplyKept = useCallback(() => Promise.resolve(), []);
   const discardKept = useCallback(() => controllerRef.current?.discardKept(), []);
   const reload = useCallback(() => controllerRef.current?.reload(), []);
@@ -292,8 +302,8 @@ export function useCoedit(options: UseSheetOpsOptions): SheetOps | null {
     ask,
     undo,
     redo,
-    canUndo: false,
-    canRedo: false,
+    canUndo: s.canUndo,
+    canRedo: s.canRedo,
     undoTop,
     pending: s.pending,
     problem: s.problem,

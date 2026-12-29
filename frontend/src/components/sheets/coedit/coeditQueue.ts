@@ -23,6 +23,9 @@ import {
   type OverlayCell,
 } from "./overlay";
 import { hashPresenceColor } from "./presenceStore";
+import { isSheetOp } from "./docOps";
+import type { StepStore } from "../doc/stepStore";
+import { CoeditUndo, type CoeditStep, type HistorySide } from "./undo";
 
 /** `POST …/tabs/{tab}/cells` takes at most 500 ops. */
 export const COEDIT_MAX_OPS = 500;
@@ -61,6 +64,9 @@ export interface CoeditSnapshot {
   rev: number;
   /** Something typed is not saved yet: leaving the page would lose it. */
   unsent: boolean;
+  /** The stack holds only my own cell steps; undoing the newest is possible, also while it waits for its answer. */
+  canUndo: boolean;
+  canRedo: boolean;
 }
 
 export interface CoeditHost {
@@ -70,8 +76,10 @@ export interface CoeditHost {
   /** Workbook rev when the tab opened. */
   initialRev: number;
   refreshMinMs?: number;
-  /** POST one request; throws an ApiError on a refusal. */
-  send: (body: ApplyOpsRequest, headers: Record<string, string>) => Promise<ApplyOpsResponse>;
+  /** The shared undo stack of the screen (holds only cell steps while edited together). */
+  steps?: StepStore;
+  /** POST one request; throws an ApiError on a refusal. `tab` overrides the path's tab for a step made on another sheet. */
+  send: (body: ApplyOpsRequest, headers: Record<string, string>, tab?: string) => Promise<ApplyOpsResponse>;
   /** Reads the visible rows into the source; resolves with the rev they are at, when known. */
   read: () => Promise<number | void>;
   /** Sets the pending cells the source shows (the whole overlay). */
@@ -92,15 +100,21 @@ export interface CoeditHost {
   onExtracts?: (reply: ApplyOpsResponse) => void;
   /** Opens the tab and workbook again; resolves with a rev the new cells are at least at. */
   onReload?: () => void | Promise<number | null | void>;
+  /** A document change (a sheet op answer or another person's `Doc` step): read the workbook document again. */
+  onWorkbookReload?: () => void | Promise<void>;
   now?: () => number;
 }
 
 interface Work {
   id: number;
-  kind: "edit" | "ask" | "once" | "change";
+  kind: "edit" | "ask" | "once" | "change" | "undo" | "redo";
   ops: CellOp[];
   /** The layout the ops were made on, sent as `base_rev`; never raised. */
   baseRev: number;
+  /** The sheet path for the request when it is not the open tab (a step from another sheet, being undone here). */
+  tab?: string;
+  /** The stack step an undo or redo takes back. */
+  historyStep?: CoeditStep;
   state: "queued" | "inflight" | "answered";
   make: (() => CellOp[]) | null;
   made: boolean;
@@ -229,9 +243,11 @@ export class CoeditController {
   private lastReadAt: number | null = null;
   private snap: CoeditSnapshot;
   private waiters: (() => void)[] = [];
+  private readonly history: CoeditUndo;
 
   constructor(host: CoeditHost) {
     this.host = host;
+    this.history = new CoeditUndo(host.steps);
     this.rev = host.initialRev;
     this.latestRev = host.initialRev;
     this.coordRev = host.initialRev;
@@ -260,12 +276,26 @@ export class CoeditController {
       offline: this.offline,
       rev: this.rev,
       unsent: this.queue.length > 0 || this.keptOps.length > 0,
+      canUndo: this.canUndoNow(),
+      canRedo: this.history.canRedo(),
     };
   }
 
   private notify(): void {
     this.snap = this.build();
     for (const listener of [...this.listeners]) listener();
+  }
+
+  private pendingOwnWrites(): number {
+    return this.queue.filter(w => w.kind === "edit" || w.kind === "ask" || w.kind === "once" || w.kind === "change").length;
+  }
+
+  private canUndoNow(): boolean {
+    return this.history.canUndo() || this.pendingOwnWrites() > 0;
+  }
+
+  undoTop(): number | undefined {
+    return this.pendingOwnWrites() > 0 ? Infinity : this.history.undoTop();
   }
 
   get currentRev(): number {
@@ -330,6 +360,26 @@ export class CoeditController {
     return this.sendNow("change", ops);
   }
 
+  /** Takes back my newest write with `undo: true` and the rev that write was made at. */
+  undo(): Promise<void> {
+    return this.enqueueHistory("undo");
+  }
+
+  /** Puts back what the newest undo took back, with the undo write's rev. */
+  redo(): Promise<void> {
+    return this.enqueueHistory("redo");
+  }
+
+  private enqueueHistory(side: HistorySide): Promise<void> {
+    if (this.fatal) return Promise.resolve();
+    return new Promise<void>(resolve => {
+      const work = this.work(side, [], () => resolve(), () => resolve(), null);
+      this.queue.push(work);
+      this.notify();
+      void this.pump();
+    });
+  }
+
   private stopped(): ApiError {
     return new ApiError(409, this.keptWhy ?? "Reload the sheet first.", "coedit_stopped");
   }
@@ -392,6 +442,20 @@ export class CoeditController {
           this.recomputeOverlay();
           this.notify();
         }
+        if (work.kind === "undo" || work.kind === "redo") {
+          if (work.historyStep === undefined) {
+            const step = this.history.peek(work.kind);
+            if (step === null) {
+              this.queue.shift();
+              work.done(null);
+              continue;
+            }
+            work.historyStep = step;
+            work.ops = work.kind === "undo" ? step.undo : step.redo;
+            work.baseRev = step.rev ?? this.rev;
+            work.tab = work.ops.some(isSheetOp) ? this.host.tab : (step.tab ?? this.host.tab);
+          }
+        }
         if (work.requestId === null) work.requestId = newWriteId();
         work.state = "inflight";
         const body: ApplyOpsRequest = {
@@ -399,12 +463,15 @@ export class CoeditController {
           ops: work.ops,
           base_rev: work.baseRev,
           client: this.host.client,
+          ...(work.kind === "undo" || work.kind === "redo" ? { undo: true } : {}),
         };
         try {
-          const reply = await this.host.send(body, { "Content-Type": "application/json", "X-Egret-Sheet-Write": work.requestId });
+          const reply = await this.host.send(body, { "Content-Type": "application/json", "X-Egret-Sheet-Write": work.requestId }, work.tab);
           this.queue.shift();
           this.writeFailures = 0;
           if (this.queue.length === 0 && this.waiting === "write") this.clearProblem();
+          if (work.kind === "undo" || work.kind === "redo") this.crossHistory(work, reply);
+          else this.history.push(work.ops, reply, work.tab ?? this.host.tab);
           this.onAnswered(work, reply);
           work.done(reply);
         } catch (error) {
@@ -434,13 +501,28 @@ export class CoeditController {
     this.queue.splice(1, 0, ...more);
   }
 
+  private crossHistory(work: Work, reply: ApplyOpsResponse): void {
+    if (work.historyStep === undefined || (work.kind !== "undo" && work.kind !== "redo")) return;
+    this.history.cross(work.kind, work.ops, reply, work.tab ?? this.host.tab);
+    work.historyStep = undefined;
+  }
+
+  private dropHistory(work: Work): void {
+    if (work.kind === "undo" || work.kind === "redo") this.history.drop(work.kind);
+    work.historyStep = undefined;
+  }
+
   /** Handles a failed request: returns `continue` when the queue goes on, `stop` when it waits or ends. */
   private onFailed(work: Work, error: unknown): "continue" | "stop" {
     if (isApiError(error, 409, "op_rejected")) {
       const details = errorDetails<OpRejected>(error);
       const said = opRejectedText(details);
       this.queue.shift();
-      if (work.kind === "edit") {
+      if (work.kind === "undo" || work.kind === "redo") {
+        this.dropHistory(work);
+        this.say(said);
+        work.done(null);
+      } else if (work.kind === "edit") {
         this.refusal = said;
         this.keptOps = [...this.keptOps, ...work.ops];
         this.keptWhy = "Someone else changed this first. Copy the text and enter it again.";
@@ -454,7 +536,11 @@ export class CoeditController {
     if (isApiError(error, 409, "object_overlap")) {
       const said = sheetOpsErrorText(error, "This change does not fit where it was made, so it was not saved.");
       this.queue.shift();
-      if (work.kind === "edit") {
+      if (work.kind === "undo" || work.kind === "redo") {
+        this.dropHistory(work);
+        this.say(/[.!?]$/.test(said) ? said : `${said}.`);
+        work.done(null);
+      } else if (work.kind === "edit") {
         this.refusal = /[.!?]$/.test(said) ? said : `${said}.`;
         this.keptOps = [...this.keptOps, ...work.ops];
         this.keptWhy = "This change does not fit where it was made. Copy the text and enter it again.";
@@ -466,6 +552,14 @@ export class CoeditController {
       return "continue";
     }
     if (isApiError(error, 409, "version_too_old")) {
+      if (work.kind === "undo" || work.kind === "redo") {
+        this.queue.shift();
+        this.dropHistory(work);
+        this.say(COEDIT_SENTENCES.versionTooOld);
+        work.done(null);
+        this.afterRefusal();
+        return "continue";
+      }
       this.stopWith(error, COEDIT_SENTENCES.versionTooOld, "version_too_old", work);
       return "stop";
     }
@@ -484,7 +578,12 @@ export class CoeditController {
     if (error instanceof ApiError && error.status < 500 && error.status !== 429) {
       // Any other refusal of this one write: its caller hears why; the queue goes on.
       this.queue.shift();
-      if (work.kind === "edit") {
+      if (work.kind === "undo" || work.kind === "redo") {
+        this.dropHistory(work);
+        this.say(sheetOpsErrorText(error, "The undo did not work."));
+        work.done(null);
+        this.afterRefusal();
+      } else if (work.kind === "edit") {
         this.fatalError(error, work);
       } else {
         work.fail(error);
@@ -610,6 +709,7 @@ export class CoeditController {
         if (step.step !== "cells" || step.tab !== this.host.tab) continue;
         for (const range of step.ranges) this.dirty.push({ from: range.r0, to: range.r1 });
       }
+      if (event.steps.some(s => s.step === "doc")) void this.host.onWorkbookReload?.();
       this.requestRead("event");
     } else if (event.steps.some(s => s.step === "lines" || s.step === "moved")) {
       this.requestRead("event");
@@ -690,7 +790,10 @@ export class CoeditController {
     if (drop !== null) this.say(drop);
     this.myCells.push(...work.cells.map(cell => ({ r: cell.r, c: cell.c })));
     if (this.myCells.length > 200) this.myCells = this.myCells.slice(-200);
-    if (reply.reload) this.dirty.push(ALL_ROWS);
+    if (reply.reload) {
+      this.dirty.push(ALL_ROWS);
+      if (work.ops.some(isSheetOp)) void this.host.onWorkbookReload?.();
+    }
     for (const cell of reply.changed) if (cell.tab == null || cell.tab === this.host.tab) this.dirty.push({ from: cell.r, to: cell.r });
     this.answered.push(work);
     this.catchUp();
@@ -792,7 +895,9 @@ export class CoeditController {
   /** A `resync` event: the steps in between are not to be had; read the workbook again. */
   applyResync(event: ResyncEvent): void {
     this.refusal = null;
+    this.history.clear();
     this.say(resyncSentence(event.reason));
+    void this.host.onWorkbookReload?.();
     this.reopen();
     this.notify();
   }
