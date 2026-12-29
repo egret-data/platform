@@ -311,4 +311,28 @@ describe("co-editing switched on or off while a sheet is open", () => {
     release();
     await wait(100);
   });
+
+  it("does not say Saved while another sheet tab has text waiting in one-editor mode", async () => {
+    mode = "lease";
+    await open();
+    let release = () => {};
+    let entered = false;
+    cellHandler = () =>
+      new Promise<Response>(resolve => {
+        entered = true;
+        release = () => {
+          server.rev += 1;
+          resolve(json(200, { rev: server.rev, version: server.workbook.version, changed: [], styles: [], inverse: [], rows: 20, cols: 10, reload: false }));
+        };
+      });
+    await typeCell("on plan");
+    await waitFor(() => expect(entered).toBe(true));
+    fireEvent.click(screen.getByRole("tab", { name: /Budget/ }));
+    await waitFor(() => expect(screen.getByRole("tab", { name: /Budget/ })).toHaveAttribute("aria-selected", "true"));
+    expect(await screen.findByText("Unsaved changes")).toBeInTheDocument();
+    expect(screen.queryByText("Saved")).toBeNull();
+    release();
+    await wait(50);
+    await waitFor(() => expect(screen.getByText("Saved")).toBeInTheDocument());
+  });
 });

@@ -134,7 +134,7 @@ import { FORMAT_CHOICES } from "@/components/sheets/doc/formatCell";
 import { hostKey } from "@/components/sheets/doc/viewedTab";
 import { useWorkbookEditor, type SaveStatus, type WorkbookEditorCoedit } from "@/components/sheets/doc/useWorkbookEditor";
 import { forgetWorkbook } from "@/components/sheets/collab/forgetWorkbook";
-import { clearUnsent } from "@/components/sheets/collab/unsentStore";
+import { clearUnsent, loadUnsent, onUnsentChange } from "@/components/sheets/collab/unsentStore";
 import { useActiveTab } from "@/components/sheets/collab/useActiveTab";
 import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
 import { PresenceAvatars } from "@/components/sheets/coedit/PresenceAvatars";
@@ -462,6 +462,7 @@ function Workbench({
   const applyingDocStep = useRef(false);
   const dataOpen = useRef(false);
   const [paneCells, setPaneCells] = useState<CellsState>(null);
+  const [unsentCells, setUnsentCells] = useState(false);
   const onOps = useCallback((ops: SheetOps | null) => {
     sheetOps.current = ops;
     setSheetUndo({ canUndo: ops?.canUndo === true, canRedo: ops?.canRedo === true });
@@ -729,6 +730,18 @@ function Workbench({
     };
   }, [coeditRegistry]);
   const coeditWorkbook = useCoeditWorkbook(coeditRegistry);
+  const userId = me?.user_id ?? null;
+  useEffect(() => {
+    if (coedit || userId === null) return;
+    const read = () => {
+      const saved = loadUnsent(userId, id);
+      setUnsentCells(saved !== null && saved.ops.length > 0);
+    };
+    read();
+    return onUnsentChange((user, wb) => {
+      if (user === userId && (wb === null || wb === id)) read();
+    });
+  }, [coedit, userId, id]);
   // Write access taken away while people type: the stream's state says so within 30 s, and every open sheet goes read-only.
   useEffect(() => {
     if (coedit && live.state?.can?.edit === false) coeditRegistry?.loseWriteAccess();
@@ -1323,8 +1336,8 @@ function Workbench({
     edit(c => ({ ...c, doc: removeTabWithDependents(c.doc, key) }));
   };
 
-  // The document's own state says nothing about the cells: "Saved" needs both.
-  const status = headerStatus(editor.status, paneCells, coeditWorkbook);
+  // The document's own state says nothing about the cells: "Saved" needs both, here and in every other sheet tab.
+  const status = headerStatus(editor.status, paneCells, coedit ? coeditWorkbook : { unsent: userId !== null && unsentCells });
   const writable = canWrite && status !== "readonly" && opsReadOnly === null && (!coedit || live.state?.can?.edit !== false);
   const maxTabs = useSheetsMaxTabs(ws);
   const exportMaxRows = useSheetsExportMaxRows(ws);
