@@ -731,6 +731,18 @@ async fn create_flow(
     // constraint (whole-branch review, critical finding 1).
     if let Some(folder_id) = body.folder_id {
         scoped_folder(&st, ctx.workspace_id.0, folder_id).await?;
+        require_object(
+            &*st.pdp,
+            &ctx,
+            WF_MANAGE,
+            ObjectRef {
+                kind: "folder".into(),
+                id: folder_id,
+                folder_id: None,
+                workspace_id: ctx.workspace_id,
+            },
+        )
+        .await?;
     }
     let created = st
         .repo
@@ -861,6 +873,18 @@ async fn update_flow(
     // be checked before the write, not after.
     if let Some(folder_id) = body.folder_id {
         scoped_folder(&st, ctx.workspace_id.0, folder_id).await?;
+        require_object(
+            &*st.pdp,
+            &ctx,
+            WF_MANAGE,
+            ObjectRef {
+                kind: "folder".into(),
+                id: folder_id,
+                folder_id: None,
+                workspace_id: ctx.workspace_id,
+            },
+        )
+        .await?;
     }
     let updated = st
         .repo

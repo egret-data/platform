@@ -1376,6 +1376,9 @@ pub(crate) async fn create_workbook(
     source::require_sql_authoring(&*st.pdp, &ctx, &doc, None).await?;
     if let Some(fid) = folder_id {
         check_folder(&st, &ctx, fid).await?;
+        if !may_write_folder(&st, &ctx, fid).await? {
+            return Err(Error::Forbidden.into());
+        }
     }
     // A6: every source of a new document must be readable by its creator.
     probe_sources(&st, &ctx, &doc).await?;
@@ -1698,6 +1701,9 @@ pub(crate) async fn set_folder(
     let folder_id = parse_folder_id(&raw)?;
     if let Some(fid) = folder_id {
         check_folder(&st, &ctx, fid).await?;
+        if !may_write_folder(&st, &ctx, fid).await? {
+            return Err(Error::Forbidden.into());
+        }
     }
     let old_folder_id = wb.folder_id;
     if !store::set_folder(&st.db, ctx.workspace_id, id, folder_id).await? {

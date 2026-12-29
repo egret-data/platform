@@ -66994,7 +66994,7 @@
             }
           },
           "403": {
-            "description": "Missing the entity kind's manage permission",
+            "description": "Missing the entity kind's manage permission, or write access to the folder (`code: folder_write_required`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -67005,6 +67005,16 @@
           },
           "404": {
             "description": "Unknown entity kind, or no such folder in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The folder still has active Blocked grants (`code: folder_has_blocks`); remove them before deleting it",
             "content": {
               "application/json": {
                 "schema": {
@@ -67111,7 +67121,7 @@
             }
           },
           "403": {
-            "description": "Missing the entity kind's manage permission",
+            "description": "Missing the entity kind's manage permission, or write access to the folder (`code: folder_write_required`)",
             "content": {
               "application/json": {
                 "schema": {

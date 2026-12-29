@@ -152,6 +152,22 @@ impl FolderRepo {
         Ok(())
     }
 
+    /// Whether the folder carries an active Blocked (deny) grant. Deleting the
+    /// folder would move its objects out and lift that block, so the delete is
+    /// refused while one is in force.
+    pub async fn has_active_deny(&self, id: Uuid) -> Result<bool, BiError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS ( \
+               SELECT 1 FROM access_grants \
+                WHERE scope_type = 'object' AND object_type = 'folder' AND scope_id = $1 \
+                  AND effect = 'deny' AND (expires_at IS NULL OR expires_at > now()) \
+             )",
+        )
+        .bind(id)
+        .fetch_one(&self.db.pool)
+        .await?)
+    }
+
     /// (workspace_id, entity_type) of a folder, for the ownership/type guard. None if absent.
     pub async fn meta(&self, id: Uuid) -> Result<Option<(Uuid, String)>, BiError> {
         Ok(sqlx::query_as::<_, (Uuid, String)>(

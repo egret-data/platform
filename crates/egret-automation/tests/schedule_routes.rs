@@ -37,7 +37,9 @@ impl egret_analytics_api::engine_token::EngineTokenMinter for NoMinter {
 
 struct Fx {
     app: axum::Router,
+    state: AutomationState,
     slug: String,
+    editor: Uuid,
     /// A second workspace the editor is ALSO a member of, so a cross-workspace
     /// request fails on scoping rather than on membership.
     other_slug: String,
@@ -63,6 +65,16 @@ impl Fx {
             .await
             .expect("create session")
             .token
+    }
+
+    async fn rebuild(&mut self) {
+        let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
+            egret_auth::pdp::CedarPdp::build(self.db.clone(), &egret_events::EventBus::new())
+                .await
+                .expect("build CedarPdp"),
+        );
+        self.state.pdp = pdp;
+        self.app = automation_router().with_state(self.state.clone());
     }
 }
 
@@ -297,8 +309,10 @@ async fn setup() -> Option<Fx> {
         );
     }
     Some(Fx {
-        app: automation_router().with_state(st),
+        app: automation_router().with_state(st.clone()),
+        state: st,
         slug,
+        editor,
         other_slug,
         viewer_tok: tok.pop().unwrap(),
         editor_tok: tok.pop().unwrap(),
@@ -5118,4 +5132,200 @@ async fn ki394_a_report_run_refuses_when_one_of_several_saved_targets_is_trashed
     trash_chart_for_test(&fx.db, target_trashed).await;
     let run = run_now(&fx, &id).await;
     assert_trashed_run(&run);
+}
+
+async fn folder_router_for(fx: &Fx) -> axum::Router {
+    let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
+        egret_auth::pdp::CedarPdp::build(fx.db.clone(), &egret_events::EventBus::new())
+            .await
+            .expect("build CedarPdp"),
+    );
+    let db = fx.db.clone();
+    let st = egret_bi::BiState {
+        db: db.clone(),
+        users: egret_auth::users::UserRepo::new(db.clone()),
+        engine_minter: Arc::new(NoMinter),
+        saved: egret_bi::SavedQueryRepo::new(db.clone()),
+        schema: egret_bi::SchemaService::new(),
+        databases: fx.state.databases.clone(),
+        sessions: fx.state.sessions.clone(),
+        workspaces: fx.state.workspaces.clone(),
+        authz: fx.state.authz.clone(),
+        pdp,
+        charts: egret_bi::ChartRepo::new(db.clone()),
+        datasets: egret_bi::DatasetRepo::new(db.clone()),
+        dashboards: egret_bi::DashboardRepo::new(db.clone()),
+        folders: egret_bi::folder::FolderRepo::new(db),
+        audit: fx.state.audit.clone(),
+    };
+    egret_bi::folder_router().with_state(st)
+}
+
+async fn folder_req(
+    fx: &Fx,
+    tok: &str,
+    method: &str,
+    path: &str,
+    body: Option<String>,
+) -> (StatusCode, serde_json::Value) {
+    let mut b = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("Cookie", format!("egret_session={tok}"));
+    if body.is_some() {
+        b = b.header("Content-Type", "application/json");
+    }
+    let res = folder_router_for(fx)
+        .await
+        .oneshot(
+            b.body(body.map(Body::from).unwrap_or_else(Body::empty))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+async fn insert_alert_folder(fx: &Fx, name: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO analytics.folders (workspace_id, entity_type, name, created_by) \
+         VALUES ($1, 'alert', $2, $3) RETURNING id",
+    )
+    .bind(fx.ws)
+    .bind(name)
+    .bind(fx.editor)
+    .fetch_one(&fx.db.pool)
+    .await
+    .expect("insert alert folder")
+}
+
+async fn block_editor_on_folder(fx: &Fx, folder: Uuid) {
+    sqlx::query(
+        "INSERT INTO access_grants \
+           (principal_type, principal_id, role_id, scope_type, object_type, scope_id, \
+            effect, granted_by) \
+         SELECT 'user', $1, r.id, 'object', 'folder', $2, 'deny', $1 FROM roles r \
+          WHERE r.scope = 'workspace' AND r.name = 'ws_editor'",
+    )
+    .bind(fx.editor)
+    .bind(folder)
+    .execute(&fx.db.pool)
+    .await
+    .expect("seed folder deny");
+}
+
+async fn create_alert_in(fx: &Fx, name: &str) -> (String, Uuid) {
+    let (s, body) = req(
+        fx,
+        &fx.editor_tok,
+        "POST",
+        &format!("/ws/{}/alerts", fx.slug),
+        Some(alert_json(fx, name)),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "create alert: {body}");
+    let id = body["id"].as_str().unwrap().to_string();
+    (id.clone(), Uuid::parse_str(&id).unwrap())
+}
+
+async fn schedule_folder(fx: &Fx, id: Uuid) -> Option<Uuid> {
+    sqlx::query_scalar("SELECT folder_id FROM automation.schedules WHERE id = $1")
+        .bind(id)
+        .fetch_one(&fx.db.pool)
+        .await
+        .expect("schedule folder")
+}
+
+#[tokio::test]
+async fn blocked_editor_cannot_delete_or_rename_an_alert_folder_and_stays_blocked() {
+    let mut fx = fixture!();
+    let folder = insert_alert_folder(&fx, "Alert folder").await;
+    let (id, sid) = create_alert_in(&fx, "Folder alert").await;
+    let (s, v) = req(
+        &fx,
+        &fx.editor_tok,
+        "PATCH",
+        &format!("/ws/{}/alerts/{id}/folder", fx.slug),
+        Some(serde_json::json!({ "folder_id": folder }).to_string()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "move in: {v}");
+    assert_eq!(schedule_folder(&fx, sid).await, Some(folder));
+    block_editor_on_folder(&fx, folder).await;
+    fx.rebuild().await;
+
+    let (s, v) = req(
+        &fx,
+        &fx.editor_tok,
+        "GET",
+        &format!("/ws/{}/alerts/{id}", fx.slug),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "blocked before: {v}");
+
+    let folder_uri = format!("/ws/{}/folders/alerts/{folder}", fx.slug);
+    let (s, v) = folder_req(&fx, &fx.editor_tok, "DELETE", &folder_uri, None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "blocked delete: {v}");
+    let name: Option<String> =
+        sqlx::query_scalar("SELECT name FROM analytics.folders WHERE id = $1")
+            .bind(folder)
+            .fetch_optional(&fx.db.pool)
+            .await
+            .expect("folder row");
+    assert_eq!(name.as_deref(), Some("Alert folder"));
+
+    let (s, v) = folder_req(
+        &fx,
+        &fx.editor_tok,
+        "PATCH",
+        &folder_uri,
+        Some(serde_json::json!({ "name": "Renamed" }).to_string()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "blocked rename: {v}");
+    let name: Option<String> =
+        sqlx::query_scalar("SELECT name FROM analytics.folders WHERE id = $1")
+            .bind(folder)
+            .fetch_optional(&fx.db.pool)
+            .await
+            .expect("folder row");
+    assert_eq!(name.as_deref(), Some("Alert folder"));
+
+    let (s, v) = req(
+        &fx,
+        &fx.editor_tok,
+        "GET",
+        &format!("/ws/{}/alerts/{id}", fx.slug),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "still blocked: {v}");
+    assert_eq!(schedule_folder(&fx, sid).await, Some(folder));
+}
+
+#[tokio::test]
+async fn blocked_editor_cannot_move_an_alert_into_a_blocked_folder() {
+    let mut fx = fixture!();
+    let folder = insert_alert_folder(&fx, "Blocked target").await;
+    let (id, sid) = create_alert_in(&fx, "Uncategorized alert").await;
+    block_editor_on_folder(&fx, folder).await;
+    fx.rebuild().await;
+    let (s, v) = req(
+        &fx,
+        &fx.editor_tok,
+        "PATCH",
+        &format!("/ws/{}/alerts/{id}/folder", fx.slug),
+        Some(serde_json::json!({ "folder_id": folder }).to_string()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "move into blocked folder: {v}");
+    assert_eq!(schedule_folder(&fx, sid).await, None);
 }

@@ -39,6 +39,7 @@ import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 import { EntityLink } from "@/components/ui/entity-link";
 import { ScrollX } from "@/components/ui/scroll-cue";
 import { scheduleErrorText } from "@/lib/schedulePermission";
+import { errorText } from "@/lib/errorText";
 
 /**
  * How each run state reads in the list.
@@ -280,6 +281,7 @@ export default function Alerts() {
     setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: "asc" }));
   }
   const guard = (p: Promise<unknown>) => p.catch((e) => toast.error(scheduleErrorText(tab, e)));
+  const guardFolder = (p: Promise<unknown>) => p.catch((e) => toast.error(errorText(e)));
 
   async function doBulkTrash() {
     for (const id of bulk.selectedIds) {
@@ -746,7 +748,7 @@ export default function Alerts() {
         onSubmit={(name) => {
           const d = folderDialog!;
           if (d.mode === "rename")
-            guard(renameFolder.mutateAsync({ id: d.folder!.id, name }));
+            guardFolder(renameFolder.mutateAsync({ id: d.folder!.id, name }));
           else if (d.mode === "move")
             guard(
               createFolder
@@ -795,7 +797,7 @@ export default function Alerts() {
         onConfirm={() => {
           const target = pendingFolderDelete;
           setPendingFolderDelete(null);
-          if (target) guard(removeFolder.mutateAsync(target.id).then(() => toast.success("Folder deleted")));
+          if (target) guardFolder(removeFolder.mutateAsync(target.id).then(() => toast.success("Folder deleted")));
         }}
       />
 

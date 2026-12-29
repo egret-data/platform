@@ -2643,3 +2643,221 @@ async fn creating_an_app_on_another_s3_error_stays_generic_internal() {
     assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", r.body);
     assert_eq!(r.body["error"], "internal error");
 }
+
+struct FolderNoMinter;
+#[async_trait::async_trait]
+impl egret_analytics_api::engine_token::EngineTokenMinter for FolderNoMinter {
+    async fn mint(
+        &self,
+        _user: Uuid,
+    ) -> Result<
+        egret_analytics_api::engine_token::EngineToken,
+        egret_analytics_api::engine_token::BrokerError,
+    > {
+        Err(egret_analytics_api::engine_token::BrokerError::NoRefreshToken)
+    }
+}
+
+async fn folder_app(db: &Db) -> axum::Router {
+    let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
+        egret_auth::pdp::CedarPdp::build(db.clone(), &egret_events::EventBus::new())
+            .await
+            .expect("build CedarPdp"),
+    );
+    let secrets = egret_secrets::SecretStore::new(db.clone(), None);
+    let st = egret_bi::BiState {
+        db: db.clone(),
+        users: egret_auth::users::UserRepo::new(db.clone()),
+        engine_minter: Arc::new(FolderNoMinter),
+        saved: egret_bi::SavedQueryRepo::new(db.clone()),
+        schema: egret_bi::SchemaService::new(),
+        databases: egret_query::DatabaseRepo::new(
+            db.clone(),
+            secrets.clone(),
+            egret_secrets::WorkspaceSecretStore::new(db.clone(), secrets),
+        ),
+        sessions: sessions(db),
+        workspaces: WorkspaceRepo::new(db.clone()),
+        authz: Authorizer::new(db.clone()),
+        pdp,
+        charts: egret_bi::ChartRepo::new(db.clone()),
+        datasets: egret_bi::DatasetRepo::new(db.clone()),
+        dashboards: egret_bi::DashboardRepo::new(db.clone()),
+        folders: egret_bi::folder::FolderRepo::new(db.clone()),
+        audit: egret_audit::AuditSink::new(16).0,
+    };
+    egret_bi::folder_router().with_state(st)
+}
+
+async fn folder_send(db: &Db, method: &str, uri: &str, tok: &str, body: Option<Value>) -> Resp {
+    let mut b = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("Cookie", format!("egret_session={tok}"));
+    let body = match body {
+        Some(v) => {
+            b = b.header("Content-Type", "application/json");
+            Body::from(serde_json::to_vec(&v).unwrap())
+        }
+        None => Body::empty(),
+    };
+    let resp = folder_app(db)
+        .await
+        .oneshot(b.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| json!({ "_raw": String::from_utf8_lossy(&bytes) }));
+    Resp {
+        status,
+        headers,
+        body,
+    }
+}
+
+async fn block_folder(db: &Db, uid: UserId, folder: Uuid, by: UserId) {
+    sqlx::query(
+        "INSERT INTO access_grants \
+           (principal_type, principal_id, role_id, scope_type, object_type, scope_id, \
+            effect, granted_by) \
+         SELECT 'user', $1, r.id, 'object', 'folder', $2, 'deny', $3 FROM roles r \
+          WHERE r.scope = 'workspace' AND r.name = 'ws_editor'",
+    )
+    .bind(uid.0)
+    .bind(folder)
+    .bind(by.0)
+    .execute(&db.pool)
+    .await
+    .expect("seed folder deny");
+}
+
+async fn app_folder_of(db: &Db, id: Uuid) -> Option<Uuid> {
+    sqlx::query_scalar("SELECT folder_id FROM analytics.apps WHERE id = $1")
+        .bind(id)
+        .fetch_one(&db.pool)
+        .await
+        .expect("read app folder")
+}
+
+#[tokio::test]
+async fn a_blocked_editor_cannot_delete_or_rename_an_apps_folder_and_stays_blocked() {
+    let mut fx = Fixture::new().await;
+    let folder = fx.insert_folder(fx.ws, "app").await;
+    let created = fx
+        .call(
+            "POST",
+            &fx.path(""),
+            &fx.editor,
+            Some(json!({ "name": "In folder", "folder_id": folder })),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let app_id = Uuid::parse_str(created.body["id"].as_str().unwrap()).unwrap();
+    block_folder(&fx.db, fx.editor.id, folder, fx.owner).await;
+    fx.rebuild().await;
+
+    let r = fx.get(&fx.path(&format!("/{app_id}")), &fx.editor).await;
+    assert_eq!(
+        r.status,
+        StatusCode::FORBIDDEN,
+        "blocked before: {}",
+        r.body
+    );
+
+    let uri = format!("/ws/{}/folders/apps/{folder}", fx.slug);
+    let r = folder_send(&fx.db, "DELETE", &uri, &fx.editor.token, None).await;
+    assert_eq!(
+        r.status,
+        StatusCode::FORBIDDEN,
+        "blocked delete: {}",
+        r.body
+    );
+    let name: Option<String> =
+        sqlx::query_scalar("SELECT name FROM analytics.folders WHERE id = $1")
+            .bind(folder)
+            .fetch_optional(&fx.db.pool)
+            .await
+            .expect("folder row");
+    assert!(name.is_some(), "folder must still exist");
+
+    let r = folder_send(
+        &fx.db,
+        "PATCH",
+        &uri,
+        &fx.editor.token,
+        Some(json!({ "name": "Renamed" })),
+    )
+    .await;
+    assert_eq!(
+        r.status,
+        StatusCode::FORBIDDEN,
+        "blocked rename: {}",
+        r.body
+    );
+    let name: Option<String> =
+        sqlx::query_scalar("SELECT name FROM analytics.folders WHERE id = $1")
+            .bind(folder)
+            .fetch_optional(&fx.db.pool)
+            .await
+            .expect("folder row");
+    assert_ne!(name.as_deref(), Some("Renamed"));
+
+    let r = fx.get(&fx.path(&format!("/{app_id}")), &fx.editor).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "still blocked: {}", r.body);
+    assert_eq!(app_folder_of(&fx.db, app_id).await, Some(folder));
+}
+
+#[tokio::test]
+async fn a_blocked_creator_cannot_create_or_move_an_app_into_the_folder() {
+    let mut fx = Fixture::new().await;
+    let folder = fx.insert_folder(fx.ws, "app").await;
+    block_folder(&fx.db, fx.editor.id, folder, fx.owner).await;
+    fx.rebuild().await;
+
+    let r = fx
+        .call(
+            "POST",
+            &fx.path(""),
+            &fx.editor,
+            Some(json!({ "name": "Planted", "folder_id": folder })),
+        )
+        .await;
+    assert_eq!(
+        r.status,
+        StatusCode::FORBIDDEN,
+        "create in blocked folder: {}",
+        r.body
+    );
+    let planted: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM analytics.apps WHERE folder_id = $1")
+            .bind(folder)
+            .fetch_one(&fx.db.pool)
+            .await
+            .expect("count apps");
+    assert_eq!(planted, 0, "nothing created inside the blocked folder");
+
+    let id = fx.create_app("Uncategorized").await;
+    let r = fx
+        .call(
+            "PATCH",
+            &fx.path(&format!("/{id}/folder")),
+            &fx.editor,
+            Some(json!({ "folder_id": folder })),
+        )
+        .await;
+    assert_eq!(
+        r.status,
+        StatusCode::FORBIDDEN,
+        "move into blocked folder: {}",
+        r.body
+    );
+    assert_eq!(
+        app_folder_of(&fx.db, Uuid::parse_str(&id).unwrap()).await,
+        None
+    );
+}
