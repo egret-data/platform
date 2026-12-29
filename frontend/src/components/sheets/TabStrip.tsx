@@ -15,6 +15,7 @@ import { DEFAULT_EXPORT_MAX_ROWS, DEFAULT_MAX_TABS } from "@/api/sheets";
 import { tabKind, validateTabName, type TabKindName } from "@/components/sheets/doc/docOps";
 import { tablesOverCells } from "@/components/sheets/doc/objects";
 import { tabStep } from "@/components/sheets/tabKeys";
+import { overlayOpen } from "@/components/sheets/shell/overlay";
 import { DownloadItems } from "@/components/sheets/export/ExportMenu";
 import type { ExportFormat, SheetObject } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
@@ -180,6 +181,7 @@ export function TabStrip({
   const focusTab = (key: string) => strip.current?.querySelector<HTMLElement>(`[data-tab-key="${CSS.escape(key)}"]`)?.focus();
 
   const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, key: string) => {
+    if (overlayOpen()) return;
     const at = tabs.findIndex(t => t.key === key);
     // Next/previous tab: switches and keeps focus on the strip; stops at either end, as spreadsheets do.
     const step = tabStep(event.nativeEvent);

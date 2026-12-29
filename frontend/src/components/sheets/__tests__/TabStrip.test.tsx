@@ -464,6 +464,25 @@ describe("TabStrip", () => {
     expect(screen.getByRole("tab", { name: "Orders" })).toHaveAttribute("draggable", "false");
   });
 
+  it("switches no tab behind an open dialog or menu", async () => {
+    const { u, onSelect } = setup({ tabs: [...tabs, { key: "t3", name: "Plan", kind: "sheet" }], activeKey: "t2" });
+    const tab = screen.getByRole("tab", { name: "Customers" });
+    tab.focus();
+    for (const role of ["dialog", "menu"] as const) {
+      const over = document.createElement("div");
+      over.setAttribute("role", role);
+      document.body.append(over);
+      try {
+        await u.keyboard("{Alt>}{ArrowDown}{/Alt}");
+        await u.keyboard("{Alt>}{ArrowUp}{/Alt}");
+        await u.keyboard("{Control>}{Shift>}{PageDown}{/Shift}{/Control}");
+        expect(onSelect, role).not.toHaveBeenCalled();
+      } finally {
+        over.remove();
+      }
+    }
+  });
+
   it("Ctrl+Shift+PgDn/PgUp and Alt+Down/Up switch tabs and keep focus on the strip; plain Ctrl+PgDn/PgUp are the browser's", async () => {
     const three = [...tabs, { key: "t3", name: "Plan", kind: "sheet" as const }];
     const { u, onSelect } = setup({ tabs: three, activeKey: "t1" });
