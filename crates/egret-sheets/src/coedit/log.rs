@@ -110,15 +110,16 @@ pub async fn find_write(
     }))
 }
 
-/// Browser tabs other than `client` that wrote in the last minute.
-pub async fn other_editors(tx: &mut PgConnection, wb: Uuid, client: Uuid) -> Result<i64> {
+/// People other than `author` who wrote cells in the last minute, however many tabs each has. A
+/// row under the nil client is a save of the whole document, not an edit.
+pub async fn other_editors(tx: &mut PgConnection, wb: Uuid, author: Uuid) -> Result<i64> {
     sqlx::query_scalar(
-        "SELECT count(DISTINCT client) FROM sheets.workbook_ops \
-          WHERE workbook_id = $1 AND client <> $2 AND client <> $3 \
+        "SELECT count(DISTINCT author) FROM sheets.workbook_ops \
+          WHERE workbook_id = $1 AND author <> $2 AND client <> $3 \
             AND created_at > now() - make_interval(secs => $4)",
     )
     .bind(wb)
-    .bind(client)
+    .bind(author)
     .bind(Uuid::nil())
     .bind(f64::from(EDITING_SECS))
     .fetch_one(tx)
@@ -126,7 +127,9 @@ pub async fn other_editors(tx: &mut PgConnection, wb: Uuid, client: Uuid) -> Res
     .map_err(db_err)
 }
 
-/// Adds the row of the write that made rev `seq`, in that write's transaction.
+/// Adds the row of the write that made rev `seq`, in that write's transaction. A `client` belongs
+/// to the first person who wrote under it: for anyone else the row takes their own id, so the
+/// first one's tab never reads the write as its own.
 pub async fn append(
     tx: &mut PgConnection,
     wb: Uuid,
@@ -148,7 +151,11 @@ pub async fn append(
     sqlx::query(
         "INSERT INTO sheets.workbook_ops \
          (workbook_id, seq, author, client, write_id, steps, inverse) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)",
+         VALUES ($1, $2, $3, \
+                 CASE WHEN $4 <> $8 AND EXISTS (SELECT 1 FROM sheets.workbook_ops \
+                           WHERE workbook_id = $1 AND client = $4 AND author <> $3) \
+                      THEN $3 ELSE $4 END, \
+                 $5, $6, $7::jsonb)",
     )
     .bind(wb)
     .bind(seq)
@@ -157,6 +164,7 @@ pub async fn append(
     .bind(write.write_id)
     .bind(steps)
     .bind(answer)
+    .bind(Uuid::nil())
     .execute(tx)
     .await
     .map_err(db_err)?;
