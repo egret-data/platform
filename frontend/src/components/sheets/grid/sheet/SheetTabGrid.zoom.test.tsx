@@ -132,6 +132,19 @@ describe("SheetTabGrid at a zoom", () => {
     expect(captured.props!.columns[0]!.width).not.toBe(180);
   });
 
+  it("a drag followed at once by a click on the same edge keeps the dragged width, not a fit", () => {
+    const { submit } = mount(1);
+    act(() => captured.props!.onColumnResizeStart(undefined, 120, 0));
+    act(() => captured.props!.onColumnResize(undefined, 200, 0));
+    act(() => captured.props!.onColumnResizeEnd(undefined, 200, 0));
+    // The click: start, end, then Glide's double-click resize asking for a fit.
+    act(() => captured.props!.onColumnResizeStart(undefined, 200, 0));
+    act(() => captured.props!.onColumnResizeEnd(undefined, 200, 0));
+    act(() => captured.props!.onColumnResize(undefined, 140, 0));
+    const sent = submit.mock.calls.map((call) => call[0] as { op: string }[]);
+    expect(sent).toEqual([[resizeOp("col", { "0": 200 })]]);
+  });
+
   it("passes no column-resize handlers for a viewer, so a drag or double-click sends nothing", () => {
     const { submit } = mount(1, {}, snapshot, false);
     const props = captured.props as unknown as Record<string, unknown>;
