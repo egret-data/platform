@@ -3,10 +3,8 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: superpowers:subagent-driven-development (recommended)
 > or superpowers:executing-plans, task by task. Steps use checkbox (`- [ ]`) syntax.
 
-> **In force again since 2026-12-29.** Planning covers dbt and Airflow work only; the wider module and its plan P1 to P3 are withdrawn.
-> **Before T1 starts, the Lead revises this plan** after the owner approves the new mock: the screens of T4, and in T1 what the mock changes in the data.
-
-**Status:** plan only, waits for that revision. Starts when Egret Sheets is finished and slice A1 is merged.
+**Status:** **replaced on 2026-12-29. Do not build from this plan.** The owner chose GitHub's model. The plan in force is
+[issues, projects and milestones, T1 to T4](2026-12-29-airflow-a10-issues-t1-t4-plan.md).
 
 **Goal:** a small team can plan in Egret: epics, issues and tasks on a board and in lists, linked to change
 requests, with a status that moves forward when a change is opened or merged.

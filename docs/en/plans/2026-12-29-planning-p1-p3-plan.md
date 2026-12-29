@@ -4,7 +4,7 @@
 > or superpowers:executing-plans, task by task. Steps use checkbox (`- [ ]`) syntax.
 
 **Status:** **withdrawn on 2026-12-29. Do not build from this plan.** The owner limited planning to dbt and Airflow work, so the design it follows is
-withdrawn. The plan in force is [A10 tasks T1 to T4](2026-12-25-airflow-a10-planning-t1-t4-plan.md).
+withdrawn. The plan in force is [A10 tasks T1 to T4](2026-12-29-airflow-a10-issues-t1-t4-plan.md).
 
 **Goal:** a team plans epics, issues and tasks in an area of its own, "Plan", on a board and in lists, in every workspace, with or without dbt.
 
