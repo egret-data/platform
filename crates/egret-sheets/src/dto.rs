@@ -292,11 +292,26 @@ pub struct WorkbookSetFolder {
     pub folder_id: Option<Uuid>,
 }
 
+/// The name a version author is shown with when they are gone, outside this workspace, or have no
+/// name. Never an email, a part of one, or an id.
+pub const DELETED_USER: &str = "Deleted user";
+
+/// One person who wrote in a version (GET `…/versions`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct VersionAuthor {
+    pub id: Uuid,
+    /// The person's display name; `"Deleted user"` when they are gone, of another workspace, or
+    /// have no name. Never an email or a part of one.
+    pub display_name: String,
+}
+
 /// One entry of the version history (GET `…/versions`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct VersionSummary {
     pub version: i64,
     pub author: Uuid,
+    /// Everyone who wrote in this version, `author` first, with display names.
+    pub authors: Vec<VersionAuthor>,
     pub created_at: DateTime<Utc>,
     /// e.g. "Restored from v12" or "Unsaved copy"; null for an ordinary save.
     pub label: Option<String>,

@@ -199,9 +199,27 @@ export class FakeSheetsServer {
   /** Doc of each version, by version number, for the preview and restore routes. */
   versionDocs = new Map<number, WorkbookDoc>();
   versions: VersionSummary[] = [
-    { version: 3, author: "Ada Lovelace", created_at: "2026-12-10T09:30:00Z", label: null },
-    { version: 2, author: "Grace Hopper", created_at: "2026-12-05T14:00:00Z", label: null },
-    { version: 1, author: "Ada Lovelace", created_at: "2026-12-01T08:00:00Z", label: null },
+    {
+      version: 3,
+      author: "u-ada",
+      authors: [{ id: "u-ada", display_name: "Ada Lovelace" }],
+      created_at: "2026-12-10T09:30:00Z",
+      label: null,
+    },
+    {
+      version: 2,
+      author: "u-grace",
+      authors: [{ id: "u-grace", display_name: "Grace Hopper" }],
+      created_at: "2026-12-05T14:00:00Z",
+      label: null,
+    },
+    {
+      version: 1,
+      author: "u-ada",
+      authors: [{ id: "u-ada", display_name: "Ada Lovelace" }],
+      created_at: "2026-12-01T08:00:00Z",
+      label: null,
+    },
   ];
   /** Answers the next PUT with this reply instead of saving (409, 403, 500). */
   putOverride: (() => Reply | null) | null = null;
@@ -303,7 +321,7 @@ export class FakeSheetsServer {
       updated_at: "2026-12-22T08:00:00Z",
     };
     this.versionDocs.set(version, doc);
-    this.versions = [{ version, author: "Ada Lovelace", created_at: "2026-12-22T08:00:00Z", label }, ...this.versions];
+    this.versions = [{ version, author: "u-ada", authors: [{ id: "u-ada", display_name: "Ada Lovelace" }], created_at: "2026-12-22T08:00:00Z", label }, ...this.versions];
     return this.workbook;
   }
 

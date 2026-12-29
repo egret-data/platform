@@ -130642,6 +130642,24 @@
           "stale"
         ]
       },
+      "VersionAuthor": {
+        "type": "object",
+        "description": "One person who wrote in a version (GET `…/versions`).",
+        "required": [
+          "id",
+          "display_name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "display_name": {
+            "type": "string",
+            "description": "The person's display name; `\"Deleted user\"` when they are gone, of another workspace, or\nhave no name. Never an email or a part of one."
+          }
+        }
+      },
       "VersionDetail": {
         "type": "object",
         "description": "One version with its document (GET `…/versions/{v}`).",
@@ -130665,6 +130683,7 @@
         "required": [
           "version",
           "author",
+          "authors",
           "created_at"
         ],
         "properties": {
@@ -130675,6 +130694,13 @@
           "author": {
             "type": "string",
             "format": "uuid"
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VersionAuthor"
+            },
+            "description": "Everyone who wrote in this version, `author` first, with display names."
           },
           "created_at": {
             "type": "string",

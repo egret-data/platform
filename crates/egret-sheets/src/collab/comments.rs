@@ -260,13 +260,21 @@ struct CommentRow {
 /// candidates use). Anyone else, an author who has left included, gets no entry, so [`person`]
 /// shows them as a former user, the same as an id nobody has. A stored `@[id]` of a person of
 /// another workspace therefore never turns into a name here.
-pub(crate) async fn names(
+///
+/// With `email_fallback`, a person whose `users.name` is blank is named by their email's local
+/// part (comments and presence). Without it, they are left out, so no email or part of one is
+/// ever returned (version history).
+pub(crate) async fn names_of(
     conn: &mut PgConnection,
     workspace: Uuid,
     ids: Vec<Uuid>,
-) -> SheetsResult<HashMap<Uuid, String>> {
-    let rows: Vec<(Uuid, String)> = sqlx::query_as(concat!(
-        "SELECT u.id, COALESCE(NULLIF(btrim(u.name), ''), split_part(u.email::text, '@', 1)) \
+    email_fallback: bool,
+) -> Result<HashMap<Uuid, String>, sqlx::Error> {
+    let rows: Vec<(Uuid, Option<String>)> = sqlx::query_as(concat!(
+        "SELECT u.id, \
+                CASE WHEN NULLIF(btrim(u.name), '') IS NOT NULL THEN btrim(u.name) \
+                     WHEN $3 THEN split_part(u.email::text, '@', 1) \
+                     ELSE NULL END \
            FROM users u \
           WHERE u.id = ANY($1) \
             AND EXISTS ( \
@@ -279,10 +287,21 @@ pub(crate) async fn names(
     ))
     .bind(&ids)
     .bind(workspace)
+    .bind(email_fallback)
     .fetch_all(conn)
-    .await
-    .map_err(db)?;
-    Ok(rows.into_iter().collect())
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, name)| name.map(|name| (id, name)))
+        .collect())
+}
+
+pub(crate) async fn names(
+    conn: &mut PgConnection,
+    workspace: Uuid,
+    ids: Vec<Uuid>,
+) -> SheetsResult<HashMap<Uuid, String>> {
+    names_of(conn, workspace, ids, true).await.map_err(db)
 }
 
 pub(crate) fn person(names: &HashMap<Uuid, String>, id: Uuid) -> Person {

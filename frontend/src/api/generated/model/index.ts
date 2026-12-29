@@ -1553,6 +1553,7 @@ export * from './validationReportDto';
 export * from './validatorType';
 export * from './vAlign';
 export * from './verdict';
+export * from './versionAuthor';
 export * from './versionDetail';
 export * from './versionsResponse';
 export * from './versionSummary';
