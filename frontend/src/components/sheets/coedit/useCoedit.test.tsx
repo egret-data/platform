@@ -1,4 +1,5 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
 import type { EditsEvent, SheetSnapshot } from "@/api/generated/model";
@@ -48,7 +49,7 @@ beforeEach(() => {
   });
 });
 
-function setup(initialCells: { r: number; c: number; i: string }[] = []) {
+function setup(initialCells: { r: number; c: number; i: string }[] = [], strict = false) {
   for (const cell of initialCells) {
     server.foreign("s1", "c-setup", [{ op: "set", r: cell.r, c: cell.c, input: cell.i }], { id: "u0", name: "Setup" });
   }
@@ -58,17 +59,19 @@ function setup(initialCells: { r: number; c: number; i: string }[] = []) {
   });
   const bus = createCoeditBus();
   const onReload = vi.fn();
-  const hook = renderHook(() =>
-    useSheetOps({
-      ws: "w",
-      workbookId: "wb1",
-      tab: "s1",
-      session: "sess",
-      rev: server.rev,
-      source,
-      onReload,
-      coedit: { enabled: true, client: "c-me", bus },
-    }),
+  const hook = renderHook(
+    () =>
+      useSheetOps({
+        ws: "w",
+        workbookId: "wb1",
+        tab: "s1",
+        session: "sess",
+        rev: server.rev,
+        source,
+        onReload,
+        coedit: { enabled: true, client: "c-me", bus },
+      }),
+    strict ? { wrapper: StrictMode } : undefined,
   );
   return { source, bus, hook, onReload };
 }
@@ -78,6 +81,22 @@ async function ready(bus: ReturnType<typeof createCoeditBus>) {
 }
 
 describe("co-edit in useSheetOps", () => {
+  it("still sends under React.StrictMode (dev double mount)", async () => {
+    const { source, bus, hook } = setup([], true);
+    await source.ensure(0, 40);
+    await ready(bus);
+    let submitting: Promise<void> = Promise.resolve();
+    act(() => {
+      submitting = hook.result.current.submit([set(0, 1, "strict")]);
+    });
+    await act(async () => {
+      await submitting;
+    });
+    await waitFor(() => expect(source.isPending(0, 1)).toBe(false));
+    expect(server.cellsOf("s1").map(c => c.i)).toContain("strict");
+    expect(calls.filter(c => c.path.endsWith("/cells"))).toHaveLength(1);
+  });
+
   it("sends base_rev, client and the write id, shows typed text at once and clears it on the read", async () => {
     const { source, bus, hook } = setup();
     await source.ensure(0, 40);

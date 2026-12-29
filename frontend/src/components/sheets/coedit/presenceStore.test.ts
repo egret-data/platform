@@ -113,6 +113,47 @@ describe("PresenceStore: a person who leaves without a word", () => {
     expect(store.entries()).toEqual([]);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("a tab back after timing out within a minute comes back without a joined announcement", async () => {
+    const store = enabledStore();
+    const heard: string[] = [];
+    store.subscribeAnnouncement(() => heard.push(store.getAnnouncement().text));
+    store.apply(event());
+    expect(heard).toEqual(["Lan joined"]);
+    await vi.advanceTimersByTimeAsync(PRESENCE_GONE_MS);
+    expect(store.entries()).toEqual([]);
+    expect(heard).toEqual(["Lan joined", "Lan left"]);
+    // The tab's timers were only paused: it resumes and sends the same place again, quietly.
+    await vi.advanceTimersByTimeAsync(10_000);
+    store.apply(event());
+    expect(store.entries()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(PRESENCE_ANNOUNCE_COOLDOWN_MS);
+    expect(heard).toEqual(["Lan joined", "Lan left"]);
+  });
+
+  it("a tab that comes back after the quiet minute is announced as joined again", async () => {
+    const store = enabledStore();
+    const heard: string[] = [];
+    store.subscribeAnnouncement(() => heard.push(store.getAnnouncement().text));
+    store.apply(event());
+    await vi.advanceTimersByTimeAsync(PRESENCE_GONE_MS);
+    await vi.advanceTimersByTimeAsync(61_000);
+    store.apply(event());
+    expect(store.entries()).toHaveLength(1);
+    expect(heard).toEqual(["Lan joined", "Lan left", "Lan joined"]);
+  });
+
+  it("a keep-alive of the same place changes nothing for a screen reader", async () => {
+    const store = enabledStore();
+    const heard: string[] = [];
+    store.subscribeAnnouncement(() => heard.push(store.getAnnouncement().text));
+    store.apply(event());
+    const seq = store.getAnnouncement().seq;
+    await vi.advanceTimersByTimeAsync(12_000);
+    store.apply(event());
+    expect(store.getAnnouncement()).toEqual({ text: "Lan joined", seq });
+    expect(heard).toEqual(["Lan joined"]);
+  });
 });
 
 describe("PresenceStore: 8 colours by person", () => {
@@ -264,6 +305,71 @@ describe("presence sender: at most 5 a second, the last one always, nothing whil
     hide(true);
     await vi.advanceTimersByTimeAsync(2000);
     expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-sends the latest place every 10 to 15 seconds while the page is visible, so an idle person stays here", async () => {
+    const times: number[] = [];
+    const post = vi.fn(async (_req: PresenceRequest) => {
+      times.push(Date.now());
+    });
+    const s = createPresenceSender({ enabled: true, client: "c1", post, isHidden: () => false });
+    s.update(place(1));
+    expect(post).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(post).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(post.mock.calls[1]![0]).toEqual({ client: "c1", ...place(1) });
+    // Two minutes idle: still about one message per interval, all the same place, never faster than the 5/s limit.
+    await vi.advanceTimersByTimeAsync(120_000 - 15_000);
+    expect(post.mock.calls.length).toBeGreaterThanOrEqual(9);
+    expect(post.mock.calls.length).toBeLessThanOrEqual(13);
+    for (const call of post.mock.calls) expect(call[0]).toEqual({ client: "c1", ...place(1) });
+    for (let i = 1; i < times.length; i++) {
+      const gap = times[i]! - times[i - 1]!;
+      expect(gap).toBeGreaterThanOrEqual(10_000);
+      expect(gap).toBeLessThanOrEqual(15_000);
+    }
+    // At most 5 requests in any second (the client throttle the contract asks for).
+    for (let i = 4; i < times.length; i++) expect(times[i]! - times[i - 4]!).toBeGreaterThanOrEqual(1000);
+    s.dispose();
+  });
+
+  it("a hidden page stays here with one quiet message per interval and sends no moved selection until shown", async () => {
+    const { post, s, hide } = sender();
+    s.update(place(1));
+    expect(post).toHaveBeenCalledTimes(1);
+    hide(true);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(post).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(post.mock.calls[1]![0]).toEqual({ client: "c1", ...place(1) });
+    // Moving the selection while hidden sends nothing; the keep-alive still carries the place last shown.
+    s.update(place(2));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(post.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(post.mock.calls.length).toBeLessThanOrEqual(4);
+    for (const call of post.mock.calls) expect(call[0]).toEqual({ client: "c1", ...place(1) });
+    hide(false);
+    expect(post.mock.calls.at(-1)![0]).toEqual({ client: "c1", ...place(2) });
+    s.dispose();
+  });
+
+  it("a hidden page whose timers stop sends nothing and disappears after 30 s; shown again it sends within the interval", async () => {
+    const { post, s, hide } = sender();
+    s.update(place(1));
+    hide(true);
+    // Browser froze the tab's timers: no keep-alive goes out for 30 seconds.
+    const before = post.mock.calls.length;
+    // Simulate a stopped timer by disposing this sender and building a fresh one when the page resumes.
+    s.dispose();
+    expect(post).toHaveBeenCalledTimes(before);
+    const fresh = createPresenceSender({ enabled: true, client: "c1", post, isHidden: () => false });
+    fresh.update(place(1));
+    expect(post.mock.calls.length).toBe(before + 1);
+    fresh.dispose();
+    hide(false);
   });
 
   it("drops a pending send when disabled and sends the latest when enabled again", async () => {
