@@ -1215,16 +1215,16 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           // The grid reports widths on screen, and its limits are on screen too; widths are kept and saved at 100 %.
           minColumnWidth={MIN_DRAG_WIDTH * zoom}
           maxColumnWidth={MAX_DRAG_WIDTH * zoom}
-          onColumnResizeStart={(_c, width, index) => columnDrag.start(index, width)}
-          onColumnResize={(_c, width, index) => {
+          onColumnResizeStart={canWrite ? (_c, width, index) => columnDrag.start(index, width) : undefined}
+          onColumnResize={canWrite ? (_c, width, index) => {
             const what = columnDrag.move(index, width);
             if (what === "drag") setResizing(r => ({ ...r, [String(index)]: clampSize("col", width / zoom) }));
             else if (what === "fit") send([resizeOp("col", autofitWidths(source, [index], toFit, paintGrid.style))]);
-          }}
-          onColumnResizeEnd={(_c, width, index) => {
+          } : undefined}
+          onColumnResizeEnd={canWrite ? (_c, width, index) => {
             setResizing({});
             if (columnDrag.end() === "save") send([resizeOp("col", { [String(index)]: clampSize("col", width / zoom) })]);
-          }}
+          } : undefined}
           onHeaderMenuClick={(col, bounds) => openMenu("col", col, bounds.x, bounds.y + bounds.height)}
           onHeaderContextMenu={(col, event) => {
             event.preventDefault();

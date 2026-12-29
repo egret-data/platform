@@ -63,11 +63,11 @@ beforeEach(() => {
   );
 });
 
-function mount(zoom: number | undefined, extra: { initialEdit?: { row: number; col: number; value: string; mode: "enter" | "edit" } } = {}, shot = snapshot) {
+function mount(zoom: number | undefined, extra: { initialEdit?: { row: number; col: number; value: string; mode: "enter" | "edit" } } = {}, shot = snapshot, canWrite = true) {
   const submit = vi.fn();
   const ops = { problem: null, unsavedCopy: null, pending: 0, canUndo: false, canRedo: false, submit } as unknown as SheetOps;
   const source = new SheetCellSource(shot, { tab: "Sheet 1" });
-  const view = render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={ops} tab="Sheet 1" mode="light" canWrite functions={FUNCTIONS} zoom={zoom} {...extra} />);
+  const view = render(<SheetTabGrid ws="ws" workbookId="wb1" source={source} ops={ops} tab="Sheet 1" mode="light" canWrite={canWrite} functions={FUNCTIONS} zoom={zoom} {...extra} />);
   return { submit, ...view };
 }
 
@@ -130,6 +130,15 @@ describe("SheetTabGrid at a zoom", () => {
     // One character: the narrowest fit, not Glide's 90.
     expect(submit).toHaveBeenCalledWith([resizeOp("col", { "0": 40 })]);
     expect(captured.props!.columns[0]!.width).not.toBe(180);
+  });
+
+  it("passes no column-resize handlers for a viewer, so a drag or double-click sends nothing", () => {
+    const { submit } = mount(1, {}, snapshot, false);
+    const props = captured.props as unknown as Record<string, unknown>;
+    expect(props.onColumnResizeStart).toBeUndefined();
+    expect(props.onColumnResize).toBeUndefined();
+    expect(props.onColumnResizeEnd).toBeUndefined();
+    expect(submit).not.toHaveBeenCalled();
   });
 
   it("the drag limits scale with the zoom", () => {
