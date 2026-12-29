@@ -477,12 +477,60 @@ struct Held {
     /// was aimed at what was there before it, so on the way back the block does not leave with
     /// that cut.
     pasted: Option<usize>,
+    /// Set when the cells sit in lines added since the base, so they have no place among the
+    /// other lines: only the lines of this axis mean anything. No write lands there, but a
+    /// delete of these lines would take them along.
+    only: Option<LineAxis>,
+    /// Set on what someone else's cut carried to where it is now. A write of the carried cells
+    /// follows them, so only a delete of lines, which would take them along, minds this.
+    lines_only: bool,
+}
+
+/// What a delete of `back` leaves of the held cells: those on lines of the other axis, which a
+/// delete of those lines must still go around.
+fn orphaned(held: &[Held], back: &Step) -> Vec<Held> {
+    let Step::Delete {
+        tab,
+        axis,
+        at,
+        count,
+    } = back
+    else {
+        return Vec::new();
+    };
+    let whole = CellRange {
+        r0: 0,
+        c0: 0,
+        r1: MAX_ROWS - 1,
+        c1: MAX_COLS - 1,
+    };
+    let band = spanning(whole, *axis, *at, at + count - 1);
+    let other = match axis {
+        LineAxis::Rows => LineAxis::Cols,
+        LineAxis::Cols => LineAxis::Rows,
+    };
+    held.iter()
+        .filter(|h| h.text && h.only.is_none() && h.tab == *tab)
+        .filter_map(|h| {
+            Some(Held {
+                range: overlap(&h.range, &band)?,
+                only: Some(other),
+                ..h.clone()
+            })
+        })
+        .collect()
 }
 
 /// Where `held` is after `step`.
 fn follow(held: Vec<Held>, step: &Step) -> Vec<Held> {
     held.into_iter()
         .flat_map(|h| {
+            if let Some(only) = h.only {
+                let on = matches!(step, Step::Insert { axis, .. } | Step::Delete { axis, .. } if *axis == only);
+                if !on {
+                    return vec![h];
+                }
+            }
             let ranges = match step {
                 Step::Insert {
                     tab,
@@ -558,9 +606,17 @@ fn pasted_over(from: &str, src: &CellRange, to: &str, dst: CellAddr) -> Vec<Cell
 }
 
 /// What others changed and the writer has not changed since, in the places the sheet had at the
-/// base of the log.
+/// base of the log. A cut moves what a later write is aimed at and leaves a later delete of lines
+/// where it was, so the two are kept apart.
+struct Protected {
+    /// For ops that write cells.
+    cells: Vec<Held>,
+    /// For ops that delete lines.
+    lines: Vec<Held>,
+}
+
 /// `None` when that is more than [`MOST_LOOKS`] of work.
-fn protected(log: &[Entry], who: Undoer) -> Option<Vec<Held>> {
+fn protected(log: &[Entry], who: Undoer) -> Option<Protected> {
     let mut held: Vec<Held> = Vec::new();
     let mut looks = 0usize;
     let mut cuts = 0usize;
@@ -580,8 +636,24 @@ fn protected(log: &[Entry], who: Undoer) -> Option<Vec<Held>> {
                                 text,
                                 by: entry.author.clone(),
                                 pasted: Some(cuts),
+                                only: None,
+                                lines_only: false,
                             }));
                         }
+                        held.push(Held {
+                            tab: to.clone(),
+                            range: CellRange {
+                                r0: dst.r,
+                                c0: dst.c,
+                                r1: dst.r + (src.r1 - src.r0),
+                                c1: dst.c + (src.c1 - src.c0),
+                            },
+                            text: true,
+                            by: entry.author.clone(),
+                            pasted: None,
+                            only: None,
+                            lines_only: true,
+                        });
                     }
                     cuts += 1;
                 }
@@ -624,64 +696,113 @@ fn protected(log: &[Entry], who: Undoer) -> Option<Vec<Held>> {
                             text,
                             by: entry.author.clone(),
                             pasted: None,
+                            only: None,
+                            lines_only: false,
                         });
                     }
                 }
             }
         }
     }
-    // Back through the places, to where the sent ops are.
+    let written = held.iter().filter(|h| !h.lines_only).cloned().collect();
+    Some(Protected {
+        cells: to_base(log, written, Some(cuts), &mut looks)?,
+        lines: to_base(log, held, None, &mut looks)?,
+    })
+}
+
+/// Takes `held` from the places at the head back through the log. With `cuts`, the number of cuts
+/// in the log, it goes where a write aimed at the base would land on it; without, where a delete
+/// of lines would, which no cut moves.
+fn to_base(
+    log: &[Entry],
+    mut held: Vec<Held>,
+    mut cuts: Option<usize>,
+    looks: &mut usize,
+) -> Option<Vec<Held>> {
     for step in log.iter().rev().flat_map(|e| e.steps.iter().rev()) {
-        let back = match step {
+        *looks += held.len();
+        if *looks > MOST_LOOKS {
+            return None;
+        }
+        match step {
             Step::Insert {
                 tab,
                 axis,
                 at,
                 count,
-            } => Step::Delete {
-                tab: tab.clone(),
-                axis: *axis,
-                at: *at,
-                count: *count,
-            },
+            } => {
+                let back = Step::Delete {
+                    tab: tab.clone(),
+                    axis: *axis,
+                    at: *at,
+                    count: *count,
+                };
+                let kept = match cuts {
+                    Some(_) => Vec::new(),
+                    None => orphaned(&held, &back),
+                };
+                held = follow(held, &back);
+                held.extend(kept);
+            }
             Step::Delete {
                 tab,
                 axis,
                 at,
                 count,
-            } => Step::Insert {
-                tab: tab.clone(),
-                axis: *axis,
-                at: *at,
-                count: *count,
-            },
-            Step::Move { from, src, to, dst } => Step::Move {
-                from: to.clone(),
-                src: CellRange {
-                    r0: dst.r,
-                    c0: dst.c,
-                    r1: dst.r + (src.r1 - src.r0),
-                    c1: dst.c + (src.c1 - src.c0),
-                },
-                to: from.clone(),
-                dst: CellAddr {
-                    r: src.r0,
-                    c: src.c0,
-                },
-            },
-            _ => continue,
-        };
-        looks += held.len();
-        if looks > MOST_LOOKS {
-            return None;
+            } => {
+                let back = Step::Insert {
+                    tab: tab.clone(),
+                    axis: *axis,
+                    at: *at,
+                    count: *count,
+                };
+                held = follow(held, &back);
+            }
+            Step::Move { from, src, to, dst } => {
+                let Some(cut) = cuts.as_mut() else {
+                    continue;
+                };
+                *cut -= 1;
+                // A write aimed at the landing, outside the block, stays there. So what is held
+                // there is held for it too, beside the place it came from.
+                let landed = pasted_over(from, src, to, *dst);
+                let mut stay = Vec::new();
+                let mut back = Vec::new();
+                for h in held {
+                    if h.pasted == Some(*cut) {
+                        stay.push(h);
+                        continue;
+                    }
+                    if h.tab == *to {
+                        stay.extend(landed.iter().filter_map(|l| {
+                            Some(Held {
+                                range: overlap(&h.range, l)?,
+                                ..h.clone()
+                            })
+                        }));
+                    }
+                    back.push(h);
+                }
+                let undone = Step::Move {
+                    from: to.clone(),
+                    src: CellRange {
+                        r0: dst.r,
+                        c0: dst.c,
+                        r1: dst.r + (src.r1 - src.r0),
+                        c1: dst.c + (src.c1 - src.c0),
+                    },
+                    to: from.clone(),
+                    dst: CellAddr {
+                        r: src.r0,
+                        c: src.c0,
+                    },
+                };
+                held = follow(back, &undone);
+                held.extend(stay);
+            }
+            _ => {}
         }
-        let mut stay = Vec::new();
-        if matches!(back, Step::Move { .. }) {
-            cuts -= 1;
-            (stay, held) = held.into_iter().partition(|h| h.pasted == Some(cuts));
-        }
-        held = follow(held, &back);
-        held.extend(stay);
     }
     Some(held)
 }
@@ -732,7 +853,11 @@ fn lost(dropped: &mut Vec<Dropped>, index: usize, cells: u64, by: Option<Person>
 
 /// Leaves out of `ops` what would write over `held`. The ops apply one after the other, so what is
 /// held moves with their own lines.
-fn keep_others(ops: Vec<CellOp>, default_tab: &str, mut held: Vec<Held>) -> Result<Kept, Rejected> {
+fn keep_others(ops: Vec<CellOp>, default_tab: &str, held: Protected) -> Result<Kept, Rejected> {
+    let Protected {
+        cells: mut held,
+        mut lines,
+    } = held;
     let mut kept = Kept {
         ops: Vec::new(),
         dropped: Vec::new(),
@@ -907,7 +1032,25 @@ fn keep_others(ops: Vec<CellOp>, default_tab: &str, mut held: Vec<Held>) -> Resu
                 } else {
                     LineAxis::Cols
                 };
-                spare(&mut kept, &mut held, &on(tab), tab, axis, at, count, index);
+                let at_tab = || on(tab);
+                let (theirs, n, by) = spare(&lines, &at_tab(), axis, at, count);
+                lost(&mut kept.dropped, index, n, by);
+                for (at, count) in theirs {
+                    let tab = tab.clone();
+                    let op = match axis {
+                        LineAxis::Rows => CellOp::DeleteRows { tab, at, count },
+                        LineAxis::Cols => CellOp::DeleteCols { tab, at, count },
+                    };
+                    kept.ops.push((op, index));
+                    let step = Step::Delete {
+                        tab: at_tab(),
+                        axis,
+                        at,
+                        count,
+                    };
+                    held = follow(held, &step);
+                    lines = follow(lines, &step);
+                }
             }
             CellOp::InsertRows { ref tab, at, count }
             | CellOp::InsertCols { ref tab, at, count } => {
@@ -923,6 +1066,7 @@ fn keep_others(ops: Vec<CellOp>, default_tab: &str, mut held: Vec<Held>) -> Resu
                     count,
                 };
                 held = follow(held, &step);
+                lines = follow(lines, &step);
                 kept.ops.push((op, index));
             }
             other => kept.ops.push((other, index)),
@@ -950,18 +1094,15 @@ fn refuse_over(
     }))
 }
 
-/// A delete of lines, around those that hold someone else's text: theirs stay.
-#[allow(clippy::too_many_arguments)]
+/// The runs of `at .. at + count` that hold no one else's text, the higher first so that the
+/// lower keep their places; and how many cells of theirs stay, and whose.
 fn spare(
-    kept: &mut Kept,
-    held: &mut Vec<Held>,
+    held: &[Held],
     at_tab: &str,
-    tab: &Option<String>,
     axis: LineAxis,
     at: u32,
     count: u32,
-    index: usize,
-) {
+) -> (Vec<(u32, u32)>, u64, Option<Person>) {
     let whole = CellRange {
         r0: 0,
         c0: 0,
@@ -971,7 +1112,8 @@ fn spare(
     let end = at.saturating_add(count);
     let mut theirs: Vec<(u32, u32)> = Vec::new();
     let (mut cells, mut by) = (0, None);
-    for h in held.iter().filter(|h| h.text && h.tab == at_tab) {
+    let theirs_here = |h: &&Held| h.text && h.tab == at_tab && h.only.is_none_or(|a| a == axis);
+    for h in held.iter().filter(theirs_here) {
         let band = spanning(whole, axis, at, end.saturating_sub(1));
         let Some(i) = overlap(&h.range, &band) else {
             continue;
@@ -980,9 +1122,7 @@ fn spare(
         cells += cells_of(&i);
         by = h.by.clone();
     }
-    lost(&mut kept.dropped, index, cells, by);
     theirs.sort_unstable();
-    // The runs between their lines, the higher first so that the lower keep their places.
     let mut runs = Vec::new();
     let mut from = at;
     for (l0, l1) in theirs {
@@ -994,21 +1134,8 @@ fn spare(
     if end > from {
         runs.push((from, end - from));
     }
-    for (at, count) in runs.into_iter().rev() {
-        let tab = tab.clone();
-        let op = match axis {
-            LineAxis::Rows => CellOp::DeleteRows { tab, at, count },
-            LineAxis::Cols => CellOp::DeleteCols { tab, at, count },
-        };
-        kept.ops.push((op, index));
-        let step = Step::Delete {
-            tab: at_tab.to_string(),
-            axis,
-            at,
-            count,
-        };
-        *held = follow(std::mem::take(held), &step);
-    }
+    runs.reverse();
+    (runs, cells, by)
 }
 
 #[cfg(test)]

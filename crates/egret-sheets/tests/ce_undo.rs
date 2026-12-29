@@ -716,3 +716,56 @@ async fn undo_reaches_through_an_undone_cut() {
     assert!(dropped(&v).is_empty(), "{v}");
     assert_eq!(b.cells().await, texts(&[(3, 0, "lan")]));
 }
+
+/// Their text sits in a column that was not there when I wrote, on a row I want to take out.
+#[tokio::test]
+async fn an_undo_of_an_insert_spares_their_text_in_a_column_they_added() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    me.ok(1, json!([put(0, 0, "top"), put(1, 0, "bottom")]))
+        .await;
+    let mine = me.ok(2, json!([lines("insert_rows", 1, 3)])).await;
+    lan.ok(3, json!([lines("insert_cols", 1, 1)])).await;
+    lan.ok(4, json!([put(2, 1, "lan")])).await;
+
+    let v = me.undo(&mine).await;
+    assert_eq!(dropped(&v), [by_other(1)], "{v}");
+    assert_eq!(
+        b.cells().await,
+        texts(&[(0, 0, "top"), (1, 1, "lan"), (2, 0, "bottom")])
+    );
+}
+
+#[tokio::test]
+async fn an_undo_keeps_what_another_person_typed_after_pasting_over_my_cell() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    lan.ok(1, json!([put(0, 0, "lan")])).await;
+    let mine = me.ok(2, json!([put(3, 0, "mine")])).await;
+    lan.ok(3, json!([cut(0, 3)])).await;
+    lan.ok(4, json!([put(3, 0, "later")])).await;
+
+    let v = me.undo(&mine).await;
+    assert_eq!(dropped(&v), [by_other(1)], "{v}");
+    assert_eq!(b.cells().await, texts(&[(3, 0, "later")]));
+}
+
+/// A delete of lines does not follow a cut, so what a cut carried into my column would go with it.
+#[tokio::test]
+async fn an_undo_of_an_insert_spares_what_another_person_cut_into_it() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    me.ok(1, json!([put(0, 0, "a")])).await;
+    let mine = me.ok(2, json!([lines("insert_cols", 1, 1)])).await;
+    // Two cells one column on, so the column I added is both cut from and pasted into.
+    let cut = json!([{ "op": "move", "src": { "tab": "s1", "range": area(0, 0, 0, 1) },
+                       "dst": { "r": 0, "c": 1 } }]);
+    lan.ok(3, cut).await;
+
+    let v = me.undo(&mine).await;
+    assert_eq!(dropped(&v).len(), 1, "{v}");
+    assert_eq!(b.cells().await, texts(&[(0, 1, "a")]));
+}
