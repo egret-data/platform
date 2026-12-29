@@ -156,6 +156,25 @@
   --presence-7: oklch(0.52 0.13 95);
   --presence-ink: oklch(0.99 0 0);
 
+  /* The eight label colours of the issue list (spec 4.2): a wash and its ink, at least
+     4.5:1 together in both themes; pinned by planLabelContrast.test.ts. */
+  --label-gray: oklch(0.92 0.004 286);
+  --label-gray-foreground: oklch(0.3 0.01 286);
+  --label-red: oklch(0.92 0.04 25);
+  --label-red-foreground: oklch(0.38 0.16 25);
+  --label-orange: oklch(0.93 0.05 60);
+  --label-orange-foreground: oklch(0.4 0.13 60);
+  --label-yellow: oklch(0.94 0.07 95);
+  --label-yellow-foreground: oklch(0.42 0.11 95);
+  --label-green: oklch(0.92 0.05 150);
+  --label-green-foreground: oklch(0.36 0.13 150);
+  --label-teal: oklch(0.92 0.04 190);
+  --label-teal-foreground: oklch(0.36 0.11 190);
+  --label-blue: oklch(0.92 0.04 255);
+  --label-blue-foreground: oklch(0.38 0.15 255);
+  --label-purple: oklch(0.92 0.04 300);
+  --label-purple-foreground: oklch(0.38 0.15 300);
+
   /* Font families */
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
@@ -214,6 +233,24 @@
   --presence-7: oklch(0.78 0.12 95);
   --presence-ink: oklch(0.14 0 285.86);
 
+  /* The eight label colours of the issue list in dark mode. */
+  --label-gray: oklch(0.32 0.008 286);
+  --label-gray-foreground: oklch(0.95 0.005 286);
+  --label-red: oklch(0.34 0.09 25);
+  --label-red-foreground: oklch(0.93 0.04 25);
+  --label-orange: oklch(0.36 0.09 60);
+  --label-orange-foreground: oklch(0.94 0.04 60);
+  --label-yellow: oklch(0.36 0.08 95);
+  --label-yellow-foreground: oklch(0.95 0.05 95);
+  --label-green: oklch(0.32 0.08 150);
+  --label-green-foreground: oklch(0.93 0.04 150);
+  --label-teal: oklch(0.32 0.07 190);
+  --label-teal-foreground: oklch(0.93 0.04 190);
+  --label-blue: oklch(0.34 0.09 255);
+  --label-blue-foreground: oklch(0.93 0.04 255);
+  --label-purple: oklch(0.34 0.09 300);
+  --label-purple-foreground: oklch(0.93 0.04 300);
+
   /* Shadows - Dark mode */
   --shadow-xs: 0 1px 3px 0px oklch(0 0 0 / 0.05);
   --shadow-sm: 0 1px 3px 0px oklch(0 0 0 / 0.1), 0 1px 2px -1px oklch(0 0 0 / 0.1);
@@ -250,6 +287,22 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-label-gray: var(--label-gray);
+  --color-label-gray-foreground: var(--label-gray-foreground);
+  --color-label-red: var(--label-red);
+  --color-label-red-foreground: var(--label-red-foreground);
+  --color-label-orange: var(--label-orange);
+  --color-label-orange-foreground: var(--label-orange-foreground);
+  --color-label-yellow: var(--label-yellow);
+  --color-label-yellow-foreground: var(--label-yellow-foreground);
+  --color-label-green: var(--label-green);
+  --color-label-green-foreground: var(--label-green-foreground);
+  --color-label-teal: var(--label-teal);
+  --color-label-teal-foreground: var(--label-teal-foreground);
+  --color-label-blue: var(--label-blue);
+  --color-label-blue-foreground: var(--label-blue-foreground);
+  --color-label-purple: var(--label-purple);
+  --color-label-purple-foreground: var(--label-purple-foreground);
 
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);

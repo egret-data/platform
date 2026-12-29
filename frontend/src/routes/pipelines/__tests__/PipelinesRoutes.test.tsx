@@ -28,6 +28,10 @@ vi.mock("@/routes/dbt/RunResultsPage", () => ({ default: () => <p>RunResultsPage
 vi.mock("@/routes/dbt/StudioPage", () => ({ default: () => <p>StudioPage</p> }));
 vi.mock("@/routes/pipelines/designs/DesignsListPage", () => ({ default: () => <p>DesignsListPage</p> }));
 vi.mock("@/routes/pipelines/designs/DesignPage", () => ({ default: () => <p>DesignPage</p> }));
+vi.mock("@/routes/pipelines/planning/IssuesPage", () => ({ default: () => <p>IssuesPage</p> }));
+vi.mock("@/routes/pipelines/planning/IssuePage", () => ({ default: () => <p>IssuePage</p> }));
+vi.mock("@/routes/pipelines/planning/BoardPage", () => ({ default: () => <p>BoardPage</p> }));
+vi.mock("@/routes/pipelines/planning/MilestonesPage", () => ({ default: () => <p>MilestonesPage</p> }));
 vi.mock("@/routes/pipelines/ConnectionsPage", () => ({ default: () => <p>ConnectionsPage</p> }));
 vi.mock("@/routes/NotFound", () => ({ NotFound: () => <p>NotFound</p> }));
 
@@ -56,6 +60,11 @@ const PAGES: [string, string][] = [
   ["/pipelines/acme/connections", "ConnectionsPage"],
   ["/pipelines/acme/designs", "DesignsListPage"],
   ["/pipelines/acme/designs/p1/orders-daily", "DesignPage"],
+  // The planning tables: static segments win over `:projectId/:name`.
+  ["/pipelines/acme/issues", "IssuesPage"],
+  ["/pipelines/acme/issues/EG-9", "IssuePage"],
+  ["/pipelines/acme/board", "BoardPage"],
+  ["/pipelines/acme/milestones", "MilestonesPage"],
   ["/pipelines/acme/settings", "ProjectSettingsEntry"],
   ["/pipelines/acme/settings/projects", "ProjectSettingsEntry"],
   ["/pipelines/acme/abc/nightly", "PipelineDetailPage"],
