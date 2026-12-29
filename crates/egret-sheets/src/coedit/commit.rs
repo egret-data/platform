@@ -1,7 +1,7 @@
-//! A write of a workbook people edit together (plan "T7"). In order: the write lane, the retry
-//! lookup, the head and the log since the write's base, the rights and source checks on the head,
-//! the transform, and the save, which under the row lock reads the setting again, checks the rev,
-//! counts the editors, and adds the log row.
+//! A write of a workbook people edit together (plan "T7"). A write that reads a source reads it
+//! first. Then, in order: the write lane, the head, the right to write, the retry lookup, the log
+//! since the write's base, the source checks on the head, the transform, and the save, which under
+//! the row lock reads the setting again, checks the rev, counts the editors, and adds the log row.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -10,6 +10,7 @@ use axum::extract::Request;
 use axum::http::header::ETAG;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use egret_core::authz::require_object;
 use egret_core::http::ApiError;
 use egret_core::{Error, WorkspaceContext};
 use serde_json::Value;
@@ -20,19 +21,21 @@ use crate::coedit::dto::Dropped;
 use crate::coedit::log;
 use crate::coedit::steps::{RenameKind, Step};
 use crate::coedit::transform::{self, Entry, Names, Rejected};
-use crate::coedit::undo;
+use crate::coedit::undo::{self, Undoer};
 use crate::collab::lease::WriteGuard;
 use crate::collab::routes_edit::write_guard;
 use crate::dto::{
     ApplyOpsRequest, ApplyOpsResponse, CellOp, ValidationError, Workbook, WorkbookDoc,
 };
 use crate::routes_cells;
-use crate::routes_extract::ExtractRefused;
-use crate::routes_workbook::{domain, etag, find_tab, if_match, SheetsHttpError, SheetsResult};
+use crate::routes_extract::{self, ExtractRefused, Prepared};
+use crate::routes_workbook::{
+    domain, etag, find_tab, if_match, resolve, SheetsHttpError, SheetsResult, PERM_WRITE,
+};
 use crate::settings::SheetsSettings;
 use crate::sheet::content::{MAX_COLS, MAX_ROWS};
 use crate::sheet::ops;
-use crate::{store, SheetsApiState};
+use crate::SheetsApiState;
 
 /// A write that another replica gets in front of is made again: at least `TRIES` times, and then
 /// while `TRY_FOR` lasts. Two busy replicas take turns, so a count alone runs out.
@@ -54,6 +57,29 @@ pub(crate) struct Together {
     pub rebased: bool,
     /// The write this one takes back.
     pub undoes: Vec<i64>,
+}
+
+impl Together {
+    fn who(&self) -> Undoer {
+        Undoer {
+            author: self.author,
+            client: self.client,
+        }
+    }
+
+    fn moved(&mut self, m: Moved) {
+        self.dropped = m.dropped;
+        self.rebased = m.moved;
+        self.undoes = m.undoes;
+    }
+}
+
+/// What moving a write past the log did to it.
+#[derive(Default)]
+struct Moved {
+    dropped: Vec<Dropped>,
+    moved: bool,
+    undoes: Vec<i64>,
 }
 
 /// The parts of a request that do not change between tries.
@@ -83,19 +109,28 @@ pub(crate) async fn commit(
     let req = ApplyOpsRequest::parse(body)?;
     let base = base_of(&req, &guard, if_match)?;
     bounded(st, &req.ops)?;
+    if req.ops.len() > 1 && req.ops.iter().any(CellOp::reads_source) {
+        return Err(domain(SheetsHttpError::Extract(ExtractRefused::NotAlone)));
+    }
     let sent = Sent { req, guard, base };
-    let author = ctx.principal.user_id.0;
+    // Read before the lane: no one waits for a warehouse.
+    let read = match read_early(st, ctx, ws_settings, wb.id, tab, &sent).await {
+        Ok(read) => read,
+        // The same write, sent through another replica, may be stored by now.
+        Err(e) => return made_before(st, ctx, wb.id, &sent).await?.ok_or(e),
+    };
 
     let started = Instant::now();
     let mut tries = 1;
     loop {
         let lane = st.sheets.lanes.enter(wb.id).await;
-        if let Some(write_id) = sent.guard.write_id {
-            if let Some((rev, first)) = log::find_write(&st.db, wb.id, author, write_id).await? {
-                return Ok(again(st, ctx, rev, first).await);
-            }
+        // The head before the lookup: a write that another replica stores after the lookup then
+        // fails the rev check instead of being moved past itself.
+        let head = head(st, ctx, wb.id).await?;
+        if let Some(answer) = made_before(st, ctx, wb.id, &sent).await? {
+            return Ok(answer);
         }
-        match attempt(st, ctx, ws_settings, wb.id, tab, &sent, lane).await {
+        match attempt(st, ctx, ws_settings, &head, tab, &sent, lane, read.clone()).await {
             // A page from before the upgrade cannot be moved: its conflict is the answer.
             Err(e)
                 if sent.req.base_rev.is_some()
@@ -108,6 +143,91 @@ pub(crate) async fn commit(
             done => return done,
         }
     }
+}
+
+/// The workbook now, if the caller may still write it.
+async fn head(st: &SheetsApiState, ctx: &WorkspaceContext, id: Uuid) -> SheetsResult<Workbook> {
+    let (obj, wb) = resolve(st, ctx, id).await?;
+    require_object(&*st.pdp, ctx, PERM_WRITE, obj).await?;
+    if wb.deleted_at.is_some() {
+        return Err(Error::NotFound("sheet".into()).into());
+    }
+    Ok(wb)
+}
+
+/// The answer to this write, if it is in the log.
+async fn made_before(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    id: Uuid,
+    sent: &Sent,
+) -> SheetsResult<Option<Response>> {
+    let Some(write_id) = sent.guard.write_id else {
+        return Ok(None);
+    };
+    let author = ctx.principal.user_id.0;
+    Ok(match log::find_write(&st.db, id, author, write_id).await? {
+        Some((rev, first)) => Some(again(st, ctx, rev, first).await),
+        None => None,
+    })
+}
+
+/// The rows of a write that reads a source, after the checks that need no lane. Those are made
+/// again inside it, on the head of that moment.
+async fn read_early(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    ws_settings: &SheetsSettings,
+    id: Uuid,
+    tab: &str,
+    sent: &Sent,
+) -> SheetsResult<Option<Prepared>> {
+    if !sent.req.ops.first().is_some_and(CellOp::reads_source) {
+        return Ok(None);
+    }
+    let head = head(st, ctx, id).await?;
+    let written = match sent.guard.write_id {
+        Some(write_id) => log::find_write(&st.db, id, ctx.principal.user_id.0, write_id).await?,
+        None => None,
+    };
+    if written.is_some() {
+        return Ok(None);
+    }
+    let tail = based(st, &head, sent).await?;
+    let mut req = sent.req.clone();
+    let mut forget = BTreeSet::new();
+    let guard = &sent.guard;
+    routes_cells::ready_ops(st, ctx, &head, tab, &mut req, &mut forget, head.rev, guard).await?;
+    let who = Undoer {
+        author: ctx.principal.user_id.0,
+        client: sent.req.client.unwrap_or(ctx.principal.user_id.0),
+    };
+    rebase(&mut req, tab, tail, &head, who)?;
+    let Some(op) = req.ops.first() else {
+        return Ok(None);
+    };
+    let target = find_tab(&head.doc, tab)?;
+    routes_extract::prepare(st, ctx, &head, &target, op, guard, ws_settings)
+        .await
+        .map(Some)
+}
+
+/// The log between the write's base and `head`, after checking the base against it.
+async fn based(st: &SheetsApiState, head: &Workbook, sent: &Sent) -> SheetsResult<Vec<Entry>> {
+    if sent.base > head.rev {
+        let why = "base_rev is newer than the workbook";
+        return Err(ValidationError::new("base_rev", why).into());
+    }
+    // A page from before the upgrade is written only when nothing changed since it read.
+    if sent.req.base_rev.is_none() && sent.base != head.rev {
+        return Err(domain(SheetsHttpError::VersionConflict {
+            current_rev: head.rev,
+            applied: false,
+        }));
+    }
+    // An undo reads the write it takes back too; that one must still be in the log.
+    let undo = sent.req.undo && sent.req.base_rev.is_some();
+    since(st, head, if undo { sent.base - 1 } else { sent.base }).await
 }
 
 /// The rev the ops were made on: `base_rev`, or `If-Match` for a page from before the upgrade.
@@ -239,35 +359,19 @@ fn refused(r: Rejected) -> SheetsHttpError {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn attempt(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     ws_settings: &SheetsSettings,
-    id: Uuid,
+    head: &Workbook,
     tab: &str,
     sent: &Sent,
     lane: OwnedMutexGuard<()>,
+    read: Option<Prepared>,
 ) -> SheetsResult<Response> {
-    let head = store::get(&st.db, ctx.workspace_id, id)
-        .await?
-        .filter(|wb| wb.deleted_at.is_none())
-        .ok_or_else(|| Error::NotFound("sheet".into()))?;
-    let Sent { req, guard, base } = sent;
-    let base = *base;
-    if base > head.rev {
-        let why = "base_rev is newer than the workbook";
-        return Err(ValidationError::new("base_rev", why).into());
-    }
-    // A page from before the upgrade is written only when nothing changed since it read.
-    if req.base_rev.is_none() && base != head.rev {
-        return Err(domain(SheetsHttpError::VersionConflict {
-            current_rev: head.rev,
-            applied: false,
-        }));
-    }
-    // An undo reads the write it takes back too; that one must still be in the log.
-    let undo = req.undo && req.base_rev.is_some();
-    let tail = since(st, &head, if undo { base - 1 } else { base }).await?;
+    let tail = based(st, head, sent).await?;
+    let Sent { req, guard, .. } = sent;
     let mut req = req.clone();
     let mut together = Together {
         author: ctx.principal.user_id.0,
@@ -278,6 +382,7 @@ async fn attempt(
         rebased: false,
         undoes: Vec::new(),
     };
+    let who = together.who();
     let sheet_ops = req.ops.iter().any(CellOp::is_sheet_op);
     if sheet_ops {
         if let Some(index) = req.ops.iter().position(|op| !op.is_sheet_op()) {
@@ -287,12 +392,12 @@ async fn attempt(
             }));
         }
         find_tab(&head.doc, tab)?;
-        rebase(&mut req, tab, tail, &head, &mut together)?;
+        together.moved(rebase(&mut req, tab, tail, head, who)?);
         return routes_cells::apply_sheet_ops(
             st,
             ctx,
             ws_settings,
-            &head,
+            head,
             head.rev,
             guard,
             req,
@@ -304,9 +409,8 @@ async fn attempt(
     // Rights and sources are those of the head, not of what the writer saw.
     let mut forget = BTreeSet::new();
     let ready =
-        routes_cells::ready_ops(st, ctx, &head, tab, &mut req, &mut forget, head.rev, guard)
-            .await?;
-    rebase(&mut req, tab, tail, &head, &mut together)?;
+        routes_cells::ready_ops(st, ctx, head, tab, &mut req, &mut forget, head.rev, guard).await?;
+    together.moved(rebase(&mut req, tab, tail, head, who)?);
     if req.ops.is_empty() {
         let body = unchanged(head.rev, head.version, 0, 0, Vec::new(), together.dropped);
         return Ok(([(ETAG, etag(head.rev))], Json(body)).into_response());
@@ -315,7 +419,7 @@ async fn attempt(
         st,
         ctx,
         ws_settings,
-        &head,
+        head,
         head.rev,
         guard,
         req,
@@ -324,6 +428,7 @@ async fn attempt(
         forget,
         None,
         Some(together),
+        read,
     )
     .await
 }
@@ -363,28 +468,27 @@ fn rebase(
     tab: &str,
     tail: Vec<Entry>,
     head: &Workbook,
-    together: &mut Together,
-) -> SheetsResult<()> {
-    let undo = req.undo && req.base_rev.is_some();
+    who: Undoer,
+) -> SheetsResult<Moved> {
     if tail.is_empty() {
-        return Ok(());
+        return Ok(Moved::default());
     }
     let ops = std::mem::take(&mut req.ops);
-    let done = if undo {
-        together.undoes = vec![tail[0].seq];
+    let mut undoes = Vec::new();
+    let done = if req.undo && req.base_rev.is_some() {
+        undoes = vec![tail[0].seq];
         let names = names_at(&head.doc, &tail[1..]);
-        let who = undo::Undoer {
-            author: together.author,
-            client: together.client,
-        };
         undo::rebase(ops.clone(), tab, tail, &names, who)
     } else {
         let names = names_at(&head.doc, &tail);
         transform::rebase_in(ops.clone(), tab, &tail, &names)
     }
     .map_err(|r| domain(refused(r)))?;
-    together.rebased = done.ops != ops;
-    together.dropped = done.dropped;
+    let moved = done.ops != ops;
     req.ops = done.ops;
-    Ok(())
+    Ok(Moved {
+        dropped: done.dropped,
+        moved,
+        undoes,
+    })
 }

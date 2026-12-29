@@ -28979,24 +28979,6 @@
               }
             }
           },
-          "501": {
-            "description": "`not_implemented`: an `undo` on an old `base_rev` where the workbook is edited together: part of the contract, not built yet; nothing is written",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "examples": {
-                  "not_implemented": {
-                    "value": {
-                      "error": "not implemented yet",
-                      "code": "not_implemented"
-                    }
-                  }
-                }
-              }
-            }
-          },
           "503": {
             "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)",
             "content": {

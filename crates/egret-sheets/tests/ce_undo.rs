@@ -53,10 +53,6 @@ impl Bench {
         }
     }
 
-    async fn rev(&self) -> i64 {
-        revs(&self.f, self.wb).await.0
-    }
-
     /// The typed text of every filled cell of `A1:J300`, by `(r, c)`.
     async fn cells(&self) -> BTreeMap<(u64, u64), String> {
         let (s, v) = self
@@ -79,7 +75,6 @@ impl Bench {
             })
             .collect()
     }
-
 }
 
 async fn set(f: &Fixture, coedit: &str) {
@@ -98,7 +93,6 @@ struct Writer<'a> {
 }
 
 impl Writer<'_> {
-
     fn request(&self, heads: &[(&str, &str)]) -> axum::http::request::Builder {
         let mut req = Request::builder()
             .method("POST")
@@ -149,14 +143,17 @@ impl Writer<'_> {
 impl Writer<'_> {
     /// Takes back the write `of` answered, with the inverse it got.
     async fn undo(&self, of: &Value) -> Value {
-        let (s, v) = self.try_undo(of["rev"].as_i64().unwrap(), &of["inverse"]).await;
+        let (s, v) = self
+            .try_undo(of["rev"].as_i64().unwrap(), &of["inverse"])
+            .await;
         assert_eq!(s, 200, "{v}");
         v
     }
 
     async fn try_undo(&self, of_rev: i64, ops: &Value) -> (u16, Value) {
         let body = json!({ "ops": ops, "base_rev": of_rev, "client": self.client, "undo": true });
-        self.send(&[(WRITE, &Uuid::new_v4().to_string())], body).await
+        self.send(&[(WRITE, &Uuid::new_v4().to_string())], body)
+            .await
     }
 }
 
@@ -188,7 +185,12 @@ fn dropped(v: &Value) -> Vec<(u64, String)> {
         .as_array()
         .into_iter()
         .flatten()
-        .map(|d| (d["cells"].as_u64().unwrap(), d["reason"].as_str().unwrap().into()))
+        .map(|d| {
+            (
+                d["cells"].as_u64().unwrap(),
+                d["reason"].as_str().unwrap().into(),
+            )
+        })
         .collect()
 }
 
@@ -313,7 +315,8 @@ async fn an_undo_of_an_insert_spares_the_row_another_person_typed_in() {
     let b = Bench::new().await;
     let me = b.writer();
     let lan = b.writer_as(&b.f.editor_tok);
-    me.ok(1, json!([put(0, 0, "top"), put(1, 0, "bottom")])).await;
+    me.ok(1, json!([put(0, 0, "top"), put(1, 0, "bottom")]))
+        .await;
     let mine = me.ok(2, json!([lines("insert_rows", 1, 3)])).await;
     lan.ok(3, json!([put(2, 0, "lan")])).await;
 
@@ -355,7 +358,9 @@ async fn an_undo_that_would_paste_over_another_persons_text_is_refused() {
         json!({ "op": "copy", "src": src, "dst": area(3, 0, 3, 0), "mode": "all" }),
         json!({ "op": "fill", "src": area(0, 0, 0, 0), "dst": area(0, 0, 3, 0), "series": false }),
     ] {
-        let (s, v) = me.try_undo(mine["rev"].as_i64().unwrap(), &json!([op])).await;
+        let (s, v) = me
+            .try_undo(mine["rev"].as_i64().unwrap(), &json!([op]))
+            .await;
         assert_eq!(s, 409, "{v}");
         assert_eq!(v["code"], "op_rejected", "{v}");
         assert_eq!(v["details"]["reason"], "changed", "{v}");
@@ -370,8 +375,11 @@ async fn every_cell_op_of_an_undo_leaves_other_peoples_cells() {
     let me = b.writer();
     let lan = b.writer_as(&b.f.editor_tok);
     let mine = me.ok(1, json!([put(9, 9, "z")])).await;
-    lan.ok(2, json!([put(0, 0, "lan"), bold(0, 0), put(1, 1, "lan2"), bold(2, 2)]))
-        .await;
+    lan.ok(
+        2,
+        json!([put(0, 0, "lan"), bold(0, 0), put(1, 1, "lan2"), bold(2, 2)]),
+    )
+    .await;
     let base = mine["rev"].as_i64().unwrap();
     let (at_a1, at_c3) = (b.style(0, 0).await, b.style(2, 2).await);
     assert!(at_a1 != 0 && at_c3 != 0);
@@ -383,7 +391,11 @@ async fn every_cell_op_of_an_undo_leaves_other_peoples_cells() {
     ]);
     let (s, v) = me.try_undo(base, &ops).await;
     assert_eq!(s, 200, "{v}");
-    assert_eq!(dropped(&v), [by_other(2), by_other(1), by_other(1), by_other(1)], "{v}");
+    assert_eq!(
+        dropped(&v),
+        [by_other(2), by_other(1), by_other(1), by_other(1)],
+        "{v}"
+    );
     assert_eq!(
         b.cells().await,
         texts(&[(0, 0, "lan"), (0, 1, "all"), (1, 1, "lan2"), (9, 9, "z")])
@@ -394,7 +406,10 @@ async fn every_cell_op_of_an_undo_leaves_other_peoples_cells() {
     let clear = json!([{ "op": "clear", "range": area(0, 0, 2, 2), "what": "all" }]);
     let (s, v) = me.try_undo(base, &clear).await;
     assert_eq!(s, 200, "{v}");
-    assert_eq!(b.cells().await, texts(&[(0, 0, "lan"), (1, 1, "lan2"), (9, 9, "z")]));
+    assert_eq!(
+        b.cells().await,
+        texts(&[(0, 0, "lan"), (1, 1, "lan2"), (9, 9, "z")])
+    );
     assert_eq!(b.style(0, 0).await, at_a1);
     assert_eq!(b.style(2, 2).await, at_c3);
 }
@@ -506,7 +521,10 @@ async fn undo_reaches_through_an_undone_delete_their_insert_split() {
     let gone = me.ok(2, json!([lines("delete_rows", 4, 2)])).await;
     assert_eq!(b.cells().await, texts(&[(4, 0, "lan")]));
     me.undo(&gone).await;
-    assert_eq!(b.cells().await, texts(&[(4, 0, "x"), (5, 0, "lan"), (6, 0, "y")]));
+    assert_eq!(
+        b.cells().await,
+        texts(&[(4, 0, "x"), (5, 0, "lan"), (6, 0, "y")])
+    );
 
     let v = me.undo(&typed).await;
     assert!(dropped(&v).is_empty(), "{v}");
@@ -592,19 +610,28 @@ async fn an_undo_of_1200_ops_in_three_requests_takes_all_of_them_back() {
     let b = Bench::new().await;
     let me = b.writer();
     let lan = b.writer_as(&b.f.editor_tok);
-    let puts: Vec<Value> = (0..1200).map(|i| put(i / 4, i % 4, "v")).collect();
-    let mine = me.ok(1, json!(puts)).await;
-    lan.ok(2, json!([put(250, 1, "lan")])).await;
+    // 1200 bold cells with a plain one between each: one italic over all of them comes back as
+    // one op per bold cell and more. A write holds 500 ops at most, so the undo is sent in parts.
+    let plain: Vec<Value> = (0..1200).map(|i| bold(i * 2, 0)).collect();
+    for (base, part) in (1..).zip(plain.chunks(400)) {
+        me.ok(base, json!(part)).await;
+    }
+    let italic = json!({ "op": "format", "range": area(0, 0, 2399, 0), "style": { "i": true } });
+    let mine = me.ok(4, json!([italic])).await;
+    lan.ok(5, json!([bold(250, 0)])).await;
 
     let inverse = mine["inverse"].as_array().unwrap();
+    assert!(inverse.len() >= 1200, "{}", inverse.len());
     let mut left = Vec::new();
     for part in inverse.chunks(inverse.len().div_ceil(3)) {
-        let (s, v) = me.try_undo(2, &json!(part)).await;
+        let (s, v) = me
+            .try_undo(mine["rev"].as_i64().unwrap(), &json!(part))
+            .await;
         assert_eq!(s, 200, "{v}");
         left.extend(dropped(&v));
     }
-    assert_eq!(left, [by_other(1)]);
-    assert_eq!(b.cells().await, texts(&[(250, 1, "lan")]));
+    // The other person's cell is left out of both ops that would write it.
+    assert_eq!(left, [by_other(1), by_other(1)]);
 }
 
 #[tokio::test]
@@ -634,7 +661,9 @@ async fn an_undo_of_a_write_the_log_no_longer_has_is_too_old() {
         .await
         .unwrap();
 
-    let (s, v) = me.try_undo(mine["rev"].as_i64().unwrap(), &mine["inverse"]).await;
+    let (s, v) = me
+        .try_undo(mine["rev"].as_i64().unwrap(), &mine["inverse"])
+        .await;
     assert_eq!(s, 409, "{v}");
     assert_eq!(v["code"], "version_too_old", "{v}");
     assert_eq!(b.cells().await, texts(&[(0, 0, "a")]));

@@ -692,11 +692,7 @@ fn lost(dropped: &mut Vec<Dropped>, index: usize, cells: u64, by: Option<Person>
 
 /// Leaves out of `ops` what would write over `held`. The ops apply one after the other, so what is
 /// held moves with their own lines.
-fn keep_others(
-    ops: Vec<CellOp>,
-    default_tab: &str,
-    mut held: Vec<Held>,
-) -> Result<Kept, Rejected> {
+fn keep_others(ops: Vec<CellOp>, default_tab: &str, mut held: Vec<Held>) -> Result<Kept, Rejected> {
     let mut kept = Kept {
         ops: Vec::new(),
         dropped: Vec::new(),
@@ -704,9 +700,7 @@ fn keep_others(
     for (index, op) in ops.into_iter().enumerate() {
         let on = |tab: &Option<String>| tab.clone().unwrap_or_else(|| default_tab.to_string());
         match op {
-            CellOp::Set {
-                ref tab, r, c, ..
-            } => {
+            CellOp::Set { ref tab, r, c, .. } => {
                 let (left, n, by) = free(&held, &on(tab), one(r, c), true, false);
                 lost(&mut kept.dropped, index, n, by);
                 if !left.is_empty() {
@@ -743,8 +737,7 @@ fn keep_others(
                     let mut start = c;
                     for (dc, input) in row.iter().enumerate() {
                         let col = c.saturating_add(dc as u32);
-                        let (left, one_lost, who) =
-                            free(&near, &at, one(line, col), true, false);
+                        let (left, one_lost, who) = free(&near, &at, one(line, col), true, false);
                         if left.is_empty() {
                             (n, by) = (n + one_lost, who);
                             if !run.is_empty() {
@@ -772,8 +765,10 @@ fn keep_others(
                 if n == 0 {
                     kept.ops.push((set(r, c, inputs), index));
                 } else {
-                    kept.ops
-                        .extend(runs.into_iter().map(|(r, c, run)| (set(r, c, vec![run]), index)));
+                    kept.ops.extend(
+                        runs.into_iter()
+                            .map(|(r, c, run)| (set(r, c, vec![run]), index)),
+                    );
                 }
             }
             CellOp::SetAll { tab, range, input } => {
@@ -831,7 +826,8 @@ fn keep_others(
                         for done in &both {
                             left = left.into_iter().flat_map(|r| without(r, done)).collect();
                         }
-                        kept.ops.extend(left.into_iter().map(|r| clear(r, one_kind)));
+                        kept.ops
+                            .extend(left.into_iter().map(|r| clear(r, one_kind)));
                     }
                 }
             }
@@ -850,10 +846,7 @@ fn keep_others(
                 kept.ops.push((op, index));
             }
             CellOp::Copy {
-                ref tab,
-                dst,
-                mode,
-                ..
+                ref tab, dst, mode, ..
             } => {
                 let (text, style) = match mode {
                     CopyMode::All => (true, true),
@@ -867,16 +860,8 @@ fn keep_others(
                 refuse_over(&held, &on(tab), dst, true, true, index)?;
                 kept.ops.push((op, index));
             }
-            CellOp::DeleteRows {
-                ref tab,
-                at,
-                count,
-            }
-            | CellOp::DeleteCols {
-                ref tab,
-                at,
-                count,
-            } => {
+            CellOp::DeleteRows { ref tab, at, count }
+            | CellOp::DeleteCols { ref tab, at, count } => {
                 let axis = if matches!(op, CellOp::DeleteRows { .. }) {
                     LineAxis::Rows
                 } else {
@@ -884,16 +869,8 @@ fn keep_others(
                 };
                 spare(&mut kept, &mut held, &on(tab), tab, axis, at, count, index);
             }
-            CellOp::InsertRows {
-                ref tab,
-                at,
-                count,
-            }
-            | CellOp::InsertCols {
-                ref tab,
-                at,
-                count,
-            } => {
+            CellOp::InsertRows { ref tab, at, count }
+            | CellOp::InsertCols { ref tab, at, count } => {
                 let axis = if matches!(op, CellOp::InsertRows { .. }) {
                     LineAxis::Rows
                 } else {

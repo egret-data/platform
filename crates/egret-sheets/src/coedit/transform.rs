@@ -9,7 +9,9 @@
 //! positions and rewrites formulas, and drops cells a new merge hides.
 //!
 //! Inside a batch, later ops see the earlier ones (C3): after each op the log is carried through
-//! that op, so the next op's positions are read in the same coordinate system. The pair
+//! that op, so the next op's positions are read in the same coordinate system. For line
+//! ops this is a two-way transform: the op moves through a committed step, and the step
+//! moves through the op as it was before that step, so each side stays in its own space. The pair
 //! (line or move op, `Move` on that sheet) is not carried; a batch needing it is refused.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 use crate::coedit::dto::{DropReason, Dropped, LineAxis, OpRejected, RejectReason};
-use crate::coedit::steps::{RenameKind, Step};
+use crate::coedit::steps::{BandAction, LinkAction, RenameKind, Step};
 use crate::collab::dto::Person;
 use crate::collab::places::{self, Place};
 use crate::dto::{
@@ -2648,6 +2650,45 @@ fn transform_op(
     }
 }
 
+/// Text written since the base rev, after a Move step: the source's moved text leaves its old
+/// place, the destination is new text (its author's), and whatever stood there is overwritten.
+fn text_rects_after_move(
+    rects: Vec<(String, CellRange, Option<Person>)>,
+    from: &str,
+    src: &CellRange,
+    to: &str,
+    dst: &CellRange,
+    author: &Option<Person>,
+) -> Vec<(String, CellRange, Option<Person>)> {
+    let mut next = Vec::new();
+    for (t, r, by) in rects {
+        let mut pieces = vec![r];
+        if t == from {
+            let mut after = Vec::new();
+            for p in pieces {
+                if let Some(i) = intersect(&p, src) {
+                    after.extend(subtract_rect(p, &i));
+                } else {
+                    after.push(p);
+                }
+            }
+            pieces = after;
+        }
+        if t == to {
+            let mut after = Vec::new();
+            for p in pieces {
+                after.extend(subtract_rect(p, dst));
+            }
+            pieces = after;
+        }
+        for p in pieces {
+            next.push((t.clone(), p, by.clone()));
+        }
+    }
+    next.push((to.to_string(), *dst, author.clone()));
+    next
+}
+
 // ── merge and unmerge ───────────────────────────────────────────────────────
 
 fn transform_merge(index: usize, op: &CellOp, log: &[Entry]) -> Result<Rebased, Rejected> {
@@ -2810,26 +2851,8 @@ fn transform_merge(index: usize, op: &CellOp, log: &[Entry]) -> Result<Rebased, 
                         r1: dst.r + (src.r1 - src.r0),
                         c1: dst.c + (src.c1 - src.c0),
                     };
-                    let mut next = Vec::new();
-                    for (t, r, by) in text_rects {
-                        if t == *from {
-                            if let Some(i) = intersect(&r, src) {
-                                for stay in subtract_rect(r, &i) {
-                                    next.push((t.clone(), stay, by.clone()));
-                                }
-                                next.push((to.clone(), mapped_rect(&i, src, dst), by));
-                            } else {
-                                next.push((t, r, by));
-                            }
-                        } else if t == *to {
-                            for stay in subtract_rect(r, &dst_rect) {
-                                next.push((t.clone(), stay, by.clone()));
-                            }
-                        } else {
-                            next.push((t, r, by));
-                        }
-                    }
-                    text_rects = next;
+                    text_rects =
+                        text_rects_after_move(text_rects, from, src, to, &dst_rect, &author);
                 }
                 Step::Merged {
                     tab: st,
@@ -4041,26 +4064,14 @@ impl Replay {
                             r1: dst.r + (src.r1 - src.r0),
                             c1: dst.c + (src.c1 - src.c0),
                         };
-                        let mut next = Vec::new();
-                        for (t, rect, by) in r.text_rects.drain(..) {
-                            if t == *from {
-                                if let Some(i) = intersect(&rect, src) {
-                                    for stay in subtract_rect(rect, &i) {
-                                        next.push((t.clone(), stay, by.clone()));
-                                    }
-                                    next.push((to.clone(), mapped_rect(&i, src, dst), by));
-                                } else {
-                                    next.push((t, rect, by));
-                                }
-                            } else if t == *to {
-                                for stay in subtract_rect(rect, &dst_rect) {
-                                    next.push((t.clone(), stay, by.clone()));
-                                }
-                            } else {
-                                next.push((t, rect, by));
-                            }
-                        }
-                        r.text_rects = next;
+                        r.text_rects = text_rects_after_move(
+                            std::mem::take(&mut r.text_rects),
+                            from,
+                            src,
+                            to,
+                            &dst_rect,
+                            &author,
+                        );
                         for l in r.links.values_mut() {
                             if !l.alive {
                                 continue;
@@ -5285,19 +5296,132 @@ fn op_tabs(op: &CellOp, default_tab: &str) -> Vec<String> {
     }
 }
 
+/// One insert or delete of `n` lines at `at`, on the tab and axis of the batch op.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Line {
+    insert: bool,
+    at: u32,
+    n: u32,
+}
+
+/// `x`, made on the same lines as `y`, as it reads after `y`: none when `y` deleted all it
+/// deletes, two when `y` inserted inside them (higher first, so one is applied after the other).
+/// `x_first` says whose lines come first when both insert at one place.
+fn after(x: Line, y: Line, x_first: bool) -> [Option<Line>; 2] {
+    let y_end = y.at.saturating_add(y.n);
+    let moved = |at| Some(Line { at, ..x });
+    if x.insert {
+        let at = if y.insert {
+            if y.at < x.at || (y.at == x.at && !x_first) {
+                x.at.saturating_add(y.n)
+            } else {
+                x.at
+            }
+        } else if x.at < y.at {
+            x.at
+        } else if x.at <= y_end {
+            y.at
+        } else {
+            x.at - y.n
+        };
+        return [moved(at), None];
+    }
+    let end = x.at.saturating_add(x.n);
+    if y.insert {
+        return if y.at <= x.at {
+            [moved(x.at.saturating_add(y.n)), None]
+        } else if y.at >= end {
+            [Some(x), None]
+        } else {
+            let high = Line {
+                at: y_end,
+                n: end - y.at,
+                ..x
+            };
+            let low = Line {
+                n: y.at - x.at,
+                ..x
+            };
+            [Some(high), Some(low)]
+        };
+    }
+    let before = y_end.min(x.at).saturating_sub(y.at);
+    let both = end.min(y_end).saturating_sub(x.at.max(y.at));
+    let left = x.n - both;
+    let at = x.at - before;
+    [(left > 0).then_some(Line { at, n: left, ..x }), None]
+}
+
+/// Two runs of line edits made on the same lines, each applied in order: `ops` as they read
+/// after `steps`, and `steps` as they read after `ops`. Where both insert at one place, the
+/// lines of `steps`, the committed ones, come first.
+fn cross(ops: &[Line], steps: &[Line]) -> (Vec<Line>, Vec<Line>) {
+    match (ops, steps) {
+        ([], _) => (Vec::new(), steps.to_vec()),
+        (_, []) => (ops.to_vec(), Vec::new()),
+        ([op], [step]) => (
+            after(*op, *step, false).into_iter().flatten().collect(),
+            after(*step, *op, true).into_iter().flatten().collect(),
+        ),
+        ([first, rest @ ..], _) if !rest.is_empty() => {
+            let (mut done, steps) = cross(&[*first], steps);
+            let (more, steps) = cross(rest, &steps);
+            done.extend(more);
+            (done, steps)
+        }
+        (_, [first, rest @ ..]) => {
+            let (ops, mut done) = cross(ops, &[*first]);
+            let (ops, more) = cross(&ops, rest);
+            done.extend(more);
+            (ops, done)
+        }
+    }
+}
+
+/// The batch op that changes what later ops of the batch name by position.
+enum Carried {
+    Lines {
+        tab: String,
+        axis: Axis,
+        /// The op as it reads at the step the walk has reached.
+        now: Vec<Line>,
+    },
+    Move(Paste),
+}
+
 /// Carry the log in place through an earlier line or move op of the batch, so the next op reads
-/// its positions in the same coordinate system. No step is copied when the op does not change it.
+/// its positions in the same coordinate system. The op and each step are moved past each other:
+/// the step through the op as it reads there, and the op through the step before the next one.
 fn carry_log_in_place(
     log: &mut [Entry],
     index: usize,
     op: &CellOp,
     default_tab: &str,
 ) -> Result<(), Rejected> {
-    let line = line_op_tab(op).is_some();
     let is_move = matches!(op, CellOp::Move { .. });
-    if !line && !is_move {
+    let mut carried = if let Some((tab, axis, insert)) = line_op_tab(op) {
+        let (CellOp::InsertRows { at, count, .. }
+        | CellOp::DeleteRows { at, count, .. }
+        | CellOp::InsertCols { at, count, .. }
+        | CellOp::DeleteCols { at, count, .. }) = op
+        else {
+            return Ok(());
+        };
+        let line = Line {
+            insert,
+            at: *at,
+            n: *count,
+        };
+        Carried::Lines {
+            tab: tab.to_string(),
+            axis,
+            now: vec![line],
+        }
+    } else if is_move {
+        Carried::Move(paste_state(op))
+    } else {
         return Ok(());
-    }
+    };
     let tabs = op_tabs(op, default_tab);
     for entry in log.iter() {
         for step in &entry.steps {
@@ -5319,197 +5443,140 @@ fn carry_log_in_place(
             }
         }
     }
-    if line {
-        for entry in log.iter_mut() {
-            carry_line_steps_in_place(&mut entry.steps, op);
-        }
-        return Ok(());
-    }
     for entry in log.iter_mut() {
-        let old = std::mem::take(&mut entry.steps);
-        let mut steps = Vec::with_capacity(old.len());
-        for step in old {
-            if is_move {
-                steps.extend(carry_move_step(step, op, default_tab));
-            } else {
-                steps.push(step);
+        let author = entry.author.clone();
+        match &mut carried {
+            Carried::Lines { tab, axis, now } => {
+                carry_lines(&mut entry.steps, tab, *axis, now);
+            }
+            Carried::Move(paste) => {
+                let old = std::mem::take(&mut entry.steps);
+                for step in old {
+                    if let Step::Insert { axis, .. } | Step::Delete { axis, .. } = &step {
+                        let axis = axis_of(*axis);
+                        let dst_tab = paste.tab().to_string();
+                        if let Paste::Move {
+                            src_tab, src, dst, ..
+                        } = paste
+                        {
+                            let by = author.as_ref();
+                            line_on_paste_range(src, src_tab, axis, &step, false, index, by)?;
+                            line_on_paste_range(dst, &dst_tab, axis, &step, true, index, by)?;
+                        }
+                        entry.steps.push(step);
+                        continue;
+                    }
+                    entry
+                        .steps
+                        .extend(carry_move_step(step, &paste.to_op(), default_tab));
+                }
             }
         }
-        entry.steps = steps;
     }
     Ok(())
 }
 
-/// Carry a log's steps through an earlier line op, mutating single steps in place so the common
-/// path allocates nothing.
-fn carry_line_steps_in_place(steps: &mut Vec<Step>, op: &CellOp) {
-    let Some((otab, oaxis, x_insert)) = line_op_tab(op) else {
-        return;
-    };
-    let (xat, xcount) = match op {
-        CellOp::InsertRows { at, count, .. }
-        | CellOp::DeleteRows { at, count, .. }
-        | CellOp::InsertCols { at, count, .. }
-        | CellOp::DeleteCols { at, count, .. } => (*at, *count),
-        _ => return,
-    };
+/// Carry one entry's steps through the line op `now`, which follows them.
+fn carry_lines(steps: &mut Vec<Step>, tab: &str, axis: Axis, now: &mut Vec<Line>) {
     let mut i = 0;
-    while i < steps.len() {
-        let line_here = matches!(
-            &steps[i],
-            Step::Insert { tab, axis, .. } | Step::Delete { tab, axis, .. }
-                if tab.as_str() == otab && axis_of(*axis) == oaxis
-        );
-        if line_here {
-            match &mut steps[i] {
-                Step::Insert { at, count, .. } => {
-                    let nat = if x_insert {
-                        if xat <= *at {
-                            *at + xcount
-                        } else {
-                            *at
+    while i < steps.len() && !now.is_empty() {
+        let line = match &steps[i] {
+            Step::Insert {
+                tab: t,
+                axis: a,
+                at,
+                count,
+            } if t.as_str() == tab && axis_of(*a) == axis => Some((true, *a, *at, *count)),
+            Step::Delete {
+                tab: t,
+                axis: a,
+                at,
+                count,
+            } if t.as_str() == tab && axis_of(*a) == axis => Some((false, *a, *at, *count)),
+            _ => None,
+        };
+        let new: Vec<Step> = if let Some((insert, line_axis, at, n)) = line {
+            let (ops, moved) = cross(now, &[Line { insert, at, n }]);
+            *now = ops;
+            moved
+                .into_iter()
+                .map(|l| {
+                    let (tab, axis) = (tab.to_string(), line_axis);
+                    if l.insert {
+                        Step::Insert {
+                            tab,
+                            axis,
+                            at: l.at,
+                            count: l.n,
                         }
                     } else {
-                        let end = xat + xcount;
-                        if *at < xat {
-                            *at
-                        } else if *at <= end {
-                            xat
-                        } else {
-                            *at - xcount
+                        Step::Delete {
+                            tab,
+                            axis,
+                            at: l.at,
+                            count: l.n,
                         }
-                    };
-                    *at = nat;
-                    let _ = count;
-                }
-                Step::Delete {
-                    tab,
-                    axis,
-                    at,
-                    count,
-                } => {
-                    let mut next = vec![(*at, *count)];
-                    if x_insert {
-                        let mut out = Vec::new();
-                        for (a, c) in next {
-                            let end = a + c;
-                            if xat <= a {
-                                out.push((a + xcount, c));
-                            } else if xat >= end {
-                                out.push((a, c));
-                            } else {
-                                out.push((a, xat - a));
-                                out.push((xat + xcount, end - xat));
-                            }
-                        }
-                        next = out;
-                    } else {
-                        transform_delete_ranges(
-                            &mut next,
-                            &Step::Delete {
-                                tab: otab.to_string(),
-                                axis: *axis,
-                                at: xat,
-                                count: xcount,
-                            },
-                            otab,
-                            oaxis,
-                        );
                     }
-                    next.sort_by_key(|r| std::cmp::Reverse(r.0));
-                    if next.len() == 1 {
-                        *at = next[0].0;
-                        *count = next[0].1;
-                    } else if next.is_empty() {
-                        steps.remove(i);
-                        continue;
-                    } else {
-                        let extra: Vec<Step> = next[1..]
-                            .iter()
-                            .map(|&(a, c)| Step::Delete {
-                                tab: tab.clone(),
-                                axis: *axis,
-                                at: a,
-                                count: c,
-                            })
-                            .collect();
-                        *at = next[0].0;
-                        *count = next[0].1;
-                        steps.splice(i + 1..i + 1, extra);
-                    }
-                }
-                _ => unreachable!(),
-            }
-            i += 1;
-            continue;
-        }
-        let other_here = matches!(
-            &steps[i],
-            Step::Cells { tab, .. }
-                | Step::Merged { tab, .. }
-                | Step::Unmerged { tab, .. }
-                | Step::Layout { tab, .. }
-                if tab.as_str() == otab
-        );
-        if other_here {
-            let old = std::mem::replace(&mut steps[i], Step::Reset);
-            let new = carry_line_step(old, op);
-            if new.len() == 1 {
-                let only = new.into_iter().next().unwrap();
-                steps[i] = only;
-                i += 1;
-            } else if new.is_empty() {
-                steps.remove(i);
-            } else {
-                let n = new.len();
-                steps.splice(i..=i, new);
-                i += n;
-            }
+                })
+                .collect()
         } else {
-            i += 1;
-        }
+            let mut list = vec![std::mem::replace(&mut steps[i], Step::Reset)];
+            for l in now.iter() {
+                list = list
+                    .into_iter()
+                    .flat_map(|step| carry_step(step, tab, axis, *l))
+                    .collect();
+            }
+            list
+        };
+        let n = new.len();
+        steps.splice(i..=i, new);
+        i += n;
     }
 }
 
-fn carry_line_step(step: Step, op: &CellOp) -> Vec<Step> {
-    let Some((otab, oaxis, insert)) = line_op_tab(op) else {
-        return vec![step];
+/// A step that names places, after the line edit `line` of `otab`.
+fn carry_step(step: Step, otab: &str, oaxis: Axis, line: Line) -> Option<Step> {
+    let Line {
+        insert,
+        at,
+        n: count,
+    } = line;
+    let follow_range =
+        |r: &CellRange| crate::sheet::merges::shift_range(r, oaxis, at, count, insert);
+    let follow_anchor = |anchor: &mut Anchor| {
+        let line = match oaxis {
+            Axis::Rows => &mut anchor.r,
+            Axis::Cols => &mut anchor.c,
+        };
+        *line = crate::sheet::objects::floating_line(oaxis, *line, at, count, insert);
     };
-    let (at, count) = match op {
-        CellOp::InsertRows { at, count, .. }
-        | CellOp::DeleteRows { at, count, .. }
-        | CellOp::InsertCols { at, count, .. }
-        | CellOp::DeleteCols { at, count, .. } => (*at, *count),
-        _ => return vec![step],
-    };
-    match step {
+    let step = match step {
         Step::Cells {
             tab,
             ranges,
             what,
             cleared,
         } if tab.as_str() == otab => {
-            let mut out_ranges = Vec::new();
-            if insert {
-                for rect in ranges {
-                    let (rs, _) = ins_rect(rect, oaxis, at, count, axis_max(oaxis));
-                    out_ranges.extend(rs);
-                }
+            let ranges: Vec<CellRange> = if insert {
+                ranges
+                    .into_iter()
+                    .flat_map(|r| ins_rect(r, oaxis, at, count, axis_max(oaxis)).0)
+                    .collect()
             } else {
-                for rect in ranges {
-                    let (r, _) = del_rect(rect, oaxis, at, count);
-                    out_ranges.extend(r);
-                }
+                ranges
+                    .into_iter()
+                    .filter_map(|r| del_rect(r, oaxis, at, count).0)
+                    .collect()
+            };
+            if ranges.is_empty() {
+                return None;
             }
-            if out_ranges.is_empty() {
-                Vec::new()
-            } else {
-                vec![Step::Cells {
-                    tab,
-                    ranges: out_ranges,
-                    what,
-                    cleared,
-                }]
+            Step::Cells {
+                tab,
+                ranges,
+                what,
+                cleared,
             }
         }
         Step::Merged {
@@ -5524,32 +5591,32 @@ fn carry_line_step(step: Step, op: &CellOp) -> Vec<Step> {
                     del_rect(r, oaxis, at, count).0.filter(|n| area_of(n) > 1)
                 }
             };
-            let added: Vec<CellRange> = added.iter().filter_map(|r| follow(*r)).collect();
-            let removed: Vec<CellRange> = removed.iter().filter_map(|r| follow(*r)).collect();
+            let added: Vec<CellRange> = added.into_iter().filter_map(follow).collect();
+            let removed: Vec<CellRange> = removed.into_iter().filter_map(follow).collect();
             if added.is_empty() && removed.is_empty() {
-                Vec::new()
-            } else {
-                vec![Step::Merged {
-                    tab,
-                    added,
-                    removed,
-                }]
+                return None;
+            }
+            Step::Merged {
+                tab,
+                added,
+                removed,
             }
         }
         Step::Unmerged { tab, ranges } if tab.as_str() == otab => {
-            let mut next = Vec::new();
-            for r in ranges {
-                if insert {
-                    next.push(grow_rect_insert(r, oaxis, at, count));
-                } else if let (Some(n), _) = del_rect(r, oaxis, at, count) {
-                    next.push(n);
-                }
+            let ranges: Vec<CellRange> = ranges
+                .into_iter()
+                .filter_map(|r| {
+                    if insert {
+                        Some(grow_rect_insert(r, oaxis, at, count))
+                    } else {
+                        del_rect(r, oaxis, at, count).0
+                    }
+                })
+                .collect();
+            if ranges.is_empty() {
+                return None;
             }
-            if next.is_empty() {
-                Vec::new()
-            } else {
-                vec![Step::Unmerged { tab, ranges: next }]
-            }
+            Step::Unmerged { tab, ranges }
         }
         Step::Layout {
             tab,
@@ -5558,36 +5625,134 @@ fn carry_line_step(step: Step, op: &CellOp) -> Vec<Step> {
             frozen,
         } if tab.as_str() == otab => {
             let shift_keys = |keys: &[u32]| -> Vec<u32> {
-                let mut out = Vec::new();
-                for &k in keys {
-                    if insert {
-                        out.push(if k >= at { k + count } else { k });
-                    } else if k >= at && k < at + count {
-                    } else if k >= at + count {
-                        out.push(k - count);
-                    } else {
-                        out.push(k);
-                    }
-                }
-                out
+                keys.iter()
+                    .filter_map(|&k| {
+                        if insert {
+                            Some(if k >= at { k + count } else { k })
+                        } else if k >= at && k < at + count {
+                            None
+                        } else if k >= at + count {
+                            Some(k - count)
+                        } else {
+                            Some(k)
+                        }
+                    })
+                    .collect()
             };
-            let (nrows, ncols) = match oaxis {
+            let (rows, cols) = match oaxis {
                 Axis::Rows => (shift_keys(&rows), cols),
                 Axis::Cols => (rows, shift_keys(&cols)),
             };
-            if nrows.is_empty() && ncols.is_empty() && frozen.is_none() {
-                Vec::new()
-            } else {
-                vec![Step::Layout {
-                    tab,
-                    rows: nrows,
-                    cols: ncols,
-                    frozen,
-                }]
+            if rows.is_empty() && cols.is_empty() && frozen.is_none() {
+                return None;
+            }
+            Step::Layout {
+                tab,
+                rows,
+                cols,
+                frozen,
             }
         }
-        other => vec![other],
-    }
+        Step::Band {
+            tab,
+            id,
+            action,
+            range,
+        } if tab.as_str() == otab => {
+            // Colours whose every line went are gone, whatever the step did to them.
+            let (action, range) = match follow_range(&range) {
+                Some(range) => (action, range),
+                None => (BandAction::Delete, range),
+            };
+            Step::Band {
+                tab,
+                id,
+                action,
+                range,
+            }
+        }
+        Step::Link {
+            tab,
+            id,
+            object,
+            range,
+            header,
+            action,
+        } if tab.as_str() == otab => {
+            let (action, range) = match follow_range(&range) {
+                Some(range) => (action, range),
+                None => (LinkAction::Removed, range),
+            };
+            Step::Link {
+                tab,
+                id,
+                object,
+                range,
+                header,
+                action,
+            }
+        }
+        Step::Object {
+            tab,
+            id,
+            kind,
+            action,
+            from_tab,
+            mut from,
+            mut to,
+            index,
+            key,
+            size,
+        } => {
+            if from_tab.as_deref().unwrap_or(&tab) == otab {
+                if let Some(anchor) = from.as_mut() {
+                    follow_anchor(anchor);
+                }
+            }
+            if tab.as_str() == otab {
+                if let Some(anchor) = to.as_mut() {
+                    follow_anchor(anchor);
+                }
+            }
+            Step::Object {
+                tab,
+                id,
+                kind,
+                action,
+                from_tab,
+                from,
+                to,
+                index,
+                key,
+                size,
+            }
+        }
+        Step::Tab {
+            deleted,
+            inserted,
+            restored,
+            moved,
+            mut chart_own,
+            mut chart_back,
+        } => {
+            if let Some(own) = chart_own.as_mut().filter(|c| c.from_tab == otab) {
+                follow_anchor(&mut own.anchor);
+            }
+            if let Some(back) = chart_back.as_mut().filter(|c| c.tab == otab) {
+                follow_anchor(&mut back.anchor);
+            }
+            Step::Tab {
+                deleted,
+                inserted,
+                restored,
+                moved,
+                chart_own,
+                chart_back,
+            }
+        }
+        other => other,
+    };
+    Some(step)
 }
 
 fn carry_move_step(step: Step, op: &CellOp, default_tab: &str) -> Vec<Step> {
@@ -5681,5 +5846,127 @@ fn carry_move_step(step: Step, op: &CellOp, default_tab: &str) -> Vec<Step> {
             .map(|(tab, ranges)| Step::Unmerged { tab, ranges })
             .collect(),
         other => vec![other],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coedit::steps::{CellChange, ObjectAction, ObjectKind};
+
+    fn rect(r0: u32, r1: u32) -> CellRange {
+        CellRange {
+            r0,
+            c0: 0,
+            r1,
+            c1: 0,
+        }
+    }
+
+    fn link(range: CellRange, action: LinkAction) -> Step {
+        Step::Link {
+            tab: "s1".into(),
+            id: "x1".into(),
+            object: "t1".into(),
+            range,
+            header: true,
+            action,
+        }
+    }
+
+    fn band(range: CellRange, action: BandAction) -> Step {
+        Step::Band {
+            tab: "s1".into(),
+            id: "b1".into(),
+            action,
+            range,
+        }
+    }
+
+    fn moved_object(from: u32, to: u32) -> Step {
+        Step::Object {
+            tab: "s1".into(),
+            id: "o1".into(),
+            kind: ObjectKind::Chart,
+            action: ObjectAction::Moved,
+            from_tab: None,
+            from: Some(Anchor { r: from, c: 0 }),
+            to: Some(Anchor { r: to, c: 0 }),
+            index: None,
+            key: None,
+            size: None,
+        }
+    }
+
+    fn carried(steps: Vec<Step>, op: serde_json::Value) -> Vec<Step> {
+        let mut log = vec![Entry::new(1, None, steps)];
+        let op: CellOp = serde_json::from_value(op).unwrap();
+        carry_log_in_place(&mut log, 0, &op, "s1").unwrap();
+        log.remove(0).steps
+    }
+
+    /// Everything a later op of the batch reads by place follows an earlier line op of it.
+    #[test]
+    fn links_colours_and_anchors_follow_a_line_op_of_the_batch() {
+        let insert = serde_json::json!({ "op": "insert_rows", "tab": "s1", "at": 0, "count": 2 });
+        let got = carried(
+            vec![
+                link(rect(3, 4), LinkAction::Added),
+                band(rect(3, 4), BandAction::Set),
+                moved_object(3, 5),
+            ],
+            insert,
+        );
+        assert_eq!(
+            got,
+            [
+                link(rect(5, 6), LinkAction::Added),
+                band(rect(5, 6), BandAction::Set),
+                moved_object(5, 7),
+            ]
+        );
+    }
+
+    /// What the batch's own delete takes away entirely is gone for its later ops.
+    #[test]
+    fn a_link_or_colours_the_batch_deletes_are_gone() {
+        let delete = serde_json::json!({ "op": "delete_rows", "tab": "s1", "at": 3, "count": 2 });
+        let got = carried(
+            vec![
+                link(rect(3, 4), LinkAction::Added),
+                band(rect(3, 4), BandAction::Set),
+            ],
+            delete,
+        );
+        assert_eq!(
+            got,
+            [
+                link(rect(3, 4), LinkAction::Removed),
+                band(rect(3, 4), BandAction::Delete),
+            ]
+        );
+    }
+
+    /// The batch's cut is where the committed insert put it when a later step is read through it.
+    #[test]
+    fn a_cut_of_the_batch_follows_the_committed_lines_above_it() {
+        let cells = |r| Step::Cells {
+            tab: "s1".into(),
+            ranges: vec![rect(r, r)],
+            what: Some(CellChange::Text),
+            cleared: false,
+        };
+        let insert = Step::Insert {
+            tab: "s1".into(),
+            axis: LineAxis::Rows,
+            at: 0,
+            count: 3,
+        };
+        // Row 2 as the writer saw it is row 5 after the insert, and goes to row 23.
+        let cut = serde_json::json!({ "op": "move", "tab": "s1",
+            "src": { "tab": "s1", "range": { "r0": 2, "c0": 0, "r1": 2, "c1": 0 } },
+            "dst": { "r": 20, "c": 0 } });
+        let got = carried(vec![insert.clone(), cells(5)], cut);
+        assert_eq!(got, [insert, cells(23)]);
     }
 }

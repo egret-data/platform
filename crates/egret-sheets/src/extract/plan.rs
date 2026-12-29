@@ -233,7 +233,7 @@ fn range_at(at: (u32, u32), rows: u64, columns: usize) -> Option<CellRange> {
 }
 
 /// The cells of one extract, relative to its top-left cell.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Extracted {
     pub cells: Vec<(u32, u32, Input)>,
     pub range: CellRange,
@@ -261,6 +261,24 @@ async fn may_copy_out(
     if !settings.paste_allowed() {
         return Err(domain(SheetsHttpError::Extract(ExtractRefused::Blocked)));
     }
+    Ok(())
+}
+
+/// The checks that cost no read of the source, again: the caller may still copy data out, and may
+/// still read what `object` shows.
+pub(crate) async fn still_allowed(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    object: &str,
+    settings: &SheetsSettings,
+) -> SheetsResult<()> {
+    may_copy_out(st, ctx, settings).await?;
+    let found = resolve_source(&wb.doc, object)
+        .ok_or_else(|| domain(SheetsHttpError::Extract(ExtractRefused::SourceGone)))?;
+    source::resolve(&st.db, &*st.pdp, ctx, data_source(&found.to_data_tab())?)
+        .await
+        .map_err(source_error)?;
     Ok(())
 }
 

@@ -936,6 +936,7 @@ pub(crate) async fn apply_ops(
         forget,
         place,
         None,
+        None,
     )
     .await
 }
@@ -1012,6 +1013,7 @@ pub(crate) async fn write_cells(
     forget: BTreeSet<String>,
     place: Option<Arc<Place>>,
     together: Option<Together>,
+    read: Option<routes_extract::Prepared>,
 ) -> SheetsResult<Response> {
     let Ready {
         pins,
@@ -1029,11 +1031,15 @@ pub(crate) async fn write_cells(
             return Err(domain(SheetsHttpError::PasteBlocked { index }));
         }
     }
-    let extract = match req.ops.first().filter(|op| op.reads_source()) {
-        Some(op) => {
+    let extract = match (req.ops.first().filter(|op| op.reads_source()), read) {
+        (Some(_), Some(read)) => {
+            read.still_allowed(st, ctx, wb, ws_settings).await?;
+            Some(read)
+        }
+        (Some(op), None) => {
             Some(routes_extract::prepare(st, ctx, wb, path_tab, op, guard, ws_settings).await?)
         }
-        None => None,
+        (None, _) => None,
     };
     let limits = st.sheets.limits;
     let max_filled_cells = limits.max_filled_cells.min(ws_settings.max_cells);
