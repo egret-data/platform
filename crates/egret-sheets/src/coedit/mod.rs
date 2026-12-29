@@ -13,7 +13,7 @@ pub mod routes;
 pub mod steps;
 pub mod sweep;
 pub mod transform;
-pub(crate) mod undo;
+pub mod undo;
 
 use egret_core::ids::WorkspaceId;
 

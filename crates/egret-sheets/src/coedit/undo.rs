@@ -147,14 +147,13 @@ fn cancel(log: &mut [Entry], parts: &[usize]) {
     pairs.sort_by_key(|(d, u)| u.last().map_or(0, |last| last - d));
     for (d, undone_by) in pairs {
         cancel_deletes(log, d, &undone_by);
-        // What the two changed, the second put back.
+        // What the two changed, the second put back: a cut among it too, so nothing follows it.
         for i in std::iter::once(d).chain(undone_by) {
             log[i].steps.retain(|s| {
                 matches!(
                     s,
                     Step::Insert { .. }
                         | Step::Delete { .. }
-                        | Step::Move { .. }
                         | Step::Renamed { .. }
                         | Step::Tab { .. }
                         | Step::Reset
@@ -474,6 +473,10 @@ struct Held {
     range: CellRange,
     text: bool,
     by: Option<Person>,
+    /// The cut that pasted over this place, counted from the start of the log: an op aimed here
+    /// was aimed at what was there before it, so on the way back the block does not leave with
+    /// that cut.
+    pasted: Option<usize>,
 }
 
 /// Where `held` is after `step`.
@@ -539,12 +542,28 @@ fn moved(h: Held, from: &str, src: &CellRange, to: &str, dst: CellAddr) -> Vec<H
     out
 }
 
+/// The part of a cut's landing that was not part of the cut block: what stood there is gone.
+fn pasted_over(from: &str, src: &CellRange, to: &str, dst: CellAddr) -> Vec<CellRange> {
+    let landing = CellRange {
+        r0: dst.r,
+        c0: dst.c,
+        r1: dst.r + (src.r1 - src.r0),
+        c1: dst.c + (src.c1 - src.c0),
+    };
+    if from == to {
+        without(landing, src)
+    } else {
+        vec![landing]
+    }
+}
+
 /// What others changed and the writer has not changed since, in the places the sheet had at the
 /// base of the log.
 /// `None` when that is more than [`MOST_LOOKS`] of work.
 fn protected(log: &[Entry], who: Undoer) -> Option<Vec<Held>> {
     let mut held: Vec<Held> = Vec::new();
     let mut looks = 0usize;
+    let mut cuts = 0usize;
     for entry in log {
         for step in &entry.steps {
             let Step::Cells {
@@ -552,6 +571,20 @@ fn protected(log: &[Entry], who: Undoer) -> Option<Vec<Held>> {
             } = step
             else {
                 held = follow(held, step);
+                if let Step::Move { from, src, to, dst } = step {
+                    if !who.wrote(entry) {
+                        for range in pasted_over(from, src, to, *dst) {
+                            held.extend([true, false].map(|text| Held {
+                                tab: to.clone(),
+                                range,
+                                text,
+                                by: entry.author.clone(),
+                                pasted: Some(cuts),
+                            }));
+                        }
+                    }
+                    cuts += 1;
+                }
                 continue;
             };
             // A formula that only followed someone's lines is still its writer's.
@@ -590,6 +623,7 @@ fn protected(log: &[Entry], who: Undoer) -> Option<Vec<Held>> {
                             range: *cut,
                             text,
                             by: entry.author.clone(),
+                            pasted: None,
                         });
                     }
                 }
@@ -641,7 +675,13 @@ fn protected(log: &[Entry], who: Undoer) -> Option<Vec<Held>> {
         if looks > MOST_LOOKS {
             return None;
         }
+        let mut stay = Vec::new();
+        if matches!(back, Step::Move { .. }) {
+            cuts -= 1;
+            (stay, held) = held.into_iter().partition(|h| h.pasted == Some(cuts));
+        }
         held = follow(held, &back);
+        held.extend(stay);
     }
     Some(held)
 }
