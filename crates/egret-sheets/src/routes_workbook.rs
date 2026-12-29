@@ -1566,6 +1566,8 @@ pub(crate) async fn update_workbook(
             current_rev,
             applied,
         })),
+        store::UpdateOutcome::CoeditOff => Err(domain(SheetsHttpError::CoeditOff)),
+        store::UpdateOutcome::CoeditFull => Err(domain(SheetsHttpError::CoeditFull)),
         store::UpdateOutcome::Locked(row) => Err(lease_refused(&st, &ctx, id, row, false).await),
         store::UpdateOutcome::Lost(row) => Err(lease_refused(&st, &ctx, id, row, true).await),
         store::UpdateOutcome::SheetTooLarge { limit, would } => {

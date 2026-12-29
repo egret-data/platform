@@ -212,11 +212,11 @@ fn the_openapi_fragment_has_the_contract() {
         );
     }
     let post = &api["paths"]["/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/cells"]["post"]["responses"];
-    // The eight sheet ops are built; the only 501 left is `base_rev` until T7, and no op
-    // schema names `not_implemented` any more.
+    // The eight sheet ops are built; the only 501 left is an edit of an old `base_rev` that
+    // cannot be moved yet, and no op schema names `not_implemented` any more.
     assert_eq!(
         post["501"]["description"],
-        "`not_implemented`: `base_rev` where the workbook is edited together: part of the contract, not built yet",
+        "`not_implemented`: where the workbook is edited together, an op that cannot yet be moved past what others changed since `base_rev`, or an `undo` on an old `base_rev`; nothing is written",
         "the 501 names base_rev only"
     );
     let ops = schemas["CellOp"].to_string();

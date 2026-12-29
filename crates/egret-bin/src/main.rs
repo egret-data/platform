@@ -4073,6 +4073,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     }
     // Expired import uploads: their objects and rows go every 5 minutes.
     if let Some(api) = &sheets_api {
+        egret_sheets::coedit::sweep::spawn_sweeper(db.clone());
         egret_sheets::import::store::spawn_sweeper(db.clone(), api.sheets.imports.clone());
     }
     if let Some(api) = &sheets_api {
