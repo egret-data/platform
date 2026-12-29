@@ -189,23 +189,25 @@ export default function DeployPage() {
                           {canDeploy ? (
                             <TableCell className="whitespace-nowrap">
                               <div className="flex justify-end gap-1">
-                                {e.wap?.enabled && e.release_id ? (
+                                {e.has_redeploy_schedule || (e.wap?.enabled && e.release_id) ? (
                                   <span className="flex items-center gap-0.5">
-                                    <Button
-                                      variant="ghost"
-                                      size="sm"
-                                      className="shrink-0"
-                                      disabled={e.viewer_can?.request === false}
-                                      title={
-                                        e.viewer_can?.request === false
-                                          ? `You are not on the access list of ${e.name} for requesting deployments.`
-                                          : `Run ${releaseLabel(releases, e.release_id)} again through the audit`
-                                      }
-                                      aria-label={`Run the current release again in ${e.name}`}
-                                      onClick={() => setRedeploying(e)}
-                                    >
-                                      <RefreshCw className="mr-1 h-4 w-4" /> Run again
-                                    </Button>
+                                    {e.wap?.enabled && e.release_id ? (
+                                      <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        className="shrink-0"
+                                        disabled={e.viewer_can?.request === false}
+                                        title={
+                                          e.viewer_can?.request === false
+                                            ? `You are not on the access list of ${e.name} for requesting deployments.`
+                                            : `Run ${releaseLabel(releases, e.release_id)} again through the audit`
+                                        }
+                                        aria-label={`Run the current release again in ${e.name}`}
+                                        onClick={() => setRedeploying(e)}
+                                      >
+                                        <RefreshCw className="mr-1 h-4 w-4" /> Run again
+                                      </Button>
+                                    ) : null}
                                     <Button
                                       variant="ghost"
                                       size="sm"
@@ -421,6 +423,7 @@ export default function DeployPage() {
           ws={ws}
           projectId={projectId}
           env={scheduling}
+          releases={releases}
           onClose={() => setScheduling(null)}
         />
       ) : null}

@@ -61,6 +61,8 @@ export interface DbtEnvironmentDto {
   created_by?: string | null;
   created_at: string;
   updated_at: string;
+  /** A redeploy schedule is set on this environment, on or off. */
+  has_redeploy_schedule?: boolean;
   /**
      * Jobs that build models and will be stopped now that safe publish is on; only the
      * safe-publish switch response fills it.

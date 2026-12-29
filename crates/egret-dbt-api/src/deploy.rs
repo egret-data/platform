@@ -81,6 +81,9 @@ pub struct DbtEnvironmentDto {
     pub created_by: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// A redeploy schedule is set on this environment, on or off.
+    #[serde(default)]
+    pub has_redeploy_schedule: bool,
     /// Jobs that build models and will be stopped now that safe publish is on; only the
     /// safe-publish switch response fills it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

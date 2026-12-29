@@ -690,6 +690,7 @@ export * from './dbtPutGitHostRequest';
 export * from './dbtPutHostIdentityRequest';
 export * from './dbtRaiseClassificationRequest';
 export * from './dbtReadFileParams';
+export * from './dbtRedeployApproveRequest';
 export * from './dbtRedeployCadence';
 export * from './dbtRedeployRequest';
 export * from './dbtRedeployScheduleDto';

@@ -76,6 +76,7 @@ export type DbtErrorKind =
   | "deploy_in_progress"
   | "freeze_window"
   | "self_approval"
+  | "schedule_changed"
   | "release_exists"
   | "not_pinned"
   | "policy_forbids"
@@ -120,6 +121,7 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "deploy_in_progress":
     case "freeze_window":
     case "self_approval":
+    case "schedule_changed":
     case "release_exists":
     case "not_pinned":
     case "policy_forbids":

@@ -55,6 +55,7 @@ struct EnvRow {
     engine_runtime: bool,
     state_run_id: Option<Uuid>,
     state_at: Option<DateTime<Utc>>,
+    has_redeploy_schedule: bool,
     created_by: Option<Uuid>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -81,6 +82,8 @@ macro_rules! env_select {
      e.release_id, e.promotion_policy, e.wap, e.engine_runtime, \
      (SELECT count(*) FROM dbt.jobs j WHERE j.environment_id = e.id) AS job_count, \
      st.id AS state_run_id, st.at AS state_at, \
+     EXISTS (SELECT 1 FROM dbt.redeploy_schedules rs WHERE rs.environment_id = e.id) \
+       AS has_redeploy_schedule, \
      e.created_by, e.created_at, e.updated_at \
      FROM dbt.environments e JOIN dbt.projects p ON p.id = e.project_id \
      LEFT JOIN LATERAL (SELECT r.id, COALESCE(r.finished_at, r.queued_at) AS at \
@@ -153,6 +156,7 @@ impl From<EnvRow> for DbtEnvironmentDto {
             created_at: r.created_at,
             updated_at: r.updated_at,
             viewer_can: None,
+            has_redeploy_schedule: r.has_redeploy_schedule,
             wap_stopped_jobs: Vec::new(),
         }
     }

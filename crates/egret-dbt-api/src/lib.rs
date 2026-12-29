@@ -150,6 +150,10 @@ pub mod codes {
     pub const SCHEDULE_NOT_OWNER: &str = "schedule_not_owner";
     /// 409: the redeploy schedule is not waiting for approval (already approved, or not needed).
     pub const SCHEDULE_NOT_WAITING_APPROVAL: &str = "schedule_not_waiting_approval";
+    /// 409: the release or timing is not the one the approver was shown.
+    pub const SCHEDULE_CHANGED: &str = "schedule_changed";
+    /// 409: the schedule is running under an owner who may deploy, so nobody takes it over.
+    pub const SCHEDULE_NOT_PAUSED: &str = "schedule_not_paused";
     /// 409: a run that builds models is still running, so safe publish cannot be turned on yet.
     pub const WAP_BUILD_RUNNING: &str = "wap_build_running";
     pub const RELEASE_DATA_GONE: &str = "release_data_gone";

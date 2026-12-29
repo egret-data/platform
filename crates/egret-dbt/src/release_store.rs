@@ -828,7 +828,7 @@ impl ReleaseRepo {
                 "to": serde_json::to_value(p).unwrap_or_default(),
             }),
         )];
-        crate::wap_schedule::store::lapse_on_policy(
+        crate::wap_schedule::store::on_policy_change(
             &mut tx,
             project,
             env,

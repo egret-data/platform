@@ -14,7 +14,6 @@ use sqlx::FromRow;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::env_access::Want;
 use crate::error::DbtHttpError;
 use crate::release_store::{self, AuditNote};
 use crate::wap_schedule::next_after;
@@ -260,7 +259,8 @@ async fn process_claim(runner: &Runner, claim: &Claim) -> Result<Outcome, String
         tx.rollback().await.ok();
         return Ok(Outcome::Skipped);
     }
-    if !row.enabled || row.paused_reason.is_some() || row.next_run_at.is_none() {
+    // An edit or an approval after the claim moves the next run; the claimed one is gone.
+    if !row.enabled || row.paused_reason.is_some() || row.next_run_at != Some(claim.due_at) {
         sqlx::query(
             "UPDATE dbt.redeploy_schedules SET claim_token = NULL, lease_until = NULL \
              WHERE environment_id = $1 AND claim_token = $2",
@@ -293,25 +293,7 @@ async fn process_claim(runner: &Runner, claim: &Claim) -> Result<Outcome, String
 
     // Rule 3: the owner's right to deploy here, checked at every run.
     let owner = row.owner_id;
-    let owner_ok = match owner {
-        None => false,
-        Some(owner) => match egret_workspace::context::for_user(db, ws, owner).await {
-            Ok(ctx) => {
-                let holds = egret_core::authz::require(&*runner.pdp, &ctx, crate::DBT_DEPLOY)
-                    .await
-                    .is_ok();
-                let standing = crate::env_access::EnvAccessRepo::new(db.clone())
-                    .standing(ws, env, owner)
-                    .await
-                    .map_err(|e| format!("standing: {e:?}"))?;
-                holds && standing.allows(Want::Request)
-            }
-            Err(egret_workspace::context::ContextError::Lookup(e)) => {
-                return Err(format!("owner lookup: {e}"))
-            }
-            Err(_) => false,
-        },
-    };
+    let owner_ok = store::owner_can_deploy(db, &*runner.pdp, ws, env, owner).await?;
     if !owner_ok {
         let reason = "Paused: the owner can no longer deploy to this environment. Somebody who may deploy can take it over.";
         store::pause_row(&mut tx, env, reason)
@@ -445,6 +427,7 @@ async fn process_claim(runner: &Runner, claim: &Claim) -> Result<Outcome, String
     let cur = release_store::env_lite(&mut tx, project, env)
         .await
         .map_err(|e| format!("environment: {e:?}"))?;
+    let (deployment_note, approved_by) = run_note(&mut tx, &row, required).await?;
     let mut dnotes = Vec::new();
     let created = release_store::insert_request(
         &mut tx,
@@ -452,7 +435,7 @@ async fn process_claim(runner: &Runner, claim: &Claim) -> Result<Outcome, String
         &cur,
         release,
         DbtDeploymentKind::Redeploy,
-        Some("Scheduled run of the approved schedule"),
+        Some(&deployment_note),
         owner,
         None,
         true,
@@ -501,7 +484,7 @@ async fn process_claim(runner: &Runner, claim: &Claim) -> Result<Outcome, String
         resource_type: "dbt_environment",
         id: env,
         detail: json!({"project_id": project, "environment": name, "deployment_id": dep,
-                       "release_id": release, "next_run_at": next}),
+                       "release_id": release, "next_run_at": next, "approved_by": approved_by}),
     });
     tx.commit().await.map_err(|e| format!("commit: {e}"))?;
     emit_system(&runner.audit, ws, notes);
@@ -573,6 +556,46 @@ fn refusal_of(e: &ApiError<DbtHttpError>) -> (&'static str, String) {
             format!("Refused: the run could not be started ({other:?})."),
         ),
     }
+}
+
+/// What the deployment's history says about the approval the run stands on.
+async fn run_note(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    row: &ScheduleRow,
+    required: i32,
+) -> Result<(String, Vec<Uuid>), String> {
+    if required <= 0 {
+        return Ok((
+            "Scheduled run. No approval is required.".to_string(),
+            Vec::new(),
+        ));
+    }
+    let entries = row.approvals.as_array().cloned().unwrap_or_default();
+    let ids: Vec<Uuid> = entries
+        .iter()
+        .filter_map(|a| a.get("user_id")?.as_str()?.parse().ok())
+        .collect();
+    let day = entries
+        .iter()
+        .filter_map(|a| DateTime::parse_from_rfc3339(a.get("at")?.as_str()?).ok())
+        .max()
+        .map(|at| at.with_timezone(&Utc).format("%Y-%m-%d").to_string());
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT COALESCE(NULLIF(name, ''), email::text) FROM users WHERE id = ANY($1) ORDER BY 1",
+    )
+    .bind(&ids)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| format!("approvers: {e}"))?;
+    let by = match names.is_empty() {
+        true => "people no longer listed".to_string(),
+        false => names.join(", "),
+    };
+    let on = day.map(|d| format!(" on {d} (UTC)")).unwrap_or_default();
+    Ok((
+        format!("Scheduled run. Schedule approved by {by}{on}."),
+        ids,
+    ))
 }
 
 async fn engine_is_starrocks(
@@ -697,12 +720,15 @@ async fn reconcile_one(
         status: String,
         error: Option<String>,
         failed_phase: Option<String>,
+        views_left: bool,
         workspace_id: Uuid,
         project_id: Uuid,
         name: String,
     }
     let Some(dep_row) = sqlx::query_as::<_, DepRow>(
-        "SELECT d.status, d.error, d.failed_phase, p.workspace_id, e.project_id, e.name \
+        "SELECT d.status, d.error, d.failed_phase, \
+                COALESCE(d.wap->'events' @> '[{\"kind\":\"revert_failed\"}]', false) AS views_left, \
+                p.workspace_id, e.project_id, e.name \
            FROM dbt.deployments d \
            JOIN dbt.environments e ON e.id = d.environment_id \
            JOIN dbt.projects p ON p.id = d.project_id \
@@ -720,6 +746,7 @@ async fn reconcile_one(
         status,
         error,
         failed_phase: phase,
+        views_left,
         workspace_id: ws,
         project_id: project,
         name,
@@ -739,7 +766,11 @@ async fn reconcile_one(
             stats.ok += 1;
         }
         "failed" => {
-            let reason = failed_reason(error.as_deref(), phase.as_deref());
+            let reason = match views_left {
+                true => "Publishing the views failed and not every view could be put back; open the deployment."
+                    .to_string(),
+                false => failed_reason(error.as_deref(), phase.as_deref()),
+            };
             let notify = !row.failure_notified && row.owner_id.is_some();
             sqlx::query(
                 "UPDATE dbt.redeploy_schedules SET last_status = 'failed', last_message = $2, \

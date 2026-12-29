@@ -543,7 +543,13 @@ export class FakeDbtServer {
       const action = rsm[2];
       const target = this.environments.find((e) => e.id === envId);
       if (!target) return err(404, "not_found", "environment not found");
-      const view = () => ({ schedule: this.redeploySchedules[envId] ?? null, last_build_seconds: this.redeployLastBuildSeconds });
+      const view = () => {
+        const s = this.redeploySchedules[envId];
+        return {
+          schedule: s ? { ...s, release_id: target.release_id, take_over_open: s.paused_reason !== null || !!s.take_over_open } : null,
+          last_build_seconds: this.redeployLastBuildSeconds,
+        };
+      };
       if (method === "GET" && !action) {
         const denied = need("dbt:release:read");
         if (denied) return denied;
@@ -553,10 +559,11 @@ export class FakeDbtServer {
       if (denied) return denied;
       const now = "2026-12-30T01:00:00Z";
       if (method === "PUT" && !action) {
-        if (!target.wap?.enabled) return err(409, "wap_not_enabled", "this environment does not use write-audit-publish");
-        if (!target.release_id) return err(409, "wap_no_current_release", "the environment has no current release");
         const prev = this.redeploySchedules[envId];
         const owner = this.userId ?? "u1";
+        const off = !!prev && !b.enabled;
+        if (!off && !target.wap?.enabled) return err(409, "wap_not_enabled", "this environment does not use write-audit-publish");
+        if (!off && !target.release_id) return err(409, "wap_no_current_release", "the environment has no current release");
         if (prev?.owner && prev.owner !== owner) return err(403, "schedule_not_owner", "Only the person who set this schedule can change it; take it over first.");
         if (b.cadence === "weekly" && (b.hour === null || b.weekday === null)) return err(400, "validation", "a weekly schedule needs a weekday and an hour");
         if (b.cadence !== "hourly" && b.hour === null) return err(400, "validation", "a daily or weekly schedule needs an hour");
@@ -594,6 +601,10 @@ export class FakeDbtServer {
       if (!s) return err(404, "not_found", "dbt redeploy schedule");
       if (action === "approve" && method === "POST") {
         if (!s.needs_approval || s.approved_release_id) return err(409, "schedule_not_waiting_approval", "The schedule is not waiting for approval.");
+        const form = ["cadence", "hour", "minute", "weekday", "timezone"] as const;
+        if (b.release_id !== target.release_id || form.some((k) => b[k] !== s[k])) {
+          return err(409, "schedule_changed", "The release or the timing changed since you opened this; check them and approve again.");
+        }
         s.approvals = (s.approvals ?? 0) + 1;
         if (s.approvals >= s.required_approvals) {
           s.approved_release_id = target.release_id;
@@ -604,6 +615,7 @@ export class FakeDbtServer {
         return { status: 200, body: view() };
       }
       if (action === "take-over" && method === "POST") {
+        s.take_over_open = false;
         s.owner = this.userId ?? "u1";
         s.owner_name = "You";
         s.paused_reason = null;

@@ -190,6 +190,7 @@ import type {
   DbtPutHostIdentityRequest,
   DbtRaiseClassificationRequest,
   DbtReadFileParams,
+  DbtRedeployApproveRequest,
   DbtRedeployRequest,
   DbtRedeployScheduleRequest,
   DbtRedeployScheduleView,
@@ -13647,7 +13648,7 @@ export const getDbtPutScheduleUrl = (workspace: string,
 }
 
 /**
- * Sets the schedule to daily, weekly or hourly at a local time in a time zone, on or off. Needs write-audit-publish on and a current release (`wap_not_enabled`, `wap_no_current_release`). Only the owner may change it (`schedule_not_owner`); somebody who may deploy takes it over first. Editing the form lapses an approval for the old form. Where a run to this environment needs approval the schedule waits for it; where none is needed it starts at its next firing.
+ * Sets the schedule to daily, weekly or hourly at a local time in a time zone, on or off. Needs write-audit-publish on and a current release (`wap_not_enabled`, `wap_no_current_release`). Only the owner may change it (`schedule_not_owner`); somebody who may deploy takes it over first. Editing the form lapses an approval for the old form. Switching an existing schedule off works without write-audit-publish or a current release. Where a run to this environment needs approval the schedule waits for it; where none is needed it starts at its next firing.
  * @summary Create or change the scheduled rerun of an environment
  */
 export const dbtPutSchedule = async (workspace: string,
@@ -13717,6 +13718,11 @@ export const useDbtPutSchedule = <TError = ErrorBody,
   status: 200
 }
 
+export type dbtApproveScheduleResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
 export type dbtApproveScheduleResponse401 = {
   data: ErrorBody
   status: 401
@@ -13745,7 +13751,7 @@ export type dbtApproveScheduleResponse500 = {
 export type dbtApproveScheduleResponseSuccess = (dbtApproveScheduleResponse200) & {
   headers: Headers;
 };
-export type dbtApproveScheduleResponseError = (dbtApproveScheduleResponse401 | dbtApproveScheduleResponse403 | dbtApproveScheduleResponse404 | dbtApproveScheduleResponse409 | dbtApproveScheduleResponse500) & {
+export type dbtApproveScheduleResponseError = (dbtApproveScheduleResponse400 | dbtApproveScheduleResponse401 | dbtApproveScheduleResponse403 | dbtApproveScheduleResponse404 | dbtApproveScheduleResponse409 | dbtApproveScheduleResponse500) & {
   headers: Headers;
 };
 
@@ -13762,19 +13768,20 @@ export const getDbtApproveScheduleUrl = (workspace: string,
 }
 
 /**
- * A person who may approve deployments in the environment approves the schedule once; the runs after start by themselves. Nobody approves their own schedule where the policy forbids that for deployments (403 `self_approval`). 409 `schedule_not_waiting_approval` when no approval is needed or it is already approved.
- * @summary Approve the scheduled rerun for its current release and form
+ * A person who may approve deployments in the environment approves the schedule once; the runs after start by themselves. Nobody approves their own schedule where the policy forbids that for deployments (403 `self_approval`). 409 `schedule_not_waiting_approval` when no approval is needed or it is already approved. The body carries the release and timing the approver was shown; 409 `schedule_changed` when either is no longer current. An approval holds for that release and timing only.
+ * @summary Approve the scheduled rerun for the release and timing shown
  */
 export const dbtApproveSchedule = async (workspace: string,
     id: string,
-    env: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtApproveScheduleResponse> => {
+    env: string,
+    dbtRedeployApproveRequest: DbtRedeployApproveRequest, options?: Parameters<typeof customInstance>[1]): Promise<dbtApproveScheduleResponse> => {
 
   return customInstance<dbtApproveScheduleResponse>(getDbtApproveScheduleUrl(workspace,id,env),
   {
     ...options,
-    method: 'POST'
-
-
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dbtRedeployApproveRequest)
   }
 );}
 
@@ -13783,8 +13790,8 @@ export const dbtApproveSchedule = async (workspace: string,
 
 
 export const getDbtApproveScheduleMutationOptions = <TError = ErrorBody,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtApproveSchedule>>, TError,{workspace: string;id: string;env: string}, TContext>, request?: SecondParameter<typeof customInstance>}
-): UseMutationOptions<Awaited<ReturnType<typeof dbtApproveSchedule>>, TError,{workspace: string;id: string;env: string}, TContext> => {
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtApproveSchedule>>, TError,{workspace: string;id: string;env: string;data: DbtRedeployApproveRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtApproveSchedule>>, TError,{workspace: string;id: string;env: string;data: DbtRedeployApproveRequest}, TContext> => {
 
 const mutationKey = ['dbtApproveSchedule'];
 const {mutation: mutationOptions, request: requestOptions} = options ?
@@ -13796,10 +13803,10 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
 
 
-      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtApproveSchedule>>, {workspace: string;id: string;env: string}> = (props) => {
-          const {workspace,id,env} = props ?? {};
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtApproveSchedule>>, {workspace: string;id: string;env: string;data: DbtRedeployApproveRequest}> = (props) => {
+          const {workspace,id,env,data} = props ?? {};
 
-          return  dbtApproveSchedule(workspace,id,env,requestOptions)
+          return  dbtApproveSchedule(workspace,id,env,data,requestOptions)
         }
 
 
@@ -13810,18 +13817,18 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
   return  { mutationFn, ...mutationOptions }}
 
     export type DbtApproveScheduleMutationResult = NonNullable<Awaited<ReturnType<typeof dbtApproveSchedule>>>
-
+    export type DbtApproveScheduleMutationBody = DbtRedeployApproveRequest
     export type DbtApproveScheduleMutationError = ErrorBody
 
     /**
- * @summary Approve the scheduled rerun for its current release and form
+ * @summary Approve the scheduled rerun for the release and timing shown
  */
 export const useDbtApproveSchedule = <TError = ErrorBody,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtApproveSchedule>>, TError,{workspace: string;id: string;env: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtApproveSchedule>>, TError,{workspace: string;id: string;env: string;data: DbtRedeployApproveRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof dbtApproveSchedule>>,
         TError,
-        {workspace: string;id: string;env: string},
+        {workspace: string;id: string;env: string;data: DbtRedeployApproveRequest},
         TContext
       > => {
       return useMutation(getDbtApproveScheduleMutationOptions(options), queryClient);
@@ -13846,6 +13853,11 @@ export type dbtTakeOverResponse404 = {
   status: 404
 }
 
+export type dbtTakeOverResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
 export type dbtTakeOverResponse500 = {
   data: ErrorBody
   status: 500
@@ -13854,7 +13866,7 @@ export type dbtTakeOverResponse500 = {
 export type dbtTakeOverResponseSuccess = (dbtTakeOverResponse200) & {
   headers: Headers;
 };
-export type dbtTakeOverResponseError = (dbtTakeOverResponse401 | dbtTakeOverResponse403 | dbtTakeOverResponse404 | dbtTakeOverResponse500) & {
+export type dbtTakeOverResponseError = (dbtTakeOverResponse401 | dbtTakeOverResponse403 | dbtTakeOverResponse404 | dbtTakeOverResponse409 | dbtTakeOverResponse500) & {
   headers: Headers;
 };
 
@@ -13871,7 +13883,7 @@ export const getDbtTakeOverUrl = (workspace: string,
 }
 
 /**
- * A person who may deploy to the environment becomes the schedule's owner; a pause caused by the owner losing deploy access is cleared and the next run is recomputed.
+ * A person who may deploy to the environment becomes the owner of a schedule that is paused, or whose owner can no longer deploy (409 `schedule_not_paused` otherwise). The new owner's own approval no longer counts; the pause is cleared and the next run is recomputed.
  * @summary Take over the scheduled rerun of an environment
  */
 export const dbtTakeOver = async (workspace: string,

@@ -3,8 +3,10 @@
 -- One row per environment (only environments with WAP on may have one). The form is daily,
 -- weekly or hourly in a time zone; `cron` is its five-field expression used by next_fire.
 -- Approvals are recorded on the row: who approved, for which release and which form, and the
--- policy's required count when approved. A release change, a failed approval rule or an edit
--- lapses them (the row is cleared and `approval_lapsed` records that it happened).
+-- policy's required count when approved. Release, form and count are stored from the first
+-- approval on, so a partial approval never carries over. A release change, a stricter policy or
+-- an edit lapses them (the row is cleared and `approval_lapsed` records that it happened);
+-- `approved_at` is set only once enough people approved.
 -- Claims use one lease like automation.sheet_refreshes; `FOR UPDATE SKIP LOCKED` makes two
 -- replicas start a due run once.
 

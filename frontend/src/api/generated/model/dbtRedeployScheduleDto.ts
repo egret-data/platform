@@ -64,6 +64,16 @@ export interface DbtRedeployScheduleDto {
   /** @nullable */
   approved_release_id?: string | null;
   /**
+     * The environment's current release, which an approval would be for.
+     * @nullable
+     */
+  release_id?: string | null;
+  /**
+     * Whether somebody who may deploy can take the schedule over: it is paused, or its owner
+     * can no longer deploy here.
+     */
+  take_over_open?: boolean;
+  /**
      * True after an earlier approval lapsed (release change, edit or stricter policy):
      * the screen and the notice say "Needs approval again".
      */

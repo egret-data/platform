@@ -56850,7 +56850,7 @@
           "dbt"
         ],
         "summary": "Create or change the scheduled rerun of an environment",
-        "description": "Sets the schedule to daily, weekly or hourly at a local time in a time zone, on or off. Needs write-audit-publish on and a current release (`wap_not_enabled`, `wap_no_current_release`). Only the owner may change it (`schedule_not_owner`); somebody who may deploy takes it over first. Editing the form lapses an approval for the old form. Where a run to this environment needs approval the schedule waits for it; where none is needed it starts at its next firing.",
+        "description": "Sets the schedule to daily, weekly or hourly at a local time in a time zone, on or off. Needs write-audit-publish on and a current release (`wap_not_enabled`, `wap_no_current_release`). Only the owner may change it (`schedule_not_owner`); somebody who may deploy takes it over first. Editing the form lapses an approval for the old form. Switching an existing schedule off works without write-audit-publish or a current release. Where a run to this environment needs approval the schedule waits for it; where none is needed it starts at its next firing.",
         "operationId": "put_schedule",
         "parameters": [
           {
@@ -56990,8 +56990,8 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Approve the scheduled rerun for its current release and form",
-        "description": "A person who may approve deployments in the environment approves the schedule once; the runs after start by themselves. Nobody approves their own schedule where the policy forbids that for deployments (403 `self_approval`). 409 `schedule_not_waiting_approval` when no approval is needed or it is already approved.",
+        "summary": "Approve the scheduled rerun for the release and timing shown",
+        "description": "A person who may approve deployments in the environment approves the schedule once; the runs after start by themselves. Nobody approves their own schedule where the policy forbids that for deployments (403 `self_approval`). 409 `schedule_not_waiting_approval` when no approval is needed or it is already approved. The body carries the release and timing the approver was shown; 409 `schedule_changed` when either is no longer current. An approval holds for that release and timing only.",
         "operationId": "approve_schedule",
         "parameters": [
           {
@@ -57032,6 +57032,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtRedeployApproveRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "OK",
@@ -57039,6 +57049,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DbtRedeployScheduleView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -57074,7 +57094,7 @@
             }
           },
           "409": {
-            "description": "The schedule is not waiting for approval (`schedule_not_waiting_approval`) or the environment has no current release (`wap_no_current_release`)",
+            "description": "The release or timing changed (`schedule_changed`), the schedule is not waiting for approval (`schedule_not_waiting_approval`) or the environment has no current release (`wap_no_current_release`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -57112,7 +57132,7 @@
           "dbt"
         ],
         "summary": "Take over the scheduled rerun of an environment",
-        "description": "A person who may deploy to the environment becomes the schedule's owner; a pause caused by the owner losing deploy access is cleared and the next run is recomputed.",
+        "description": "A person who may deploy to the environment becomes the owner of a schedule that is paused, or whose owner can no longer deploy (409 `schedule_not_paused` otherwise). The new owner's own approval no longer counts; the pause is cleared and the next run is recomputed.",
         "operationId": "take_over",
         "parameters": [
           {
@@ -57186,6 +57206,16 @@
           },
           "404": {
             "description": "Project, environment or schedule not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The schedule is not paused and its owner can still deploy (`schedule_not_paused`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -102189,6 +102219,10 @@
             "type": "string",
             "format": "date-time"
           },
+          "has_redeploy_schedule": {
+            "type": "boolean",
+            "description": "A redeploy schedule is set on this environment, on or off."
+          },
           "wap_stopped_jobs": {
             "type": "array",
             "items": {
@@ -107661,6 +107695,49 @@
           }
         }
       },
+      "DbtRedeployApproveRequest": {
+        "type": "object",
+        "description": "Body of `POST .../redeploy-schedule/approve`: the release and timing the approver was shown.\nThe approval is refused (`schedule_changed`) when either is no longer the current one.",
+        "required": [
+          "release_id",
+          "cadence",
+          "minute",
+          "timezone"
+        ],
+        "properties": {
+          "release_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "cadence": {
+            "$ref": "#/components/schemas/DbtRedeployCadence"
+          },
+          "hour": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "minute": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "weekday": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "timezone": {
+            "type": "string"
+          }
+        }
+      },
       "DbtRedeployCadence": {
         "type": "string",
         "enum": [
@@ -107821,6 +107898,18 @@
               "null"
             ],
             "format": "uuid"
+          },
+          "release_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The environment's current release, which an approval would be for."
+          },
+          "take_over_open": {
+            "type": "boolean",
+            "description": "Whether somebody who may deploy can take the schedule over: it is paused, or its owner\ncan no longer deploy here."
           },
           "approval_lapsed": {
             "type": "boolean",

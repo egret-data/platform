@@ -238,6 +238,9 @@ pub async fn view(
         required_approvals: required,
         approvals: row.approvals_count(),
         approved_release_id: row.approved_release_id,
+        release_id: facts.release_id,
+        // Set by the API, which knows the owner's rights.
+        take_over_open: false,
         approval_lapsed: row.approval_lapsed,
     };
     Ok(DbtRedeployScheduleView {
@@ -291,17 +294,6 @@ pub async fn put_schedule(
     let mut tx = db.pool.begin().await.map_err(internal)?;
     release_store::lock_project(&mut tx, ws, project).await?;
     let cur = release_store::env_lite(&mut tx, project, env).await?;
-    let wap: Value = sqlx::query_scalar("SELECT wap FROM dbt.environments WHERE id = $1")
-        .bind(env)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(internal)?;
-    if !crate::wap::wap_state(&wap).enabled {
-        return Err(ApiError::Domain(DbtHttpError::WapNotEnabled));
-    }
-    let release = cur
-        .release_id
-        .ok_or_else(|| ApiError::Domain(DbtHttpError::WapNoCurrentRelease))?;
     let required = cur.policy.required_approvals;
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()")
         .fetch_one(&mut *tx)
@@ -309,6 +301,21 @@ pub async fn put_schedule(
         .map_err(internal)?;
     let mut notes = Vec::new();
     let existing = load_row_for_update(&mut tx, env).await?;
+    // Switching an existing schedule off never depends on what a run would need.
+    if existing.is_none() || req.enabled {
+        let wap: Value = sqlx::query_scalar("SELECT wap FROM dbt.environments WHERE id = $1")
+            .bind(env)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(internal)?;
+        if !crate::wap::wap_state(&wap).enabled {
+            return Err(ApiError::Domain(DbtHttpError::WapNotEnabled));
+        }
+        if cur.release_id.is_none() {
+            return Err(ApiError::Domain(DbtHttpError::WapNoCurrentRelease));
+        }
+    }
+    let release = cur.release_id;
     match existing {
         None => {
             let needs_approval = required > 0;
@@ -391,7 +398,7 @@ pub async fn put_schedule(
             updated.approved_form = approved_form.clone();
             updated.approved_required = approved_required;
             updated.approval_lapsed = lapsed;
-            let valid = updated.approval_valid(required, Some(release));
+            let valid = updated.approval_valid(required, release);
             let paused = row.paused_reason.is_some();
             let next = if req.enabled && !paused && (required == 0 || valid) {
                 Some(
@@ -442,7 +449,7 @@ pub async fn put_schedule(
     Ok((v, notes))
 }
 
-/// Approve the schedule for its current release and form. A person who may approve deployments
+/// Approve the schedule for the release and form the approver was shown. A person who may approve deployments
 /// does it once; nobody approves their own schedule where the policy forbids it for deployments.
 pub async fn approve_schedule(
     db: &Db,
@@ -450,6 +457,7 @@ pub async fn approve_schedule(
     project: Uuid,
     env: Uuid,
     user: Uuid,
+    seen: &DbtRedeployApproveRequest,
 ) -> DbtResult<(DbtRedeployScheduleView, Vec<AuditNote>)> {
     let mut tx = db.pool.begin().await.map_err(internal)?;
     release_store::lock_project(&mut tx, ws, project).await?;
@@ -471,6 +479,20 @@ pub async fn approve_schedule(
     let release = cur
         .release_id
         .ok_or_else(|| ApiError::Domain(DbtHttpError::WapNoCurrentRelease))?;
+    let shown = Form {
+        cadence: seen.cadence,
+        hour: seen.hour,
+        minute: seen.minute,
+        weekday: seen.weekday,
+        timezone: seen.timezone.clone(),
+    };
+    if seen.release_id != release || shown != form {
+        return Err(schedule_error(
+            axum::http::StatusCode::CONFLICT,
+            codes::SCHEDULE_CHANGED,
+            "The release or the timing changed since you opened this; check them and approve again.",
+        ));
+    }
     let email: Option<String> =
         sqlx::query_scalar("SELECT lower(email::text) FROM users WHERE id = $1")
             .bind(user)
@@ -493,7 +515,13 @@ pub async fn approve_schedule(
     ) {
         return Err(ApiError::Domain(e));
     }
-    let mut approvals = row.approvals.as_array().cloned().unwrap_or_default();
+    // Approvals already given count only if they were for this same release and form.
+    let same = row.approved_release_id == Some(release)
+        && row.approved_form.as_ref() == Some(&form.to_json());
+    let mut approvals = match same {
+        true => row.approvals.as_array().cloned().unwrap_or_default(),
+        false => Vec::new(),
+    };
     if approvals
         .iter()
         .any(|a| a.get("user_id").and_then(Value::as_str) == Some(user.to_string().as_str()))
@@ -512,18 +540,8 @@ pub async fn approve_schedule(
     let approvals_v = Value::Array(approvals);
     let count = approvals_count(&approvals_v);
     let complete = count >= required;
-    let mut approved_release_id = row.approved_release_id;
-    let mut approved_form = row.approved_form.clone();
-    let mut approved_required = row.approved_required;
-    let mut approved_at = row.approved_at;
-    let mut lapsed = row.approval_lapsed;
-    if complete {
-        approved_release_id = Some(release);
-        approved_form = Some(form.to_json());
-        approved_required = Some(required as i16);
-        approved_at = Some(now);
-        lapsed = false;
-    }
+    let approved_at = complete.then_some(now);
+    let lapsed = row.approval_lapsed && !complete;
     let next = if complete && row.enabled && row.paused_reason.is_none() {
         Some(
             next_after(&row.cron, &row.timezone, now)
@@ -540,9 +558,9 @@ pub async fn approve_schedule(
     )
     .bind(env)
     .bind(&approvals_v)
-    .bind(approved_release_id)
-    .bind(&approved_form)
-    .bind(approved_required)
+    .bind(release)
+    .bind(form.to_json())
+    .bind(required as i16)
     .bind(approved_at)
     .bind(lapsed)
     .bind(next)
@@ -560,10 +578,40 @@ pub async fn approve_schedule(
     Ok((view(db, ws, project, env).await?, notes))
 }
 
-/// Become the schedule's owner. Somebody who may deploy to the environment can take it over;
-/// the pause an owner's lost access caused is cleared and the next run is recomputed.
+/// Whether this person may still deploy to the environment: the permission and the
+/// environment's own access list. The loop asks before every run.
+pub(crate) async fn owner_can_deploy(
+    db: &Db,
+    pdp: &dyn egret_core::authz::Pdp,
+    ws: Uuid,
+    env: Uuid,
+    owner: Option<Uuid>,
+) -> Result<bool, String> {
+    let Some(owner) = owner else {
+        return Ok(false);
+    };
+    match egret_workspace::context::for_user(db, ws, owner).await {
+        Ok(ctx) => {
+            let holds = egret_core::authz::require(pdp, &ctx, crate::DBT_DEPLOY)
+                .await
+                .is_ok();
+            let standing = crate::env_access::EnvAccessRepo::new(db.clone())
+                .standing(ws, env, owner)
+                .await
+                .map_err(|e| format!("standing: {e:?}"))?;
+            Ok(holds && standing.allows(crate::env_access::Want::Request))
+        }
+        Err(egret_workspace::context::ContextError::Lookup(e)) => Err(format!("owner lookup: {e}")),
+        Err(_) => Ok(false),
+    }
+}
+
+/// Become the owner of a schedule that is paused, or whose owner can no longer deploy (the loop
+/// only pauses a schedule it runs, so one that is off or waiting is never paused). The new
+/// owner's own approval no longer counts; the pause is cleared and the next run recomputed.
 pub async fn take_over(
     db: &Db,
+    pdp: &dyn egret_core::authz::Pdp,
     ws: Uuid,
     project: Uuid,
     env: Uuid,
@@ -575,13 +623,52 @@ pub async fn take_over(
     let row = load_row_for_update(&mut tx, env)
         .await?
         .ok_or_else(|| ApiError::from(Error::NotFound("dbt redeploy schedule".into())))?;
+    if row.paused_reason.is_none()
+        && owner_can_deploy(db, pdp, ws, env, row.owner_id)
+            .await
+            .map_err(|e| ApiError::from(Error::Internal(anyhow::anyhow!(e))))?
+    {
+        return Err(schedule_error(
+            axum::http::StatusCode::CONFLICT,
+            codes::SCHEDULE_NOT_PAUSED,
+            "Only a paused schedule, or one whose owner can no longer deploy, can be taken over.",
+        ));
+    }
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()")
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
     let required = cur.policy.required_approvals;
-    let valid = row.approval_valid(required, cur.release_id);
-    let next = if row.enabled && (required == 0 || valid) {
+
+    // Nobody's own approval carries them into ownership.
+    let mut updated = row.clone();
+    let mut removed = false;
+    if row.owner_id != Some(user) {
+        let mine = user.to_string();
+        let mut kept = row.approvals.as_array().cloned().unwrap_or_default();
+        let before = kept.len();
+        kept.retain(|a| a.get("user_id").and_then(Value::as_str) != Some(mine.as_str()));
+        removed = kept.len() != before;
+        if removed && kept.is_empty() {
+            updated.approved_release_id = None;
+            updated.approved_form = None;
+            updated.approved_required = None;
+        }
+        updated.approvals = Value::Array(kept);
+    }
+    let valid = updated.approval_valid(required, cur.release_id);
+    let mut notes = Vec::new();
+    if removed && !valid {
+        updated.approved_at = None;
+        updated.approval_lapsed = true;
+        notes.push(note(
+            "dbt_redeploy_schedule:lapse",
+            env,
+            json!({"project_id": project, "environment": cur.name, "reason": "take_over",
+                   "release_id": row.approved_release_id}),
+        ));
+    }
+    let next = if row.enabled && valid {
         Some(
             next_after(&row.cron, &row.timezone, now)
                 .map_err(|e| ApiError::from(Error::Internal(anyhow::anyhow!(e))))?,
@@ -591,21 +678,29 @@ pub async fn take_over(
     };
     sqlx::query(
         "UPDATE dbt.redeploy_schedules SET owner_id = $2, paused_reason = NULL, \
-            next_run_at = $3, updated_at = now() WHERE environment_id = $1",
+            next_run_at = $3, approvals = $4, approved_release_id = $5, approved_form = $6, \
+            approved_required = $7, approved_at = $8, approval_lapsed = $9, updated_at = now() \
+          WHERE environment_id = $1",
     )
     .bind(env)
     .bind(user)
     .bind(next)
+    .bind(&updated.approvals)
+    .bind(updated.approved_release_id)
+    .bind(&updated.approved_form)
+    .bind(updated.approved_required)
+    .bind(updated.approved_at)
+    .bind(updated.approval_lapsed)
     .execute(&mut *tx)
     .await
     .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
-    let notes = vec![note(
+    notes.push(note(
         "dbt_redeploy_schedule:take_over",
         env,
         json!({"project_id": project, "environment": cur.name, "from": row.owner_id,
                "to": user, "was_paused": row.paused_reason, "next_run_at": next}),
-    )];
+    ));
     Ok((view(db, ws, project, env).await?, notes))
 }
 
@@ -642,7 +737,8 @@ pub(crate) fn pause_note(
     )
 }
 
-/// Clears approvals whose release no longer matches the environment's current release.
+/// Clears approvals, complete or partial, whose release no longer matches the environment's
+/// current release. Where the policy needs no approval the next run stays.
 pub(crate) async fn lapse_on_release_change(
     tx: &mut Transaction<'_, Postgres>,
     project: Uuid,
@@ -660,14 +756,25 @@ pub(crate) async fn lapse_on_release_change(
     .fetch_all(&mut **tx)
     .await
     .map_err(internal)?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let policy: Value =
+        sqlx::query_scalar("SELECT promotion_policy FROM dbt.environments WHERE id = $1")
+            .bind(env)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(internal)?;
+    let free = release_store::parse_policy(policy).required_approvals <= 0;
     for (id, old) in rows {
         sqlx::query(
             "UPDATE dbt.redeploy_schedules SET approvals = '[]'::jsonb, \
                 approved_release_id = NULL, approved_form = NULL, approved_required = NULL, \
-                approved_at = NULL, approval_lapsed = true, next_run_at = NULL, \
-                updated_at = now() WHERE environment_id = $1",
+                approved_at = NULL, approval_lapsed = true, \
+                next_run_at = CASE WHEN $2 THEN next_run_at ELSE NULL END, updated_at = now() WHERE environment_id = $1",
         )
         .bind(id)
+        .bind(free)
         .execute(&mut **tx)
         .await
         .map_err(internal)?;
@@ -681,9 +788,9 @@ pub(crate) async fn lapse_on_release_change(
     Ok(())
 }
 
-/// Clears approvals when the promotion policy's required approval count rises above what was
-/// approved.
-pub(crate) async fn lapse_on_policy(
+/// Applies a new required approval count: approvals given under a lower one are cleared, and
+/// the next run is set or removed to match what the schedule now holds.
+pub(crate) async fn on_policy_change(
     tx: &mut Transaction<'_, Postgres>,
     project: Uuid,
     env: Uuid,
@@ -718,6 +825,66 @@ pub(crate) async fn lapse_on_policy(
                    "from_required": old, "to_required": new_required}),
         ));
     }
+    settle_next_run(tx, project, env, new_required, notes).await
+}
+
+/// Under the caller's project lock: a schedule that still needs an approval has no next run;
+/// one that no longer does, or already holds enough, gets its next one.
+async fn settle_next_run(
+    tx: &mut Transaction<'_, Postgres>,
+    project: Uuid,
+    env: Uuid,
+    required: i32,
+    notes: &mut Vec<AuditNote>,
+) -> DbtResult<()> {
+    let Some(row) = load_row_for_update(tx, env).await? else {
+        return Ok(());
+    };
+    let release: Option<Uuid> =
+        sqlx::query_scalar("SELECT release_id FROM dbt.environments WHERE id = $1")
+            .bind(env)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(internal)?;
+    if !row.approval_valid(required, release) {
+        sqlx::query(
+            "UPDATE dbt.redeploy_schedules SET next_run_at = NULL, updated_at = now() \
+              WHERE environment_id = $1",
+        )
+        .bind(env)
+        .execute(&mut **tx)
+        .await
+        .map_err(internal)?;
+        return Ok(());
+    }
+    if !row.enabled || row.paused_reason.is_some() || row.next_run_at.is_some() {
+        return Ok(());
+    }
+    let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(internal)?;
+    let next = next_after(&row.cron, &row.timezone, now)
+        .map_err(|e| ApiError::from(Error::Internal(anyhow::anyhow!(e))))?;
+    sqlx::query(
+        "UPDATE dbt.redeploy_schedules SET next_run_at = $2, \
+            approved_at = CASE WHEN $3 THEN COALESCE(approved_at, $4) ELSE approved_at END, \
+            approval_lapsed = approval_lapsed AND NOT $3, updated_at = now() \
+          WHERE environment_id = $1",
+    )
+    .bind(env)
+    .bind(next)
+    .bind(required > 0)
+    .bind(now)
+    .execute(&mut **tx)
+    .await
+    .map_err(internal)?;
+    notes.push(note(
+        "dbt_redeploy_schedule:resume",
+        env,
+        json!({"project_id": project, "reason": "policy_changed",
+               "required": required, "next_run_at": next}),
+    ));
     Ok(())
 }
 

@@ -12,13 +12,15 @@ import { Switch } from "@/components/ui/switch";
 import { RelativeTime } from "@/components/explore/RelativeTime";
 import {
   getDbtGetScheduleQueryKey,
+  getDbtListReleasesQueryKey,
   useDbtApproveSchedule,
   useDbtGetSchedule,
   useDbtPutSchedule,
   useDbtTakeOver,
 } from "@/api/generated/dbt/dbt";
-import type { DbtEnvironmentDto, DbtRedeployCadence, DbtRedeployScheduleDto, DbtRedeployScheduleRequest } from "@/api/generated/model";
-import { dbtErrorMessage } from "@/components/dbt/dbtErrors";
+import type { DbtEnvironmentDto, DbtRedeployCadence, DbtRedeployScheduleDto, DbtRedeployScheduleRequest, DbtReleaseDto } from "@/api/generated/model";
+import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
+import { releaseLabel } from "@/routes/dbt/deploy/deployStatus";
 
 const CADENCES: { value: DbtRedeployCadence; label: string }[] = [
   { value: "daily", label: "Daily" },
@@ -54,6 +56,13 @@ export function costSentence(lastBuildSeconds?: number | null): string {
     : `${base} — the last build took ${formatDuration(lastBuildSeconds)}.`;
 }
 
+/** The timing in words, as an approver reads it. */
+function timingText(s: DbtRedeployScheduleDto): string {
+  if (s.cadence === "hourly") return `every hour at minute ${s.minute} (${s.timezone})`;
+  const day = s.cadence === "weekly" ? `every ${WEEKDAYS[s.weekday ?? 0]}` : "daily";
+  return `${day} at ${pad(s.hour ?? 0)}:${pad(s.minute)} (${s.timezone})`;
+}
+
 function stateLabel(s: DbtRedeployScheduleDto): string {
   if (s.state === "waiting_approval" && s.approval_lapsed) return "Needs approval again";
   return STATE_LABEL[s.state] ?? s.state;
@@ -68,11 +77,13 @@ export function RedeployScheduleDialog({
   ws,
   projectId,
   env,
+  releases,
   onClose,
 }: {
   ws: string;
   projectId: string;
   env: DbtEnvironmentDto;
+  releases: readonly DbtReleaseDto[];
   onClose: () => void;
 }) {
   const qc = useQueryClient();
@@ -98,6 +109,8 @@ export function RedeployScheduleDialog({
   const [timezone, setTimezone] = useState(defaultTz);
   const [enabled, setEnabled] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  /** What the approver was looking at when the server said it had changed. */
+  const [refused, setRefused] = useState<DbtRedeployScheduleDto | null>(null);
 
   useEffect(() => {
     if (!schedule) return;
@@ -141,12 +154,21 @@ export function RedeployScheduleDialog({
   }
 
   async function onApprove() {
+    if (!schedule?.release_id) return;
     setError(null);
+    // Exactly what is on the screen: the server refuses when either has moved on.
+    const { release_id, cadence, hour, minute, weekday, timezone } = schedule;
     try {
-      await approve.mutateAsync({ workspace: ws, id: projectId, env: env.id });
+      await approve.mutateAsync({ workspace: ws, id: projectId, env: env.id, data: { release_id, cadence, hour, minute, weekday, timezone } });
+      setRefused(null);
       await refresh();
       toast.success("Schedule approved");
     } catch (err) {
+      if (dbtErrorKind(err) === "schedule_changed") {
+        setRefused(schedule);
+        await Promise.all([refresh(), qc.invalidateQueries({ queryKey: getDbtListReleasesQueryKey(ws, projectId) })]);
+        return;
+      }
       setError(dbtErrorMessage(err, "Could not approve the schedule."));
     }
   }
@@ -162,8 +184,24 @@ export function RedeployScheduleDialog({
     }
   }
 
-  const timeValue = `${pad(hour)}:${pad(minute)}`;
   const busy = save.isPending || approve.isPending || takeOver.isPending;
+  const changes: string[] = [];
+  if (refused && schedule) {
+    if (refused.release_id !== schedule.release_id) {
+      changes.push(`Release: ${releaseLabel(releases, refused.release_id)} → ${releaseLabel(releases, schedule.release_id)}`);
+    }
+    if (timingText(refused) !== timingText(schedule)) {
+      changes.push(`Timing: ${timingText(refused)} → ${timingText(schedule)}`);
+    }
+  }
+  const canTakeOver = !!schedule && (schedule.state === "paused" || schedule.take_over_open) && (canApprove || env.viewer_can?.request !== false);
+  const takeOverButton = canTakeOver ? (
+    <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void onTakeOver()} data-testid="redeploy-takeover">
+      Take over
+    </Button>
+  ) : null;
+
+  const timeValue = `${pad(hour)}:${pad(minute)}`;
   const loadError = query.isError ? dbtErrorMessage(query.error, "Could not load the schedule.") : null;
 
   return (
@@ -195,11 +233,17 @@ export function RedeployScheduleDialog({
             <AlertTitle>Paused</AlertTitle>
             <AlertDescription className="space-y-2">
               <p data-testid="redeploy-paused-reason">{schedule.paused_reason ?? "The schedule is paused."}</p>
-              {canApprove || env.viewer_can?.request !== false ? (
-                <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void onTakeOver()} data-testid="redeploy-takeover">
-                  Take over
-                </Button>
-              ) : null}
+              {takeOverButton}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
+        {schedule && schedule.state !== "paused" && schedule.take_over_open ? (
+          <Alert data-testid="redeploy-owner-lost">
+            <AlertTitle>Its owner can no longer deploy here</AlertTitle>
+            <AlertDescription className="space-y-2">
+              <p>Somebody who may deploy to this environment can take it over. Their own approval of it stops counting.</p>
+              {takeOverButton}
             </AlertDescription>
           </Alert>
         ) : null}
@@ -213,6 +257,19 @@ export function RedeployScheduleDialog({
                   ? "The schedule changed, the environment's release changed, or the approval policy got stricter. Runs wait until it is approved again."
                   : "Runs start by themselves once someone who may approve deployments in this environment approves the schedule."}
               </p>
+              {changes.length > 0 ? (
+                <div role="alert" className="text-destructive" data-testid="redeploy-changed">
+                  <p>Not approved: this changed since you opened it. Check it and approve again.</p>
+                  {changes.map((c) => (
+                    <p key={c}>{c}</p>
+                  ))}
+                </div>
+              ) : null}
+              {schedule.release_id ? (
+                <p className="text-foreground" data-testid="redeploy-approving">
+                  Release {releaseLabel(releases, schedule.release_id)}, {timingText(schedule)}.
+                </p>
+              ) : null}
               <p className="text-xs">
                 {schedule.approvals} of {schedule.required_approvals} approvals
               </p>

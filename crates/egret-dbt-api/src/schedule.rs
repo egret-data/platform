@@ -44,6 +44,18 @@ pub struct DbtRedeployScheduleRequest {
     pub enabled: bool,
 }
 
+/// Body of `POST .../redeploy-schedule/approve`: the release and timing the approver was shown.
+/// The approval is refused (`schedule_changed`) when either is no longer the current one.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtRedeployApproveRequest {
+    pub release_id: Uuid,
+    pub cadence: DbtRedeployCadence,
+    pub hour: Option<u8>,
+    pub minute: u8,
+    pub weekday: Option<u8>,
+    pub timezone: String,
+}
+
 /// The schedule of an environment.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtRedeployScheduleDto {
@@ -74,6 +86,12 @@ pub struct DbtRedeployScheduleDto {
     /// Distinct approvals recorded for the current form and release.
     pub approvals: i32,
     pub approved_release_id: Option<Uuid>,
+    /// The environment's current release, which an approval would be for.
+    pub release_id: Option<Uuid>,
+    /// Whether somebody who may deploy can take the schedule over: it is paused, or its owner
+    /// can no longer deploy here.
+    #[serde(default)]
+    pub take_over_open: bool,
     /// True after an earlier approval lapsed (release change, edit or stricter policy):
     /// the screen and the notice say "Needs approval again".
     pub approval_lapsed: bool,

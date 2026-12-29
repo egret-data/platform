@@ -190,6 +190,80 @@ impl Ctx {
         v
     }
 
+    /// The schedule form and release as the database holds them now: what an approver who
+    /// has just opened the screen sees.
+    async fn seen(&self) -> Value {
+        sqlx::query_scalar(
+            "SELECT jsonb_build_object('release_id', e.release_id, 'cadence', s.cadence, \
+                'hour', s.hour, 'minute', s.minute, 'weekday', s.weekday, \
+                'timezone', s.timezone) \
+               FROM dbt.redeploy_schedules s JOIN dbt.environments e ON e.id = s.environment_id \
+              WHERE s.environment_id = $1",
+        )
+        .bind(self.env)
+        .fetch_one(&self.fx.db.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn approve(&self, user: &User) -> (StatusCode, Value) {
+        let seen = self.seen().await;
+        self.approve_seen(user, seen).await
+    }
+
+    async fn approve_seen(&self, user: &User, seen: Value) -> (StatusCode, Value) {
+        self.call(
+            user,
+            "POST",
+            &format!("/environments/{}/redeploy-schedule/approve", self.env),
+            seen,
+        )
+        .await
+    }
+
+    async fn take_over(&self, user: &User) -> (StatusCode, Value) {
+        self.call(
+            user,
+            "POST",
+            &format!("/environments/{}/redeploy-schedule/take-over", self.env),
+            json!({}),
+        )
+        .await
+    }
+
+    async fn disable(&self, user: &User) {
+        sqlx::query("UPDATE users SET status = 'disabled' WHERE id = $1")
+            .bind(user.id)
+            .execute(&self.fx.db.pool)
+            .await
+            .unwrap();
+    }
+
+    /// A release the environment is put on directly, as any path that changes it would.
+    async fn switch_release(&self, sha: char) -> Uuid {
+        let release = self.new_release(sha).await;
+        sqlx::query("UPDATE dbt.environments SET release_id = $2 WHERE id = $1")
+            .bind(self.env)
+            .bind(release)
+            .execute(&self.fx.db.pool)
+            .await
+            .unwrap();
+        release
+    }
+
+    async fn new_release(&self, sha: char) -> Uuid {
+        let (s, r) = self
+            .call(
+                &self.admin,
+                "POST",
+                "/releases",
+                json!({"sha": sha.to_string().repeat(40)}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{r}");
+        r["id"].as_str().unwrap().parse().unwrap()
+    }
+
     fn runner(&self) -> RedeployScheduleRunner {
         RedeployScheduleRunner::new(
             self.fx.db.clone(),
@@ -295,24 +369,10 @@ async fn rule1_approval_once_then_runs_start_and_lapses_on_edit_and_stricter_pol
     assert_eq!(v["schedule"]["state"], "waiting_approval");
     assert!(v["schedule"]["next_run_at"].is_null());
     // The owner cannot approve their own schedule.
-    let (s, b) = c
-        .call(
-            &c.admin,
-            "POST",
-            &format!("/environments/{}/redeploy-schedule/approve", c.env),
-            json!({}),
-        )
-        .await;
+    let (s, b) = c.approve(&c.admin).await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
     assert_eq!(b["code"], "self_approval", "{b}");
-    let (s, v) = c
-        .call(
-            &approver,
-            "POST",
-            &format!("/environments/{}/redeploy-schedule/approve", c.env),
-            json!({}),
-        )
-        .await;
+    let (s, v) = c.approve(&approver).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["schedule"]["state"], "scheduled");
     assert_eq!(v["schedule"]["approval_lapsed"], false);
@@ -343,14 +403,7 @@ async fn rule1_approval_once_then_runs_start_and_lapses_on_edit_and_stricter_pol
     assert_eq!(v["schedule"]["approval_lapsed"], true);
     assert_eq!(v["schedule"]["approvals"], 0);
     // Approve the new form, then the policy getting stricter lapses it again.
-    let (s, _) = c
-        .call(
-            &approver,
-            "POST",
-            &format!("/environments/{}/redeploy-schedule/approve", c.env),
-            json!({}),
-        )
-        .await;
+    let (s, _) = c.approve(&approver).await;
     assert_eq!(s, StatusCode::OK);
     c.set_policy(2, json!([])).await;
     let v = c.get_schedule().await;
@@ -388,14 +441,7 @@ async fn rule1_approval_lapses_on_rollback_as_well() {
     .await
     .unwrap();
     c.put_schedule(&c.admin, Ctx::daily(true)).await;
-    let (s, _) = c
-        .call(
-            &approver,
-            "POST",
-            &format!("/environments/{}/redeploy-schedule/approve", c.env),
-            json!({}),
-        )
-        .await;
+    let (s, _) = c.approve(&approver).await;
     assert_eq!(s, StatusCode::OK);
     // A rollback to r1 changes the environment's current release and lapses the approval.
     let (s, d) = c
@@ -642,14 +688,7 @@ async fn a_run_at_the_moment_of_the_lapse_does_not_start_with_the_stale_approval
     c.set_policy(1, json!([])).await;
     let approver = c.fx.member("ws_admin").await;
     c.put_schedule(&c.admin, Ctx::daily(true)).await;
-    let (s, _) = c
-        .call(
-            &approver,
-            "POST",
-            &format!("/environments/{}/redeploy-schedule/approve", c.env),
-            json!({}),
-        )
-        .await;
+    let (s, _) = c.approve(&approver).await;
     assert_eq!(s, StatusCode::OK);
     c.due_now().await;
     // A deployment/rollback transaction holds the project lock while it changes the release.
@@ -743,14 +782,7 @@ async fn rule1_approval_lapses_on_a_new_deployment_as_well() {
     c.set_policy(1, json!([])).await;
     let approver = c.fx.member("ws_admin").await;
     c.put_schedule(&c.admin, Ctx::daily(true)).await;
-    let (s, _) = c
-        .call(
-            &approver,
-            "POST",
-            &format!("/environments/{}/redeploy-schedule/approve", c.env),
-            json!({}),
-        )
-        .await;
+    let (s, _) = c.approve(&approver).await;
     assert_eq!(s, StatusCode::OK);
     let (s, r2) = c
         .call(
@@ -907,4 +939,406 @@ async fn a_long_running_build_is_not_taken_for_lost_by_the_schedule_loop() {
     assert_eq!(stats.failed, 1, "{stats:?}");
     let v = c.get_schedule().await;
     assert_eq!(v["schedule"]["state"], "failed", "{v}");
+}
+
+// ── approvals belong to one release and one form ────────────────────────────
+
+#[tokio::test]
+async fn a_partial_approval_does_not_carry_over_to_another_release() {
+    let c = setup().await;
+    c.set_policy(2, json!([])).await;
+    let a = c.fx.member("ws_admin").await;
+    let b = c.fx.member("ws_admin").await;
+    c.put_schedule(&c.admin, Ctx::daily(true)).await;
+    let (s, v) = c.approve(&a).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["schedule"]["approvals"], 1);
+    c.switch_release('b').await;
+    let (s, v) = c.approve(&b).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["schedule"]["approvals"], 1,
+        "A never saw this release: {v}"
+    );
+    assert_eq!(v["schedule"]["state"], "waiting_approval", "{v}");
+    assert!(v["schedule"]["next_run_at"].is_null(), "{v}");
+}
+
+#[tokio::test]
+async fn publishing_another_release_clears_a_partial_approval() {
+    let c = setup().await;
+    c.set_policy(2, json!([])).await;
+    let a = c.fx.member("ws_admin").await;
+    let b = c.fx.member("ws_admin").await;
+    c.put_schedule(&c.admin, Ctx::daily(true)).await;
+    let (s, v) = c.approve(&a).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let r2 = c.new_release('b').await;
+    let (s, d) = c
+        .call(
+            &c.admin,
+            "POST",
+            &format!("/environments/{}/deployments", c.env),
+            json!({"release_id": r2, "kind": "promote", "confirm_adopt": true}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    let dep: Uuid = d["id"].as_str().unwrap().parse().unwrap();
+    for who in [&a, &b] {
+        let (s, body) = c
+            .call(
+                who,
+                "POST",
+                &format!("/deployments/{dep}/approve"),
+                json!({}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+    }
+    egret_dbt::ReleaseRepo::new(c.fx.db.clone())
+        .finish_wap(
+            c.project,
+            dep,
+            &["mart__r2".to_string()],
+            &[("mart.orders".to_string(), "mart__r2".to_string())],
+        )
+        .await
+        .unwrap();
+    let v = c.get_schedule().await;
+    assert_eq!(v["schedule"]["approvals"], 0, "{v}");
+    assert_eq!(v["schedule"]["approval_lapsed"], true, "{v}");
+}
+
+#[tokio::test]
+async fn a_stricter_policy_or_an_edit_clears_a_partial_approval() {
+    let c = setup().await;
+    c.set_policy(2, json!([])).await;
+    let a = c.fx.member("ws_admin").await;
+    c.put_schedule(&c.admin, Ctx::daily(true)).await;
+    c.approve(&a).await;
+    c.set_policy(3, json!([])).await;
+    let v = c.get_schedule().await;
+    assert_eq!(v["schedule"]["approvals"], 0, "stricter policy: {v}");
+    c.approve(&a).await;
+    let (s, v) = c
+        .put_schedule(
+            &c.admin,
+            json!({"cadence": "hourly", "hour": null, "minute": 15, "weekday": null,
+                   "timezone": "UTC", "enabled": true}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["schedule"]["approvals"], 0, "edit: {v}");
+}
+
+#[tokio::test]
+async fn approving_what_has_changed_since_it_was_shown_is_refused() {
+    let c = setup().await;
+    c.set_policy(1, json!([])).await;
+    let approver = c.fx.member("ws_admin").await;
+    c.put_schedule(&c.admin, Ctx::daily(true)).await;
+    let daily = c.seen().await;
+    let v = c.get_schedule().await;
+    assert_eq!(v["schedule"]["release_id"], c.release.to_string(), "{v}");
+    let (s, v) = c
+        .put_schedule(
+            &c.admin,
+            json!({"cadence": "hourly", "hour": null, "minute": 15, "weekday": null,
+                   "timezone": "UTC", "enabled": true}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, b) = c.approve_seen(&approver, daily).await;
+    assert_eq!(s, StatusCode::CONFLICT, "another form: {b}");
+    assert_eq!(b["code"], "schedule_changed", "{b}");
+    let hourly = c.seen().await;
+    c.switch_release('b').await;
+    let (s, b) = c.approve_seen(&approver, hourly).await;
+    assert_eq!(s, StatusCode::CONFLICT, "another release: {b}");
+    assert_eq!(b["code"], "schedule_changed", "{b}");
+    let v = c.get_schedule().await;
+    assert_eq!(v["schedule"]["approvals"], 0, "{v}");
+    let (s, b) = c.approve_seen(&approver, json!({})).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "nothing seen: {b}");
+    let (s, v) = c.approve(&approver).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["schedule"]["state"], "scheduled", "{v}");
+}
+
+// ── take-over ───────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn take_over_drops_the_new_owners_own_approval() {
+    let c = setup().await;
+    c.set_policy(1, json!([])).await;
+    let approver = c.fx.member("ws_admin").await;
+    let owner = c.fx.member("ws_admin").await;
+    c.put_schedule(&owner, Ctx::daily(true)).await;
+    c.approve(&approver).await;
+    c.disable(&owner).await;
+    c.due_now().await;
+    let stats = redeploy_schedule_tick(&c.runner()).await;
+    assert_eq!(stats.paused, 1, "{stats:?}");
+    let (s, v) = c.take_over(&approver).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["schedule"]["approvals"], 0, "{v}");
+    assert_eq!(v["schedule"]["state"], "waiting_approval", "{v}");
+    assert_eq!(v["schedule"]["approval_lapsed"], true, "{v}");
+    assert!(v["schedule"]["next_run_at"].is_null(), "{v}");
+    c.due_now().await;
+    let stats = redeploy_schedule_tick(&c.runner()).await;
+    assert_eq!(stats.started, 0, "{stats:?}");
+    assert!(c.deployments().await.is_empty());
+}
+
+#[tokio::test]
+async fn take_over_keeps_the_other_approvals_and_recounts() {
+    let c = setup().await;
+    c.set_policy(2, json!([])).await;
+    let a = c.fx.member("ws_admin").await;
+    let b = c.fx.member("ws_admin").await;
+    let owner = c.fx.member("ws_admin").await;
+    c.put_schedule(&owner, Ctx::daily(true)).await;
+    c.approve(&a).await;
+    c.approve(&b).await;
+    c.disable(&owner).await;
+    let (s, v) = c.take_over(&a).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["schedule"]["approvals"], 1, "{v}");
+    assert_eq!(v["schedule"]["state"], "waiting_approval", "{v}");
+}
+
+#[tokio::test]
+async fn only_a_paused_schedule_or_one_whose_owner_lost_the_right_is_taken_over() {
+    let c = setup().await;
+    c.set_policy(1, json!([])).await;
+    let owner = c.fx.member("ws_admin").await;
+    c.put_schedule(&owner, Ctx::daily(true)).await;
+    let v = c.get_schedule().await;
+    assert_eq!(v["schedule"]["take_over_open"], false, "{v}");
+    let (s, b) = c.take_over(&c.admin).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "schedule_not_paused", "{b}");
+    // Waiting for approval, so the loop never reaches it to pause it.
+    c.disable(&owner).await;
+    let v = c.get_schedule().await;
+    assert_eq!(v["schedule"]["take_over_open"], true, "{v}");
+    let (s, v) = c.take_over(&c.admin).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["schedule"]["owner"], c.admin.id.to_string());
+    assert_eq!(v["schedule"]["take_over_open"], false, "{v}");
+}
+
+// ── policy, switching off, claims ───────────────────────────────────────────
+
+#[tokio::test]
+async fn lowering_the_policy_gives_a_waiting_schedule_its_next_run() {
+    let c = setup().await;
+    c.set_policy(1, json!([])).await;
+    c.put_schedule(&c.admin, Ctx::daily(true)).await;
+    c.set_policy(0, json!([])).await;
+    let v = c.get_schedule().await;
+    assert_eq!(v["schedule"]["state"], "scheduled", "{v}");
+    assert!(v["schedule"]["next_run_at"].is_string(), "{v}");
+}
+
+#[tokio::test]
+async fn lowering_the_policy_to_the_approvals_already_given_completes_it() {
+    let c = setup().await;
+    c.set_policy(2, json!([])).await;
+    let a = c.fx.member("ws_admin").await;
+    c.put_schedule(&c.admin, Ctx::daily(true)).await;
+    c.approve(&a).await;
+    c.set_policy(1, json!([])).await;
+    let v = c.get_schedule().await;
+    assert_eq!(v["schedule"]["state"], "scheduled", "{v}");
+    assert!(v["schedule"]["next_run_at"].is_string(), "{v}");
+    c.due_now().await;
+    let stats = redeploy_schedule_tick(&c.runner()).await;
+    assert_eq!(stats.started, 1, "{stats:?}");
+}
+
+#[tokio::test]
+async fn a_new_release_keeps_the_next_run_where_no_approval_is_needed() {
+    let c = setup().await;
+    c.set_policy(1, json!([])).await;
+    let a = c.fx.member("ws_admin").await;
+    c.put_schedule(&c.admin, Ctx::daily(true)).await;
+    c.approve(&a).await;
+    c.set_policy(0, json!([])).await;
+    let r2 = c.new_release('b').await;
+    let (s, d) = c
+        .call(
+            &c.admin,
+            "POST",
+            &format!("/environments/{}/deployments", c.env),
+            json!({"release_id": r2, "kind": "promote", "confirm_adopt": true}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    let dep: Uuid = d["id"].as_str().unwrap().parse().unwrap();
+    egret_dbt::ReleaseRepo::new(c.fx.db.clone())
+        .finish_wap(
+            c.project,
+            dep,
+            &["mart__r2".to_string()],
+            &[("mart.orders".to_string(), "mart__r2".to_string())],
+        )
+        .await
+        .unwrap();
+    let v = c.get_schedule().await;
+    assert_eq!(v["schedule"]["state"], "scheduled", "{v}");
+    assert!(v["schedule"]["next_run_at"].is_string(), "{v}");
+}
+
+#[tokio::test]
+async fn switching_off_works_without_safe_publish_or_a_current_release() {
+    let c = setup().await;
+    c.put_schedule(&c.admin, Ctx::daily(true)).await;
+    let (s, _) = c
+        .call(
+            &c.admin,
+            "PUT",
+            &format!("/environments/{}/wap", c.env),
+            json!({"enabled": false}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, v) = c.put_schedule(&c.admin, Ctx::daily(false)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["schedule"]["state"], "off", "{v}");
+    sqlx::query("UPDATE dbt.environments SET release_id = NULL WHERE id = $1")
+        .bind(c.env)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let (s, v) = c.put_schedule(&c.admin, Ctx::daily(false)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    // Switching it on again still needs safe publish.
+    let (s, b) = c.put_schedule(&c.admin, Ctx::daily(true)).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "wap_not_enabled", "{b}");
+    // The list says there is a schedule, so the screen keeps the way to it.
+    let (s, envs) = c.call(&c.admin, "GET", "/environments", json!({})).await;
+    assert_eq!(s, StatusCode::OK, "{envs}");
+    assert_eq!(envs[0]["has_redeploy_schedule"], true, "{envs}");
+}
+
+#[tokio::test]
+async fn a_claimed_run_does_not_start_after_an_edit_moved_it() {
+    let c = setup().await;
+    c.put_schedule(&c.admin, Ctx::daily(true)).await;
+    c.due_now().await;
+    let mut tx = c.fx.db.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM dbt.projects WHERE id = $1 FOR UPDATE")
+        .bind(c.project)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let runner = c.runner();
+    let tick = tokio::spawn(async move { redeploy_schedule_tick(&runner).await });
+    // Wait for the claim, which the tick takes before it asks for the project lock.
+    for _ in 0..200 {
+        let claimed: bool = sqlx::query_scalar(
+            "SELECT claim_token IS NOT NULL FROM dbt.redeploy_schedules WHERE environment_id = $1",
+        )
+        .bind(c.env)
+        .fetch_one(&c.fx.db.pool)
+        .await
+        .unwrap();
+        if claimed {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    sqlx::query(
+        "UPDATE dbt.redeploy_schedules SET next_run_at = now() + interval '20 hours' \
+          WHERE environment_id = $1",
+    )
+    .bind(c.env)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let stats = tick.await.unwrap();
+    assert_eq!(stats.started, 0, "{stats:?}");
+    assert!(c.deployments().await.is_empty());
+    let claimed: bool = sqlx::query_scalar(
+        "SELECT claim_token IS NOT NULL FROM dbt.redeploy_schedules WHERE environment_id = $1",
+    )
+    .bind(c.env)
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap();
+    assert!(!claimed, "the claim is given back");
+}
+
+/// Decided behaviour: an approval counts when it was given, as for a deployment.
+#[tokio::test]
+async fn an_approval_from_a_person_disabled_since_still_counts() {
+    let c = setup().await;
+    c.set_policy(1, json!([])).await;
+    let approver = c.fx.member("ws_admin").await;
+    c.put_schedule(&c.admin, Ctx::daily(true)).await;
+    c.approve(&approver).await;
+    c.disable(&approver).await;
+    c.due_now().await;
+    let stats = redeploy_schedule_tick(&c.runner()).await;
+    assert_eq!(stats.started, 1, "{stats:?}");
+}
+
+#[tokio::test]
+async fn the_deployment_says_which_approval_it_ran_on() {
+    let c = setup().await;
+    c.set_policy(1, json!([])).await;
+    let approver =
+        c.fx.member_with_email("ws_admin", "ada.approver@example.test")
+            .await;
+    c.put_schedule(&c.admin, Ctx::daily(true)).await;
+    c.approve(&approver).await;
+    let name: String = sqlx::query_scalar(
+        "SELECT COALESCE(NULLIF(name, ''), email::text) FROM users WHERE id = $1",
+    )
+    .bind(approver.id)
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap();
+    c.due_now().await;
+    let stats = redeploy_schedule_tick(&c.runner()).await;
+    assert_eq!(stats.started, 1, "{stats:?}");
+    let note: String = sqlx::query_scalar("SELECT note FROM dbt.deployments WHERE id = $1")
+        .bind(c.deployments().await[0].0)
+        .fetch_one(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let today = chrono::Utc::now().format("%Y-%m-%d");
+    assert_eq!(
+        note,
+        format!("Scheduled run. Schedule approved by {name} on {today} (UTC).")
+    );
+}
+
+#[tokio::test]
+async fn a_failed_publish_that_left_views_behind_does_not_say_readers_kept_the_data() {
+    let c = setup().await;
+    c.put_schedule(&c.admin, Ctx::daily(true)).await;
+    c.due_now().await;
+    redeploy_schedule_tick(&c.runner()).await;
+    sqlx::query(
+        "UPDATE dbt.deployments SET wap = wap || \
+           '{\"events\":[{\"kind\":\"revert_failed\",\"detail\":\"mart.orders\"}]}'::jsonb \
+          WHERE environment_id = $1",
+    )
+    .bind(c.env)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    c.fail_last_deployment("publish_failed").await;
+    redeploy_schedule_tick(&c.runner()).await;
+    let v = c.get_schedule().await;
+    assert_eq!(
+        v["schedule"]["last_message"],
+        "Publishing the views failed and not every view could be put back; open the deployment.",
+        "{v}"
+    );
 }

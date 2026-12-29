@@ -150,6 +150,92 @@ describe("Scheduled rerun beside Run again on the Deploy page", () => {
     );
   });
 
+  const waiting = (over: Record<string, unknown> = {}) =>
+    schedule({ state: "waiting_approval", needs_approval: true, required_approvals: 1, next_run_at: null, owner: "someone-else", ...over });
+  const release = (id: string, number: number, sha: string) => ({
+    id,
+    number,
+    label: `2026.12.${number}`,
+    sha: sha.repeat(40),
+    branch: "main",
+    tags: [],
+    commit_message: "change",
+    commit_author: null,
+    created_by: null,
+    created_at: "2026-12-06T09:00:00Z",
+    running_in: [],
+    source: "manual",
+  });
+  const releases = [release("rel2", 2, "b"), release("rel1", 1, "a")];
+
+  it("says which release and timing are approved, and sends exactly those", async () => {
+    const server = open((s) => {
+      s.releases = releases;
+      s.redeploySchedules.env1 = waiting();
+    });
+    const dialog = await openDialog();
+    await waitFor(
+      () => expect(within(dialog).getByTestId("redeploy-approving").textContent).toBe("Release 2026.12.1, daily at 02:30 (Asia/Ho_Chi_Minh)."),
+      LONG,
+    );
+    await userEvent.click(within(dialog).getByTestId("redeploy-approve"));
+    await waitFor(() => expect(sent(server, "POST", "/environments/env1/redeploy-schedule/approve")).toHaveLength(1), LONG);
+    expect(sent(server, "POST", "/environments/env1/redeploy-schedule/approve")[0].body).toEqual({
+      release_id: "rel1",
+      cadence: "daily",
+      hour: 2,
+      minute: 30,
+      weekday: null,
+      timezone: "Asia/Ho_Chi_Minh",
+    });
+  });
+
+  it("says what changed when the release or timing moved, and asks again", async () => {
+    const server = open((s) => {
+      s.releases = releases;
+      s.redeploySchedules.env1 = waiting();
+    });
+    const dialog = await openDialog();
+    await waitFor(() => expect(within(dialog).getByTestId("redeploy-approving").textContent).toContain("2026.12.1"), LONG);
+    server.environments[0].release_id = "rel2";
+    server.redeploySchedules.env1 = waiting({ cadence: "hourly", hour: null, minute: 15, timezone: "UTC" });
+    await userEvent.click(within(dialog).getByTestId("redeploy-approve"));
+    const changed = await within(dialog).findByTestId("redeploy-changed", undefined, LONG);
+    expect(changed.textContent).toContain("Release: 2026.12.1 → 2026.12.2");
+    expect(changed.textContent).toContain("Timing: daily at 02:30 (Asia/Ho_Chi_Minh) → every hour at minute 15 (UTC)");
+    expect(within(dialog).getByTestId("redeploy-approving").textContent).toBe("Release 2026.12.2, every hour at minute 15 (UTC).");
+    await userEvent.click(within(dialog).getByTestId("redeploy-approve"));
+    await waitFor(() => expect(within(dialog).getByTestId("redeploy-schedule-state")).toHaveTextContent("Scheduled"), LONG);
+    expect(within(dialog).queryByTestId("redeploy-changed")).toBeNull();
+  });
+
+  it("offers take-over when the owner can no longer deploy, and not otherwise", async () => {
+    open((s) => {
+      s.redeploySchedules.env1 = schedule({ owner: "someone-else" });
+    });
+    const dialog = await openDialog();
+    await waitFor(() => expect(within(dialog).getByTestId("redeploy-schedule-state")).toHaveTextContent("Scheduled"), LONG);
+    expect(within(dialog).queryByTestId("redeploy-takeover")).toBeNull();
+    cleanup();
+    vi.unstubAllGlobals();
+    const server = open((s) => {
+      s.redeploySchedules.env1 = waiting({ take_over_open: true });
+    });
+    const stuck = await openDialog();
+    await userEvent.click(await within(stuck).findByTestId("redeploy-takeover", undefined, LONG));
+    await waitFor(() => expect(sent(server, "POST", "/environments/env1/redeploy-schedule/take-over")).toHaveLength(1), LONG);
+  });
+
+  it("keeps the way to an existing schedule when safe publish is switched off", async () => {
+    open((s) => {
+      s.environments[0] = env({ wap: { enabled: false, adopted: false }, has_redeploy_schedule: true });
+      s.redeploySchedules.env1 = schedule();
+    });
+    const dialog = await openDialog();
+    expect(screen.queryByRole("button", { name: "Run the current release again in prod", hidden: true })).toBeNull();
+    expect(dialog).toBeTruthy();
+  });
+
   it("shows paused with its plain reason and takes it over", async () => {
     const server = open((s) => {
       s.redeploySchedules.env1 = schedule({
