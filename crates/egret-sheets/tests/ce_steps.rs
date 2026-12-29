@@ -87,6 +87,7 @@ fn object(
         to,
         index: None,
         key: None,
+        size: None,
     }
 }
 
@@ -703,6 +704,7 @@ fn object_order_gives_ordered() {
             to: Some(anchor(0, 0)),
             index: Some(0),
             key: None,
+            size: None,
         }]
     );
     let (again, _) = w.apply(&[op(json!({
@@ -720,14 +722,18 @@ fn object_resize_gives_resized() {
     }))]);
     assert_eq!(
         steps,
-        vec![object(
-            "s1",
-            "t1",
-            ObjectKind::Table,
-            ObjectAction::Resized,
-            None,
-            Some(anchor(2, 3)),
-        )]
+        vec![Step::Object {
+            tab: "s1".into(),
+            id: "t1".into(),
+            kind: ObjectKind::Table,
+            action: ObjectAction::Resized,
+            from_tab: None,
+            from: None,
+            to: Some(anchor(2, 3)),
+            index: None,
+            key: None,
+            size: Some(TableSize { rows: 5, cols: 2 }),
+        }]
     );
 }
 
@@ -847,6 +853,7 @@ fn pivot_toggle_gives_toggled_with_the_group_key() {
             to: Some(anchor(1, 1)),
             index: None,
             key: Some("0000000000000000".into()),
+            size: None,
         }]
     );
 }
@@ -1362,6 +1369,7 @@ fn chart_own_sheet_gives_the_new_tab_and_the_chart_moved() {
                 to: Some(anchor(0, 0)),
                 index: None,
                 key: None,
+                size: None,
             },
         ]
     );
@@ -1409,6 +1417,7 @@ fn chart_move_back_gives_the_tab_and_the_chart_moved_back() {
                 to: Some(anchor(4, 1)),
                 index: None,
                 key: None,
+                size: None,
             },
         ]
     );

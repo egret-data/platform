@@ -1340,6 +1340,7 @@ fn object_op(
                 to: Some(object_anchor(object)),
                 index: None,
                 key: None,
+                size: None,
             });
             vec![CellOp::ObjectDelete {
                 tab: Some(host),
@@ -1366,6 +1367,7 @@ fn object_op(
                 to: None,
                 index: None,
                 key: None,
+                size: None,
             });
             let mut inverse = vec![CellOp::ObjectInsert {
                 tab: Some(host.clone()),
@@ -1471,6 +1473,7 @@ fn object_op(
                     to: Some(*anchor),
                     index: None,
                     key: None,
+                    size: None,
                 });
             }
             vec![CellOp::ObjectMove {
@@ -1537,6 +1540,10 @@ fn object_op(
             )?;
             let anchor = object_anchor(&next);
             let kind = kind_of(&next);
+            let table_size = match &next {
+                SheetObject::Table { size, .. } => Some(*size),
+                _ => None,
+            };
             object_host(index, objects, &host)?[pos] = next;
             mark(applied, &host);
             if resized {
@@ -1550,6 +1557,7 @@ fn object_op(
                     to: Some(anchor),
                     index: None,
                     key: None,
+                    size: table_size,
                 });
             }
             vec![inverse]
@@ -1613,6 +1621,7 @@ fn object_op(
                     to: Some(object_anchor(&object)),
                     index: None,
                     key: None,
+                    size: None,
                 });
                 if let (
                     SheetObject::Table {
@@ -1694,6 +1703,7 @@ fn object_op(
                 to: Some(at_anchor),
                 index: None,
                 key: Some(key.clone()),
+                size: None,
             });
             vec![CellOp::PivotToggle {
                 tab: Some(host),
@@ -1725,6 +1735,7 @@ fn object_op(
                 to: Some(anchor),
                 index: Some(*to),
                 key: None,
+                size: None,
             });
             vec![CellOp::ObjectOrder {
                 tab: Some(host),

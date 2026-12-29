@@ -267,6 +267,7 @@ fn names_of(tabs: &[(&str, &str)], tables: &[(&str, &str)]) -> Names {
             .iter()
             .map(|(k, n)| (k.to_string(), n.to_string()))
             .collect(),
+        kinds: BTreeMap::new(),
     }
 }
 
@@ -542,6 +543,7 @@ fn a_merge_across_a_new_table() {
             to: Some(anchor(0, 0)),
             index: None,
             key: None,
+            size: None,
         }],
     )];
     let x = merge("s1", rng(0, 0, 1, 1), "all");

@@ -94,6 +94,9 @@ pub enum Step {
         /// The pivot group key a `pivot_toggle` changed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
+        /// The new size of a table an `object_resize` changed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<crate::dto::TableSize>,
     },
     Rule {
         tab: String,
@@ -666,6 +669,7 @@ fn tab_steps(ops: &[CellOp], before: &WorkbookDoc, after: &WorkbookDoc) -> Vec<S
                     to: Some(Anchor { r: 0, c: 0 }),
                     index: None,
                     key: None,
+                    size: None,
                 });
                 let chart = take_object(&mut cur, &host, id);
                 if cur.tabs.iter().any(|t| t.key == *key) {
@@ -723,6 +727,7 @@ fn tab_steps(ops: &[CellOp], before: &WorkbookDoc, after: &WorkbookDoc) -> Vec<S
                     to: Some(*anchor),
                     index: None,
                     key: None,
+                    size: None,
                 });
                 let chart = take_object(&mut cur, &host, id);
                 if let Some(tab) = tab_for(&mut cur, to_tab) {
