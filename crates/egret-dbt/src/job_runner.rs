@@ -682,15 +682,18 @@ impl JobRunner {
             .await?
         {
             self.driven.lock().expect("driven").insert(id);
-            if self
+            let claim = self
                 .repo
-                .claim(id, &self.owner, self.max_concurrent)
-                .await?
-            {
+                .claim_run(id, &self.owner, self.max_concurrent)
+                .await?;
+            if claim == crate::run_store::Claim::Taken {
                 let me = self.clone();
                 tokio::spawn(async move { me.execute(id).await });
             } else {
                 self.driven.lock().expect("driven").remove(&id);
+            }
+            if claim == crate::run_store::Claim::Refused {
+                self.tell_refused(id).await;
             }
         }
         Ok(())
@@ -880,6 +883,21 @@ impl JobRunner {
             );
             self.notify(plan, status, error).await;
         }
+    }
+
+    /// A run the claim refused never reaches [`Self::end`]: audit it and tell the targets here.
+    async fn tell_refused(&self, run: Uuid) {
+        let Ok(Some(plan)) = self.repo.plan(run).await else {
+            return;
+        };
+        let error = crate::wap::build_refused_error();
+        self.system_audit(
+            Some(plan.workspace_id),
+            "dbt.run.finish",
+            run,
+            json!({"job_id": plan.job_id, "status": "error", "error": error}),
+        );
+        self.notify(&plan, DbtRunStatus::Error, Some(&error)).await;
     }
 
     /// Tell the job's targets how the run ended: success → `on_success`, error or timeout →
