@@ -144,6 +144,8 @@ export interface SheetTabGridProps {
   pivots?: Pick<PivotCells, "phase" | "calculating" | "problem" | "run">;
   /** Other people's selections on this sheet, edited together only; absent with co-editing off (nothing is drawn). */
   presence?: SheetPresence;
+  /** Edited together: the sheet's own banner (loaded on demand) takes the place of the one-editor one. */
+  banner?: ReactNode;
 }
 
 interface Editing {
@@ -201,7 +203,7 @@ function stopAtTables(next: GridSelection, before: GridSelection, footprints: re
 }
 
 /** The canvas grid of a sheet tab: typed cells, the S2 edit keys, the formula editor with coloured reference borders, header menus. */
-export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], namedTables, namedCharts, onJumpTab, jumpRequest = null, zoom = 1, commentMarks = NO_MARKS, onAddComment, opened, objectLayer, tables = NO_TABLES, object = null, onCells, pivots, onUndo, onRedo, onPivotOpen, canToggle = true, formats, presence }: SheetTabGridProps) {
+export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], namedTables, namedCharts, onJumpTab, jumpRequest = null, zoom = 1, commentMarks = NO_MARKS, onAddComment, opened, objectLayer, tables = NO_TABLES, object = null, onCells, pivots, onUndo, onRedo, onPivotOpen, canToggle = true, formats, presence, banner }: SheetTabGridProps) {
   // The screen knows every undo stack; without it (a grid on its own) this sheet's is all there is.
   const undo = onUndo ?? (() => void ops.undo());
   const redo = onRedo ?? (() => void ops.redo());
@@ -768,7 +770,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
 
   const commit = useCallback(
     (value: string, move: CommitMove, flush = false, to?: GridSelection) => {
-      if (editing === null) return;
+      if (editing === null || editingNow.current === null) return;
       // Someone else has control: the text stays in the editor (the bar says who), nothing is sent. A flush (the hand-over saving
       // what is typed before it lets go) is not new typing: this tab still holds the lease then, and the text must go out.
       if (!flush && gate?.blocked() === true) return;
@@ -778,6 +780,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       edit.current = next;
       applyIntent(next, draftEpoch.current);
       setEditing(null);
+      editingNow.current = null;
       setRefs([]);
       if (to !== undefined) setSel(to);
       else if (goTo(next.row, next.col)) return;
@@ -1142,6 +1145,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           }}
           onCommit={(value, move) => {
             clip.edited();
+            barText.current = null;
             sendDraft([{ op: "set", r: activeRow, c: activeCol, input: value }], barEpoch.current);
             if (goTo(Math.max(0, Math.min(source.rowCount() - 1, activeRow + move.dRow)), Math.max(0, Math.min(source.colCount() - 1, activeCol + move.dCol)))) return;
             gridRef.current?.focus();
@@ -1249,7 +1253,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         />
       )}
       {objectLayer?.({ frame: frameRef, columns, rowCount: source.rowCount(), defaultRowHeight: SHEET_ROW_HEIGHT, sizedRows: source.sizedRows(), rowHeight, frozenCols: source.frozen.columns, marker: MARKER_WIDTH, header: HEADER_HEIGHT, zoom }, bridge)}
-      <SheetOpsBanner ops={ops} />
+      {banner ?? <SheetOpsBanner ops={ops} />}
       {pivots !== undefined && (
         <PivotStatus
           phase={pivots.phase}

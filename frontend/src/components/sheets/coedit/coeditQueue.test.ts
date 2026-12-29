@@ -2,10 +2,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
 import type { ApplyOpsRequest } from "@/api/generated/model";
 import type { ApplyOpsResponse, CellOp } from "../grid/sheet/types";
-import { COEDIT_NOTICE_MS, CoeditController, splitOps } from "./coeditQueue";
+import { COEDIT_NOTICE_MS, COEDIT_OFFLINE_MS, COEDIT_RETRY_MS, CoeditController, splitOps } from "./coeditQueue";
 import { COEDIT_SENTENCES, type OverlayCell } from "./overlay";
 import { hashPresenceColor } from "./presenceStore";
 import { CoeditMockServer, type MockCell } from "./__tests__/coeditServer";
+import { announceSignOut, noteSignedIn } from "../collab/signOutSync";
 
 const ME = "0b6f4f3e-7d1a-4c55-9b0e-2a4f6c1d8e90";
 
@@ -31,6 +32,9 @@ interface Options {
   refreshMinMs?: number;
   holdSend?: boolean;
   holdRead?: boolean;
+  user?: string;
+  workbookId?: string;
+  offline?: boolean;
 }
 
 class Harness {
@@ -46,6 +50,7 @@ class Harness {
   sends: { body: ApplyOpsRequest; headers: Record<string, string> }[] = [];
   holdSend: boolean;
   holdRead: boolean;
+  offline: boolean;
   reloads = 0;
   /** Replaces the next answer with one of these (an Error throws it, a reply returns it). */
   answers: ((req: { body: ApplyOpsRequest; headers: Record<string, string> }) => ApplyOpsResponse | Error | null)[] = [];
@@ -57,16 +62,20 @@ class Harness {
     this.client = options.client ?? ME;
     this.holdSend = options.holdSend === true;
     this.holdRead = options.holdRead === true;
+    this.offline = options.offline === true;
     this.shownRev = this.server.rev;
     this.copyShown();
     this.controller = new CoeditController({
       tab: this.tab,
       client: this.client,
       session: "sess",
+      user: options.user ?? null,
+      workbookId: options.workbookId,
       initialRev: this.server.rev,
       refreshMinMs: options.refreshMinMs ?? 0,
       send: async (body, headers) => {
         this.sends.push({ body, headers });
+        if (this.offline) throw new ApiError(503, "unavailable", "unavailable");
         const override = this.answers.shift();
         if (override !== undefined) {
           const answer = override({ body, headers });
@@ -360,11 +369,14 @@ describe("answers and their screen", () => {
     await v.controller.submit([set(0, 0, "x")]);
     expect(v.controller.getSnapshot().problem?.message).toBe(COEDIT_SENTENCES.versionTooOld);
     expect(v.controller.getSnapshot().kept?.rows.map(r => r.text)).toContain("x");
-    // coedit_full
+    // coedit_full: read-only with its sentence, retrying by itself (T16)
     const full = new Harness();
     full.answers.push(() => new ApiError(409, "full", "coedit_full", { error: "full", code: "coedit_full", details: { limit: 20 } }));
-    await full.controller.submit([set(0, 0, "x")]);
+    void full.controller.submit([set(0, 0, "x")]);
+    await flush();
     expect(full.controller.getSnapshot().problem?.message).toBe(COEDIT_SENTENCES.coeditFull);
+    expect(full.controller.getSnapshot().readOnly).toBe(COEDIT_SENTENCES.coeditFull);
+    full.controller.dispose();
     // coedit_off
     const off = new Harness();
     off.answers.push(() => new ApiError(409, "off", "coedit_off", { error: "off", code: "coedit_off", details: {} }));
@@ -552,5 +564,185 @@ describe("a write keeps the revision it was made on", () => {
     expect(cells.find(cell => cell.r === 10 && cell.c === 0)?.i).toBe("b0");
     expect(cells.find(cell => cell.r === 12 && cell.c === 0)).toBeUndefined();
     expect(cells.find(cell => cell.r === 5 && cell.c === 0)?.i).toBe("a0");
+  });
+});
+
+const drain = async () => {
+  for (let i = 0; i < 30; i++) await Promise.resolve();
+};
+
+const USER = "11111111-1111-4111-8111-111111111111";
+const WB = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+describe("offline and lost access (T16)", () => {
+  it("says offline after 5 s, keeps typing, and sends each write once when the connection is back", async () => {
+    vi.useFakeTimers();
+    try {
+      sessionStorage.clear();
+      const h = new Harness({ offline: true });
+      void h.controller.submit([set(0, 0, "a")]);
+      await drain();
+      expect(h.controller.getSnapshot().problem).toBeNull();
+      await vi.advanceTimersByTimeAsync(COEDIT_OFFLINE_MS - 1);
+      expect(h.controller.getSnapshot().problem).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      await drain();
+      expect(h.controller.getSnapshot().problem?.message).toBe(COEDIT_SENTENCES.offline);
+      expect(h.controller.getSnapshot().offline).toBe(true);
+      // Typing goes on while offline: the overlay shows it.
+      void h.controller.submit([set(1, 0, "b")]);
+      await drain();
+      expect(h.overlayAt(1, 0)).toBe("b");
+      expect(h.controller.getSnapshot().readOnly).toBeNull();
+      // Back online: same write ids, each cell once, and nothing stands.
+      h.offline = false;
+      h.controller.retry();
+      for (let i = 0; i < 10; i++) {
+        await drain();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      await drain();
+      const ids = h.sends.map(send => send.headers["X-Egret-Sheet-Write"]);
+      expect(new Set(ids).size).toBe(2);
+      const cells = h.server.cellsOf("s1");
+      expect(cells.find(cell => cell.r === 0 && cell.c === 0)?.i).toBe("a");
+      expect(cells.find(cell => cell.r === 1 && cell.c === 0)?.i).toBe("b");
+      expect(cells).toHaveLength(2);
+      expect(h.controller.getSnapshot().problem).toBeNull();
+      expect(h.controller.getSnapshot().readOnly).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("takes at most 2,000 ops offline, then read-only, and sends them all once when back", async () => {
+    sessionStorage.clear();
+    const server = new CoeditMockServer([{ key: "s1", rows: 50, cols: 40 }]);
+    server.refreshMinMs = 0;
+    const h = new Harness({ server, offline: true });
+    const ops = Array.from({ length: 2000 }, (_, i) => set(Math.floor(i / 40), i % 40, `v${i}`));
+    void h.controller.submit(ops);
+    await flush();
+    expect(h.controller.getSnapshot().readOnly).toBe(COEDIT_SENTENCES.offline);
+    void h.controller.submit([set(0, 0, "more")]);
+    await flush();
+    expect(h.overlayAt(0, 0)).toBe("v0");
+    expect(h.countText("more")).toBe(0);
+    h.offline = false;
+    h.controller.retry();
+    for (let i = 0; i < 10; i++) await flush();
+    const cells = h.server.cellsOf("s1");
+    expect(cells).toHaveLength(2000);
+    expect(new Set(cells.map(cell => cell.i)).size).toBe(2000);
+    expect(new Set(h.sends.map(send => send.headers["X-Egret-Sheet-Write"])).size).toBe(4);
+    expect(h.controller.getSnapshot().readOnly).toBeNull();
+    expect(h.controller.getSnapshot().problem).toBeNull();
+  });
+
+  it("coedit_full is read-only with its sentence, and editing opens by itself when a place opens", async () => {
+    vi.useFakeTimers();
+    try {
+      const h = new Harness();
+      h.answers.push(() => new ApiError(409, "full", "coedit_full", { error: "full", code: "coedit_full", details: { limit: 20 } }));
+      void h.controller.submit([set(0, 0, "x")]);
+      await drain();
+      expect(h.controller.getSnapshot().readOnly).toBe(COEDIT_SENTENCES.coeditFull);
+      expect(h.controller.getSnapshot().problem?.message).toBe(COEDIT_SENTENCES.coeditFull);
+      expect(h.server.cellsOf("s1")).toHaveLength(0);
+      expect(h.overlayAt(0, 0)).toBe("x");
+      // Read-only: what is typed now is not taken.
+      void h.controller.submit([set(1, 0, "taken")]);
+      await drain();
+      expect(h.overlayAt(1, 0)).toBeUndefined();
+      // A place opens: the retry goes out and the sheet is editable again.
+      await vi.advanceTimersByTimeAsync(COEDIT_RETRY_MS[0]!);
+      await drain();
+      expect(h.server.cellsOf("s1").map(cell => cell.i)).toEqual(["x"]);
+      expect(h.controller.getSnapshot().readOnly).toBeNull();
+      expect(h.controller.getSnapshot().problem).toBeNull();
+      void h.controller.submit([set(2, 0, "after")]);
+      await drain();
+      expect(h.server.cellsOf("s1").map(cell => cell.i)).toContain("after");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("write access lost at the next answer: read-only, the sentence, unsent listed to copy", async () => {
+    const h = new Harness();
+    h.answers.push(() => new ApiError(403, "forbidden", "forbidden", { error: "forbidden", code: "forbidden" }));
+    await h.controller.submit([set(0, 0, "mine")]);
+    await flush();
+    expect(h.controller.getSnapshot().readOnly).toBe(COEDIT_SENTENCES.lostAccess);
+    expect(h.controller.getSnapshot().problem?.message).toBe(COEDIT_SENTENCES.lostAccess);
+    expect(h.controller.getSnapshot().kept?.rows.map(row => row.text)).toContain("mine");
+    expect(h.controller.getSnapshot().pending).toBe(0);
+    void h.controller.submit([set(1, 0, "after")]);
+    await flush();
+    expect(h.countText("after")).toBe(0);
+  });
+
+  it("write access lost within 30 s: queued changes become the kept list", async () => {
+    const h = new Harness({ offline: true });
+    void h.controller.submit([set(0, 0, "mine")]);
+    await flush();
+    h.controller.loseWriteAccess();
+    await flush();
+    expect(h.controller.getSnapshot().readOnly).toBe(COEDIT_SENTENCES.lostAccess);
+    expect(h.controller.getSnapshot().kept?.rows.map(row => row.text)).toContain("mine");
+    expect(h.controller.getSnapshot().pending).toBe(0);
+  });
+
+  it("reload: sends unsent ops again when their base is in the log, with the same write id", async () => {
+    sessionStorage.clear();
+    const server = new CoeditMockServer();
+    server.refreshMinMs = 0;
+    const h1 = new Harness({ server, offline: true, user: USER, workbookId: WB });
+    void h1.controller.submit([set(2, 1, "after reload")]);
+    await flush();
+    const writeId = h1.sends[0]!.headers["X-Egret-Sheet-Write"];
+    h1.controller.dispose();
+    const h2 = new Harness({ server, user: USER, workbookId: WB });
+    for (let i = 0; i < 5; i++) await flush();
+    expect(h2.sends[0]!.headers["X-Egret-Sheet-Write"]).toBe(writeId);
+    expect(server.cellsOf("s1").find(cell => cell.r === 2 && cell.c === 1)?.i).toBe("after reload");
+    expect(h2.controller.getSnapshot().kept).toBeNull();
+    expect(h2.controller.getSnapshot().problem).toBeNull();
+  });
+
+  it("reload: an op whose base fell out of the log is listed to copy", async () => {
+    sessionStorage.clear();
+    const server = new CoeditMockServer();
+    server.refreshMinMs = 0;
+    const h1 = new Harness({ server, offline: true, user: USER, workbookId: WB });
+    void h1.controller.submit([set(2, 1, "old base")]);
+    await flush();
+    h1.controller.dispose();
+    server.logFloor = server.rev + 20;
+    const h2 = new Harness({ server, user: USER, workbookId: WB });
+    for (let i = 0; i < 5; i++) await flush();
+    const snap = h2.controller.getSnapshot();
+    expect(snap.problem?.message).toBe(COEDIT_SENTENCES.versionTooOld);
+    expect(snap.kept?.rows.map(row => row.text)).toContain("old base");
+    expect(snap.kept?.copyText).toContain("old base");
+    expect(server.cellsOf("s1")).toHaveLength(0);
+  });
+
+  it("signing out clears the kept text and its stored copy", async () => {
+    sessionStorage.clear();
+    const h = new Harness({ user: USER, workbookId: WB });
+    h.answers.push(() => new ApiError(409, "op rejected", "op_rejected", { error: "op rejected", code: "op_rejected", details: { index: 0, reason: "changed", by: { id: "u2", name: "Lan" } } }));
+    await h.controller.submit([set(0, 0, "kept")]);
+    await flush();
+    expect(h.controller.getSnapshot().kept?.rows.map(row => row.text)).toContain("kept");
+    expect(sessionStorage.length).toBeGreaterThan(0);
+    try {
+      announceSignOut();
+      await flush();
+      expect(h.controller.getSnapshot().kept).toBeNull();
+      expect(sessionStorage.length).toBe(0);
+    } finally {
+      noteSignedIn();
+    }
   });
 });

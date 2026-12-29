@@ -22,7 +22,7 @@ import {
   useSheetsGetSettings,
   useSheetsListSchedules,
 } from "@/api/generated/sheets/sheets";
-import type { RefreshSchedulesMode, RefreshState, SheetSchedule } from "@/api/generated/model";
+import type { CoeditSetting, RefreshSchedulesMode, RefreshState, SheetSchedule } from "@/api/generated/model";
 import { errorText } from "@/lib/errorText";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 import { EXPORT_MAX_ROWS, IMPORT_MAX_MB, boundError, scheduleText } from "./SheetsSettingsText";
@@ -57,16 +57,18 @@ function LimitsSection({ ws }: { ws: string }) {
     importMb: String(server.import_max_mb),
     exportRows: String(server.export_max_rows),
     mode: server.refresh_schedules,
+    coedit: server.coedit ?? "off",
   };
   // Keyed on the saved values: after a save the refetch remounts the form with the new baseline.
   return <LimitsForm key={JSON.stringify(saved)} ws={ws} saved={saved} />;
 }
 
-function LimitsForm({ ws, saved }: { ws: string; saved: { importMb: string; exportRows: string; mode: RefreshSchedulesMode } }) {
+function LimitsForm({ ws, saved }: { ws: string; saved: { importMb: string; exportRows: string; mode: RefreshSchedulesMode; coedit: CoeditSetting } }) {
   const qc = useQueryClient();
   const [importMb, setImportMb] = useState(saved.importMb);
   const [exportRows, setExportRows] = useState(saved.exportRows);
   const [mode, setMode] = useState<RefreshSchedulesMode>(saved.mode);
+  const [coedit, setCoedit] = useState<CoeditSetting>(saved.coedit);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   // `PUT …/sheets/settings` asks for `workspace:manage_members`, not `sheet:manage` (the page's gate).
@@ -74,7 +76,7 @@ function LimitsForm({ ws, saved }: { ws: string; saved: { importMb: string; expo
 
   const importError = boundError(importMb, IMPORT_MAX_MB);
   const exportError = boundError(exportRows, EXPORT_MAX_ROWS);
-  const dirty = importMb !== saved.importMb || exportRows !== saved.exportRows || mode !== saved.mode;
+  const dirty = importMb !== saved.importMb || exportRows !== saved.exportRows || mode !== saved.mode || coedit !== saved.coedit;
   const invalid = importError !== null || exportError !== null;
   const whyDisabled = !mayChange
     ? "Only a workspace admin can change these limits."
@@ -88,6 +90,7 @@ function LimitsForm({ ws, saved }: { ws: string; saved: { importMb: string; expo
         import_max_mb: Number(importMb),
         export_max_rows: Number(exportRows),
         refresh_schedules: mode,
+        ...(coedit !== saved.coedit ? { coedit } : {}),
       });
       await qc.invalidateQueries({ queryKey: getSheetsGetSettingsQueryKey(ws) });
       toast.success("Limits saved");
@@ -154,6 +157,22 @@ function LimitsForm({ ws, saved }: { ws: string; saved: { importMb: string; expo
             <SelectContent>
               <SelectItem value="allow">Allowed</SelectItem>
               <SelectItem value="block">Blocked</SelectItem>
+            </SelectContent>
+          </Select>
+        </ConfigTableRow>
+        <ConfigTableRow
+          label="Edit together"
+          htmlFor="sheets-coedit"
+          details="Off: one person edits a workbook at a time. On: up to 20 people edit together, and every change is sent as it is typed."
+          more="Every workbook keeps its own active sheet. When 20 people are already editing, someone else can read along until a place opens."
+        >
+          <Select value={coedit} onValueChange={(v) => setCoedit(v as CoeditSetting)}>
+            <SelectTrigger id="sheets-coedit" aria-label="Edit together">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="off">Off</SelectItem>
+              <SelectItem value="on">On</SelectItem>
             </SelectContent>
           </Select>
         </ConfigTableRow>

@@ -26,11 +26,17 @@ import { hashPresenceColor } from "./presenceStore";
 import { isSheetOp } from "./docOps";
 import type { StepStore } from "../doc/stepStore";
 import { CoeditUndo, type CoeditStep, type HistorySide } from "./undo";
+import { loadCoeditUnsent, saveCoeditUnsent } from "../collab/unsentStore";
+import { isSignedOut, onSignOut } from "../collab/signOutSync";
 
 /** `POST …/tabs/{tab}/cells` takes at most 500 ops. */
 export const COEDIT_MAX_OPS = 500;
 /** And at most this many cells. */
 export const COEDIT_MAX_CELLS = 100_000;
+/** How long an offline write waits before the banner says so. */
+export const COEDIT_OFFLINE_MS = 5_000;
+/** While offline, at most this many ops wait in memory; more typing is read-only until the queue drains. */
+export const COEDIT_OFFLINE_MAX_OPS = 2_000;
 /** Pauses between tries of a write or a read that did not get through; the last one repeats. */
 export const COEDIT_RETRY_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
 /** How long "Lan changed C4" stays. */
@@ -64,6 +70,8 @@ export interface CoeditSnapshot {
   rev: number;
   /** Something typed is not saved yet: leaving the page would lose it. */
   unsent: boolean;
+  /** The sheet is read-only while this sentence stands (offline backlog full, 20 editors, lost write access). */
+  readOnly: string | null;
   /** The stack holds only my own cell steps; undoing the newest is possible, also while it waits for its answer. */
   canUndo: boolean;
   canRedo: boolean;
@@ -73,6 +81,9 @@ export interface CoeditHost {
   tab: string;
   client: string;
   session: string | null;
+  /** Who is signed in and the workbook, to keep unsent work and kept text across a reload. */
+  user?: string | null;
+  workbookId?: string;
   /** Workbook rev when the tab opened. */
   initialRev: number;
   refreshMinMs?: number;
@@ -221,7 +232,7 @@ export class CoeditController {
   private refreshMinMs: number;
   private problem: SheetOpsProblem | null = null;
   /** Whether `problem` is one that goes away by itself once the write or the read gets through. */
-  private waiting: "write" | "read" | null = null;
+  private waiting: "write" | "read" | "full" | null = null;
   private keptOps: CellOp[] = [];
   private keptWhy: string | null = null;
   private refusal: string | null = null;
@@ -247,15 +258,46 @@ export class CoeditController {
   private waiters: (() => void)[] = [];
   private readonly history: CoeditUndo;
   private nextGroup = 0;
+  private offlineTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Offline since the first failure, until a write gets through: the 5 s sentence waits on this, not on one attempt. */
+  private offlineWait = false;
+  private full = false;
+  private readOnly: { kind: "offline" | "full" | "lost"; sentence: string } | null = null;
+  private persistQueued = false;
+  private readonly unsubscribeSignOut: () => void;
 
   constructor(host: CoeditHost) {
     this.host = host;
     this.history = new CoeditUndo(host.steps);
+    this.unsubscribeSignOut = onSignOut(() => this.clearKeptOnSignOut());
     this.rev = host.initialRev;
     this.latestRev = host.initialRev;
     this.coordRev = host.initialRev;
     this.refreshMinMs = host.refreshMinMs ?? 250;
+    this.restore();
     this.snap = this.build();
+    if (this.queue.length > 0) void this.pump();
+  }
+
+  /** A reload kept this tab's unsent writes and kept text: send them again, with the write id and base they had. */
+  private restore(): void {
+    const user = this.host.user;
+    const wb = this.host.workbookId;
+    if (user == null || user === "" || wb == null || wb === "") return;
+    const saved = loadCoeditUnsent(user, wb, this.host.tab);
+    if (saved === null) return;
+    if (saved.kept !== undefined) {
+      this.keptOps = [...saved.kept.ops];
+      this.keptWhy = saved.kept.why;
+    }
+    for (const write of saved.writes) {
+      if (write.ops.length === 0) continue;
+      const work = this.work("edit", write.ops, () => undefined, () => undefined, null);
+      work.baseRev = write.baseRev;
+      work.requestId = write.writeId;
+      if (write.tab != null) work.tab = write.tab;
+      this.queue.push(work);
+    }
   }
 
   // --- store -------------------------------------------------------------------------------------------------------------
@@ -279,6 +321,7 @@ export class CoeditController {
       offline: this.offline,
       rev: this.rev,
       unsent: this.queue.length > 0 || this.keptOps.length > 0,
+      readOnly: this.readOnly?.sentence ?? null,
       canUndo: this.canUndoNow(),
       canRedo: this.history.canRedo(),
     };
@@ -311,8 +354,10 @@ export class CoeditController {
 
   dispose(): void {
     this.disposed = true;
-    for (const timer of [this.readTimer, this.retryTimer, this.noticeTimer, this.eventTimer]) if (timer !== null) clearTimeout(timer);
-    this.readTimer = this.retryTimer = this.noticeTimer = this.eventTimer = null;
+    this.unsubscribeSignOut();
+    for (const timer of [this.readTimer, this.retryTimer, this.noticeTimer, this.eventTimer, this.offlineTimer]) if (timer !== null) clearTimeout(timer);
+    this.readTimer = this.retryTimer = this.noticeTimer = this.eventTimer = this.offlineTimer = null;
+    this.persistQueued = false;
     for (const resolve of this.waiters.splice(0)) resolve();
   }
 
@@ -321,16 +366,27 @@ export class CoeditController {
   /** Sends `ops` as batches within the request limits, one request at a time, in order. Resolves when they are answered or refused. */
   submit(ops: CellOp[]): Promise<void> {
     if (ops.length === 0) return Promise.resolve();
+    if (this.readOnly !== null) return Promise.resolve();
     if (this.fatal) {
       // Nothing is sent until Reload: what is typed now is kept with the rest, not left waiting.
       this.keptOps = [...this.keptOps, ...ops];
+      this.persist();
       this.notify();
       return Promise.resolve();
     }
-    const chunks = splitOps(ops);
+    let send = ops;
+    if (this.offline || this.offlineWait) {
+      const room = COEDIT_OFFLINE_MAX_OPS - this.queuedOps();
+      if (room <= 0) {
+        this.setOfflineReadOnly();
+        return Promise.resolve();
+      }
+      if (send.length > room) send = send.slice(0, room);
+    }
+    const chunks = splitOps(send);
     const group = ++this.nextGroup;
     let left = chunks.length;
-    return new Promise<void>(resolve => {
+    const done = new Promise<void>(resolve => {
       const settle = () => {
         left -= 1;
         if (left === 0) resolve();
@@ -339,17 +395,24 @@ export class CoeditController {
         this.queue.push(this.work("edit", chunk, settle, () => settle(), null, group));
       }
       this.recomputeOverlay();
+      if (this.offline || this.offlineWait) {
+        if (this.queuedOps() >= COEDIT_OFFLINE_MAX_OPS) this.setOfflineReadOnly();
+      }
+      this.persistSoon();
       this.notify();
       void this.pump();
     });
+    return done;
   }
 
   /** One batch as one write step, made when its turn comes (a dialog or menu that keeps what it asks for). */
   ask(make: () => CellOp[]): Promise<void> {
+    if (this.readOnly !== null) return Promise.reject(new ApiError(409, this.readOnly.sentence, "coedit_readonly"));
     if (this.fatal) return Promise.reject(this.stopped());
     return new Promise<void>((resolve, reject) => {
       const work = this.work("ask", [], () => resolve(), reject, make, ++this.nextGroup);
       this.queue.push(work);
+      this.persistSoon();
       this.notify();
       void this.pump();
     });
@@ -374,8 +437,18 @@ export class CoeditController {
     return this.enqueueHistory("redo");
   }
 
+  private queuedOps(): number {
+    return this.queue.reduce((n, work) => n + work.ops.length, 0);
+  }
+
+  private setOfflineReadOnly(): void {
+    if (this.readOnly?.kind === "offline") return;
+    this.readOnly = { kind: "offline", sentence: COEDIT_SENTENCES.offline };
+    this.notify();
+  }
+
   private enqueueHistory(side: HistorySide): Promise<void> {
-    if (this.fatal) return Promise.resolve();
+    if (this.fatal || this.readOnly !== null) return Promise.resolve();
     return new Promise<void>(resolve => {
       const work = this.work(side, [], () => resolve(), () => resolve(), null);
       this.queue.push(work);
@@ -389,6 +462,7 @@ export class CoeditController {
   }
 
   private sendNow(kind: "once" | "change", ops: CellOp[]): Promise<ApplyOpsResponse> {
+    if (this.readOnly !== null) return Promise.reject(new ApiError(409, this.readOnly.sentence, "coedit_readonly"));
     if (this.fatal) return Promise.reject(this.stopped());
     return new Promise<ApplyOpsResponse>((resolve, reject) => {
       const work = this.work(kind, ops, reply => {
@@ -396,6 +470,7 @@ export class CoeditController {
         else resolve(reply);
       }, reject, null);
       this.queue.push(work);
+      this.persistSoon();
       this.notify();
       void this.pump();
     });
@@ -421,7 +496,7 @@ export class CoeditController {
   }
 
   private async pump(): Promise<void> {
-    if (this.busy || this.disposed || this.offline || this.fatal) return;
+    if (this.busy || this.disposed || this.offline || this.full || this.fatal) return;
     this.busy = true;
     try {
       while (this.queue.length > 0 && !this.fatal) {
@@ -462,6 +537,8 @@ export class CoeditController {
         }
         if (work.requestId === null) work.requestId = newWriteId();
         work.state = "inflight";
+        // Its write id is in the copy before the request goes out: a reload retries the same write.
+        this.persist();
         const body: ApplyOpsRequest = {
           session: this.host.session,
           ops: work.ops,
@@ -478,11 +555,23 @@ export class CoeditController {
             for (const next of this.queue) if (next.group === work.group) next.baseRev = Math.max(next.baseRev, reply.rev);
           }
           this.writeFailures = 0;
-          if (this.queue.length === 0 && this.waiting === "write") this.clearProblem();
+          this.offline = false;
+          this.offlineWait = false;
+          if (this.offlineTimer !== null) {
+            clearTimeout(this.offlineTimer);
+            this.offlineTimer = null;
+          }
+          if (this.readOnly?.kind === "offline") this.readOnly = null;
+          if (this.readOnly?.kind === "full") {
+            this.readOnly = null;
+            this.full = false;
+          }
+          if (this.waiting === "write" || this.waiting === "full") this.clearProblem();
           if (work.kind === "undo" || work.kind === "redo") this.crossHistory(work, reply);
           else this.history.push(work.ops, reply, work.tab ?? this.host.tab);
           this.onAnswered(work, reply);
           work.done(reply);
+          this.persist();
         } catch (error) {
           const outcome = this.onFailed(work, error);
           if (outcome === "stop") break;
@@ -491,7 +580,7 @@ export class CoeditController {
       }
     } finally {
       this.busy = false;
-      if (this.fatal || this.offline) this.finishStopped();
+      if (this.fatal || this.offline || this.full) this.finishStopped();
       // A read held back while my write was on its way goes now that none is.
       if (this.readWanted !== null) this.scheduleRead();
     }
@@ -573,7 +662,12 @@ export class CoeditController {
       return "stop";
     }
     if (isApiError(error, 409, "coedit_full")) {
-      this.stopWith(error, COEDIT_SENTENCES.coeditFull, "coedit_full", work);
+      work.state = "queued";
+      this.full = true;
+      this.waiting = "full";
+      this.readOnly = { kind: "full", sentence: COEDIT_SENTENCES.coeditFull };
+      this.retryLater();
+      this.setProblem({ kind: "error", message: COEDIT_SENTENCES.coeditFull, code: "coedit_full", unsent: [...this.queue.map(w => w.ops), ...this.answered.map(w => w.ops)], uncertain: false });
       return "stop";
     }
     if (isApiError(error, 409, "coedit_off")) {
@@ -582,6 +676,10 @@ export class CoeditController {
     }
     if (isApiError(error, 501)) {
       this.stopWith(error, sheetOpsErrorText(error, "The change did not save."), "not_implemented", work);
+      return "stop";
+    }
+    if (error instanceof ApiError && error.status === 403 && error.code !== "source_forbidden") {
+      this.stopWith(error, COEDIT_SENTENCES.lostAccess, "forbidden", work, "lost");
       return "stop";
     }
     if (error instanceof ApiError && error.status < 500 && error.status !== 429) {
@@ -605,14 +703,22 @@ export class CoeditController {
     work.state = "queued";
     this.offline = true;
     this.waiting = "write";
+    if (this.queuedOps() >= COEDIT_OFFLINE_MAX_OPS && this.readOnly === null) {
+      this.readOnly = { kind: "offline", sentence: COEDIT_SENTENCES.offline };
+    }
+    if (!this.offlineWait) {
+      this.offlineWait = true;
+      // The banner waits five seconds: a retry that gets through shows nothing at all.
+      this.offlineTimer = setTimeout(() => {
+        this.offlineTimer = null;
+        if (this.disposed || !this.offlineWait) return;
+        this.setProblem({ kind: "error", message: COEDIT_SENTENCES.offline, code: "offline", unsent: [...this.queue.map(w => w.ops), ...this.answered.map(w => w.ops)], uncertain: true });
+        this.notify();
+      }, COEDIT_OFFLINE_MS);
+    }
     this.retryLater();
-    this.setProblem({
-      kind: "error",
-      message: sheetOpsErrorText(error, CONNECTION_LOST_TEXT),
-      code: error instanceof ApiError ? error.code : undefined,
-      unsent: [...this.queue.map(w => w.ops), ...this.answered.map(w => w.ops)],
-      uncertain: true,
-    });
+    this.persist();
+    this.notify();
     return "stop";
   }
 
@@ -621,6 +727,7 @@ export class CoeditController {
     if (this.queue.length === 0 && this.waiting === "write") this.clearProblem();
     this.recomputeOverlay();
     this.requestRead("answer");
+    this.persistSoon();
     this.notify();
   }
 
@@ -635,10 +742,11 @@ export class CoeditController {
   }
 
   private sendAgain(): void {
-    if (this.disposed || !this.offline) return;
+    if (this.disposed || (!this.offline && !this.full)) return;
     if (this.retryTimer !== null) clearTimeout(this.retryTimer);
     this.retryTimer = null;
     this.offline = false;
+    this.full = false;
     this.notify();
     void this.pump();
   }
@@ -656,18 +764,70 @@ export class CoeditController {
     this.keptOps = [...this.keptOps, ...this.allUnsent(work).flat()];
     this.keptWhy = said;
     this.failAll(error);
+    this.persist();
     this.notify();
   }
 
-  private stopWith(error: unknown, sentence: string, code: string, work: Work): void {
+  private stopWith(error: unknown, sentence: string, code: string, work: Work, readOnlyKind: "lost" | null = null): void {
     this.fatal = true;
     this.waiting = null;
+    if (readOnlyKind !== null) this.readOnly = { kind: readOnlyKind, sentence };
     const unsent = this.allUnsent(work);
     this.setProblem({ kind: "error", message: sentence, code, unsent, uncertain: false });
     this.keptOps = [...this.keptOps, ...unsent.flat()];
     this.keptWhy = sentence;
     this.failAll(error);
+    this.persist();
     this.notify();
+  }
+
+  /** Write access was taken away (a 403 on a write, or the stream's `state` says `can.edit` is false). */
+  loseWriteAccess(): void {
+    if (this.disposed || this.readOnly?.kind === "lost") return;
+    const sentence = COEDIT_SENTENCES.lostAccess;
+    this.fatal = true;
+    this.waiting = null;
+    this.readOnly = { kind: "lost", sentence };
+    const unsent = [...this.queue.filter(w => w.ops.length > 0).map(w => w.ops)];
+    this.setProblem({ kind: "error", message: sentence, code: "forbidden", unsent, uncertain: false });
+    this.keptOps = [...this.keptOps, ...unsent.flat()];
+    this.keptWhy = sentence;
+    this.failAll(new ApiError(403, sentence, "forbidden"));
+    this.persist();
+    this.notify();
+  }
+
+  /** Signing out drops what was kept for the person, as with one editor at a time. */
+  clearKeptOnSignOut(): void {
+    this.keptOps = [];
+    this.keptWhy = null;
+    this.refusal = null;
+    this.notify();
+  }
+
+  private unsentLists(): CellOp[][] {
+    return [...this.queue.filter(w => w.ops.length > 0).map(w => w.ops), ...this.answered.filter(w => w.ops.length > 0).map(w => w.ops)];
+  }
+
+  private persistSoon(): void {
+    if (this.persistQueued) return;
+    this.persistQueued = true;
+    queueMicrotask(() => {
+      this.persistQueued = false;
+      if (!this.disposed) this.persist();
+    });
+  }
+
+  /** Keeps what waits and what was kept in this browser tab's session storage, so a reload sends or lists it. */
+  private persist(): void {
+    const user = this.host.user;
+    const wb = this.host.workbookId;
+    if (user == null || user === "" || wb == null || wb === "" || isSignedOut()) return;
+    const writes = this.queue
+      .filter(w => w.ops.length > 0 && w.kind !== "undo" && w.kind !== "redo")
+      .map(w => ({ ops: w.ops, baseRev: w.baseRev, writeId: w.requestId, ...(w.tab === undefined ? {} : { tab: w.tab }) }));
+    const kept = this.keptOps.length > 0 ? { ops: this.keptOps, why: this.keptWhy } : undefined;
+    saveCoeditUnsent(user, wb, this.host.tab, writes.length === 0 && kept === undefined ? null : { writes, ...(kept === undefined ? {} : { kept }) });
   }
 
   private allUnsent(work: Work | null): CellOp[][] {
@@ -934,6 +1094,21 @@ export class CoeditController {
     this.onReconnect();
   }
 
+  /**
+   * The tab's pane mounted again with a new source: show what still waits on it. A snapshot newer than the layout the
+   * screen had starts the tab again, with the waiting writes kept.
+   */
+  rebind(initialRev: number): void {
+    if (this.disposed) return;
+    if (initialRev > this.coordRev) {
+      this.resetRev(initialRev);
+      return;
+    }
+    this.answered = this.answered.filter(w => (w.answerRev ?? 0) > this.coordRev);
+    this.recomputeOverlay();
+    this.notify();
+  }
+
   /** The tab was opened again: the source holds the cells of `rev`. */
   resetRev(rev: number): void {
     this.rev = Math.max(this.rev, rev);
@@ -965,7 +1140,7 @@ export class CoeditController {
 
   dismissProblem(): void {
     // A message about something still being tried stays until it got through.
-    if (this.waiting === "write") return;
+    if (this.waiting === "write" || this.waiting === "full") return;
     this.clearProblem();
     this.notify();
   }
@@ -984,6 +1159,7 @@ export class CoeditController {
   discardKept(): void {
     this.keptOps = [];
     this.keptWhy = null;
+    this.persist();
     this.notify();
   }
 
@@ -991,6 +1167,7 @@ export class CoeditController {
   setAside(ops: readonly CellOp[]): void {
     if (ops.length === 0) return;
     this.keptOps = [...this.keptOps, ...ops];
+    this.persist();
     this.notify();
   }
 
@@ -1001,6 +1178,8 @@ export class CoeditController {
     }
     this.clearProblem();
     this.fatal = false;
+    this.full = false;
+    this.readOnly = null;
     this.notify();
     this.reopen();
   }
@@ -1011,7 +1190,7 @@ export class CoeditController {
   }
 
   settled(): boolean {
-    return !this.busy && this.queue.length === 0 && this.answered.length === 0 && this.problem === null && !this.offline;
+    return !this.busy && this.queue.length === 0 && this.answered.length === 0 && this.problem === null && !this.offline && !this.full;
   }
 
   seenRev(): number {

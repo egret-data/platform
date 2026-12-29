@@ -135,11 +135,12 @@ import { FORMAT_CHOICES } from "@/components/sheets/doc/formatCell";
 import { hostKey } from "@/components/sheets/doc/viewedTab";
 import { useWorkbookEditor, type SaveStatus, type WorkbookEditorCoedit } from "@/components/sheets/doc/useWorkbookEditor";
 import { forgetWorkbook } from "@/components/sheets/collab/forgetWorkbook";
+import { clearUnsent } from "@/components/sheets/collab/unsentStore";
 import { useActiveTab } from "@/components/sheets/collab/useActiveTab";
 import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
 import { PresenceAvatars } from "@/components/sheets/coedit/PresenceAvatars";
 import { usePresenceRoster, usePresenceSender, usePresenceStore, type PresenceEntry } from "@/components/sheets/coedit/presenceStore";
-import { createCoeditBus } from "@/components/sheets/coedit/useCoedit";
+import { createCoeditBus, CoeditRegistry } from "@/components/sheets/coedit/useCoedit";
 import { splitOpsByKind } from "@/components/sheets/coedit/docOps";
 import { COEDIT_GATE } from "@/components/sheets/collab/gate";
 import { createCommentsClient, useComments } from "@/components/sheets/collab/comments/useComments";
@@ -273,7 +274,13 @@ export default function SheetView() {
  */
 function WorkbookClosed({ ws, id, why }: { ws: string; id: string; why: "revoked" | "trashed" }) {
   const queryClient = useQueryClient();
-  useEffect(() => forgetWorkbook(queryClient, ws, id), [queryClient, ws, id]);
+  const { me } = useAuth();
+  const userId = me?.user_id ?? null;
+  useEffect(() => {
+    forgetWorkbook(queryClient, ws, id);
+    // No kept text of this workbook stays in this browser either.
+    if (userId !== null) clearUnsent(userId, id);
+  }, [queryClient, ws, id, userId]);
   return (
     <PageContainer>
       <BackLink ws={ws} />
@@ -437,11 +444,13 @@ function Workbench({
   // open goes on it too (spec §9). A change that also goes to another sheet (one added or copied), or one coalesced into the previous (typing a name), stays in
   // the document's own history.
   const [sheetUndo, setSheetUndo] = useState({ canUndo: false, canRedo: false });
+  const [opsReadOnly, setOpsReadOnly] = useState<string | null>(null);
   const applyingDocStep = useRef(false);
   const dataOpen = useRef(false);
   const onOps = useCallback((ops: SheetOps | null) => {
     sheetOps.current = ops;
     setSheetUndo({ canUndo: ops?.canUndo === true, canRedo: ops?.canRedo === true });
+    setOpsReadOnly(ops?.readOnly ?? null);
   }, []);
   // One Reload for both banners: with a sheet tab open, its ops re-read the workbook through the editor and re-open the session,
   // so the workbook banner and the tab's own banner clear together; with none open, the editor reloads alone.
@@ -683,6 +692,13 @@ function Workbench({
   });
   // Edited together (`EditState.mode` is coedit): only then do presence ui, cursors and sending exist.
   const coedit = live.state?.mode === "coedit";
+  // The co-edit controllers live above the sheet panes, one per tab for this workbook: switching sheets keeps sending.
+  const coeditRegistry = useMemo(() => (coedit ? new CoeditRegistry({ client: clientId, bus: coeditBus }) : null), [coedit, clientId, coeditBus]);
+  useEffect(() => () => coeditRegistry?.dispose(), [coeditRegistry]);
+  // Write access taken away while people type: the stream's state says so within 30 s, and every open sheet goes read-only.
+  useEffect(() => {
+    if (coedit && live.state?.can?.edit === false) coeditRegistry?.loseWriteAccess();
+  }, [coedit, live.state?.can?.edit, coeditRegistry]);
   const activeSteps = coedit ? coeditSteps : steps;
   const presenceRoster = usePresenceRoster(coedit ? presenceStore : null);
   const sendPresence = usePresenceSender(ws, id, clientId, coedit);
@@ -1272,7 +1288,7 @@ function Workbench({
   };
 
   const status = editor.status;
-  const writable = canWrite && status !== "readonly";
+  const writable = canWrite && status !== "readonly" && opsReadOnly === null && (!coedit || live.state?.can?.edit !== false);
   const maxTabs = useSheetsMaxTabs(ws);
   const exportMaxRows = useSheetsExportMaxRows(ws);
 
@@ -2126,7 +2142,7 @@ function Workbench({
               refreshRev={editor.refreshRev}
               exclusive={editor.exclusive}
               gate={coedit ? COEDIT_GATE : leaseGate.gate}
-              coedit={coedit ? { enabled: true, client: clientId, bus: coeditBus } : undefined}
+              coedit={coedit ? { enabled: true, client: clientId, bus: coeditBus, registry: coeditRegistry ?? undefined } : undefined}
               onCoeditNotice={setCoeditNotice}
               user={me?.user_id ?? null}
               layoutRev={layoutRevNow}

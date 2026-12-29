@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "@/api/client";
 import { sheetsOpenTab, sheetsReadCells } from "@/api/generated/sheets/sheets";
 import type { ExportFormat, ObjectHeader, SheetObject, SheetSnapshot, TabWarning } from "@/api/generated/model";
@@ -28,6 +28,8 @@ import { RangeCharts } from "../../objects/chart/RangeCharts";
 import { useExtractHost, useExtractLinks } from "../../extract/useExtractHost";
 import { useSheetOps, type SheetOps, type UseSheetOpsOptions } from "./useSheetOps";
 import type { CoeditMode } from "../../coedit/useCoedit";
+
+const CoeditBanner = lazy(() => import("../../coedit/CoeditBanner").then(m => ({ default: m.CoeditBanner })));
 
 export interface SheetTabPaneProps {
   ws: string;
@@ -280,7 +282,13 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
   }, []);
   const links = useExtractLinks(opened.snapshot);
   const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onObjects, onExtracts: links.set, onConflict, reloadWorkbook, refreshRev, exclusive, gate, user, layoutRev, tabNames: tabNamesNow, tabKeys: tabKeysNow, onReload: onReopen, onReply, onDocStep, steps, coedit });
-  const { ask, canUndo, canRedo, undo, redo, idle, settled, recordDocStep, reopen } = ops;
+  const { ask, canUndo, canRedo, undo, redo, idle, settled, recordDocStep, reopen, readOnly } = ops;
+  const coeditBanner = coedit?.enabled === true ? (
+    <Suspense fallback={null}>
+      <CoeditBanner ops={ops} />
+    </Suspense>
+  ) : undefined;
+  const canWriteNow = canWrite && readOnly == null;
   // After the ops hook's own effects, so its next request already has the new session when the re-open is reported done.
   const shown = useRef(opened);
   useEffect(() => {
@@ -300,7 +308,7 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     onOps?.({ ...ops });
     // `ops` is a new object each render; what the screen uses is below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ask, canUndo, canRedo, undo, redo, idle, settled, recordDocStep, onOps]);
+  }, [ask, canUndo, canRedo, undo, redo, idle, settled, recordDocStep, readOnly, onOps]);
   useEffect(() => {
     onCoeditNotice?.(ops.notice ?? null);
   }, [ops.notice, onCoeditNotice]);
@@ -368,7 +376,7 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
   );
   return (
     <>
-      <SheetTabGrid object={selectedObject} onCells={onCells} opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={heardRange} formats={formats.grid} onStats={onStats} onApi={pivotHost.onApi} onPivotOpen={pivotHost.open} canToggle={!viewOnly} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} namedTables={namedTables} namedCharts={namedCharts} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} onUndo={onUndo} onRedo={onRedo} pivots={pivots} tables={tables} presence={presenceForGrid} objectLayer={objects.length === 0 ? undefined : (host, bridge) => <SheetTables phone={narrow} rulesOf={formats.rulesOf} onTold={formats.onTold} charts={chartHost.host} canWriteCharts={canWrite && !viewOnly} shownChart={charts?.shown} editedChart={charts?.editing} host={host} bridge={bridge} ws={ws} workbookId={workbookId} objects={objects} headers={opened.headers} mode={mode} canWrite={canWrite} gridlines={gridlines} selectedId={selectedId} onSelect={setSelectedId} places={source.pivotList()} pivots={pivots} onDrop={canWrite && !narrow ? drop : undefined} refusal={refusal} onDismiss={dismiss} tableMenu={extract.tableMenu} enter={enterTable} onEntered={onTableEntered} onChange={onChangeTable} live={liveTables} onGoToRow={onGoToRow} again={readAgain} />} />
+      <SheetTabGrid object={selectedObject} onCells={onCells} opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWriteNow} functions={functions} check={check} onRange={heardRange} formats={formats.grid} onStats={onStats} onApi={pivotHost.onApi} onPivotOpen={pivotHost.open} canToggle={!viewOnly} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} namedTables={namedTables} namedCharts={namedCharts} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} onUndo={onUndo} onRedo={onRedo} pivots={pivots} tables={tables} presence={presenceForGrid} banner={coeditBanner} objectLayer={objects.length === 0 ? undefined : (host, bridge) => <SheetTables phone={narrow} rulesOf={formats.rulesOf} onTold={formats.onTold} charts={chartHost.host} canWriteCharts={canWriteNow && !viewOnly} shownChart={charts?.shown} editedChart={charts?.editing} host={host} bridge={bridge} ws={ws} workbookId={workbookId} objects={objects} headers={opened.headers} mode={mode} canWrite={canWriteNow} gridlines={gridlines} selectedId={selectedId} onSelect={setSelectedId} places={source.pivotList()} pivots={pivots} onDrop={canWriteNow && !narrow ? drop : undefined} refusal={refusal} onDismiss={dismiss} tableMenu={extract.tableMenu} enter={enterTable} onEntered={onTableEntered} onChange={onChangeTable} live={liveTables} onGoToRow={onGoToRow} again={readAgain} />} />
       {extract.dialog}
       {moveTable.dialog}
       {chartHost.dialog}

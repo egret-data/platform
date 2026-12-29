@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,6 +20,8 @@ vi.mock("@/hooks/useWorkspaceFeatures", () => ({
 let server: FakeSheetsServer;
 let cellsPosts: { path: string; body: { ops: Record<string, unknown>[]; base_rev?: number; client?: string; undo?: boolean }; headers: Headers }[] = [];
 let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+let failCells = 0;
+let sheetCells: { r: number; c: number; i: string | null; v: { t: string; v?: string }; f: null; s: number }[] = [];
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
@@ -73,10 +76,21 @@ function installCoedit() {
     }
     if (path === `${WB_URL}/presence` && method === "POST") return new Response(null, { status: 204 });
     if (path === `${WB_URL}/edit` || path.startsWith(`${WB_URL}/edit/`)) return json(200, { ...editState({ rev: server.rev }), mode: "coedit" });
-    if (path.endsWith("/cells/read") && method === "POST") return json(200, { cells: [] });
+    if (path.endsWith("/cells/read") && method === "POST") {
+      const read = JSON.parse(String(init?.body)) as { range?: { r0: number; c0: number; r1: number; c1: number } };
+      const tab = path.match(/\/tabs\/([^/]+)\/cells\/read$/)?.[1] ?? "";
+      const range = read.range ?? { r0: 0, c0: 0, r1: 999, c1: 999 };
+      const cells = tab === "s1" ? sheetCells.filter(cell => cell.r >= range.r0 && cell.r <= range.r1 && cell.c >= range.c0 && cell.c <= range.c1) : [];
+      return json(200, { cells });
+    }
     if (/\/tabs\/[^/]+\/cells$/.test(path) && method === "POST") {
       const body = JSON.parse(String(init?.body)) as { ops: Record<string, unknown>[]; base_rev?: number; client?: string; undo?: boolean };
       cellsPosts.push({ path, body, headers: new Headers(init?.headers) });
+      const tab = path.match(/\/tabs\/([^/]+)\/cells$/)?.[1] ?? "";
+      if (tab === "s1" && failCells > 0) {
+        failCells -= 1;
+        return json(503, { error: "unavailable", code: "unavailable" });
+      }
       const op = body.ops[0];
       if (op?.op === "tab_rename") {
         const doc = server.workbook.doc;
@@ -84,6 +98,21 @@ function installCoedit() {
         server.rev += 1;
         server.workbook = { ...server.workbook, doc: { ...doc, tabs: doc.tabs!.map(t => (t.key === op.key ? { ...t, name: String(op.name) } : t)) } };
         return json(200, { rev: server.rev, version: server.workbook.version, changed: [], styles: [], inverse: [{ op: "tab_rename", key: op.key, name: old }], rows: 0, cols: 0, reload: true });
+      }
+      const changed: typeof sheetCells = [];
+      for (const item of body.ops) {
+        if (item.op !== "set") continue;
+        const r = Number(item.r);
+        const c = Number(item.c);
+        const input = String(item.input ?? "");
+        sheetCells = sheetCells.filter(cell => !(cell.r === r && cell.c === c));
+        const cell = input === "" ? { r, c, i: null, v: { t: "null" }, f: null, s: 0 } : { r, c, i: input, v: { t: "s", v: input }, f: null, s: 0 };
+        if (input !== "") sheetCells.push(cell);
+        changed.push(cell);
+      }
+      if (changed.length > 0) {
+        server.rev += 1;
+        return json(200, { rev: server.rev, version: server.workbook.version, changed, styles: [], inverse: [], rows: 20, cols: 10, reload: false });
       }
       return json(200, { rev: server.rev + 1, version: server.workbook.version, changed: [], styles: [], inverse: [], rows: 0, cols: 0, reload: true });
     }
@@ -118,6 +147,8 @@ beforeEach(() => {
   HTMLElement.prototype.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, right: 900, bottom: 400, width: 900, height: 400, toJSON: () => ({}) }) as DOMRect;
   h.perms = new Set(["sheet:read", "sheet:write", "sheet:manage"]);
   cellsPosts = [];
+  failCells = 0;
+  sheetCells = [];
   streamController = null;
   sessionStorage.clear();
   localStorage.clear();
@@ -181,5 +212,41 @@ describe("workbook screen edited together: sheets and documents (T14)", () => {
     await waitFor(() => expect(screen.getByRole("tab", { name: /Sales/ })).toBeInTheDocument());
     await wait(600);
     expect(server.puts).toEqual([]);
+  });
+
+  it("a write that met 503 survives switching sheets, is sent once when the network is back, and is shown (S2)", async () => {
+    await openCoedit();
+    const leaveWarns = () => {
+      const event = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    await waitFor(() => expect(grid()).not.toBeNull());
+    failCells = 1;
+    const user = userEvent.setup({ advanceTimers: ms => vi.advanceTimersByTime(ms) });
+    const bar = await screen.findByRole("textbox", { name: "Formula bar" });
+    await user.type(bar, "typed{Enter}");
+    await waitFor(() => expect(cellsPosts).toHaveLength(1));
+    expect(cellsPosts[0]!.path).toContain("/tabs/s1/cells");
+    await waitFor(() => expect(leaveWarns()).toBe(true));
+    // The other sheet, while the write is still unsent: the queue and the warning stay.
+    fireEvent.click(screen.getByRole("tab", { name: /Budget/ }));
+    await waitFor(() => expect(screen.getByRole("tab", { name: /Budget/ })).toHaveAttribute("aria-selected", "true"));
+    await wait(200);
+    expect(leaveWarns()).toBe(true);
+    // Back on the sheet: the typed text is shown on the new session too.
+    fireEvent.click(screen.getByRole("tab", { name: /Plan/ }));
+    await waitFor(() => expect(screen.getByRole("tab", { name: /Plan/ })).toHaveAttribute("aria-selected", "true"));
+    await waitFor(() => expect((screen.getByRole("textbox", { name: "Formula bar" }) as HTMLTextAreaElement).value).toBe("typed"), { timeout: 3000 });
+    expect(leaveWarns()).toBe(true);
+    // The network is back: one write (same id), shown from the server, warning gone.
+    failCells = 0;
+    await wait(1200);
+    await waitFor(() => expect(cellsPosts.filter(c => c.path.includes("/tabs/s1/cells")).length).toBeGreaterThanOrEqual(2), { timeout: 3000 });
+    const writes = cellsPosts.filter(c => c.path.includes("/tabs/s1/cells"));
+    expect(new Set(writes.map(c => c.headers.get("X-Egret-Sheet-Write"))).size).toBe(1);
+    await waitFor(() => expect(leaveWarns()).toBe(false), { timeout: 3000 });
+    await waitFor(() => expect((screen.getByRole("textbox", { name: "Formula bar" }) as HTMLTextAreaElement).value).toBe("typed"), { timeout: 3000 });
+    expect(sheetCells.filter(c => c.i === "typed")).toHaveLength(1);
   });
 });
