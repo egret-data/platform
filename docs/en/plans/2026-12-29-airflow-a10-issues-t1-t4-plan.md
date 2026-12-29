@@ -130,7 +130,7 @@ Shared files are touched one after the other, never in parallel: `tests/authz.rs
 
 ## Task 1: Contract, tables and permissions
 
-**Bot:** Egret Backend. **Needs:** Task 0. **Branch:** `feat/a10-t1`.
+**Bot:** Egret Backend DS, as two pull requests: T1a steps 1 to 3, T1b the rest. **Needs:** Task 0. **Branch:** `feat/a10-t1`.
 
 **Produces:**
 
@@ -192,7 +192,7 @@ pub const DBT_PLAN_READ: &str = "dbt:plan:read";  pub const DBT_PLAN_WRITE: &str
 
 ### T2a: store, tree, issue API, timeline and comments, people
 
-**Bot:** Egret Backend. **Needs:** T1. **Branch:** `feat/a10-t2a`.
+**Bot:** Egret Backend DS, as three pull requests: T2a-1 rules, store and tree (steps 1 to 3); T2a-2 issue API and isolation (steps 4 and 5 without comments); T2a-3 comments, timeline, people. Each runs its own mutations of step 7. **Needs:** T1. **Branch:** `feat/a10-t2a-1` to `-3`.
 
 ```rust
 // store.rs — the only code that writes plan_issues, plan_assignees, plan_issue_labels, plan_timeline, plan_workspaces
@@ -259,13 +259,11 @@ pub async fn can_read_plans(st: &DbtState, ws: Uuid, user: Uuid) -> Result<bool>
 - [ ] **Step 7: mutations.** (1) Count children before the lock; (2) leave out the height of the moved subtree; (3) drop `workspace_id` in the lookup; (4) compare `text_version` outside the transaction; (5) keep the children's parent on delete; (6) check all assignees instead of the added ones.
 - [ ] **Step 8: clippy, `NT egret-dbt authz`, commit** `feat(dbt): planning issues, sub-issues and comments`.
 
-If this task needs more than one round, comments and timeline become their own pull request (T2a-2).
-
 **QA looks at:** isolation, the tree with two real clients, reopening, numbers after deletes.
 
 ### T2b: search, list, board
 
-**Bot:** Egret Backend DS. **Needs:** T2a. **Branch:** `feat/a10-t2b`.
+**Bot:** Egret Backend DS 2. **Needs:** T2a. **Branch:** `feat/a10-t2b`.
 
 ```rust
 pub struct Search { pub words: Vec<String>, pub key: Option<i32>, pub open: Option<bool>, pub labels: Vec<Vec<String>>, pub assignee: Option<Who>, pub author: Option<Who>,
@@ -286,7 +284,7 @@ pub fn parse(q: &str) -> Result<Search, PlanError>;                          // 
 
 ### T2c: labels and milestones
 
-**Bot:** Egret Backend DS 2. **Needs:** T2a; beside T2b. **Branch:** `feat/a10-t2c`.
+**Bot:** Egret Backend DS 2, after T2b. **Needs:** T2a. **Branch:** `feat/a10-t2c`.
 
 - [ ] **Step 1: failing tests** in `planning_labels_milestones.rs`. Labels: by name; default colour gray; same name in other case 409 on create **and** rename, own name in other case passes; name `epic` passes; hidden characters **anywhere** in the name refused; unknown colour 400; label 201: 409; delete
   removes it from issues with one event each. Milestones: same rules for the title; due date in the past passes; `due_date: null` clears; closed ones leave `state=open` and keep their issues; counts by reason (all three count as closed); a deleted issue is not counted; delete leaves issues with an event; order: due date, without one last, then title.
@@ -301,7 +299,7 @@ pub fn parse(q: &str) -> Result<Search, PlanError>;                          // 
 
 ### T3a: keywords in text
 
-**Bot:** Egret Backend DS. **Needs:** T1. No database, so it runs beside T2a. **Branch:** `feat/a10-t3a`.
+**Bot:** Egret Backend DS 2. **Needs:** T1. No database, so it runs beside T2a. **Branch:** `feat/a10-t3a`.
 
 ```rust
 pub fn closes_in_text(body: &str) -> Vec<i32>;      // the first 10 different issues, in order
@@ -328,7 +326,7 @@ pub fn closes_in_text(body: &str) -> Vec<i32>;      // the first 10 different is
 
 ### T3b: links and the hook
 
-**Bot:** Egret Backend. **Needs:** T2a, T3a. **Branch:** `feat/a10-t3b`. **Security review before merge.**
+**Bot:** Egret Backend DS, as two pull requests: T3b-1 links by a person and what a reader may see; T3b-2 the hook, text links and closing. **Needs:** T2a, T3a. **Branch:** `feat/a10-t3b`. **Security review before merge.**
 
 ```rust
 pub struct PrSeen<'a> { pub ws: Uuid, pub project: Uuid, pub cr: Uuid, pub number: i32, pub head: &'a str, pub default_branch: &'a str,
@@ -448,7 +446,7 @@ export const issuesPath, issuePath, boardPath, milestonesPath;
 
 ### T4b: issue page
 
-**Bot:** Egret Frontend. **Needs:** T4a. **Branch:** `feat/a10-t4b`.
+**Bot:** Egret Frontend DS, as two pull requests: T4b-1 `PlanMarkdown`, head, description, side fields; T4b-2 sub-issues, timeline, closing, conflicts. **Needs:** T4a. **Branch:** `feat/a10-t4b-1`, `-2`.
 
 - [ ] **Step 1: failing tests for `PlanMarkdown`.** Raw HTML gives no element; `javascript:`, `data:`, `vbscript:` in any case or with entities give no link; an image becomes a link and there is no `img` and no request; links have `noopener noreferrer nofollow`; `EG-9` links to the issue, in code it does not; `#9` is text; tables, task lists and wide code work.
 - [ ] **Step 2: failing page tests.**
@@ -473,7 +471,7 @@ export const issuesPath, issuePath, boardPath, milestonesPath;
 
 ### T4c: Projects (the board) and Milestones
 
-**Bot:** Egret Frontend DS; Egret Frontend takes over after two failed rounds. **Needs:** T4a; beside T4b. **Branch:** `feat/a10-t4c`.
+**Bot:** Egret Frontend DS. **Needs:** T4a. **Branch:** `feat/a10-t4c`.
 
 **Produces:** `useBoardMove(ws, q): { move(n: number, to: DbtPlanningStatus): void; pending: ReadonlySet<number> }`.
 
@@ -497,7 +495,7 @@ export const issuesPath, issuePath, boardPath, milestonesPath;
 
 ### T4d: Development on both pages
 
-**Bot:** Egret Frontend. **Needs:** T4b, T3b. **Branch:** `feat/a10-t4d`.
+**Bot:** Egret Frontend DS. **Needs:** T4b, T3b. **Branch:** `feat/a10-t4d`.
 
 - [ ] **Step 1: failing tests.** Issue: `linked_pull_requests` (icon and name for open, draft, merged, closed; dbt project's name only when there are several), `link_and_unlink` from the menu, `from_description_is_locked` (checked, disabled, the sentence of spec 7.1), `without_cr_read` ("2 linked pull requests"), `without_a_connection` (the sentence of spec 10.6), `later_parts_hidden` (no
   Create a branch and no stage while the API says so).
@@ -559,20 +557,20 @@ T0 → T1 ─┬─ T2a ─┬─ T2b ──────────────
 
 | Task | Bot | Needs | Why this bot |
 |---|---|---|---|
-| T1 | Egret Backend | T0 | migration, permissions, contract |
-| T2a | Egret Backend | T1 | concurrency, isolation |
-| T2b | Egret Backend DS | T2a | a written grammar and examples |
+| T1a, T1b | Egret Backend DS | T0 | migration and permissions first, then the contract |
+| T2a-1, -2, -3 | Egret Backend DS | T1 | one bot keeps the store in one hand |
+| T2b | Egret Backend DS 2 | T2a | a written grammar and examples |
 | T2c | Egret Backend DS 2 | T2a | clear and small |
-| T3a | Egret Backend DS | T1 | a pure function with a full table |
-| T3b | Egret Backend | T2a, T3a | transaction and security |
+| T3a | Egret Backend DS 2 | T1 | a pure function with a full table; beside T2a |
+| T3b-1, -2 | Egret Backend DS | T2a, T3a | transaction and security: QA reviews each before the next starts |
 | T4a | Egret Frontend DS | T1 | known patterns, a mock to follow |
-| T4b | Egret Frontend | T4a | untrusted text, conflicts |
-| T4c | Egret Frontend DS | T4a | known patterns; goes to Egret Frontend after two failed rounds |
-| T4d | Egret Frontend | T4b, T3b | two pages and their caches |
+| T4b-1, -2 | Egret Frontend DS | T4a | untrusted text, conflicts: security review of T4b-1 |
+| T4c | Egret Frontend DS | T4a | known patterns; after T4b |
+| T4d | Egret Frontend DS | T4b, T3b | two pages and their caches |
 | T4e | Egret Frontend DS, Egret Backend DS | T1 | words |
 | T4f | Egret Frontend DS | T2b, T2c, T4c, T4d, T4e | menu, docs |
 
-Egret QA reviews each pull request before the next task that needs it. At most two fix rounds, then a stronger bot takes over. T1, T3b and T4b also get a security review. Small pull requests are joined into batches for CI by the Lead.
+Egret QA reviews each pull request before the next task that needs it. **Since 2026-12-30 all code is written by the three DeepSeek bots;** Egret QA and Egret Lead review. After two failed rounds the Lead takes the diff, narrows the task or repairs it, and tells the owner. A brief names the files, the order of locks and the tests; nothing about rights, locks or the migration is left to the bot. T1, T3b and T4b also get a security review. Small pull requests are joined into batches for CI by the Lead.
 
 ## Kế hoạch dọn dẹp
 
