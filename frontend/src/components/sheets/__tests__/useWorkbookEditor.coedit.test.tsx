@@ -171,3 +171,76 @@ describe("useWorkbookEditor edited together: document changes are ops, never a s
     expect(hook.result.current.value.doc.tabs).toHaveLength(2);
   });
 });
+
+describe("useWorkbookEditor edited together: a save is the name over the server's document", () => {
+  const rename = (name: string) => (c: { name: string; doc: WorkbookDoc }) => ({ ...c, name });
+  const renameSheet = (c: { name: string; doc: WorkbookDoc }) => ({
+    ...c,
+    doc: { ...c.doc, tabs: c.doc.tabs!.map(t => (t.key === "s1" ? { ...t, name: "Sales" } : t)) },
+  });
+  const sheetNames = (doc: WorkbookDoc) => doc.tabs!.map(t => t.name);
+  const putDocs = () => server.requests.filter(q => q.method === "PUT").map(q => (q.body as { doc: WorkbookDoc }).doc);
+
+  it("flushNow does not wait for ever for a change that cannot get through, and sends none of the screen's document", async () => {
+    const { hook } = mount({ onDocOps: () => new Promise(() => undefined) });
+    act(() => hook.result.current.edit(renameSheet));
+    act(() => hook.result.current.edit(rename("Revenue 2027")));
+    expect(hook.result.current.status).not.toBe("saved");
+    let saved: boolean | null = null;
+    act(() => void hook.result.current.flushNow().then(ok => (saved = ok)));
+    await advance(6000);
+    expect(saved).toBe(false);
+    for (const doc of putDocs()) expect(sheetNames(doc)).toEqual(["Plan", "Notes"]);
+    expect(sheetNames(hook.result.current.value.doc)).toEqual(["Sales", "Notes"]);
+    expect(hook.result.current.status).toBe("saving");
+  });
+
+  it("flushNow waits for a change on its way, then saves the name", async () => {
+    let answer: (() => void) | null = null;
+    const { hook } = mount({ onDocOps: () => new Promise(resolve => (answer = () => resolve(emptyReply()))) });
+    act(() => hook.result.current.edit(renameSheet));
+    act(() => hook.result.current.edit(rename("Revenue 2027")));
+    let saved: boolean | null = null;
+    act(() => void hook.result.current.flushNow().then(ok => (saved = ok)));
+    await advance(100);
+    expect(saved).toBeNull();
+    act(() => answer!());
+    await advance(100);
+    expect(saved).toBe(true);
+    expect(server.puts.at(-1)!.name).toBe("Revenue 2027");
+  });
+
+  it("a name save that did not reach the server is tried again, still over the server's document", async () => {
+    const { hook } = mount({ onDocOps: () => new Promise(() => undefined) });
+    act(() => hook.result.current.edit(renameSheet));
+    const real = globalThis.fetch;
+    let down = true;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => (down ? Promise.reject(new TypeError("offline")) : real(input, init)));
+    act(() => hook.result.current.edit(rename("Revenue 2027")));
+    await advance(3000);
+    down = false;
+    await advance(8000);
+    expect(server.puts.map(p => p.name)).toEqual(["Revenue 2027"]);
+    for (const doc of putDocs()) expect(sheetNames(doc)).toEqual(["Plan", "Notes"]);
+  });
+
+  it("a document step kept from before co-editing is not undone by a save", async () => {
+    server = new FakeSheetsServer();
+    server.workbook = { ...server.workbook, doc: twoSheets() };
+    server.installFetch(vi.stubGlobal);
+    let together = false;
+    const coedit: WorkbookEditorCoedit = { active: () => together, onDocOps: vi.fn(async () => emptyReply()) };
+    const hook = renderHook(() => useWorkbookEditor({ ws: WS, workbook: server.workbook, canWrite: true, etag: '"3"', coedit }));
+    act(() => hook.result.current.edit(renameSheet));
+    await advance(3000);
+    expect(server.puts).toHaveLength(1);
+    together = true;
+    hook.rerender();
+    expect(hook.result.current.canUndo).toBe(false);
+    expect(hook.result.current.tops().undo).toBeUndefined();
+    act(() => hook.result.current.undo());
+    await advance(3000);
+    expect(server.puts).toHaveLength(1);
+    expect(sheetNames(hook.result.current.value.doc)).toEqual(["Sales", "Notes"]);
+  });
+});

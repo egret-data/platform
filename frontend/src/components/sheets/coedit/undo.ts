@@ -13,7 +13,7 @@ import {
 import { StepStore } from "../doc/stepStore";
 import type { ApplyOpsResponse, CellOp } from "../grid/sheet/types";
 
-export type CoeditStep = Step<unknown, CellOp>;
+export type CoeditStep = Extract<Step<unknown, CellOp>, { kind: "cells" }>;
 export type HistorySide = "undo" | "redo";
 
 export class CoeditUndo {
@@ -44,8 +44,8 @@ export class CoeditUndo {
   }
 
   /** One of my answered writes becomes the newest undo step. */
-  push(ops: readonly CellOp[], reply: ApplyOpsResponse, tab: string): void {
-    this.steps = pushStep(this.steps, { kind: "cells", undo: reply.inverse, redo: [...ops], rev: reply.rev, tab });
+  push(ops: readonly CellOp[], reply: ApplyOpsResponse, tab: string, group?: number): void {
+    this.steps = pushStep(this.steps, { kind: "cells", undo: reply.inverse, redo: [...ops], rev: reply.rev, tab, group });
   }
 
   /** The step the side would take back, or null when there is none (only cell steps are kept). */
@@ -56,10 +56,11 @@ export class CoeditUndo {
 
   /** An undo or redo landed: its step crosses to the other side with the answer's redo inverse and new rev. */
   cross(side: HistorySide, ops: readonly CellOp[], reply: ApplyOpsResponse, tab: string): void {
+    const group = this.peek(side)?.group;
     const replacement: CoeditStep =
       side === "undo"
-        ? { kind: "cells", undo: [...ops], redo: reply.inverse, rev: reply.rev, tab }
-        : { kind: "cells", undo: reply.inverse, redo: [...ops], rev: reply.rev, tab };
+        ? { kind: "cells", undo: [...ops], redo: reply.inverse, rev: reply.rev, tab, group }
+        : { kind: "cells", undo: reply.inverse, redo: [...ops], rev: reply.rev, tab, group };
     const popped = side === "undo" ? popUndoStep(this.steps, replacement) : popRedoStep(this.steps, replacement);
     if (popped !== null) this.steps = popped.history;
   }
