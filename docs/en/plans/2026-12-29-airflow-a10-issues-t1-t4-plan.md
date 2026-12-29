@@ -309,7 +309,7 @@ pub fn closes_in_text(body: &str) -> Vec<i32>;      // the first 10 different is
 | `EG-9` alone, `Part of EG-9`, `Encloses EG-9`, `Closes EG-9a`, `Closes EG-9-x`, `Closes XEG-9`, `Closes the EG-9` | nothing |
 | `Closes EG-0`, `EG--1`, `EG-09`, `EG-99999999999` after `Closes` | nothing, no panic |
 | `Closes EG-9, EG-10`; `Closes EG-9, closes EG-10`; `Closes EG-9` twice | 9; 9 and 10; 9 once |
-| Inside backticks, a fence of ``` or `~~~`, an unclosed fence (to the end), `<!-- … -->` over lines | nothing |
+| Inside backticks, a fence of three backticks or `~~~`, an unclosed fence (to the end), `<!-- … -->` over lines | nothing |
 | Directly before and after such a block | found |
 | A fence of four backticks holding three | nothing inside, found after |
 | Windows line ends; 60,000 backticks | same result; under 100 ms |
