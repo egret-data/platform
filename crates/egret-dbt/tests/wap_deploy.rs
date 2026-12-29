@@ -1839,6 +1839,82 @@ async fn qa_probe_2_a_publish_that_fails_half_way_puts_the_views_back() {
 }
 
 #[tokio::test]
+async fn a_half_done_publish_taken_over_that_cannot_restore_views_warns_views_may_show_the_new_release() {
+    let c = setup().await;
+    let (_env, dep) = c.rerun().await;
+    let before = c.log.all().len();
+    // The first worker moves one view, hangs on the next, and is taken off the deployment.
+    let hung = tokio::time::timeout(
+        Duration::from_millis(300),
+        c.drive_with(
+            dep,
+            &Faults {
+                hang: Some("view"),
+                ..Faults::default()
+            },
+        ),
+    )
+    .await;
+    assert!(hung.is_err(), "the first worker did not hang on the second view");
+    let moved: Vec<String> = c
+        .log
+        .all()
+        .split_off(before)
+        .into_iter()
+        .filter(|l| l.starts_with("sql:CREATE OR REPLACE VIEW"))
+        .collect();
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    let mid = c.dep(dep).await;
+    assert_eq!(mid["phase"], "publishing", "{mid}");
+    sqlx::query("UPDATE dbt.deployments SET wap = wap - 'heartbeat' - 'claim' WHERE id = $1")
+        .bind(dep)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    // The next worker finds the lookup down and cannot put the first view back either.
+    c.drive_with(
+        dep,
+        &Faults {
+            lookup_errors: Some(("engine down", 5)),
+            fail_view: vec!["VIEW"],
+            ..Faults::default()
+        },
+    )
+    .await;
+    let d = c.dep(dep).await;
+    assert_eq!(d["status"], "failed", "{d}");
+    assert_eq!(d["failed_phase"], "publishing", "{d}");
+    let phases = d["timeline"]["phases"].as_array().unwrap();
+    let kinds: Vec<&str> = phases.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert!(kinds.contains(&"revert_failed"), "{d}");
+    assert!(
+        !kinds.contains(&"schema_failed"),
+        "they must not claim that no view was switched: {d}"
+    );
+    let ev = phases
+        .iter()
+        .rev()
+        .find(|e| e["kind"] == "publish_failed")
+        .unwrap_or_else(|| panic!("{d}"));
+    let detail = ev["detail"].as_str().unwrap();
+    for part in [
+        "A few views may already show the new release.",
+        "Deploy again, or roll back.",
+        "Could not check that the schema analytics.mart exists",
+    ] {
+        assert!(detail.contains(part), "{part}: {detail}");
+    }
+    assert!(!detail.contains("No view was switched"), "{detail}");
+    let log = c.log.all();
+    let last = log
+        .iter()
+        .rev()
+        .find(|l| l.starts_with("sql:CREATE OR REPLACE VIEW"))
+        .unwrap();
+    assert_eq!(last, &moved[0], "the moved view still points at the new release");
+}
+
+#[tokio::test]
 async fn qa_probe_2_a_schema_a_view_still_reads_is_never_swept() {
     let c = setup().await;
     let (_env, d2) = c.rerun().await;
