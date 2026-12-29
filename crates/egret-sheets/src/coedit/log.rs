@@ -26,6 +26,8 @@ pub struct Write {
     pub write_id: Uuid,
     pub steps: Vec<Step>,
     pub inverse: Vec<CellOp>,
+    /// The writes this one takes back.
+    pub undoes: Vec<i64>,
     /// The extent of the request's tab, for the answer to a retry.
     pub rows: u32,
     pub cols: u32,
@@ -147,8 +149,8 @@ pub async fn append(
     let answer = (answer.len() <= INVERSE_MAX_BYTES).then_some(answer);
     sqlx::query(
         "INSERT INTO sheets.workbook_ops \
-         (workbook_id, seq, author, client, write_id, steps, inverse) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)",
+         (workbook_id, seq, author, client, write_id, steps, inverse, undoes) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)",
     )
     .bind(wb)
     .bind(seq)
@@ -157,6 +159,7 @@ pub async fn append(
     .bind(write.write_id)
     .bind(steps)
     .bind(answer)
+    .bind((!write.undoes.is_empty()).then_some(&write.undoes))
     .execute(tx)
     .await
     .map_err(db_err)?;

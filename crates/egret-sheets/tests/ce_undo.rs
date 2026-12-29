@@ -1,0 +1,641 @@
+//! Co-editing T9 — undo on the server (plan 2026-12-28-r5-sheets-coedit-plan.md, "T9"): a request
+//! with `undo: true` takes back the write at its `base_rev`, keeping what others changed since.
+
+mod common;
+mod s5_common;
+
+use std::collections::BTreeMap;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::Router;
+use common::{fixture_with, Fixture};
+use s5_common::*;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+/// A server that can co-edit, with the setting on, and a workbook of one empty sheet (rev 1).
+struct Bench {
+    f: Fixture,
+    wb: Uuid,
+}
+
+impl Bench {
+    async fn new() -> Self {
+        Self::with(true).await
+    }
+
+    async fn with(together: bool) -> Self {
+        let f = fixture_with(|st| {
+            st.sheets.coedit_ready = true;
+            st.sheets.doc_schema = 2;
+        })
+        .await;
+        if together {
+            set(&f, "on").await;
+        }
+        let wb = sheet_workbook(&f).await;
+        Self { f, wb }
+    }
+
+    fn writer(&self) -> Writer<'_> {
+        self.writer_as(&self.f.owner_tok)
+    }
+
+    fn writer_as<'a>(&'a self, tok: &'a str) -> Writer<'a> {
+        Writer {
+            app: self.f.app.clone(),
+            slug: &self.f.slug,
+            wb: self.wb,
+            tok,
+            client: Uuid::new_v4(),
+        }
+    }
+
+    async fn rev(&self) -> i64 {
+        revs(&self.f, self.wb).await.0
+    }
+
+    /// The typed text of every filled cell of `A1:J300`, by `(r, c)`.
+    async fn cells(&self) -> BTreeMap<(u64, u64), String> {
+        let (s, v) = self
+            .f
+            .call(
+                "POST",
+                &format!("/{}/tabs/s1/cells/read", self.wb),
+                &self.f.owner_tok,
+                Some(json!({ "range": { "r0": 0, "c0": 0, "r1": 299, "c1": 9 } })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        v["cells"]
+            .as_array()
+            .expect("cells")
+            .iter()
+            .filter_map(|c| {
+                let at = (c["r"].as_u64()?, c["c"].as_u64()?);
+                Some((at, c["i"].as_str()?.to_string()))
+            })
+            .collect()
+    }
+
+}
+
+async fn set(f: &Fixture, coedit: &str) {
+    let body = json!({ "coedit": coedit });
+    let (s, v) = f.call("PUT", "/settings", &f.admin_tok, Some(body)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+/// One browser tab.
+struct Writer<'a> {
+    app: Router,
+    slug: &'a str,
+    wb: Uuid,
+    tok: &'a str,
+    client: Uuid,
+}
+
+impl Writer<'_> {
+
+    fn request(&self, heads: &[(&str, &str)]) -> axum::http::request::Builder {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri(format!(
+                "/v1/ws/{}/sheets/{}/tabs/s1/cells",
+                self.slug, self.wb
+            ))
+            .header("Cookie", format!("egret_session={}", self.tok))
+            .header("content-type", "application/json");
+        for (k, v) in heads {
+            req = req.header(*k, *v);
+        }
+        req
+    }
+
+    async fn send(&self, heads: &[(&str, &str)], body: Value) -> (u16, Value) {
+        let req = self
+            .request(heads)
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let resp = self.app.clone().oneshot(req).await.unwrap();
+        let status = resp.status().as_u16();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 22)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    async fn write_as(&self, id: Uuid, base: i64, ops: Value) -> (u16, Value) {
+        let body = json!({ "ops": ops, "base_rev": base, "client": self.client });
+        self.send(&[(WRITE, &id.to_string())], body).await
+    }
+
+    async fn write(&self, base: i64, ops: Value) -> (u16, Value) {
+        self.write_as(Uuid::new_v4(), base, ops).await
+    }
+
+    async fn ok(&self, base: i64, ops: Value) -> Value {
+        let (s, v) = self.write(base, ops).await;
+        assert_eq!(s, 200, "{v}");
+        v
+    }
+}
+
+impl Writer<'_> {
+    /// Takes back the write `of` answered, with the inverse it got.
+    async fn undo(&self, of: &Value) -> Value {
+        let (s, v) = self.try_undo(of["rev"].as_i64().unwrap(), &of["inverse"]).await;
+        assert_eq!(s, 200, "{v}");
+        v
+    }
+
+    async fn try_undo(&self, of_rev: i64, ops: &Value) -> (u16, Value) {
+        let body = json!({ "ops": ops, "base_rev": of_rev, "client": self.client, "undo": true });
+        self.send(&[(WRITE, &Uuid::new_v4().to_string())], body).await
+    }
+}
+
+fn put(r: u32, c: u32, input: &str) -> Value {
+    json!({ "op": "set", "r": r, "c": c, "input": input })
+}
+
+fn texts(list: &[(u64, u64, &str)]) -> BTreeMap<(u64, u64), String> {
+    list.iter()
+        .map(|(r, c, t)| ((*r, *c), (*t).to_string()))
+        .collect()
+}
+
+fn lines(op: &str, at: u32, count: u32) -> Value {
+    json!({ "op": op, "at": at, "count": count })
+}
+
+fn area(r0: u32, c0: u32, r1: u32, c1: u32) -> Value {
+    json!({ "r0": r0, "c0": c0, "r1": r1, "c1": c1 })
+}
+
+fn bold(r: u32, c: u32) -> Value {
+    json!({ "op": "format", "range": area(r, c, r, c), "style": { "b": true } })
+}
+
+/// `(cells, reason)` of every `dropped` of an answer.
+fn dropped(v: &Value) -> Vec<(u64, String)> {
+    v["dropped"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|d| (d["cells"].as_u64().unwrap(), d["reason"].as_str().unwrap().into()))
+        .collect()
+}
+
+fn by_other(cells: u64) -> (u64, String) {
+    (cells, "changed_by_other".into())
+}
+
+impl Bench {
+    /// The id of the cell's style; 0 is the default.
+    async fn style(&self, r: u64, c: u64) -> u64 {
+        let (s, v) = self
+            .f
+            .call(
+                "POST",
+                &format!("/{}/tabs/s1/cells/read", self.wb),
+                &self.f.owner_tok,
+                Some(json!({ "range": { "r0": 0, "c0": 0, "r1": 99, "c1": 9 } })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        v["cells"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["r"].as_u64() == Some(r) && x["c"].as_u64() == Some(c))
+            .and_then(|x| x["s"].as_u64())
+            .unwrap_or(0)
+    }
+}
+
+// ── what others changed is kept ─────────────────────────────────────────────
+
+#[tokio::test]
+async fn undo_keeps_the_other_persons_cell() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let mine = me.ok(1, json!([put(0, 0, "a"), put(1, 0, "b")])).await;
+    lan.ok(2, json!([put(0, 0, "lan")])).await;
+
+    let v = me.undo(&mine).await;
+    assert_eq!(dropped(&v), [by_other(1)], "{v}");
+    assert_eq!(v["dropped"][0]["by"]["id"], json!(b.f.editor), "{v}");
+    assert!(v["dropped"][0]["by"]["name"].is_string(), "{v}");
+    assert_eq!(b.cells().await, texts(&[(0, 0, "lan")]));
+}
+
+#[tokio::test]
+async fn an_undo_of_cells_nobody_else_changed_is_whole() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let mine = me.ok(1, json!([put(0, 0, "a")])).await;
+    lan.ok(2, json!([put(5, 0, "lan")])).await;
+
+    let v = me.undo(&mine).await;
+    assert!(dropped(&v).is_empty(), "{v}");
+    assert_eq!(b.cells().await, texts(&[(5, 0, "lan")]));
+}
+
+#[tokio::test]
+async fn a_format_by_another_person_does_not_protect_the_text() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let mine = me.ok(1, json!([put(0, 0, "a")])).await;
+    lan.ok(2, json!([bold(0, 0)])).await;
+    let theirs = b.style(0, 0).await;
+    assert_ne!(theirs, 0);
+
+    let v = me.undo(&mine).await;
+    assert!(dropped(&v).is_empty(), "{v}");
+    assert_eq!(b.cells().await, texts(&[]));
+    assert_eq!(b.style(0, 0).await, theirs);
+}
+
+#[tokio::test]
+async fn a_text_by_another_person_does_not_protect_the_format() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    me.ok(1, json!([put(0, 0, "a")])).await;
+    let mine = me.ok(2, json!([bold(0, 0)])).await;
+    lan.ok(3, json!([put(0, 0, "lan")])).await;
+
+    let v = me.undo(&mine).await;
+    assert!(dropped(&v).is_empty(), "{v}");
+    assert_eq!(b.cells().await, texts(&[(0, 0, "lan")]));
+    assert_eq!(b.style(0, 0).await, 0);
+}
+
+#[tokio::test]
+async fn a_formula_another_persons_insert_rewrote_is_still_mine() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    me.ok(1, json!([put(5, 0, "1")])).await;
+    let mine = me.ok(2, json!([put(0, 1, "=A6")])).await;
+    lan.ok(3, json!([lines("insert_rows", 3, 1)])).await;
+
+    let v = me.undo(&mine).await;
+    assert!(dropped(&v).is_empty(), "{v}");
+    assert_eq!(b.cells().await, texts(&[(6, 0, "1")]));
+}
+
+#[tokio::test]
+async fn what_another_person_typed_and_took_back_does_not_protect() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let mine = me.ok(1, json!([put(0, 0, "a")])).await;
+    let theirs = lan.ok(2, json!([put(0, 0, "lan")])).await;
+    lan.undo(&theirs).await;
+
+    let v = me.undo(&mine).await;
+    assert!(dropped(&v).is_empty(), "{v}");
+    assert_eq!(b.cells().await, texts(&[]));
+}
+
+#[tokio::test]
+async fn an_undo_of_an_insert_spares_the_row_another_person_typed_in() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    me.ok(1, json!([put(0, 0, "top"), put(1, 0, "bottom")])).await;
+    let mine = me.ok(2, json!([lines("insert_rows", 1, 3)])).await;
+    lan.ok(3, json!([put(2, 0, "lan")])).await;
+
+    let v = me.undo(&mine).await;
+    assert_eq!(dropped(&v), [by_other(1)], "{v}");
+    assert_eq!(
+        b.cells().await,
+        texts(&[(0, 0, "top"), (1, 0, "lan"), (2, 0, "bottom")])
+    );
+}
+
+#[tokio::test]
+async fn an_undo_of_a_cut_keeps_what_another_person_typed_where_it_was() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    me.ok(1, json!([put(0, 0, "a")])).await;
+    let cut = json!([{ "op": "move", "src": { "tab": "s1", "range": area(0, 0, 0, 0) },
+                       "dst": { "r": 3, "c": 0 } }]);
+    let mine = me.ok(2, cut).await;
+    lan.ok(3, json!([put(0, 0, "lan")])).await;
+
+    let v = me.undo(&mine).await;
+    assert_eq!(dropped(&v), [by_other(1)], "{v}");
+    assert_eq!(b.cells().await, texts(&[(0, 0, "lan")]));
+}
+
+/// No inverse holds a `move`, a `copy` or a `fill`, but a client can send one as an undo.
+#[tokio::test]
+async fn an_undo_that_would_paste_over_another_persons_text_is_refused() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let mine = me.ok(1, json!([put(0, 0, "a")])).await;
+    lan.ok(2, json!([put(3, 0, "lan")])).await;
+    let src = json!({ "tab": "s1", "range": area(0, 0, 0, 0) });
+    for op in [
+        json!({ "op": "move", "src": src, "dst": { "r": 3, "c": 0 } }),
+        json!({ "op": "copy", "src": src, "dst": area(3, 0, 3, 0), "mode": "all" }),
+        json!({ "op": "fill", "src": area(0, 0, 0, 0), "dst": area(0, 0, 3, 0), "series": false }),
+    ] {
+        let (s, v) = me.try_undo(mine["rev"].as_i64().unwrap(), &json!([op])).await;
+        assert_eq!(s, 409, "{v}");
+        assert_eq!(v["code"], "op_rejected", "{v}");
+        assert_eq!(v["details"]["reason"], "changed", "{v}");
+    }
+    assert_eq!(b.cells().await, texts(&[(0, 0, "a"), (3, 0, "lan")]));
+}
+
+/// Every kind of op that writes cells leaves another person's out.
+#[tokio::test]
+async fn every_cell_op_of_an_undo_leaves_other_peoples_cells() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let mine = me.ok(1, json!([put(9, 9, "z")])).await;
+    lan.ok(2, json!([put(0, 0, "lan"), bold(0, 0), put(1, 1, "lan2"), bold(2, 2)]))
+        .await;
+    let base = mine["rev"].as_i64().unwrap();
+    let (at_a1, at_c3) = (b.style(0, 0).await, b.style(2, 2).await);
+    assert!(at_a1 != 0 && at_c3 != 0);
+    let ops = json!([
+        { "op": "set_range", "r": 0, "c": 0, "inputs": [["1", "2"], ["3", "4"]] },
+        { "op": "set_all", "range": area(0, 0, 0, 1), "input": "all" },
+        { "op": "clear", "range": area(1, 0, 2, 2), "what": "contents" },
+        { "op": "format", "range": area(0, 0, 0, 1), "style": { "i": true } },
+    ]);
+    let (s, v) = me.try_undo(base, &ops).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(dropped(&v), [by_other(2), by_other(1), by_other(1), by_other(1)], "{v}");
+    assert_eq!(
+        b.cells().await,
+        texts(&[(0, 0, "lan"), (0, 1, "all"), (1, 1, "lan2"), (9, 9, "z")])
+    );
+    assert_eq!(b.style(0, 0).await, at_a1);
+
+    // All of a cell, where only its text or only its style is another person's.
+    let clear = json!([{ "op": "clear", "range": area(0, 0, 2, 2), "what": "all" }]);
+    let (s, v) = me.try_undo(base, &clear).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(b.cells().await, texts(&[(0, 0, "lan"), (1, 1, "lan2"), (9, 9, "z")]));
+    assert_eq!(b.style(0, 0).await, at_a1);
+    assert_eq!(b.style(2, 2).await, at_c3);
+}
+
+#[tokio::test]
+async fn what_is_held_moves_with_the_undos_own_lines() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let mine = me.ok(1, json!([put(9, 9, "z")])).await;
+    lan.ok(2, json!([put(4, 0, "lan")])).await;
+    let ops = json!([
+        lines("insert_rows", 0, 2),
+        put(6, 0, "mine"),
+        lines("delete_rows", 0, 3),
+        put(3, 0, "mine"),
+    ]);
+    let (s, v) = me.try_undo(mine["rev"].as_i64().unwrap(), &ops).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(dropped(&v), [by_other(1), by_other(1)], "{v}");
+    assert_eq!(b.cells().await, texts(&[(3, 0, "lan"), (8, 9, "z")]));
+}
+
+// ── whose changes ───────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn my_later_changes_in_the_same_tab_do_not_stop_my_undo() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let mine = me.ok(1, json!([put(0, 0, "a")])).await;
+    me.ok(2, json!([put(0, 0, "later")])).await;
+
+    let v = me.undo(&mine).await;
+    assert!(dropped(&v).is_empty(), "{v}");
+    assert_eq!(b.cells().await, texts(&[]));
+}
+
+#[tokio::test]
+async fn my_changes_from_a_second_tab_stop_my_undo() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let other_tab = b.writer();
+    let mine = me.ok(1, json!([put(0, 0, "a")])).await;
+    other_tab.ok(2, json!([put(0, 0, "tab two")])).await;
+
+    let v = me.undo(&mine).await;
+    assert_eq!(dropped(&v), [by_other(1)], "{v}");
+    assert_eq!(b.cells().await, texts(&[(0, 0, "tab two")]));
+}
+
+#[tokio::test]
+async fn another_person_who_sends_my_tab_id_is_still_another_person() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let mut lan = b.writer_as(&b.f.editor_tok);
+    lan.client = me.client;
+    let mine = me.ok(1, json!([put(0, 0, "a")])).await;
+    lan.ok(2, json!([put(0, 0, "lan")])).await;
+
+    let v = me.undo(&mine).await;
+    assert_eq!(dropped(&v), [by_other(1)], "{v}");
+    assert_eq!(b.cells().await, texts(&[(0, 0, "lan")]));
+}
+
+// ── through an undone delete ────────────────────────────────────────────────
+
+/// Types "x" in row 6, deletes the row, undoes the delete, then does `between` and undoes the
+/// typing.
+#[tokio::test]
+async fn undo_reaches_through_an_undone_delete() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let typed = me.ok(1, json!([put(5, 0, "x")])).await;
+    let gone = me.ok(2, json!([lines("delete_rows", 5, 1)])).await;
+    me.undo(&gone).await;
+    assert_eq!(b.cells().await, texts(&[(5, 0, "x")]));
+
+    let v = me.undo(&typed).await;
+    assert!(dropped(&v).is_empty(), "{v}");
+    assert_eq!(b.cells().await, texts(&[]));
+}
+
+#[tokio::test]
+async fn undo_reaches_through_an_undone_delete_with_another_persons_rows_between() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let typed = me.ok(1, json!([put(5, 0, "x")])).await;
+    let gone = me.ok(2, json!([lines("delete_rows", 5, 1)])).await;
+    lan.ok(3, json!([lines("insert_rows", 0, 2)])).await;
+    lan.ok(4, json!([put(0, 0, "lan")])).await;
+    me.undo(&gone).await;
+    assert_eq!(b.cells().await, texts(&[(0, 0, "lan"), (7, 0, "x")]));
+
+    let v = me.undo(&typed).await;
+    assert!(dropped(&v).is_empty(), "{v}");
+    assert_eq!(b.cells().await, texts(&[(0, 0, "lan")]));
+}
+
+#[tokio::test]
+async fn undo_reaches_through_an_undone_delete_their_insert_split() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let typed = me.ok(1, json!([put(4, 0, "x"), put(5, 0, "y")])).await;
+    lan.ok(2, json!([lines("insert_rows", 5, 1)])).await;
+    lan.ok(3, json!([put(5, 0, "lan")])).await;
+    // Made on rev 2: Lan's row is inside the block and stays.
+    let gone = me.ok(2, json!([lines("delete_rows", 4, 2)])).await;
+    assert_eq!(b.cells().await, texts(&[(4, 0, "lan")]));
+    me.undo(&gone).await;
+    assert_eq!(b.cells().await, texts(&[(4, 0, "x"), (5, 0, "lan"), (6, 0, "y")]));
+
+    let v = me.undo(&typed).await;
+    assert!(dropped(&v).is_empty(), "{v}");
+    assert_eq!(b.cells().await, texts(&[(5, 0, "lan")]));
+}
+
+#[tokio::test]
+async fn a_delete_nobody_undid_still_drops_the_undo() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let typed = me.ok(1, json!([put(5, 0, "x")])).await;
+    me.ok(2, json!([lines("delete_rows", 5, 1)])).await;
+
+    let v = me.undo(&typed).await;
+    assert_eq!(dropped(&v), [(1, "deleted".to_string())], "{v}");
+    assert_eq!(b.cells().await, texts(&[]));
+}
+
+#[tokio::test]
+async fn a_delete_made_again_by_redo_drops_the_undo() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let typed = me.ok(1, json!([put(5, 0, "x"), put(9, 0, "keep")])).await;
+    let gone = me.ok(2, json!([lines("delete_rows", 5, 1)])).await;
+    let back = me.undo(&gone).await;
+    me.undo(&back).await;
+    assert_eq!(b.cells().await, texts(&[(8, 0, "keep")]));
+
+    let v = me.undo(&typed).await;
+    assert_eq!(dropped(&v), [(1, "deleted".to_string())], "{v}");
+    assert_eq!(b.cells().await, texts(&[]));
+}
+
+// ── redo, several requests, a log too short ─────────────────────────────────
+
+#[tokio::test]
+async fn a_redo_brings_the_write_back_and_keeps_others() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let mine = me.ok(1, json!([put(0, 0, "a"), put(1, 0, "b")])).await;
+    let undone = me.undo(&mine).await;
+    lan.ok(3, json!([put(1, 0, "lan")])).await;
+
+    let v = me.undo(&undone).await;
+    assert_eq!(dropped(&v), [by_other(1)], "{v}");
+    assert_eq!(b.cells().await, texts(&[(0, 0, "a"), (1, 0, "lan")]));
+}
+
+#[tokio::test]
+async fn one_undo_sent_as_three_requests_is_one_undo() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let rows: Vec<Value> = (0..30).map(|r| put(r, 0, &format!("v{r}"))).collect();
+    me.ok(1, json!(rows)).await;
+    let gone = me.ok(2, json!([lines("delete_rows", 10, 6)])).await;
+    lan.ok(3, json!([lines("insert_rows", 0, 1)])).await;
+
+    let inverse = gone["inverse"].as_array().unwrap().clone();
+    assert!(inverse.len() >= 2, "{gone}");
+    // The insert alone, then the contents in two halves.
+    let rest = &inverse[1..];
+    let parts = [
+        inverse[..1].to_vec(),
+        rest[..rest.len() / 2].to_vec(),
+        rest[rest.len() / 2..].to_vec(),
+    ];
+    let base = gone["rev"].as_i64().unwrap();
+    for part in parts.iter().filter(|p| !p.is_empty()) {
+        let (s, v) = me.try_undo(base, &json!(part)).await;
+        assert_eq!(s, 200, "{v}");
+        assert!(dropped(&v).is_empty(), "{v}");
+    }
+    let mut want: BTreeMap<(u64, u64), String> =
+        (0..30).map(|r| ((r + 1, 0), format!("v{r}"))).collect();
+    want.retain(|_, v| !v.is_empty());
+    assert_eq!(b.cells().await, want);
+}
+
+#[tokio::test]
+async fn an_undo_of_1200_ops_in_three_requests_takes_all_of_them_back() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let puts: Vec<Value> = (0..1200).map(|i| put(i / 4, i % 4, "v")).collect();
+    let mine = me.ok(1, json!(puts)).await;
+    lan.ok(2, json!([put(250, 1, "lan")])).await;
+
+    let inverse = mine["inverse"].as_array().unwrap();
+    let mut left = Vec::new();
+    for part in inverse.chunks(inverse.len().div_ceil(3)) {
+        let (s, v) = me.try_undo(2, &json!(part)).await;
+        assert_eq!(s, 200, "{v}");
+        left.extend(dropped(&v));
+    }
+    assert_eq!(left, [by_other(1)]);
+    assert_eq!(b.cells().await, texts(&[(250, 1, "lan")]));
+}
+
+#[tokio::test]
+async fn the_log_says_what_an_undo_undid() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let mine = me.ok(1, json!([put(0, 0, "a")])).await;
+    me.undo(&mine).await;
+    let rows: Vec<(i64, Option<Vec<i64>>)> = sqlx::query_as(
+        "SELECT seq, undoes FROM sheets.workbook_ops WHERE workbook_id = $1 ORDER BY seq",
+    )
+    .bind(b.wb)
+    .fetch_all(&b.f.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, [(2, None), (3, Some(vec![2]))]);
+}
+
+#[tokio::test]
+async fn an_undo_of_a_write_the_log_no_longer_has_is_too_old() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let mine = me.ok(1, json!([put(0, 0, "a")])).await;
+    sqlx::query("DELETE FROM sheets.workbook_ops WHERE workbook_id = $1")
+        .bind(b.wb)
+        .execute(&b.f.db.pool)
+        .await
+        .unwrap();
+
+    let (s, v) = me.try_undo(mine["rev"].as_i64().unwrap(), &mine["inverse"]).await;
+    assert_eq!(s, 409, "{v}");
+    assert_eq!(v["code"], "version_too_old", "{v}");
+    assert_eq!(b.cells().await, texts(&[(0, 0, "a")]));
+}

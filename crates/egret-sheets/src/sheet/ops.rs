@@ -2998,6 +2998,7 @@ fn shifting(
             count_moved(ranges.moved, &mut BTreeSet::new(), applied);
             inv.extend(ranges.undo);
             applied.cur.cells = std::mem::take(&mut applied.cur.rewrote);
+            applied.cur.what = crate::coedit::steps::CellWhat::Rewrite;
             Ok(inv)
         }
         CellOp::Fill {
@@ -3193,6 +3194,7 @@ fn insert_lines(
         applied.cur.rewrote.insert(key.to_string(), shifted);
     }
     applied.cur.cells = std::mem::take(&mut applied.cur.rewrote);
+    applied.cur.what = crate::coedit::steps::CellWhat::Rewrite;
     Ok(inv)
 }
 
@@ -3347,6 +3349,7 @@ fn delete_lines(
         applied.cur.rewrote.insert(key.to_string(), shifted);
     }
     applied.cur.cells = std::mem::take(&mut applied.cur.rewrote);
+    applied.cur.what = crate::coedit::steps::CellWhat::Rewrite;
     Ok(inv)
 }
 

@@ -155,6 +155,9 @@ pub enum Step {
 pub enum CellChange {
     Text,
     Style,
+    /// A formula followed lines or a block that moved: its text reads differently, but nobody
+    /// typed it, so an undo still takes back what its writer typed.
+    Rewrite,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,6 +282,7 @@ pub enum CellWhat {
     Both,
     Text,
     Style,
+    Rewrite,
 }
 
 impl OpChange {
@@ -351,6 +355,7 @@ fn push_change(out: &mut Vec<Step>, change: &OpChange) {
             CellWhat::Both => None,
             CellWhat::Text => Some(CellChange::Text),
             CellWhat::Style => Some(CellChange::Style),
+            CellWhat::Rewrite => Some(CellChange::Rewrite),
         };
         out.push(Step::Cells {
             tab: tab.clone(),

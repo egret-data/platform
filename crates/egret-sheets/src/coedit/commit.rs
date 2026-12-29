@@ -20,6 +20,7 @@ use crate::coedit::dto::Dropped;
 use crate::coedit::log;
 use crate::coedit::steps::{RenameKind, Step};
 use crate::coedit::transform::{self, Entry, Names, Rejected};
+use crate::coedit::undo;
 use crate::collab::lease::WriteGuard;
 use crate::collab::routes_edit::write_guard;
 use crate::dto::{
@@ -43,6 +44,7 @@ const LONGEST_WALK: i64 = 5_000;
 
 /// What the save of a co-edited write needs beside what every write has.
 pub(crate) struct Together {
+    pub author: Uuid,
     pub client: Uuid,
     pub write_id: Uuid,
     /// Held from reading the head until the commit.
@@ -50,6 +52,8 @@ pub(crate) struct Together {
     pub dropped: Vec<Dropped>,
     /// The sent positions moved.
     pub rebased: bool,
+    /// The write this one takes back.
+    pub undoes: Vec<i64>,
 }
 
 /// The parts of a request that do not change between tries.
@@ -261,14 +265,18 @@ async fn attempt(
             applied: false,
         }));
     }
-    let tail = since(st, &head, base).await?;
+    // An undo reads the write it takes back too; that one must still be in the log.
+    let undo = req.undo && req.base_rev.is_some();
+    let tail = since(st, &head, if undo { base - 1 } else { base }).await?;
     let mut req = req.clone();
     let mut together = Together {
+        author: ctx.principal.user_id.0,
         client: req.client.unwrap_or(ctx.principal.user_id.0),
         write_id: guard.write_id.unwrap_or_else(Uuid::new_v4),
         lane,
         dropped: Vec::new(),
         rebased: false,
+        undoes: Vec::new(),
     };
     let sheet_ops = req.ops.iter().any(CellOp::is_sheet_op);
     if sheet_ops {
@@ -279,7 +287,7 @@ async fn attempt(
             }));
         }
         find_tab(&head.doc, tab)?;
-        rebase(&mut req, tab, &tail, &head, &mut together)?;
+        rebase(&mut req, tab, tail, &head, &mut together)?;
         return routes_cells::apply_sheet_ops(
             st,
             ctx,
@@ -298,7 +306,7 @@ async fn attempt(
     let ready =
         routes_cells::ready_ops(st, ctx, &head, tab, &mut req, &mut forget, head.rev, guard)
             .await?;
-    rebase(&mut req, tab, &tail, &head, &mut together)?;
+    rebase(&mut req, tab, tail, &head, &mut together)?;
     if req.ops.is_empty() {
         let body = unchanged(head.rev, head.version, 0, 0, Vec::new(), together.dropped);
         return Ok(([(ETAG, etag(head.rev))], Json(body)).into_response());
@@ -348,25 +356,33 @@ fn names_at(doc: &WorkbookDoc, tail: &[Entry]) -> Names {
     names
 }
 
-/// Moves the ops past `tail`. Nothing to move past leaves every op as sent.
+/// Moves the ops past `tail`. Nothing to move past leaves every op as sent. An undo's `tail`
+/// starts with the write it takes back.
 fn rebase(
     req: &mut ApplyOpsRequest,
     tab: &str,
-    tail: &[Entry],
+    tail: Vec<Entry>,
     head: &Workbook,
     together: &mut Together,
 ) -> SheetsResult<()> {
+    let undo = req.undo && req.base_rev.is_some();
     if tail.is_empty() {
         return Ok(());
     }
-    // T9: an undo leaves out what others changed since. Until then it is not written over them.
-    if req.undo {
-        return Err(domain(SheetsHttpError::NotImplemented));
-    }
     let ops = std::mem::take(&mut req.ops);
-    let names = names_at(&head.doc, tail);
-    let done =
-        transform::rebase_in(ops.clone(), tab, tail, &names).map_err(|r| domain(refused(r)))?;
+    let done = if undo {
+        together.undoes = vec![tail[0].seq];
+        let names = names_at(&head.doc, &tail[1..]);
+        let who = undo::Undoer {
+            author: together.author,
+            client: together.client,
+        };
+        undo::rebase(ops.clone(), tab, tail, &names, who)
+    } else {
+        let names = names_at(&head.doc, &tail);
+        transform::rebase_in(ops.clone(), tab, &tail, &names)
+    }
+    .map_err(|r| domain(refused(r)))?;
     together.rebased = done.ops != ops;
     together.dropped = done.dropped;
     req.ops = done.ops;

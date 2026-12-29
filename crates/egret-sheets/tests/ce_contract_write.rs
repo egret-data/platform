@@ -441,12 +441,6 @@ async fn the_openapi_fragment_has_the_write_with_examples() {
         (post, "409", "coedit_full", SheetsHttpError::CoeditFull),
         (post, "409", "coedit_off", SheetsHttpError::CoeditOff),
         (put, "409", "coedit_active", SheetsHttpError::CoeditActive),
-        (
-            post,
-            "501",
-            "not_implemented",
-            SheetsHttpError::NotImplemented,
-        ),
     ] {
         let sent = answer(e).await;
         assert_eq!(
