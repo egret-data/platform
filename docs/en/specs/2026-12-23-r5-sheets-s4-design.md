@@ -116,6 +116,12 @@ time" (the run still validates it, §4.3).
 "block"` refuses new schedules (`403 schedules_blocked`) and pauses none (existing ones keep running; the admin list
 shows them).
 
+> **2026-12-29 (Airflow A1):** the schedule is a row of `automation.sheet_refreshes`, not a hidden workflow flow
+> (plan D1, D13); a repair loop keeps it equal to `sheets.refresh_policies`. The cron is evaluated with the A1 rule
+> (D8): a daily or weekly schedule runs **once per local day** — the spring gap day runs once, the repeated autumn
+> hour runs once — and an hourly schedule runs every real hour. A run may start up to **30 minutes late** once after
+> a restart (D6); later firings are skipped to the next time.
+
 ### 4.3 The refresh run (`refresh::run_point`)
 
 Input: workbook id, actor (`Schedule` → owner via S4-8, `Update` → caller, `RunNow` → owner = caller), trigger time.
@@ -133,6 +139,14 @@ Input: workbook id, actor (`Schedule` → owner via S4-8, `Update` → caller, `
 
 Overlap: a run while another runs for the same workbook → the second is `skipped` (`refresh_running`). Retries: the
 flow task has 1 retry after 5 minutes for engine timeouts only.
+
+> **2026-12-29 (Airflow A1):** before every attempt the scheduler checks the owner is active, `sheets` is on for
+> the workspace (off → skipped, `Next`, schedule kept) and the owner has `sheet:write` on the workbook (no →
+> paused as `owner_no_access` with one audit event `sheet.refresh_paused`, no query, no email). The retry is
+> stored as `retry_at`, not slept in the task: a timeout-only attempt 1 returns `RetryAfter(300 s)` with no email;
+> attempt 2 returns `Next` and emails if failed. Any other failure is `Next` and emails. A lost source stays a
+> failure (`source_forbidden`), not a pause. `SheetRefreshPort` gained `ScheduledRun` (firing time and attempt) and
+> `AfterRun` on its result for this.
 
 ### 4.4 Reading at a point
 
@@ -157,6 +171,12 @@ Owner removed from the workspace or deactivated → the run fails closed with `o
 the banner says "Paused: the owner can no longer run it. A workspace admin can transfer the workbook." (S1 ownership
 transfer, if present; else O3). Workbook trashed → flow disabled; restored → flow enabled again with the same
 schedule; permanently deleted → flow removed (port `remove`). Duplicate → no schedule (mode `on_open`).
+
+> **2026-12-29 (Airflow A1):** the owner can also lose `sheet:write` while still a member (demoted to viewer, or
+> denied on the workbook or its folder). That pauses the schedule with code `owner_no_access`, no query and no
+> email; the banner text for both pause codes is now "Paused: the owner can no longer update this workbook.
+> Restore their access, or duplicate the workbook and schedule the copy." (there is no ownership-transfer route;
+> `POST …/duplicate` makes the caller the owner of the copy). Trash/restore/delete act on the schedule row.
 
 ### 4.7 Stale references (S4-9)
 
@@ -459,7 +479,7 @@ owners with different row filters get different rows; a recipient never changes 
 
 | Target | Pass |
 |---|---|
-| Schedule fires on time | trigger at 08:00 local ±1 min in the integration test; DST zone (`Europe/Berlin`) last-Sunday-of-March run happens once |
+| Schedule fires on time | trigger at 08:00 local ±1 min in the integration test; DST zone (`Europe/Berlin`) last-Sunday-of-March run happens once. **2026-12-29 (Airflow A1):** daily and weekly fire exactly once on each change day and hourly fires every real hour (D8) |
 | Failure visible | banner + one email + audit `failed` within the same run |
 | Export 1M rows × 10 cols (Trino demo) | CSV < 60 s, XLSX < 120 s, server RSS growth < 300 MB during the export |
 | Export matches the grid | first and last 100 rows of the file = window reads at the same pins (live test) |
