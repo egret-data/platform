@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
 import type { SheetSnapshot } from "@/api/generated/model";
+import { COEDIT_GATE } from "../collab/gate";
 import { loadCoeditUnsent, saveCoeditUnsent } from "../collab/unsentStore";
 import { SheetCellSource } from "../grid/sheet/SheetCellSource";
 import type { CellOp } from "../grid/sheet/types";
@@ -176,7 +177,7 @@ describe("co-edit: the sheet is opened again while a write waits", () => {
 });
 
 describe("typed before the screen knew the workbook is edited together", () => {
-  it("stays visibly unsent when co-editing starts, and when it fails", async () => {
+  it("stays visibly unsent when co-editing starts, and when it fails and cannot be sent again as typing", async () => {
     let fail = () => {};
     gates.push(
       () =>
@@ -188,10 +189,10 @@ describe("typed before the screen knew the workbook is edited together", () => {
     const bus = createCoeditBus();
     const hook = renderHook(
       ({ on }: { on: boolean }) =>
-        useSheetOps({ ws: "w", workbookId: "wb1", tab: "s1", session: "sess", rev: server.rev, source, onReload: vi.fn(), user: ME, ...(on ? { coedit: { enabled: true, client: ME, bus } } : {}) }),
+        useSheetOps({ ws: "w", workbookId: "wb1", tab: "s1", session: "sess", rev: server.rev, source, onReload: vi.fn(), user: ME, gate: COEDIT_GATE, ...(on ? { coedit: { enabled: true, client: ME, bus } } : {}) }),
       { initialProps: { on: false } },
     );
-    act(() => void hook.result.current.submit([set(0, 0, "legacy")]).catch(() => undefined));
+    act(() => void hook.result.current.submit([set(0, 0, "legacy"), { op: "insert_rows", at: 3, count: 1 }]).catch(() => undefined));
     await waitFor(() => expect(posts).toHaveLength(1));
     hook.rerender({ on: true });
     await waitFor(() => expect(bus.from()).not.toBeNull());
@@ -203,5 +204,51 @@ describe("typed before the screen knew the workbook is edited together", () => {
     });
     expect(JSON.stringify([hook.result.current.problem?.unsent, hook.result.current.kept?.copyText])).toContain("legacy");
     expect(hook.result.current.settled()).toBe(false);
+  });
+});
+
+describe("typed before the screen knew, and the one-editor write got no success", () => {
+  const start = () => {
+    const source = newSource();
+    const bus = createCoeditBus();
+    const hook = renderHook(
+      ({ on }: { on: boolean }) =>
+        useSheetOps({ ws: "w", workbookId: "wb1", tab: "s1", session: "sess", rev: server.rev, source, onReload: vi.fn(), user: ME, gate: COEDIT_GATE, ...(on ? { coedit: { enabled: true, client: ME, bus } } : {}) }),
+      { initialProps: { on: false } },
+    );
+    return { source, bus, hook };
+  };
+  const offline = () => Promise.reject<void>(new TypeError("Failed to fetch"));
+
+  it("is sent once co-editing starts, under the same write id, and leaves no error behind", async () => {
+    gates.push(offline);
+    const { hook } = start();
+    await act(async () => void (await hook.result.current.submit([set(0, 0, "early")])));
+    expect(hook.result.current.problem?.unsent).toHaveLength(1);
+    hook.rerender({ on: true });
+    await waitFor(() => expect(serverInputs()).toEqual(["early"]));
+    expect(posts).toHaveLength(2);
+    expect(posts[1]!.writeId).toBe(posts[0]!.writeId);
+    await waitFor(() => expect(hook.result.current.pending).toBe(0));
+    expect(hook.result.current.problem).toBeNull();
+    expect(hook.result.current.kept).toBeNull();
+    expect(hook.result.current.settled()).toBe(true);
+  });
+
+  it("is sent once when the failure comes after co-editing started", async () => {
+    let fail = () => {};
+    gates.push(() => new Promise<void>((_, reject) => (fail = () => reject(new TypeError("Failed to fetch")))));
+    const { hook } = start();
+    act(() => void hook.result.current.submit([set(0, 0, "late")]).catch(() => undefined));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    hook.rerender({ on: true });
+    await act(async () => {
+      fail();
+      await sleep();
+    });
+    await waitFor(() => expect(serverInputs()).toEqual(["late"]));
+    await sleep(20);
+    expect(posts).toHaveLength(2);
+    expect(hook.result.current.problem).toBeNull();
   });
 });

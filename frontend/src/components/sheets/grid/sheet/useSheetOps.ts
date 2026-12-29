@@ -20,6 +20,7 @@ import type { ApplyOpsResponse, CellOp, ExtractOp } from "./types";
 import type { LinkedBlock } from "@/api/generated/model";
 import { EarlierChange, isUnanswered } from "../../extract/extractErrors";
 import { useCoedit, type CoeditMode } from "../../coedit/useCoedit";
+import { writeIdFor } from "../../collab/writeId";
 
 /** `POST …/cells` takes at most 500 ops. */
 const MAX_OPS_PER_REQUEST = 500;
@@ -127,7 +128,8 @@ export interface SheetOps {
   /** The key of the sheet these are the ops of. */
   tab: string;
   /** Sends one batch as one request and one undo step (a paste or fill is one batch). Refused while a problem stands. */
-  submit: (ops: CellOp[]) => Promise<void>;
+  /** `writeId`: only for text the one-editor queue sent already and got no success for. */
+  submit: (ops: CellOp[], writeId?: string) => Promise<void>;
   /**
    * Sends one extract op (G6) by itself, after the edits before it. It is one undo step. A refusal is thrown to the caller, who tells the
    * person: the op is never queued, kept in this browser or sent again, because it reads the table anew each time.
@@ -283,6 +285,12 @@ function namesGoneTab(kept: Unsent, tabNamesNow: readonly string[], tabKeysNow: 
   const then = new Set(kept.tabNames.map(foldName));
   const now = new Set(tabNamesNow.map(foldName));
   return formulaInputs(kept.ops).some(input => tabNamesIn(input).names.some(n => then.has(n) && !now.has(n)));
+}
+
+/** Typing and clearing that never got a yes: the server would take it as new typing. Anything else stays listed for the person. */
+function canHandOver(problem: SheetOpsProblem): boolean {
+  const unanswered = problem.uncertain === true || problem.kind === "conflict" || problem.code === "edit_locked";
+  return unanswered && problem.unsent.length > 0 && problem.unsent.every(ops => ops.every(op => holdsText(op) || op.op === "clear"));
 }
 
 /**
@@ -1120,6 +1128,17 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   useEffect(() => {
     redrawCoedit?.();
   }, [pending, problem, redrawCoedit]);
+  // What it could not send (no answer, or refused for a version or for another's control) is handed to the co-edit queue, which
+  // sends it now or when the connection returns. Under the same write id: a write that did land is not applied twice.
+  const handOver = coeditOps?.submit;
+  useEffect(() => {
+    const failed = problemRef.current;
+    if (handOver === undefined || failed === null || busy.current || !canHandOver(failed)) return;
+    problemRef.current = null;
+    setProblem(null);
+    for (const ops of failed.unsent) void handOver(ops, writeIdFor(ops)).catch(() => undefined);
+    keep([], baseRef.current);
+  }, [handOver, problem, keep]);
   if (coeditOps !== null && !early) return coeditOps;
 
   const own = {

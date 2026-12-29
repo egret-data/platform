@@ -378,7 +378,7 @@ export class CoeditController {
   // --- writing -----------------------------------------------------------------------------------------------------------
 
   /** Sends `ops` as batches within the request limits, one request at a time, in order. Resolves when they are answered or refused. */
-  submit(ops: CellOp[]): Promise<void> {
+  submit(ops: CellOp[], writeId?: string): Promise<void> {
     if (ops.length === 0) return Promise.resolve();
     if (this.readOnly !== null) {
       // The offline backlog is full: what is typed now is listed for the person to copy, not dropped.
@@ -413,9 +413,12 @@ export class CoeditController {
         left -= 1;
         if (left === 0) resolve();
       };
-      for (const chunk of chunks) {
-        this.queue.push(this.work("edit", chunk, settle, () => settle(), null, group));
-      }
+      chunks.forEach((chunk, i) => {
+        const work = this.work("edit", chunk, settle, () => settle(), null, group);
+        // Sent once before, by another queue: the same id, so a write that landed is not applied twice.
+        if (i === 0 && writeId !== undefined) work.requestId = writeId;
+        this.queue.push(work);
+      });
       this.recomputeOverlay();
       if (this.offline || this.offlineWait) {
         if (this.queuedOps() >= COEDIT_OFFLINE_MAX_OPS) this.setOfflineReadOnly();

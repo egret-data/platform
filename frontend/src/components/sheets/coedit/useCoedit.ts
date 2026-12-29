@@ -455,11 +455,11 @@ export class CoeditRegistry {
   }
 
   /** Keeps `ops` while the module is not there. Resolves once they are sent, or at once when it did not load. */
-  hold(entry: TabCoeditEntry, ops: CellOp[]): Promise<void> {
+  hold(entry: TabCoeditEntry, ops: CellOp[], writeId: string = newWriteId()): Promise<void> {
     if (ops.length === 0) return Promise.resolve();
     const options = entry.optionsRef?.current;
     return new Promise<void>((resolve, reject) => {
-      entry.buffer.submit.push({ ops, writeId: newWriteId(), baseRev: options?.currentRev?.() ?? options?.rev ?? 0, resolve, reject });
+      entry.buffer.submit.push({ ops, writeId, baseRev: options?.currentRev?.() ?? options?.rev ?? 0, resolve, reject });
       this.holding(entry);
       if (entry.failed) resolve();
     });
@@ -580,7 +580,7 @@ export class CoeditRegistry {
       entry.buffer = emptyBuffer();
       entry.unstored = false;
       ctl.setAside(held.kept);
-      for (const item of held.submit) void ctl.submit(item.ops).then(item.resolve, item.reject);
+      for (const item of held.submit) void ctl.submit(item.ops, item.writeId).then(item.resolve, item.reject);
       for (const item of held.ask) void ctl.ask(item.make).then(item.resolve, item.reject);
       for (const item of held.once) void ctl.once(item.ops).then(item.resolve, item.reject);
       this.changed(entry);
@@ -782,13 +782,13 @@ export function useCoedit(options: UseSheetOpsOptions): SheetOps | null {
 
   const currentController = useCallback((): CoeditController | null => entryRef.current?.controller ?? null, []);
 
-  const submit = useCallback((ops: CellOp[]): Promise<void> => {
+  const submit = useCallback((ops: CellOp[], writeId?: string): Promise<void> => {
     const entry = entryRef.current;
     const current = entry?.controller ?? null;
-    if (current !== null) return current.submit(ops);
+    if (current !== null) return current.submit(ops, writeId);
     const registry = registryRef.current;
     if (entry === null || registry === null) return Promise.reject(new Error(COEDIT_LOAD_FAILED_TEXT));
-    return registry.hold(entry, ops);
+    return registry.hold(entry, ops, writeId);
   }, []);
   const ask = useCallback((make: () => CellOp[]): Promise<void> => {
     const entry = entryRef.current;
