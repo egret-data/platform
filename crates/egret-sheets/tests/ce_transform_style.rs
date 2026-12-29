@@ -467,28 +467,31 @@ fn a_merge_follows_lines() {
 #[test]
 fn a_merge_follows_a_cut_block() {
     // Whole range moved on the same sheet: follows.
+    // Whole range moved on the same sheet: unmerge follows; the moved cells are new text, so a
+    // merge that would hide them is refused.
     let log = vec![entry(
         5,
         Some(lan()),
         vec![moved("s1", rng(1, 1, 2, 2), "s1", addr(5, 3))],
     )];
-    assert_eq!(
-        rebase1(merge("s1", rng(1, 1, 2, 2), "all"), &log).ops,
-        vec![merge("s1", rng(5, 3, 6, 4), "all")]
-    );
+    let r = rejected(merge("s1", rng(1, 1, 2, 2), "all"), &log);
+    assert_eq!(r.reason, RejectReason::TextWouldBeHidden);
+    assert_eq!(r.by, Some(lan()));
     assert_eq!(
         rebase1(unmerge("s1", rng(1, 1, 2, 2)), &log).ops,
         vec![unmerge("s1", rng(5, 3, 6, 4))]
     );
-    // Moved to another sheet: the op names the new sheet.
+    // Moved to another sheet: the op names the new sheet; a merge there is refused too.
     let log = vec![entry(
         5,
         Some(lan()),
         vec![moved("s1", rng(1, 1, 2, 2), "s2", addr(4, 0))],
     )];
+    let r = rejected(merge("s1", rng(1, 1, 2, 2), "all"), &log);
+    assert_eq!(r.reason, RejectReason::TextWouldBeHidden);
     assert_eq!(
-        rebase1(merge("s1", rng(1, 1, 2, 2), "all"), &log).ops,
-        vec![merge("s2", rng(4, 0, 5, 1), "all")]
+        rebase1(unmerge("s1", rng(1, 1, 2, 2)), &log).ops,
+        vec![unmerge("s2", rng(4, 0, 5, 1))]
     );
     // Part of the range cut: merge refused, unmerge unchanged.
     let log = vec![entry(
@@ -1393,8 +1396,75 @@ enum OExpect {
     Ops(CellRange),
 }
 
+fn oracle_subtract(rect: &CellRange, cut: &CellRange) -> Vec<CellRange> {
+    if !oracle_intersects(rect, cut) {
+        return vec![*rect];
+    }
+    let i = CellRange {
+        r0: rect.r0.max(cut.r0),
+        c0: rect.c0.max(cut.c0),
+        r1: rect.r1.min(cut.r1),
+        c1: rect.c1.min(cut.c1),
+    };
+    let mut out = Vec::new();
+    if rect.r0 < i.r0 {
+        out.push(CellRange {
+            r0: rect.r0,
+            r1: i.r0 - 1,
+            ..*rect
+        });
+    }
+    if i.r1 < rect.r1 {
+        out.push(CellRange {
+            r0: i.r1 + 1,
+            r1: rect.r1,
+            ..*rect
+        });
+    }
+    if rect.c0 < i.c0 {
+        out.push(CellRange {
+            r0: i.r0,
+            r1: i.r1,
+            c0: rect.c0,
+            c1: i.c0 - 1,
+        });
+    }
+    if i.c1 < rect.c1 {
+        out.push(CellRange {
+            r0: i.r0,
+            r1: i.r1,
+            c0: i.c1 + 1,
+            c1: rect.c1,
+        });
+    }
+    out
+}
+
+fn oracle_hidden_of(area: &CellRange) -> Vec<CellRange> {
+    let mut out = Vec::new();
+    if area.c1 > area.c0 {
+        out.push(CellRange {
+            r0: area.r0,
+            r1: area.r0,
+            c0: area.c0 + 1,
+            c1: area.c1,
+        });
+    }
+    if area.r1 > area.r0 {
+        out.push(CellRange {
+            r0: area.r0 + 1,
+            r1: area.r1,
+            c0: area.c0,
+            c1: area.c1,
+        });
+    }
+    out
+}
+
 fn oracle_style(range: CellRange, steps: &[OStep], is_merge: bool) -> OExpect {
     let mut r = range;
+    // Text moved into place since the base: a Move's destination is new text.
+    let mut texts: Vec<CellRange> = Vec::new();
     for s in steps {
         match s {
             OStep::Lines {
@@ -1402,11 +1472,31 @@ fn oracle_style(range: CellRange, steps: &[OStep], is_merge: bool) -> OExpect {
                 insert,
                 at,
                 count,
-            } => match oracle_line_lines(r, *axis, *insert, *at, *count) {
-                Some(next) => r = next,
-                None => return OExpect::Dropped,
-            },
+            } => {
+                match oracle_line_lines(r, *axis, *insert, *at, *count) {
+                    Some(next) => r = next,
+                    None => return OExpect::Dropped,
+                }
+                texts = texts
+                    .iter()
+                    .filter_map(|t| oracle_line_lines(*t, *axis, *insert, *at, *count))
+                    .collect();
+            }
             OStep::Move { src, dst } => {
+                let h = src.r1 - src.r0;
+                let w = src.c1 - src.c0;
+                let dst_rect = CellRange {
+                    r0: dst.r,
+                    c0: dst.c,
+                    r1: dst.r + h,
+                    c1: dst.c + w,
+                };
+                texts = texts
+                    .iter()
+                    .flat_map(|t| oracle_subtract(t, src))
+                    .flat_map(|t| oracle_subtract(&t, &dst_rect))
+                    .collect();
+                texts.push(dst_rect);
                 if oracle_intersects(&r, src) {
                     if oracle_contains_rect(src, &r) {
                         let dr = i64::from(dst.r) - i64::from(src.r0);
@@ -1426,6 +1516,15 @@ fn oracle_style(range: CellRange, steps: &[OStep], is_merge: bool) -> OExpect {
     }
     if is_merge && r.r0 == r.r1 && r.c0 == r.c1 {
         return OExpect::Dropped;
+    }
+    if is_merge {
+        let hidden = oracle_hidden_of(&r);
+        if texts
+            .iter()
+            .any(|t| hidden.iter().any(|h| oracle_intersects(h, t)))
+        {
+            return OExpect::Refused;
+        }
     }
     OExpect::Ops(r)
 }

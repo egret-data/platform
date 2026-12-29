@@ -1194,21 +1194,225 @@ fn anchor_of(r: u32, c: u32) -> Anchor {
 
 #[test]
 fn a_delete_spares_inserted_rows() {
+    // Lan inserted at row 2 since the base rev: the head has r0..r5 with LAN-NEW between r1
+    // and r2. A late delete of base rows 1..3 removes r1, r2 and r3, leaving LAN-NEW and r4.
     let log = vec![entry(5, Some(lan()), vec![ins("s1", LineAxis::Rows, 2, 1)])];
     let got = rebase1(delete_rows("s1", 1, 3), &log);
-    assert_eq!(
-        got.ops,
-        vec![delete_rows("s1", 1, 1), delete_rows("s1", 3, 2)]
-    );
+    let mut w = World::new(&[("s1", "Sheet1")]);
+    for (i, label) in ["r0", "r1", "LAN-NEW", "r2", "r3", "r4", "r5"]
+        .iter()
+        .enumerate()
+    {
+        w.set_cell("s1", i as u32, 0, label);
+    }
+    w.apply_ok(&got.ops);
+    let left: Vec<String> = (0..4)
+        .map(|r| w.input("s1", r, 0).unwrap_or("").to_string())
+        .collect();
+    assert_eq!(left, vec!["r0", "LAN-NEW", "r4", "r5"]);
+    assert_eq!(w.input("s1", 4, 0), None);
+
+    // Columns too: LAN-NEW inserted at col 2; late delete of base cols 1..3.
+    let log = vec![entry(6, Some(lan()), vec![ins("s1", LineAxis::Cols, 2, 1)])];
+    let got = rebase1(delete_cols("s1", 1, 3), &log);
+    let mut w = World::new(&[("s1", "Sheet1")]);
+    for (i, label) in ["c0", "c1", "LAN-NEW", "c2", "c3", "c4", "c5"]
+        .iter()
+        .enumerate()
+    {
+        w.set_cell("s1", 0, i as u32, label);
+    }
+    w.apply_ok(&got.ops);
+    let left: Vec<String> = (0..4)
+        .map(|c| w.input("s1", 0, c).unwrap_or("").to_string())
+        .collect();
+    assert_eq!(left, vec!["c0", "LAN-NEW", "c4", "c5"]);
+
     // Insert at the first line shifts; at the line after the last leaves the delete.
-    let log = vec![entry(6, Some(lan()), vec![ins("s1", LineAxis::Rows, 1, 2)])];
+    let log = vec![entry(7, Some(lan()), vec![ins("s1", LineAxis::Rows, 1, 2)])];
     assert_eq!(
         rebase1(delete_rows("s1", 1, 3), &log).ops,
         vec![delete_rows("s1", 3, 3)]
     );
-    let log = vec![entry(7, Some(lan()), vec![ins("s1", LineAxis::Rows, 4, 2)])];
+    let log = vec![entry(8, Some(lan()), vec![ins("s1", LineAxis::Rows, 4, 2)])];
     let x = delete_rows("s1", 1, 3);
     assert_eq!(rebase1(x.clone(), &log).ops, vec![x]);
+}
+
+#[test]
+fn a_paste_target_follows_a_cut_block() {
+    // The whole destination lies in the block someone cut and pasted: it follows.
+    let log = vec![entry(
+        5,
+        Some(lan()),
+        vec![moved("s1", rng(1, 0, 2, 1), "s1", addr(4, 4))],
+    )];
+    let x = copy("s1", "s1", rng(0, 3, 0, 3), rng(1, 0, 1, 1), "all");
+    assert_eq!(
+        rebase1(x.clone(), &log).ops,
+        vec![copy("s1", "s1", rng(0, 3, 0, 3), rng(4, 4, 4, 5), "all")]
+    );
+    // To another sheet: the paste's target sheet follows too.
+    let log = vec![entry(
+        6,
+        Some(lan()),
+        vec![moved("s1", rng(1, 0, 2, 1), "s2", addr(4, 4))],
+    )];
+    assert_eq!(
+        rebase1(x.clone(), &log).ops,
+        vec![copy("s2", "s1", rng(0, 3, 0, 3), rng(4, 4, 4, 5), "all")]
+    );
+    // Part of the destination moved: refused.
+    let log = vec![entry(
+        7,
+        Some(lan()),
+        vec![moved("s1", rng(1, 0, 1, 1), "s1", addr(4, 4))],
+    )];
+    let x = copy("s1", "s1", rng(0, 3, 0, 3), rng(1, 1, 1, 2), "all");
+    let err = rebase(vec![x], &log, &default_names()).expect_err("refused");
+    let Rejected::OpRejected(OpRejected { reason, by, .. }) = err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(reason, RejectReason::Changed);
+    assert_eq!(by, Some(lan()));
+    // Fill: the destination follows on the same sheet; to another sheet it is refused.
+    let log = vec![entry(
+        8,
+        Some(lan()),
+        vec![moved("s1", rng(1, 0, 2, 1), "s1", addr(4, 4))],
+    )];
+    let x = fill("s1", rng(0, 3, 0, 3), rng(1, 0, 1, 1));
+    assert_eq!(
+        rebase1(x, &log).ops,
+        vec![fill("s1", rng(0, 3, 0, 3), rng(4, 4, 4, 5))]
+    );
+    let log = vec![entry(
+        9,
+        Some(lan()),
+        vec![moved("s1", rng(1, 0, 2, 1), "s2", addr(4, 4))],
+    )];
+    let err = rebase(
+        vec![fill("s1", rng(0, 3, 0, 3), rng(1, 0, 1, 1))],
+        &log,
+        &default_names(),
+    )
+    .expect_err("refused");
+    assert!(matches!(err, Rejected::OpRejected(_)), "{err:?}");
+    // A cut whose destination moved follows it.
+    let log = vec![entry(
+        10,
+        Some(lan()),
+        vec![moved("s1", rng(1, 0, 2, 1), "s1", addr(4, 4))],
+    )];
+    assert_eq!(
+        rebase1(cut("s1", "s1", rng(0, 3, 0, 3), addr(1, 0)), &log).ops,
+        vec![cut("s1", "s1", rng(0, 3, 0, 3), addr(4, 4))]
+    );
+}
+
+#[test]
+fn a_late_border_follows_a_cut_block() {
+    let log = vec![entry(
+        5,
+        Some(lan()),
+        vec![moved("s1", rng(1, 0, 2, 1), "s1", addr(4, 4))],
+    )];
+    let x = borders("s1", rng(1, 0, 2, 1), "all", Some(("thin", "#000000")));
+    assert_eq!(
+        rebase1(x, &log).ops,
+        vec![borders(
+            "s1",
+            rng(4, 4, 5, 5),
+            "all",
+            Some(("thin", "#000000"))
+        )]
+    );
+    // Across sheets the border follows to the target sheet.
+    let log = vec![entry(
+        6,
+        Some(lan()),
+        vec![moved("s1", rng(1, 0, 2, 1), "s2", addr(4, 4))],
+    )];
+    let x = borders("s1", rng(1, 0, 2, 1), "all", Some(("thin", "#000000")));
+    assert_eq!(
+        rebase1(x, &log).ops,
+        vec![borders(
+            "s2",
+            rng(4, 4, 5, 5),
+            "all",
+            Some(("thin", "#000000"))
+        )]
+    );
+    // Partly moved: each part follows on its own sheet.
+    let log = vec![entry(
+        7,
+        Some(lan()),
+        vec![moved("s1", rng(1, 0, 2, 1), "s2", addr(4, 4))],
+    )];
+    let x = borders("s1", rng(1, 0, 2, 2), "all", Some(("thin", "#000000")));
+    let got = rebase1(x, &log);
+    let spreadsheet = borders("s1", rng(1, 2, 2, 2), "all", Some(("thin", "#000000")));
+    let moved_one = borders("s2", rng(4, 4, 5, 5), "all", Some(("thin", "#000000")));
+    assert_eq!(got.ops, vec![spreadsheet, moved_one]);
+}
+
+#[test]
+fn set_all_formula_is_bounded_before_the_rebase() {
+    // One over the per-request cell limit: refused before writing the range out.
+    let log = vec![entry(5, Some(lan()), vec![ins("s1", LineAxis::Rows, 0, 1)])];
+    let over = set_all("s1", rng(0, 0, 999, 100), "=A1");
+    let err = rebase(vec![over], &log, &default_names()).expect_err("too large");
+    assert!(
+        matches!(err, Rejected::InvalidOp { index: 0, .. }),
+        "{err:?}"
+    );
+    // Exactly the limit is allowed and expands.
+    let at_limit = set_all("s1", rng(0, 0, 999, 99), "=A1");
+    let got = rebase(vec![at_limit], &log, &default_names()).expect("bounded");
+    assert_eq!(got.ops.len(), 1);
+    assert_eq!(op_tag_of(&got.ops[0]), "set_range");
+    // A range at the edge of the sheet or past it is refused with checked arithmetic.
+    let whole = set_all("s1", rng(0, 0, MAX_ROWS - 1, MAX_COLS - 1), "=A1");
+    let err = rebase(vec![whole], &log, &default_names()).expect_err("too large");
+    assert!(matches!(err, Rejected::InvalidOp { .. }), "{err:?}");
+    let huge = op(json!({
+        "op": "set_all", "tab": "s1",
+        "range": rng(0, 0, u32::MAX, u32::MAX), "input": "=A1"
+    }));
+    let err = rebase(vec![huge], &log, &default_names()).expect_err("outside");
+    assert!(matches!(err, Rejected::InvalidOp { .. }), "{err:?}");
+    let off = set("s1", MAX_ROWS, 0, "x");
+    let err = rebase(vec![off], &log, &default_names()).expect_err("outside");
+    assert!(
+        matches!(err, Rejected::InvalidOp { index: 0, .. }),
+        "{err:?}"
+    );
+    let ins_off = insert_rows("s1", MAX_ROWS, 1);
+    let err = rebase(vec![ins_off], &log, &default_names()).expect_err("outside");
+    assert!(
+        matches!(err, Rejected::InvalidOp { index: 0, .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_split_delete_carried_in_a_batch_keeps_its_order() {
+    // Y deleted base rows 1 and 2. X1 inserts at base row 2 (head row 1 after Y); the
+    // carried delete splits into (1, 1) and (3, 1), which must stay higher range first.
+    let log = vec![entry(5, Some(lan()), vec![del("s1", LineAxis::Rows, 1, 2)])];
+    let batch = vec![insert_rows("s1", 2, 1), set("s1", 4, 0, "X")];
+    let got = rebase(batch, &log, &default_names()).expect("rebased");
+    assert_eq!(got.ops, vec![insert_rows("s1", 1, 1), set("s1", 2, 0, "X")]);
+    let mut w = World::new(&[("s1", "Sheet1")]);
+    for (i, label) in ["A0", "A3", "A4", "A5"].iter().enumerate() {
+        w.set_cell("s1", i as u32, 0, label);
+    }
+    w.apply_ok(&got.ops);
+    assert_eq!(w.input("s1", 0, 0), Some("A0"));
+    assert_eq!(w.input("s1", 1, 0), None);
+    assert_eq!(w.input("s1", 2, 0), Some("X"));
+    assert_eq!(w.input("s1", 3, 0), Some("A4"));
+    assert_eq!(w.input("s1", 4, 0), Some("A5"));
 }
 
 #[test]
@@ -1788,7 +1992,7 @@ fn every_op_tag_has_a_rule_and_none_is_not_implemented() {
 
 /// Fixed seed of the property test; printed on failure.
 const PROP_SEED: u64 = 0x5EED_73C0_ED17_0001;
-const PROP_ROUNDS: u32 = 400;
+const PROP_ROUNDS: u32 = 5_000;
 
 struct Rng(u64);
 impl Rng {
@@ -2014,6 +2218,50 @@ fn oracle_intersects(a: &CellRange, b: &CellRange) -> bool {
 
 fn oracle_contains_rect(outer: &CellRange, inner: &CellRange) -> bool {
     inner.r0 >= outer.r0 && inner.c0 >= outer.c0 && inner.r1 <= outer.r1 && inner.c1 <= outer.c1
+}
+
+fn oracle_subtract_rect(rect: &CellRange, cut: &CellRange) -> Vec<CellRange> {
+    if !oracle_intersects(rect, cut) {
+        return vec![*rect];
+    }
+    let i = CellRange {
+        r0: rect.r0.max(cut.r0),
+        c0: rect.c0.max(cut.c0),
+        r1: rect.r1.min(cut.r1),
+        c1: rect.c1.min(cut.c1),
+    };
+    let mut out = Vec::new();
+    if rect.r0 < i.r0 {
+        out.push(CellRange {
+            r0: rect.r0,
+            r1: i.r0 - 1,
+            ..*rect
+        });
+    }
+    if i.r1 < rect.r1 {
+        out.push(CellRange {
+            r0: i.r1 + 1,
+            r1: rect.r1,
+            ..*rect
+        });
+    }
+    if rect.c0 < i.c0 {
+        out.push(CellRange {
+            r0: i.r0,
+            r1: i.r1,
+            c0: rect.c0,
+            c1: i.c0 - 1,
+        });
+    }
+    if i.c1 < rect.c1 {
+        out.push(CellRange {
+            r0: i.r0,
+            r1: i.r1,
+            c0: i.c1 + 1,
+            c1: rect.c1,
+        });
+    }
+    out
 }
 
 fn oracle_map_rect(rect: &CellRange, src: &CellRange, dst: &CellAddr) -> CellRange {
@@ -2377,7 +2625,7 @@ fn oracle_transform(b: &CellOp, ae: AEffect) -> Result<OracleOut, OracleErr> {
             ..
         } => {
             let mut dropped_b = 0u64;
-            let new_range = if let AEffect::Line {
+            let ranges: Vec<CellRange> = if let AEffect::Line {
                 axis,
                 insert,
                 at,
@@ -2392,11 +2640,27 @@ fn oracle_transform(b: &CellOp, ae: AEffect) -> Result<OracleOut, OracleErr> {
                     }
                 }
                 oracle_after_range(range, axis, at, count, insert)
+                    .into_iter()
+                    .collect()
+            } else if let AEffect::Move { src, dst } = ae {
+                if oracle_intersects(range, &src) {
+                    let cut = CellRange {
+                        r0: range.r0.max(src.r0),
+                        c0: range.c0.max(src.c0),
+                        r1: range.r1.min(src.r1),
+                        c1: range.c1.min(src.c1),
+                    };
+                    let mut out = oracle_subtract_rect(range, &cut);
+                    out.push(oracle_map_rect(&cut, &src, &dst));
+                    out
+                } else {
+                    vec![*range]
+                }
             } else {
-                Some(*range)
+                vec![*range]
             };
             dropped += dropped_b;
-            if let Some(r) = new_range {
+            for r in ranges {
                 ops.push(CellOp::Borders {
                     tab: Some("s1".into()),
                     range: r,
@@ -2495,7 +2759,8 @@ fn oracle_transform(b: &CellOp, ae: AEffect) -> Result<OracleOut, OracleErr> {
                 } else if aat >= end {
                     vec![(*at, *count)]
                 } else {
-                    vec![(*at, aat - *at), (aat + acount, end - aat)]
+                    // Applied one after the other on the sheet, the higher range first.
+                    vec![(aat + acount, end - aat), (*at, aat - *at)]
                 }
             } else {
                 let end_a = aat + acount;
@@ -2588,6 +2853,12 @@ fn oracle_transform(b: &CellOp, ae: AEffect) -> Result<OracleOut, OracleErr> {
                     }
                     s = oracle_map_rect(&s, &a_src, &a_dst);
                 }
+                if oracle_intersects(&d, &a_src) {
+                    if !oracle_contains_rect(&a_src, &d) {
+                        return Err(OracleErr::Refused);
+                    }
+                    d = oracle_map_rect(&d, &a_src, &a_dst);
+                }
             }
             ops.push(CellOp::Copy {
                 tab: tab.clone(),
@@ -2615,7 +2886,8 @@ fn oracle_transform(b: &CellOp, ae: AEffect) -> Result<OracleOut, OracleErr> {
                 dst: a_dst,
             } = ae
             {
-                if oracle_intersects(&s, &a_src) {
+                let source_moved = oracle_intersects(&s, &a_src);
+                if source_moved {
                     if !oracle_contains_rect(&a_src, &s) {
                         return Err(OracleErr::Refused);
                     }
@@ -2628,6 +2900,12 @@ fn oracle_transform(b: &CellOp, ae: AEffect) -> Result<OracleOut, OracleErr> {
                         r1: (i64::from(d.r1) + dr) as u32,
                         c1: (i64::from(d.c1) + dc) as u32,
                     };
+                }
+                if !source_moved && oracle_intersects(&d, &a_src) {
+                    if !oracle_contains_rect(&a_src, &d) {
+                        return Err(OracleErr::Refused);
+                    }
+                    d = oracle_map_rect(&d, &a_src, &a_dst);
                 }
             }
             ops.push(CellOp::Fill {
@@ -2663,6 +2941,12 @@ fn oracle_transform(b: &CellOp, ae: AEffect) -> Result<OracleOut, OracleErr> {
                     }
                     s = oracle_map_rect(&s, &a_src, &a_dst);
                 }
+                if oracle_intersects(&d, &a_src) {
+                    if !oracle_contains_rect(&a_src, &d) {
+                        return Err(OracleErr::Refused);
+                    }
+                    d = oracle_map_rect(&d, &a_src, &a_dst);
+                }
             }
             ops.push(CellOp::Move {
                 tab: tab.clone(),
@@ -2686,8 +2970,30 @@ fn property_against_the_slow_oracle() {
     while done < PROP_ROUNDS && attempts < PROP_ROUNDS * 50 {
         attempts += 1;
         let (base, rows, cols) = rand_base(&mut rng);
-        let a = gen_op(&mut rng, rows, cols);
-        let b = gen_op(&mut rng, rows, cols);
+        let (a, b) = if rng.chance(3) {
+            // Make splits frequent: an insert strictly inside the late delete's span.
+            let axis = if rng.chance(2) {
+                LineAxis::Rows
+            } else {
+                LineAxis::Cols
+            };
+            let len = if axis == LineAxis::Rows { rows } else { cols };
+            let y_at = rng.range(1, len - 2);
+            let a_at = rng.range(0, y_at - 1);
+            let a_end = rng.range(y_at + 1, len);
+            match axis {
+                LineAxis::Rows => (
+                    insert_rows("s1", y_at, 1),
+                    delete_rows("s1", a_at, a_end - a_at),
+                ),
+                LineAxis::Cols => (
+                    insert_cols("s1", y_at, 1),
+                    delete_cols("s1", a_at, a_end - a_at),
+                ),
+            }
+        } else {
+            (gen_op(&mut rng, rows, cols), gen_op(&mut rng, rows, cols))
+        };
         let (head, steps_a) = match run_ops_on(&base, std::slice::from_ref(&a)) {
             Ok(v) => v,
             Err(_) => continue,
@@ -2794,4 +3100,52 @@ fn property_against_the_slow_oracle() {
         }
     }
     assert_eq!(done, PROP_ROUNDS, "attempts {attempts}");
+}
+
+#[test]
+#[ignore]
+fn measure_500_ops_against_5000_entries() {
+    use std::time::Instant;
+    let names = default_names();
+    // 500 non-line ops against 5,000 entries that each carry one step.
+    let log: Vec<Entry> = (1..=5000i64)
+        .map(|seq| {
+            entry(
+                seq,
+                Some(lan()),
+                vec![cells(
+                    "s1",
+                    vec![rng(500, 0, 500, 0)],
+                    Some(CellChange::Text),
+                )],
+            )
+        })
+        .collect();
+    let batch: Vec<CellOp> = (0..500u32).map(|i| set("s1", i % 10, 0, "x")).collect();
+    let t = Instant::now();
+    let _ = rebase(batch, &log, &names).expect("rebased");
+    println!("A 500 set ops x 5000 entries: {:?}", t.elapsed());
+
+    // One delete spanning 5,000 rows split by 2,500 inserts inside it (2, 4, ..., 5000).
+    let steps: Vec<Step> = (0..2500u32)
+        .map(|i| ins("s1", LineAxis::Rows, 2 + 2 * i, 1))
+        .collect();
+    let log = vec![entry(1, Some(lan()), steps)];
+    let t = Instant::now();
+    let got = rebase(vec![delete_rows("s1", 1, 5002)], &log, &names).expect("rebased");
+    println!(
+        "B 1 delete x 2500 splitting inserts: {:?}, {} ops",
+        t.elapsed(),
+        got.ops.len()
+    );
+
+    // 500 deletes, each spanning rows split by the same 500-step log.
+    let batch: Vec<CellOp> = (0..500u32).map(|_| delete_rows("s1", 1, 1000)).collect();
+    let t = Instant::now();
+    let got = rebase(batch, &log, &names).expect("rebased");
+    println!(
+        "C 500 splitting deletes x 2500 inserts: {:?}, {} ops",
+        t.elapsed(),
+        got.ops.len()
+    );
 }
