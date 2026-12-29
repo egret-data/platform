@@ -1,4 +1,4 @@
-//! The next time a workbook refresh schedule fires (D8).
+//! The next time a scheduled item fires (D8): workbook refresh schedules, alerts and reports.
 //!
 //! A daily or weekly schedule runs exactly once per local day, across both clock changes; an
 //! hourly schedule runs every real hour. Fixed daily/weekly times are resolved on the local
@@ -46,12 +46,13 @@ pub fn next_fire(
     next_general(cron, &tz, after)
 }
 
-/// General cron expressions: `croner`, asking again from further ahead when a repeated hour
-/// answers with a pass that is already behind `after`.
+/// General cron expressions: `croner`, asking again a minute further when an inclusive search
+/// answers with an occurrence at or before `after` (the minute it started in, or a repeated
+/// hour's earlier pass).
 fn next_general(cron: &str, tz: &Tz, after: DateTime<Utc>) -> Result<DateTime<Utc>, CronError> {
     let parsed = Cron::from_str(cron).map_err(|e| CronError::InvalidCrontab(e.to_string()))?;
     let mut start = base_minute(tz, after);
-    for attempt in 0..=4 {
+    for _ in 0..=240 {
         let next = parsed
             .find_next_occurrence(&start, true)
             .map_err(|_| CronError::NoOccurrence)?;
@@ -59,11 +60,7 @@ fn next_general(cron: &str, tz: &Tz, after: DateTime<Utc>) -> Result<DateTime<Ut
         if next_utc > after {
             return Ok(next_utc);
         }
-        if attempt == 4 {
-            break;
-        }
-        let ahead = after + Duration::hours(i64::from(attempt + 1));
-        start = base_minute(tz, ahead);
+        start += Duration::minutes(1);
     }
     Err(CronError::NoOccurrence)
 }

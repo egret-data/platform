@@ -4,7 +4,7 @@
 //! (the caller passes `now`), so the interesting cases — an invalid expression,
 //! an unknown timezone, a DST boundary — are unit-testable without a fixture.
 
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Utc};
 use croner::Cron;
 use std::str::FromStr;
 
@@ -27,21 +27,14 @@ pub enum CronError {
 /// which is the whole reason `timezone` is stored beside it: "every day at
 /// 09:00 Asia/Ho_Chi_Minh" must stay 09:00 local across a DST change in any
 /// other zone, and storing a UTC-normalised time would freeze it to whichever
-/// offset applied on the day it was saved.
+/// offset applied on the day it was saved. Uses the local-calendar calculation
+/// shared with workbook refresh schedules.
 pub fn next_run_after(
     crontab: &str,
     timezone: &str,
     after: DateTime<Utc>,
 ) -> Result<DateTime<Utc>, CronError> {
-    let tz = chrono_tz::Tz::from_str(timezone)
-        .map_err(|_| CronError::UnknownTimezone(timezone.to_string()))?;
-    let cron = parse(crontab)?;
-
-    let local_after = tz.from_utc_datetime(&after.naive_utc());
-    let next = cron
-        .find_next_occurrence(&local_after, false)
-        .map_err(|_| CronError::NoOccurrence)?;
-    Ok(next.with_timezone(&Utc))
+    crate::sheet_refresh::next_fire::next_fire(crontab, timezone, after)
 }
 
 /// Validate `crontab` alone, for the write path's 400. Separate from
@@ -131,6 +124,44 @@ mod tests {
         let next = next_run_after("0 9 * * *", "UTC", exactly_now).unwrap();
         assert!(next > exactly_now, "got {next}, expected strictly later");
         assert_eq!(next, utc("2026-03-03T09:00:00Z"));
+    }
+
+    #[test]
+    fn every_minute_from_a_partial_minute_runs_at_the_next_minute() {
+        let next = next_run_after("* * * * *", "UTC", utc("2026-03-02T09:22:38Z")).unwrap();
+        assert_eq!(next, utc("2026-03-02T09:23:00Z"));
+        let next = next_run_after("*/5 * * * *", "UTC", utc("2026-03-02T09:22:38Z")).unwrap();
+        assert_eq!(next, utc("2026-03-02T09:25:00Z"));
+    }
+
+    #[test]
+    fn a_daily_midnight_in_london_after_the_spring_change_waits_for_the_next_local_day() {
+        let next =
+            next_run_after("0 0 * * *", "Europe/London", utc("2027-03-28T00:01:00Z")).unwrap();
+        assert_eq!(next, utc("2027-03-28T23:00:00Z"));
+    }
+
+    #[test]
+    fn a_daily_hour_in_berlin_on_the_spring_day_waits_for_the_next_local_day() {
+        let next =
+            next_run_after("0 1 * * *", "Europe/Berlin", utc("2027-03-28T00:01:00Z")).unwrap();
+        assert_eq!(next, utc("2027-03-28T23:00:00Z"));
+    }
+
+    #[test]
+    fn a_daily_hour_in_new_york_on_the_spring_day_waits_for_the_next_local_day() {
+        let next =
+            next_run_after("0 1 * * *", "America/New_York", utc("2027-03-14T06:01:00Z")).unwrap();
+        assert_eq!(next, utc("2027-03-15T05:00:00Z"));
+    }
+
+    #[test]
+    fn a_daily_time_in_the_repeated_autumn_hour_runs_once() {
+        let first =
+            next_run_after("30 2 * * *", "Europe/Berlin", utc("2027-10-30T12:00:00Z")).unwrap();
+        assert_eq!(first, utc("2027-10-31T00:30:00Z"));
+        let second = next_run_after("30 2 * * *", "Europe/Berlin", first).unwrap();
+        assert_eq!(second, utc("2027-11-01T01:30:00Z"));
     }
 
     #[test]
