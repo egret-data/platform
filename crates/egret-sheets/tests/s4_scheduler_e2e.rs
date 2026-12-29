@@ -44,7 +44,6 @@ impl SheetNotifier for FakeNotifier {
 
 struct Fx {
     f: Fixture,
-    ws: Uuid,
     notifier: Arc<FakeNotifier>,
     port: Arc<dyn SheetRefreshPort>,
 }
@@ -64,18 +63,8 @@ async fn fx() -> Fx {
         .execute(&f.db.pool)
         .await
         .unwrap();
-    let ws: Uuid = sqlx::query_scalar("SELECT id FROM workspaces WHERE slug = $1")
-        .bind(&f.slug)
-        .fetch_one(&f.db.pool)
-        .await
-        .unwrap();
     let port: Arc<dyn SheetRefreshPort> = Arc::new(ScheduledRefresh::new(f.state.clone()));
-    Fx {
-        f,
-        ws,
-        notifier,
-        port,
-    }
+    Fx { f, notifier, port }
 }
 
 fn daily(hour: u32, minute: u32, tz: &str) -> Value {

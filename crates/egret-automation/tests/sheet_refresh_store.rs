@@ -110,7 +110,7 @@ impl Fx {
     }
 
     async fn row(&self, wb: Uuid) -> Option<Row> {
-        let r: Option<(
+        type RowT = (
             bool,
             String,
             String,
@@ -122,7 +122,8 @@ impl Fx {
             Option<DateTime<Utc>>,
             i16,
             DateTime<Utc>,
-        )> = sqlx::query_as(
+        );
+        let r: Option<RowT> = sqlx::query_as(
             "SELECT enabled, cron, timezone, generation, next_run_at, attempt, retry_at, \
                     claim_token, lease_until, reclaims, updated_at \
                FROM automation.sheet_refreshes WHERE workbook_id = $1",

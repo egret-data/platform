@@ -47,7 +47,7 @@ pub async fn claim_due(
     limit: i64,
     lease: Duration,
 ) -> Result<Vec<Claim>, AutomationError> {
-    let rows: Vec<(
+    type ClaimRow = (
         Uuid,
         Uuid,
         Uuid,
@@ -57,7 +57,8 @@ pub async fn claim_due(
         DateTime<Utc>,
         i16,
         i16,
-    )> = sqlx::query_as(
+    );
+    let rows: Vec<ClaimRow> = sqlx::query_as(
         "UPDATE automation.sheet_refreshes \
             SET claim_token = gen_random_uuid(), \
                 lease_until = now() + make_interval(secs => $2), \

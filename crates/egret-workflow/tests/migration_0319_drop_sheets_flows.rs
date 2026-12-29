@@ -225,13 +225,14 @@ async fn upgrade_leaves_one_row_per_schedule_and_no_flow() {
     assert!(kept.iter().all(|(_, m)| m.is_some()));
     let _ = (dbt, release);
 
-    let (state, hist, started_at, ended_at, flow_id): (
+    type ExecutionT = (
         String,
         Vec<String>,
         Option<DateTime<Utc>>,
         Option<DateTime<Utc>>,
         Option<Uuid>,
-    ) = sqlx::query_as(
+    );
+    let (state, hist, started_at, ended_at, flow_id): ExecutionT = sqlx::query_as(
         "SELECT state, array(SELECT jsonb_array_elements_text(history)), started_at, \
                 ended_at, flow_id FROM workflow.executions WHERE id = $1",
     )

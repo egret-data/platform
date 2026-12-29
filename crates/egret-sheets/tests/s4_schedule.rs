@@ -115,7 +115,8 @@ struct Row {
 
 impl Sx {
     async fn row(&self, wb: Uuid) -> Option<Row> {
-        let r: Option<(String, String, bool, Option<DateTime<Utc>>, i64)> = sqlx::query_as(
+        type RowT = (String, String, bool, Option<DateTime<Utc>>, i64);
+        let r: Option<RowT> = sqlx::query_as(
             "SELECT cron, timezone, enabled, next_run_at, generation \
                FROM automation.sheet_refreshes WHERE workbook_id = $1",
         )
