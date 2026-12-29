@@ -183,7 +183,7 @@ async function openAs(browser: Browser, server: CoeditMockServer, person: { id: 
   await mockApi(page, server, person, controls);
   await page.goto(`${BASE}/explore/${WS}/sheets/${WORKBOOK}`);
   await expect(page.locator('[data-name="sheet-tab-grid"] canvas').first()).toBeVisible({ timeout: 30_000 });
-  await pushEvents(page, handleName, frame("hello", server.editState("coedit")));
+  await pushEvents(page, handleName, server.helloFrames());
   return { context, page, controls };
 }
 
@@ -319,7 +319,7 @@ test.describe("Sheets: co-editing docs screenshots, mocked screens (T17)", () =>
       await typeAt(page, "B2", "1300");
       await expect.poll(() => server.cellsOf("s1").find(c => c.r === 1 && c.c === 1)?.i).toBe("1300");
       const other = server.foreign("s1", "c-lan", [{ op: "set", r: 1, c: 1, input: "1250" }], LAN);
-      await pushEvents(page, "__docsUndoStream", frame("edits", other.event));
+      await pushEvents(page, "__docsUndoStream", server.frames(other.event.rev - 1));
       await expect(page.locator('[data-name="coedit-status"]')).toContainText("Lan changed B2", { timeout: 10_000 });
       await page.keyboard.press("Control+z");
       await expect(page.locator('[data-name="coedit-status"]')).toContainText("1 cells were kept because Lan changed them.", { timeout: 10_000 });
