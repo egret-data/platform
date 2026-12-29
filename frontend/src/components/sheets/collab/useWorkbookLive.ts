@@ -3,6 +3,7 @@ import { apiFetch } from "@/api/client";
 import { later, planRefresh, type Shown } from "./liveRefresh";
 import { createLiveConnection, type LiveMode } from "./liveStream";
 import { createRefreshControl, type RefreshKind } from "./refreshControl";
+import type { PresenceEvent } from "@/api/generated/model";
 import type { EditState, LiveEvent } from "./types";
 
 /** What a screen callback answers: the read is done, or the reader is busy (own unsaved work) and it will be asked again soon. */
@@ -23,6 +24,10 @@ export interface UseWorkbookLiveOptions {
   onNews?: () => void;
   /** A comment changed somewhere (the empty `comments` event, spec §9.3): the comments are read again. */
   onComments?: () => void;
+  /** Edited together or not (`EditState.mode`): the presence store follows this synchronously, before presence events. */
+  onPresenceMode?: (coedit: boolean) => void;
+  /** Someone's presence event, only where the workbook is edited together (`mode` is `coedit`). */
+  onPresence?: (event: PresenceEvent) => void;
   /** Tests pass a fake; the screen uses the app's `apiFetch`. */
   fetcher?: (path: string, init?: RequestInit) => Promise<Response>;
 }
@@ -62,6 +67,8 @@ export function useWorkbookLive(ws: string, id: string, client: string, options:
     let gone = false;
     /** The newest revision the screen was told of. The first event only says where the workbook is. */
     let told: number | null = null;
+    /** The last `EditState.mode` heard: presence events are used only while it is `coedit`. */
+    let coedit = false;
     const control = createRefreshControl({
       minMs: () => minMs,
       run: async (kind: RefreshKind) => {
@@ -89,12 +96,17 @@ export function useWorkbookLive(ws: string, id: string, client: string, options:
       if (event.event === "hello" || event.event === "state") {
         setState(event.data);
         minMs = event.data.refresh_min_ms || minMs;
+        coedit = event.data.mode === "coedit";
+        optionsRef.current.onPresenceMode?.(coedit);
       } else if (event.event === "rev") {
         setState(s => (s === null ? s : { ...s, ...event.data }));
         minMs = event.data.refresh_min_ms || minMs;
       } else if (event.event === "refresh") setState(s => (s === null ? s : { ...s, refresh_point_at: event.data.refresh_point_at }));
       else if (event.event === "comments") optionsRef.current.onComments?.();
-      else if (event.event === "trashed" || event.event === "revoked") {
+      else if (event.event === "presence") {
+        if (coedit) optionsRef.current.onPresence?.(event.data);
+        return;
+      } else if (event.event === "trashed" || event.event === "revoked") {
         control.dispose();
         setClosed(event.event);
         return;
@@ -139,6 +151,7 @@ export function useWorkbookLive(ws: string, id: string, client: string, options:
       control.dispose();
       document.removeEventListener("visibilitychange", onVisibility);
       for (const type of ["pointerdown", "keydown", "wheel"] as const) document.removeEventListener(type, onInput);
+      if (coedit) optionsRef.current.onPresenceMode?.(false);
     };
   }, [enabled, ws, id, client, fetcher]);
 

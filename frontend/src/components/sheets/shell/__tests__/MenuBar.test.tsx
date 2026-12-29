@@ -34,6 +34,14 @@ describe("MenuBar", () => {
     expect(within(bar()).getAllByRole("menuitem").map(i => i.textContent)).toEqual(["File", "Edit", "View", "Insert", "Format", "Data", "Help"]);
   });
 
+  it("shows presence after the menus without adding a tab stop to the menubar", () => {
+    render(<MenuBar actions={buildActions()} ctx={makeCtx()} trailing={<span>3 people here</span>} />);
+    expect(screen.getByText("3 people here")).toBeInTheDocument();
+    expect(within(bar()).queryByText("3 people here")).toBeNull();
+    const tabbable = within(bar()).getAllByRole("menuitem").filter(i => i.getAttribute("tabindex") === "0");
+    expect(tabbable).toHaveLength(1);
+  });
+
   it("every_former_header_action_is_reachable", async () => {
     const { ctx, u } = setup({ tab: "data", sheetGrid: null });
     const reach = async (menu: string, item: string) => {
