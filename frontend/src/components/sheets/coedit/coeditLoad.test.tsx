@@ -7,7 +7,7 @@ vi.mock("./coeditQueue", () => {
 });
 
 describe("co-edit when its code does not load", () => {
-  it("keeps what was typed, says so, and takes no more", async () => {
+  it("keeps what was typed, then and later, and says so", async () => {
     const bus = createCoeditBus();
     const options = { coedit: { enabled: true, client: "0b6f4f3e-7d1a-4c55-9b0e-2a4f6c1d8e90", bus } };
     const hook = renderHook(() => useCoedit(options as unknown as Parameters<typeof useCoedit>[0]));
@@ -16,6 +16,9 @@ describe("co-edit when its code does not load", () => {
     });
     await waitFor(() => expect(hook.result.current!.problem?.message).toBe(COEDIT_LOAD_FAILED_TEXT));
     expect(hook.result.current!.kept?.copyText).toContain("typed");
-    await expect(hook.result.current!.submit([{ op: "set", r: 1, c: 0, input: "more" }])).rejects.toThrow(COEDIT_LOAD_FAILED_TEXT);
+    await act(async () => {
+      await hook.result.current!.submit([{ op: "set", r: 1, c: 0, input: "more" }]);
+    });
+    expect(hook.result.current!.kept?.copyText).toContain("more");
   });
 });
