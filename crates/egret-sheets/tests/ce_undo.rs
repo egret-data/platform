@@ -769,3 +769,149 @@ async fn an_undo_of_an_insert_spares_what_another_person_cut_into_it() {
     assert_eq!(dropped(&v).len(), 1, "{v}");
     assert_eq!(b.cells().await, texts(&[(0, 1, "a")]));
 }
+
+// ── a cut is taken back cell by cell ────────────────────────────────────────
+
+fn cut_one(r: u32, c: u32, to_r: u32, to_c: u32) -> Value {
+    json!({ "op": "move", "src": { "tab": "s1", "range": area(r, c, r, c) },
+            "dst": { "r": to_r, "c": to_c } })
+}
+
+#[tokio::test]
+async fn an_undo_of_a_cut_leaves_their_text_where_it_cannot_go_back() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    lan.ok(1, json!([put(2, 2, "lan-first")])).await;
+    let mine = me.ok(2, json!([cut_one(2, 2, 3, 0)])).await;
+    lan.ok(3, json!([put(2, 2, "lan-second")])).await;
+
+    let v = me.undo(&mine).await;
+    assert_eq!(dropped(&v), [by_other(1), by_other(1)], "{v}");
+    assert_eq!(
+        b.cells().await,
+        texts(&[(2, 2, "lan-second"), (3, 0, "lan-first")])
+    );
+}
+
+#[tokio::test]
+async fn an_undo_of_a_cut_takes_back_the_cells_that_can_go_back() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    lan.ok(1, json!([put(0, 0, "one"), put(1, 0, "two")])).await;
+    let block = json!([{ "op": "move", "src": { "tab": "s1", "range": area(0, 0, 1, 0) },
+                         "dst": { "r": 0, "c": 3 } }]);
+    let mine = me.ok(2, block).await;
+    lan.ok(3, json!([put(0, 0, "new")])).await;
+
+    me.undo(&mine).await;
+    assert_eq!(
+        b.cells().await,
+        texts(&[(0, 0, "new"), (0, 3, "one"), (1, 0, "two")])
+    );
+}
+
+#[tokio::test]
+async fn an_undo_of_a_cut_from_a_deleted_row_leaves_their_text() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    lan.ok(1, json!([put(5, 0, "lan")])).await;
+    let mine = me.ok(2, json!([cut_one(5, 0, 1, 1)])).await;
+    lan.ok(3, json!([lines("delete_rows", 5, 1)])).await;
+
+    me.undo(&mine).await;
+    assert_eq!(b.cells().await, texts(&[(1, 1, "lan")]));
+}
+
+#[tokio::test]
+async fn an_older_undo_does_not_write_over_what_a_cut_left_behind() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    lan.ok(1, json!([put(2, 2, "lan-first")])).await;
+    let typed = me.ok(2, json!([put(3, 0, "mine")])).await;
+    let mine = me.ok(3, json!([cut_one(2, 2, 3, 0)])).await;
+    lan.ok(4, json!([put(2, 2, "lan-second")])).await;
+    me.undo(&mine).await;
+
+    let v = me.undo(&typed).await;
+    assert_eq!(dropped(&v), [by_other(1)], "{v}");
+    assert_eq!(
+        b.cells().await,
+        texts(&[(2, 2, "lan-second"), (3, 0, "lan-first")])
+    );
+}
+
+#[tokio::test]
+async fn an_undo_of_a_redone_cut_leaves_their_text_the_redo_copied() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    lan.ok(1, json!([put(2, 2, "lan-first")])).await;
+    let mine = me.ok(2, json!([cut_one(2, 2, 3, 0)])).await;
+    let undone = me.undo(&mine).await;
+    lan.ok(4, json!([put(2, 2, "lan-second")])).await;
+    let redone = me.undo(&undone).await;
+
+    me.undo(&redone).await;
+    assert_eq!(
+        b.cells().await,
+        texts(&[(2, 2, "lan-second"), (3, 0, "lan-first")])
+    );
+}
+
+// ── only what an undo wrote is taken back ───────────────────────────────────
+
+#[tokio::test]
+async fn an_undo_sent_in_part_takes_back_only_what_it_wrote() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let mine = me.ok(1, json!([put(0, 0, "a1")])).await;
+    let theirs = lan.ok(2, json!([put(0, 0, "b1"), put(1, 1, "b2")])).await;
+    let (s, v) = lan
+        .try_undo(theirs["rev"].as_i64().unwrap(), &json!([put(1, 1, "")]))
+        .await;
+    assert_eq!(s, 200, "{v}");
+
+    let v = me.undo(&mine).await;
+    assert_eq!(dropped(&v), [by_other(1)], "{v}");
+    assert_eq!(b.cells().await, texts(&[(0, 0, "b1")]));
+}
+
+#[tokio::test]
+async fn what_an_undo_wrote_besides_taking_back_is_a_write() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let mine = me.ok(1, json!([put(0, 0, "a1")])).await;
+    let theirs = lan.ok(2, json!([put(1, 1, "b1")])).await;
+    let (s, v) = lan
+        .try_undo(theirs["rev"].as_i64().unwrap(), &json!([put(0, 0, "new")]))
+        .await;
+    assert_eq!(s, 200, "{v}");
+
+    let v = me.undo(&mine).await;
+    assert_eq!(dropped(&v), [by_other(1)], "{v}");
+    assert_eq!(b.cells().await, texts(&[(0, 0, "new"), (1, 1, "b1")]));
+}
+
+#[tokio::test]
+async fn borders_an_undo_left_in_place_are_still_their_writers() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let third = b.writer_as(&b.f.admin_tok);
+    let fill = json!([{ "op": "format", "range": area(0, 0, 0, 1), "style": { "i": true } }]);
+    let mine = me.ok(1, fill).await;
+    let borders = json!({ "op": "borders", "range": area(0, 0, 0, 1), "preset": "outer",
+                          "side": { "style": "thin", "color": "#000000" } });
+    let theirs = lan.ok(2, json!([borders, put(2, 2, "b")])).await;
+    third.ok(3, json!([bold(0, 0)])).await;
+    lan.undo(&theirs).await;
+
+    let v = me.undo(&mine).await;
+    assert_eq!(dropped(&v), [by_other(2)], "{v}");
+}
