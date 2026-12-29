@@ -3,8 +3,9 @@ import type { Cell, CellSource } from "../source/CellSource";
 import type { EdgeGrid } from "./dataEdge";
 import { MergeIndex } from "./merges";
 import { columnLetter } from "../theme/sheetTheme";
-import type { Banding, CondRule, ObjectHeader } from "@/api/generated/model";
+import type { Banding, CondRule, ObjectHeader, WireStep } from "@/api/generated/model";
 import { cellKey as key, contains, holdPlace, moveHeld, placesOf, type HeldPivot, type PivotPlace, type PivotToggle } from "../../objects/pivot/pivotPlaces";
+import { remapRange } from "../../coedit/positions";
 import type { ApplyOpsResponse, CellOp, CellRange, CellStyle, SheetCell, SheetSnapshot } from "./types";
 
 export const DEFAULT_COL_WIDTH = 120;
@@ -494,6 +495,120 @@ export class SheetCellSource implements CellSource {
     this.formats = { ...this.formats, read: this.formats.read + 1, rev: null };
     this.notify(first, last);
     return unknownStyle;
+  }
+
+  /** The rows the grid last asked for (inclusive), which is what `refreshVisible` reads. */
+  visibleRows(): { from: number; to: number } | null {
+    if (this.lastRange === null) return null;
+    const from = Math.max(0, this.lastRange.offset);
+    const to = Math.min(this.rows - 1, this.lastRange.offset + this.lastRange.limit - 1);
+    return to < from ? null : { from, to };
+  }
+
+  private loadedSpans(): { from: number; to: number }[] {
+    return this.loadedTo > 0 ? [{ from: 0, to: this.loadedTo - 1 }, ...this.extra] : [...this.extra];
+  }
+
+  /** Rows of `ranges` outside `keep` are forgotten, so the grid reads them again when it next shows them. */
+  invalidateRows(ranges: readonly { from: number; to: number }[], keep: { from: number; to: number } | null): void {
+    if (this.readCells === undefined || ranges.length === 0) return;
+    let stale = ranges.map(r => ({ from: r.from, to: Math.min(r.to, this.rows - 1) }));
+    if (keep !== null) {
+      stale = stale.flatMap(r => [{ from: r.from, to: Math.min(r.to, keep.from - 1) }, { from: Math.max(r.from, keep.to + 1), to: r.to }]);
+    }
+    stale = stale.filter(r => r.to >= r.from);
+    if (stale.length === 0) return;
+    let loaded = this.loadedSpans();
+    for (const gone of stale) {
+      loaded = loaded.flatMap(s => [{ from: s.from, to: Math.min(s.to, gone.from - 1) }, { from: Math.max(s.from, gone.to + 1), to: s.to }]).filter(s => s.to >= s.from);
+    }
+    for (const [k, cell] of this.cells) if (stale.some(r => cell.r >= r.from && cell.r <= r.to)) this.cells.delete(k);
+    this.loadedTo = 0;
+    this.extra = loaded;
+    // A read that is out may carry what was there before.
+    this.generation += 1;
+    this.inflight.clear();
+    this.notify(Math.min(...stale.map(r => r.from)), Math.max(...stale.map(r => r.to)));
+  }
+
+  /**
+   * Co-edit: moves the cells on screen as another write's `lines` and `moved` steps move them, so the screen has that
+   * write's layout before its values are read. True when anything moved.
+   */
+  applySteps(steps: readonly WireStep[]): boolean {
+    let changed = false;
+    for (const step of steps) {
+      if (step.step === "lines" && step.tab === this.tab) {
+        this.shiftLines(step.axis, step.at, step.count, step.insert);
+        changed = true;
+      } else if (step.step === "moved" && (step.from === this.tab || step.to === this.tab)) {
+        this.moveBlock(step);
+        changed = true;
+      }
+    }
+    if (!changed) return false;
+    this.generation += 1;
+    this.inflight.clear();
+    this.formats = { ...this.formats, layout: this.formats.layout + 1, read: this.formats.read + 1, rev: null };
+    this.rebuildColumns();
+    this.notify(0, Math.max(0, this.rows - 1));
+    return true;
+  }
+
+  private shiftLines(axis: "rows" | "cols", at: number, count: number, insert: boolean): void {
+    const end = at + count;
+    const line = (n: number): number | null => (insert ? (n >= at ? n + count : n) : n < at ? n : n < end ? null : n - count);
+    const next = new Map<string, SheetCell>();
+    for (const cell of this.cells.values()) {
+      const n = line(axis === "rows" ? cell.r : cell.c);
+      if (n === null) continue;
+      const moved = axis === "rows" ? { ...cell, r: n } : { ...cell, c: n };
+      next.set(key(moved.r, moved.c), moved);
+    }
+    this.cells = next;
+    const merges = this.mergeIndex.list.flatMap(range => {
+      const moved = remapRange({ tab: this.tab, range }, [{ step: "lines", tab: this.tab, axis, at, count, insert }]);
+      return moved === null ? [] : [moved.range];
+    });
+    this.mergeIndex = new MergeIndex(merges);
+    const by = insert ? count : -count;
+    if (axis === "cols") {
+      this.colWidths = shiftSizes(this.colWidths, at, by);
+      this.cols = Math.max(1, this.cols + by);
+      return;
+    }
+    this.rowHeights = shiftSizes(this.rowHeights, at, by);
+    this.rows = Math.max(1, this.rows + by);
+    const loaded = this.loadedSpans().flatMap(s => {
+      // Inserted rows are empty, so they are known where they open inside a loaded span.
+      if (insert) return [s.to < at ? s : s.from >= at ? { from: s.from + count, to: s.to + count } : { from: s.from, to: s.to + count }];
+      const from = s.from - Math.max(0, Math.min(s.from, end) - at);
+      const to = s.to - Math.max(0, Math.min(s.to + 1, end) - at);
+      return to < from ? [] : [{ from, to }];
+    });
+    this.loadedTo = 0;
+    this.extra = loaded;
+  }
+
+  private moveBlock(step: Extract<WireStep, { step: "moved" }>): void {
+    const { src, dst } = step;
+    const taken: SheetCell[] = [];
+    if (step.from === this.tab) {
+      for (const [k, cell] of this.cells) {
+        if (!contains(src, cell.r, cell.c)) continue;
+        taken.push(cell);
+        this.cells.delete(k);
+      }
+    }
+    if (step.to !== this.tab) return;
+    const target = { r0: dst.r, c0: dst.c, r1: dst.r + (src.r1 - src.r0), c1: dst.c + (src.c1 - src.c0) };
+    for (const [k, cell] of this.cells) if (contains(target, cell.r, cell.c)) this.cells.delete(k);
+    for (const cell of taken) {
+      const moved = { ...cell, r: dst.r + (cell.r - src.r0), c: dst.c + (cell.c - src.c0) };
+      this.cells.set(key(moved.r, moved.c), moved);
+    }
+    // Cells that came from another tab are not known here yet.
+    if (step.from !== this.tab) this.invalidateRows([{ from: target.r0, to: target.r1 }], null);
   }
 
   /** Brings the sizes and frozen panes that successful ops changed into the source (the reply does not carry them). */

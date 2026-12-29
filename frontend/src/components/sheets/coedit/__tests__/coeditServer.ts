@@ -53,6 +53,26 @@ export interface MockTab {
 
 const key = (r: number, c: number) => `${r}:${c}`;
 
+/** The route's limits (contract and `routes_cells.rs`). */
+export const MOCK_MAX_OPS = 500;
+export const MOCK_MAX_CELLS = 100_000;
+const MOCK_MAX_LOG_GAP = 5000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function coveredBy(op: Record<string, unknown>): number {
+  if (op.op === "set") return 1;
+  if (op.op === "set_range") return (op.inputs as string[][]).reduce((n, row) => n + row.length, 0);
+  const range = op.range as MockRange | undefined;
+  return range === undefined ? 0 : (range.r1 - range.r0 + 1) * (range.c1 - range.c0 + 1);
+}
+
+export interface MockDropped {
+  index: number;
+  cells: number;
+  reason: "deleted";
+  by?: MockPerson;
+}
+
 function valueOf(input: string): MockCell["v"] {
   if (input === "") return { t: "null" };
   if (/^-?\d+(\.\d+)?$/.test(input)) return { t: "n", v: input };
@@ -92,6 +112,8 @@ export class CoeditMockServer {
   writes = 0;
   requests: { path: string; body: unknown; headers: Record<string, string> }[] = [];
   refreshMinMs = 250;
+  /** The oldest rev the log still reaches back to: a `base_rev` under it answers `version_too_old`. */
+  logFloor = 0;
   /** When set, the next write answers this instead of applying (op_rejected, coedit_full, 501, ...). */
   nextError: ((req: MockWriteRequest) => MockReply | null) | null = null;
   /** When set, the next write applies and is logged, then the reply is replaced by this (a dropped connection). */
@@ -183,7 +205,7 @@ export class CoeditMockServer {
       return { status: 400, body: { error: "X-Egret-Sheet-Write is required", code: "invalid_input", details: { field: "X-Egret-Sheet-Write" } } };
     }
     const client = req.body.client;
-    if (typeof client !== "string" || client === "") {
+    if (typeof client !== "string" || !UUID.test(client)) {
       return { status: 400, body: { error: "client is required with base_rev", code: "invalid_input", details: { field: "client" } } };
     }
     const baseRev = req.body.base_rev;
@@ -193,9 +215,19 @@ export class CoeditMockServer {
     if (baseRev > this.rev) {
       return { status: 400, body: { error: "base_rev is over the head", code: "invalid_input", details: { field: "base_rev" } } };
     }
+    if (req.body.ops.length > MOCK_MAX_OPS) {
+      return { status: 400, body: { error: `at most ${MOCK_MAX_OPS} ops per request (got ${req.body.ops.length})`, code: "invalid_input", details: { field: "ops" } } };
+    }
+    const covered = req.body.ops.reduce((n, op) => n + coveredBy(op), 0);
+    if (covered > MOCK_MAX_CELLS) {
+      return { status: 413, body: { error: `One change can touch 100,000 cells; this one touches ${covered}`, code: "sheet_too_large" } };
+    }
     const answerKey = `${client}:${writeId}`;
     const held = this.answers.get(answerKey);
-    if (held !== undefined) return { status: 200, body: { ...(held as Record<string, unknown>), reload: false } };
+    if (held !== undefined) return { status: 200, body: { ...(held as Record<string, unknown>), changed: [], reload: true } };
+    if (this.rev - baseRev > MOCK_MAX_LOG_GAP || baseRev < this.logFloor) {
+      return { status: 409, body: { error: "This version is too old", code: "version_too_old", details: { current_rev: this.rev } } };
+    }
     if (this.nextError !== null) {
       const over = this.nextError(req);
       this.nextError = null;
@@ -232,19 +264,21 @@ export class CoeditMockServer {
     const later = this.log.filter(e => e.seq > baseRev).flatMap(e => e.steps);
     const touched = new Set<string>();
 
-    for (const raw of ops) {
-      const op = { ...raw };
+    const dropped: MockDropped[] = [];
+    const carried: Record<string, unknown>[] = [];
+    ops.forEach((raw, index) => {
       // Rebase cells and ranges through the steps of the writes after base_rev.
-      if (typeof op.op === "string" && op.op !== "insert_rows" && op.op !== "delete_rows" && op.op !== "insert_cols" && op.op !== "delete_cols") {
-        const tabOfOp = typeof op.tab === "string" ? op.tab : tab;
-        if (tabOfOp === tab) {
-          const before = JSON.stringify(op);
-          const moved = rebaseOp(op, later);
-          if (moved === null) continue;
-          Object.assign(op, moved);
-          if (JSON.stringify(op) !== before) rebased = true;
-        }
+      if (typeof raw.tab === "string" && raw.tab !== tab) {
+        carried.push({ ...raw });
+        return;
       }
+      const moved = rebaseOp(raw, later);
+      if (moved.lost > 0) dropped.push({ index, cells: moved.lost, reason: "deleted" });
+      if (JSON.stringify(moved.ops) !== JSON.stringify([raw])) rebased = true;
+      carried.push(...moved.ops);
+    });
+
+    for (const op of carried) {
       if (op.op === "set") {
         const r = Number(op.r);
         const c = Number(op.c);
@@ -336,6 +370,7 @@ export class CoeditMockServer {
         steps.push({ step: "lines", tab, axis: "cols", at, count, insert });
       }
     }
+    for (const op of carried) if (op.op === "move") this.applyMove(tab, op, steps, touched);
     for (const k of touched) {
       const cell = t.cells.get(k);
       changed.push(cell === undefined ? { r: Number(k.split(":")[0]), c: Number(k.split(":")[1]), i: null, v: { t: "null" }, f: null, s: 0 } : { ...cell });
@@ -354,60 +389,114 @@ export class CoeditMockServer {
       cols: t.cols,
       reload: false,
       ...(rebased ? { rebased: true } : {}),
+      ...(dropped.length > 0 ? { dropped } : {}),
     };
+  }
+
+  /** A cut and paste inside one tab: the cells go to `dst`, and the step says so. */
+  private applyMove(tab: string, op: Record<string, unknown>, steps: MockWireStep[], touched: Set<string>): void {
+    const t = this.tab(tab);
+    const src = (op.src as { range: MockRange }).range;
+    const dst = op.dst as { r: number; c: number };
+    const taken: MockCell[] = [];
+    for (const [k, cell] of [...t.cells]) {
+      if (cell.r < src.r0 || cell.r > src.r1 || cell.c < src.c0 || cell.c > src.c1) continue;
+      taken.push(cell);
+      t.cells.delete(k);
+      touched.add(k);
+    }
+    for (let r = dst.r; r <= dst.r + src.r1 - src.r0; r++) {
+      for (let c = dst.c; c <= dst.c + src.c1 - src.c0; c++) {
+        if (t.cells.delete(key(r, c))) touched.add(key(r, c));
+      }
+    }
+    for (const cell of taken) {
+      const r = dst.r + cell.r - src.r0;
+      const c = dst.c + cell.c - src.c0;
+      t.cells.set(key(r, c), { ...cell, r, c });
+      touched.add(key(r, c));
+    }
+    steps.push({ step: "moved", from: tab, src, to: tab, dst });
   }
 }
 
-/** The steps after `baseRev` applied to one op's cells: lines move rows and columns; `set` follows. */
-function rebaseOp(op: Record<string, unknown>, steps: MockWireStep[]): Record<string, unknown> | null {
-  let cell: { r: number; c: number } | null = null;
-  let range: MockRange | null = null;
-  if (op.op === "set") cell = { r: Number(op.r), c: Number(op.c) };
-  else if (op.op === "set_range") range = { r0: Number(op.r), c0: Number(op.c), r1: Number(op.r) + ((op.inputs as string[][])?.length ?? 1) - 1, c1: Number(op.c) + Math.max(0, ...((op.inputs as string[][]) ?? [[]]).map(r => r.length - 1)) };
-  else if (op.op === "set_all" || op.op === "clear") range = op.range as MockRange;
-  if (cell === null && range === null) return op;
-  let dropped = false;
-  for (const step of steps) {
-    if (step.step !== "lines") continue;
-    const tab = step.tab as string;
-    if (typeof op.tab === "string" && op.tab !== tab) continue;
-    const insert = step.insert as boolean;
-    const count = step.count as number;
-    const at = step.at as number;
-    const axis = step.axis as "rows" | "cols";
-    if (cell !== null) {
-      let v = axis === "rows" ? cell.r : cell.c;
-      if (insert) {
-        if (v >= at) v += count;
-      } else if (v >= at && v < at + count) dropped = true;
-      else if (v >= at + count) v -= count;
-      if (axis === "rows") cell.r = v;
-      else cell.c = v;
-    } else if (range !== null) {
-      let a = axis === "rows" ? range.r0 : range.c0;
-      let b = axis === "rows" ? range.r1 : range.c1;
-      const overlap = Math.max(0, Math.min(b, at + count - 1) - Math.max(a, at) + 1);
-      if (overlap >= b - a + 1) dropped = true;
-      else if (insert) {
-        if (a >= at) a += count;
-        if (b >= at) b += count;
-      } else {
-        a -= Math.max(0, Math.min(a, at + count) - at);
-        b -= Math.max(0, Math.min(b + 1, at + count) - at);
-      }
-      if (axis === "rows") {
-        range.r0 = a;
-        range.r1 = b;
-      } else {
-        range.c0 = a;
-        range.c1 = b;
-      }
-    }
-    if (dropped) return null;
+/** One rect after a `lines` step, in pieces: deleted lines go, inserted ones are not part of it. */
+function shiftRect(rect: MockRange, step: MockWireStep): MockRange[] {
+  const rows = step.axis === "rows";
+  const at = step.at as number;
+  const count = step.count as number;
+  const from = rows ? rect.r0 : rect.c0;
+  const to = rows ? rect.r1 : rect.c1;
+  const spans: [number, number][] = [];
+  if (step.insert === true) {
+    if (to < at) spans.push([from, to]);
+    else if (from >= at) spans.push([from + count, to + count]);
+    else spans.push([from, at - 1], [at + count, to + count]);
+  } else {
+    const a = from - Math.max(0, Math.min(from, at + count) - at);
+    const b = to - Math.max(0, Math.min(to + 1, at + count) - at);
+    if (b >= a) spans.push([a, b]);
   }
-  if (cell !== null) return { ...op, r: cell.r, c: cell.c };
-  if (range !== null) return op.op === "set_range" ? { ...op, r: range.r0, c: range.c0 } : { ...op, range };
-  return op;
+  return spans.map(([a, b]) => (rows ? { ...rect, r0: a, r1: b } : { ...rect, c0: a, c1: b }));
+}
+
+const areaOf = (r: MockRange) => (r.r1 - r.r0 + 1) * (r.c1 - r.c0 + 1);
+
+/** One rect through every step, and how many of its cells lost their place. */
+function shiftThrough(rect: MockRange, steps: MockWireStep[]): { rects: MockRange[]; lost: number } {
+  let rects = [rect];
+  for (const step of steps) if (step.step === "lines") rects = rects.flatMap(r => shiftRect(r, step));
+  return { rects, lost: areaOf(rect) - rects.reduce((n, r) => n + areaOf(r), 0) };
+}
+
+/** The steps after `baseRev` applied to one op: none, one or several ops, and the cells with no place. */
+function rebaseOp(op: Record<string, unknown>, steps: MockWireStep[]): { ops: Record<string, unknown>[]; lost: number } {
+  const one = (r: number, c: number) => ({ r0: r, c0: c, r1: r, c1: c });
+  if (!steps.some(s => s.step === "lines")) return { ops: [{ ...op }], lost: 0 };
+  if (op.op === "set") {
+    const { rects, lost } = shiftThrough(one(Number(op.r), Number(op.c)), steps);
+    return { ops: rects.map(r => ({ ...op, r: r.r0, c: r.c0 })), lost };
+  }
+  if (op.op === "set_range") {
+    const ops: Record<string, unknown>[] = [];
+    let lost = 0;
+    (op.inputs as string[][]).forEach((row, i) =>
+      row.forEach((input, j) => {
+        const moved = shiftThrough(one(Number(op.r) + i, Number(op.c) + j), steps);
+        lost += moved.lost;
+        for (const at of moved.rects) ops.push({ op: "set", r: at.r0, c: at.c0, input });
+      }),
+    );
+    return { ops, lost };
+  }
+  if (op.op === "set_all" || op.op === "clear") {
+    const { rects, lost } = shiftThrough(op.range as MockRange, steps);
+    return { ops: rects.map(range => ({ ...op, range })), lost };
+  }
+  if (op.op === "insert_rows" || op.op === "delete_rows" || op.op === "insert_cols" || op.op === "delete_cols") {
+    const axis = op.op === "insert_rows" || op.op === "delete_rows" ? "rows" : "cols";
+    const insert = op.op === "insert_rows" || op.op === "insert_cols";
+    const at = Number(op.at);
+    const count = Number(op.count);
+    // The span of lines to delete, or the line to insert before, moved like any position.
+    const rect = axis === "rows" ? { r0: at, c0: 0, r1: at + (insert ? 0 : count - 1), c1: 0 } : { r0: 0, c0: at, r1: 0, c1: at + (insert ? 0 : count - 1) };
+    const { rects } = shiftThrough(rect, steps.filter(s => s.step === "lines" && s.axis === axis));
+    if (insert) return { ops: [{ ...op, at: axis === "rows" ? (rects[0]?.r0 ?? at) : (rects[0]?.c0 ?? at) }], lost: 0 };
+    // From the far end, so the pieces do not move each other.
+    return {
+      ops: rects.reverse().map(r => ({ ...op, at: axis === "rows" ? r.r0 : r.c0, count: axis === "rows" ? r.r1 - r.r0 + 1 : r.c1 - r.c0 + 1 })),
+      lost: 0,
+    };
+  }
+  if (op.op === "move") {
+    const src = (op.src as { tab: string; range: MockRange }).range;
+    const dst = op.dst as { r: number; c: number };
+    const from = shiftThrough(src, steps).rects;
+    const to = shiftThrough(one(dst.r, dst.c), steps).rects[0];
+    if (from.length !== 1 || to === undefined) return { ops: [], lost: areaOf(src) };
+    return { ops: [{ ...op, src: { ...(op.src as object), range: from[0] }, dst: { ...dst, r: to.r0, c: to.c0 } }], lost: 0 };
+  }
+  return { ops: [{ ...op }], lost: 0 };
 }
 
 /** A minimal SSE frame. */

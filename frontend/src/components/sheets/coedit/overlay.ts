@@ -1,9 +1,9 @@
 // Co-editing T13: what the browser shows on top of the server's cells — my unanswered edits —
-// the sentences of the contract, and where an answered write's cells are after a rebase.
-import type { ApplyOpsResponse, CellRange, OpRejected, Person, WireStep } from "@/api/generated/model";
+// and the sentences of the contract.
+import type { OpRejected, Person, WireStep } from "@/api/generated/model";
 import { tabOf } from "../grid/sheet/opTab";
 import type { CellOp } from "../grid/sheet/types";
-import { remap, remapRange } from "./positions";
+import { remap } from "./positions";
 
 /** One cell whose text I typed and the server has not answered yet. */
 export interface OverlayCell {
@@ -57,71 +57,14 @@ export function cellsOfOps(ops: readonly CellOp[], tab: string): OverlayCell[] {
   return ops.flatMap(op => cellsOfOp(op, tab));
 }
 
-/** A cell after `steps`; null when a delete took its row or column. */
-export function remapCell(cell: OverlayCell, tab: string, steps: readonly WireStep[]): OverlayCell | null {
-  const at = remap({ tab, r: cell.r, c: cell.c }, steps);
-  return at === null ? null : { r: at.r, c: at.c, input: cell.input };
-}
-
-/** The cells after `steps`, those that lost their place left out. */
-export function remapCells(cells: readonly OverlayCell[], tab: string, steps: readonly WireStep[]): OverlayCell[] {
-  const out: OverlayCell[] = [];
+/** Cells of `tab` after `steps`; those deleted or cut to another tab are left out. */
+export function remapCells<T extends { r: number; c: number }>(cells: readonly T[], tab: string, steps: readonly WireStep[]): T[] {
+  const out: T[] = [];
   for (const cell of cells) {
-    const at = remapCell(cell, tab, steps);
-    if (at !== null) out.push(at);
+    const at = remap({ tab, r: cell.r, c: cell.c }, steps);
+    if (at !== null && at.tab === tab) out.push({ ...cell, r: at.r, c: at.c });
   }
   return out;
-}
-
-function remapRangeOf(range: CellRange, tab: string, steps: readonly WireStep[]): CellRange | null {
-  const at = remapRange({ tab, range }, steps);
-  return at === null ? null : at.range;
-}
-
-/**
- * Ops with their cell places moved through `steps`. A cell op that lost its place is dropped;
- * ops that do not name cells, and every other op kind, stay as they are.
- */
-export function remapOps(ops: readonly CellOp[], tab: string, steps: readonly WireStep[]): CellOp[] {
-  const out: CellOp[] = [];
-  for (const op of ops) {
-    const named = tabOf(op);
-    if (named != null && named !== tab) {
-      out.push(op);
-      continue;
-    }
-    if (op.op === "set") {
-      const at = remap({ tab, r: op.r, c: op.c }, steps);
-      if (at !== null) out.push({ ...op, r: at.r, c: at.c });
-    } else if (op.op === "set_all") {
-      const range = remapRangeOf(op.range, tab, steps);
-      if (range !== null) out.push({ ...op, range });
-    } else if (op.op === "set_range") {
-      // A range of typed values moves as the cells do: each row/column keeps its typed input.
-      const cells = op.inputs.flatMap((row, i) => row.map((input, j) => ({ r: op.r + i, c: op.c + j, input })));
-      const remapped = remapCells(cells, tab, steps);
-      if (remapped.length === 0) continue;
-      for (const cell of remapped) out.push({ ...op, op: "set", r: cell.r, c: cell.c, input: cell.input } as CellOp);
-    } else {
-      out.push(op);
-    }
-  }
-  return out;
-}
-
-/** Where an answered write's cells are when the server rebased it (`rebased: true`): matched by typed input. */
-export function answerCells(cells: readonly OverlayCell[], response: ApplyOpsResponse, tab: string): OverlayCell[] {
-  if (response.rebased !== true) return [...cells];
-  const taken = new Set<string>();
-  const changed = response.changed.filter(c => (c.tab == null || c.tab === tab) && typeof c.i === "string");
-  return cells.map(cell => {
-    const matches = changed.filter(c => c.i === cell.input && !taken.has(`${c.r}:${c.c}`));
-    if (matches.length === 0) return cell;
-    matches.sort((a, b) => Math.abs(a.r - cell.r) + Math.abs(a.c - cell.c) - (Math.abs(b.r - cell.r) + Math.abs(b.c - cell.c)) || a.r - b.r || a.c - b.c);
-    const at = matches[0]!;
-    taken.add(`${at.r}:${at.c}`);
-    return { r: at.r, c: at.c, input: cell.input };
-  });
 }
 
 /** What the server left out of a write, in the contract's sentences (one per reason and person). */
