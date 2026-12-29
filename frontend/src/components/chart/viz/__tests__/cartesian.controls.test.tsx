@@ -19,6 +19,21 @@ function hexOf(el: HTMLElement): string {
   return "#" + [1, 2, 3].map((i) => Number(m[i]).toString(16).padStart(2, "0")).join("");
 }
 
+describe("the pickers on the Data tab", () => {
+  const props: VizControlProps<CartesianConfig> = { config: {}, onChange: () => {}, columns: [], metrics: [], resultColumns: [], rows: [], temporalUnits: {}, columnSettings: {}, unitRow: () => null };
+
+  it.each([
+    ["bar", "x", "X-axis"],
+    ["scatter", "xMetric", "X metric (optional)"],
+    ["bar", "series", "Series"],
+  ] as const)("%s %s is named by its label, also while nothing is picked", (kind, id, name) => {
+    const control = ctrls(kind).find((c) => c.id === id)!;
+    render(<>{control.render(props)}</>);
+    expect(screen.getByRole("combobox", { name })).toBeInTheDocument();
+    cleanup();
+  });
+});
+
 describe("cartesian controls are grouped and per-kind", () => {
   it("groups bar's display controls under Series, Axes and Format", () => {
     const groups = ctrls("bar").filter((c) => c.section === "display").map((c) => c.group);
