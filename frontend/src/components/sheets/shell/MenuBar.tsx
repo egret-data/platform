@@ -163,7 +163,7 @@ export function MenuBar({ actions, ctx, trailing }: MenuBarProps) {
     });
 
   return (
-    <div className="flex items-center gap-0.5">
+    <div className="flex flex-wrap items-center gap-0.5">
     <div role="menubar" tabIndex={-1} aria-label="Workbook menu" className="flex items-center gap-0.5" onKeyDown={onKeyDown}>
       {MENU_ORDER.map(name => (
         <DropdownMenu
@@ -226,7 +226,7 @@ export function MenuBar({ actions, ctx, trailing }: MenuBarProps) {
       ))}
     </div>
     {trailing !== undefined && (
-      <div data-name="menubar-trailing" className="ml-1 flex items-center">
+      <div data-name="menubar-trailing" className="ml-1 flex shrink-0 items-center">
         {trailing}
       </div>
     )}
