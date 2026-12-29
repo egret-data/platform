@@ -894,6 +894,19 @@ machine busy (load 20 to 50). "Rebased" is sent 5 revisions old. Times in ms.
 
 The database load of 20 writers on a large sheet was not measured.
 
+## Changed while building T10
+
+**Built 2026-12-29** on `feat/r5-sheets-coedit-t10`, PR CE-10.
+
+| Was | Is | Why |
+|---|---|---|
+| Not said: a save of the whole document (rename) while co-editing | It writes a log row with no steps under the nil client; this touches `store.rs` and `routes_workbook.rs` | It moves `rev`, and a `rev` without a row reads as a lost write: every stream was told to resync |
+| `presence` on a data tab: `tab` only | No test: a schema-2 document has no data tabs. The redaction still gives a selection only on a sheet tab | A stored schema-1 data tab is read as a table on a sheet |
+| `refresh_min_ms` in `edits` and `EditState` from C6 | A fixed 1000 ms from `coedit_refresh_min_ms` in `collab/hub.rs` | T11 is not merged; its function also takes the stream count and the last calculated time, and is wired there |
+| A `client` belongs to the first person (presence and writes) | Presence ignores another person's post; a write under another person's `client` is made and logged under the writer's own user id | Refusing the write would lose what was typed. A browser where a second person signs in keeps the `client` it had: its frames carry the user id instead, so T13 must know its own writes by the `rev` of the answer, not only by `client` |
+| `MAX_EDITORS` counts tabs | Counts other people who wrote in the last 60 s | One person with many tabs is one editor |
+| Presence is kept for late joiners | Each replica keeps only what arrived while its listener was up; an entry posted before that comes back with the tab's next keep-alive | Presence is never stored |
+
 ## Changed while building T11
 
 **Built 2026-12-29** on `feat/r5-sheets-coedit-t11`, PR CE-11.
