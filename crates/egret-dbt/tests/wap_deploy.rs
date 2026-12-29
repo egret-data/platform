@@ -33,6 +33,8 @@ struct Faults {
     /// A `CREATE VIEW` holding all of these fails.
     fail_view: Vec<&'static str>,
     views_unreadable: bool,
+    /// A copied table does not come out like its source.
+    unfaithful_copy: bool,
 }
 
 struct Sql {
@@ -92,7 +94,12 @@ impl WapSql for Sql {
         }
         if sql.contains("$properties") {
             self.log.push(format!("sql:{sql}"));
-            return rows(vec![vec![json!("format"), json!("iceberg/PARQUET")]]);
+            let format = if self.faults.unfaithful_copy && sql.contains("__r2_") {
+                "iceberg/ORC"
+            } else {
+                "iceberg/PARQUET"
+            };
+            return rows(vec![vec![json!("format"), json!(format)]]);
         }
         assert!(sql.contains("information_schema.views"), "{sql}");
         if self.faults.views_unreadable {
@@ -1415,32 +1422,7 @@ async fn qa_probe_5_a_rerun_does_not_promote_an_environment_that_follows_it() {
 #[tokio::test]
 async fn a_redeploy_carries_incremental_and_snapshot_tables_into_the_fresh_schema() {
     let (c, env, _r1, r2) = two_releases().await;
-    let manifest = json!({"nodes": {
-        "model.s.events": {"resource_type": "model", "name": "events", "alias": "events",
-            "schema": "mart__r2", "config": {"materialized": "incremental"}},
-        "snapshot.s.snap": {"resource_type": "snapshot", "name": "snap", "alias": "snap",
-            "schema": "mart__r2", "config": {"materialized": "snapshot"}},
-        "model.s.orders": {"resource_type": "model", "name": "orders", "alias": "orders",
-            "schema": "mart__r2", "config": {"materialized": "table"}}
-    }});
-    sqlx::query(
-        "INSERT INTO dbt.release_manifests (project_id, release_id, content) VALUES ($1,$2,$3)",
-    )
-    .bind(c.project)
-    .bind(r2)
-    .bind(manifest.to_string().into_bytes())
-    .execute(&c.fx.db.pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "UPDATE dbt.environments SET wap = jsonb_set(wap, '{views}', \
-         (wap->'views') || '{\"mart.events\":\"mart_live\",\"mart.snap\":\"mart_live\"}'::jsonb) \
-         WHERE id = $1",
-    )
-    .bind(env)
-    .execute(&c.fx.db.pool)
-    .await
-    .unwrap();
+    give_history(&c, env, r2).await;
     let (s, d) = c.redeploy(env).await;
     assert_eq!(s, StatusCode::CREATED, "{d}");
     c.run(
@@ -1484,6 +1466,62 @@ async fn a_redeploy_carries_incremental_and_snapshot_tables_into_the_fresh_schem
             .any(|l| l.contains("CREATE TABLE") && l.contains("\"orders\"")),
         "plain tables are rebuilt: {log:?}"
     );
+}
+
+#[tokio::test]
+async fn a_table_that_cannot_be_copied_faithfully_ends_the_rerun_before_the_build() {
+    let (c, env, _r1, r2) = two_releases().await;
+    give_history(&c, env, r2).await;
+    let views = c.views(env).await;
+    let (s, d) = c.redeploy(env).await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    let dep: Uuid = d["id"].as_str().unwrap().parse().unwrap();
+    let before = c.log.all().len();
+    let faults = Faults {
+        unfaithful_copy: true,
+        ..Faults::default()
+    };
+    c.drive_with(dep, &faults).await;
+    let got = c.dep(dep).await;
+    assert_eq!(got["status"], "failed", "{got}");
+    assert!(
+        got.to_string()
+            .contains("events cannot be copied faithfully"),
+        "{got}"
+    );
+    let log = c.log.all().split_off(before);
+    assert!(!log.iter().any(|l| l.starts_with("write:")), "{log:?}");
+    assert_eq!(c.views(env).await, views);
+}
+
+/// Gives release `r2` an incremental model, a snapshot and a plain table, the first two published.
+async fn give_history(c: &Ctx, env: Uuid, r2: Uuid) {
+    let manifest = json!({"nodes": {
+        "model.s.events": {"resource_type": "model", "name": "events", "alias": "events",
+            "schema": "mart__r2", "config": {"materialized": "incremental"}},
+        "snapshot.s.snap": {"resource_type": "snapshot", "name": "snap", "alias": "snap",
+            "schema": "mart__r2", "config": {"materialized": "snapshot"}},
+        "model.s.orders": {"resource_type": "model", "name": "orders", "alias": "orders",
+            "schema": "mart__r2", "config": {"materialized": "table"}}
+    }});
+    sqlx::query(
+        "INSERT INTO dbt.release_manifests (project_id, release_id, content) VALUES ($1,$2,$3)",
+    )
+    .bind(c.project)
+    .bind(r2)
+    .bind(manifest.to_string().into_bytes())
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE dbt.environments SET wap = jsonb_set(wap, '{views}', \
+         (wap->'views') || '{\"mart.events\":\"mart_live\",\"mart.snap\":\"mart_live\"}'::jsonb) \
+         WHERE id = $1",
+    )
+    .bind(env)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

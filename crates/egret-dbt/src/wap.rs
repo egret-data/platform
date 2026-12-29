@@ -41,8 +41,14 @@ pub(crate) fn steps_build_models(steps: &[String]) -> bool {
 pub(crate) fn pipeline_step_builds_models(step_type: Option<&str>, command: &str) -> bool {
     matches!(
         step_type,
-        Some("dbt.build" | "dbt.run" | "dbt.seed" | "dbt.snapshot")
+        Some("dbt.build" | "dbt.run" | "dbt.seed" | "dbt.snapshot" | "dbt.run_operation")
     ) || command_builds_models(command)
+}
+
+/// The answer of the check made again just before a model-building step starts: when the
+/// environment cannot be read, the step is refused.
+pub(crate) fn refused_on_recheck<E>(wap_enabled: Result<bool, E>) -> bool {
+    wap_enabled.unwrap_or(true)
 }
 
 /// Whether the environment has write-audit-publish turned on.
@@ -118,6 +124,13 @@ mod tests {
     }
 
     #[test]
+    fn a_recheck_that_cannot_read_the_environment_refuses() {
+        assert!(refused_on_recheck::<()>(Err(())));
+        assert!(refused_on_recheck::<()>(Ok(true)));
+        assert!(!refused_on_recheck::<()>(Ok(false)));
+    }
+
+    #[test]
     fn only_model_building_commands_are_refused() {
         for c in [
             "build",
@@ -138,6 +151,8 @@ mod tests {
             Some("dbt.run_operation"),
             "run-operation x"
         ));
+        // Refused by its type alone: a macro can write anywhere.
+        assert!(pipeline_step_builds_models(Some("dbt.run_operation"), ""));
         assert!(!pipeline_step_builds_models(Some("dbt.test"), "test"));
         assert!(!pipeline_step_builds_models(
             Some("dbt.source_freshness"),

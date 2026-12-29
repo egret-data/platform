@@ -1459,11 +1459,9 @@ impl JobRunner {
             // The environment may have switched write-audit-publish on after this run was
             // claimed; a model-building step must not run there before the audit.
             if crate::wap::command_builds_models(command)
-                && self
-                    .repo
-                    .environment_wap_enabled(plan.environment_id)
-                    .await
-                    .unwrap_or(true)
+                && crate::wap::refused_on_recheck(
+                    self.repo.environment_wap_enabled(plan.environment_id).await,
+                )
             {
                 return (DbtRunStatus::Error, Some(crate::wap::build_refused_error()));
             }
