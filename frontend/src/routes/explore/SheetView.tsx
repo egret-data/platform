@@ -126,8 +126,6 @@ import { ChartSheetPane } from "@/components/sheets/objects/chart/ChartSheetPane
 import { backPlaces, homeOf, moveBack, moveToOwnSheet, ownSheetChart } from "@/components/sheets/objects/chart/ownSheet";
 import { chartSourceTabs, resolveChartSource } from "@/components/sheets/viz/chartSource";
 import { useInsertPivot } from "@/components/sheets/objects/pivot/useInsertPivot";
-import { NARROW_WHY } from "@/components/sheets/extract/extractActions";
-import { useViewOnly } from "@/components/sheets/shell/useViewOnly";
 import { withPivotSheet } from "@/components/sheets/objects/pivot/insertPivot";
 import { insertTableChoice } from "@/components/sheets/objects/insertChoice";
 import type { EnterRequest } from "@/components/sheets/objects/useEnterTable";
@@ -1294,8 +1292,7 @@ function Workbench({
   };
   // Pivots on sheets (G4 T10). The editor comes and goes with the selection; closed by the person, it stays closed until another pivot is
   // selected, and another panel that is open is left alone.
-  const viewOnly = useViewOnly();
-  const editorsShut = viewOnly || !writable;
+  const editorsShut = !writable;
   const pivotId = sheetGrid?.pivot?.id ?? null;
   const chartId = ownChart?.id ?? (pivotId === null && sheetGrid?.object?.type === "chart" ? sheetGrid.object.id : null);
   const editedId = pivotId ?? chartId;
@@ -1452,7 +1449,7 @@ function Workbench({
   const tabLimitWhy = tabsNow.length >= maxTabs ? `This workbook already has the most tabs allowed (${maxTabs}).` : null;
   const filling = filled ?? ownChart;
   const pivotPlaces = { sheet: tabLimitWhy, cell: filling === null ? null : `“${filling.name}” fills this sheet.` };
-  const noPivotWhy = viewOnly && canWrite ? NARROW_WHY : tableNames.length === 0 ? "Insert a connected table first: a pivot reads one." : pivotPlaces.cell !== null ? pivotPlaces.sheet : null;
+  const noPivotWhy = tableNames.length === 0 ? "Insert a connected table first: a pivot reads one." : pivotPlaces.cell !== null ? pivotPlaces.sheet : null;
   const lockedWhy = writable && lease.blocked ? lease.gate.refusal() : null;
   const drill: PivotDrill = {
     rev: () => {
@@ -1484,9 +1481,7 @@ function Workbench({
     return own === undefined ? null : { type: "pivot", id: pivotId, at: pivotPlace(pivotId) ?? footprintOf(own)! };
   })();
   const chartChoice: ChartChoice =
-    viewOnly && canWrite
-      ? { why: NARROW_WHY, source: null }
-      : filled !== null && tabLimitWhy !== null
+    filled !== null && tabLimitWhy !== null
         ? { why: tabLimitWhy, source: null }
         : chartFrom(activeKey, filled === null ? (tab?.objects?.length ?? 0) : 0, { object: chartObject, range: sheetTab && sheetGrid?.object == null ? sheetRange : null });
   // Pivots and charts of a schema-2 workbook are objects on a sheet (G4, G5): the tabs made here would be refused by the server.
@@ -1670,7 +1665,7 @@ function Workbench({
     setZoom,
     insert: choices,
     tabLimitWhy,
-    pivotEditorWhy: !onSheets || !sheetTab ? undefined : !editorsShut ? null : viewOnly && canWrite ? NARROW_WHY : "You can view this workbook but not edit it",
+    pivotEditorWhy: !onSheets || !sheetTab ? undefined : !editorsShut ? null : "You can view this workbook but not edit it",
     insertPivot: () => (onSheets ? askPivot() : choices.pivot.sourceKey !== null && edit(c => ({ ...c, doc: insertPivotTab(c.doc, choices.pivot.sourceKey!) }))),
     insertChart: () => (onSheets ? void placeChart() : choices.chart.source !== null && edit(c => ({ ...c, doc: insertChartTab(c.doc, choices.chart.source!) }))),
     insertSheet: () => edit(c => ({ ...c, doc: addTab(c.doc, newSheetTab(c.doc)) })),
@@ -2049,7 +2044,7 @@ function Workbench({
               onPivotTable={askPivot}
               onDeleteTable={key => setDeleteAsked({ kind: "table", id: key, name: tableOf(key)?.name ?? "" })}
               onDownloadTable={exportTable}
-              viewOnly={viewOnly}
+              viewOnly={!canWrite}
               liveTables={liveTables}
               onGoToRow={openGoToRow}
               readAgain={readAgain}

@@ -198,28 +198,32 @@ describe("Insert > Chart", () => {
     expect(panel()).not.toBeInTheDocument();
   });
 
-  it("on a phone a writer reads too: no insert and no editor", async () => {
+  const phoneScreen = () =>
     vi.stubGlobal("matchMedia", (query: string) => {
       const max = Number(/max-width: (\d+)px/.exec(query)?.[1] ?? 0);
       return { matches: max >= 390, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} };
     });
+
+  it("on a phone a writer has the editor, from the chart's menu, and nothing to drag it by", async () => {
+    phoneScreen();
     const u = user();
     await open(sheetDoc([ORDERS, chart("a")]));
-    await go(u, "A21:B23");
-    expect(await offWhy(u)).toBe("Open this workbook on a wider screen to do this");
-    fireEvent.doubleClick(frame("a"));
+    await press(frame("a"));
     await pass(200);
-    expect(panel()).not.toBeInTheDocument();
-    // Its menu has only what is read.
+    expect(document.querySelector("[data-grip]")).toBeNull();
     fireEvent.keyDown(frame("a"), { key: "F10", shiftKey: true });
-    const items = (await screen.findAllByRole("menuitem")).map(i => i.textContent);
-    expect(items).toContain("Show data");
-    expect(items).not.toContain("Delete");
-    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-    await pass(100);
-    fireEvent.keyDown(frame("a"), { key: "Delete" });
-    await pass(600);
-    expect(server.objectOps).toEqual([]);
+    await u.click(await screen.findByRole("menuitem", { name: "Edit chart" }));
+    await waitFor(() => expect(panel()).toBeInTheDocument());
+  });
+
+  it("on a phone a writer inserts a chart, and its editor opens", async () => {
+    phoneScreen();
+    const u = user();
+    await open(sheetDoc([ORDERS]));
+    await go(u, "A21:B23");
+    await menuItem(u, "Insert", "Chart");
+    await pass(1700);
+    await waitFor(() => expect(panel()).toBeInTheDocument());
   });
 
   it("a refused insert says why and opens nothing", async () => {
