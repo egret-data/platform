@@ -994,55 +994,17 @@ describe("a write refused as version_too_old from the mocked server", () => {
   });
 });
 
-describe("my write kept under my own id, because the tab's client id was first another person's", () => {
+describe("a write is mine when its author is me and its client is this tab", () => {
   const MY_ID = "5c1d9f30-1111-4222-8333-944455556666";
-  for (const order of ["answer first", "event first"] as const) {
-    it(`is still mine when the ${order}`, async () => {
-      const server = new CoeditMockServer();
-      server.foreign("s1", ME, [set(9, 0, "earlier")], { id: "u2", name: "Lan" });
-      const h = new Harness({ server, holdSend: true, holdRead: true, user: MY_ID });
-      const submitting = h.controller.submit([set(2, 1, "mine")]);
-      await flush();
-      const held = h.held.shift()!;
-      const reply = server.write({ tab: "s1", body: held.body as never, headers: held.headers, author: { id: MY_ID, name: "Me" } }).body as ApplyOpsResponse;
-      const event = server.events.at(-1)!;
-      expect(event.client).toBe(MY_ID);
-      if (order === "answer first") {
-        held.resolve(reply);
-        await flush();
-        h.controller.applyEdits(event);
-      } else {
-        h.controller.applyEdits(event);
-        held.resolve(reply);
-      }
-      await submitting;
-      await flush();
-      const snap = h.controller.getSnapshot();
-      expect(snap.notice).toBeNull();
-      expect(snap.flash).toBeNull();
-    });
-  }
 
-  for (const order of ["answer first", "event first"] as const) {
-    it(`does not move the cells of my own inserted rows a second time when the ${order}`, async () => {
-      const server = new CoeditMockServer();
-      server.foreign("s1", ME, [set(9, 0, "earlier")], { id: "u2", name: "Lan" });
-      const h = new Harness({ server, holdSend: true, holdRead: true, user: MY_ID });
-      void h.controller.submit([{ op: "insert_rows", at: 0, count: 2 }, set(5, 2, "in the same write")]);
-      await flush();
-      const held = h.held.shift()!;
-      const reply = server.write({ tab: "s1", body: held.body as never, headers: held.headers, author: { id: MY_ID, name: "Me" } }).body as ApplyOpsResponse;
-      if (order === "answer first") {
-        held.resolve(reply);
-        await flush();
-        h.controller.applyEdits(server.events.at(-1)!);
-      } else {
-        h.controller.applyEdits(server.events.at(-1)!);
-        held.resolve(reply);
-        await flush();
-      }
-      expect(h.overlayAt(5, 2)).toBe("in the same write");
-      expect(h.overlayAt(7, 2)).toBeUndefined();
-    });
-  }
+  it("does not take another person's write under my tab's client id for my own", async () => {
+    const server = new CoeditMockServer();
+    const h = new Harness({ server, holdSend: true, holdRead: true, user: MY_ID });
+    void h.controller.submit([set(5, 2, "waiting")]);
+    await flush();
+    server.foreign("s1", ME, [{ op: "insert_rows", at: 0, count: 2 }], { id: "u2", name: "Lan" });
+    h.controller.applyEdits(server.events.at(-1)!);
+    expect(h.overlayAt(7, 2)).toBe("waiting");
+    expect(h.overlayAt(5, 2)).toBeUndefined();
+  });
 });

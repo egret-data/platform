@@ -960,14 +960,10 @@ export class CoeditController {
     this.notify();
   }
 
-  /**
-   * Whether `event` is a write of this tab. The server keeps a write under the writer's own id when the tab's client id
-   * was first another person's, so the answered rev counts too, and that id covers an event that beats its answer.
-   */
+  /** Whether `event` is a write of this tab. Another person can send this tab's client id, so the author counts too. */
   private wroteIt(event: EditsEvent): boolean {
-    if (event.client === this.host.client || this.answered.some(w => w.answerRev === event.rev)) return true;
     const me = this.host.user;
-    return me != null && me !== "" && event.client === me && event.author.id === me;
+    return event.client === this.host.client && (me == null || me === "" || event.author.id === me);
   }
 
   /** A write of mine right after the screen's rev that moved nothing: the screen's layout is its rev's too. */

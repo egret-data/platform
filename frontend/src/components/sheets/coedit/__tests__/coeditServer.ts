@@ -460,10 +460,8 @@ export class CoeditMockServer {
     }
     this.rev += 1;
     if (steps.some(s => s.step === "lines" || s.step === "moved")) this.layoutRev = this.rev;
-    // A client id belongs to the first person who wrote under it: anyone else's write is kept under their own id.
-    const kept = this.log.some(e => e.client === client && e.author.id !== who.id) ? who.id : client;
-    this.log.push({ seq: this.rev, client: kept, author: who, steps });
-    const event = { rev: this.rev, author: who, client: kept, steps, refresh_min_ms: this.refreshMinMs } as unknown as EditsEvent;
+    this.log.push({ seq: this.rev, client, author: who, steps });
+    const event = { rev: this.rev, author: who, client, steps, refresh_min_ms: this.refreshMinMs } as unknown as EditsEvent;
     this.events.push(event);
     return {
       rev: this.rev,
