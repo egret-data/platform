@@ -7,12 +7,15 @@ mod s5_common;
 
 use std::sync::Arc;
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use common::{fixture, sheet_mutation, Fixture};
 use egret_auth::pdp::CedarPdp;
+use egret_bi::BiState;
 use egret_events::EventBus;
 use egret_sheets::sheets_app;
 use serde_json::{json, Value};
+use tower::ServiceExt;
 use uuid::Uuid;
 
 async fn seed_user(f: &Fixture) -> Uuid {
@@ -686,4 +689,210 @@ async fn the_folder_fk_migration_clears_a_dangling_folder_and_runs_twice() {
     .expect("the foreign key is back");
     assert_eq!(on_delete.as_deref(), Some("n"), "ON DELETE SET NULL");
     tx.rollback().await.expect("rollback");
+}
+
+struct NoMinter;
+#[async_trait::async_trait]
+impl egret_analytics_api::engine_token::EngineTokenMinter for NoMinter {
+    async fn mint(
+        &self,
+        _user: Uuid,
+    ) -> Result<
+        egret_analytics_api::engine_token::EngineToken,
+        egret_analytics_api::engine_token::BrokerError,
+    > {
+        Err(egret_analytics_api::engine_token::BrokerError::NoRefreshToken)
+    }
+}
+
+fn folder_app(f: &Fixture) -> axum::Router {
+    let db = f.db.clone();
+    let secrets = egret_secrets::SecretStore::new(db.clone(), None);
+    egret_bi::folder_router().with_state(BiState {
+        db: db.clone(),
+        users: egret_auth::users::UserRepo::new(db.clone()),
+        engine_minter: Arc::new(NoMinter),
+        saved: egret_bi::SavedQueryRepo::new(db.clone()),
+        schema: egret_bi::SchemaService::new(),
+        databases: egret_query::DatabaseRepo::new(
+            db.clone(),
+            secrets.clone(),
+            egret_secrets::WorkspaceSecretStore::new(db.clone(), secrets),
+        ),
+        sessions: f.state.sessions.clone(),
+        workspaces: f.state.workspaces.clone(),
+        authz: f.state.authz.clone(),
+        pdp: f.state.pdp.clone(),
+        charts: egret_bi::ChartRepo::new(db.clone()),
+        datasets: egret_bi::DatasetRepo::new(db.clone()),
+        dashboards: egret_bi::DashboardRepo::new(db.clone()),
+        folders: egret_bi::folder::FolderRepo::new(db),
+        audit: f.state.audit.clone(),
+    })
+}
+
+async fn folder_call(
+    f: &Fixture,
+    method: &str,
+    path: &str,
+    tok: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(format!("/ws/{}/folders/sheets{path}", f.slug))
+        .header("Cookie", format!("egret_session={tok}"));
+    let body = match body {
+        Some(v) => {
+            req = req.header("content-type", "application/json");
+            Body::from(v.to_string())
+        }
+        None => Body::empty(),
+    };
+    let resp = folder_app(f)
+        .oneshot(req.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&bytes).to_string() }));
+    (status, json)
+}
+
+async fn deny_folder(f: &Fixture, uid: Uuid, folder: Uuid) {
+    grant_with(f, uid, "folder", folder, "ws_editor", "deny").await;
+}
+
+async fn folder_name(f: &Fixture, folder: Uuid) -> Option<String> {
+    sqlx::query_scalar("SELECT name FROM analytics.folders WHERE id = $1")
+        .bind(folder)
+        .fetch_optional(&f.db.pool)
+        .await
+        .expect("read folder name")
+}
+
+#[tokio::test]
+async fn a_blocked_editor_cannot_delete_or_rename_a_sheet_folder_and_stays_blocked() {
+    let mut f = fixture().await;
+    let folder = insert_folder(&f, "sheet", "Locked").await;
+    let wb = f.workbook(&[("t1", "orders")]).await;
+    let (s, v) = set_folder(&f, wb, &f.owner_tok, Some(folder)).await;
+    assert_eq!(s, StatusCode::OK, "move in: {v}");
+    deny_folder(&f, f.owner, folder).await;
+    rebuild(&mut f).await;
+
+    let (s, v) = f.call("GET", &format!("/{wb}"), &f.owner_tok, None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "blocked before: {v}");
+
+    let (s, v) = folder_call(&f, "DELETE", &format!("/{folder}"), &f.owner_tok, None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "blocked delete: {v}");
+    assert_eq!(
+        folder_name(&f, folder).await.as_deref(),
+        Some("Locked"),
+        "folder still exists after the refused delete"
+    );
+
+    let (s, v) = folder_call(
+        &f,
+        "PATCH",
+        &format!("/{folder}"),
+        &f.owner_tok,
+        Some(json!({ "name": "Renamed" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "blocked rename: {v}");
+    assert_eq!(
+        folder_name(&f, folder).await.as_deref(),
+        Some("Locked"),
+        "folder name unchanged"
+    );
+
+    let (s, v) = f.call("GET", &format!("/{wb}"), &f.owner_tok, None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "still blocked: {v}");
+    assert_eq!(folder_of(&f, wb).await, Some(folder));
+
+    // An admin may delete it, but only once the folder carries no active block:
+    // deleting it with the block still on it would give the blocked person access.
+    let (s, v) = folder_call(&f, "DELETE", &format!("/{folder}"), &f.admin_tok, None).await;
+    assert_eq!(s, StatusCode::CONFLICT, "delete with active block: {v}");
+    assert_eq!(v["code"], "folder_has_blocks", "{v}");
+    let sentence = v["error"].as_str().unwrap_or("").to_lowercase();
+    assert!(
+        sentence.contains("blocked") && sentence.contains("remove"),
+        "the refusal names what to do: {v}"
+    );
+    assert_eq!(folder_name(&f, folder).await.as_deref(), Some("Locked"));
+    let (s, v) = folder_call(&f, "DELETE", &format!("/{folder}"), &f.admin_tok, None).await;
+    assert_eq!(s, StatusCode::CONFLICT, "still refused: {v}");
+
+    sqlx::query(
+        "DELETE FROM access_grants \
+         WHERE scope_type = 'object' AND object_type = 'folder' AND scope_id = $1 AND effect = 'deny'",
+    )
+    .bind(folder)
+    .execute(&f.db.pool)
+    .await
+    .expect("remove block");
+    rebuild(&mut f).await;
+    let (s, v) = folder_call(&f, "DELETE", &format!("/{folder}"), &f.admin_tok, None).await;
+    assert_eq!(s, StatusCode::OK, "delete after removing block: {v}");
+    assert_eq!(folder_name(&f, folder).await, None);
+    assert_eq!(folder_of(&f, wb).await, None);
+    let (s, v) = f.call("GET", &format!("/{wb}"), &f.owner_tok, None).await;
+    assert_eq!(s, StatusCode::OK, "unblocked then deleted: {v}");
+}
+
+#[tokio::test]
+async fn a_blocked_creator_cannot_create_a_workbook_inside_the_folder() {
+    let mut f = fixture().await;
+    let folder = insert_folder(&f, "sheet", "Blocked for creation").await;
+    deny_folder(&f, f.owner, folder).await;
+    rebuild(&mut f).await;
+    let doc = json!({ "schema": 1, "active_tab": "t1", "tabs": [f.tab("t1", "orders")] });
+    let (s, v) = f
+        .call(
+            "POST",
+            "",
+            &f.owner_tok,
+            Some(json!({ "name": "planted", "folder_id": folder, "doc": doc })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "create in blocked folder: {v}");
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM sheets.workbooks WHERE folder_id = $1")
+            .bind(folder)
+            .fetch_one(&f.db.pool)
+            .await
+            .expect("count workbooks");
+    assert_eq!(count, 0, "nothing was planted in the blocked folder");
+
+    let doc = json!({ "schema": 1, "active_tab": "t1", "tabs": [f.tab("t1", "orders")] });
+    let (s, v) = f
+        .call(
+            "POST",
+            "",
+            &f.editor_tok,
+            Some(json!({ "name": "allowed", "folder_id": folder, "doc": doc })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "an unblocked editor creates: {v}");
+}
+
+#[tokio::test]
+async fn a_blocked_creator_cannot_move_a_workbook_into_the_folder() {
+    let mut f = fixture().await;
+    let folder = insert_folder(&f, "sheet", "Blocked target").await;
+    let wb = f.workbook(&[("t1", "orders")]).await;
+    deny_folder(&f, f.owner, folder).await;
+    rebuild(&mut f).await;
+    let (s, v) = set_folder(&f, wb, &f.owner_tok, Some(folder)).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "move into blocked folder: {v}");
+    assert_eq!(
+        folder_of(&f, wb).await,
+        None,
+        "workbook stays Uncategorized"
+    );
 }

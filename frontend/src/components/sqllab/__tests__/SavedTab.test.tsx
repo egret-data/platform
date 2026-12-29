@@ -2,6 +2,10 @@ import { render, screen, fireEvent, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { expect, test, it, vi } from "vitest";
+import { ApiError } from "@/api/client";
+import { toast } from "sonner";
+
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const savedData = [
   { id: "q1", database_id: "db1", name: "Monthly revenue", sql: "SELECT 1", description: "rev by month", created_by: null, folder_id: "f1", updated_at: new Date(Date.now() - 3 * 3600_000).toISOString() },
@@ -16,6 +20,7 @@ vi.mock("@/api/sqllab", () => ({
 
 const setFolderMock = vi.fn().mockResolvedValue({});
 const createFolderMock = vi.fn().mockResolvedValue({ id: "f2", name: "F2" });
+const removeFolderMock = vi.fn().mockResolvedValue(undefined);
 const foldersMock = vi.fn(() => ({ data: [{ id: "f1", name: "Reports" }] }));
 vi.mock("@/api/folders", () => ({
   useFolders: () => foldersMock(),
@@ -23,7 +28,7 @@ vi.mock("@/api/folders", () => ({
   useFolderMutations: () => ({
     create: { mutateAsync: createFolderMock },
     rename: { mutateAsync: vi.fn().mockResolvedValue({}) },
-    remove: { mutateAsync: vi.fn().mockResolvedValue(undefined) },
+    remove: { mutateAsync: removeFolderMock },
   }),
 }));
 
@@ -118,4 +123,14 @@ test("New folder creates an empty folder without moving a query", async () => {
   await user.click(within(dialog).getByRole("button", { name: "Create" }));
   await waitFor(() => expect(createFolderMock).toHaveBeenCalledWith("u4-folder"));
   expect(setFolderMock).not.toHaveBeenCalled();
+});
+
+test("shows the server's sentence when a folder delete is refused", async () => {
+  const refusal = "You need write access to this folder.";
+  removeFolderMock.mockRejectedValueOnce(new ApiError(403, refusal));
+  const user = userEvent.setup();
+  renderTab();
+  await user.click(screen.getByRole("button", { name: "Folder Reports actions" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(refusal));
 });

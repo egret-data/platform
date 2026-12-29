@@ -906,4 +906,17 @@ describe("Apps asks before trashing or deleting a folder (KI-281)", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Delete folder" }));
     await waitFor(() => expect(folderRemoveMock).toHaveBeenCalledWith("f1"));
   });
+
+  it("shows the server's sentence when a folder delete is refused", async () => {
+    const refusal = "You need write access to this folder.";
+    serve([app({ id: "a1", name: "One", folder_id: "f1" })]);
+    folders = [{ id: "f1", name: "F1" }];
+    folderRemoveMock.mockRejectedValueOnce(new ApiError(403, refusal));
+    renderApps();
+    await userEvent.click(screen.getByRole("button", { name: "Folder F1 actions" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    const dialog = await screen.findByRole("alertdialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete folder" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(refusal));
+  });
 });

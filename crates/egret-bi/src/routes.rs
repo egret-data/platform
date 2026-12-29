@@ -343,6 +343,7 @@ async fn sq_set_folder(
         .map_err(BiApiError::from)?;
     if let Some(fid) = b.folder_id {
         require_folder(&st, &ctx, fid, "saved_query").await?;
+        require_folder_write(&st, &ctx, fid, SQ_MANAGE).await?;
     }
     st.saved
         .set_folder(id, b.folder_id)
@@ -781,6 +782,7 @@ async fn ds_set_folder(
         .map_err(BiApiError::from)?;
     if let Some(fid) = b.folder_id {
         require_folder(&st, &ctx, fid, "dataset").await?;
+        require_folder_write(&st, &ctx, fid, DS_MANAGE).await?;
     }
     st.datasets
         .set_folder(id, b.folder_id)
@@ -2281,6 +2283,7 @@ async fn ch_set_folder(
         .map_err(BiApiError::from)?;
     if let Some(fid) = b.folder_id {
         require_folder(&st, &ctx, fid, "chart").await?;
+        require_folder_write(&st, &ctx, fid, CH_MANAGE).await?;
     }
     st.charts
         .set_folder(id, b.folder_id)
@@ -3391,6 +3394,7 @@ async fn db_set_folder(
         .map_err(BiApiError::from)?;
     if let Some(fid) = b.folder_id {
         require_folder(&st, &ctx, fid, "dashboard").await?;
+        require_folder_write(&st, &ctx, fid, DB_MANAGE).await?;
     }
     st.dashboards
         .set_folder(id, b.folder_id)
@@ -4352,7 +4356,7 @@ async fn folders_create(
     responses(
         (status = 200, description = "Folder renamed", body = FolderDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing the entity kind's manage permission", body = ErrorBody),
+        (status = 403, description = "Missing the entity kind's manage permission, or write access to the folder (`code: folder_write_required`)", body = ErrorBody),
         (status = 404, description = "Unknown entity kind, or no such folder in this workspace", body = ErrorBody),
         (status = 409, description = "Another folder with this name (ignoring case) exists in the workspace (`code: folder_name_taken`)", body = ErrorBody),
         (status = 422, description = "The name is blank after trimming or over 255 characters (`code: folder_name_blank` / `folder_name_too_long`)", body = ErrorBody),
@@ -4370,6 +4374,7 @@ async fn folders_rename(
         .await
         .map_err(BiApiError::from)?;
     require_folder(&st, &ctx, id, etype).await?;
+    require_folder_write(&st, &ctx, id, manage).await?;
     let f = st
         .folders
         .rename(id, &b.name)
@@ -4392,8 +4397,9 @@ async fn folders_rename(
     responses(
         (status = 200, description = "Folder deleted", body = Ack),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing the entity kind's manage permission", body = ErrorBody),
+        (status = 403, description = "Missing the entity kind's manage permission, or write access to the folder (`code: folder_write_required`)", body = ErrorBody),
         (status = 404, description = "Unknown entity kind, or no such folder in this workspace", body = ErrorBody),
+        (status = 409, description = "The folder still has active Blocked grants (`code: folder_has_blocks`); remove them before deleting it", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -4407,8 +4413,56 @@ async fn folders_delete(
         .await
         .map_err(BiApiError::from)?;
     require_folder(&st, &ctx, id, etype).await?;
+    require_folder_write(&st, &ctx, id, manage).await?;
+    if st
+        .folders
+        .has_active_deny(id)
+        .await
+        .map_err(BiApiError::from)?
+    {
+        return Err(crate::error::BiError::coded(
+            axum::http::StatusCode::CONFLICT,
+            "folder_has_blocks",
+            "This folder has Blocked grants; remove them before deleting it.",
+            serde_json::json!({}),
+        )
+        .into());
+    }
     st.folders.delete(id).await.map_err(BiApiError::from)?;
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// The write action on a folder checks the folder object itself, through the
+/// PDP, so a folder share or deny applies as it does to an object.
+async fn require_folder_write(
+    st: &BiState,
+    ctx: &egret_core::WorkspaceContext,
+    id: Uuid,
+    action: &str,
+) -> Result<(), BiApiError> {
+    match egret_core::authz::require_object(
+        &*st.pdp,
+        ctx,
+        action,
+        egret_core::authz::ObjectRef {
+            kind: "folder".into(),
+            id,
+            folder_id: None,
+            workspace_id: ctx.workspace_id,
+        },
+    )
+    .await
+    {
+        Ok(()) => Ok(()),
+        Err(Error::Forbidden) => Err(crate::error::BiError::coded(
+            axum::http::StatusCode::FORBIDDEN,
+            "folder_write_required",
+            "You need write access to this folder.",
+            serde_json::json!({}),
+        )
+        .into()),
+        Err(e) => Err(BiApiError::from(e)),
+    }
 }
 
 /// Guard: folder exists, in this workspace, and matches the URL kind's entity_type.
