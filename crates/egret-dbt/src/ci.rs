@@ -417,6 +417,7 @@ impl CiRunner {
             pinned_sha: None,
             steps: vec![],
             timeout_s: self.timeout.as_secs() as i32,
+            copy_timeout_s: 0,
             generate_docs: false,
             target_catalog: l.env_catalog.clone().unwrap_or_default(),
             target_schema: l.schema_name.clone(),

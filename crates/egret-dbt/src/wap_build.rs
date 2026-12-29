@@ -28,6 +28,10 @@ use crate::wap_deploy::{
 /// What `dbt` built or tested, read from `run_results.json` and `manifest.json`.
 const BUILT: [&str; 3] = ["model", "seed", "snapshot"];
 
+/// Default limit, in seconds, for the copy of history tables and for the build after it: one WAP
+/// pod's deadline covers one of each.
+pub const WAP_LIMIT_S: i64 = 6 * 60 * 60;
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Built {
     /// The nodes the build wrote, in dependency order.
@@ -277,6 +281,7 @@ impl PodWapBuilder {
             pinned_sha: Some(c.sha.clone()),
             steps: vec![],
             timeout_s: self.timeout.as_secs() as i32,
+            copy_timeout_s: self.timeout.as_secs() as i32,
             generate_docs: false,
             env_git_ref: None,
             target_catalog: j.catalog.clone(),
