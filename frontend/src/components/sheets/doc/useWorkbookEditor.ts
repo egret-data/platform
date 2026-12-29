@@ -134,6 +134,8 @@ interface Options {
   openTab?: string | null;
   /** Edited together: document changes become ops; the editor keeps no document undo steps. */
   coedit?: WorkbookEditorCoedit;
+  /** Edited together: the revision from the live stream, newer than this tab's own ETag after a colleague's write. */
+  streamRev?: () => number | null;
 }
 
 const asValue = (workbook: Workbook): EditorDoc => ({ name: workbook.name, doc: workbook.doc });
@@ -147,6 +149,9 @@ function rejectionOf(error: ApiError, sent: EditorDoc): SaveRejection {
   const field = (error.body as { details?: { field?: unknown } | null } | undefined)?.details?.field;
   return { field: typeof field === "string" ? field : null, message: errorText(error), sent };
 }
+
+/** A restore whose If-Match met a newer revision: the document was read again, never restored over. */
+export const RESTORE_CHANGED_TEXT = "The workbook changed a moment ago. Check it and restore again.";
 
 /** The revision a 409 reports in `details.current_version`, as an `If-Match` value. */
 function currentTagOf(body: unknown): string | null {
@@ -178,7 +183,7 @@ const viewedValue = (value: EditorDoc, viewed: string): EditorDoc => {
  * with a single request in flight, `If-Match` on every PUT, and the three ways a save can go wrong (a newer version
  * on the server, no permission, no network).
  */
-export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate = OPEN_GATE, openTab = null, coedit }: Options): WorkbookEditor {
+export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate = OPEN_GATE, openTab = null, coedit, streamRev }: Options): WorkbookEditor {
   const id = workbook.id;
   const [history, setHistory] = useState(() => createHistory(asValue(workbook)));
   // The same value, not an equal one: a reload before the first change would else keep an "unsaved copy" of nothing.
@@ -236,6 +241,8 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
   useEffect(() => {
     gateRef.current = gate;
   });
+  const streamRevRef = useRef(streamRev);
+  streamRevRef.current = streamRev;
   const onSavedRef = useRef(onSaved);
   useEffect(() => {
     onSavedRef.current = onSaved;
@@ -675,18 +682,29 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       const baseBefore = savedRef.current;
       const gate = gateRef.current;
       if (!(await gate.ensure())) throw new ApiError(409, gate.refusal() ?? "Someone else is editing this workbook.", "edit_locked");
-      // One logical write: the same owner object for its headers. `If-Match` is the revision this tab shows (spec §4.5).
+      const together = coedit?.active() === true;
+      // One logical write: the same owner object for its headers.
       const owner = {};
       let response;
       try {
         response = await exclusive(async () => {
-          const tag = etagRef.current ?? (await fetchEtag());
+          const streamed = together ? (streamRevRef.current?.() ?? null) : null;
+          const tag = streamed != null && streamed > 0 ? `"${streamed}"` : (etagRef.current ?? (await fetchEtag()));
           return sheetsRestoreVersion(ws, id, target, { headers: { "If-Match": tag, ...gate.headers(owner) } });
         });
       } catch (error) {
         const lease = leaseCode(error);
         if (lease !== null && error instanceof ApiError) gate.refused(lease, error.body);
         if (!isNetworkTrouble(error)) gate.settle(owner);
+        if (together && error instanceof ApiError && error.status === 409 && error.code === "version_conflict") {
+          // Read the workbook again so the screen shows what is there now; the restore goes over nothing.
+          try {
+            await reload();
+          } catch {
+            // The reader still gets the sentence; the next read brings the stored document.
+          }
+          throw new ApiError(409, RESTORE_CHANGED_TEXT, "version_conflict", error.body, error.requestId);
+        }
         throw error;
       }
       gate.settle(owner);
@@ -710,7 +728,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       setStatusBoth("saved");
       onSavedRef.current?.();
     },
-    [adopt, clearTimer, exclusive, fetchEtag, id, patchEvery, setStatusBoth, ws],
+    [adopt, clearTimer, coedit, exclusive, fetchEtag, id, patchEvery, reload, setStatusBoth, ws],
   );
 
   const [mergeNotice, setMergeNotice] = useState<string[]>([]);

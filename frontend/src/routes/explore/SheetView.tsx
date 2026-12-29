@@ -422,6 +422,7 @@ function Workbench({
     }),
     [],
   );
+  const streamRevRef = useRef<number | null>(null);
   const editor = useWorkbookEditor({
     ws,
     workbook,
@@ -429,6 +430,7 @@ function Workbench({
     etag,
     gate: leaseGate.gate,
     coedit: coeditEditor,
+    streamRev: () => streamRevRef.current,
     openTab: linkedObject ?? askedTab,
     onSaved: () => {
       sheetOps.current?.noteSave();
@@ -706,6 +708,9 @@ function Workbench({
   });
   // Edited together (`EditState.mode` is coedit): only then do presence ui, cursors and sending exist.
   const coedit = live.state?.mode === "coedit";
+  useEffect(() => {
+    streamRevRef.current = live.state?.rev ?? null;
+  }, [live.state?.rev]);
   // The co-edit controllers live above the sheet panes, one per tab for this workbook: switching sheets keeps sending.
   const coeditRegistry = useMemo(
     () => (coedit ? new CoeditRegistry({ client: clientId, bus: coeditBus, ws, workbookId: id, user: me?.user_id ?? null }) : null),

@@ -1778,7 +1778,12 @@ async fn restore_version_in(
         // A trashed workbook is read-only.
         return Ok(RestoreOutcome::WorkbookNotFound);
     }
-    let check = lease::check_write(&mut tx, workbook_id, guard).await?;
+    // Where people edit together there is no lease: a left-over one-editor lock is not asked for.
+    let check = if reset {
+        LeaseCheck::Free
+    } else {
+        lease::check_write(&mut tx, workbook_id, guard).await?
+    };
     match check {
         LeaseCheck::Locked => {
             return Ok(RestoreOutcome::Locked(
