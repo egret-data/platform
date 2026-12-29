@@ -390,15 +390,26 @@ function Workbench({
   const sheetOps = useRef<SheetOps | null>(null);
   const coeditRef = useRef(false);
   const [coeditSteps] = useState(() => new StepStore());
+  // Document changes made while the open sheet is still loading wait for its queue.
+  const opsWaiting = useRef<((ops: SheetOps) => void)[]>([]);
+  // What the server said about a document change it did not take.
+  const [docRefusal, setDocRefusal] = useState<string | null>(null);
   const coeditEditor = useMemo<WorkbookEditorCoedit>(
     () => ({
       active: () => coeditRef.current,
       onDocOps: async ops => {
-        const current = sheetOps.current;
-        if (current === null) throw new Error("No sheet tab is open for this document change.");
-        let reply: unknown;
-        for (const run of splitOpsByKind(ops)) reply = await current.change(run);
-        return reply;
+        setDocRefusal(null);
+        try {
+          let reply: unknown;
+          for (const run of splitOpsByKind(ops)) {
+            const current = sheetOps.current ?? (await new Promise<SheetOps>(resolve => opsWaiting.current.push(resolve)));
+            reply = await current.change(run);
+          }
+          return reply;
+        } catch (error) {
+          setDocRefusal(`That change was not saved. ${errorText(error)}`);
+          throw error;
+        }
       },
     }),
     [],
@@ -442,6 +453,7 @@ function Workbench({
   const onOps = useCallback((ops: SheetOps | null) => {
     sheetOps.current = ops;
     setSheetUndo({ canUndo: ops?.canUndo === true, canRedo: ops?.canRedo === true });
+    if (ops !== null) for (const resolve of opsWaiting.current.splice(0)) resolve(ops);
   }, []);
   // One Reload for both banners: with a sheet tab open, its ops re-read the workbook through the editor and re-open the session,
   // so the workbook banner and the tab's own banner clear together; with none open, the editor reloads alone.
@@ -683,6 +695,8 @@ function Workbench({
   });
   // Edited together (`EditState.mode` is coedit): only then do presence ui, cursors and sending exist.
   const coedit = live.state?.mode === "coedit";
+  // Every pane that writes (cells, a table that fills its sheet, a chart's own sheet) goes through the same kind of queue.
+  const coeditMode = coedit ? { enabled: true, client: clientId, bus: coeditBus } : undefined;
   const activeSteps = coedit ? coeditSteps : steps;
   const presenceRoster = usePresenceRoster(coedit ? presenceStore : null);
   const sendPresence = usePresenceSender(ws, id, clientId, coedit);
@@ -2031,9 +2045,9 @@ function Workbench({
         <FilterChips filters={tab?.filters ?? []} titles={titles} onRemove={col => change(t => removeFilter(t, col), true)} canWrite={writable} />
       </div>
 
-      {(tabNotice ?? movedNotice ?? strayProblem) !== null && (
+      {(docRefusal ?? tabNotice ?? movedNotice ?? strayProblem) !== null && (
         <p role="alert" className="mt-2 text-sm text-destructive" data-name="tab-notice">
-          {tabNotice ?? movedNotice ?? strayProblem}
+          {docRefusal ?? tabNotice ?? movedNotice ?? strayProblem}
         </p>
       )}
       <div className="mt-2 flex min-h-[320px] flex-1 gap-0 rounded-md border" data-name="workbook-grid-area"
@@ -2051,7 +2065,8 @@ function Workbench({
         }}
       >
         <div ref={gridArea} data-testid={GRID_TEST_ID} tabIndex={-1} className="relative flex min-w-0 flex-1 flex-col outline-none">
-          {(filled !== null || ownChart !== null) && (
+          {/* Edited together, a tab with no cell grid still needs the queue for document changes. */}
+          {(filled !== null || ownChart !== null || (coedit && !sheetTab)) && (
             <FillTablePane
               key={activeKey}
               ws={ws}
@@ -2064,7 +2079,8 @@ function Workbench({
               reloadWorkbook={editor.reload}
               refreshRev={editor.refreshRev}
               exclusive={editor.exclusive}
-              gate={leaseGate.gate}
+              gate={coedit ? COEDIT_GATE : leaseGate.gate}
+              coedit={coeditMode}
               user={me?.user_id ?? null}
               layoutRev={layoutRevNow}
               onDocStep={onDocStep}
@@ -2126,7 +2142,7 @@ function Workbench({
               refreshRev={editor.refreshRev}
               exclusive={editor.exclusive}
               gate={coedit ? COEDIT_GATE : leaseGate.gate}
-              coedit={coedit ? { enabled: true, client: clientId, bus: coeditBus } : undefined}
+              coedit={coeditMode}
               onCoeditNotice={setCoeditNotice}
               user={me?.user_id ?? null}
               layoutRev={layoutRevNow}

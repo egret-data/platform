@@ -21,6 +21,10 @@ import { sameDocument, toOps, UnmappedDocEdit } from "../coedit/docOps";
 export const AUTOSAVE_DEBOUNCE_MS = 1500;
 /** Wait before a failed save is tried again (network or server trouble). */
 export const RETRY_MS = 5000;
+/** Edited together: how long `flushNow` waits for document changes that are still on their way. */
+export const DOC_OPS_WAIT_MS = 5000;
+/** Edited together: how often a name save is tried again after others' writes got in between, before it stops. */
+const NAME_TRIES = 5;
 
 /** What the editor changes: the title and the document, which undo and redo cover together. */
 export interface EditorDoc {
@@ -42,7 +46,10 @@ export interface UnsavedCopy {
   base: EditorDoc;
 }
 
-/** Edited together: document changes go through the sheet's op queue; only the name saves with PUT. */
+/**
+ * Edited together: document changes go through the sheet's op queue; only the name saves with PUT, over the document
+ * the server holds. No save ever sends the document on the screen.
+ */
 export interface WorkbookEditorCoedit {
   active: () => boolean;
   onDocOps: (ops: CellOp[]) => Promise<unknown>;
@@ -220,6 +227,11 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
   const objectsRef = useRef(new Map<string, { rev: number; objects: TabObjects["objects"] }>());
   const objectsFloor = useRef(0);
   const schemaMove = useRef<SchemaMove | null>(null);
+  // Edited together: document changes that are not answered yet, and a promise that ends when they all are.
+  const docPending = useRef(0);
+  const [docWaiting, setDocWaiting] = useState(0);
+  const docTail = useRef<Promise<unknown>>(Promise.resolve());
+  const nameTries = useRef(0);
   const gateRef = useRef(gate);
   useEffect(() => {
     gateRef.current = gate;
@@ -291,7 +303,8 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
     const status = statusRef.current;
     if (status === "conflict" || status === "readonly") return;
     let sending = presentRef.current;
-    if (sending === savedRef.current) {
+    const together = coedit?.active() === true;
+    if (together ? sending.name === savedRef.current.name : sending === savedRef.current) {
       setStatusBoth("saved");
       return;
     }
@@ -304,6 +317,18 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       if (!(await gateRef.current.ensure())) throw new LeaseRefused();
       // The token is read inside the turn: a cell-ops request ahead of this one may have moved it.
       const response = await exclusive(async () => {
+        if (together) {
+          // The name over the server's own document, read in this turn: the server takes no other change from a save,
+          // and the screen's document may hold changes it has not answered or has refused.
+          const got = await sheetsGetWorkbook(ws, id);
+          const stored = got.data as Workbook;
+          sending = { name: (sendingRef.current ?? sending).name, doc: stored.doc };
+          const tag = got.headers?.get("etag") ?? `"${stored.version}"`;
+          const sent = await sheetsUpdateWorkbook(ws, id, sending, { headers: { "If-Match": tag, ...gateRef.current.headers(sending) } });
+          etagRef.current = sent.headers?.get("etag") ?? null;
+          tokenEpoch.current += 1;
+          return sent;
+        }
         const tag = etagRef.current ?? (await fetchEtag());
         // An object op answered while this save waited: it goes out with the new objects.
         sending = sendingRef.current ?? sending;
@@ -316,6 +341,30 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       gateRef.current.settle(sending);
       const next = response.data as Workbook;
       sendingRef.current = null;
+      if (together) {
+        nameTries.current = 0;
+        inFlight.current = false;
+        const typed = presentRef.current.name;
+        if (docPending.current === 0) {
+          // Nothing of mine is out: the server's document is the one to show.
+          const value = adopt({ ...next, name: sending.name, doc: next.doc ?? sending.doc });
+          presentRef.current = typed === value.name ? value : { ...value, name: typed };
+          setHistory(createHistory(presentRef.current));
+        } else {
+          // My changes are still on their way: the screen keeps them, and what it has read of the document stays as it was.
+          savedRef.current = { ...savedRef.current, name: sending.name };
+          versionRef.current = next.version;
+          setSaved(savedRef.current);
+          setVersion(next.version);
+        }
+        onSavedRef.current?.();
+        if (typed !== sending.name) {
+          setStatusBoth("dirty");
+          timer.current = setTimeout(() => void flushRef.current(), AUTOSAVE_DEBOUNCE_MS);
+        } else setStatusBoth("saved");
+        setRejection(null);
+        return;
+      }
       if (sending.doc.schema === 1 && next.doc?.schema === 2) {
         // The server moved the workbook to schema 2 with this save: its document replaces what was sent, and everything else held
         // here (what was typed meanwhile, the undo steps) follows to the same host sheets.
@@ -353,6 +402,16 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       } else if (lease !== null && error instanceof ApiError) {
         gateRef.current.refused(lease, error.body);
         setStatusBoth("locked");
+      } else if (together && error instanceof ApiError && error.status === 409) {
+        // Someone wrote between the read and the save: read again. A name has nothing to lose by it.
+        nameTries.current += 1;
+        if (nameTries.current < NAME_TRIES) {
+          setStatusBoth("dirty");
+          timer.current = setTimeout(() => void flushRef.current(), AUTOSAVE_DEBOUNCE_MS);
+        } else {
+          nameTries.current = 0;
+          setStatusBoth("offline");
+        }
       } else if (error instanceof ApiError && error.status === 409 && appliedOf(error.body)) {
         // The answer to this very write was lost and it is retried: the server says it already landed (`details.applied`).
         // Not a conflict: take its revision as the token and go on as after a save.
@@ -385,27 +444,34 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
         setStatusBoth("offline");
       }
     }
-  }, [clearTimer, exclusive, fetchEtag, id, patchEvery, setStatusBoth, ws]);
+  }, [adopt, clearTimer, coedit, exclusive, fetchEtag, id, patchEvery, setStatusBoth, ws]);
 
   useEffect(() => {
     flushRef.current = flush;
   }, [flush]);
 
   const flushNow = useCallback(async (): Promise<boolean> => {
+    const together = coedit?.active() === true;
+    const unsaved = () => (together ? presentRef.current.name !== savedRef.current.name : presentRef.current !== savedRef.current);
+    if (together && docPending.current > 0) {
+      // A change that cannot get through (offline) is not waited for without end.
+      await Promise.race([docTail.current, new Promise<void>(resolve => setTimeout(resolve, DOC_OPS_WAIT_MS))]);
+      if (docPending.current > 0) return false;
+    }
     for (let round = 0; round < 4; round++) {
       if (inFlight.current) {
         await writeTail.current;
         await new Promise<void>(resolve => setTimeout(resolve, 0));
         continue;
       }
-      if (presentRef.current === savedRef.current) return true;
+      if (!unsaved()) return true;
       if (statusRef.current === "conflict" || statusRef.current === "readonly") return false;
       await flushRef.current();
       const after = statusRef.current as SaveStatus;
       if (after === "locked" || after === "offline" || after === "too_large" || after === "conflict") return false;
     }
-    return !inFlight.current && presentRef.current === savedRef.current;
-  }, []);
+    return !inFlight.current && !unsaved();
+  }, [coedit]);
 
   const schedule = useCallback(
     (now: boolean) => {
@@ -449,15 +515,22 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
         const goes = changed.doc.active_tab;
         if (goes !== undefined && goes !== before.doc.active_tab) look(goes);
         setHistory(h => ({ ...h, present: next, future: [], futureAt: [] }));
-        void Promise.resolve(coedit!.onDocOps(ops)).then(
-          reply => {
-            if (typeof reply === "object" && reply !== null && (reply as { reload?: boolean }).reload === true) void reloadRef.current();
-          },
-          () => {
+        docPending.current += 1;
+        setDocWaiting(docPending.current);
+        const settle = () => {
+          docPending.current -= 1;
+          setDocWaiting(docPending.current);
+        };
+        const answered = Promise.resolve(coedit!.onDocOps(ops))
+          .then(
+            reply => (typeof reply === "object" && reply !== null && (reply as { reload?: boolean }).reload === true ? reloadRef.current() : undefined),
             // Refused or refused offline: the server's copy is what is there; put the screen back to it.
-            void reloadRef.current();
-          },
-        );
+            () => reloadRef.current(),
+          )
+          // The change is counted as out until the screen has the server's answer to it.
+          .finally(settle);
+        docTail.current = Promise.all([docTail.current, answered]);
+        if (next.name !== present.name) schedule(options?.now === true);
         return;
       }
       presentRef.current = next;
@@ -482,7 +555,8 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
 
   const stepHistory = useCallback(
     (step: typeof undoHistory) => {
-      if (!writableRef.current) return;
+      // Edited together, a document step is undone by its op (the sheet's stack): a step kept from before would be a document save.
+      if (!writableRef.current || coedit?.active() === true) return;
       const before = presentRef.current;
       const after = step(history);
       if (after.present === before) return;
@@ -499,7 +573,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       // Undoing a sort or filter changes what the server must read: save now, like making the change did.
       schedule(keyOf(before, open) !== keyOf(after.present, viewedRef.current));
     },
-    [history, look, schedule],
+    [coedit, history, look, schedule],
   );
 
   const docNow = useCallback(() => asViewed(presentRef.current.doc, viewedRef.current), []);
@@ -543,7 +617,7 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
   useEffect(() => {
     historyRef.current = history;
   });
-  const tops = useCallback((): Tops => ({ undo: historyRef.current.pastAt.at(-1), redo: historyRef.current.futureAt[0] }), []);
+  const tops = useCallback((): Tops => (coedit?.active() === true ? {} : { undo: historyRef.current.pastAt.at(-1), redo: historyRef.current.futureAt[0] }), [coedit]);
   const noteConflict = useCallback(
     (currentVersion?: number) => {
       if (!writableRef.current) return;
@@ -582,10 +656,13 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       setCopies(list => [{ id: copyId.current, at: new Date(), value: lost, base }, ...list]);
     }
     const value = adopt(fresh);
-    presentRef.current = value;
-    setHistory(createHistory(value));
+    // Edited together, a name that is typed and not saved yet stays: the read is for others' changes, not instead of mine.
+    const keepName = coedit?.active() === true && writableRef.current && lost.name !== base.name && lost.name !== value.name;
+    presentRef.current = keepName ? { ...value, name: lost.name } : value;
+    setHistory(createHistory(presentRef.current));
     setStatusBoth(writableRef.current ? "saved" : "readonly");
-  }, [adopt, clearTimer, coedit, exclusive, id, setStatusBoth, ws]);
+    if (keepName) schedule(false);
+  }, [adopt, clearTimer, coedit, exclusive, id, schedule, setStatusBoth, ws]);
 
   useEffect(() => {
     reloadRef.current = reload;
@@ -669,7 +746,9 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
   }, [canWrite]);
 
   // No permission reads as view-only whatever the state holds; permission arriving later lifts a stale view-only.
-  const shown: SaveStatus = !canWrite || refused ? "readonly" : status === "readonly" ? "saved" : status;
+  const held: SaveStatus = !canWrite || refused ? "readonly" : status === "readonly" ? "saved" : status;
+  const shown: SaveStatus = held === "saved" && docWaiting > 0 ? "saving" : held;
+  const together = coedit?.active() === true;
 
   const { present } = history;
   const value = useMemo(() => viewedValue(present, viewed), [present, viewed]);
@@ -682,8 +761,8 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       version,
       status: shown,
       rejection,
-      canUndo: shown !== "readonly" && canUndo(history),
-      canRedo: shown !== "readonly" && canRedo(history),
+      canUndo: !together && shown !== "readonly" && canUndo(history),
+      canRedo: !together && shown !== "readonly" && canRedo(history),
       edit,
       look,
       undo,
@@ -706,6 +785,6 @@ export function useWorkbookEditor({ ws, workbook, canWrite, etag, onSaved, gate 
       mergeNotice,
       dismissMergeNotice,
     }),
-    [adoptObjects, adoptRev, docNow, replay, tops, applyCopy, mergeNotice, dismissMergeNotice, copies, currentRev, shownRevs, edit, exclusive, history, look, noteConflict, redo, refreshRev, reload, rejection, restoreVersion, flushNow, savedValue, shown, undo, value, version],
+    [adoptObjects, adoptRev, docNow, replay, tops, applyCopy, mergeNotice, dismissMergeNotice, copies, currentRev, shownRevs, edit, exclusive, history, look, noteConflict, redo, refreshRev, reload, rejection, restoreVersion, flushNow, savedValue, shown, together, undo, value, version],
   );
 }
