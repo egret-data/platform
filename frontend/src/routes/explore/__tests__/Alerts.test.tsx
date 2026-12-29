@@ -676,6 +676,20 @@ describe("Alerts asks before trashing or deleting a folder (KI-281)", () => {
     await user.click(within(dialog).getByRole("button", { name: "Delete folder" }));
     await waitFor(() => expect(folderRemoveMock).toHaveBeenCalledWith("f1"));
   });
+
+  it("shows the server's sentence when a folder delete is refused", async () => {
+    const refusal = "You need write access to this folder.";
+    schedulesMock.mockReturnValue({ data: [row({ folder_id: "f1" })], isLoading: false, isError: false });
+    folders = [{ id: "f1", name: "F1" }];
+    folderRemoveMock.mockRejectedValueOnce(new ApiError(403, refusal));
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(screen.getByRole("button", { name: "Folder F1 actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    const dialog = await screen.findByRole("alertdialog");
+    await user.click(within(dialog).getByRole("button", { name: "Delete folder" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(refusal));
+  });
 });
 
 describe("Alerts — narrow-screen row actions (KI-412)", () => {

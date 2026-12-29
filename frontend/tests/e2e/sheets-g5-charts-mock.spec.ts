@@ -298,7 +298,7 @@ test.describe("Sheets G5: the whole way of a chart", () => {
   test.describe("390 px", () => {
     test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
     for (const theme of ["light", "dark"])
-      test(`${theme}: a writer reads charts: none wider than the screen, a tap opens one over all of it, a finger scrolls`, async ({ page }) => {
+      test(`${theme}: a writer: no chart wider than the screen, a tap opens one over all of it, and the editor opens from its menu`, async ({ page }) => {
         const server = await open(page, [sheet("s1", "Plan", [chart("c1", "Revenue by region", 2, 0, 900, 300), chart("c2", "Returns", 40, 0)]), DATA], { theme });
         await drawn(page, "c1");
         const b = (await box(page, "c1").boundingBox())!;
@@ -322,10 +322,14 @@ test.describe("Sheets G5: the whole way of a chart", () => {
         await full.getByRole("button", { name: "Close" }).click();
         await expect(full).toHaveCount(0);
         await box(page, "c1").getByRole("button", { name: "Actions for Revenue by region" }).tap();
-        await expect(page.getByRole("menuitem")).toHaveText(["Show data"]);
-        await page.keyboard.press("Escape");
-        for (const k of ["ArrowDown", "Shift+ArrowRight", "Delete"]) await page.keyboard.press(k);
-        await page.waitForTimeout(600);
+        await page.getByRole("menuitem", { name: "Edit chart" }).tap();
+        const editor = page.getByRole("complementary", { name: "Chart" });
+        await expect(editor.getByRole("button", { name: /Chart type/ })).toBeVisible();
+        const e = (await editor.boundingBox())!;
+        expect([e.x, e.width]).toEqual([0, 390]);
+        await page.waitForTimeout(500);
+        if (SHOTS) await page.screenshot({ path: `${SHOTS}/t9-390-editor-${theme}.png` });
+        expect(await serious(page, 'aside[aria-label="Chart"]')).toEqual([]);
         expect(ops(server)).toEqual([]);
       });
 

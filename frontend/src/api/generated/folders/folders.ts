@@ -333,6 +333,11 @@ export type foldersFoldersDeleteResponse404 = {
   status: 404
 }
 
+export type foldersFoldersDeleteResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
 export type foldersFoldersDeleteResponse500 = {
   data: ErrorBody
   status: 500
@@ -341,7 +346,7 @@ export type foldersFoldersDeleteResponse500 = {
 export type foldersFoldersDeleteResponseSuccess = (foldersFoldersDeleteResponse200) & {
   headers: Headers;
 };
-export type foldersFoldersDeleteResponseError = (foldersFoldersDeleteResponse401 | foldersFoldersDeleteResponse403 | foldersFoldersDeleteResponse404 | foldersFoldersDeleteResponse500) & {
+export type foldersFoldersDeleteResponseError = (foldersFoldersDeleteResponse401 | foldersFoldersDeleteResponse403 | foldersFoldersDeleteResponse404 | foldersFoldersDeleteResponse409 | foldersFoldersDeleteResponse500) & {
   headers: Headers;
 };
 

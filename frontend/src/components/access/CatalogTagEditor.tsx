@@ -12,8 +12,8 @@ import { X } from "lucide-react";
 import { toast } from "sonner";
 import { errorText } from "@/lib/errorText";
 
-import type { OlderVersionColumn } from "@/api/generated/model";
-import { OlderVersionsNotice } from "@/components/access/OlderVersionsNotice";
+import type { OlderVersions } from "@/api/generated/model";
+import { olderOfAssignment, OlderVersionsNotice } from "@/components/access/OlderVersionsNotice";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -179,8 +179,8 @@ export function CatalogTagEditor({ warehouseId, schema, table, column }: Resourc
   const resourceTagsQ = useResourceTags(warehouseId, schema, table);
   const catalogQ = useTags();
   const unassign = useUnassignResourceTag(warehouseId);
-  // The tag whose removal is asked about first: kept snapshots still have the column under this name.
-  const [asking, setAsking] = useState<{ tag: Tag; older: OlderVersionColumn } | null>(null);
+  // The tag whose removal is asked about first: kept snapshots have, or may have, the column under this name.
+  const [asking, setAsking] = useState<{ tag: Tag; older: OlderVersions } | null>(null);
 
   if (resourceTagsQ.isLoading || catalogQ.isLoading) {
     return <p className="text-sm text-muted-foreground">…</p>;
@@ -200,9 +200,13 @@ export function CatalogTagEditor({ warehouseId, schema, table, column }: Resourc
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle className="break-words">{`Remove ${asking?.tag.name} from ${schema}.${table}.${key}?`}</AlertDialogTitle>
-            <AlertDialogDescription>Older versions of the table still have this column.</AlertDialogDescription>
+            <AlertDialogDescription>
+              {asking?.older.columns.length
+                ? "Older versions of the table still have this column."
+                : "egret cannot tell whether older versions of the table still have this column."}
+            </AlertDialogDescription>
           </AlertDialogHeader>
-          <OlderVersionsNotice older={asking && { checked: true, total: 1, columns: [asking.older] }} />
+          <OlderVersionsNotice older={asking?.older} />
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <Button
@@ -230,7 +234,8 @@ export function CatalogTagEditor({ warehouseId, schema, table, column }: Resourc
                 type="button"
                 aria-label={`Remove ${tag.name}`}
                 onClick={() => {
-                  const older = attached.find((a) => a.tag.id === tag.id)?.older_version;
+                  // A table's own classification has no column name for older versions to keep.
+                  const older = key ? olderOfAssignment(attached.find((a) => a.tag.id === tag.id)) : undefined;
                   if (older) setAsking({ tag, older });
                   else remove(tag.id);
                 }}

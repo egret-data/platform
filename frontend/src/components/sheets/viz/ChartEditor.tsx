@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { labelBlankDimensions } from "./blank";
 import { SourcePicker } from "./SourcePicker";
 import { SHEET_CHART_TYPES, VIZ_ROW_LIMIT, chartEditorFields, emptyVizParams, isSheetChartType } from "./vizTabs";
+import { inRowOrder } from "./rangeChart";
 
 /** The columns and metrics the editor offers, as `chartEditorFields` builds them. */
 export type ChartEditorFields = ReturnType<typeof chartEditorFields>;
@@ -66,9 +67,8 @@ export function ChartEditor({ viz, tabs, fields, answer, canWrite, onChange, onS
     const spec = descriptor.buildSpec(nextConfig, {
       filters: [], rowLimit: VIZ_ROW_LIMIT, temporalUnits: old.spec?.temporal_units ?? {}, orderby: old.spec?.orderby ?? [],
     });
-    write({
-      params: { version: 2, spec: { ...spec, filters: [] }, settings: { ...(old.settings ?? {}), ...descriptor.toSettings(nextConfig) } },
-    });
+    if (viz === undefined) return;
+    onChange(inRowOrder({ ...viz, params: { version: 2, spec: { ...spec, filters: [] }, settings: { ...(old.settings ?? {}), ...descriptor.toSettings(nextConfig) } } }));
   };
 
   const onPickType = (next: VizType) => {

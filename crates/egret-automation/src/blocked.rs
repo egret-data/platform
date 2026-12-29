@@ -16,18 +16,14 @@ use uuid::Uuid;
 /// `dashboard`.
 pub type Objects = Vec<(&'static str, Uuid)>;
 
-/// The first dataset behind `objects` that is Blocked for `owner`, if any. A dashboard counts
-/// through its chart cards. An object that no longer exists is skipped: its absence is reported
-/// by the existence checks, not here.
-pub async fn blocked_dataset(
-    db: &Db,
-    pdp: &dyn egret_core::authz::Pdp,
+/// The datasets behind `objects`. A dashboard counts through its chart cards. An object that no
+/// longer exists is skipped: its absence is reported by the existence checks, not here.
+async fn datasets_behind(
     charts: &ChartRepo,
     dashboards: &DashboardRepo,
     workspace_id: Uuid,
-    owner: Uuid,
     objects: &[(&str, Uuid)],
-) -> Result<Option<Uuid>, String> {
+) -> Result<Vec<Uuid>, String> {
     let mut chart_ids: Vec<Uuid> = Vec::new();
     for (kind, id) in objects {
         match *kind {
@@ -48,7 +44,7 @@ pub async fn blocked_dataset(
             }
         }
     }
-    let mut seen = std::collections::HashSet::new();
+    let mut datasets: Vec<Uuid> = Vec::new();
     for chart_id in chart_ids {
         let Some(chart) = charts
             .get(chart_id, workspace_id)
@@ -57,20 +53,29 @@ pub async fn blocked_dataset(
         else {
             continue;
         };
-        if !seen.insert(chart.dataset_id) {
-            continue;
+        if !datasets.contains(&chart.dataset_id) {
+            datasets.push(chart.dataset_id);
         }
-        if egret_bi::blocked::dataset_blocked_for_user(
-            db,
-            pdp,
-            workspace_id,
-            owner,
-            chart.dataset_id,
-        )
-        .await
-        .map_err(|e| e.to_string())?
+    }
+    Ok(datasets)
+}
+
+/// The first dataset behind `objects` that is Blocked for `owner`, if any.
+pub async fn blocked_dataset(
+    db: &Db,
+    pdp: &dyn egret_core::authz::Pdp,
+    charts: &ChartRepo,
+    dashboards: &DashboardRepo,
+    workspace_id: Uuid,
+    owner: Uuid,
+    objects: &[(&str, Uuid)],
+) -> Result<Option<Uuid>, String> {
+    for dataset_id in datasets_behind(charts, dashboards, workspace_id, objects).await? {
+        if egret_bi::blocked::dataset_blocked_for_user(db, pdp, workspace_id, owner, dataset_id)
+            .await
+            .map_err(|e| e.to_string())?
         {
-            return Ok(Some(chart.dataset_id));
+            return Ok(Some(dataset_id));
         }
     }
     Ok(None)

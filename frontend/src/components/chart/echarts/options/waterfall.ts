@@ -54,6 +54,8 @@ export interface WaterfallBuildConfig {
    * `funnel.stepOrder` to be ranked by.
    */
   preserveCategoryOrder?: boolean;
+  /** As `CartesianBuildConfig.keepRowOrder`. */
+  keepRowOrder?: boolean;
   /**
    * The truncation unit the x column was BUCKETED by, from `params.spec.temporal_units` —
    * `CartesianBuildConfig.xAxisUnit` is the same field fed from the same place, and `ChartRenderer`
@@ -173,7 +175,7 @@ export function buildWaterfallOption(
       const at = byStep.get(r[xi]);
       if (at) at.push(r); else byStep.set(r[xi], [r]);
     }
-    const ordered = sortCategories([...byStep.keys()], xType, cfg.preserveCategoryOrder)
+    const ordered = sortCategories([...byStep.keys()], xType, cfg.preserveCategoryOrder, cfg.keepRowOrder)
       .flatMap((k) => byStep.get(k) ?? []);
     let running = 0;
     for (const r of ordered) {

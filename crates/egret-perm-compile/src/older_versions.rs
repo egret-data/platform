@@ -205,6 +205,37 @@ fn named_fields(schema: &Value) -> Vec<Field> {
     out
 }
 
+/// Whether the children of `root` and its descendants keep the same relative
+/// order in `now` as in `kept` (a field added at the end leaves them in place;
+/// one added before, dropped or reordered changes a positional read).
+fn order_under_kept_is_same(kept: &[Field], now: &[Field], root: &[String]) -> bool {
+    for parent in kept.iter().filter(|f| f.path.starts_with(root)) {
+        let kept_children: Vec<&Field> = kept
+            .iter()
+            .filter(|c| c.path.len() == parent.path.len() + 1 && c.path.starts_with(&parent.path))
+            .collect();
+        if kept_children.is_empty() {
+            continue;
+        }
+        let now_children: Vec<&Field> = now
+            .iter()
+            .filter(|c| c.path.len() == parent.path.len() + 1 && c.path.starts_with(&parent.path))
+            .collect();
+        for (pos, child) in kept_children.iter().enumerate() {
+            let Some(now_pos) = now_children
+                .iter()
+                .position(|n| n.id == child.id && n.folded() == child.folded())
+            else {
+                return false;
+            };
+            if now_pos != pos {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 impl History {
     /// The names, other than `column`, that kept snapshots have for the column
     /// called `column`: today's, or when there is none the one that last was.
@@ -259,6 +290,7 @@ impl History {
                     .iter()
                     .filter(|i| i.path.starts_with(&f.path))
                     .all(now);
+                let order_same = order_under_kept_is_same(fields, &self.now, &f.path);
                 let renamed_to = self
                     .now
                     .iter()
@@ -271,6 +303,7 @@ impl History {
                     snapshots: 0,
                     newest: *newest,
                     same: true,
+                    order_same: true,
                     renamed_to: None,
                 });
                 // Two fields that fold equal are one name in one version.
@@ -285,6 +318,7 @@ impl History {
                     o.renamed_to = renamed_to;
                 }
                 o.same &= same;
+                o.order_same &= order_same;
                 o.itself &= now(f);
                 o.fields.push(f.id);
             }
@@ -302,6 +336,8 @@ struct Older {
     snapshots: i64,
     newest: i64,
     same: bool,
+    /// As `same`, for the order of the fields inside it.
+    order_same: bool,
     renamed_to: Option<String>,
 }
 
@@ -359,7 +395,15 @@ async fn histories(
 }
 
 /// Asked with a name, and whether it is the same column or field today.
-type Wants<'a> = Box<dyn Fn(&str, bool) -> bool + Send + Sync + 'a>;
+type ColumnWants<'a> = Box<dyn Fn(&str, bool) -> bool + Send + Sync + 'a>;
+
+/// What a query over a table looks for: a restricted column's names, or the
+/// names an expression reads with their syntax (a dotted prefix, a positional
+/// access, or a whole name).
+enum Wants<'a> {
+    Column(ColumnWants<'a>),
+    Expression(&'a ExpressionUses),
+}
 
 /// One table to look at, and which names to report: a column by its name, or a
 /// field at any depth by its own.
@@ -376,9 +420,14 @@ impl Asked<'_> {
             return false;
         };
         match self.reason {
-            OlderVersionReason::Restricted => o.path.len() == 1 && (self.wants)(name, o.same),
+            OlderVersionReason::Restricted => {
+                o.path.len() == 1
+                    && matches!(&self.wants, Wants::Column(wants) if (wants)(name, o.same))
+            }
             // An expression that reads a field inside a column names that field.
-            OlderVersionReason::NamedInExpression => (self.wants)(name, o.itself),
+            OlderVersionReason::NamedInExpression => {
+                matches!(&self.wants, Wants::Expression(uses) if uses.reports(name, o))
+            }
         }
     }
 }
@@ -510,7 +559,7 @@ async fn scope_in(
             Asked {
                 catalog: catalog.clone(),
                 key,
-                wants: Box::new(wants),
+                wants: Wants::Column(Box::new(wants)),
                 reason: OlderVersionReason::Restricted,
             }
         })
@@ -562,50 +611,148 @@ async fn tag_in(conn: &mut sqlx::PgConnection, key: &str) -> Result<OlderVersion
                 schema,
                 table,
             },
-            wants: Box::new(move |name, _| columns.contains(&fold(name))),
+            wants: Wants::Column(Box::new(move |name, _| columns.contains(&fold(name)))),
             reason: OlderVersionReason::Restricted,
         })
         .collect();
     Ok(OlderVersions::of(listed(conn, &asked).await?, checked))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpressionCheckStatus {
+    Checked,
+    /// The catalog, or one the tag reaches, is not one egret holds.
+    CatalogNotHeld,
+    /// A read of the kept schemas failed; the caller must show "not checked".
+    ReadFailed,
+}
+
+/// What the check of a rule's expression found, and whether it could look.
+#[derive(Debug, Clone)]
+pub struct ExpressionCheck {
+    pub status: ExpressionCheckStatus,
+    pub columns: Vec<OlderVersionColumn>,
+}
+
+impl ExpressionCheck {
+    pub fn checked(&self) -> bool {
+        self.status == ExpressionCheckStatus::Checked
+    }
+}
+
 async fn expression_in(
     conn: &mut sqlx::PgConnection,
     scope: &Scope,
     expr: &str,
-) -> Result<OlderVersions, CompileError> {
+) -> Result<(Vec<OlderVersionColumn>, ExpressionCheckStatus), CompileError> {
     let Some((catalog, keys)) = tables_of(conn, scope).await? else {
-        return Ok(OlderVersions::unknown());
+        return Ok((Vec::new(), ExpressionCheckStatus::CatalogNotHeld));
     };
-    let words = words(expr);
+    let uses = expression_uses(expr);
     let asked: Vec<Asked<'_>> = keys
         .into_iter()
-        .map(|key| {
-            let words = &words;
-            Asked {
-                catalog: catalog.clone(),
-                key,
-                wants: Box::new(move |name, same| !same && words.contains(&fold(name))),
-                reason: OlderVersionReason::NamedInExpression,
-            }
+        .map(|key| Asked {
+            catalog: catalog.clone(),
+            key,
+            wants: Wants::Expression(&uses),
+            reason: OlderVersionReason::NamedInExpression,
         })
         .collect();
-    Ok(OlderVersions::of(listed(conn, &asked).await?, true))
+    Ok((listed(conn, &asked).await?, ExpressionCheckStatus::Checked))
 }
 
-/// The identifiers a SQL expression may name, folded: every word, and every
-/// double-quoted or backquoted name. Words of a string literal are among them,
-/// which can only warn once too often.
-fn words(expr: &str) -> Vec<String> {
-    let mut out: Vec<String> = expr
-        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
-        .filter(|w| !w.is_empty())
-        .map(fold)
-        .collect();
-    for quote in ['"', '`'] {
-        out.extend(expr.split(quote).skip(1).step_by(2).map(fold));
+/// The tables a tag rule reaches, with the same expression check. A tag
+/// assigned in a warehouse egret does not hold makes the answer not checked.
+async fn expression_in_tag(
+    conn: &mut sqlx::PgConnection,
+    key: &str,
+    expr: &str,
+) -> Result<(Vec<OlderVersionColumn>, ExpressionCheckStatus), CompileError> {
+    type Row = (Uuid, String, String, String, bool);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT a.warehouse_id, COALESCE(c.name, w.name), a.schema_name, a.table_name, \
+                w.lakekeeper_warehouse_id IS NOT NULL \
+           FROM catalog_tag_assignments a JOIN tags t ON t.id = a.tag_id \
+           JOIN catalog.warehouses w ON w.id = a.warehouse_id \
+           LEFT JOIN registry.catalogs c ON c.warehouse_id = a.warehouse_id \
+          WHERE t.key = $1 \
+          ORDER BY 1, 2, 3, 4",
+    )
+    .bind(key)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(CompileError::from_db)?;
+    let checked = rows.iter().all(|r| r.4);
+    let mut tables: BTreeMap<(Uuid, String, String, String), (String, String)> = BTreeMap::new();
+    for (warehouse_id, catalog, schema, table, held) in rows {
+        if held {
+            let key = (warehouse_id, catalog.clone(), fold(&schema), fold(&table));
+            tables.entry(key).or_insert((schema, table));
+        }
     }
-    out
+    let uses = expression_uses(expr);
+    let asked: Vec<Asked<'_>> = tables
+        .into_iter()
+        .map(|((warehouse_id, catalog, _, _), (schema, table))| Asked {
+            catalog,
+            key: TableKey {
+                warehouse_id,
+                schema,
+                table,
+            },
+            wants: Wants::Expression(&uses),
+            reason: OlderVersionReason::NamedInExpression,
+        })
+        .collect();
+    let columns = listed(conn, &asked).await?;
+    Ok((
+        columns,
+        if checked {
+            ExpressionCheckStatus::Checked
+        } else {
+            ExpressionCheckStatus::CatalogNotHeld
+        },
+    ))
+}
+
+/// The columns a rule's expression names that are others in kept versions, and
+/// whether every table it reaches could be read.
+pub async fn expression_columns_via(
+    conn: &mut sqlx::PgConnection,
+    rule: &Rule,
+) -> Result<ExpressionCheck, CompileError> {
+    let expr = match &rule.kind {
+        RuleKind::RowFilter { filter_expr } => filter_expr,
+        RuleKind::Mask {
+            value_expr: Some(expr),
+            ..
+        } => expr,
+        RuleKind::Mask { .. } => {
+            return Ok(ExpressionCheck {
+                status: ExpressionCheckStatus::Checked,
+                columns: Vec::new(),
+            });
+        }
+    };
+    let mut sp = conn.begin().await.map_err(CompileError::from_db)?;
+    let outcome = match &rule.selector {
+        Selector::Path(scope) => expression_in(&mut sp, scope, expr).await,
+        Selector::Tag { key } => expression_in_tag(&mut sp, key, expr).await,
+    };
+    match outcome {
+        Ok((columns, status)) => {
+            sp.commit().await.map_err(CompileError::from_db)?;
+            Ok(ExpressionCheck { status, columns })
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "could not read which older versions a rule expression names");
+            sp.rollback().await.map_err(CompileError::from_db)?;
+            Ok(ExpressionCheck {
+                status: ExpressionCheckStatus::ReadFailed,
+                columns: Vec::new(),
+            })
+        }
+    }
 }
 
 /// What a stored rule covers in older versions (nothing for a row filter: it
@@ -639,29 +786,241 @@ pub async fn of_replaced_rule_via(
     }
 }
 
-/// The columns and fields a rule's own expression names (a row filter, a
-/// custom mask) that are others in older versions: there it would decide by
-/// other values than it does today. A name the versions do not have is not
-/// listed: the engine refuses the read. Path rules only.
+/// What a rule's own expression names (a row filter, a custom mask) that is
+/// another field in older versions. A name the versions do not have is not
+/// listed: the engine refuses the read.
 pub async fn of_expression_via(
     conn: &mut sqlx::PgConnection,
     rule: &Rule,
 ) -> Result<OlderVersions, CompileError> {
-    let expr = match &rule.kind {
-        RuleKind::RowFilter { filter_expr } => filter_expr,
-        RuleKind::Mask {
-            value_expr: Some(expr),
-            ..
-        } => expr,
-        RuleKind::Mask { .. } => return Ok(OlderVersions::nothing()),
+    let check = expression_columns_via(conn, rule).await?;
+    let checked = check.checked();
+    Ok(OlderVersions::of(check.columns, checked))
+}
+
+/// How an identifier in an expression is used: a dotted prefix
+/// (`s` in `s.a`), a positional access (`s[1]`), or a whole name (`s`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Suffix {
+    Prefix,
+    Positional,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct NameUse {
+    prefix: bool,
+    other: bool,
+    positional: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ExpressionUses {
+    names: BTreeMap<String, NameUse>,
+    /// A `U&"..."` identifier that could not be decoded; conservatively every
+    /// changed older name counts.
+    unreadable_escape: bool,
+}
+
+impl ExpressionUses {
+    fn add(&mut self, name: &str, suffix: Suffix) {
+        let folded = fold(name);
+        if folded.is_empty() {
+            return;
+        }
+        let u = self.names.entry(folded).or_default();
+        match suffix {
+            Suffix::Prefix => u.prefix = true,
+            Suffix::Positional => u.positional = true,
+            Suffix::Other => u.other = true,
+        }
+    }
+
+    fn reports(&self, name: &str, o: &Older) -> bool {
+        if self.unreadable_escape {
+            return !o.same || !o.order_same;
+        }
+        let Some(u) = self.names.get(&fold(name)) else {
+            return false;
+        };
+        if u.positional {
+            !o.same || !o.order_same
+        } else if u.other {
+            !o.same
+        } else if u.prefix {
+            !o.itself
+        } else {
+            false
+        }
+    }
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
+fn suffix_after(expr: &str, idx: usize) -> Suffix {
+    let mut rest = expr[idx..]
+        .char_indices()
+        .filter(|(_, c)| !c.is_whitespace())
+        .map(|(_, c)| c);
+    match rest.next() {
+        Some('.') => match rest.next() {
+            Some('*') | None => Suffix::Other,
+            Some(_) => Suffix::Prefix,
+        },
+        Some('[') => Suffix::Positional,
+        _ => Suffix::Other,
+    }
+}
+
+/// Decode one `\XXXX`, `\+XXXXXX`, `\\` or `\"` escape of a `U&"..."` name.
+fn unescape_unicode_at(chars: &[(usize, char)], slash: usize, out: &mut String) -> Option<usize> {
+    let next = slash.checked_add(1)?;
+    if next >= chars.len() {
+        return None;
+    }
+    let (_, c) = chars[next];
+    let hex = |start: usize, n: usize| -> Option<char> {
+        if start + n > chars.len() {
+            return None;
+        }
+        let mut s = String::with_capacity(n);
+        for k in 0..n {
+            let h = chars[start + k].1;
+            if !h.is_ascii_hexdigit() {
+                return None;
+            }
+            s.push(h);
+        }
+        char::from_u32(u32::from_str_radix(&s, 16).ok()?)
     };
-    let Selector::Path(scope) = &rule.selector else {
-        return Ok(OlderVersions::nothing());
-    };
-    Ok(asked_safely!(conn, |sp| expression_in(
-        &mut sp, scope, expr
-    )
-    .await))
+    if c == '\\' {
+        out.push('\\');
+        Some(next + 1)
+    } else if c == '"' {
+        out.push('"');
+        Some(next + 1)
+    } else if c == '+' {
+        out.push(hex(next + 1, 6)?);
+        Some(next + 7)
+    } else {
+        out.push(hex(next, 4)?);
+        Some(next + 4)
+    }
+}
+
+/// The identifiers a SQL expression may name, folded, with how each is used.
+/// Every plain word and every quoted, backquoted or `U&"..."` name is read;
+/// words of a string literal are among them, which can only warn once too
+/// often. Escaped identifiers are decoded before they are compared.
+fn expression_uses(expr: &str) -> ExpressionUses {
+    let chars: Vec<(usize, char)> = expr.char_indices().collect();
+    let mut uses = ExpressionUses::default();
+    let mut i = 0;
+    while i < chars.len() {
+        let (start, ch) = chars[i];
+        if is_word_char(ch) {
+            let mut j = i + 1;
+            while j < chars.len() && is_word_char(chars[j].1) {
+                j += 1;
+            }
+            let end = if j < chars.len() {
+                chars[j].0
+            } else {
+                expr.len()
+            };
+            uses.add(&expr[start..end], suffix_after(expr, end));
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+
+    let mut i = 0;
+    while i < chars.len() {
+        let (_, ch) = chars[i];
+        let escaped = (ch == 'U' || ch == 'u')
+            && i + 2 < chars.len()
+            && chars[i + 1].1 == '&'
+            && chars[i + 2].1 == '"';
+        if escaped {
+            let mut j = i + 3;
+            let mut decoded = String::new();
+            let mut closed = None;
+            let mut bad = false;
+            while j < chars.len() {
+                let (byte, c) = chars[j];
+                if c == '\\' {
+                    match unescape_unicode_at(&chars, j, &mut decoded) {
+                        Some(next) => {
+                            j = next;
+                            continue;
+                        }
+                        None => {
+                            bad = true;
+                            break;
+                        }
+                    }
+                }
+                if c == '"' {
+                    if j + 1 < chars.len() && chars[j + 1].1 == '"' {
+                        decoded.push('"');
+                        j += 2;
+                        continue;
+                    }
+                    closed = Some((decoded.clone(), byte + c.len_utf8()));
+                    break;
+                }
+                decoded.push(c);
+                j += 1;
+            }
+            if let Some((name, end)) = closed {
+                uses.add(&name, suffix_after(expr, end));
+                i = j + 1;
+                continue;
+            }
+            uses.unreadable_escape = true;
+            if bad {
+                i += 2;
+                continue;
+            }
+            break;
+        }
+        if ch == '"' || ch == '`' {
+            let quote = ch;
+            let mut j = i + 1;
+            let mut content = String::new();
+            let mut closed = None;
+            while j < chars.len() {
+                let (byte, c) = chars[j];
+                if c == quote {
+                    if j + 1 < chars.len() && chars[j + 1].1 == quote {
+                        content.push(quote);
+                        j += 2;
+                        continue;
+                    }
+                    closed = Some((content.clone(), byte + c.len_utf8()));
+                    break;
+                }
+                content.push(c);
+                j += 1;
+            }
+            if let Some((name, end)) = closed {
+                uses.add(&name, suffix_after(expr, end));
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    uses
+}
+
+/// The identifiers a SQL expression may name, folded.
+#[cfg(test)]
+fn words(expr: &str) -> Vec<String> {
+    expression_uses(expr).names.into_keys().collect()
 }
 
 /// A rule write: what it stops covering, and what its expression misreads.
@@ -716,7 +1075,7 @@ pub async fn of_columns_via(
                     schema: schema.to_string(),
                     table: table.to_string(),
                 },
-                wants: Box::new(|name, _| columns.contains(&fold(name))),
+                wants: Wants::Column(Box::new(|name, _| columns.contains(&fold(name)))),
                 reason: OlderVersionReason::Restricted,
             }];
             Ok::<_, CompileError>(OlderVersions::of(listed(&mut sp, &asked).await?, true))
@@ -958,6 +1317,10 @@ pub struct OlderName {
     /// The grant or rule on that name: the one changed, or left there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<Uuid>,
+    /// Said on `kept`: a column of today's table has this name, so what stays
+    /// on it restricts that column. Absent when no column does.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub column_in_use: bool,
 }
 
 impl OlderName {
@@ -967,6 +1330,7 @@ impl OlderName {
             column: column.into(),
             outcome,
             id: None,
+            column_in_use: false,
         }
     }
 }
@@ -1264,6 +1628,7 @@ pub async fn follow_change_via(
                     column: older,
                     outcome: OlderNameOutcome::Updated,
                     id: Some(row_id(copy)),
+                    column_in_use: false,
                 });
                 updates.push(CopyUpdate {
                     before: copy.clone(),
@@ -1283,6 +1648,7 @@ pub async fn follow_change_via(
                 OlderNameOutcome::Differs
             },
             id: copy.or_else(|| there.first()).map(row_id),
+            column_in_use: false,
         });
     }
     Ok((out, updates))
@@ -1318,6 +1684,7 @@ pub async fn left_on_older_names_via(
                     column: older.clone(),
                     outcome: OlderNameOutcome::Kept,
                     id: Some(row_id(&r)),
+                    column_in_use: in_use,
                 });
             }
         }

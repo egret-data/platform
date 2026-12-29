@@ -2410,3 +2410,30 @@ describe("ChartRenderer box plot Row limit notice (KI-048)", () => {
 });
 
 });
+
+describe("ChartRenderer — a chart over typed cells keeps the order of the rows", () => {
+  const columns = [{ name: "Month", type: "varchar" }, { name: "sum:Total", type: "double" }];
+  const rows = [["January", 1], ["February", 2], ["March", 3], ["April", 4]];
+  const months = (vizType: VizType, settings: Record<string, unknown>, data: unknown[][] = rows, type = "varchar") => {
+    mockLastOption = undefined;
+    const params = { version: 2, spec: { dimensions: ["Month"], metrics: ["sum:Total"], columns: [], filters: [], orderby: [], row_limit: 100 }, settings: { "cartesian.xAxis": "Month", "cartesian.yMetrics": ["sum:Total"], "waterfall.xAxis": "Month", "waterfall.metric": "sum:Total", ...settings } };
+    render(<ChartRenderer vizType={vizType} params={params as unknown as ChartParams} columns={[{ name: "Month", type }, columns[1]!]} rows={data} />);
+    const made = mockLastOption as unknown;
+    const option = typeof made === "function" ? (made as (size: { width: number; height: number }) => unknown)({ width: 600, height: 400 }) : made;
+    const axis = (option as { xAxis: { data?: string[] } | { data?: string[] }[] }).xAxis;
+    return (Array.isArray(axis) ? axis[0] : axis)?.data?.slice(0, 4);
+  };
+
+  it.each(["bar", "line", "waterfall"] as const)("%s", (vizType) => {
+    expect(months(vizType, { "sheet.keep_row_order": true })).toEqual(["January", "February", "March", "April"]);
+  });
+
+  it.each(["bar", "waterfall"] as const)("%s: numbers stay where they are too", (vizType) => {
+    const years = [[2026, 1], [2024, 2], [2025, 3]];
+    expect(months(vizType, { "sheet.keep_row_order": true }, years, "double")?.slice(0, 3).map(String)).toEqual(["2026", "2024", "2025"]);
+  });
+
+  it("without the mark an unsorted chart is in name order, as before", () => {
+    expect(months("bar", {})).toEqual(["April", "February", "January", "March"]);
+  });
+});

@@ -33,6 +33,8 @@ function menuEntries(list: readonly ShellAction[]): Entry[] {
 interface MenuBarProps {
   actions: readonly ShellAction[];
   ctx: ShellContext;
+  /** Presence of other people, after the menus (outside the menubar role so it stays one roving tab stop). */
+  trailing?: ReactNode;
 }
 
 /**
@@ -41,7 +43,7 @@ interface MenuBarProps {
  * Alt+Shift+letter (Mac Ctrl+Option+letter) opens a menu from anywhere but a text field, a dialog or another menu; Esc then gives focus back to
  * where the key was pressed, the same grid cell. Typing a letter in an open menu moves to the matching item.
  */
-export function MenuBar({ actions, ctx }: MenuBarProps) {
+export function MenuBar({ actions, ctx, trailing }: MenuBarProps) {
   const [open, setOpen] = useState<MenuName | null>(null);
   const [rover, setRover] = useState<MenuName>(MENU_ORDER[0]!);
   const triggers = useRef(new Map<MenuName, HTMLButtonElement>());
@@ -161,6 +163,7 @@ export function MenuBar({ actions, ctx }: MenuBarProps) {
     });
 
   return (
+    <div className="flex flex-wrap items-center gap-0.5">
     <div role="menubar" tabIndex={-1} aria-label="Workbook menu" className="flex items-center gap-0.5" onKeyDown={onKeyDown}>
       {MENU_ORDER.map(name => (
         <DropdownMenu
@@ -221,6 +224,12 @@ export function MenuBar({ actions, ctx }: MenuBarProps) {
           </DropdownMenuContent>
         </DropdownMenu>
       ))}
+    </div>
+    {trailing !== undefined && (
+      <div data-name="menubar-trailing" className="ml-1 flex shrink-0 items-center">
+        {trailing}
+      </div>
+    )}
     </div>
   );
 }

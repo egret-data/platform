@@ -549,6 +549,26 @@ async fn check_folder(st: &AppsApiState, ctx: &WorkspaceContext, fid: Uuid) -> A
     }
 }
 
+async fn require_folder_write(
+    st: &AppsApiState,
+    ctx: &WorkspaceContext,
+    fid: Uuid,
+) -> AppsResult<()> {
+    require_object(
+        &*st.pdp,
+        ctx,
+        APP_WRITE,
+        ObjectRef {
+            kind: "folder".into(),
+            id: fid,
+            folder_id: None,
+            workspace_id: ctx.workspace_id,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
 /// Re-read the app after a change (it was resolved in this workspace already).
 async fn detail(st: &AppsApiState, ctx: &WorkspaceContext, id: Uuid) -> AppsResult<AppDetail> {
     let row = st
@@ -742,6 +762,7 @@ async fn create(
     }
     if let Some(fid) = b.folder_id {
         check_folder(&st, &ctx, fid).await?;
+        require_folder_write(&st, &ctx, fid).await?;
     }
     if let Some(database) = b.database.as_deref() {
         let exists: bool = sqlx::query_scalar(
@@ -989,6 +1010,7 @@ async fn set_folder(
     refuse_if_trashed(&row)?;
     if let Some(fid) = b.folder_id {
         check_folder(&st, &ctx, fid).await?;
+        require_folder_write(&st, &ctx, fid).await?;
     }
     st.store
         .set_folder(ctx.workspace_id, id, b.folder_id)

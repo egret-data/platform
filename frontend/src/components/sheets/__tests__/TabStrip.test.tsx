@@ -79,6 +79,29 @@ describe("TabStrip", () => {
     expect(onRename).not.toHaveBeenCalled();
   });
 
+  it("marks a tab somebody else is on with a dot and a name as text, never colour alone", () => {
+    setup({ presenceDots: new Map([["t2", { names: ["Lan"], color: 4 }]]) });
+    expect(screen.getByRole("tab", { name: "Orders" }).querySelector('[data-name="tab-presence"]')).toBeNull();
+    const customers = screen.getByRole("tab", { name: /Customers/ });
+    expect(customers).toHaveAccessibleName("Customers — Lan is on this sheet");
+    expect(customers).toHaveAttribute("title", "Customers — Lan is on this sheet");
+    const wrap = customers.querySelector<HTMLElement>('[data-name="tab-presence"]')!;
+    expect(within(wrap).getByText("Lan is on this sheet")).toHaveClass("sr-only");
+    const dot = wrap.querySelector<HTMLElement>("span[aria-hidden='true']")!;
+    expect(dot.style.backgroundColor).toBe("var(--presence-4)");
+  });
+
+  it("names several people on one tab as words, and a name stays text", () => {
+    setup({
+      presenceDots: new Map([
+        ["t1", { names: ["Lan", "Minh"], color: 2 }],
+        ["t2", { names: ['<img src=x onerror="x">'], color: 3 }],
+      ]),
+    });
+    expect(screen.getByRole("tab", { name: /Orders/ })).toHaveAccessibleName("Orders — Lan, Minh are on this sheet");
+    expect(screen.getByRole("tab", { name: /Customers/ }).querySelector("img")).toBeNull();
+  });
+
   it("keeps one tab in the tab order and moves focus between tabs with the arrow keys", async () => {
     const { u, onSelect } = setup();
     const [orders, customers] = screen.getAllByRole("tab");

@@ -724,7 +724,7 @@ impl Ask<'_> {
                 Run::Answered(Arc::new(Answered {
                     pivot: pivot.to_string(),
                     keys: CollapseKeys::new(self.st.signer.key(), self.wb.id, names),
-                    viz,
+                    viz: headed(viz, &self.wb.doc),
                     result: result.0,
                     at,
                     data_as_of: point.or(self.session_as_of).unwrap_or_else(live),
@@ -935,6 +935,51 @@ fn obstacle(
     pivot.map(|(name, f)| over(format!("the pivot \"{name}\""), f))
 }
 
+/// `viz` with its row fields titled by the names the columns of its source have in `doc`, which
+/// the layout heads them with. A title the pivot holds itself stays.
+fn headed(mut viz: SheetViz, doc: &WorkbookDoc) -> SheetViz {
+    let Ok((source, _)) = effective_viz(doc, &viz) else {
+        return viz;
+    };
+    let named = source
+        .calculated
+        .iter()
+        .map(|c| (&c.id, &c.name))
+        .chain(source.columns.iter().filter_map(|c| {
+            let label = c.label.as_ref().filter(|l| !l.trim().is_empty())?;
+            Some((&c.id, label))
+        }))
+        .collect::<HashMap<_, _>>();
+    let settings = &mut viz.params.settings;
+    let rows: Vec<String> = settings
+        .get("pivot.rows")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    let Some(settings) = settings.as_object_mut() else {
+        return viz;
+    };
+    for id in rows {
+        let Some(name) = named.get(&id) else {
+            continue;
+        };
+        let all = settings
+            .entry("column_settings")
+            .or_insert_with(|| serde_json::json!({}));
+        let Some(all) = all.as_object_mut() else {
+            break;
+        };
+        let own = all.entry(id).or_insert_with(|| serde_json::json!({}));
+        if let Some(own) = own.as_object_mut() {
+            own.entry("column_title")
+                .or_insert_with(|| Value::String((*name).clone()));
+        }
+    }
+    viz
+}
+
 impl PreparedPivots {
     /// The run of pivot `id`, whose definition in `doc` is `viz`: what was prepared, unless the
     /// request has changed the pivot or its source since.
@@ -965,7 +1010,7 @@ impl PreparedPivots {
                 Ok(viz) => Run::Answered(Arc::new(Answered {
                     pivot: a.pivot.clone(),
                     keys: a.keys.clone(),
-                    viz,
+                    viz: headed(viz, doc),
                     result: a.result.clone(),
                     at: a.at,
                     data_as_of: a.data_as_of,

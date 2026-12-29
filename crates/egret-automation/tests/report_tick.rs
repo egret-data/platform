@@ -147,6 +147,20 @@ async fn mk_user(db: &Db, tag: &str) -> Uuid {
         .unwrap()
 }
 
+/// A run needs an owner who is still a member of the schedule's workspace.
+async fn add_member(db: &Db, ws: Uuid, user: Uuid) {
+    egret_workspace::members::MemberRepo::new(db.clone())
+        .add(
+            egret_core::WorkspaceId(ws),
+            "user",
+            user,
+            "ws_viewer",
+            egret_core::UserId(user),
+        )
+        .await
+        .unwrap();
+}
+
 fn runner(
     db: &Db,
     query: Arc<dyn QueryRunner>,
@@ -234,6 +248,7 @@ async fn setup(pool: sqlx::PgPool, outcome: RenderOutcome) -> Fx {
         .execute(&db.pool)
         .await
         .unwrap();
+    add_member(&db, ws, owner).await;
 
     let renderer = Arc::new(FakeRenderer {
         outcome,
@@ -351,6 +366,7 @@ async fn setup_csv_chart_report(pool: sqlx::PgPool) -> Fx {
         .execute(&db.pool)
         .await
         .unwrap();
+    add_member(&db, ws, owner).await;
 
     let renderer = Arc::new(FakeRenderer {
         // Never reached — a hard failure here would flip a "the renderer was
@@ -950,4 +966,151 @@ async fn a_report_email_plain_text_carries_the_notes_around_the_result(pool: sql
 #[test]
 fn database_url_is_exported_rather_than_read_from_dotenv() {
     egret_test_db::assert_database_url_is_exported();
+}
+
+// ── an impersonating connection behind an image report ───────────────────
+
+/// A `png` report on one chart whose connection impersonates, owned by a workspace member.
+/// The renderer reads the chart through the render routes, so the runner has to refuse an owner
+/// it must not impersonate before it renders anything.
+async fn setup_png_report_on_an_impersonating_chart(pool: sqlx::PgPool) -> (Fx, Uuid) {
+    let mut fx = setup_csv_chart_report(pool).await;
+    sqlx::query(
+        "UPDATE query.databases SET delegated = true, options = '{\"impersonate\": true}' \
+         WHERE workspace_id = $1",
+    )
+    .bind(fx.ws)
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE automation.schedules SET report_format = 'png' WHERE id = $1")
+        .bind(fx.schedule)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    let owner: Uuid =
+        sqlx::query_scalar("SELECT user_id FROM automation.schedule_owners WHERE schedule_id = $1")
+            .bind(fx.schedule)
+            .fetch_one(&fx.db.pool)
+            .await
+            .unwrap();
+    let renderer = Arc::new(FakeRenderer {
+        outcome: RenderOutcome::Png(vec![0x89, b'P', b'N', b'G']),
+        seen: Mutex::new(vec![]),
+    });
+    fx.runner.renderer = renderer.clone();
+    fx.renderer = renderer;
+    (fx, owner)
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_impersonating_report_renders_for_a_member(pool: sqlx::PgPool) {
+    let (fx, _owner) = setup_png_report_on_an_impersonating_chart(pool).await;
+    fx.runner.tick_once().await;
+    assert_eq!(fx.renderer.seen.lock().unwrap().len(), 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_impersonating_report_of_a_disabled_owner_is_never_rendered(pool: sqlx::PgPool) {
+    let (fx, owner) = setup_png_report_on_an_impersonating_chart(pool).await;
+    sqlx::query("UPDATE users SET status = 'disabled' WHERE id = $1")
+        .bind(owner)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+
+    fx.runner.tick_once().await;
+
+    assert!(fx.renderer.seen.lock().unwrap().is_empty());
+    let log = run_log(&fx).await;
+    assert_eq!(log[0].0, "error");
+    assert!(
+        log[0]
+            .1
+            .as_deref()
+            .unwrap_or_default()
+            .starts_with(NO_OWNER),
+        "{log:?}"
+    );
+}
+
+/// What the run log already says for a schedule with nobody to run as.
+const NO_OWNER: &str = "schedule has no owner to run as";
+
+async fn owner_of(fx: &Fx) -> Uuid {
+    sqlx::query_scalar("SELECT user_id FROM automation.schedule_owners WHERE schedule_id = $1")
+        .bind(fx.schedule)
+        .fetch_one(&fx.db.pool)
+        .await
+        .unwrap()
+}
+
+async fn set_status(fx: &Fx, user: Uuid, status: &str) {
+    sqlx::query("UPDATE users SET status = $2 WHERE id = $1")
+        .bind(user)
+        .bind(status)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+}
+
+async fn leave_workspace(fx: &Fx, user: Uuid) {
+    sqlx::query("DELETE FROM access_grants WHERE principal_id = $1 AND scope_type = 'workspace'")
+        .bind(user)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_report_of_a_disabled_owner_waits_until_they_are_back(pool: sqlx::PgPool) {
+    let fx = setup(pool, RenderOutcome::Png(vec![0x89, b'P', b'N', b'G'])).await;
+    let owner = owner_of(&fx).await;
+    set_status(&fx, owner, "disabled").await;
+
+    fx.runner.tick_once().await;
+
+    assert!(fx.renderer.seen.lock().unwrap().is_empty());
+    let log = run_log(&fx).await;
+    assert_eq!(log, vec![("error".to_string(), Some(NO_OWNER.to_string()))]);
+    let (_, next) = schedule_state(&fx).await;
+    assert!(next.is_some(), "the schedule stays scheduled");
+
+    set_status(&fx, owner, "active").await;
+    make_due_again(&fx).await;
+    fx.runner.tick_once().await;
+    assert_eq!(fx.renderer.seen.lock().unwrap().len(), 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_report_of_an_owner_who_left_the_workspace_reads_nothing(pool: sqlx::PgPool) {
+    // A plain (non-delegated) connection: the engine would answer anybody.
+    let fx = setup_csv_chart_report(pool).await;
+    leave_workspace(&fx, owner_of(&fx).await).await;
+
+    fx.runner.tick_once().await;
+
+    assert_eq!(*fx.engine_calls.lock().unwrap(), 0);
+    let log = run_log(&fx).await;
+    assert_eq!(log[0], ("error".to_string(), Some(NO_OWNER.to_string())));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_platform_admin_owner_needs_no_membership(pool: sqlx::PgPool) {
+    let fx = setup(pool, RenderOutcome::Png(vec![0x89, b'P', b'N', b'G'])).await;
+    let owner = owner_of(&fx).await;
+    leave_workspace(&fx, owner).await;
+    sqlx::query(
+        "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type) \
+         SELECT 'user', $1, id, 'platform' FROM roles WHERE scope = 'platform' AND name = 'platform_admin'",
+    )
+    .bind(owner)
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+
+    fx.runner.tick_once().await;
+
+    let log = run_log(&fx).await;
+    assert_eq!(fx.renderer.seen.lock().unwrap().len(), 1, "{log:?}");
 }

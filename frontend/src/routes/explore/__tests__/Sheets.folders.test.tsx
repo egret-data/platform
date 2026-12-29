@@ -47,6 +47,7 @@ class FakeServer {
   books: WorkbookSummary[] = [];
   trash: WorkbookSummary[] = [];
   denyMove = new Set<string>();
+  folderDeleteError: unknown = null;
   nextFolder = 1;
   private fakeFolder(id: string, name: string): Folder {
     return { id, name };
@@ -67,6 +68,11 @@ class FakeServer {
       return this.folders.find((f) => f.id === fo[1]) ?? undefined;
     }
     if (fo && method === "DELETE") {
+      if (this.folderDeleteError) {
+        const e = this.folderDeleteError;
+        this.folderDeleteError = null;
+        throw e;
+      }
       this.folders = this.folders.filter((f) => f.id !== fo[1]);
       this.books = this.books.map((w) => (w.folder_id === fo[1] ? { ...w, folder_id: null } : w));
       return { ok: true };
@@ -224,6 +230,18 @@ describe("Sheets folders — create, rename and delete", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Toggle Finance" })).toBeNull());
     expect(screen.getByText("Revenue 2026")).toBeInTheDocument();
     expect(within(screen.getByRole("button", { name: "Toggle Uncategorized" }).closest("tbody")!).getByText("Revenue 2026")).toBeInTheDocument();
+  });
+
+  it("shows the server's sentence when a folder delete is refused", async () => {
+    const refusal = "You need write access to this folder.";
+    h.server!.folderDeleteError = new ApiError(403, refusal);
+    renderPage();
+    await screen.findByText("Revenue 2026");
+    await userEvent.click(screen.getByRole("button", { name: "Folder Finance actions" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    const dlg = within(await screen.findByRole("alertdialog"));
+    await userEvent.click(dlg.getByRole("button", { name: "Delete folder" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(refusal));
   });
 
   it("shows an empty folder as a heading with zero workbooks", async () => {

@@ -66994,7 +66994,7 @@
             }
           },
           "403": {
-            "description": "Missing the entity kind's manage permission",
+            "description": "Missing the entity kind's manage permission, or write access to the folder (`code: folder_write_required`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -67005,6 +67005,16 @@
           },
           "404": {
             "description": "Unknown entity kind, or no such folder in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The folder still has active Blocked grants (`code: folder_has_blocks`); remove them before deleting it",
             "content": {
               "application/json": {
                 "schema": {
@@ -67111,7 +67121,7 @@
             }
           },
           "403": {
-            "description": "Missing the entity kind's manage permission",
+            "description": "Missing the entity kind's manage permission, or write access to the folder (`code: folder_write_required`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -119104,6 +119114,10 @@
             ],
             "format": "uuid",
             "description": "The grant or rule on that name: the one changed, or left there."
+          },
+          "column_in_use": {
+            "type": "boolean",
+            "description": "Said on `kept`: a column of today's table has this name, so what stays\non it restricts that column. Absent when no column does."
           }
         }
       },
@@ -129456,7 +129470,7 @@
             "items": {
               "$ref": "#/components/schemas/OlderName"
             },
-            "description": "The names older versions of the table have for the column that still\ncarry this classification (`kept`), or `unknown`. Absent when none."
+            "description": "The names older versions of the table have for the column that still\ncarry this classification (`kept`, with `column_in_use` when a column has\nthe name today), or `unknown`. Absent when none."
           }
         }
       },
