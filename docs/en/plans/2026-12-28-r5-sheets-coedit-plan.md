@@ -835,6 +835,29 @@ recorded on the server before T1. T7 adds that no log row exists.
 |---|---|---|
 | `copy`, `fill`, `move` against a `move` of `src`: "follows / refused" | A `fill` whose source was moved to another sheet answers 409 `op_rejected` `source_gone`; `copy` and `move` follow the whole block | A `fill` carries one `tab` only: its source is on the target tab, so a whole-block move of `src` to another sheet cannot be followed; refusing is honest about it |
 
+## Changed while building T7
+
+| Was | Is | Why |
+|---|---|---|
+| C5: a write another replica got in front of is tried 3 times | At least 3 times, then while 10 s last (100 tries at most) | With two replicas and 20 writers, 3 tries gave 409 `version_conflict` (`twenty_writers_two_replicas`). A page without `base_rev` is not retried: its conflict is the answer |
+| T7 passes the transform "the names a formula uses" | The names at the writer's base: the head's sheet and table names with the renames of the tail taken back | With the head's names, a row inserted before a rename did not move a formula sent with the old name |
+| `pivot_toggle` with `at`: the group is named by its key on the writer's base | The server keeps no pivot output of an old rev, so no groups are passed: a late toggle by `at` of a pivot that changed since is dropped | Naming the group would need the writer's base result stored or computed again |
+| Order: rebase, then apply | With nothing logged since `base_rev` the transform is not run; ops go through as sent | Nothing to move past |
+| A retry answers `rev` and `inverse` | `workbook_ops.inverse` holds `{version, rows, cols, inverse}`; after 10 minutes, or over 256 KB, a retry answers an empty `inverse` and `rows`/`cols` 0 with `reload: true` | The retry answer needs the other three too |
+| Not said: a batch whose every op is dropped | Nothing is written and `rev` stays; `rows`/`cols` 0, `reload: true`, `dropped` says who | There is no write to log |
+| Not said: `undo: true` on an old `base_rev` | 501 `not_implemented`, nothing written, until T9 | An undo must leave out what others changed since |
+| `extract_review_changed`, `extract_source_gone` from the transform | The existing answers, without the other person's name | The frozen codes have no `details` |
+
+Measured (D-C8): release build, one client, 100 one-cell writes per row, 10 columns with 2 formulas, no tables or rules, the
+machine busy (load 20 to 50). "Rebased" is sent 5 revisions old. Times in ms.
+
+| Filled cells | Commit p50 / p95 | Commit rebased p50 / p95 | Serialize and hash the tab p50 / p95 | Store the tab content p50 / p95 |
+|---|---|---|---|---|
+| 10,000 | 21 / 24 | 18 / 20 | 1.8 / 2.2 | 6.6 / 8.8 |
+| 50,000 | 95 / 104 | 85 / 107 | 13 / 19 | 33 / 37 |
+
+The database load of 20 writers on a large sheet was not measured.
+
 ## Not verified in this plan
 
 - Recalculation was measured without tables, pivots and rules, on one sheet, on a busy machine. T11 measures again with them.
