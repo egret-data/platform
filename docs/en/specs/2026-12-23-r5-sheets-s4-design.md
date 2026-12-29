@@ -120,7 +120,8 @@ shows them).
 > (plan D1, D13); a repair loop keeps it equal to `sheets.refresh_policies`. The cron is evaluated with the A1 rule
 > (D8): a daily or weekly schedule runs **once per local day** — the spring gap day runs once, the repeated autumn
 > hour runs once — and an hourly schedule runs every real hour. A run may start up to **30 minutes late** once after
-> a restart (D6); later firings are skipped to the next time.
+> a restart (D6); later firings are skipped to the next time. A schedule in an archived workspace is not
+> claimed and does not pause; it stays due until the workspace is active again.
 
 ### 4.3 The refresh run (`refresh::run_point`)
 
@@ -146,7 +147,9 @@ flow task has 1 retry after 5 minutes for engine timeouts only.
 > stored as `retry_at`, not slept in the task: a timeout-only attempt 1 returns `RetryAfter(300 s)` with no email;
 > attempt 2 returns `Next` and emails if failed. Any other failure is `Next` and emails. A lost source stays a
 > failure (`source_forbidden`), not a pause. `SheetRefreshPort` gained `ScheduledRun` (firing time and attempt) and
-> `AfterRun` on its result for this.
+> `AfterRun` on its result for this. When a first timeout's retry will not run (skipped as late, or an
+> edit cancels it), the owner gets the failure email the retry held back (`SheetRefreshPort::retry_given_up`,
+> with `SheetRefreshFlowPort::pending_retry` to see a pending retry).
 
 ### 4.4 Reading at a point
 
