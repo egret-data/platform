@@ -100,7 +100,7 @@ import { optionsTable } from "@/components/sheets/objects/optionsAction";
 import { TablePane } from "@/components/sheets/objects/TablePanel";
 import { TableStatus } from "@/components/sheets/objects/TableStatus";
 import { RefreshSection } from "@/components/sheets/refresh/RefreshSection";
-import { StepStores } from "@/components/sheets/doc/stepStore";
+import { StepStore, StepStores } from "@/components/sheets/doc/stepStore";
 import { redoFrom, undoFrom } from "@/components/sheets/doc/docHistory";
 import { useInsertTable } from "@/components/sheets/objects/useInsertTable";
 import type { InsertPlace } from "@/components/sheets/objects/insertTable";
@@ -132,13 +132,15 @@ import { insertTableChoice } from "@/components/sheets/objects/insertChoice";
 import type { EnterRequest } from "@/components/sheets/objects/useEnterTable";
 import { FORMAT_CHOICES } from "@/components/sheets/doc/formatCell";
 import { hostKey } from "@/components/sheets/doc/viewedTab";
-import { useWorkbookEditor, type SaveStatus } from "@/components/sheets/doc/useWorkbookEditor";
+import { useWorkbookEditor, type SaveStatus, type WorkbookEditorCoedit } from "@/components/sheets/doc/useWorkbookEditor";
 import { forgetWorkbook } from "@/components/sheets/collab/forgetWorkbook";
+import { clearUnsent } from "@/components/sheets/collab/unsentStore";
 import { useActiveTab } from "@/components/sheets/collab/useActiveTab";
 import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
 import { PresenceAvatars } from "@/components/sheets/coedit/PresenceAvatars";
 import { usePresenceRoster, usePresenceSender, usePresenceStore, type PresenceEntry } from "@/components/sheets/coedit/presenceStore";
-import { createCoeditBus } from "@/components/sheets/coedit/useCoedit";
+import { createCoeditBus, CoeditRegistry, useCoeditWorkbook } from "@/components/sheets/coedit/useCoedit";
+import { splitOpsByKind } from "@/components/sheets/coedit/docOps";
 import { COEDIT_GATE } from "@/components/sheets/collab/gate";
 import { createCommentsClient, useComments } from "@/components/sheets/collab/comments/useComments";
 import { THREAD_GONE_TEXT, useLinkedThread } from "@/components/sheets/collab/comments/linkedThread";
@@ -169,6 +171,7 @@ import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 
 // The comments pane loads on demand (spec §10): nobody who never opens it downloads it.
 const CommentsPane = lazy(() => import("@/components/sheets/collab/comments/CommentsPane"));
+const CoeditWorkbookBanner = lazy(() => import("@/components/sheets/coedit/CoeditBanner").then(m => ({ default: m.CoeditWorkbookBanner })));
 const ShareDialog = lazy(() => import("@/components/sharing/ShareDialog").then(m => ({ default: m.ShareDialog })));
 
 const STATUS_TEXT: Record<Exclude<SaveStatus, "conflict">, string> = {
@@ -271,7 +274,13 @@ export default function SheetView() {
  */
 function WorkbookClosed({ ws, id, why }: { ws: string; id: string; why: "revoked" | "trashed" }) {
   const queryClient = useQueryClient();
-  useEffect(() => forgetWorkbook(queryClient, ws, id), [queryClient, ws, id]);
+  const { me } = useAuth();
+  const userId = me?.user_id ?? null;
+  useEffect(() => {
+    forgetWorkbook(queryClient, ws, id);
+    // No kept text of this workbook stays in this browser either.
+    if (userId !== null) clearUnsent(userId, id);
+  }, [queryClient, ws, id, userId]);
   return (
     <PageContainer>
       <BackLink ws={ws} />
@@ -386,12 +395,39 @@ function Workbench({
   // The edit lease (spec §4) is built after the editor and the ops, which it needs to save; they reach it through this gate.
   const leaseGate = useGateProxy();
   const sheetOps = useRef<SheetOps | null>(null);
+  const coeditRef = useRef(false);
+  const [coeditSteps] = useState(() => new StepStore());
+  // Document changes made while the open sheet is still loading wait for its queue.
+  const opsWaiting = useRef<((ops: SheetOps) => void)[]>([]);
+  // What the server said about a document change it did not take.
+  const [docRefusal, setDocRefusal] = useState<string | null>(null);
+  const coeditEditor = useMemo<WorkbookEditorCoedit>(
+    () => ({
+      active: () => coeditRef.current,
+      onDocOps: async ops => {
+        setDocRefusal(null);
+        try {
+          let reply: unknown;
+          for (const run of splitOpsByKind(ops)) {
+            const current = sheetOps.current ?? (await new Promise<SheetOps>(resolve => opsWaiting.current.push(resolve)));
+            reply = await current.change(run);
+          }
+          return reply;
+        } catch (error) {
+          setDocRefusal(`That change was not saved. ${errorText(error)}`);
+          throw error;
+        }
+      },
+    }),
+    [],
+  );
   const editor = useWorkbookEditor({
     ws,
     workbook,
     canWrite,
     etag,
     gate: leaseGate.gate,
+    coedit: coeditEditor,
     openTab: linkedObject ?? askedTab,
     onSaved: () => {
       sheetOps.current?.noteSave();
@@ -419,11 +455,14 @@ function Workbench({
   // open goes on it too (spec §9). A change that also goes to another sheet (one added or copied), or one coalesced into the previous (typing a name), stays in
   // the document's own history.
   const [sheetUndo, setSheetUndo] = useState({ canUndo: false, canRedo: false });
+  const [opsReadOnly, setOpsReadOnly] = useState<string | null>(null);
   const applyingDocStep = useRef(false);
   const dataOpen = useRef(false);
   const onOps = useCallback((ops: SheetOps | null) => {
     sheetOps.current = ops;
     setSheetUndo({ canUndo: ops?.canUndo === true, canRedo: ops?.canRedo === true });
+    setOpsReadOnly(ops?.readOnly ?? null);
+    if (ops !== null) for (const resolve of opsWaiting.current.splice(0)) resolve(ops);
   }, []);
   // One Reload for both banners: with a sheet tab open, its ops re-read the workbook through the editor and re-open the session,
   // so the workbook banner and the tab's own banner clear together; with none open, the editor reloads alone.
@@ -444,7 +483,6 @@ function Workbench({
   // Presence of the other browser tabs: off until `useWorkbookLive` hears `EditState.mode = coedit`.
   const presenceStore = usePresenceStore(clientId, me?.user_id ?? null);
   const [editingNow, setEditingNow] = useState(false);
-  const coeditRef = useRef(false);
   const sheetSource = useRef<SheetCellSource | null>(null);
   const onSource = useCallback((source: SheetCellSource | null) => {
     sheetSource.current = source;
@@ -666,6 +704,20 @@ function Workbench({
   });
   // Edited together (`EditState.mode` is coedit): only then do presence ui, cursors and sending exist.
   const coedit = live.state?.mode === "coedit";
+  // The co-edit controllers live above the sheet panes, one per tab for this workbook: switching sheets keeps sending.
+  const coeditRegistry = useMemo(
+    () => (coedit ? new CoeditRegistry({ client: clientId, bus: coeditBus, ws, workbookId: id, user: me?.user_id ?? null }) : null),
+    [coedit, clientId, coeditBus, ws, id, me?.user_id],
+  );
+  useEffect(() => () => coeditRegistry?.dispose(), [coeditRegistry]);
+  const coeditWorkbook = useCoeditWorkbook(coeditRegistry);
+  // Write access taken away while people type: the stream's state says so within 30 s, and every open sheet goes read-only.
+  useEffect(() => {
+    if (coedit && live.state?.can?.edit === false) coeditRegistry?.loseWriteAccess();
+  }, [coedit, live.state?.can?.edit, coeditRegistry]);
+  // Every pane that writes (cells, a table that fills its sheet, a chart's own sheet) goes through the same kind of queue.
+  const coeditMode = coedit ? { enabled: true, client: clientId, bus: coeditBus, registry: coeditRegistry ?? undefined } : undefined;
+  const activeSteps = coedit ? coeditSteps : steps;
   const presenceRoster = usePresenceRoster(coedit ? presenceStore : null);
   const sendPresence = usePresenceSender(ws, id, clientId, coedit);
   useEffect(() => {
@@ -735,8 +787,8 @@ function Workbench({
   const lease = useEditLease({ ws, id, clientId, live: live.state, flushAll, syncTo, isQuiet });
   const bindGate = leaseGate.bind;
   useEffect(() => {
-    bindGate(lease.gate);
-  }, [bindGate, lease.gate]);
+    bindGate(coedit ? COEDIT_GATE : lease.gate);
+  }, [bindGate, coedit, lease.gate]);
   // Control is back (or free) and a save was refused meanwhile: send it now.
   const { flushNow } = editor;
   const regained = lease.canEdit;
@@ -801,7 +853,7 @@ function Workbench({
     undoNow.current = undoAny;
   });
   const redoAny = () => {
-    const next = redoFrom(sheetOps.current === null ? {} : steps.tops, editor.tops());
+    const next = redoFrom(sheetOps.current === null ? {} : activeSteps.tops, editor.tops());
     if (next === "own") void sheetOps.current?.redo();
     else if (next === "doc") editor.redo();
   };
@@ -1254,7 +1306,7 @@ function Workbench({
   };
 
   const status = editor.status;
-  const writable = canWrite && status !== "readonly";
+  const writable = canWrite && status !== "readonly" && opsReadOnly === null && (!coedit || live.state?.can?.edit !== false);
   const maxTabs = useSheetsMaxTabs(ws);
   const exportMaxRows = useSheetsExportMaxRows(ws);
 
@@ -1736,7 +1788,7 @@ function Workbench({
     trashing: trash.isPending,
     tab: tab === undefined ? null : tabKind(tab),
     canUndo: objectEdits.waiting || editor.canUndo || sheetUndo.canUndo,
-    canRedo: (editor.canRedo || sheetUndo.canRedo) && redoFrom(sheetUndo.canRedo || sheetUndo.canUndo ? steps.tops : {}, editorTops) !== null,
+    canRedo: (editor.canRedo || sheetUndo.canRedo) && redoFrom(sheetUndo.canRedo || sheetUndo.canUndo ? activeSteps.tops : {}, editorTops) !== null,
     undo: undoAny,
     redo: redoAny,
     sheetGrid: sheetTab ? sheetGrid : null,
@@ -1975,6 +2027,16 @@ function Workbench({
       {!coedit && <EditControlBar lease={lease} canWrite={canWrite} />}
       {!coedit && <EditRequestBanner requests={lease.requests} answer={lease.answer} />}
       <MergeNotice lines={editor.mergeNotice} dismiss={editor.dismissMergeNotice} />
+      {coedit && (
+        <Suspense fallback={null}>
+          <CoeditWorkbookBanner
+            state={coeditWorkbook}
+            excludeTab={sheetTab ? activeKey : null}
+            tabNames={Object.fromEntries(tabsNow.map(t => [t.key, t.name]))}
+            onDiscard={tabs => coeditRegistry?.discardKept(tabs)}
+          />
+        </Suspense>
+      )}
       {!writable && <p className="mt-1 text-xs text-muted-foreground">View only: you can read this workbook but not change it.</p>}
 
       {tab !== undefined && !sheetTab && !vizTab && (
@@ -2012,9 +2074,9 @@ function Workbench({
         <FilterChips filters={tab?.filters ?? []} titles={titles} onRemove={col => change(t => removeFilter(t, col), true)} canWrite={writable} />
       </div>
 
-      {(tabNotice ?? movedNotice ?? strayProblem) !== null && (
+      {(docRefusal ?? tabNotice ?? movedNotice ?? strayProblem) !== null && (
         <p role="alert" className="mt-2 text-sm text-destructive" data-name="tab-notice">
-          {tabNotice ?? movedNotice ?? strayProblem}
+          {docRefusal ?? tabNotice ?? movedNotice ?? strayProblem}
         </p>
       )}
       <div className="mt-2 flex min-h-[320px] flex-1 gap-0 rounded-md border" data-name="workbook-grid-area"
@@ -2032,7 +2094,8 @@ function Workbench({
         }}
       >
         <div ref={gridArea} data-testid={GRID_TEST_ID} tabIndex={-1} className="relative flex min-w-0 flex-1 flex-col outline-none">
-          {(filled !== null || ownChart !== null) && (
+          {/* Edited together, a tab with no cell grid still needs the queue for document changes. */}
+          {(filled !== null || ownChart !== null || (coedit && !sheetTab)) && (
             <FillTablePane
               key={activeKey}
               ws={ws}
@@ -2045,13 +2108,14 @@ function Workbench({
               reloadWorkbook={editor.reload}
               refreshRev={editor.refreshRev}
               exclusive={editor.exclusive}
-              gate={leaseGate.gate}
+              gate={coedit ? COEDIT_GATE : leaseGate.gate}
+              coedit={coeditMode}
               user={me?.user_id ?? null}
               layoutRev={layoutRevNow}
               onDocStep={onDocStep}
               onOps={onOps}
               onReload={retry}
-              steps={steps}
+              steps={activeSteps}
               tabNames={tabsNow.map(t => t.name)}
               tabKeys={tabsNow.map(t => t.key)}
             />
@@ -2107,7 +2171,7 @@ function Workbench({
               refreshRev={editor.refreshRev}
               exclusive={editor.exclusive}
               gate={coedit ? COEDIT_GATE : leaseGate.gate}
-              coedit={coedit ? { enabled: true, client: clientId, bus: coeditBus } : undefined}
+              coedit={coeditMode}
               onCoeditNotice={setCoeditNotice}
               user={me?.user_id ?? null}
               layoutRev={layoutRevNow}
@@ -2142,7 +2206,7 @@ function Workbench({
               liveTables={liveTables}
               onGoToRow={openGoToRow}
               readAgain={readAgain}
-              steps={steps}
+              steps={activeSteps}
               tabNames={tabsNow.map(t => t.name)}
               tabKeys={tabsNow.map(t => t.key)}
               namedTables={namedTables}
