@@ -11,10 +11,10 @@ import { createReadCells } from "./readCells";
 import { isMovedOn, retryMovedOn, SHEET_MOVED_ON_TEXT } from "./readRetry";
 import type { SheetGridApi } from "../../shell/gridApi";
 import { SheetCellSource, type SelectionStats } from "./SheetCellSource";
-import { SheetTabGrid, type JumpRequest, type SheetTabGridProps } from "./SheetTabGrid";
+import { SheetTabGrid, type JumpRequest, type SheetPresence, type SheetTabGridProps } from "./SheetTabGrid";
 import type { Jump } from "../../shell/nameBoxParse";
 import type { LeaseGate } from "../../collab/gate";
-import type { TableObject as TableObjectDoc } from "../../doc/objects";
+import { footprintOf, type TableObject as TableObjectDoc } from "../../doc/objects";
 import { SheetTables, type SheetTablesProps } from "../../objects/SheetTables";
 import { useMoveTable } from "../../objects/useMoveTable";
 import { useObjectChange } from "../../objects/useObjectChange";
@@ -117,6 +117,8 @@ export interface SheetTabPaneProps {
   charts?: ChartScreen;
   /** Where the panel of the conditional formats goes (G7b F2); null while it is closed. */
   condHost?: HTMLElement | null;
+  /** Other people's cursors (edited together only): the store, this tab's client and the workbook tab key. */
+  presence?: Pick<SheetPresence, "store" | "ownClient" | "tabKey">;
 }
 
 interface Opened {
@@ -225,7 +227,7 @@ function SheetTabSession(props: SheetTabPaneProps) {
   );
 }
 
-function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onObjects, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, objects = NO_OBJECTS, enterTable, onTableEntered, onFillTable, onChangeTable, onTableOptions, liveTables, drill, onChangePivot, onPivotTable, onDeleteTable, onDownloadTable, viewOnly = false, onGoToRow, readAgain, steps, onUndo, onRedo, canExport = false, tabNames, tabKeys, namedTables, namedCharts, onJumpTab, jumpRequest, commentMarks, onAddComment, opened, onReopen, onSwapped, onLost, workbookPivots = false, charts, condHost = null }: SheetTabPaneProps & { opened: Opened; onReopen: () => Promise<void>; onSwapped: () => void; onLost: () => void }) {
+function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onObjects, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, objects = NO_OBJECTS, enterTable, onTableEntered, onFillTable, onChangeTable, onTableOptions, liveTables, drill, onChangePivot, onPivotTable, onDeleteTable, onDownloadTable, viewOnly = false, onGoToRow, readAgain, steps, onUndo, onRedo, canExport = false, tabNames, tabKeys, namedTables, namedCharts, onJumpTab, jumpRequest, commentMarks, onAddComment, opened, onReopen, onSwapped, onLost, workbookPivots = false, charts, condHost = null, presence }: SheetTabPaneProps & { opened: Opened; onReopen: () => Promise<void>; onSwapped: () => void; onLost: () => void }) {
   const session = useRef(opened.session);
   const reopenOps = useRef(onReopen);
   const source = useMemo(
@@ -248,6 +250,20 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     [],
   );
   const sessionNow = useCallback(() => session.current, []);
+  const presenceForGrid = useMemo<SheetPresence | undefined>(() => {
+    if (presence === undefined) return undefined;
+    return {
+      ...presence,
+      objectRange: (id: string) => {
+        const pivot = source.pivotList().find(p => p.id === id);
+        if (pivot !== undefined) return pivot.range;
+        const object = objects.find(o => o.id === id);
+        return object === undefined ? null : footprintOf(object);
+      },
+    };
+    // The painter reads `objectRange` through a stable lookup, so new objects do not remount it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [presence?.store, presence?.ownClient, presence?.tabKey, source, objects]);
   const tabNamesNow = useCallback(() => tabNames ?? [], [tabNames]);
   const tabKeysNow = useCallback(() => tabKeys ?? [], [tabKeys]);
   // The pivots and the ops know of each other: a reply to an edit may ask for a calculation, an expired session for a re-open.
@@ -343,7 +359,7 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
   );
   return (
     <>
-      <SheetTabGrid object={selectedObject} onCells={onCells} opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={heardRange} formats={formats.grid} onStats={onStats} onApi={pivotHost.onApi} onPivotOpen={pivotHost.open} canToggle={!viewOnly} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} namedTables={namedTables} namedCharts={namedCharts} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} onUndo={onUndo} onRedo={onRedo} pivots={pivots} tables={tables} objectLayer={objects.length === 0 ? undefined : (host, bridge) => <SheetTables phone={narrow} rulesOf={formats.rulesOf} onTold={formats.onTold} charts={chartHost.host} canWriteCharts={canWrite && !viewOnly} shownChart={charts?.shown} editedChart={charts?.editing} host={host} bridge={bridge} ws={ws} workbookId={workbookId} objects={objects} headers={opened.headers} mode={mode} canWrite={canWrite} gridlines={gridlines} selectedId={selectedId} onSelect={setSelectedId} places={source.pivotList()} pivots={pivots} onDrop={canWrite && !narrow ? drop : undefined} refusal={refusal} onDismiss={dismiss} tableMenu={extract.tableMenu} enter={enterTable} onEntered={onTableEntered} onChange={onChangeTable} live={liveTables} onGoToRow={onGoToRow} again={readAgain} />} />
+      <SheetTabGrid object={selectedObject} onCells={onCells} opened={opened} ws={ws} workbookId={workbookId} source={source} ops={ops} tab={tab} mode={mode} canWrite={canWrite} functions={functions} check={check} onRange={heardRange} formats={formats.grid} onStats={onStats} onApi={pivotHost.onApi} onPivotOpen={pivotHost.open} canToggle={!viewOnly} gate={gate} onEditing={onEditing} initialCell={initialCell} gridlines={gridlines} zoom={zoom} tabNames={tabNames} namedTables={namedTables} namedCharts={namedCharts} onJumpTab={onJumpTab} jumpRequest={jumpRequest} commentMarks={commentMarks} onAddComment={onAddComment} onUndo={onUndo} onRedo={onRedo} pivots={pivots} tables={tables} presence={presenceForGrid} objectLayer={objects.length === 0 ? undefined : (host, bridge) => <SheetTables phone={narrow} rulesOf={formats.rulesOf} onTold={formats.onTold} charts={chartHost.host} canWriteCharts={canWrite && !viewOnly} shownChart={charts?.shown} editedChart={charts?.editing} host={host} bridge={bridge} ws={ws} workbookId={workbookId} objects={objects} headers={opened.headers} mode={mode} canWrite={canWrite} gridlines={gridlines} selectedId={selectedId} onSelect={setSelectedId} places={source.pivotList()} pivots={pivots} onDrop={canWrite && !narrow ? drop : undefined} refusal={refusal} onDismiss={dismiss} tableMenu={extract.tableMenu} enter={enterTable} onEntered={onTableEntered} onChange={onChangeTable} live={liveTables} onGoToRow={onGoToRow} again={readAgain} />} />
       {extract.dialog}
       {moveTable.dialog}
       {chartHost.dialog}

@@ -1,5 +1,5 @@
 import { CompactSelection, DataEditor, GridCellKind, type DataEditorRef, type GridCell, type GridSelection, type Item, type Rectangle } from "@glide-grid";
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { expandSelection, mergeDropsValue, ownerOf, step, type MergeIndex } from "./merges";
 import { useSheetClipboard } from "../clipboard/useSheetClipboard";
@@ -42,6 +42,20 @@ import { editsPivot, PIVOT_READ_ONLY } from "../../objects/pivot/pivotGuard";
 import { OPENING_ROWS } from "../../objects/pivot/usePivotHost";
 import { PivotStatus } from "../../objects/pivot/PivotBadge";
 import type { PivotCells } from "../../objects/pivot/usePivotCells";
+import { mountPresencePaint, type PresenceGeometry, type PresencePaintHandle } from "../../coedit/presencePaint";
+import type { PresenceStore } from "../../coedit/presenceStore";
+import { useHostScroller } from "../../objects/useHostScroll";
+
+/** Other people's cursors and object outlines on this sheet (edited together only). */
+export interface SheetPresence {
+  store: PresenceStore;
+  /** This browser tab's client id (its own presence is never drawn). */
+  ownClient: string;
+  /** The tab key presence events carry (the workbook's active key, not the tab's display name). */
+  tabKey: string;
+  /** The cells a table or pivot an `object` event names covers. */
+  objectRange: (id: string) => CellRange | null;
+}
 
 const HEADER_HEIGHT = 24;
 const MARKER_WIDTH = 46;
@@ -128,6 +142,8 @@ export interface SheetTabGridProps {
   formats?: { layers: FormatLayers | null; onArea: (area: CellRange) => void };
   /** The call that calculates the sheet's pivots, for the note that some cells still wait for it. */
   pivots?: Pick<PivotCells, "phase" | "calculating" | "problem" | "run">;
+  /** Other people's selections on this sheet, edited together only; absent with co-editing off (nothing is drawn). */
+  presence?: SheetPresence;
 }
 
 interface Editing {
@@ -185,12 +201,21 @@ function stopAtTables(next: GridSelection, before: GridSelection, footprints: re
 }
 
 /** The canvas grid of a sheet tab: typed cells, the S2 edit keys, the formula editor with coloured reference borders, header menus. */
-export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], namedTables, namedCharts, onJumpTab, jumpRequest = null, zoom = 1, commentMarks = NO_MARKS, onAddComment, opened, objectLayer, tables = NO_TABLES, object = null, onCells, pivots, onUndo, onRedo, onPivotOpen, canToggle = true, formats }: SheetTabGridProps) {
+export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite, functions, check, initialEdit, initialCell, onRange, onStats, onApi, gate, onEditing, gridlines = true, tabNames = [], namedTables, namedCharts, onJumpTab, jumpRequest = null, zoom = 1, commentMarks = NO_MARKS, onAddComment, opened, objectLayer, tables = NO_TABLES, object = null, onCells, pivots, onUndo, onRedo, onPivotOpen, canToggle = true, formats, presence }: SheetTabGridProps) {
   // The screen knows every undo stack; without it (a grid on its own) this sheet's is all there is.
   const undo = onUndo ?? (() => void ops.undo());
   const redo = onRedo ?? (() => void ops.redo());
   const gridRef = useRef<DataEditorRef | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
+  // Presence observes the grid's scroller only while edited together; with co-editing off the frame ref stays empty.
+  const presenceOffFrame = useRef<HTMLElement | null>(null);
+  const presenceScroller = useHostScroller(presence !== undefined ? frameRef : presenceOffFrame);
+  const presenceLayerRef = useRef<HTMLDivElement | null>(null);
+  const presencePaintRef = useRef<PresencePaintHandle | null>(null);
+  const presenceGeometryRef = useRef<PresenceGeometry | null>(null);
+  const presenceRef = useRef<SheetPresence | undefined>(presence);
+  presenceRef.current = presence;
+  const resolvePresenceObjectRange = useCallback((id: string) => presenceRef.current?.objectRange(id) ?? null, []);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [drawn, tick] = useState(0);
   // A selection holds a merged area whole, and its active cell is the merge's top-left.
@@ -1009,6 +1034,43 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
 
   const rowHeight = (r: number) => zoomedSize(source.size("row", r), zoom);
   const markerWidth = Math.round(MARKER_WIDTH * zoom);
+  // Other people's cursors: geometry follows the grid's own sizes, zoom included; the painter updates the DOM itself.
+  presenceGeometryRef.current = {
+    columns,
+    rowCount: source.rowCount(),
+    defaultRowHeight: SHEET_ROW_HEIGHT,
+    sizedRows: source.sizedRows(),
+    rowHeight,
+    frozenRows: source.frozen.rows,
+    frozenCols: source.frozen.columns,
+    marker: markerWidth,
+    header: headerHeight,
+    zoom,
+  };
+  useLayoutEffect(() => {
+    const geometry = presenceGeometryRef.current;
+    if (presencePaintRef.current !== null && geometry !== null) presencePaintRef.current.updateGeometry(geometry);
+  });
+  useEffect(() => {
+    const layer = presenceLayerRef.current;
+    const geometry = presenceGeometryRef.current;
+    if (presence === undefined || layer === null || presenceScroller === null || geometry === null) return;
+    const handle = mountPresencePaint({
+      layer,
+      scroller: presenceScroller,
+      store: presence.store,
+      tab: presence.tabKey,
+      geometry,
+      objectRange: resolvePresenceObjectRange,
+    });
+    presencePaintRef.current = handle;
+    return () => {
+      handle.destroy();
+      if (presencePaintRef.current === handle) presencePaintRef.current = null;
+    };
+    // The store, tab key and scroller are the stable parts; `objectRange` is read through a ref so a new callback does not remount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [presence?.store, presence?.tabKey, presence?.ownClient, presenceScroller, resolvePresenceObjectRange]);
   useEffect(() => {
     placeOf.current = range => {
       const sum = (from: number, to: number, size: (i: number) => number) => {
@@ -1162,6 +1224,7 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
           }}
         />
       )}
+      {presence !== undefined && <div ref={presenceLayerRef} data-name="presence-layer" aria-hidden="true" className="pointer-events-none absolute inset-0 z-[6] overflow-clip" />}
       {objectLayer?.({ frame: frameRef, columns, rowCount: source.rowCount(), defaultRowHeight: SHEET_ROW_HEIGHT, sizedRows: source.sizedRows(), rowHeight, frozenCols: source.frozen.columns, marker: MARKER_WIDTH, header: HEADER_HEIGHT, zoom }, bridge)}
       <SheetOpsBanner ops={ops} />
       {pivots !== undefined && (
