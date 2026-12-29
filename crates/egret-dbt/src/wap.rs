@@ -4,8 +4,8 @@ use egret_dbt_api::DbtWapState;
 use serde_json::Value;
 use sqlx::PgPool;
 
-/// The one plain sentence of `wap_build_refused`: names the redeploy action.
-pub(crate) const BUILD_REFUSED_SENTENCE: &str = "This environment audits dbt data before publishing it, so a run that builds models is stopped here; use Run the current release again to refresh its data.";
+/// The one plain sentence of `wap_build_refused`: names the redeploy action and its schedule.
+pub(crate) const BUILD_REFUSED_SENTENCE: &str = "This environment audits dbt data before publishing it, so a run that builds models is stopped here; use Run the current release again or its schedule to refresh its data.";
 
 /// `{enabled, adopted}` of an environment's `wap` column; a value that does not parse reads as
 /// off, the column default.

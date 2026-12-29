@@ -9,6 +9,7 @@ pub mod pipeline_object_probe;
 pub mod reconfigurer;
 pub mod sheets_mention_mail;
 pub mod sheets_notify;
+pub mod wap_schedule_notify;
 pub mod workflow_secrets;
 
 /// Governance SP2b: the OPA surface's state with its snapshot refresher

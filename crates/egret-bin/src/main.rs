@@ -4576,6 +4576,25 @@ async fn serve(config: Config) -> anyhow::Result<()> {
 
     if let Some(d) = &dbt {
         d.jobs.spawn_maintenance(std::time::Duration::from_secs(5));
+        {
+            let notifier: std::sync::Arc<dyn egret_dbt::WapScheduleNotifier> =
+                std::sync::Arc::new(egret_bin::wap_schedule_notify::RedeployScheduleNotifier {
+                    db: db.clone(),
+                    smtp: egret_automation::deliver::smtp_config::SmtpConfigRepo::new(
+                        db.clone(),
+                        secrets.clone(),
+                    ),
+                    transport: std::sync::Arc::new(egret_bin::dbt_notify::RealTransport),
+                });
+            let runner = egret_dbt::RedeployScheduleRunner::new(
+                db.clone(),
+                d.pdp.clone(),
+                Some(notifier),
+                Some(audit_sink.clone()),
+                egret_dbt::RedeployScheduleOptions::default(),
+            );
+            egret_dbt::spawn_redeploy_schedule_runner(runner, reaper_cancel.child_token());
+        }
         let _ = d
             .asset_hook
             .set(std::sync::Arc::new(egret_dbt::AssetTriggerEvaluator::new(

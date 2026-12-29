@@ -28,7 +28,7 @@ use crate::{
     DBT_DEPLOY, DBT_POLICY_MANAGE, DBT_READ, DBT_RELEASE_CREATE, DBT_RELEASE_READ, DBT_RUN_READ,
 };
 
-fn body_error(e: JsonRejection) -> DbtApiError {
+pub(crate) fn body_error(e: JsonRejection) -> DbtApiError {
     egret_core::Error::InvalidInput(format!("invalid request body: {}", e.body_text())).into()
 }
 
@@ -40,7 +40,7 @@ fn validation(msg: &'static str) -> DbtApiError {
 
 /// `deploy_api::need` for the release routes, with a 403 that says which permission is missing
 /// (`what` finishes "You need <permission> to ..."). The body keeps no `code`.
-async fn need_to(
+pub(crate) async fn need_to(
     st: &DbtState,
     ctx: &WorkspaceContext,
     perm: &'static str,
@@ -110,7 +110,11 @@ fn emit_all(st: &DbtState, ctx: &WorkspaceContext, notes: impl IntoIterator<Item
     }
 }
 
-fn emit(st: &DbtState, ctx: &WorkspaceContext, notes: impl IntoIterator<Item = AuditNote>) {
+pub(crate) fn emit(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    notes: impl IntoIterator<Item = AuditNote>,
+) {
     emit_all(st, ctx, notes);
 }
 

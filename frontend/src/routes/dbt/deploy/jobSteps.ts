@@ -54,4 +54,4 @@ export function stepsBuildModels(steps: string[]): boolean {
 
 /** The server's one sentence for `wap_build_refused`. */
 export const WAP_JOB_REFUSAL =
-  "This environment audits dbt data before publishing it, so a run that builds models is stopped here; use Run the current release again to refresh its data.";
+  "This environment audits dbt data before publishing it, so a run that builds models is stopped here; use Run the current release again or its schedule to refresh its data.";

@@ -152,7 +152,7 @@ pub struct AuditNote {
     pub detail: Value,
 }
 
-fn note(action: &'static str, id: Uuid, detail: Value) -> AuditNote {
+pub(crate) fn note(action: &'static str, id: Uuid, detail: Value) -> AuditNote {
     let resource_type = if action.starts_with("dbt_release") {
         "dbt_release"
     } else if action.starts_with("dbt_environment") {
@@ -491,7 +491,7 @@ pub struct Viewer {
 }
 
 /// Why `user` may not approve or reject a deployment (they would be judging their own work).
-fn self_approval(
+pub(crate) fn self_approval(
     policy: &DbtPromotionPolicy,
     requested_by: Option<Uuid>,
     commit_author: Option<&str>,
@@ -567,12 +567,12 @@ impl DeploymentRow {
     }
 }
 
-struct EnvLite {
-    id: Uuid,
-    name: String,
-    release_id: Option<Uuid>,
-    policy: DbtPromotionPolicy,
-    production: bool,
+pub(crate) struct EnvLite {
+    pub(crate) id: Uuid,
+    pub(crate) name: String,
+    pub(crate) release_id: Option<Uuid>,
+    pub(crate) policy: DbtPromotionPolicy,
+    pub(crate) production: bool,
 }
 
 /// What a state change ended in: the deployment and the audit lines it produced.
@@ -582,8 +582,8 @@ pub struct Outcome {
 }
 
 /// A deployment the policy makes ready to go live now.
-struct Ready {
-    deployment: Uuid,
+pub(crate) struct Ready {
+    pub(crate) deployment: Uuid,
 }
 
 pub struct NewRelease {
@@ -828,6 +828,14 @@ impl ReleaseRepo {
                 "to": serde_json::to_value(p).unwrap_or_default(),
             }),
         )];
+        crate::wap_schedule::store::lapse_on_policy(
+            &mut tx,
+            project,
+            env,
+            p.required_approvals,
+            &mut notes,
+        )
+        .await?;
         // Catch up with the source environment.
         if p.mode == DbtPromotionMode::Auto {
             if let Some(src) = p.source_env {
@@ -1081,6 +1089,7 @@ impl ReleaseRepo {
             req.note.as_deref(),
             Some(by),
             partitions,
+            false,
             &mut notes,
         )
         .await?;
@@ -1137,6 +1146,7 @@ impl ReleaseRepo {
             req.note.as_deref(),
             Some(by),
             None,
+            false,
             &mut notes,
         )
         .await?;
@@ -1216,12 +1226,17 @@ impl ReleaseRepo {
         .await
         .map_err(internal)?;
         pin(&mut tx, env, release, deployment).await?;
-        let mut notes = vec![note(
+        let mut notes = Vec::new();
+        crate::wap_schedule::store::lapse_on_release_change(
+            &mut tx, project, env, release, &mut notes,
+        )
+        .await?;
+        notes.push(note(
             "dbt_deployment:activate",
             deployment,
             json!({"project_id": project, "environment_id": env, "release_id": release,
                    "wap": true}),
-        )];
+        ));
         // A rerun releases nothing new: environments that follow this one keep whatever
         // release they were on (a rollback of a follower must not be undone by a rerun).
         if kind != "redeploy" {
@@ -1699,7 +1714,7 @@ impl ReleaseRepo {
 
 // ── transaction helpers ─────────────────────────────────────────────────────
 
-async fn lock_project(tx: &mut Tx<'_>, ws: Uuid, project: Uuid) -> DbtResult<()> {
+pub(crate) async fn lock_project(tx: &mut Tx<'_>, ws: Uuid, project: Uuid) -> DbtResult<()> {
     let found: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM dbt.projects WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
     )
@@ -1713,7 +1728,7 @@ async fn lock_project(tx: &mut Tx<'_>, ws: Uuid, project: Uuid) -> DbtResult<()>
         .ok_or_else(|| core(Error::NotFound("dbt project".into())))
 }
 
-async fn env_lite(tx: &mut Tx<'_>, project: Uuid, env: Uuid) -> DbtResult<EnvLite> {
+pub(crate) async fn env_lite(tx: &mut Tx<'_>, project: Uuid, env: Uuid) -> DbtResult<EnvLite> {
     let row: Option<(Uuid, String, Option<Uuid>, Value, String)> = sqlx::query_as(
         "SELECT id, name, release_id, promotion_policy, deployment_type FROM dbt.environments \
          WHERE id = $1 AND project_id = $2",
@@ -1870,7 +1885,7 @@ async fn cancel_in(
 /// Creates a deployment request after the checks of the state machine. Returns it and, when no
 /// approval or wait stands in the way, the handle to activate it.
 #[allow(clippy::too_many_arguments)]
-async fn insert_request(
+pub(crate) async fn insert_request(
     tx: &mut Tx<'_>,
     project: Uuid,
     env: &EnvLite,
@@ -1879,6 +1894,7 @@ async fn insert_request(
     note_text: Option<&str>,
     by: Option<Uuid>,
     partitions: Option<u32>,
+    skip_approval: bool,
     notes: &mut Vec<AuditNote>,
 ) -> DbtResult<(Uuid, Option<Ready>)> {
     let found: bool = sqlx::query_scalar(
@@ -1959,12 +1975,16 @@ async fn insert_request(
             cancel_in(tx, project, *id, &d, by, Some(&reason), notes).await?;
         }
     }
-    let required = crate::deploy_gate::required_approvals(
-        env.policy.required_approvals,
-        promote,
-        env.production,
-        partitions,
-    );
+    let required = if skip_approval {
+        0
+    } else {
+        crate::deploy_gate::required_approvals(
+            env.policy.required_approvals,
+            promote,
+            env.production,
+            partitions,
+        )
+    };
     let wait = if promote && required == 0 {
         i64::from(env.policy.wait_minutes)
     } else {
@@ -2060,7 +2080,7 @@ async fn pin(tx: &mut Tx<'_>, env: Uuid, release: Uuid, deployment: Uuid) -> Dbt
 
 /// `approved → deploying → active`: pins the release on the environment and supersedes the
 /// former active deployment. Environments that follow this one are pushed on `stack`.
-async fn activate(
+pub(crate) async fn activate(
     tx: &mut Tx<'_>,
     project: Uuid,
     r: &Ready,
@@ -2116,6 +2136,7 @@ async fn activate(
         return Ok(());
     }
     pin(tx, env, release, r.deployment).await?;
+    crate::wap_schedule::store::lapse_on_release_change(tx, project, env, release, notes).await?;
     notes.push(note(
         "dbt_deployment:activate",
         r.deployment,
@@ -2147,6 +2168,7 @@ async fn auto_request(
         Some("auto-promote"),
         None,
         None,
+        false,
         &mut local,
     )
     .await;
@@ -2170,7 +2192,7 @@ async fn auto_request(
 
 /// Promotes onward from every environment on `stack` to the ones that follow it (`auto` mode,
 /// `source_env` = that environment) until nothing moves.
-async fn drain(
+pub(crate) async fn drain(
     tx: &mut Tx<'_>,
     project: Uuid,
     mut stack: Vec<Uuid>,

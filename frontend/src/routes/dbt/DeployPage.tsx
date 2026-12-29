@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { AlertTriangle, Plus, RefreshCw, Rocket, Undo2 } from "lucide-react";
+import { AlertTriangle, CalendarClock, Plus, RefreshCw, Rocket, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
@@ -20,6 +20,7 @@ import { dbtErrorKind } from "@/components/dbt/dbtErrors";
 import { CreateReleaseDialog } from "@/routes/dbt/deploy/CreateReleaseDialog";
 import { DeployReleaseDialog } from "@/routes/dbt/deploy/DeployReleaseDialog";
 import { RedeployDialog } from "@/routes/dbt/deploy/RedeployDialog";
+import { RedeployScheduleDialog } from "@/routes/dbt/deploy/RedeployScheduleDialog";
 import { ProjectPicker, useProjectScope } from "@/routes/dbt/deploy/useProjectScope";
 import {
   DEPLOYMENT_STATUSES,
@@ -56,6 +57,7 @@ export default function DeployPage() {
   const [dialog, setDialog] = useState<{ kind: "promote" | "rollback"; env?: string; release?: string } | null>(null);
   const [creating, setCreating] = useState(false);
   const [redeploying, setRedeploying] = useState<DbtEnvironmentDto | null>(null);
+  const [scheduling, setScheduling] = useState<DbtEnvironmentDto | null>(null);
 
   const have = projectId !== "";
   const envQuery = useDbtListEnvironments(ws, projectId, { query: { retry: false, enabled: have && can("dbt:environment:read") } });
@@ -188,21 +190,33 @@ export default function DeployPage() {
                             <TableCell className="whitespace-nowrap">
                               <div className="flex justify-end gap-1">
                                 {e.wap?.enabled && e.release_id ? (
-                                  <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    className="shrink-0"
-                                    disabled={e.viewer_can?.request === false}
-                                    title={
-                                      e.viewer_can?.request === false
-                                        ? `You are not on the access list of ${e.name} for requesting deployments.`
-                                        : `Run ${releaseLabel(releases, e.release_id)} again through the audit`
-                                    }
-                                    aria-label={`Run the current release again in ${e.name}`}
-                                    onClick={() => setRedeploying(e)}
-                                  >
-                                    <RefreshCw className="mr-1 h-4 w-4" /> Run again
-                                  </Button>
+                                  <span className="flex items-center gap-0.5">
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      className="shrink-0"
+                                      disabled={e.viewer_can?.request === false}
+                                      title={
+                                        e.viewer_can?.request === false
+                                          ? `You are not on the access list of ${e.name} for requesting deployments.`
+                                          : `Run ${releaseLabel(releases, e.release_id)} again through the audit`
+                                      }
+                                      aria-label={`Run the current release again in ${e.name}`}
+                                      onClick={() => setRedeploying(e)}
+                                    >
+                                      <RefreshCw className="mr-1 h-4 w-4" /> Run again
+                                    </Button>
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      className="shrink-0"
+                                      aria-label={`Schedule running the current release again in ${e.name}`}
+                                      title={`Schedule running ${releaseLabel(releases, e.release_id)} again`}
+                                      onClick={() => setScheduling(e)}
+                                    >
+                                      <CalendarClock className="mr-1 h-4 w-4" /> Schedule
+                                    </Button>
+                                  </span>
                                 ) : null}
                                 <Button
                                   variant="ghost"
@@ -400,6 +414,14 @@ export default function DeployPage() {
           env={redeploying}
           releaseText={redeploying.release_id ? releaseLabel(releases, redeploying.release_id) : "the current release"}
           onClose={() => setRedeploying(null)}
+        />
+      ) : null}
+      {scheduling ? (
+        <RedeployScheduleDialog
+          ws={ws}
+          projectId={projectId}
+          env={scheduling}
+          onClose={() => setScheduling(null)}
         />
       ) : null}
       {dialog ? (
