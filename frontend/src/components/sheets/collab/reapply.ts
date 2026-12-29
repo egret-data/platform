@@ -180,3 +180,15 @@ export function describeOps(ops: CellOp[]): OpRow[] {
   if (rest > 0) out.push({ tab: "", cell: "", text: plural(rest, "more change", "more changes") });
   return out;
 }
+
+/** Every change of the ops as `address<TAB>text`, with no cap. */
+export function copyTextOf(ops: readonly CellOp[]): string {
+  const lines: string[] = [];
+  const typed = (r: number, c: number, input: string) => lines.push(`${cellName(r, c)}\t${input === "" ? "Empty" : input}`);
+  for (const op of ops) {
+    if (op.op === "set") typed(op.r, op.c, op.input);
+    else if (op.op === "set_range") op.inputs.forEach((row, i) => row.forEach((input, j) => typed(op.r + i, op.c + j, input)));
+    else for (const row of describeOps([op])) lines.push(`${row.cell}\t${row.text}`);
+  }
+  return lines.join("\n");
+}

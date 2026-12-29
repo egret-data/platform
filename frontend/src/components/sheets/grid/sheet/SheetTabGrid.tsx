@@ -43,7 +43,7 @@ import { OPENING_ROWS } from "../../objects/pivot/usePivotHost";
 import { PivotStatus } from "../../objects/pivot/PivotBadge";
 import type { PivotCells } from "../../objects/pivot/usePivotCells";
 import { mountPresencePaint, type PresenceGeometry, type PresencePaintHandle } from "../../coedit/presencePaint";
-import type { PresenceStore } from "../../coedit/presenceStore";
+import { presenceColorVar, type PresenceStore } from "../../coedit/presenceStore";
 import { useHostScroller } from "../../objects/useHostScroll";
 
 /** Other people's cursors and object outlines on this sheet (edited together only). */
@@ -228,6 +228,19 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
   );
   const setSel = useCallback((next: GridSelection) => setSelRaw(normaliseSelection(source.mergeLookup(), next)), [source]);
   const [editing, setEditing] = useState<Editing | null>(initialEdit ?? null);
+  /** Edited together: a cell of mine another person changed, outlined in their colour for a moment. */
+  const [flashBox, setFlashBox] = useState<{ x: number; y: number; width: number; height: number; color: number; who: string } | null>(null);
+  const flash = ops.flash ?? null;
+  useEffect(() => {
+    if (flash === null || flash.tab !== tab) return;
+    const bounds = gridRef.current?.getBounds(flash.c, flash.r);
+    const frame = frameRef.current?.getBoundingClientRect();
+    if (bounds === undefined || frame === undefined) return;
+    setFlashBox({ x: bounds.x - frame.left, y: bounds.y - frame.top, width: bounds.width, height: bounds.height, color: flash.color, who: flash.who });
+    const timer = setTimeout(() => setFlashBox(null), 1200);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flash?.tab, flash?.r, flash?.c, flash?.color, flash?.who, tab]);
   const [refs, setRefs] = useState<EditorRef[]>([]);
   const draftOpen = editing !== null;
   useEffect(() => {
@@ -1225,6 +1238,16 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
         />
       )}
       {presence !== undefined && <div ref={presenceLayerRef} data-name="presence-layer" aria-hidden="true" className="pointer-events-none absolute inset-0 z-[6] overflow-clip" />}
+      {flashBox !== null && (
+        <div
+          data-name="coedit-flash"
+          data-flash-who={flashBox.who}
+          data-flash-color={flashBox.color}
+          aria-hidden
+          className="pointer-events-none absolute z-[7] rounded-sm"
+          style={{ left: flashBox.x, top: flashBox.y, width: flashBox.width, height: flashBox.height, boxShadow: `inset 0 0 0 2px ${presenceColorVar(flashBox.color)}` }}
+        />
+      )}
       {objectLayer?.({ frame: frameRef, columns, rowCount: source.rowCount(), defaultRowHeight: SHEET_ROW_HEIGHT, sizedRows: source.sizedRows(), rowHeight, frozenCols: source.frozen.columns, marker: MARKER_WIDTH, header: HEADER_HEIGHT, zoom }, bridge)}
       <SheetOpsBanner ops={ops} />
       {pivots !== undefined && (

@@ -27,6 +27,7 @@ import { usePivotHost, type PivotDrill, type PivotHostOptions } from "../../obje
 import { RangeCharts } from "../../objects/chart/RangeCharts";
 import { useExtractHost, useExtractLinks } from "../../extract/useExtractHost";
 import { useSheetOps, type SheetOps, type UseSheetOpsOptions } from "./useSheetOps";
+import type { CoeditMode } from "../../coedit/useCoedit";
 
 export interface SheetTabPaneProps {
   ws: string;
@@ -119,6 +120,10 @@ export interface SheetTabPaneProps {
   condHost?: HTMLElement | null;
   /** Other people's cursors (edited together only): the store, this tab's client and the workbook tab key. */
   presence?: Pick<SheetPresence, "store" | "ownClient" | "tabKey">;
+  /** Edited together: the co-edit queue and the stream's co-edit events through the screen's bus. */
+  coedit?: CoeditMode;
+  /** Edited together: the status bar's short message (`Lan changed C4`, dropped cells). */
+  onCoeditNotice?: (text: string | null) => void;
 }
 
 interface Opened {
@@ -227,7 +232,7 @@ function SheetTabSession(props: SheetTabPaneProps) {
   );
 }
 
-function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onObjects, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, objects = NO_OBJECTS, enterTable, onTableEntered, onFillTable, onChangeTable, onTableOptions, liveTables, drill, onChangePivot, onPivotTable, onDeleteTable, onDownloadTable, viewOnly = false, onGoToRow, readAgain, steps, onUndo, onRedo, canExport = false, tabNames, tabKeys, namedTables, namedCharts, onJumpTab, jumpRequest, commentMarks, onAddComment, opened, onReopen, onSwapped, onLost, workbookPivots = false, charts, condHost = null, presence }: SheetTabPaneProps & { opened: Opened; onReopen: () => Promise<void>; onSwapped: () => void; onLost: () => void }) {
+function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onObjects, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, objects = NO_OBJECTS, enterTable, onTableEntered, onFillTable, onChangeTable, onTableOptions, liveTables, drill, onChangePivot, onPivotTable, onDeleteTable, onDownloadTable, viewOnly = false, onGoToRow, readAgain, steps, onUndo, onRedo, canExport = false, tabNames, tabKeys, namedTables, namedCharts, onJumpTab, jumpRequest, commentMarks, onAddComment, opened, onReopen, onSwapped, onLost, workbookPivots = false, charts, condHost = null, presence, coedit, onCoeditNotice }: SheetTabPaneProps & { opened: Opened; onReopen: () => Promise<void>; onSwapped: () => void; onLost: () => void }) {
   const session = useRef(opened.session);
   const reopenOps = useRef(onReopen);
   const source = useMemo(
@@ -274,7 +279,7 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     formatReply.current(reply);
   }, []);
   const links = useExtractLinks(opened.snapshot);
-  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onObjects, onExtracts: links.set, onConflict, reloadWorkbook, refreshRev, exclusive, gate, user, layoutRev, tabNames: tabNamesNow, tabKeys: tabKeysNow, onReload: onReopen, onReply, onDocStep, steps });
+  const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onObjects, onExtracts: links.set, onConflict, reloadWorkbook, refreshRev, exclusive, gate, user, layoutRev, tabNames: tabNamesNow, tabKeys: tabKeysNow, onReload: onReopen, onReply, onDocStep, steps, coedit });
   const { ask, canUndo, canRedo, undo, redo, idle, settled, recordDocStep, reopen } = ops;
   // After the ops hook's own effects, so its next request already has the new session when the re-open is reported done.
   const shown = useRef(opened);
@@ -296,6 +301,10 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     // `ops` is a new object each render; what the screen uses is below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ask, canUndo, canRedo, undo, redo, idle, settled, recordDocStep, onOps]);
+  useEffect(() => {
+    onCoeditNotice?.(ops.notice ?? null);
+  }, [ops.notice, onCoeditNotice]);
+  useEffect(() => () => onCoeditNotice?.(null), [onCoeditNotice]);
   useEffect(() => () => onOps?.(null), [onOps]);
   useEffect(() => {
     onSource?.(source);

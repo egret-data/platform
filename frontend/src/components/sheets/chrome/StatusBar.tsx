@@ -35,6 +35,8 @@ export interface DataStatusProps {
 export interface SheetStatusProps {
   kind: "sheet";
   stats: SelectionStats | null;
+  /** A short message (edited together: `Lan changed C4`, cells dropped). */
+  notice?: string | null;
 }
 
 /** A pivot or chart tab: nothing on the left. */
@@ -216,8 +218,10 @@ function SheetStatus({ stats }: SheetStatusProps) {
  */
 export function StatusBar(props: StatusBarProps) {
   const { asOf } = props;
+  const notice = props.kind === "sheet" ? (props.notice ?? null) : null;
   return (
     <div data-name="sheet-status-bar" className="flex h-8 min-w-0 flex-1 items-center gap-3 px-3 text-xs">
+      {notice !== null && <span data-name="coedit-status" role="status" className="truncate text-foreground">{notice}</span>}
       {props.kind === "sheet" ? <SheetStatus {...props} /> : props.kind === "viz" ? <span className="ml-auto" /> : <DataStatus {...props} />}
       {asOf != null && (
         <span data-name="data-as-of" className="inline-flex items-center gap-1 whitespace-nowrap text-muted-foreground tabular-nums" title={asOf}>
