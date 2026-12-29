@@ -987,3 +987,244 @@ async fn wap_is_refused_on_a_starrocks_project_at_the_switch_and_at_the_deployme
         .await;
     assert_eq!(s, StatusCode::OK);
 }
+
+// ── run the current release again (redeploy) ───────────────────────────────────────────
+
+impl Ctx {
+    async fn redeploy(&self, env: Uuid) -> (StatusCode, Value) {
+        self.call("POST", &format!("/environments/{env}/redeploy"), json!({}))
+            .await
+    }
+}
+
+#[tokio::test]
+async fn a_redeploy_builds_a_fresh_schema_and_publishes_only_after_the_audit_passes() {
+    let c = setup().await;
+    let (env, rel, d1) = c.deployment(true).await;
+    c.run(d1, None, false, false, &[]).await;
+    assert_eq!(c.dep(d1).await["status"], "active");
+    let before = c.log.all().len();
+    let (s, d) = c.redeploy(env).await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    assert_eq!(d["kind"], "redeploy", "{d}");
+    assert_eq!(d["release_id"], rel.to_string(), "{d}");
+    assert_eq!(d["status"], "deploying", "{d}");
+    assert_eq!(d["phase"], "granting", "{d}");
+    let d2: Uuid = d["id"].as_str().unwrap().parse().unwrap();
+    c.run(d2, None, false, false, &[]).await;
+    let after = c.dep(d2).await;
+    let suffix = after["wap"]["schema_suffix"].as_str().unwrap().to_string();
+    assert!(suffix.starts_with("__r1_"), "{suffix}");
+    let log: Vec<String> = c.log.all().split_off(before);
+    let write = log.iter().find(|l| l.starts_with("write:")).unwrap();
+    assert_eq!(write, &format!("write:mart{suffix}"), "{log:?}");
+    assert!(
+        !log.iter().any(|l| l == "write:mart__r1"),
+        "never writes the running tables: {log:?}"
+    );
+    let views: Vec<&String> = log
+        .iter()
+        .filter(|l| l.contains("CREATE OR REPLACE VIEW"))
+        .collect();
+    assert_eq!(views.len(), 2, "{log:?}");
+    assert!(
+        views
+            .iter()
+            .all(|v| v.contains(&format!("\"analytics\".\"mart{suffix}\""))),
+        "{views:?}"
+    );
+    assert!(
+        log.iter().any(|l| l == &format!("protect:mart{suffix}")),
+        "{log:?}"
+    );
+    assert_eq!(c.dep(d2).await["status"], "active");
+    assert_eq!(c.dep(d1).await["status"], "superseded");
+    assert_eq!(c.env_release(env).await, Some(rel));
+    let env_views: Value =
+        sqlx::query_scalar("SELECT wap->'views' FROM dbt.environments WHERE id = $1")
+            .bind(env)
+            .fetch_one(&c.fx.db.pool)
+            .await
+            .unwrap();
+    for v in env_views.as_object().unwrap().values() {
+        assert_eq!(v.as_str().unwrap(), format!("mart{suffix}"));
+    }
+    let new_count: i32 = sqlx::query_scalar(
+        "SELECT published_view_count FROM dbt.release_schema_refs \
+          WHERE release_id = $1 AND environment_id = $2 AND schema_name = $3 AND dropped_at IS NULL",
+    )
+    .bind(rel)
+    .bind(env)
+    .bind(format!("mart{suffix}"))
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(new_count, 2);
+    let old_dropped: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT dropped_at FROM dbt.release_schema_refs \
+          WHERE release_id = $1 AND environment_id = $2 AND schema_name = 'mart__r1'",
+    )
+    .bind(rel)
+    .bind(env)
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap();
+    assert!(
+        old_dropped.is_some(),
+        "the previous build schema is collected: {log:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_redeploy_with_a_red_audit_leaves_the_readers_views_unchanged() {
+    let c = setup().await;
+    let (env, rel, d1) = c.deployment(true).await;
+    c.run(d1, None, false, false, &[]).await;
+    let views_before: Value =
+        sqlx::query_scalar("SELECT wap->'views' FROM dbt.environments WHERE id = $1")
+            .bind(env)
+            .fetch_one(&c.fx.db.pool)
+            .await
+            .unwrap();
+    let before = c.log.all().len();
+    let (s, d) = c.redeploy(env).await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    let d2: Uuid = d["id"].as_str().unwrap().parse().unwrap();
+    c.run(d2, None, true, false, &[]).await;
+    let log: Vec<String> = c.log.all().split_off(before);
+    assert!(
+        !log.iter().any(|l| l.contains("CREATE OR REPLACE VIEW")),
+        "{log:?}"
+    );
+    let got = c.dep(d2).await;
+    assert_eq!(got["status"], "failed", "{got}");
+    assert_eq!(got["failed_phase"], "auditing", "{got}");
+    assert_eq!(c.dep(d1).await["status"], "active");
+    assert_eq!(c.env_release(env).await, Some(rel));
+    let views_after: Value =
+        sqlx::query_scalar("SELECT wap->'views' FROM dbt.environments WHERE id = $1")
+            .bind(env)
+            .fetch_one(&c.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(views_before, views_after);
+}
+
+#[tokio::test]
+async fn a_second_redeploy_while_one_is_open_is_refused() {
+    let c = setup().await;
+    let (env, _rel, d1) = c.deployment(true).await;
+    c.run(d1, None, false, false, &[]).await;
+    assert_eq!(c.dep(d1).await["status"], "active");
+    let (s, d) = c.redeploy(env).await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    let (s, b) = c.redeploy(env).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "deploy_in_progress", "{b}");
+    assert_eq!(
+        c.dep(d1).await["status"],
+        "active",
+        "the first one is still waiting"
+    );
+}
+
+#[tokio::test]
+async fn a_redeploy_resumes_after_a_crash_in_any_phase_with_the_same_schema() {
+    let c = setup().await;
+    let (env, rel, d1) = c.deployment(true).await;
+    c.run(d1, None, false, false, &[]).await;
+    for phase in ["granting", "writing", "auditing", "publishing"] {
+        let (s, d) = c.redeploy(env).await;
+        assert_eq!(s, StatusCode::CREATED, "{d}");
+        let id: Uuid = d["id"].as_str().unwrap().parse().unwrap();
+        sqlx::query(
+            "UPDATE dbt.deployments SET status = 'deploying', phase = $2, \
+             wap = wap - 'heartbeat', finished_at = NULL WHERE id = $1",
+        )
+        .bind(id)
+        .bind(phase)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+        let before = c.log.all().len();
+        c.run(id, None, false, false, &[]).await;
+        let log: Vec<String> = c.log.all().split_off(before);
+        let done = c.dep(id).await;
+        let suffix = done["wap"]["schema_suffix"].as_str().unwrap().to_string();
+        assert_eq!(done["status"], "active", "{phase}");
+        assert!(
+            log.contains(&format!("write:mart{suffix}")),
+            "{phase}: {log:?}"
+        );
+        assert_eq!(c.env_release(env).await, Some(rel));
+    }
+}
+
+#[tokio::test]
+async fn a_rollback_after_a_redeploy_still_works() {
+    let (c, env, r1, r2) = two_releases().await;
+    let (s, d) = c.redeploy(env).await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    let d2: Uuid = d["id"].as_str().unwrap().parse().unwrap();
+    c.run(d2, None, false, false, &[]).await;
+    let done = c.dep(d2).await;
+    let suffix = done["wap"]["schema_suffix"].as_str().unwrap().to_string();
+    assert_eq!(done["status"], "active");
+    assert_eq!(c.env_release(env).await, Some(r2));
+    let before = c.log.all().len();
+    let (s, r) = c.deploy_kind(env, r1, "rollback").await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+    let dep: Uuid = r["id"].as_str().unwrap().parse().unwrap();
+    c.run(dep, None, false, false, &[]).await;
+    let log: Vec<String> = c.log.all().split_off(before);
+    assert_eq!(c.dep(dep).await["status"], "active");
+    assert_eq!(c.env_release(env).await, Some(r1));
+    assert!(
+        log.iter()
+            .filter(|l| l.contains("CREATE OR REPLACE VIEW"))
+            .all(|l| l.contains("\"analytics\".\"mart__r1\"")),
+        "{log:?}"
+    );
+    // The rerun's schema is still kept: rolling back to r2 would republish it.
+    let still: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT dropped_at FROM dbt.release_schema_refs \
+          WHERE release_id = $1 AND environment_id = $2 AND schema_name = $3",
+    )
+    .bind(r2)
+    .bind(env)
+    .bind(format!("mart{suffix}"))
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap();
+    assert!(still.is_none(), "the rerun's schema stays for rollback");
+}
+
+#[tokio::test]
+async fn a_redeploy_needs_wap_on_and_a_current_release() {
+    let c = setup().await;
+    c.attach("analytics").await;
+    let (s, e) = c
+        .call(
+            "POST",
+            "/environments",
+            json!({"name": "qa", "deployment_type": "staging",
+            "target_catalog": "analytics", "target_schema": "mart"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{e}");
+    let env: Uuid = e["id"].as_str().unwrap().parse().unwrap();
+    let (s, b) = c.redeploy(env).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "wap_not_enabled", "{b}");
+    let (s, _) = c
+        .call(
+            "PUT",
+            &format!("/environments/{env}/wap"),
+            json!({"enabled": true}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, b) = c.redeploy(env).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "wap_no_current_release", "{b}");
+}

@@ -56596,6 +56596,147 @@
         ]
       }
     },
+    "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/redeploy": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Run the current release again through write-audit-publish",
+        "description": "A `redeploy` deployment of the environment's current release: it builds every model into a fresh `<schema>__r<number>_<build>` schema, audits it and only then points the published views at it. Readers keep seeing the previous data until the audit passes. Same permission, gate, approvals and one-open-deployment rule as a promotion; the deployment says `kind: redeploy` and the release it reruns in `release_id`.",
+        "operationId": "create_redeploy",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtRedeployRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtDeploymentDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:deploy, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or environment not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The environment does not use write-audit-publish (`wap_not_enabled`), has no current release (`wap_no_current_release`), needs `confirm_adopt` (`wap_adoption_required`) or already has an open deployment (`deploy_in_progress`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "423": {
+            "description": "The environment is in a freeze window (`freeze_window`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/state": {
       "get": {
         "tags": [
@@ -61252,7 +61393,7 @@
           {
             "name": "kind",
             "in": "query",
-            "description": "`promote` (default) or `rollback`.",
+            "description": "`promote` (default), `rollback` or `redeploy`.",
             "required": false,
             "schema": {
               "oneOf": [
@@ -100173,7 +100314,8 @@
         "type": "string",
         "enum": [
           "promote",
-          "rollback"
+          "rollback",
+          "redeploy"
         ]
       },
       "DbtDeployGateViewer": {
@@ -100396,7 +100538,8 @@
         "type": "string",
         "enum": [
           "promote",
-          "rollback"
+          "rollback",
+          "redeploy"
         ]
       },
       "DbtDeploymentPage": {
@@ -107028,6 +107171,25 @@
           },
           "reason": {
             "type": "string"
+          }
+        }
+      },
+      "DbtRedeployRequest": {
+        "type": "object",
+        "description": "Body of `POST .../environments/{env}/redeploy`: run the environment's current release again\nthrough write-audit-publish.",
+        "properties": {
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "confirm_adopt": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Must be `true` when the environment has not adopted its tables yet (as for a deployment)."
           }
         }
       },

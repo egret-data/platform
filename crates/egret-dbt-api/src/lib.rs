@@ -138,6 +138,10 @@ pub mod codes {
     pub const WAP_MACRO_CONFLICT: &str = "wap_macro_conflict";
     pub const WAP_CATALOG_MISMATCH: &str = "wap_catalog_mismatch";
     pub const WAP_UNSUPPORTED_ENGINE: &str = "wap_unsupported_engine";
+    /// 409: the environment does not have write-audit-publish turned on.
+    pub const WAP_NOT_ENABLED: &str = "wap_not_enabled";
+    /// 409: the environment has no release pinned, so there is no current release to rerun.
+    pub const WAP_NO_CURRENT_RELEASE: &str = "wap_no_current_release";
     pub const RELEASE_DATA_GONE: &str = "release_data_gone";
     /// 423: the environment is inside a freeze window; a rollback is still allowed.
     pub const FREEZE_WINDOW: &str = "freeze_window";

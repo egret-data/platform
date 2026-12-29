@@ -235,6 +235,10 @@ pub enum DbtHttpError {
     DeployInProgress,
     /// 409: the first deployment of a WAP environment needs `confirm_adopt: true`.
     WapAdoptionRequired,
+    /// 409: the environment does not have write-audit-publish turned on.
+    WapNotEnabled,
+    /// 409: the environment has no release pinned to rerun.
+    WapNoCurrentRelease,
     /// 409: the repository defines its own `generate_schema_name`, which write-audit-publish
     /// needs to own.
     WapMacroConflict,
@@ -373,6 +377,8 @@ impl DbtHttpError {
             | Self::NoDeferralState
             | Self::DeployInProgress
             | Self::WapAdoptionRequired
+            | Self::WapNotEnabled
+            | Self::WapNoCurrentRelease
             | Self::ReleaseDataGone
             | Self::DeployWaiting(_)
             | Self::ReleaseExists
@@ -504,6 +510,8 @@ impl DbtHttpError {
             Self::RunAsNotAllowed => codes::RUN_AS_NOT_ALLOWED,
             Self::DeployInProgress | Self::DeployWaiting(_) => codes::DEPLOY_IN_PROGRESS,
             Self::WapAdoptionRequired => codes::WAP_ADOPTION_REQUIRED,
+            Self::WapNotEnabled => codes::WAP_NOT_ENABLED,
+            Self::WapNoCurrentRelease => codes::WAP_NO_CURRENT_RELEASE,
             Self::WapMacroConflict => codes::WAP_MACRO_CONFLICT,
             Self::WapCatalogMismatch => codes::WAP_CATALOG_MISMATCH,
             Self::WapUnsupportedEngine => codes::WAP_UNSUPPORTED_ENGINE,
@@ -684,6 +692,12 @@ impl DbtHttpError {
             Self::WapMacroConflict => {
                 "the repository defines its own generate_schema_name macro; write-audit-publish \
                  supplies it, so remove yours"
+            }
+            Self::WapNotEnabled => {
+                "this environment does not use write-audit-publish; there is nothing to audit"
+            }
+            Self::WapNoCurrentRelease => {
+                "the environment has no current release to run again"
             }
             Self::WapCatalogMismatch => {
                 "the environment's catalog is not attached to the engine under that name; \
@@ -1029,6 +1043,12 @@ mod tests {
                 DbtHttpError::WapAdoptionRequired,
                 409,
                 "wap_adoption_required",
+            ),
+            (DbtHttpError::WapNotEnabled, 409, "wap_not_enabled"),
+            (
+                DbtHttpError::WapNoCurrentRelease,
+                409,
+                "wap_no_current_release",
             ),
             (DbtHttpError::WapMacroConflict, 409, "wap_macro_conflict"),
             (

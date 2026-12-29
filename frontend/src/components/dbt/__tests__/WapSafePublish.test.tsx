@@ -312,3 +312,38 @@ describe("New safe-publish errors read as sentences", () => {
     expect(dialog.textContent).not.toContain("release_data_gone");
   });
 });
+
+describe("Running the current release again through the audit", () => {
+  const seed = (s: FakeDbtServer) => {
+    s.environments.push(env({ release_id: "rel1", wap: { enabled: true, adopted: true } }));
+    s.releases.push(release(1));
+  };
+
+  it("offers the action beside the environment, asks to confirm, and sends POST /redeploy", async () => {
+    open("deploy", DEPLOYER, seed);
+    await userEvent.click(await screen.findByRole("button", { name: /Run the current release again in prod/ }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("Run r1 again?");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Run again" }));
+    await waitFor(() => expect(sent("POST", "/environments/env1/redeploy")).toHaveLength(1), LONG);
+    expect(sent("POST", "/environments/env1/redeploy")[0].body).toEqual({ note: null });
+    expect(await screen.findByText("Timeline", undefined, LONG)).toBeTruthy();
+  });
+
+  it("sends nothing when the confirmation is cancelled and is hidden without safe publish", async () => {
+    open("deploy", DEPLOYER, seed);
+    await userEvent.click(await screen.findByRole("button", { name: /Run the current release again in prod/ }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(sent("POST", "/environments/env1/redeploy")).toHaveLength(0);
+  });
+
+  it("is not shown when safe publish is off", async () => {
+    open("deploy", DEPLOYER, (s) => {
+      s.environments.push(env({ release_id: "rel1", wap: { enabled: false, adopted: false } }));
+      s.releases.push(release(1));
+    });
+    await screen.findByText("Environments", undefined, LONG);
+    expect(screen.queryByRole("button", { name: /Run the current release again/ })).toBeNull();
+  });
+});

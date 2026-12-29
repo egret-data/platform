@@ -259,6 +259,8 @@ impl Ctx {
             run_as: r.get("run_as_principal"),
             adopted: true,
             rollback: false,
+            build: None,
+            full: false,
         }
     }
 
@@ -425,4 +427,71 @@ async fn a_build_that_fails_is_an_error_and_the_pod_is_stopped() {
     p.fail = vec!["build"];
     assert!(c.builder(p).write(&j).await.is_err());
     assert_eq!(seen.lock().unwrap().events.last().unwrap(), "stop");
+}
+
+#[tokio::test]
+async fn a_redeploy_full_builds_without_a_state_manifest_and_selects_everything() {
+    let c = setup().await;
+    let mut j = c.job().await;
+    j.build = Some(7);
+    j.full = true;
+    sqlx::query("UPDATE dbt.deployments SET from_release_id = $2 WHERE id = $1")
+        .bind(j.deployment)
+        .bind(j.release)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO dbt.release_manifests (project_id, release_id, content) VALUES ($1,$2,$3)",
+    )
+    .bind(j.project)
+    .bind(j.release)
+    .bind(manifest("mart__r1_7"))
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let b = c.builder(pod(&seen, "mart__r1_7", "pass"));
+    let out = b.write(&j).await.unwrap();
+    assert_eq!((out.rebuilt, out.reused), (2, 0));
+    {
+        let s = seen.lock().unwrap();
+        assert!(!s.events.contains(&"state".to_string()), "{:?}", s.events);
+        assert!(
+            s.events
+                .iter()
+                .any(|e| e == "step:build --exclude resource_type:test"),
+            "{:?}",
+            s.events
+        );
+        assert!(
+            !s.events.iter().any(|e| e.contains("state:modified")),
+            "{:?}",
+            s.events
+        );
+        assert!(
+            s.schemas.iter().all(|x| x == "mart__r1_7"),
+            "{:?}",
+            s.schemas
+        );
+    }
+    let seen2 = Arc::new(Mutex::new(Seen::default()));
+    let out = c
+        .builder(pod(&seen2, "mart__r1_7", "pass"))
+        .audit(&j)
+        .await
+        .unwrap();
+    assert_eq!(out.tests.len(), 1);
+    let s2 = seen2.lock().unwrap();
+    assert!(!s2.events.contains(&"state".to_string()), "{:?}", s2.events);
+    assert!(
+        s2.events.iter().any(|e| e == "step:test"),
+        "{:?}",
+        s2.events
+    );
+    assert!(
+        s2.schemas.iter().all(|x| x == "mart__r1_7"),
+        "{:?}",
+        s2.schemas
+    );
 }

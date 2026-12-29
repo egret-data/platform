@@ -533,6 +533,22 @@ export class FakeDbtServer {
       this.deployments.unshift(dep);
       return { status: 201, body: { ...this.asSeen(dep), timeline: { requested_at: dep.updated_at, approvals: [] } } };
     }
+    const rm = /^\/environments\/([^/]+)\/redeploy$/.exec(rel);
+    if (rm && method === "POST") {
+      const denied = need("dbt:deploy");
+      if (denied) return denied;
+      const target = this.environments.find((e) => e.id === rm[1]);
+      if (!target) return err(404, "not_found", "environment not found");
+      if (!target.wap?.enabled) return err(409, "wap_not_enabled", "this environment does not use write-audit-publish");
+      if (!target.release_id) return err(409, "wap_no_current_release", "the environment has no current release to run again");
+      if (!target.wap.adopted && b.confirm_adopt !== true) return err(409, "wap_adoption_required", "The first deployment of this environment must be confirmed to adopt its tables.");
+      if (!target.wap.adopted && b.confirm_adopt === true) target.wap = { enabled: true, adopted: true };
+      const open = this.deployments.some((d) => d.environment_id === rm[1] && ["pending_approval", "approved", "deploying"].includes(d.status));
+      if (open) return err(409, "deploy_in_progress", "Another deployment is running in this environment.");
+      const dep = { id: `dep${this.deployments.length + 1}`, environment_id: rm[1], release_id: target.release_id, from_release_id: target.release_id, kind: "redeploy", status: "pending_approval", note: b.note ?? null, required_approvals: 1, updated_at: "2026-12-06T09:00:00Z", wap: { schema_suffix: "__r1_2", schemas: ["marts__r1_2"], models_rebuilt: 0, models_reused: 0 } };
+      this.deployments.unshift(dep);
+      return { status: 201, body: { ...this.asSeen(dep), timeline: { requested_at: dep.updated_at, approvals: [] } } };
+    }
     const gm = /^\/releases\/([^/]+)\/deploy-gate$/.exec(rel);
     if (gm && method === "GET") {
       const denied = need("dbt:release:read");

@@ -190,6 +190,7 @@ import type {
   DbtPutHostIdentityRequest,
   DbtRaiseClassificationRequest,
   DbtReadFileParams,
+  DbtRedeployRequest,
   DbtRejectBackfillRequest,
   DbtRejectDeploymentRequest,
   DbtRejectDesignRequest,
@@ -13317,6 +13318,126 @@ export const useDbtUpdatePromotionPolicy = <TError = ErrorBody,
         TContext
       > => {
       return useMutation(getDbtUpdatePromotionPolicyMutationOptions(options), queryClient);
+    }
+    export type dbtCreateRedeployResponse201 = {
+  data: DbtDeploymentDetailDto
+  status: 201
+}
+
+export type dbtCreateRedeployResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtCreateRedeployResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtCreateRedeployResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtCreateRedeployResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type dbtCreateRedeployResponse423 = {
+  data: ErrorBody
+  status: 423
+}
+
+export type dbtCreateRedeployResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtCreateRedeployResponseSuccess = (dbtCreateRedeployResponse201) & {
+  headers: Headers;
+};
+export type dbtCreateRedeployResponseError = (dbtCreateRedeployResponse401 | dbtCreateRedeployResponse403 | dbtCreateRedeployResponse404 | dbtCreateRedeployResponse409 | dbtCreateRedeployResponse423 | dbtCreateRedeployResponse500) & {
+  headers: Headers;
+};
+
+export type dbtCreateRedeployResponse = (dbtCreateRedeployResponseSuccess | dbtCreateRedeployResponseError)
+
+export const getDbtCreateRedeployUrl = (workspace: string,
+    id: string,
+    env: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/environments/${encodeURIComponent(env)}/redeploy`
+}
+
+/**
+ * A `redeploy` deployment of the environment's current release: it builds every model into a fresh `<schema>__r<number>_<build>` schema, audits it and only then points the published views at it. Readers keep seeing the previous data until the audit passes. Same permission, gate, approvals and one-open-deployment rule as a promotion; the deployment says `kind: redeploy` and the release it reruns in `release_id`.
+ * @summary Run the current release again through write-audit-publish
+ */
+export const dbtCreateRedeploy = async (workspace: string,
+    id: string,
+    env: string,
+    dbtRedeployRequest: DbtRedeployRequest, options?: Parameters<typeof customInstance>[1]): Promise<dbtCreateRedeployResponse> => {
+
+  return customInstance<dbtCreateRedeployResponse>(getDbtCreateRedeployUrl(workspace,id,env),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dbtRedeployRequest)
+  }
+);}
+
+
+
+
+
+export const getDbtCreateRedeployMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtCreateRedeploy>>, TError,{workspace: string;id: string;env: string;data: DbtRedeployRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtCreateRedeploy>>, TError,{workspace: string;id: string;env: string;data: DbtRedeployRequest}, TContext> => {
+
+const mutationKey = ['dbtCreateRedeploy'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtCreateRedeploy>>, {workspace: string;id: string;env: string;data: DbtRedeployRequest}> = (props) => {
+          const {workspace,id,env,data} = props ?? {};
+
+          return  dbtCreateRedeploy(workspace,id,env,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtCreateRedeployMutationResult = NonNullable<Awaited<ReturnType<typeof dbtCreateRedeploy>>>
+    export type DbtCreateRedeployMutationBody = DbtRedeployRequest
+    export type DbtCreateRedeployMutationError = ErrorBody
+
+    /**
+ * @summary Run the current release again through write-audit-publish
+ */
+export const useDbtCreateRedeploy = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtCreateRedeploy>>, TError,{workspace: string;id: string;env: string;data: DbtRedeployRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtCreateRedeploy>>,
+        TError,
+        {workspace: string;id: string;env: string;data: DbtRedeployRequest},
+        TContext
+      > => {
+      return useMutation(getDbtCreateRedeployMutationOptions(options), queryClient);
     }
     export type dbtEnvironmentStateResponse200 = {
   data: DbtEnvironmentStateDto

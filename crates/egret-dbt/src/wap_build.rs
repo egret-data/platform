@@ -312,12 +312,17 @@ impl PodWapBuilder {
             deadline: Instant::now() + self.timeout,
             idx: 0,
         };
-        if let Some(m) = self.manifest(j, None).await {
-            match self.exec.put_state(&pod.pod, &m).await {
-                Ok(dir) => pod.state = Some(dir),
-                Err(e) => {
-                    pod.close().await;
-                    return Err(first_line(&e));
+        // A rerun of the current release builds every model in a fresh schema: the current
+        // release's manifest as baseline would select nothing (`state:modified+`), so no
+        // baseline is staged for it.
+        if !j.full {
+            if let Some(m) = self.manifest(j, None).await {
+                match self.exec.put_state(&pod.pod, &m).await {
+                    Ok(dir) => pod.state = Some(dir),
+                    Err(e) => {
+                        pod.close().await;
+                        return Err(first_line(&e));
+                    }
                 }
             }
         }
@@ -420,7 +425,7 @@ impl WapBuilder for PodWapBuilder {
             // Refuse before anything is written: a node outside the release schema is outside
             // the grants too.
             nodes_of(&manifest, &release_schema)?;
-            let select = if pod.state.is_some() {
+            let select = if pod.state.is_some() && !j.full {
                 " --select state:modified+"
             } else {
                 ""
@@ -464,7 +469,7 @@ impl WapBuilder for PodWapBuilder {
         let mut pod = self.open(j).await?;
         let out = async {
             // A failing test makes dbt exit non-zero and still writes its results.
-            let select = if pod.state.is_some() {
+            let select = if pod.state.is_some() && !j.full {
                 " --select state:modified+"
             } else {
                 ""

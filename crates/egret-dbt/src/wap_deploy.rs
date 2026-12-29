@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::ci_guard::{wap_schema_name, CiSchemaGuard, CiSchemaRequest};
+use crate::ci_guard::{wap_build_schema_name, wap_schema_name, CiSchemaGuard, CiSchemaRequest};
 use crate::release_store::ReleaseRepo;
 use crate::wap_adopt::{adopt, create_view, ident, record_adoption, Retry, WapSql, WapTarget};
 use crate::wap_gc::{collect, GcEnv};
@@ -41,6 +41,11 @@ pub struct DeployJob {
     pub adopted: bool,
     /// A rollback republishes the views of an earlier release: no build, no audit.
     pub rollback: bool,
+    /// A rerun's build number (`deployments.wap.build`): its release schema is
+    /// `<schema>__r<number>_<build>` so it never writes into the tables readers see.
+    pub build: Option<i64>,
+    /// A rerun builds every model in that fresh schema (no `state:modified+` baseline).
+    pub full: bool,
 }
 
 /// The path of the first file in `files` (path, content) that defines its own
@@ -79,9 +84,19 @@ pub fn manifest_macro_conflict(manifest: &[u8]) -> Option<String> {
 }
 
 impl DeployJob {
-    /// `<base>__r<number>`.
-    pub fn release_schema(&self, base: &str) -> String {
+    /// The release's canonical schema, `<base>__r<number>`: where adoption moves the tables that
+    /// lived in the published schema.
+    pub fn adopt_schema(&self, base: &str) -> String {
         wap_schema_name(base, self.number)
+    }
+
+    /// Where this deployment builds: `<base>__r<number>`, or `<base>__r<number>_<build>` for a
+    /// rerun of the release.
+    pub fn release_schema(&self, base: &str) -> String {
+        match self.build {
+            Some(b) => wap_build_schema_name(base, self.number, b),
+            None => wap_schema_name(base, self.number),
+        }
     }
 
     fn target(&self) -> WapTarget {
@@ -148,7 +163,8 @@ type R<T> = Result<T, sqlx::Error>;
 
 const LOAD: &str = "\
 SELECT p.workspace_id, d.project_id, d.environment_id, d.release_id, r.number, \
-       p.engine_database_id, e.target_catalog, e.target_schema, e.run_as_principal, e.wap, d.kind \
+       p.engine_database_id, e.target_catalog, e.target_schema, e.run_as_principal, e.wap, d.kind, \
+       d.wap \
   FROM dbt.deployments d \
   JOIN dbt.projects p ON p.id = d.project_id \
   JOIN dbt.releases r ON r.id = d.release_id \
@@ -181,6 +197,7 @@ pub async fn drive(deps: &DeployDeps<'_>, deployment: Uuid) -> R<()> {
         String,
         Value,
         String,
+        Value,
     );
     let (
         workspace,
@@ -192,12 +209,14 @@ pub async fn drive(deps: &DeployDeps<'_>, deployment: Uuid) -> R<()> {
         catalog,
         schema,
         run_as,
-        wap,
+        env_wap,
         kind,
+        dep_wap,
     ): Row = sqlx::query_as(LOAD)
         .bind(deployment)
         .fetch_one(deps.pool)
         .await?;
+    let build = dep_wap.get("build").and_then(Value::as_i64);
     let job = DeployJob {
         workspace,
         project,
@@ -209,8 +228,10 @@ pub async fn drive(deps: &DeployDeps<'_>, deployment: Uuid) -> R<()> {
         catalog,
         schema,
         run_as,
-        adopted: crate::wap::wap_state(&wap).adopted,
+        adopted: crate::wap::wap_state(&env_wap).adopted,
         rollback: kind == "rollback",
+        build,
+        full: kind == "redeploy",
     };
     let m = Machine { deps, job };
     m.run().await
@@ -752,8 +773,12 @@ pub(crate) fn wap_dto(v: &Value, number: i32) -> Option<DbtDeploymentWap> {
             .and_then(|s| s.parse().ok())
     };
     let int = |k: &str| v.get(k).and_then(Value::as_i64).unwrap_or(0) as i32;
+    let suffix = match v.get("build").and_then(Value::as_i64) {
+        Some(b) => format!("__r{number}_{b}"),
+        None => format!("__r{number}"),
+    };
     Some(DbtDeploymentWap {
-        schema_suffix: format!("__r{number}"),
+        schema_suffix: suffix,
         schemas,
         grants_ready_at: at("grants_ready_at"),
         models_rebuilt: int("models_rebuilt"),

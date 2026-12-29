@@ -88,7 +88,8 @@ pub struct DeployFacts {
 
 pub fn evaluate_deploy_gate(f: &DeployFacts) -> DbtDeployGate {
     use DbtRequirementStatus::{Met, Skipped, Unmet};
-    let promote = f.kind == DbtDeployGateKind::Promote;
+    let promote = f.kind != DbtDeployGateKind::Rollback;
+    let redeploy = f.kind == DbtDeployGateKind::Redeploy;
     let want = if promote {
         Want::Request
     } else {
@@ -122,8 +123,13 @@ pub fn evaluate_deploy_gate(f: &DeployFacts) -> DbtDeployGate {
         "The environment does not run this release yet.",
     );
     if f.current {
-        r.status = Unmet;
-        r.summary = "The environment already runs this release.".into();
+        if redeploy {
+            r.status = Skipped;
+            r.summary = "This runs the current release again.".into();
+        } else {
+            r.status = Unmet;
+            r.summary = "The environment already runs this release.".into();
+        }
     }
     rs.push(r);
 
@@ -510,6 +516,42 @@ mod tests {
         assert!(g.can_deploy, "{:?}", g.next_step);
         f.open.as_mut().unwrap().status = "deploying".into();
         assert!(!evaluate_deploy_gate(&f).can_deploy);
+    }
+
+    #[test]
+    fn a_redeploy_is_a_promotion_that_may_rerun_the_current_release() {
+        let mut f = facts();
+        f.kind = DbtDeployGateKind::Redeploy;
+        f.current = true;
+        let g = evaluate_deploy_gate(&f);
+        assert!(g.can_deploy, "{:?}", g.next_step);
+        let r = g
+            .requirements
+            .iter()
+            .find(|r| r.id == "not_already_deployed")
+            .unwrap();
+        assert_eq!(r.status, DbtRequirementStatus::Skipped);
+        assert_eq!(r.summary, "This runs the current release again.");
+        f.frozen = true;
+        assert!(!evaluate_deploy_gate(&f).can_deploy, "a freeze blocks it");
+        f.frozen = false;
+        f.open = Some(OpenFact {
+            status: "deploying".into(),
+            requested_by: None,
+        });
+        assert!(!evaluate_deploy_gate(&f).can_deploy, "one open deployment");
+        f.open = None;
+        f.policy_required = 2;
+        let g = evaluate_deploy_gate(&f);
+        assert_eq!(
+            g.requirements
+                .iter()
+                .find(|r| r.id == "approvals")
+                .unwrap()
+                .evidence
+                .need,
+            Some(2)
+        );
     }
 
     #[test]

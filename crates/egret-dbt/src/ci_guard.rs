@@ -66,12 +66,19 @@ pub fn is_ci_schema_name(s: &str) -> bool {
         && !n.starts_with('0')
 }
 
-/// `<schema>__r<n>`: the physical schema of release `n` under write-audit-publish (spec §4.1).
-/// `<schema>` is a non-empty engine identifier (lowercase letters, digits, `_`), `n` has no
+/// `<schema>__r<n>` or `<schema>__r<n>_<build>`: the physical schema of release `n` under
+/// write-audit-publish (spec §4.1), and of a rerun of it (a build number). `<schema>` is a
+/// non-empty engine identifier (lowercase letters, digits, `_`), `n` and the build have no
 /// leading zero, and the whole name fits in 63 characters. A `ci_*` name never matches.
 pub fn is_wap_schema_name(s: &str) -> bool {
-    let Some((base, n)) = s.rsplit_once("__r") else {
+    let Some((base, rest)) = s.rsplit_once("__r") else {
         return false;
+    };
+    let no_leading_zero =
+        |v: &str| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) && !v.starts_with('0');
+    let (n, build) = match rest.split_once('_') {
+        Some((n, b)) => (n, Some(b)),
+        None => (rest, None),
     };
     s.len() <= 63
         && !base.is_empty()
@@ -79,14 +86,18 @@ pub fn is_wap_schema_name(s: &str) -> bool {
         && base
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-        && !n.is_empty()
-        && n.bytes().all(|b| b.is_ascii_digit())
-        && !n.starts_with('0')
+        && no_leading_zero(n)
+        && build.is_none_or(no_leading_zero)
 }
 
 /// The physical schema of release `number` for the published schema `schema`.
 pub fn wap_schema_name(schema: &str, number: i32) -> String {
     format!("{schema}__r{number}")
+}
+
+/// The physical schema of build `build` of release `number` for a rerun.
+pub fn wap_build_schema_name(schema: &str, number: i32, build: i64) -> String {
+    format!("{schema}__r{number}_{build}")
 }
 
 /// The schema name for change request `n` of `project`.
@@ -510,7 +521,14 @@ mod tests {
     #[test]
     fn wap_names_are_exact() {
         assert_eq!(wap_schema_name("analytics", 7), "analytics__r7");
-        for ok in ["analytics__r7", "a__r1", "my_mart__r123", "a_b__r2"] {
+        for ok in [
+            "analytics__r7",
+            "a__r1",
+            "my_mart__r123",
+            "a_b__r2",
+            "analytics__r7_2",
+            "my_mart__r123_45",
+        ] {
             assert!(is_wap_schema_name(ok), "{ok}");
         }
         for bad in [
@@ -521,7 +539,11 @@ mod tests {
             "__r1",
             "analytics__rx",
             "analytics_r1",
-            "analytics__r1_2",
+            "analytics__r1_0",
+            "analytics__r1_02",
+            "analytics__r1_",
+            "analytics__r1_x",
+            "analytics__r1_2_3",
             "Analytics__r1",
             "ci_abcdef12_1",
             "a-b__r1",

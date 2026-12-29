@@ -13,7 +13,7 @@ export type DbtGetDeployGateParams = {
  */
 environment: string;
 /**
- * `promote` (default) or `rollback`.
+ * `promote` (default), `rollback` or `redeploy`.
  */
 kind?: null | DbtDeployGateKind;
 /**

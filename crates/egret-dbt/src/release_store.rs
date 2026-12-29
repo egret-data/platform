@@ -287,6 +287,7 @@ fn kind_str(k: DbtDeploymentKind) -> &'static str {
     match k {
         DbtDeploymentKind::Promote => "promote",
         DbtDeploymentKind::Rollback => "rollback",
+        DbtDeploymentKind::Redeploy => "redeploy",
     }
 }
 
@@ -488,10 +489,10 @@ impl DeploymentRow {
             environment_id: self.environment_id,
             release_id: self.release_id,
             from_release_id: self.from_release_id,
-            kind: if self.kind == "rollback" {
-                DbtDeploymentKind::Rollback
-            } else {
-                DbtDeploymentKind::Promote
+            kind: match self.kind.as_str() {
+                "rollback" => DbtDeploymentKind::Rollback,
+                "redeploy" => DbtDeploymentKind::Redeploy,
+                _ => DbtDeploymentKind::Promote,
             },
             status,
             note: self.note.clone(),
@@ -918,6 +919,11 @@ impl ReleaseRepo {
         by: Uuid,
         req: &DbtCreateDeploymentRequest,
     ) -> DbtResult<Outcome> {
+        if req.kind == DbtDeploymentKind::Redeploy {
+            return Err(core(Error::InvalidInput(
+                "a redeploy runs the environment's current release: POST .../redeploy".into(),
+            )));
+        }
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
         lock_project(&mut tx, ws, project).await?;
         let cur = env_lite(&mut tx, project, env).await?;
@@ -965,6 +971,62 @@ impl ReleaseRepo {
             req.note.as_deref(),
             Some(by),
             partitions,
+            &mut notes,
+        )
+        .await?;
+        if let Some(r) = ready {
+            let mut stack = Vec::new();
+            activate(&mut tx, project, &r, &mut stack, &mut notes).await?;
+            drain(&mut tx, project, stack, &mut notes).await?;
+        }
+        tx.commit().await.map_err(internal)?;
+        Ok(Outcome {
+            deployment: dep,
+            notes,
+        })
+    }
+
+    /// Runs the environment's current release again through write-audit-publish: a `redeploy`
+    /// deployment for the same release that builds into a fresh `<schema>__r<number>_<build>`
+    /// schema. Same permission, gate, approvals and phases as a promotion; one open deployment
+    /// per environment as for any deployment.
+    pub async fn create_redeploy(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        env: Uuid,
+        by: Uuid,
+        req: &DbtRedeployRequest,
+    ) -> DbtResult<Outcome> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        lock_project(&mut tx, ws, project).await?;
+        let cur = env_lite(&mut tx, project, env).await?;
+        let wap: Value = sqlx::query_scalar("SELECT wap FROM dbt.environments WHERE id = $1")
+            .bind(env)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(internal)?;
+        let state = crate::wap::wap_state(&wap);
+        if !state.enabled {
+            return Err(domain(DbtHttpError::WapNotEnabled));
+        }
+        let release = cur
+            .release_id
+            .ok_or_else(|| domain(DbtHttpError::WapNoCurrentRelease))?;
+        self.refuse_unsupported_wap_engine(&mut tx, project).await?;
+        if crate::wap::needs_adoption_confirmation(state, req.confirm_adopt) {
+            return Err(domain(DbtHttpError::WapAdoptionRequired));
+        }
+        let mut notes = Vec::new();
+        let (dep, ready) = insert_request(
+            &mut tx,
+            project,
+            &cur,
+            release,
+            DbtDeploymentKind::Redeploy,
+            req.note.as_deref(),
+            Some(by),
+            None,
             &mut notes,
         )
         .await?;
@@ -1708,11 +1770,13 @@ async fn insert_request(
     .await
     .map_err(internal)?;
     // A deployment that is running cannot be taken back. One that is still waiting (for an
-    // approval, or for its delay) blocks a promotion, which says so; a rollback replaces it.
+    // approval, or for its delay) blocks a promotion or a redeploy, which says so; a rollback
+    // replaces it.
     if open.iter().any(|(_, st, _)| st == "deploying") {
         return Err(domain(DbtHttpError::DeployInProgress));
     }
-    if kind == DbtDeploymentKind::Promote {
+    let promotion_like = kind != DbtDeploymentKind::Rollback;
+    if promotion_like {
         if let Some((_, st, at)) = open.first() {
             return Err(domain(match (st.as_str(), at) {
                 ("approved", Some(at)) => DbtHttpError::DeployWaiting(*at),
@@ -1720,12 +1784,17 @@ async fn insert_request(
             }));
         }
     }
-    if env.release_id == Some(release) {
+    if kind == DbtDeploymentKind::Promote && env.release_id == Some(release) {
         return Err(core(Error::Conflict(
             "the environment already runs this release".into(),
         )));
     }
-    let promote = kind == DbtDeploymentKind::Promote;
+    if kind == DbtDeploymentKind::Redeploy && env.release_id != Some(release) {
+        return Err(core(Error::Conflict(
+            "a redeploy runs the environment's current release".into(),
+        )));
+    }
+    let promote = promotion_like;
     if promote {
         if in_freeze(&env.policy, Utc::now()) {
             return Err(domain(DbtHttpError::FreezeWindow));
@@ -1746,7 +1815,7 @@ async fn insert_request(
             )));
         }
     }
-    if !promote && !open.is_empty() {
+    if kind == DbtDeploymentKind::Rollback && !open.is_empty() {
         let number: i32 = sqlx::query_scalar("SELECT number FROM dbt.releases WHERE id = $1")
             .bind(release)
             .fetch_one(&mut **tx)
@@ -1775,11 +1844,25 @@ async fn insert_request(
     } else {
         "pending_approval"
     };
+    // A rerun's build number is chosen once, here, and written to the row with the deployment:
+    // a resumed phase machine and a second replica use the same schema name.
+    let build: Option<i64> = if kind == DbtDeploymentKind::Redeploy {
+        Some(
+            sqlx::query_scalar("SELECT nextval('dbt.wap_build_seq')")
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(internal)?,
+        )
+    } else {
+        None
+    };
     let dep: Uuid = sqlx::query_scalar(
         "INSERT INTO dbt.deployments (project_id, environment_id, release_id, from_release_id, \
-         kind, status, note, required_approvals, requested_by, activate_at) \
+         kind, status, note, required_approvals, requested_by, activate_at, wap) \
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, \
-         CASE WHEN $10 > 0 THEN now() + make_interval(mins => $10::int) END) RETURNING id",
+         CASE WHEN $10 > 0 THEN now() + make_interval(mins => $10::int) END, \
+         CASE WHEN $11::bigint IS NULL THEN '{}'::jsonb \
+              ELSE jsonb_build_object('build', $11::bigint) END) RETURNING id",
     )
     .bind(project)
     .bind(env.id)
@@ -1791,6 +1874,7 @@ async fn insert_request(
     .bind(required)
     .bind(by)
     .bind(wait)
+    .bind(build)
     .fetch_one(&mut **tx)
     .await
     .map_err(|e| match &e {
@@ -1800,15 +1884,15 @@ async fn insert_request(
         _ => internal(e),
     })?;
     notes.push(note(
-        if promote {
-            "dbt_deployment:request"
-        } else {
-            "dbt_deployment:rollback"
+        match kind {
+            DbtDeploymentKind::Promote => "dbt_deployment:request",
+            DbtDeploymentKind::Rollback => "dbt_deployment:rollback",
+            DbtDeploymentKind::Redeploy => "dbt_deployment:redeploy",
         },
         dep,
         json!({"project_id": project, "environment_id": env.id, "environment": env.name,
                "release_id": release, "from_release_id": env.release_id,
-               "required_approvals": required, "auto": by.is_none()}),
+               "kind": kind_str(kind), "required_approvals": required, "auto": by.is_none()}),
     ));
     Ok((
         dep,

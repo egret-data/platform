@@ -32,28 +32,53 @@ pub struct GcOutcome {
 }
 
 const CANDIDATES: &str = "\
-WITH needed AS ( \
-  SELECT e.id AS environment_id, e.release_id FROM dbt.environments e \
-   WHERE e.project_id = $2 AND e.release_id IS NOT NULL \
+WITH per_release AS ( \
+  SELECT DISTINCT ON (d.environment_id, d.release_id) \
+         d.environment_id, d.release_id, d.requested_at, d.wap \
+    FROM dbt.deployments d \
+   WHERE d.project_id = $2 AND d.status IN ('active','superseded') \
+   ORDER BY d.environment_id, d.release_id, d.requested_at DESC, d.id DESC \
+), recent AS ( \
+  SELECT environment_id, release_id, wap, \
+         row_number() OVER (PARTITION BY environment_id \
+                            ORDER BY requested_at DESC, release_id DESC) AS rn \
+    FROM per_release \
+), needed AS ( \
+  SELECT r.environment_id, r.release_id, v.value AS schema_name \
+    FROM recent r CROSS JOIN LATERAL \
+         jsonb_each_text(COALESCE(r.wap->'views_after', '{}'::jsonb)) v \
+   WHERE r.rn <= 3 \
   UNION \
-  SELECT x.environment_id, x.release_id FROM ( \
-     SELECT d.environment_id, d.release_id, \
-            row_number() OVER (PARTITION BY d.environment_id ORDER BY d.requested_at DESC, d.id DESC) rn \
-       FROM dbt.deployments d \
-      WHERE d.project_id = $2 AND d.status IN ('active','superseded')) x \
-   WHERE x.rn <= 3 \
+  SELECT r.environment_id, r.release_id, ref.schema_name \
+    FROM recent r \
+    JOIN dbt.release_schema_refs ref \
+      ON ref.environment_id = r.environment_id AND ref.release_id = r.release_id \
+     AND ref.dropped_at IS NULL \
+   WHERE r.rn <= 3 AND NOT (r.wap ? 'views_after') \
+  UNION \
+  SELECT e.id, e.release_id, ref.schema_name \
+    FROM dbt.environments e \
+    JOIN dbt.release_schema_refs ref \
+      ON ref.environment_id = e.id AND ref.dropped_at IS NULL \
+   WHERE e.project_id = $2 AND e.release_id IS NOT NULL \
+     AND EXISTS (SELECT 1 FROM jsonb_each_text(COALESCE(e.wap->'views', '{}'::jsonb)) v \
+                  WHERE v.value = ref.schema_name) \
 ) \
 SELECT r.release_id, r.schema_name FROM dbt.release_schema_refs r \
  WHERE r.environment_id = $1 AND r.dropped_at IS NULL AND r.published_view_count = 0 \
    AND NOT EXISTS (SELECT 1 FROM needed n \
-                    WHERE n.environment_id = r.environment_id AND n.release_id = r.release_id) \
+                    WHERE n.environment_id = r.environment_id AND n.release_id = r.release_id \
+                      AND n.schema_name = r.schema_name) \
    AND NOT EXISTS ( \
      SELECT 1 FROM dbt.release_schema_refs o \
        JOIN dbt.environments oe ON oe.id = o.environment_id AND oe.project_id = $2 \
-       LEFT JOIN needed n2 ON n2.environment_id = o.environment_id AND n2.release_id = o.release_id \
       WHERE o.schema_name = r.schema_name AND o.dropped_at IS NULL \
-        AND (o.environment_id, o.release_id) <> (r.environment_id, r.release_id) \
-        AND (o.published_view_count > 0 OR n2.release_id IS NOT NULL)) \
+        AND (o.environment_id, o.release_id, o.schema_name) \
+            <> (r.environment_id, r.release_id, r.schema_name) \
+        AND (o.published_view_count > 0 OR EXISTS ( \
+              SELECT 1 FROM needed n2 \
+               WHERE n2.environment_id = o.environment_id AND n2.release_id = o.release_id \
+                 AND n2.schema_name = o.schema_name))) \
  ORDER BY r.created_at, r.schema_name";
 
 pub async fn collect(

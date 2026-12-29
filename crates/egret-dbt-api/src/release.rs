@@ -141,6 +141,9 @@ pub enum DbtDeploymentKind {
     Promote,
     /// Back to an earlier release; skips approval.
     Rollback,
+    /// Runs the environment's current release again through write-audit-publish, building into
+    /// a fresh schema.
+    Redeploy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -343,6 +346,16 @@ pub struct DbtCreateDeploymentRequest {
     /// production deployment waits for an approval. Send `backfill` instead.
     #[serde(default)]
     pub backfill_partitions: Option<u32>,
+}
+
+/// Body of `POST .../environments/{env}/redeploy`: run the environment's current release again
+/// through write-audit-publish.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtRedeployRequest {
+    pub note: Option<String>,
+    /// Must be `true` when the environment has not adopted its tables yet (as for a deployment).
+    #[serde(default)]
+    pub confirm_adopt: Option<bool>,
 }
 
 /// A range of daily partitions, both ends included.
