@@ -53,10 +53,11 @@ Every task ends with the mutations it lists **plus two of the bot's own**; each 
 ## Review Focus
 
 1. **Two people move issues at the same moment and make a circle**, or pass 100 children or 8 levels together. T2a: `two_moves_never_make_a_cycle`, `limits_hold_with_two_writers`.
-2. **A delayed or repeated message from GitHub closes an issue a person has reopened.** T3b: `a_replay_does_not_close_a_reopened_issue`, `a_late_open_message_after_merge_does_nothing`.
+2. **A delayed or repeated message from GitHub closes an issue a person has reopened.** T3b: `a_replay_does_not_close_a_reopened_issue`, `a_late_open_message_after_merge_does_nothing`. **Text written into an old merged pull request** closes one: `edit_of_an_unknown_old_merged_pr_closes_nothing`.
 3. **Text of a pull request probes or closes issues of another workspace**, or `Closes #9` closes EG-9. T3b: `text_never_reaches_another_workspace`; T3a: the `#` rows.
 4. **A saved text is overwritten without a word.** T2a: `two_writers_on_one_text`; T4b: `conflict_keeps_both_texts`.
-5. **"Projects" is taken for dbt projects**, or an old link to a change request breaks. T4c: `the_board_is_never_called_dbt_project`; T4e: `every_old_url_still_opens`.
+5. **An issue shows pull requests to someone who may not read them.** T3b: `an_issue_hides_pull_requests_without_cr_read`.
+6. **"Projects" is taken for dbt projects**, or an old link to a change request breaks. T4c: `the_board_is_never_called_dbt_project`; T4e: `every_old_url_still_opens`.
 
 ---
 
@@ -85,6 +86,8 @@ Every task ends with the mutations it lists **plus two of the bot's own**; each 
 | Topic | Decision | Why |
 |---|---|---|
 | Hook | Compares the stored row with the row being written, not `kinds` | `kinds` miss a first sight of a merge and a changed base |
+| First sight of a merged pull request | Counts as a merge only when the webhook's own merge message brings it (`Heard::MergeDelivery`) | An author may edit an old text without being allowed to merge |
+| Data of the frontend tests | Canned answers, no second server | Rules written twice drift apart, and the copy proves nothing |
 | Hook failure | A database error fails the whole `apply_pr` | Otherwise the merge is recorded and its effect is lost for good. The next sync repeats it |
 | Closing by merge | One event, no audit row when nobody is signed in | A webhook has no person |
 | Handler layout | T1 creates one stub file per later owner | Two bots never edit one file |
@@ -97,13 +100,13 @@ Every task ends with the mutations it lists **plus two of the bot's own**; each 
 
 | Task | Files |
 |---|---|
-| **T1** | `migrations/NNNN_dbt_planning.sql`; `egret-dbt-api/src/planning.rs`, `lib.rs`; `P/{mod,errors}.rs`, `P/api/mod.rs` and stubs `P/api/{issues,list,timeline,labels,milestones,links}.rs`; `egret-dbt/src/{lib,routes,error}.rs`; `egret-bin/src/main.rs`; permission files (step 3); tests `planning_migration.rs`, `planning_contract.rs`, `tests/authz.rs`, `tests/common/mod.rs`; `openapi.json`; `F/api/generated/**`, digest; `F/components/dbt/dbtErrors.ts` |
+| **T1** | `migrations/NNNN_dbt_planning.sql`; `egret-dbt-api/src/planning.rs`, `lib.rs`; `P/{mod,errors}.rs`, `P/api/mod.rs` and stubs `P/api/{issues,list,timeline,labels,milestones,links}.rs`; `egret-dbt/src/{lib,routes,error}.rs`; `egret-bin/src/main.rs`; permission files (step 3); tests `planning_migration.rs`, `planning_contract.rs`, `tests/authz.rs`, `tests/common/mod.rs`; `tests/fixtures/plan_search.json`; `openapi.json`; `F/api/generated/**`, digest; `F/components/dbt/dbtErrors.ts` |
 | **T2a** | `P/{store,tree,rules,read,people}.rs`, `P/api/{issues,timeline}.rs`; tests `planning_issues.rs`, `planning_tree.rs`, `planning_isolation.rs`, `planning_people.rs` |
-| **T2b** | `P/search.rs`, `P/api/list.rs`; `tests/fixtures/plan_search.json`; test `planning_list.rs` |
+| **T2b** | `P/search.rs`, `P/api/list.rs`; test `planning_list.rs` |
 | **T2c** | `P/{labels,milestones}.rs`, `P/api/{labels,milestones}.rs`; test `planning_labels_milestones.rs` |
 | **T3a** | `P/text.rs` with unit tests |
-| **T3b** | `P/links.rs`, `P/api/links.rs`; `change_store.rs` (hook only); link part of `P/read.rs`; tests `planning_links.rs`, `planning_closing.rs` |
-| **T4a** | `F/api/planning.ts`; `V/{planUi.ts,searchTerms.ts,useSearch.ts}`, `V/{IssueBadges,SearchBox,FilterMenus,NewIssueDialog,IssuesPage}.tsx`, placeholders `V/{IssuePage,BoardPage,MilestonesPage}.tsx`; `F/index.css` (label tokens); `PipelinesRoutes.tsx`; `lib/pipelinesRoutes.ts`; `package.json` and lock (axe); `V/__tests__/fakePlanning.ts`; `tests/e2e/{planningMock,axe}.ts`, `planning-issues-mock.spec.ts` |
+| **T3b** | `P/links.rs`, `P/api/links.rs`; `change_store.rs`, `review_api.rs` and `webhook.rs` (the hook and how a merge was heard); `cr_api.rs` (sync goes on after an error); link part of `P/read.rs`; tests `planning_links.rs`, `planning_closing.rs` |
+| **T4a** | `F/api/planning.ts`; `V/{planUi.ts,searchTerms.ts,useSearch.ts}`, `V/{IssueBadges,SearchBox,FilterMenus,NewIssueDialog,IssuesPage}.tsx`, placeholders `V/{IssuePage,BoardPage,MilestonesPage}.tsx`; `F/index.css` (label tokens); `PipelinesRoutes.tsx`; `lib/pipelinesRoutes.ts`; `package.json` and lock (axe); `V/__tests__/planData.ts`; `tests/e2e/{planningMock,axe}.ts`, `planning-issues-mock.spec.ts` |
 | **T4b** | `V/{IssuePage,DescriptionBox,SubIssues,Timeline,CommentBox,IssueSide,PlanMarkdown}.tsx`; `planning-issue-mock.spec.ts` |
 | **T4c** | `V/{BoardPage,BoardColumn,IssueCard,MilestonesPage,MilestoneDialog,LabelsDialog}.tsx`, `V/useBoardMove.ts`; `planning-board-mock.spec.ts` |
 | **T4d** | `V/DevelopmentBlock.tsx`, `V/IssuesOfPullRequest.tsx`; one line each in `IssueSide.tsx` and `ChangeRequestPage.tsx`; `crStatus.ts` (two event texts); `planning-development-mock.spec.ts` |
@@ -119,7 +122,7 @@ Shared files are touched one after the other, never in parallel: `tests/authz.rs
 **Owner:** Lead. No code.
 
 - [ ] Co-editing in Sheets is finished and A1 is merged: both exit reports exist.
-- [ ] `git diff --stat 4f8757ce6..origin/main -- crates/egret-dbt crates/egret-dbt-api crates/egret-workspace frontend/src/components/layout frontend/src/routes/{dbt,pipelines}`. Read each changed file named here and correct this plan.
+- [ ] Read again at the start; last read at `58fc3c30a` (2026-12-30). `git diff --stat 58fc3c30a..origin/main -- crates/egret-dbt crates/egret-dbt-api crates/egret-workspace frontend/src/components/layout frontend/src/routes/{dbt,pipelines}`. Read each changed file named here and correct this plan.
 - [ ] Still true: the lock order of `apply_pr`; `/dbt/plan/…` and `…/change-requests/{n}/issues` are free; `context::for_user` has the same signature.
 - [ ] `df -h /` shows at least 200 GB free. `wt/fe-nm-source` exists.
 
@@ -147,7 +150,7 @@ impl From<PlanError> for DbtApiError;
 pub const DBT_PLAN_READ: &str = "dbt:plan:read";  pub const DBT_PLAN_WRITE: &str = "dbt:plan:write";
 ```
 
-- [ ] **Step 1: migration number.** `git fetch`, list `migrations/` on `origin/main` and every open branch. `0321` is the highest on 2026-12-29. Take the next free number, tell the Lead, check again right before the merge.
+- [ ] **Step 1: migration number.** `git fetch`, list `migrations/` on `origin/main` and every open branch. `0319` is the highest on `main`; `0320` and `0321` belong to the dbt safe publish branch. Take the next free number, tell the Lead, check again right before the merge.
 - [ ] **Step 2: failing migration tests,** then the SQL of spec 4.2 with its indexes and the seed as in `0290`: `('dbt:read','dbt:plan:read')`, `('dbt:develop','dbt:plan:write')`, plus `ws_admin`.
 
 | Test in `planning_migration.rs` | Asserts |
@@ -175,6 +178,8 @@ pub const DBT_PLAN_READ: &str = "dbt:plan:read";  pub const DBT_PLAN_WRITE: &str
 | `every_plan_error_has_its_status_and_code` | table against spec 9.4, with `details` |
 | `responses_have_every_field` | an empty issue serialises all keys, `null` written out, later fields with the values of "Decisions" |
 
+- [ ] **Step 4b: `tests/fixtures/plan_search.json`,** the shared examples of the search, written by hand from spec 9.3 before any parser exists: at least 40 rows `{q, want | error}`. T2b and T4a both read it. It holds: every qualifier and value of spec 9.3; upper case qualifiers; `label:"needs review"`; `label:a label:b`; `label:a,b`; `type:bug type:task` (the last counts); `EG-9`, `eg-9`;
+  `#9`, `9`, `EG-09`, `EG-99999999999` (words); `fix: a bug`, `foo:bar`, `label:` (words); an unclosed quote (to the end); `is:banana`, `sort:up`, `no:cheese`, `parent:9` (errors with the term); empty; 501 characters (error); two spaces, tabs, a full-width space. A test checks that the file is valid and has no `q` twice.
 - [ ] **Step 5: contract files.** `egret openapi > openapi.json`, `npm run gen:api`, the new codes in `dbtErrors.ts` with a sentence and a next step each. Run `committed_openapi_json_is_current`, `NT egret-dbt authz`, `NT egret-server feature_route_coverage`, frontend gate. A second `gen:api` changes nothing.
 - [ ] **Step 6: mutations.** (1) Seed write to roles with `dbt:read`; (2) leave a key out of `PAGE_PERMISSIONS`; (3) drop `workspace_id` from the parent key; (4) check the body before the permission.
 - [ ] **Step 7: commits** `feat(dbt): planning tables and permissions`, `feat(dbt): planning API contract`. `platform/reference/permissions.md` is regenerated in the docs repository by the same bot.
@@ -222,9 +227,9 @@ pub async fn can_read_plans(st: &DbtState, ws: Uuid, user: Uuid) -> Result<bool>
 |---|---|
 | `parent_is_set_replaced_and_removed` | events `parent_changed` on the issue, `sub_issue_added` and `sub_issue_removed` on both parents |
 | `cycles_are_refused` | itself, its child, a grandchild at level 8: 409 `plan_parent_cycle`, nothing written |
-| `two_moves_never_make_a_cycle` | A under B and B under A at once, and a ring of three with three writers; 20 rounds each: one is refused, no deadlock, walking up from every issue ends |
+| `two_moves_never_make_a_cycle` | A under B and B under A, and a ring of three with three writers: one is refused, no deadlock, walking up from every issue ends. **Forced, not by luck:** the test holds the row of `plan_workspaces` in its own transaction, starts all writers, waits until `pg_locks` shows each of them waiting, then lets go |
 | `depth_counts_the_moved_subtree` | level 8 passes, 9 is refused: by creating, by moving a leaf, by moving a subtree of height 3 under level 6 |
-| `limits_hold_with_two_writers` | two adds at 99 children: one passes. Two moves that only together exceed 8 levels: one passes |
+| `limits_hold_with_two_writers` | two adds at 99 children: one passes. Two moves that only together exceed 8 levels: one passes. Forced in the same way |
 | `bad_parents_have_one_answer` | unknown, deleted, other workspace: the same 422 `plan_parent_not_found` |
 | `nothing_is_inherited` | the child keeps its labels, milestone, status |
 | `closing_never_spreads` | parent closed: children open; last child closed: parent open; child added to a closed parent: passes, parent stays closed |
@@ -239,19 +244,22 @@ pub async fn can_read_plans(st: &DbtState, ws: Uuid, user: Uuid) -> Result<bool>
 | `closing_and_reopening` | each row of spec 5's first table that a person can do; `closed_by`, `closed_at` set and cleared; create with `done` is closed as completed |
 | `two_writers_on_one_text` | second save 409 `plan_issue_stale` with `details.current`; the first's text stays |
 | `status_write_does_not_touch_text`, `text_without_version` | version unchanged; 400 |
+| `assignee_without_rights_does_not_block` | one of two assignees loses the right to read plans: adding a third passes, adding the first again after removal is refused |
 | `limits` | 11 assignees, 21 labels: 422 `plan_too_many`; issue 20,001 (rows by SQL): 409; write 61 in a minute: 429 |
 | `unknown_references` | label, milestone, closed milestone newly set, person: codes of spec 9.4 |
 | `delete_rules` | creator 204; other 403 `plan_not_author`; `dbt:manage` 204; afterwards 404 on every route |
 | `events_and_audit` | one event per changed field, none when nothing changed; audit without title or text |
-| `comments` | write, edit own, edit other's 403, delete own, delete with `dbt:manage`; a deleted one keeps its place without text; 2,001: 409; allowed on a closed issue |
+| `comments` | write, edit own, edit other's 403, delete own, delete with `dbt:manage`; a deleted one keeps its place without text; 2,001: 409, also with two writers at 1,999 (forced on the issue's row); allowed on a closed issue |
 | `timeline_pages` | oldest first, no repeat or gap over pages; names filled in when read; "Deleted user" as `actor: null` |
 | `viewer_flags` | reader, writer, creator, manager against `can_*` |
 | `query_count_is_fixed` | issue with 1 and with 60 children: the same number of statements. The test first proves that its counter sees a known query [A] |
 
-- [ ] **Step 5: failing people and isolation tests.** People: only plan readers, members through a group, not inactive or service accounts, equal names get a hint and never the email, at most 10, `q` over 100 is 400. Isolation: `other_workspace_equals_unknown` calls every operation that is not a stub, taken from the OpenAPI document, with ids of another workspace and random ones; status and body are equal.
+- [ ] **Step 5: failing people and isolation tests.** People: only plan readers, members through a group, not inactive or service accounts, equal names get a hint and never the email, at most 10, `q` over 100 is 400. Isolation: `other_workspace_equals_unknown` calls every operation that is not a stub, taken from the OpenAPI document, with ids of another workspace and random ones; status and body are equal. **Issue routes take a number, and every workspace has a number 1:** so workspace B gets 30 issues and A only 3, and the calls use 4 to 30, which exist only in B; a lookup without `workspace_id` then answers 200 and the test is red. The same for references in bodies: `parent` (a number only B has), `labels`, `milestone`, `assignees`.
 - [ ] **Step 6: run: red. Implement** `store` and `tree`, then `read`, then handlers. **Run: green.** Take routes 2 to 9 and 20 out of `is_planning_stub`.
-- [ ] **Step 7: mutations.** (1) Count children before the lock; (2) leave out the height of the moved subtree; (3) drop `workspace_id` in the lookup; (4) compare `text_version` outside the transaction; (5) keep the children's parent on delete.
+- [ ] **Step 7: mutations.** (1) Count children before the lock; (2) leave out the height of the moved subtree; (3) drop `workspace_id` in the lookup; (4) compare `text_version` outside the transaction; (5) keep the children's parent on delete; (6) check all assignees instead of the added ones.
 - [ ] **Step 8: clippy, `NT egret-dbt authz`, commit** `feat(dbt): planning issues, sub-issues and comments`.
+
+If this task needs more than one round, comments and timeline become their own pull request (T2a-2).
 
 **QA looks at:** isolation, the tree with two real clients, reopening, numbers after deletes.
 
@@ -267,8 +275,7 @@ pub enum Who { Me, Id(Uuid), Name(String) }
 pub fn parse(q: &str) -> Result<Search, PlanError>;                          // pure
 ```
 
-- [ ] **Step 1: `tests/fixtures/plan_search.json`,** at least 40 rows `{q, want | error}`, written before the parser. T4a reads the same file. It holds: every qualifier and value of spec 9.3; upper case qualifiers; `label:"needs review"`; `label:a label:b`; `label:a,b`; `type:bug type:task` (the last counts); `EG-9`, `eg-9`;
-  `#9`, `9`, `EG-09`, `EG-99999999999` (words); `fix: a bug`, `foo:bar`, `label:` (words); an unclosed quote (to the end); `is:banana`, `sort:up`, `no:cheese`, `parent:9` (errors with the term); empty; 501 characters (error); two spaces, tabs, a full-width space.
+- [ ] **Step 1:** read `tests/fixtures/plan_search.json` (T1). A missing case is added there, with the Lead's word, because T4a reads the same file.
 - [ ] **Step 2: failing** `every_example_parses`, then the parser: one pass over characters, no regex. Green.
 - [ ] **Step 3: failing tests** in `planning_list.rs`: `each_term_on_forty_issues` (hand-written expected sets; terms combined); `percent_and_underscore_are_characters`; `counts_ignore_state` (`open` and `closed` with `is:`, `status:`, `reason:` in `q`); `a_name_shared_by_two_people`;
   `unknown_values_find_nothing`; `pages_do_not_repeat_or_skip` (120 issues, each sort, equal timestamps, a row changed between pages); `cursor_of_another_search` (400 `invalid_cursor`); `sub_issues_are_listed`; `details_follow_the_reader` (no `dbt:cr:read`: `pull_requests` null, the count stays);
@@ -283,7 +290,7 @@ pub fn parse(q: &str) -> Result<Search, PlanError>;                          // 
 
 - [ ] **Step 1: failing tests** in `planning_labels_milestones.rs`. Labels: by name; default colour gray; same name in other case 409 on create **and** rename, own name in other case passes; name `epic` passes; hidden characters **anywhere** in the name refused; unknown colour 400; label 201: 409; delete
   removes it from issues with one event each. Milestones: same rules for the title; due date in the past passes; `due_date: null` clears; closed ones leave `state=open` and keep their issues; counts by reason (all three count as closed); a deleted issue is not counted; delete leaves issues with an event; order: due date, without one last, then title.
-  Both: `two_creates_at_once` (one 201, one 409, never 500), `other_workspace_equals_unknown`, reader 403, audit without names.
+  Both: `two_creates_at_once` (one 201, one 409, never 500), two creates at 199 (one passes, forced on the row of `plan_workspaces`), `other_workspace_equals_unknown`, reader 403, audit without names.
 - [ ] **Step 2: run: red. Implement. Run: green.** Take routes 12 to 19 out of the stub list.
 - [ ] **Step 3: mutations.** (1) Compare without `lower`; (2) drop `workspace_id` in DELETE; (3) count `not_planned` as open.
 - [ ] **Step 4: commit** `feat(dbt): planning labels and milestones`.
@@ -309,7 +316,7 @@ pub fn closes_in_text(body: &str) -> Vec<i32>;      // the first 10 different is
 | `EG-9` alone, `Part of EG-9`, `Encloses EG-9`, `Closes EG-9a`, `Closes EG-9-x`, `Closes XEG-9`, `Closes the EG-9` | nothing |
 | `Closes EG-0`, `EG--1`, `EG-09`, `EG-99999999999` after `Closes` | nothing, no panic |
 | `Closes EG-9, EG-10`; `Closes EG-9, closes EG-10`; `Closes EG-9` twice | 9; 9 and 10; 9 once |
-| Inside backticks, a fence of three backticks or `~~~`, an unclosed fence (to the end), `<!-- … -->` over lines | nothing |
+| Inside backticks, a fence of three backticks or `~~~`, an unclosed fence (to the end), `<!-- … -->` over lines, **an unclosed `<!--` (to the end)**, `<pre>`, `<code>` and either of them unclosed, tags in any case | nothing |
 | Directly before and after such a block | found |
 | A fence of four backticks holding three | nothing inside, found after |
 | Windows line ends; 60,000 backticks | same result; under 100 ms |
@@ -325,17 +332,18 @@ pub fn closes_in_text(body: &str) -> Vec<i32>;      // the first 10 different is
 
 ```rust
 pub struct PrSeen<'a> { pub ws: Uuid, pub project: Uuid, pub cr: Uuid, pub number: i32, pub head: &'a str, pub default_branch: &'a str,
-    pub old: Option<PrState>, pub new: PrState, pub person: Option<Uuid> }
+    pub old: Option<PrState>, pub new: PrState, pub heard: Heard, pub merged_by: Option<Uuid> }
+pub enum Heard { MergeDelivery, Other }     // MergeDelivery: webhook `pull_request`, action `closed`, `merged` true. Every other caller says Other
 pub struct PrState { pub status: String, pub body: Option<String>, pub base: String }        // status after "merged never goes back"
 pub async fn on_pull_request(tx: &mut PgConnection, seen: &PrSeen<'_>) -> Result<()>;
 pub async fn link(tx: &mut PgConnection, ws: Uuid, project: Uuid, cr: i32, issue: i32, by: Uuid) -> Result<(), StoreError>;
 pub async fn unlink(tx: &mut PgConnection, ws: Uuid, project: Uuid, cr: i32, issue: i32, by: Uuid) -> Result<(), StoreError>;
 ```
 
-**The hook, in order,** right before `tx.commit()` in `apply_pr`, which now also reads `base_branch` of the old row and `default_branch` of the locked project:
+**The hook, in order,** right before `tx.commit()` in `apply_pr`, which now also reads `base_branch` of the old row and `default_branch` of the locked project. `apply_pr` and `apply_pr_settled` get `heard` and `merged_by`; only the merge route in `review_api.rs` passes a person:
 
-1. If the stored state was already `merged`: stop.
-2. If the row is new, or its body or base changed: the wanted issues are `closes_in_text(body)` when the base is the default branch, else none. If new, also the issue of `plan_branches (project, head)`.
+1. If the stored state was already `merged`: stop. If the row is new, already merged and `heard` is `Other`: stop. Nothing is linked, nothing is closed.
+2. If the row is new, or its body or base changed: the wanted issues are `closes_in_text(body)` when the base is the default branch, else none. If new, also the issue of `plan_branches (project, head)`; that row is deleted in the same transaction once it has linked.
 3. Merging now = `new.status == "merged"` and the base is the default branch. If nothing is wanted, removed or merged: stop, without a lock.
 4. `lock_issues` for wanted, currently linked and removed issues in one call; read again.
 5. Make the `description` rows equal to the wanted set and add the `branch` row, with the limits of ten counted under the lock. Write `pull_request_linked` or `…_unlinked` and the pull request's `issue_linked` or `issue_unlinked` only when the *pair* appears or disappears.
@@ -352,13 +360,17 @@ pub async fn unlink(tx: &mut PgConnection, ws: Uuid, project: Uuid, cr: i32, iss
 | `closed_issues_keep_their_reason` | not planned stays; no second event |
 | `the_first_of_two_merges_closes` | the second pull request stays linked and changes nothing |
 | `merge_elsewhere_closes_nothing` | also when the base is later changed |
-| `first_seen_when_merged_closes` | |
+| `first_seen_in_its_merge_delivery_closes` | the message of the opening was lost; the delivery `closed` with `merged` closes |
+| `edit_of_an_unknown_old_merged_pr_closes_nothing` | the pull request was merged before Egret knew it; deliveries `edited`, `synchronize` and a review, each with `Closes EG-9` in the text: no link, no event, issue unchanged; a second edit too |
+| `connecting_a_repository_closes_nothing` | sync of a repository with old merged pull requests |
+| `only_the_merger_is_named` | opened in Egret by one, edited in Egret by another, merged on GitHub: closed without a name; merged in Egret: the person who merged |
 | `nothing_else_changes_a_status` | opened, draft, ready, new commit, reviewed, closed, reopened, linked: status and `updated_at` as before, except the link event |
 | `a_replay_does_not_close_a_reopened_issue` | merge, person reopens, the same delivery, a title edit and a sync: stays open |
 | `a_late_open_message_after_merge_does_nothing` | |
 | `link_after_merge_closes_nothing` | |
-| `merge_button_and_webhook_together` | `review_api` merge and webhook at once: one event, the person's name kept if theirs is first; no deadlock in 20 rounds |
+| `merge_button_and_webhook_together` | `review_api` merge and webhook at once, both held on the change request's row and let go together, in either order: one event, the person's name kept if theirs is first; no deadlock |
 | `a_failure_rolls_back_the_pull_request_too` | a test trigger fails the issue update: no merged state either; the next delivery does both |
+| `one_bad_pull_request_does_not_stop_the_sync` | three pull requests, the hook of the first fails: the other two are written, the dbt project is marked stale, the next pass repairs it |
 
 - [ ] **Step 2: failing link tests** in `planning_links.rs`.
 
@@ -370,15 +382,17 @@ pub async fn unlink(tx: &mut PgConnection, ws: Uuid, project: Uuid, cr: i32, iss
 | `one_repository_in_two_workspaces` | each closes its own EG-9 |
 | `issue_of_any_dbt_project` | one issue, pull requests of two dbt projects |
 | `branch_links_on_first_sight_only` | removed by a person: a later delivery does not bring it back. A branch `9-x` that is not in `plan_branches` links nothing |
+| `a_reused_branch_name_links_once` | merged, issue reopened, a new pull request from the same name: no link, its merge closes nothing |
 | `a_link_from_the_description_cannot_be_unticked` | 409 `plan_link_from_description` and nothing changes, also when a person linked it too; after the keyword is edited away the person's link is left and can be removed |
-| `limits_of_ten` | person: 422 `plan_too_many`; text: the first ten, silently; two writers at nine: one passes |
+| `limits_of_ten` | person: 422 `plan_too_many`; text: the first ten, silently; two writers at nine, forced on the issue's row: one passes |
 | `forks_do_nothing` | as today |
 | `both_timelines_show_it` | issue and pull request; the pull request's events lose `issue` for a reader without `dbt:plan:read` |
+| `an_issue_hides_pull_requests_without_cr_read` | issue, timeline, list and board for a reader with `dbt:plan:read` only: no pull request number, title, dbt project or branch name anywhere in the raw JSON; the count stays; `closed` stays without them |
 | `put_delete_and_list` | permissions of spec 8; unknown pull request 404; audit |
 
 - [ ] **Step 3: run both: red. Implement** `links.rs`, the hook, routes 21 to 23, `pull_requests` in `read.rs`. **Run: green.**
 - [ ] **Step 4: old behaviour.** `NT egret-dbt` for `change_requests`, `webhook`, `merge_gate`, `cr_inbox`, `reviews`, `authz`, `planning_isolation`: green without edits, except the stub list.
-- [ ] **Step 5: mutations.** (1) Use `kinds` instead of old and new state; (2) drop the default branch check; (3) close although the stored state was merged; (4) drop the workspace in the text lookup; (5) delete all sources on unlink.
+- [ ] **Step 5: mutations.** (1) Use `kinds` instead of old and new state; (2) drop the default branch check; (3) close although the stored state was merged; (4) drop the workspace in the text lookup; (5) delete all sources on unlink; (6) treat every first sight of a merged pull request as a merge; (7) keep the row in `plan_branches`; (8) leave `project_id` in the `closed` event.
 - [ ] **Step 6: commit** `feat(dbt): link pull requests to issues and close them on merge`.
 
 **QA looks at:** the lock order against `apply_pr`; merging in Egret and on GitHub with a real test repository; a description edited on GitHub.
@@ -389,8 +403,8 @@ pub async fn unlink(tx: &mut PgConnection, ws: Uuid, project: Uuid, cr: i32, iss
 
 T4a first; then T4b and T4c side by side; T4d after T4b; T4e any time after T1; T4f last, because it makes the menu visible.
 
-**Before T2 is merged** the screens run on `V/__tests__/fakePlanning.ts`, an in-memory server typed with the **generated** types: it keeps `text_version`, closed-means-done, the tree rules, counts and the shared search examples. It serves vitest and Playwright. `planning-real.spec.ts` in T4f closes the
-gap; T4 is not finished before it passes.
+**Before T2 is merged** the screens run on canned answers: `V/__tests__/planData.ts` holds fixed objects of the **generated** types (issues, a board, milestones, a timeline) and small makers for them. It has **no rules**: no search, no tree, no versions, no counting. A test says which answer comes for which request, in order, errors and 409 included; `tests/e2e/planningMock.ts` does
+the same for Playwright. A second server in TypeScript would only prove itself. What the server really does is proven in T2, T3 and by `planning-real.spec.ts` in T4f; T4 is not finished before that passes.
 
 **Every T4 pull request** runs its Playwright file on the mock at 1440 and 360 px, light and dark, with axe (WCAG 2.2 A and AA), no sideways scroll of the page, no request to another host and no console error. The bot compares each page with the approved mock side by side and lists every difference in the report.
 
@@ -413,7 +427,7 @@ export const issuesPath, issuePath, boardPath, milestonesPath;
 ```
 
 - [ ] **Step 1: axe.** `axe-core` at the version of the lock file becomes a dev dependency without `npm ci`. `tests/e2e/axe.ts` fails on a button without a name; prove it.
-- [ ] **Step 2: failing unit tests** for the pure functions; `terms` runs `plan_search.json` (copy it with T2b's content; a test compares the two files).
+- [ ] **Step 2: failing unit tests** for the pure functions; `terms` runs over every `q` of `plan_search.json` from T1, read from its place in `crates/` by the test only (never imported from `src`, which breaks the image build).
 - [ ] **Step 3: failing component tests.**
 
 | Test | Asserts |
@@ -488,7 +502,7 @@ export const issuesPath, issuePath, boardPath, milestonesPath;
 - [ ] **Step 1: failing tests.** Issue: `linked_pull_requests` (icon and name for open, draft, merged, closed; dbt project's name only when there are several), `link_and_unlink` from the menu, `from_description_is_locked` (checked, disabled, the sentence of spec 7.1), `without_cr_read` ("2 linked pull requests"), `without_a_connection` (the sentence of spec 10.6), `later_parts_hidden` (no
   Create a branch and no stage while the API says so).
   Pull request page: `development_block` ("Successfully merging this pull request may close these issues."; merged: the closed issues), link and unlink, `issue_events_in_the_timeline`, `without_plan_read` (no block, no gap), `design_card_stays`. After a merge in the page the issue's cache is refreshed. All existing tests of `ChangeRequestPage` pass unchanged.
-- [ ] **Step 2: run: red. Implement. Green.** `planning-development-mock.spec.ts`: link from each side and see it on the other.
+- [ ] **Step 2: run: red. Implement. Green.** `planning-development-mock.spec.ts`: link from each side; the request is right and the next answer is shown. Both sides together are checked in T4f.
 - [ ] **Step 3: mutations.** (1) Enable the locked entry; (2) refresh only one of the two pages; (3) show the block without the permission.
 - [ ] **Step 4: frontend gate, commit** `feat(frontend): link issues and pull requests`.
 
@@ -499,7 +513,7 @@ export const issuesPath, issuePath, boardPath, milestonesPath;
 Only words people read. **Not** changed: URLs, API paths, types, permission keys, audit actions, error codes, table names, event kinds, file names. `CHANGELOG` and old specs stay.
 
 - [ ] **Step 1: list first.** `git grep -niE "change request|\bchanges\b"` over `frontend/src` (71 lines in 25 files on 2026-12-29, without tests and generated code) and the messages in `egret-dbt`. The report has the list with "changed" or "kept, because". Kept, for example: "Changes requested" (a verdict), "Unsaved changes".
-- [ ] **Step 2: failing test** `no_change_request_on_screen`: renders list, page, dialog, Studio chip, Home and Deployment with the fake server and finds no "change request" in text or accessible names. `every_old_url_still_opens`: `/changes`, `/changes/:id/:n`, `?tab=reviews`.
+- [ ] **Step 2: failing test** `no_change_request_on_screen`: renders list, page, dialog, Studio chip, Home and Deployment with canned answers and finds no "change request" in text or accessible names. `every_old_url_still_opens`: `/changes`, `/changes/:id/:n`, `?tab=reviews`.
 - [ ] **Step 3: change the words;** adjust tests that check them. The permission descriptions in `rbac.rs` change too, so `openapi.json` and the permission reference may be regenerated by this task alone; the Lead confirms that only texts differ.
 - [ ] **Step 4: frontend gate; `NT egret-dbt` for `change_requests`, `reviews`, `merge_gate`. Commits** `feat(frontend): say pull request`, `feat(dbt): say pull request in messages`.
 
@@ -510,7 +524,7 @@ Only words people read. **Not** changed: URLs, API paths, types, permission keys
 - [ ] **Step 1: failing menu tests:** group **Plan** first, with Issues, Pull requests, Projects, Milestones; "Changes" is gone from Build; its open count is kept; without `dbt:plan:read` or on 501, 404, 503 only Pull requests is left in the group; without `dbt:cr:read` it is left out; `pipelinesSection` is right for `issues/EG-9`, `board` and `changes/…`; the heading differs from every other area's.
 - [ ] **Step 2: failing shortcut tests:** `c`, `/`; nothing while a field, menu or dialog has the focus, with Ctrl, Cmd or Alt, during IME, or on key repeat; can be switched off; gone on other pages.
 - [ ] **Step 3: run: red. Implement. Green.**
-- [ ] **Step 4: `planning-real.spec.ts`** on a real backend: issue, sub-issue, sub-sub-issue; two browsers on one text; move on the board; milestone; a pull request with `Closes EG-…` (Git host as in `dbt-review-real.spec.ts`), merged in Egret: the issue is closed with its open sub-issue left open; reopen. A reader sees no controls. Another workspace gets not found.
+- [ ] **Step 4: `planning-real.spec.ts`** on a real backend: issue, sub-issue, sub-sub-issue; two browsers on one text; move on the board; milestone; a pull request with `Closes EG-…` (Git host as in `dbt-review-real.spec.ts`), merged in Egret: the issue is closed with its open sub-issue left open; reopen. Linked from the issue and seen on the pull request, and the other way round. A reader sees no controls. Another workspace gets not found.
 - [ ] **Step 5: mutations.** (1) Show the group on 501; (2) shortcuts inside fields; (3) `pipelinesSection` ignores `issues/…`.
 - [ ] **Step 6: docs** in `egret-data/docs`, own worktree: new page "Plan work with issues" (issues and sub-issues, search, board, milestones, `Closes EG-9` and why `#9` is different, what closes an issue, permissions, limits, one repository in two workspaces, GitLab); "pull request" in the existing pages; menu; regenerated permission and API reference. Screenshots at `deviceScaleFactor: 2`,
   cropped to what they show, PNG; every picture with the old sidebar is taken again. The page says what is not there yet: create a branch, stage, mentions.
