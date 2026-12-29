@@ -91,7 +91,7 @@ controlled way (C6). Writers always go before readers (C5).
 
 Release build, one thread, 10 columns with 2 formulas (`=A*B+SUM(C:F)` and `=SUM(A:F)`), median of 3 builds and 5
 advances (one cell edited each), on the same machine. "Advance after one edit" is `SheetModel::advance`; the read path also
-parses the stored content once (column 5).
+parses the stored content once (`Grid::from_content`, column 4), and "Compare two contents" is `Grid` equality (column 5).
 
 | Filled cells | Build a model | Advance after one edit (p50) | Parse the stored content | Compare two contents | Model size |
 |---|---|---|---|---|---|
