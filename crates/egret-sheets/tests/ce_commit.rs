@@ -247,13 +247,16 @@ async fn a_formula_with_a_sheets_old_name_follows_the_rename() {
     assert_eq!(s, StatusCode::OK, "{v}");
     let old = v["doc"]["tabs"][0]["name"].as_str().unwrap().to_string();
     one.ok(1, json!([put(0, 0, "7")])).await;
+    // A row is inserted while the sheet still has the old name, then it is renamed.
+    one.ok(2, json!([{ "op": "insert_rows", "at": 0, "count": 1 }]))
+        .await;
     one.ok(
-        2,
+        3,
         json!([{ "op": "tab_rename", "key": "s1", "name": "Second" }]),
     )
     .await;
     two.ok(2, json!([put(2, 0, &format!("='{old}'!A1"))])).await;
-    assert_eq!(b.cells().await[&(2, 0)], "=Second!A1");
+    assert_eq!(b.cells().await[&(3, 0)], "=Second!A2");
 }
 
 #[tokio::test]
