@@ -47,7 +47,8 @@ impl Sse {
                     if let Some(e) = line.strip_prefix("event:") {
                         f.event = e.trim().to_string();
                     } else if let Some(d) = line.strip_prefix("data:") {
-                        f.text = d.trim().to_string();
+                        // Only the one space of the framing: the bytes are compared.
+                        f.text = d.strip_prefix(' ').unwrap_or(d).to_string();
                         f.data = serde_json::from_str(&f.text).unwrap_or(Value::Null);
                     }
                 }
