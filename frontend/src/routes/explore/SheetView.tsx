@@ -138,6 +138,8 @@ import { useActiveTab } from "@/components/sheets/collab/useActiveTab";
 import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
 import { PresenceAvatars } from "@/components/sheets/coedit/PresenceAvatars";
 import { usePresenceRoster, usePresenceSender, usePresenceStore, type PresenceEntry } from "@/components/sheets/coedit/presenceStore";
+import { createCoeditBus } from "@/components/sheets/coedit/useCoedit";
+import { COEDIT_GATE } from "@/components/sheets/collab/gate";
 import { createCommentsClient, useComments } from "@/components/sheets/collab/comments/useComments";
 import { THREAD_GONE_TEXT, useLinkedThread } from "@/components/sheets/collab/comments/linkedThread";
 import { commentMarks, NO_MARKS } from "@/components/sheets/collab/comments/commentMarkers";
@@ -442,6 +444,7 @@ function Workbench({
   // Presence of the other browser tabs: off until `useWorkbookLive` hears `EditState.mode = coedit`.
   const presenceStore = usePresenceStore(clientId, me?.user_id ?? null);
   const [editingNow, setEditingNow] = useState(false);
+  const coeditRef = useRef(false);
   const sheetSource = useRef<SheetCellSource | null>(null);
   const onSource = useCallback((source: SheetCellSource | null) => {
     sheetSource.current = source;
@@ -449,7 +452,8 @@ function Workbench({
   const cellDraft = useRef(false);
   const onEditing = useCallback((editing: boolean) => {
     cellDraft.current = editing;
-    setEditingNow(prev => (prev === editing ? prev : editing));
+    // With co-editing off nothing sends or draws this; keeping it out of state saves SheetView two renders per edit.
+    if (coeditRef.current) setEditingNow(prev => (prev === editing ? prev : editing));
   }, []);
   const reloadAllRef = useRef(() => {});
   const editorStatusRef = useRef<SaveStatus>("saved");
@@ -619,7 +623,9 @@ function Workbench({
   // A pivot or chart tab draws a viz/run result; it has no rows of its own to open (spec §5, §6).
   const vizTab = tab !== undefined && (tabKind(tab) === "pivot" || tabKind(tab) === "chart");
   // A pivot or chart tab opens its editor on arrival; closing it sticks until the tab is left and entered again.
-  const [sheetRange, setSheetRange] = useState<CellRange | null>(null);
+  // The selected range belongs to the tab that reported it: a switch never pairs the new tab with the old selection.
+  const [rangeByTab, setRangeByTab] = useState<{ tab: string; range: CellRange | null } | null>(null);
+  const sheetRange = rangeByTab !== null && rangeByTab.tab === activeKey ? rangeByTab.range : null;
   // The live view (spec §6): the callbacks read the screen through refs, so the stream is not reopened by a re-render.
   useEffect(() => {
     reloadAllRef.current = reloadAll;
@@ -641,6 +647,7 @@ function Workbench({
     clearTimeout(newsTimer.current);
     newsTimer.current = setTimeout(() => refreshRangeCharts(queryClient, ws, id, valueRef.current.doc), RANGE_REST_MS);
   }, [queryClient, ws, id]);
+  const coeditBus = useMemo(() => createCoeditBus(), []);
   const live = useWorkbookLive(ws, id, clientId, {
     onNews,
     getShown,
@@ -648,13 +655,26 @@ function Workbench({
     onReopen: onReopenLive,
     onUnauthorized,
     onComments: onCommentsLive,
-    onPresenceMode: coedit => presenceStore.setEnabled(coedit),
-    onPresence: event => presenceStore.apply(event),
+    onPresenceMode: coedit => presenceStore?.setEnabled(coedit),
+    onPresence: event => presenceStore?.apply(event),
+    onEdits: event => coeditBus.edits(event),
+    onResync: event => coeditBus.resync(event),
+    onHello: () => {
+      if (coeditBus.from() !== null) coeditBus.reconnect();
+    },
+    from: () => coeditBus.from(),
   });
   // Edited together (`EditState.mode` is coedit): only then do presence ui, cursors and sending exist.
   const coedit = live.state?.mode === "coedit";
   const presenceRoster = usePresenceRoster(coedit ? presenceStore : null);
   const sendPresence = usePresenceSender(ws, id, clientId, coedit);
+  useEffect(() => {
+    coeditRef.current = coedit;
+    presenceStore?.setEnabled(coedit);
+  }, [presenceStore, coedit]);
+  useEffect(() => {
+    setEditingNow(coedit ? cellDraft.current : false);
+  }, [coedit]);
   useEffect(() => {
     if (!coedit) return;
     sendPresence({ tab: activeKey, sel: sheetTab ? sheetRange : null, editing: sheetTab && editingNow });
@@ -736,7 +756,7 @@ function Workbench({
   const onSheetRange = useCallback((range: CellRange | null) => {
     const key = activeKeyRef.current;
     if (range !== null) setPlaceByTab(m => (m[key]?.row === range.r0 && m[key]?.col === range.c0 ? m : { ...m, [key]: { row: range.r0, col: range.c0 } }));
-    setSheetRange(range);
+    setRangeByTab(prev => (prev !== null && prev.tab === key && prev.range === range ? prev : { tab: key, range }));
   }, []);
   const vizKind = tab !== undefined && vizTab ? (tabKind(tab) as "pivot" | "chart") : null;
   // The result header's double-click and Edit button bring the editor back; with it open there is nothing to reopen.
@@ -754,12 +774,14 @@ function Workbench({
   const vizPersisted = tab === undefined || (savedTab !== undefined && tabKind(savedTab) === tabKind(tab));
   /** What the source dialog adds: a data tab (schema 1), a table on the sheet, or a sheet one table fills (schema 2's data tab). */
   const [picking, setPicking] = useState<"tab" | "table" | "fill" | null>(null);
+  const [coeditNotice, setCoeditNotice] = useState<string | null>(null);
   // The sheet tab's selected range feeds Insert > Chart (a range source); it clears when the tab closes.
   // The same tab's count, sum and average for the status bar.
   const [sheetStats, setSheetStats] = useState<SelectionStats | null>(null);
   const onSheetStats = useCallback(
-    (next: SelectionStats | null) =>
-      setSheetStats(prev => (prev === next || (prev !== null && next !== null && prev.count === next.count && prev.numeric === next.numeric && prev.sum === next.sum && prev.complete === next.complete) ? prev : next)),
+    (next: SelectionStats | null) => {
+            setSheetStats(prev => (prev === next || (prev !== null && next !== null && prev.count === next.count && prev.numeric === next.numeric && prev.sum === next.sum && prev.complete === next.complete) ? prev : next));
+    },
     [],
   );
   // "Data as of" per data tab, kept when a pivot or chart reads through that tab.
@@ -1950,8 +1972,8 @@ function Workbench({
           {errorText(trash.error, "Failed to move the workbook to Trash.")}
         </p>
       )}
-      <EditControlBar lease={lease} canWrite={canWrite} />
-      <EditRequestBanner requests={lease.requests} answer={lease.answer} />
+      {!coedit && <EditControlBar lease={lease} canWrite={canWrite} />}
+      {!coedit && <EditRequestBanner requests={lease.requests} answer={lease.answer} />}
       <MergeNotice lines={editor.mergeNotice} dismiss={editor.dismissMergeNotice} />
       {!writable && <p className="mt-1 text-xs text-muted-foreground">View only: you can read this workbook but not change it.</p>}
 
@@ -2084,7 +2106,9 @@ function Workbench({
               reloadWorkbook={editor.reload}
               refreshRev={editor.refreshRev}
               exclusive={editor.exclusive}
-              gate={leaseGate.gate}
+              gate={coedit ? COEDIT_GATE : leaseGate.gate}
+              coedit={coedit ? { enabled: true, client: clientId, bus: coeditBus } : undefined}
+              onCoeditNotice={setCoeditNotice}
               user={me?.user_id ?? null}
               layoutRev={layoutRevNow}
               onDocStep={onDocStep}
@@ -2092,7 +2116,7 @@ function Workbench({
               onRange={onSheetRange}
               onSource={onSource}
               onEditing={onEditing}
-              presence={coedit ? { store: presenceStore, ownClient: clientId, tabKey: activeKey } : undefined}
+              presence={coedit && presenceStore !== null ? { store: presenceStore, ownClient: clientId, tabKey: activeKey } : undefined}
               initialCell={placeByTab[activeKey]}
               onStats={onSheetStats}
               onApi={setSheetGrid}
@@ -2420,7 +2444,7 @@ function Workbench({
         {statusTable !== null ? (
           <TableStatus live={liveTables} id={statusTable} onGoToRow={openGoToRow} />
         ) : sheetTab ? (
-          <StatusBar kind="sheet" stats={sheetStats} />
+          <StatusBar kind="sheet" stats={sheetStats} notice={coeditNotice} />
         ) : vizTab ? (
           <StatusBar kind="viz" asOf={dataTabsOf(value.doc, activeKey)[0] === undefined ? null : (asOfByTab[dataTabsOf(value.doc, activeKey)[0]!] ?? null)} />
         ) : (
