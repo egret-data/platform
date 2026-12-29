@@ -7,8 +7,9 @@ mod ce_common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use ce_common::Rng;
+use egret_sheets::coedit::dto::LineAxis;
 use egret_sheets::coedit::steps::{steps_of, Step};
-use egret_sheets::coedit::transform::{rebase_in, Entry, Names};
+use egret_sheets::coedit::transform::{rebase_in, Entry, Names, Rejected};
 use egret_sheets::dto::*;
 use egret_sheets::sheet::content::{Grid, GridCell, MAX_ROWS};
 use egret_sheets::sheet::ops::{apply_in, Env, ObjectMap};
@@ -295,4 +296,84 @@ fn measure_a_500_op_batch_of_line_ops() {
     let got = rebase_in(ops(batch), "s1", &log, &Names::from_doc(&doc())).unwrap();
     println!("500 ops past 500 line ops: {:?}", started.elapsed());
     assert_eq!(got.ops.len(), 500);
+}
+
+/// `n` committed steps: line inserts, cell writes, or one of each in turn.
+fn walked(n: i64, line: fn(i64) -> bool) -> Vec<Entry> {
+    (0..n)
+        .map(|i| {
+            let step = if line(i) {
+                Step::Insert {
+                    tab: "s1".into(),
+                    axis: LineAxis::Rows,
+                    at: 0,
+                    count: 1,
+                }
+            } else {
+                Step::Cells {
+                    tab: "s2".into(),
+                    ranges: vec![CellRange {
+                        r0: 0,
+                        c0: 0,
+                        r1: 0,
+                        c1: 0,
+                    }],
+                    what: None,
+                    cleared: Default::default(),
+                }
+            };
+            Entry::new(i + 1, None, vec![step])
+        })
+        .collect()
+}
+
+fn moved(batch: Vec<Value>, log: &[Entry]) -> Result<usize, Rejected> {
+    rebase_in(ops(batch), "s1", log, &Names::from_doc(&doc())).map(|r| r.ops.len())
+}
+
+fn texts(n: u32, input: &str) -> Vec<Value> {
+    let a = Along { cols: false };
+    (0..n).map(|i| a.set(u64::from(i) + 20, input)).collect()
+}
+
+/// The walk runs inside the workbook's lane: a write whose ops times log steps is too long is
+/// refused before it starts.
+#[test]
+fn a_walk_too_long_for_the_lane_is_version_too_old() {
+    let lines: fn(i64) -> bool = |_| true;
+    let cells: fn(i64) -> bool = |_| false;
+    let both: fn(i64) -> bool = |i| i % 2 == 0;
+    let refused = |head| Err(Rejected::VersionTooOld { current_rev: head });
+
+    assert_eq!(moved(texts(500, "x"), &walked(1500, lines)), Ok(500));
+    assert_eq!(moved(texts(500, "x"), &walked(1501, lines)), refused(1501));
+    assert_eq!(moved(texts(1, "x"), &walked(5000, lines)), Ok(1));
+
+    // Every row of a pasted grid walks the log, and every cell is looked at at a line step.
+    let grid = |rows: usize, cols: usize| {
+        vec![json!({ "op": "set_range", "tab": "s1", "r": 0, "c": 0,
+            "inputs": vec![vec!["x"; cols]; rows] })]
+    };
+    assert_eq!(moved(grid(1000, 1), &walked(666, lines)), Ok(1));
+    assert_eq!(moved(grid(1000, 1), &walked(667, lines)), refused(667));
+    assert_eq!(moved(grid(100, 80), &walked(700, lines)), refused(700));
+    assert_eq!(moved(grid(100, 80), &walked(5000, cells)), Ok(1));
+
+    // A formula is read again at every line step, and at no cell step.
+    assert_eq!(
+        moved(texts(100, "=A1"), &walked(5000, lines)),
+        refused(5000)
+    );
+    assert_eq!(moved(texts(100, "=A1"), &walked(5000, cells)), Ok(100));
+
+    // An op that keeps the areas written since pays for them again at every line step.
+    let merges: Vec<Value> = (0..500)
+        .map(|i| {
+            json!({ "op": "merge", "tab": "s1", "mode": "all",
+                "range": { "r0": 20 + 2 * i, "c0": 0, "r1": 21 + 2 * i, "c1": 1 } })
+        })
+        .collect();
+    assert_eq!(moved(merges.clone(), &walked(1000, both)), refused(1000));
+    assert_eq!(moved(merges[..10].to_vec(), &walked(1000, both)), Ok(10));
+    assert_eq!(moved(texts(500, "x"), &walked(1000, both)), Ok(500));
 }

@@ -434,6 +434,7 @@ pub fn rebase_extract(
     for (index, op) in batch.iter().enumerate() {
         check_bounds(index, op)?;
     }
+    affordable(&batch, log)?;
     match batch.first() {
         Some(op) if !log.is_empty() => {
             transform_extract_op(0, op, log, names, default_tab, Some(target))
@@ -454,6 +455,88 @@ fn walkable(log: &[Entry]) -> Result<(), Rejected> {
         return Err(Rejected::VersionTooOld { current_rev });
     }
     Ok(())
+}
+
+/// How much walking a write may ask of the lane: a log step passed once by one op, or by one row
+/// of a pasted grid, is one unit: 500 ops past 1,500 steps. Up to this the walk stays near 100 ms
+/// (release build, loaded machine).
+const MOST_WALK: u64 = 750_000;
+
+/// `version_too_old` for a write whose walk would take too long, before it starts.
+fn affordable(batch: &[CellOp], log: &[Entry]) -> Result<(), Rejected> {
+    // Steps, those a formula is read again at, lines inserted or deleted, areas written or moved.
+    let (mut steps, mut rereads, mut lines, mut areas) = (0u64, 0u64, 0u64, 0u64);
+    for step in log.iter().flat_map(|e| &e.steps) {
+        steps += 1;
+        match step {
+            Step::Insert { .. } | Step::Delete { .. } => {
+                lines += 1;
+                rereads += 1;
+            }
+            Step::Move { .. } => {
+                areas += 1;
+                rereads += 1;
+            }
+            Step::Renamed { .. } => rereads += 1,
+            Step::Cells { ranges, .. } => {
+                areas += ranges.len() as u64;
+                steps += (ranges.len() as u64).saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    let formula = |input: &str| u64::from(input.starts_with('='));
+    let mut cost = 0u64;
+    for op in batch {
+        // `cells`: the inputs of a grid, each looked at again where a formula would be.
+        let (walks, cells, formulas) = match op {
+            CellOp::Set { input, .. } => (1, 0, formula(input)),
+            CellOp::SetAll { input, .. } => (1, 0, formula(input)),
+            CellOp::SetRange { inputs, .. } => (
+                inputs.len() as u64,
+                inputs.iter().map(|row| row.len() as u64).sum(),
+                inputs.iter().flatten().map(|i| formula(i)).sum(),
+            ),
+            CellOp::CondInsert { .. } | CellOp::CondUpdate { .. } => (1, 0, 1),
+            _ => (1, 0, 0),
+        };
+        cost = cost
+            .saturating_add(walks.max(1).saturating_mul(steps))
+            // Reading a formula again costs about twenty plain units, a cell an eighth of one.
+            .saturating_add(formulas.saturating_mul(20 * rereads))
+            .saturating_add((cells / 8).saturating_mul(rereads));
+        if keeps_areas(op) {
+            // Every line step moves every area kept so far: a 32nd of a unit each.
+            cost = cost.saturating_add(lines.saturating_mul(areas) / 32);
+        }
+    }
+    if cost > MOST_WALK {
+        let current_rev = log.last().map_or(0, |e| e.seq);
+        return Err(Rejected::VersionTooOld { current_rev });
+    }
+    Ok(())
+}
+
+/// Ops whose walk holds on to the areas written since the base rev.
+fn keeps_areas(op: &CellOp) -> bool {
+    !matches!(
+        op,
+        CellOp::Set { .. }
+            | CellOp::SetRange { .. }
+            | CellOp::SetAll { .. }
+            | CellOp::Clear { .. }
+            | CellOp::Format { .. }
+            | CellOp::Borders { .. }
+            | CellOp::InsertRows { .. }
+            | CellOp::DeleteRows { .. }
+            | CellOp::InsertCols { .. }
+            | CellOp::DeleteCols { .. }
+            | CellOp::Resize { .. }
+            | CellOp::Freeze { .. }
+            | CellOp::Copy { .. }
+            | CellOp::Fill { .. }
+            | CellOp::Move { .. }
+    )
 }
 
 /// Who first changed a cell of `target` or moved the lines or a block under it.
@@ -510,6 +593,7 @@ pub fn rebase_in_with_pivots(
     for (index, op) in batch.iter().enumerate() {
         check_bounds(index, op)?;
     }
+    affordable(&batch, log)?;
     if log.is_empty() {
         return Ok(Rebased {
             ops: batch,
