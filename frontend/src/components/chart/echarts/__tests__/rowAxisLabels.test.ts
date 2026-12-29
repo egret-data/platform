@@ -393,6 +393,60 @@ describe("a row chart's axes fit what they draw", () => {
     expect(new Set(drawn).size).toBe(3);
   });
 
+  it("cuts three names that share a long start to three distinct labels, keeps duplicate names equal, and fits a very short width", () => {
+    const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+    const graphemes = (text: string) => Array.from(segmenter.segment(text), (s) => s.segment);
+    const measure = (text: string) => ({ width: graphemes(text).length * 6, height: 0 });
+    const names = [
+      "Northern Region Wholesale Accounts East",
+      "Northern Region Wholesale Accounts West",
+      "Northern Region Wholesale Accounts South",
+    ];
+    const cut = cutRowLabels(names, 30, measure);
+    const texts = names.map((n) => cut.get(n) ?? n);
+    expect(new Set(texts).size).toBe(3);
+    for (const t of texts) expect(graphemes(t).length * 6).toBeLessThanOrEqual(30);
+    // Equal full names stay equal, and one map entry serves both.
+    const same = cutRowLabels([names[0]!, names[0]!], 30, measure);
+    expect(same.size).toBe(1);
+    expect(graphemes(same.get(names[0]!)!).length * 6).toBeLessThanOrEqual(30);
+    // The narrowest width the card keeps a readable piece at (24px) still fits.
+    const tiny = cutRowLabels([names[0]!], 24, measure);
+    expect(graphemes(tiny.get(names[0]!)!).length * 6).toBeLessThanOrEqual(24);
+  });
+
+  it("cuts between grapheme clusters: never through a combining mark or a joined emoji", () => {
+    const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+    const graphemes = (text: string) => Array.from(segmenter.segment(text), (s) => s.segment);
+    const measure = (text: string) => ({ width: graphemes(text).length * 6, height: 0 });
+    const accented = "e\u0301";
+    const family = "👨‍👩‍👧‍👦";
+    const names = [accented.repeat(12) + "A", accented.repeat(12) + "B", family.repeat(6) + " East", family.repeat(6) + " West"];
+    const allowed = new Set(["…", ...names.flatMap(graphemes)]);
+    for (let cap = 24; cap <= 72; cap++) {
+      const cut = [...cutRowLabels(names, cap, measure).values()];
+      for (const text of cut) {
+        for (const g of graphemes(text)) expect(allowed.has(g), JSON.stringify(text)).toBe(true);
+      }
+    }
+  });
+
+  it("keeps every distinct cut name in the SVG that PNG export serialises and a PDF prints", () => {
+    // PNG export rasterises the chart's own <svg> (`svgToPngBlob`) and PrintObject draws the same
+    // ChartRenderer/option builder, so the labels on this SVG are the ones both files carry.
+    const names = [
+      "Northern Region Wholesale Accounts East",
+      "Northern Region Wholesale Accounts West",
+      "Northern Region Wholesale Accounts South",
+    ];
+    const option = buildCartesianOption(cols, names.map((n, i) => [n, 400_000 - i * 90_000]), rowCfg, CARD);
+    const svg = render(option as Parameters<typeof render>[0], CARD);
+    const labels = parseTexts(svg).filter((t) => t.text.includes("…") && t.c === 0 && !t.text.startsWith("reve")).map((t) => t.text);
+    expect(labels).toHaveLength(3);
+    expect(new Set(labels).size).toBe(3);
+    for (const name of names) expect(svg).not.toContain(`>${name}<`);
+  });
+
   it("never cuts an emoji in half, at any width", () => {
     const names = ["🍎🍎🍎🍎🍎🍎🍎🍎🍎🍏", "🍎🍎🍎🍎🍎🍎🍎🍎🍎🍇"];
     for (let cap = 24; cap <= 110; cap++) {
