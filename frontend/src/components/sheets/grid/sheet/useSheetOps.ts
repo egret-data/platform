@@ -19,6 +19,7 @@ import { aboutOf, clearUnsent, clearUnsentExcept, entriesOf, loadUnsent, onLeftB
 import type { ApplyOpsResponse, CellOp, ExtractOp } from "./types";
 import type { LinkedBlock } from "@/api/generated/model";
 import { EarlierChange, isUnanswered } from "../../extract/extractErrors";
+import { useCoedit, type CoeditMode } from "../../coedit/useCoedit";
 
 /** `POST …/cells` takes at most 500 ops. */
 const MAX_OPS_PER_REQUEST = 500;
@@ -87,6 +88,8 @@ export interface UseSheetOpsOptions {
   onDocStep?: (direction: "undo" | "redo", step: Extract<Step<unknown, CellOp>, { kind: "doc" }>) => void;
   /** The sheet's undo stack, when it must outlive this grid; its own otherwise. Fixed for the life of the hook. */
   steps?: StepStore;
+  /** Edited together (`EditState.mode = "coedit"`): the co-edit queue replaces the lease write path. Absent: today's path. */
+  coedit?: CoeditMode;
 }
 
 /** `epoch`: the layout the batch was made on (see `SheetOps.layoutEpoch`). */
@@ -183,6 +186,11 @@ export interface SheetOps {
   /** Why the last edit was refused for where it is (a table or pivot in the way). Nothing of it was made, and later edits are saved. */
   refusal?: string | null;
   dismissRefusal?: () => void;
+  /** Edited together: a short message for the status bar or the top of the grid (`Lan changed C4`, dropped cells). */
+  notice?: string | null;
+  /** Edited together: a cell of mine another person changed, to flash in their colour. */
+  flash?: { tab: string; r: number; c: number; color: number; who: string } | null;
+  dismissNotice?: () => void;
 }
 
 /** The server refused the edit for where it is: the workbook is not newer than ours, and the next edit may well be fine. */
@@ -304,6 +312,7 @@ function namesGoneTab(kept: Unsent, tabNamesNow: readonly string[], tabKeysNow: 
  * keeps the unsent ops. Undo and redo send the `inverse` the server returned, through the same queue.
  */
 export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
+  const coeditOps = useCoedit(options);
   const optionsRef = useRef(options);
   useEffect(() => {
     optionsRef.current = options;
@@ -1124,6 +1133,8 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   // Redo of an extract sends what the undo's answer recorded; without that answer there is nothing to send again.
   const once = useCallback((op: ExtractOp) => alone([op], NO_REDO, null), [alone]);
   const change = useCallback((ops: CellOp[]) => alone(ops, ops, epoch.current), [alone]);
+
+  if (coeditOps !== null) return coeditOps;
 
   return {
     tab: tabNow,

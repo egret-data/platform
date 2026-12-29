@@ -321,6 +321,24 @@ export class SheetCellSource implements CellSource {
     this.notify(Math.min(...items.map(i => i.r)), Math.max(...items.map(i => i.r)));
   }
 
+  /** Replaces the whole pending set (co-edit's overlay after lines moved). */
+  replacePending(items: readonly { r: number; c: number; input: string }[]): void {
+    const next = new Map<string, string>();
+    for (const item of items) next.set(key(item.r, item.c), item.input);
+    let from = Infinity;
+    let to = -1;
+    const seen = new Set<string>();
+    for (const k of [...this.pending.keys(), ...next.keys()]) {
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const row = Number(k.split(":")[0]);
+      if (row < from) from = row;
+      if (row > to) to = row;
+    }
+    this.pending = next;
+    if (to >= 0) this.notify(from, to);
+  }
+
   clearPending(): void {
     if (this.pending.size === 0) return;
     const rows = [...this.pending.keys()].map(k => Number(k.split(":")[0]));

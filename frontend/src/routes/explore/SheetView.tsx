@@ -139,6 +139,8 @@ import { useActiveTab } from "@/components/sheets/collab/useActiveTab";
 import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
 import { PresenceAvatars } from "@/components/sheets/coedit/PresenceAvatars";
 import { usePresenceRoster, usePresenceSender, usePresenceStore, type PresenceEntry } from "@/components/sheets/coedit/presenceStore";
+import { createCoeditBus } from "@/components/sheets/coedit/useCoedit";
+import { COEDIT_GATE } from "@/components/sheets/collab/gate";
 import { createCommentsClient, useComments } from "@/components/sheets/collab/comments/useComments";
 import { THREAD_GONE_TEXT, useLinkedThread } from "@/components/sheets/collab/comments/linkedThread";
 import { commentMarks, NO_MARKS } from "@/components/sheets/collab/comments/commentMarkers";
@@ -642,6 +644,7 @@ function Workbench({
     clearTimeout(newsTimer.current);
     newsTimer.current = setTimeout(() => refreshRangeCharts(queryClient, ws, id, valueRef.current.doc), RANGE_REST_MS);
   }, [queryClient, ws, id]);
+  const coeditBus = useMemo(() => createCoeditBus(), []);
   const live = useWorkbookLive(ws, id, clientId, {
     onNews,
     getShown,
@@ -651,6 +654,12 @@ function Workbench({
     onComments: onCommentsLive,
     onPresenceMode: coedit => presenceStore.setEnabled(coedit),
     onPresence: event => presenceStore.apply(event),
+    onEdits: event => coeditBus.edits(event),
+    onResync: event => coeditBus.resync(event),
+    onHello: () => {
+      if (coeditBus.from() !== null) coeditBus.reconnect();
+    },
+    from: () => coeditBus.from(),
   });
   // Edited together (`EditState.mode` is coedit): only then do presence ui, cursors and sending exist.
   const coedit = live.state?.mode === "coedit";
@@ -755,6 +764,7 @@ function Workbench({
   const vizPersisted = tab === undefined || (savedTab !== undefined && tabKind(savedTab) === tabKind(tab));
   /** What the source dialog adds: a data tab (schema 1), a table on the sheet, or a sheet one table fills (schema 2's data tab). */
   const [picking, setPicking] = useState<"tab" | "table" | "fill" | null>(null);
+  const [coeditNotice, setCoeditNotice] = useState<string | null>(null);
   // The sheet tab's selected range feeds Insert > Chart (a range source); it clears when the tab closes.
   // The same tab's count, sum and average for the status bar.
   const [sheetStats, setSheetStats] = useState<SelectionStats | null>(null);
@@ -1952,8 +1962,8 @@ function Workbench({
           {errorText(trash.error, "Failed to move the workbook to Trash.")}
         </p>
       )}
-      <EditControlBar lease={lease} canWrite={canWrite} />
-      <EditRequestBanner requests={lease.requests} answer={lease.answer} />
+      {!coedit && <EditControlBar lease={lease} canWrite={canWrite} />}
+      {!coedit && <EditRequestBanner requests={lease.requests} answer={lease.answer} />}
       <MergeNotice lines={editor.mergeNotice} dismiss={editor.dismissMergeNotice} />
       {!writable && <p className="mt-1 text-xs text-muted-foreground">View only: you can read this workbook but not change it.</p>}
 
@@ -2086,7 +2096,9 @@ function Workbench({
               reloadWorkbook={editor.reload}
               refreshRev={editor.refreshRev}
               exclusive={editor.exclusive}
-              gate={leaseGate.gate}
+              gate={coedit ? COEDIT_GATE : leaseGate.gate}
+              coedit={coedit ? { enabled: true, client: clientId, bus: coeditBus } : undefined}
+              onCoeditNotice={setCoeditNotice}
               user={me?.user_id ?? null}
               layoutRev={layoutRevNow}
               onDocStep={onDocStep}
@@ -2422,7 +2434,7 @@ function Workbench({
         {statusTable !== null ? (
           <TableStatus live={liveTables} id={statusTable} onGoToRow={openGoToRow} />
         ) : sheetTab ? (
-          <StatusBar kind="sheet" stats={sheetStats} />
+          <StatusBar kind="sheet" stats={sheetStats} notice={coeditNotice} />
         ) : vizTab ? (
           <StatusBar kind="viz" asOf={dataTabsOf(value.doc, activeKey)[0] === undefined ? null : (asOfByTab[dataTabsOf(value.doc, activeKey)[0]!] ?? null)} />
         ) : (

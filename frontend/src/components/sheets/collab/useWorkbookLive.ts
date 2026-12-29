@@ -3,7 +3,7 @@ import { apiFetch } from "@/api/client";
 import { later, planRefresh, type Shown } from "./liveRefresh";
 import { createLiveConnection, type LiveMode } from "./liveStream";
 import { createRefreshControl, type RefreshKind } from "./refreshControl";
-import type { PresenceEvent } from "@/api/generated/model";
+import type { EditsEvent as LiveEditsEvent, PresenceEvent, ResyncEvent as LiveResyncEvent } from "@/api/generated/model";
 import type { EditState, LiveEvent } from "./types";
 
 /** What a screen callback answers: the read is done, or the reader is busy (own unsaved work) and it will be asked again soon. */
@@ -28,6 +28,14 @@ export interface UseWorkbookLiveOptions {
   onPresenceMode?: (coedit: boolean) => void;
   /** Someone's presence event, only where the workbook is edited together (`mode` is `coedit`). */
   onPresence?: (event: PresenceEvent) => void;
+  /** One write's steps (`edits` event), edited together only. */
+  onEdits?: (event: LiveEditsEvent) => void;
+  /** The steps in between are not to be had: read the workbook again. */
+  onResync?: (event: LiveResyncEvent) => void;
+  /** The stream connected (`hello`), also after a reconnect: what waited goes again. */
+  onHello?: () => void;
+  /** Edited together: the rev to replay steps after on the next stream connection; null when off. */
+  from?: () => number | null;
   /** Tests pass a fake; the screen uses the app's `apiFetch`. */
   fetcher?: (path: string, init?: RequestInit) => Promise<Response>;
 }
@@ -98,6 +106,13 @@ export function useWorkbookLive(ws: string, id: string, client: string, options:
         minMs = event.data.refresh_min_ms || minMs;
         coedit = event.data.mode === "coedit";
         optionsRef.current.onPresenceMode?.(coedit);
+        if (event.event === "hello") optionsRef.current.onHello?.();
+      } else if (event.event === "edits") {
+        optionsRef.current.onEdits?.(event.data);
+        return;
+      } else if (event.event === "resync") {
+        optionsRef.current.onResync?.(event.data);
+        return;
       } else if (event.event === "rev") {
         setState(s => (s === null ? s : { ...s, ...event.data }));
         minMs = event.data.refresh_min_ms || minMs;
@@ -134,6 +149,7 @@ export function useWorkbookLive(ws: string, id: string, client: string, options:
     const connection = createLiveConnection({
       base: `/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}`,
       client,
+      from: () => optionsRef.current.from?.() ?? null,
       fetcher,
       onEvent: handle,
       onMode: setLive,

@@ -26,7 +26,7 @@ export function SheetOpsBanner({ ops }: { ops: SheetOps }) {
             {problem.kind === "conflict" ? "This sheet was changed by someone else, so your last change was not saved. Reload to see the latest version." : problem.message}
             {problem.kind === "conflict" && unsent > 0 ? ` ${unsent} unsaved ${unsent === 1 ? "entry is" : "entries are"} kept for you to copy.` : ""}
           </span>
-          {(problem.kind === "conflict" || problem.code === "session_expired") && (
+          {(problem.kind === "conflict" || problem.code === "session_expired" || problem.code === "version_too_old") && (
             <Button type="button" size="sm" onClick={ops.reload}>
               Reload
             </Button>
