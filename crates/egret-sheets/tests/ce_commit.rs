@@ -206,6 +206,25 @@ async fn a_write_on_an_old_rev_is_moved_to_where_its_cells_are() {
     assert_eq!(b.log().await[2].2, two.client);
 }
 
+/// A delete made before somebody inserted a row inside its range is split around that row.
+#[tokio::test]
+async fn a_late_delete_leaves_the_row_somebody_inserted_inside_it() {
+    let b = Bench::new().await;
+    let (one, two) = (b.writer(), b.writer());
+    let rows: Vec<Value> = (0..6).map(|r| put(r, 0, &format!("r{r}"))).collect();
+    one.ok(1, json!(rows)).await;
+    one.ok(2, json!([{ "op": "insert_rows", "at": 2, "count": 1 }]))
+        .await;
+    one.ok(3, json!([put(2, 0, "LAN-NEW")])).await;
+    // Made on rev 2, where rows 1 to 3 are r1, r2 and r3.
+    let v = two
+        .ok(2, json!([{ "op": "delete_rows", "at": 1, "count": 3 }]))
+        .await;
+    assert_eq!(v["rebased"], true, "{v}");
+    let left = [(0, 0, "r0"), (1, 0, "LAN-NEW"), (2, 0, "r4"), (3, 0, "r5")];
+    assert_eq!(b.cells().await, texts(&left));
+}
+
 #[tokio::test]
 async fn a_change_with_no_place_left_is_dropped_and_says_who() {
     let b = Bench::new().await;

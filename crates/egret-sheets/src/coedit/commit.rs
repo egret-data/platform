@@ -231,6 +231,7 @@ fn refused(r: Rejected) -> SheetsHttpError {
             SheetsHttpError::Extract(ExtractRefused::ReviewChanged)
         }
         Rejected::ExtractSourceGone { .. } => SheetsHttpError::Extract(ExtractRefused::SourceGone),
+        Rejected::InvalidOp { index, reason } => SheetsHttpError::InvalidOp { index, reason },
     }
 }
 
