@@ -148,8 +148,10 @@ mod validate;
 mod wap;
 mod wap_adopt;
 mod wap_build;
+mod wap_carry;
 pub mod wap_deploy;
 mod wap_gc;
+pub mod wap_schedule;
 mod ws_runs;
 
 pub use alert_port::DbtAlerts;
@@ -173,6 +175,11 @@ pub use wap_adopt::{
 };
 pub use wap_build::PodWapBuilder;
 pub use wap_gc::{collect as collect_wap_schemas, sweep_red_wap_schemas, GcEnv, GcOutcome};
+pub use wap_schedule::runner::{
+    spawn as spawn_redeploy_schedule_runner, tick_once as redeploy_schedule_tick,
+    Runner as RedeployScheduleRunner, RunnerOptions as RedeployScheduleOptions,
+    TickStats as RedeployScheduleTickStats, WapScheduleNotifier,
+};
 
 /// Attempts before a commit status is given up.
 pub fn ci_status_max_attempts() -> i32 {
@@ -209,7 +216,9 @@ pub use process_exec::ProcessJobExecutor;
 pub use provisioner::RangerProvisioner;
 pub use replica::{Replica, BEAT_EVERY};
 pub use routes::{dbt_router, openapi, DbtState};
-pub use run_store::{Created, Deferral, RunPlanRow, RunRepo, SecretValues, StateRow, Trigger};
+pub use run_store::{
+    Bound, Created, Deferral, RunPlanRow, RunRepo, SecretValues, StateRow, Trigger,
+};
 pub use runs::{reclaim_orphans, Runs};
 pub use session_store::SessionRepo;
 pub use sessions::{ExternallyGrantedProvisioner, Runtime, SessionManager};

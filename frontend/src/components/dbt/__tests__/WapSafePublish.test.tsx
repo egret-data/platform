@@ -251,6 +251,22 @@ describe("Safe publish steps on the deployment page", () => {
     expect(document.body.textContent).not.toContain("audit_failed");
   });
 
+  it.each([
+    ["writing", "copy_failed", "Build failed", "Could not copy mart.events"],
+    ["publishing", "schema_failed", "Publish failed: no view was switched.", "The schema analytics.mart is missing"],
+  ])("shows the server's line for a %s failure (%s)", async (failed_phase, kind, text, detail) => {
+    open(
+      `deploy/${PROJECT}/deployments/dep1`,
+      READ,
+      seed({ status: "failed", failed_phase, wap: wapInfo, timeline: { requested_at: "2026-12-06T07:00:00Z", approvals: [], phases: [{ kind: "publish_started", at: "2026-12-06T07:00:30Z" }, { kind, at: "2026-12-06T07:01:00Z", detail }] } }),
+    );
+    await screen.findByTestId("phase-stepper", undefined, LONG);
+    const alert = screen.getByTestId("phase-failed");
+    expect(alert.textContent).toContain(text);
+    expect(alert.textContent).toContain(detail);
+    expect(alert.textContent).not.toContain("may already show");
+  });
+
   it("shows no steps for a deployment without safe publish (guard: hasPhases)", async () => {
     open(`deploy/${PROJECT}/deployments/dep1`, READ, (s) => {
       s.environments.push(env({ release_id: "rel1" }));
@@ -310,5 +326,96 @@ describe("New safe-publish errors read as sentences", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Roll back" }));
     expect(await within(dialog).findByText(/only the active release and the 2 before it are kept/, undefined, LONG)).toBeTruthy();
     expect(dialog.textContent).not.toContain("release_data_gone");
+  });
+});
+
+describe("Running the current release again through the audit", () => {
+  const seed = (s: FakeDbtServer) => {
+    s.environments.push(env({ release_id: "rel1", wap: { enabled: true, adopted: true } }));
+    s.releases.push(release(1));
+  };
+
+  it("offers the action beside the environment, asks to confirm, and sends POST /redeploy", async () => {
+    open("deploy", DEPLOYER, seed);
+    await userEvent.click(await screen.findByRole("button", { name: /Run the current release again in prod/ }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("Run r1 again?");
+    expect(dialog.textContent).toContain("current tables of snapshots and incremental models are copied");
+    expect(dialog.textContent).toContain("cheaper than a full rebuild");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Run again" }));
+    await waitFor(() => expect(sent("POST", "/environments/env1/redeploy")).toHaveLength(1), LONG);
+    expect(sent("POST", "/environments/env1/redeploy")[0].body).toEqual({ note: null });
+    expect(await screen.findByText("Timeline", undefined, LONG)).toBeTruthy();
+  });
+
+  it("sends nothing when the confirmation is cancelled and is hidden without safe publish", async () => {
+    open("deploy", DEPLOYER, seed);
+    await userEvent.click(await screen.findByRole("button", { name: /Run the current release again in prod/ }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(sent("POST", "/environments/env1/redeploy")).toHaveLength(0);
+  });
+
+  it("is not shown when safe publish is off", async () => {
+    open("deploy", DEPLOYER, (s) => {
+      s.environments.push(env({ release_id: "rel1", wap: { enabled: false, adopted: false } }));
+      s.releases.push(release(1));
+    });
+    await screen.findByText("Environments", undefined, LONG);
+    expect(screen.queryByRole("button", { name: /Run the current release again/ })).toBeNull();
+  });
+});
+
+describe("Safe publish on the Jobs tab", () => {
+  const seed = (s: FakeDbtServer) => {
+    s.environments.push(env({ release_id: "rel1", wap: { enabled: true, adopted: true } }));
+    s.releases.push(release(1));
+    s.jobs.push({
+      id: "job1",
+      project_id: PROJECT,
+      environment_id: "env1",
+      name: "nightly",
+      enabled: true,
+      steps: ["build"],
+      generate_docs: false,
+      defer_to: null,
+      timeout_s: 3600,
+      schedule: null,
+      api_trigger: false,
+      on_overlap: "skip",
+      notifications: {},
+      last_run: null,
+      next_run_at: null,
+      created_by: "u1",
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-01T00:00:00Z",
+    });
+  };
+
+  it("shows the refusal sentence at a stopped job and in its edit form", async () => {
+    open(`${PROJECT}?tab=jobs`, [...DEPLOYER, "dbt:job:manage", "dbt:job:run"], seed);
+    const sentence = await screen.findByTestId("job-wap-stopped-nightly", undefined, LONG);
+    expect(sentence.textContent).toContain("so a run that builds models is stopped here; use Run the current release again");
+    await userEvent.click(await screen.findByRole("button", { name: "Edit nightly" }, LONG));
+    expect((await screen.findByTestId("job-wap-refusal", undefined, LONG)).textContent).toContain("Run the current release again");
+  });
+});
+
+describe("rolling back with safe publish", () => {
+  const WARNING = "Safe publish shows that release's older tables again, without the rows added since.";
+  const rollingBack = (wap: boolean) => (s: FakeDbtServer) => {
+    s.environments.push(env({ release_id: "rel2", wap: { enabled: wap, adopted: wap } }));
+    s.releases.push(release(2), release(1));
+    s.deployments.push(deployment("dep2"));
+  };
+
+  it.each([
+    [true, 1],
+    [false, 0],
+  ])("says what data the rollback shows (safe publish %s)", async (wap, times) => {
+    open("deploy", DEPLOYER, rollingBack(wap));
+    await userEvent.click(await screen.findByRole("button", { name: "Roll back prod" }, LONG));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryAllByText(WARNING, { exact: false })).toHaveLength(times);
   });
 });

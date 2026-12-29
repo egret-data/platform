@@ -14,6 +14,7 @@ pub mod pipeline;
 pub mod ports;
 pub mod release;
 pub mod review;
+pub mod schedule;
 pub mod types;
 
 pub use alert_port::*;
@@ -26,6 +27,7 @@ pub use observability::*;
 pub use pipeline::*;
 pub use release::*;
 pub use review::*;
+pub use schedule::*;
 pub use types::*;
 
 /// Machine-readable `ErrorBody.code` values this API returns, beside the HTTP status.
@@ -138,6 +140,22 @@ pub mod codes {
     pub const WAP_MACRO_CONFLICT: &str = "wap_macro_conflict";
     pub const WAP_CATALOG_MISMATCH: &str = "wap_catalog_mismatch";
     pub const WAP_UNSUPPORTED_ENGINE: &str = "wap_unsupported_engine";
+    /// 409: the environment does not have write-audit-publish turned on.
+    pub const WAP_NOT_ENABLED: &str = "wap_not_enabled";
+    /// 409: the environment has no release pinned, so there is no current release to rerun.
+    pub const WAP_NO_CURRENT_RELEASE: &str = "wap_no_current_release";
+    /// 409: a run that builds models is refused in a write-audit-publish environment.
+    pub const WAP_BUILD_REFUSED: &str = "wap_build_refused";
+    /// 403: only the owner of the redeploy schedule may change it; take it over first.
+    pub const SCHEDULE_NOT_OWNER: &str = "schedule_not_owner";
+    /// 409: the redeploy schedule is not waiting for approval (already approved, or not needed).
+    pub const SCHEDULE_NOT_WAITING_APPROVAL: &str = "schedule_not_waiting_approval";
+    /// 409: the release or timing is not the one the approver was shown.
+    pub const SCHEDULE_CHANGED: &str = "schedule_changed";
+    /// 409: the schedule is running under an owner who may deploy, so nobody takes it over.
+    pub const SCHEDULE_NOT_PAUSED: &str = "schedule_not_paused";
+    /// 409: a run that builds models is still running, so safe publish cannot be turned on yet.
+    pub const WAP_BUILD_RUNNING: &str = "wap_build_running";
     pub const RELEASE_DATA_GONE: &str = "release_data_gone";
     /// 423: the environment is inside a freeze window; a rollback is still allowed.
     pub const FREEZE_WINDOW: &str = "freeze_window";

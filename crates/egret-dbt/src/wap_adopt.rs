@@ -34,6 +34,16 @@ pub trait WapSql: Send + Sync {
         Ok(crate::data_diff::Dialect::Trino)
     }
     async fn execute(&self, t: &WapTarget, sql: &str) -> Result<(), String>;
+    /// [`execute`](Self::execute) of a statement that may run for up to `limit` (a table copy).
+    /// The engine is told to cancel it when the limit runs out or the returned future is dropped.
+    async fn execute_within(
+        &self,
+        t: &WapTarget,
+        sql: &str,
+        _limit: Duration,
+    ) -> Result<(), String> {
+        self.execute(t, sql).await
+    }
     /// One read-only statement as the run-as account: at most `max_rows` rows. For the
     /// `wait.sql` step; an engine that cannot say so refuses.
     async fn query(

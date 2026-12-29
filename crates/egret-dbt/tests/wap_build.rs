@@ -4,7 +4,7 @@
 mod common;
 use axum::http::StatusCode;
 use common::{engine, FakeTokens, Fixture, User};
-use egret_dbt::wap_deploy::{DeployJob, WapBuilder};
+use egret_dbt::wap_deploy::{BeforeBuild, DeployJob, WapBuilder};
 use egret_dbt::{
     EngineDirectory, JobExecutor, LogLine, PodWapBuilder, RunPlanRow, Started, StepEnd,
 };
@@ -24,6 +24,40 @@ struct Seen {
     dbt_versions: Vec<String>,
     /// The `schema` of the profile each step got.
     schemas: Vec<String>,
+}
+
+/// The manifest, selection and limit the builder handed over.
+type Told = (Vec<u8>, Option<Vec<String>>, Duration);
+
+/// What the builder was told between parse and build; `refuse` fails it.
+#[derive(Default)]
+struct Before {
+    refuse: bool,
+    seen: Option<Arc<Mutex<Seen>>>,
+    told: Mutex<Vec<Told>>,
+}
+
+#[async_trait::async_trait]
+impl BeforeBuild for Before {
+    async fn run(
+        &self,
+        manifest: &[u8],
+        selected: Option<&[String]>,
+        limit: Duration,
+    ) -> Result<(), String> {
+        if let Some(seen) = &self.seen {
+            seen.lock().unwrap().events.push("before".into());
+        }
+        self.told.lock().unwrap().push((
+            manifest.to_vec(),
+            selected.map(<[String]>::to_vec),
+            limit,
+        ));
+        if self.refuse {
+            return Err("could not carry events into the build".into());
+        }
+        Ok(())
+    }
 }
 
 struct Pod {
@@ -259,6 +293,8 @@ impl Ctx {
             run_as: r.get("run_as_principal"),
             adopted: true,
             rollback: false,
+            build: None,
+            full: false,
         }
     }
 
@@ -280,7 +316,7 @@ async fn the_build_runs_in_the_release_schema_and_reports_what_it_wrote() {
     let seen = Arc::new(Mutex::new(Seen::default()));
     let b = c.builder(pod(&seen, "mart__r1", "pass"));
     assert_eq!(b.schemas(&j).await.unwrap(), vec!["mart".to_string()]);
-    let out = b.write(&j).await.unwrap();
+    let out = b.write(&j, &Before::default()).await.unwrap();
     assert_eq!((out.rebuilt, out.reused), (2, 0));
     assert_eq!(
         out.models
@@ -314,7 +350,7 @@ async fn a_model_written_outside_the_release_schema_is_refused_before_anything_i
     let j = c.job().await;
     let seen = Arc::new(Mutex::new(Seen::default()));
     let b = c.builder(pod(&seen, "mart__r1_extra", "pass"));
-    let e = b.write(&j).await.unwrap_err();
+    let e = b.write(&j, &Before::default()).await.unwrap_err();
     assert!(e.starts_with("wap_macro_conflict"), "{e}");
     let s = seen.lock().unwrap();
     assert!(
@@ -348,7 +384,7 @@ async fn a_deployment_builds_with_the_environments_dbt_version_then_the_projects
         .unwrap();
     let seen = Arc::new(Mutex::new(Seen::default()));
     c.builder(pod(&seen, "mart__r1", "pass"))
-        .write(&j)
+        .write(&j, &Before::default())
         .await
         .unwrap();
     assert_eq!(seen.lock().unwrap().dbt_versions, vec!["1.11"]);
@@ -361,7 +397,7 @@ async fn a_deployment_builds_with_the_environments_dbt_version_then_the_projects
         .unwrap();
     let seen = Arc::new(Mutex::new(Seen::default()));
     c.builder(pod(&seen, "mart__r1", "pass"))
-        .write(&j)
+        .write(&j, &Before::default())
         .await
         .unwrap();
     assert_eq!(seen.lock().unwrap().dbt_versions, vec!["1.12"]);
@@ -423,6 +459,157 @@ async fn a_build_that_fails_is_an_error_and_the_pod_is_stopped() {
     let seen = Arc::new(Mutex::new(Seen::default()));
     let mut p = pod(&seen, "mart__r1", "pass");
     p.fail = vec!["build"];
-    assert!(c.builder(p).write(&j).await.is_err());
+    assert!(c.builder(p).write(&j, &Before::default()).await.is_err());
     assert_eq!(seen.lock().unwrap().events.last().unwrap(), "stop");
+}
+
+#[tokio::test]
+async fn a_redeploy_full_builds_without_a_state_manifest_and_selects_everything() {
+    let c = setup().await;
+    let mut j = c.job().await;
+    j.build = Some(7);
+    j.full = true;
+    sqlx::query("UPDATE dbt.deployments SET from_release_id = $2 WHERE id = $1")
+        .bind(j.deployment)
+        .bind(j.release)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO dbt.release_manifests (project_id, release_id, content) VALUES ($1,$2,$3)",
+    )
+    .bind(j.project)
+    .bind(j.release)
+    .bind(manifest("mart__r1_7"))
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let b = c.builder(pod(&seen, "mart__r1_7", "pass"));
+    let out = b.write(&j, &Before::default()).await.unwrap();
+    assert_eq!((out.rebuilt, out.reused), (2, 0));
+    {
+        let s = seen.lock().unwrap();
+        assert!(!s.events.contains(&"state".to_string()), "{:?}", s.events);
+        assert!(
+            s.events
+                .iter()
+                .any(|e| e == "step:build --exclude resource_type:test"),
+            "{:?}",
+            s.events
+        );
+        assert!(
+            !s.events.iter().any(|e| e.contains("state:modified")),
+            "{:?}",
+            s.events
+        );
+        assert!(
+            s.schemas.iter().all(|x| x == "mart__r1_7"),
+            "{:?}",
+            s.schemas
+        );
+    }
+    let seen2 = Arc::new(Mutex::new(Seen::default()));
+    let out = c
+        .builder(pod(&seen2, "mart__r1_7", "pass"))
+        .audit(&j)
+        .await
+        .unwrap();
+    assert_eq!(out.tests.len(), 1);
+    let s2 = seen2.lock().unwrap();
+    assert!(!s2.events.contains(&"state".to_string()), "{:?}", s2.events);
+    assert!(
+        s2.events.iter().any(|e| e == "step:test"),
+        "{:?}",
+        s2.events
+    );
+    assert!(
+        s2.schemas.iter().all(|x| x == "mart__r1_7"),
+        "{:?}",
+        s2.schemas
+    );
+}
+
+/// Writes `j` with a compile that picks `model.s.orders`; the steps run and what was told.
+async fn write_and_record(c: &Ctx, j: &DeployJob, refuse: bool) -> (Vec<String>, Before, bool) {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let mut p = pod(&seen, "mart__r1", "pass");
+    p.written.insert(
+        "compile",
+        HashMap::from([(
+            "run_results.json",
+            results(&[("model.s.orders", "success")]),
+        )]),
+    );
+    let before = Before {
+        refuse,
+        seen: Some(seen.clone()),
+        ..Before::default()
+    };
+    let ok = c.builder(p).write(j, &before).await.is_ok();
+    let steps = seen
+        .lock()
+        .unwrap()
+        .events
+        .iter()
+        .filter_map(|e| match e.as_str() {
+            "before" | "stop" => Some(e.clone()),
+            e => Some(e.strip_prefix("step:")?.split(' ').next()?.to_string()),
+        })
+        .collect();
+    (steps, before, ok)
+}
+
+async fn run_the_release(c: &Ctx, j: &DeployJob) {
+    sqlx::query(
+        "INSERT INTO dbt.release_manifests (project_id, release_id, content) VALUES ($1,$2,$3)",
+    )
+    .bind(j.project)
+    .bind(j.release)
+    .bind(manifest("mart__r1"))
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE dbt.deployments SET from_release_id = release_id WHERE id = $1")
+        .bind(j.deployment)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn what_runs_before_the_build_gets_the_builds_own_manifest_and_selection() {
+    let c = setup().await;
+    let mut j = c.job().await;
+    // No release runs yet: no baseline, so everything is built.
+    let (steps, before, ok) = write_and_record(&c, &j, false).await;
+    assert!(ok);
+    assert_eq!(steps, ["parse", "before", "build", "stop"]);
+    assert_eq!(
+        *before.told.lock().unwrap(),
+        [(manifest("mart__r1"), None, Duration::from_secs(60))]
+    );
+
+    run_the_release(&c, &j).await;
+    let (steps, before, ok) = write_and_record(&c, &j, false).await;
+    assert!(ok);
+    assert_eq!(steps, ["parse", "compile", "before", "build", "stop"]);
+    assert_eq!(
+        before.told.lock().unwrap()[0].1,
+        Some(vec!["model.s.orders".to_string()])
+    );
+
+    j.full = true;
+    let (steps, before, _) = write_and_record(&c, &j, false).await;
+    assert_eq!(steps, ["parse", "before", "build", "stop"]);
+    assert_eq!(before.told.lock().unwrap()[0].1, None);
+}
+
+#[tokio::test]
+async fn nothing_is_built_when_what_runs_before_the_build_fails() {
+    let c = setup().await;
+    let j = c.job().await;
+    let (steps, _, ok) = write_and_record(&c, &j, true).await;
+    assert!(!ok);
+    assert_eq!(steps, ["parse", "before", "stop"]);
 }

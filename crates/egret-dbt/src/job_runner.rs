@@ -682,15 +682,18 @@ impl JobRunner {
             .await?
         {
             self.driven.lock().expect("driven").insert(id);
-            if self
+            let claim = self
                 .repo
-                .claim(id, &self.owner, self.max_concurrent)
-                .await?
-            {
+                .claim_run(id, &self.owner, self.max_concurrent)
+                .await?;
+            if claim == crate::run_store::Claim::Taken {
                 let me = self.clone();
                 tokio::spawn(async move { me.execute(id).await });
             } else {
                 self.driven.lock().expect("driven").remove(&id);
+            }
+            if claim == crate::run_store::Claim::Refused {
+                self.tell_refused(id).await;
             }
         }
         Ok(())
@@ -727,6 +730,7 @@ impl JobRunner {
                     builder: &*w.builder,
                     audit: Some(&me.audit),
                     retry: w.retry,
+                    beat: crate::wap_deploy::HEARTBEAT,
                 };
                 if let Err(e) =
                     crate::wap_deploy::drive_due(&deps, me.only_workspace, w.lost_after).await
@@ -879,6 +883,21 @@ impl JobRunner {
             );
             self.notify(plan, status, error).await;
         }
+    }
+
+    /// A run the claim refused never reaches [`Self::end`]: audit it and tell the targets here.
+    async fn tell_refused(&self, run: Uuid) {
+        let Ok(Some(plan)) = self.repo.plan(run).await else {
+            return;
+        };
+        let error = crate::wap::build_refused_error();
+        self.system_audit(
+            Some(plan.workspace_id),
+            "dbt.run.finish",
+            run,
+            json!({"job_id": plan.job_id, "status": "error", "error": error}),
+        );
+        self.notify(&plan, DbtRunStatus::Error, Some(&error)).await;
     }
 
     /// Tell the job's targets how the run ended: success → `on_success`, error or timeout →
@@ -1436,6 +1455,15 @@ impl JobRunner {
                         }
                     }
                 }
+            }
+            // The environment may have switched write-audit-publish on after this run was
+            // claimed; a model-building step must not run there before the audit.
+            if crate::wap::command_builds_models(command)
+                && crate::wap::refused_on_recheck(
+                    self.repo.environment_wap_enabled(plan.environment_id).await,
+                )
+            {
+                return (DbtRunStatus::Error, Some(crate::wap::build_refused_error()));
             }
             let command = &match &state_dir {
                 Some(dir) if command != DOCS_STEP => with_defer(command, dir),

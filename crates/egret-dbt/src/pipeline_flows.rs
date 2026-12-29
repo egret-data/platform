@@ -405,7 +405,7 @@ impl DbtPipelinePort for ScheduledPipelines {
             Ok(p) => p,
             Err(why) => return Ok(ScheduledStart::NotRunnable(why)),
         };
-        let created = PipelineRunRepo::new(self.db.clone())
+        let created = match PipelineRunRepo::new(self.db.clone())
             .create(
                 project,
                 env,
@@ -417,7 +417,20 @@ impl DbtPipelinePort for ScheduledPipelines {
                 None,
             )
             .await
-            .map_err(|_| egret_core::Error::Internal(anyhow::anyhow!("creating the run")))?;
+        {
+            Ok(c) => c,
+            Err(e) if crate::error::is_wap_build_refused(&e) => {
+                return Err(egret_core::Error::Internal(anyhow::anyhow!(
+                    "{}",
+                    crate::wap::build_refused_error()
+                )))
+            }
+            Err(_) => {
+                return Err(egret_core::Error::Internal(anyhow::anyhow!(
+                    "creating the run"
+                )))
+            }
+        };
         match created {
             Ok(run) => {
                 let _ = self.runner.tick().await;
@@ -515,7 +528,7 @@ impl DbtEngineRunPort for ScheduledPipelines {
             Ok(p) => p,
             Err(why) => return Ok(RunStart::Skipped { run: None, why }),
         };
-        let created = PipelineRunRepo::new(self.db.clone())
+        let created = match PipelineRunRepo::new(self.db.clone())
             .create_for_engine(
                 project,
                 env,
@@ -526,7 +539,20 @@ impl DbtEngineRunPort for ScheduledPipelines {
                 execution,
             )
             .await
-            .map_err(|_| egret_core::Error::Internal(anyhow::anyhow!("creating the run")))?;
+        {
+            Ok(c) => c,
+            Err(e) if crate::error::is_wap_build_refused(&e) => {
+                return Err(egret_core::Error::Internal(anyhow::anyhow!(
+                    "{}",
+                    crate::wap::build_refused_error()
+                )))
+            }
+            Err(_) => {
+                return Err(egret_core::Error::Internal(anyhow::anyhow!(
+                    "creating the run"
+                )))
+            }
+        };
         match created {
             Ok(run) => Ok(RunStart::Started(run)),
             Err(Refused::Overlap) => Ok(RunStart::Skipped {

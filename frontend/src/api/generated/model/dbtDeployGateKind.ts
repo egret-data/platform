@@ -12,4 +12,5 @@ export type DbtDeployGateKind = typeof DbtDeployGateKind[keyof typeof DbtDeployG
 export const DbtDeployGateKind = {
   promote: 'promote',
   rollback: 'rollback',
+  redeploy: 'redeploy',
 } as const;

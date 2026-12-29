@@ -234,6 +234,10 @@ export class FakeDbtServer {
   /** P4.1 releases (newest first), deployments (newest first) and the dbt inbox; a test seeds them. */
   releases: Record<string, any>[] = [];
   deployments: Record<string, any>[] = [];
+  /** The scheduled rerun of each environment (keyed by environment id). */
+  redeploySchedules: Record<string, any> = {};
+  /** How long the last build took, for the cost sentence. */
+  redeployLastBuildSeconds: number | null = null;
   inbox: Record<string, any>[] = [];
   /** P4.2: change requests (newest first), their CI runs, plans and the Git host connection; `seedChangeRequests()` fills them. */
   changeRequests: Record<string, any>[] = [];
@@ -530,6 +534,110 @@ export class FakeDbtServer {
         target.wap = { enabled: true, adopted: true };
       }
       const dep = { id: `dep${this.deployments.length + 1}`, environment_id: cm[1], release_id: b.release_id, from_release_id: null, kind: b.kind, status: "pending_approval", note: b.note ?? null, required_approvals: 1, updated_at: "2026-12-06T09:00:00Z" };
+      this.deployments.unshift(dep);
+      return { status: 201, body: { ...this.asSeen(dep), timeline: { requested_at: dep.updated_at, approvals: [] } } };
+    }
+    const rsm = /^\/environments\/([^/]+)\/redeploy-schedule(?:\/(approve|take-over))?$/.exec(rel);
+    if (rsm) {
+      const envId = rsm[1];
+      const action = rsm[2];
+      const target = this.environments.find((e) => e.id === envId);
+      if (!target) return err(404, "not_found", "environment not found");
+      const view = () => {
+        const s = this.redeploySchedules[envId];
+        return {
+          schedule: s ? { ...s, release_id: target.release_id, take_over_open: s.paused_reason !== null || !!s.take_over_open } : null,
+          last_build_seconds: this.redeployLastBuildSeconds,
+        };
+      };
+      if (method === "GET" && !action) {
+        const denied = need("dbt:release:read");
+        if (denied) return denied;
+        return { status: 200, body: view() };
+      }
+      const denied = need("dbt:deploy");
+      if (denied) return denied;
+      const now = "2026-12-30T01:00:00Z";
+      if (method === "PUT" && !action) {
+        const prev = this.redeploySchedules[envId];
+        const owner = this.userId ?? "u1";
+        const off = !!prev && !b.enabled;
+        if (!off && !target.wap?.enabled) return err(409, "wap_not_enabled", "this environment does not use write-audit-publish");
+        if (!off && !target.release_id) return err(409, "wap_no_current_release", "the environment has no current release");
+        if (prev?.owner && prev.owner !== owner) return err(403, "schedule_not_owner", "Only the person who set this schedule can change it; take it over first.");
+        if (b.cadence === "weekly" && (b.hour === null || b.weekday === null)) return err(400, "validation", "a weekly schedule needs a weekday and an hour");
+        if (b.cadence !== "hourly" && b.hour === null) return err(400, "validation", "a daily or weekly schedule needs an hour");
+        const required = target.promotion_policy?.required_approvals ?? DEFAULT_POLICY.required_approvals;
+        const formChanged = !!prev && (prev.cadence !== b.cadence || prev.hour !== b.hour || prev.minute !== b.minute || prev.weekday !== b.weekday || prev.timezone !== b.timezone);
+        const hadApproval = !!prev && (prev.approved_release_id || (prev.approvals ?? 0) > 0);
+        const s: any = {
+          environment_id: envId,
+          enabled: !!b.enabled,
+          cadence: b.cadence,
+          hour: b.hour ?? null,
+          minute: b.minute,
+          weekday: b.weekday ?? null,
+          timezone: b.timezone,
+          owner: prev?.owner ?? owner,
+          owner_name: prev?.owner_name ?? "You",
+          paused_reason: prev?.paused_reason ?? null,
+          needs_approval: required > 0,
+          required_approvals: required,
+          approvals: formChanged ? 0 : prev?.approvals ?? 0,
+          approved_release_id: formChanged ? null : prev?.approved_release_id ?? null,
+          approval_lapsed: (prev?.approval_lapsed ?? false) || (formChanged && hadApproval),
+          last_status: prev?.last_status ?? null,
+          last_message: prev?.last_message ?? null,
+          last_run_at: prev?.last_run_at ?? null,
+          last_deployment_id: prev?.last_deployment_id ?? null,
+          consecutive_failures: prev?.consecutive_failures ?? 0,
+        };
+        const approved = !s.needs_approval || !!s.approved_release_id;
+        s.state = !s.enabled ? "off" : s.needs_approval && !approved ? "waiting_approval" : "scheduled";
+        this.redeploySchedules[envId] = { ...s, next_run_at: s.enabled && approved ? now : null };
+        return { status: 200, body: view() };
+      }
+      const s = this.redeploySchedules[envId];
+      if (!s) return err(404, "not_found", "dbt redeploy schedule");
+      if (action === "approve" && method === "POST") {
+        if (!s.needs_approval || s.approved_release_id) return err(409, "schedule_not_waiting_approval", "The schedule is not waiting for approval.");
+        const form = ["cadence", "hour", "minute", "weekday", "timezone"] as const;
+        if (b.release_id !== target.release_id || form.some((k) => b[k] !== s[k])) {
+          return err(409, "schedule_changed", "The release or the timing changed since you opened this; check them and approve again.");
+        }
+        s.approvals = (s.approvals ?? 0) + 1;
+        if (s.approvals >= s.required_approvals) {
+          s.approved_release_id = target.release_id;
+          s.approval_lapsed = false;
+          s.state = "scheduled";
+          s.next_run_at = now;
+        }
+        return { status: 200, body: view() };
+      }
+      if (action === "take-over" && method === "POST") {
+        s.take_over_open = false;
+        s.owner = this.userId ?? "u1";
+        s.owner_name = "You";
+        s.paused_reason = null;
+        s.state = s.enabled ? (s.needs_approval && !s.approved_release_id ? "waiting_approval" : "scheduled") : "off";
+        s.next_run_at = s.state === "scheduled" ? now : null;
+        return { status: 200, body: view() };
+      }
+      return err(404, "not_found", "not found");
+    }
+    const rm = /^\/environments\/([^/]+)\/redeploy$/.exec(rel);
+    if (rm && method === "POST") {
+      const denied = need("dbt:deploy");
+      if (denied) return denied;
+      const target = this.environments.find((e) => e.id === rm[1]);
+      if (!target) return err(404, "not_found", "environment not found");
+      if (!target.wap?.enabled) return err(409, "wap_not_enabled", "this environment does not use write-audit-publish");
+      if (!target.release_id) return err(409, "wap_no_current_release", "the environment has no current release to run again");
+      if (!target.wap.adopted && b.confirm_adopt !== true) return err(409, "wap_adoption_required", "The first deployment of this environment must be confirmed to adopt its tables.");
+      if (!target.wap.adopted && b.confirm_adopt === true) target.wap = { enabled: true, adopted: true };
+      const open = this.deployments.some((d) => d.environment_id === rm[1] && ["pending_approval", "approved", "deploying"].includes(d.status));
+      if (open) return err(409, "deploy_in_progress", "Another deployment is running in this environment.");
+      const dep = { id: `dep${this.deployments.length + 1}`, environment_id: rm[1], release_id: target.release_id, from_release_id: target.release_id, kind: "redeploy", status: "pending_approval", note: b.note ?? null, required_approvals: 1, updated_at: "2026-12-06T09:00:00Z", wap: { schema_suffix: "__r1_2", schemas: ["marts__r1_2"], models_rebuilt: 0, models_reused: 0 } };
       this.deployments.unshift(dep);
       return { status: 201, body: { ...this.asSeen(dep), timeline: { requested_at: dep.updated_at, approvals: [] } } };
     }
@@ -963,8 +1071,15 @@ export class FakeDbtServer {
       }
       const d = need("dbt:job:manage");
       if (d) return d;
+      const buildsModels = (steps: unknown) =>
+        Array.isArray(steps) && steps.some((s) => /^(build|run|seed|snapshot)(\s|$)/.test(String(s).trim()));
+      const wapStopsJob = (envId: string, enabled: boolean, steps: unknown) =>
+        enabled && buildsModels(steps) && !!this.environments.find((e) => e.id === envId)?.wap?.enabled;
+      const WAP_SENTENCE =
+        "This environment audits dbt data before publishing it, so a run that builds models is stopped here; use Run the current release again or its schedule to refresh its data.";
       if (method === "POST" && !id) {
         if (!this.environments.some((e) => e.id === b.environment_id)) return err(404, "not_found", "environment not found");
+        if (wapStopsJob(b.environment_id, b.enabled ?? true, b.steps)) return err(409, "wap_build_refused", WAP_SENTENCE);
         const job = {
           id: `job${this.nextId++}`,
           project_id: PROJECT,
@@ -997,6 +1112,13 @@ export class FakeDbtServer {
         }
         if (b.clear_defer_to) next.defer_to = null;
         if (b.clear_schedule) next.schedule = null;
+        const prev = this.jobs[i];
+        if (
+          wapStopsJob(next.environment_id, next.enabled, next.steps) &&
+          (!prev.enabled || prev.environment_id !== next.environment_id || !buildsModels(prev.steps))
+        ) {
+          return err(409, "wap_build_refused", WAP_SENTENCE);
+        }
         this.jobs[i] = next;
         return { status: 200, body: next };
       }

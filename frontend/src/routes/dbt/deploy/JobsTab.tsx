@@ -24,6 +24,7 @@ import type { DbtJobDto } from "@/api/generated/model";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { humanizeCrontab } from "@/lib/humanizeCron";
+import { WAP_JOB_REFUSAL, stepsBuildModels } from "@/routes/dbt/deploy/jobSteps";
 import { runsListKey } from "@/routes/dbt/deploy/RunsTab";
 import { RUN_STATUS_LABEL, RUN_STATUS_TONE } from "@/routes/dbt/deploy/runStatus";
 import { JobFormDialog } from "@/routes/dbt/deploy/JobFormDialog";
@@ -40,6 +41,7 @@ export function JobsTab({ ws, projectId }: { ws: string; projectId: string }) {
   const envQuery = useDbtListEnvironments(ws, projectId, { query: { retry: false, enabled: can("dbt:environment:read") } });
   const environments = useMemo(() => (envQuery.data?.status === 200 ? envQuery.data.data : []), [envQuery.data]);
   const envName = (id: string) => environments.find((e) => e.id === id)?.name ?? "—";
+  const envOf = (id: string) => environments.find((e) => e.id === id);
   const [editing, setEditing] = useState<DbtJobDto | "new" | null>(null);
   const [deleting, setDeleting] = useState<DbtJobDto | null>(null);
   const remove = useDbtDeleteJob();
@@ -136,7 +138,14 @@ export function JobsTab({ ws, projectId }: { ws: string; projectId: string }) {
             <TableBody>
               {jobs.map((j) => (
                 <TableRow key={j.id}>
-                  <TableCell className="font-medium">{j.name}</TableCell>
+                  <TableCell className="font-medium">
+                    {j.name}
+                    {j.enabled && envOf(j.environment_id)?.wap?.enabled && stepsBuildModels(j.steps) ? (
+                      <span className="mt-1 block max-w-80 text-xs font-normal text-muted-foreground" data-testid={`job-wap-stopped-${j.name}`}>
+                        {WAP_JOB_REFUSAL}
+                      </span>
+                    ) : null}
+                  </TableCell>
                   <TableCell>{envName(j.environment_id)}</TableCell>
                   <TableCell className="text-sm">
                     {j.schedule ? (

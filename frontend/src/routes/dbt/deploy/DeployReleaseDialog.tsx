@@ -149,7 +149,7 @@ export function DeployReleaseDialog({
           <DialogTitle>{rollback ? "Roll back" : "Deploy release"}</DialogTitle>
           <DialogDescription>
             {rollback
-              ? "Put an earlier release back in this environment. A rollback is allowed during a freeze window."
+              ? `Put an earlier release back in this environment. A rollback is allowed during a freeze window.${env?.wap?.enabled ? " Safe publish shows that release's older tables again, without the rows added since." : ""}`
               : "The environment's jobs run on the release you pick, not on the branch head."}
           </DialogDescription>
         </DialogHeader>

@@ -12,4 +12,5 @@ export type DbtDeploymentKind = typeof DbtDeploymentKind[keyof typeof DbtDeploym
 export const DbtDeploymentKind = {
   promote: 'promote',
   rollback: 'rollback',
+  redeploy: 'redeploy',
 } as const;

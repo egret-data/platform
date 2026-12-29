@@ -190,6 +190,10 @@ import type {
   DbtPutHostIdentityRequest,
   DbtRaiseClassificationRequest,
   DbtReadFileParams,
+  DbtRedeployApproveRequest,
+  DbtRedeployRequest,
+  DbtRedeployScheduleRequest,
+  DbtRedeployScheduleView,
   DbtRejectBackfillRequest,
   DbtRejectDeploymentRequest,
   DbtRejectDesignRequest,
@@ -13318,6 +13322,631 @@ export const useDbtUpdatePromotionPolicy = <TError = ErrorBody,
       > => {
       return useMutation(getDbtUpdatePromotionPolicyMutationOptions(options), queryClient);
     }
+    export type dbtCreateRedeployResponse201 = {
+  data: DbtDeploymentDetailDto
+  status: 201
+}
+
+export type dbtCreateRedeployResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtCreateRedeployResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtCreateRedeployResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtCreateRedeployResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type dbtCreateRedeployResponse423 = {
+  data: ErrorBody
+  status: 423
+}
+
+export type dbtCreateRedeployResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtCreateRedeployResponseSuccess = (dbtCreateRedeployResponse201) & {
+  headers: Headers;
+};
+export type dbtCreateRedeployResponseError = (dbtCreateRedeployResponse401 | dbtCreateRedeployResponse403 | dbtCreateRedeployResponse404 | dbtCreateRedeployResponse409 | dbtCreateRedeployResponse423 | dbtCreateRedeployResponse500) & {
+  headers: Headers;
+};
+
+export type dbtCreateRedeployResponse = (dbtCreateRedeployResponseSuccess | dbtCreateRedeployResponseError)
+
+export const getDbtCreateRedeployUrl = (workspace: string,
+    id: string,
+    env: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/environments/${encodeURIComponent(env)}/redeploy`
+}
+
+/**
+ * A `redeploy` deployment of the environment's current release: it builds every model into a fresh `<schema>__r<number>_<build>` schema, audits it and only then points the published views at it. Readers keep seeing the previous data until the audit passes. Same permission, gate, approvals and one-open-deployment rule as a promotion; the deployment says `kind: redeploy` and the release it reruns in `release_id`.
+ * @summary Run the current release again through write-audit-publish
+ */
+export const dbtCreateRedeploy = async (workspace: string,
+    id: string,
+    env: string,
+    dbtRedeployRequest: DbtRedeployRequest, options?: Parameters<typeof customInstance>[1]): Promise<dbtCreateRedeployResponse> => {
+
+  return customInstance<dbtCreateRedeployResponse>(getDbtCreateRedeployUrl(workspace,id,env),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dbtRedeployRequest)
+  }
+);}
+
+
+
+
+
+export const getDbtCreateRedeployMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtCreateRedeploy>>, TError,{workspace: string;id: string;env: string;data: DbtRedeployRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtCreateRedeploy>>, TError,{workspace: string;id: string;env: string;data: DbtRedeployRequest}, TContext> => {
+
+const mutationKey = ['dbtCreateRedeploy'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtCreateRedeploy>>, {workspace: string;id: string;env: string;data: DbtRedeployRequest}> = (props) => {
+          const {workspace,id,env,data} = props ?? {};
+
+          return  dbtCreateRedeploy(workspace,id,env,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtCreateRedeployMutationResult = NonNullable<Awaited<ReturnType<typeof dbtCreateRedeploy>>>
+    export type DbtCreateRedeployMutationBody = DbtRedeployRequest
+    export type DbtCreateRedeployMutationError = ErrorBody
+
+    /**
+ * @summary Run the current release again through write-audit-publish
+ */
+export const useDbtCreateRedeploy = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtCreateRedeploy>>, TError,{workspace: string;id: string;env: string;data: DbtRedeployRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtCreateRedeploy>>,
+        TError,
+        {workspace: string;id: string;env: string;data: DbtRedeployRequest},
+        TContext
+      > => {
+      return useMutation(getDbtCreateRedeployMutationOptions(options), queryClient);
+    }
+    export type dbtGetScheduleResponse200 = {
+  data: DbtRedeployScheduleView
+  status: 200
+}
+
+export type dbtGetScheduleResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtGetScheduleResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtGetScheduleResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtGetScheduleResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtGetScheduleResponseSuccess = (dbtGetScheduleResponse200) & {
+  headers: Headers;
+};
+export type dbtGetScheduleResponseError = (dbtGetScheduleResponse401 | dbtGetScheduleResponse403 | dbtGetScheduleResponse404 | dbtGetScheduleResponse500) & {
+  headers: Headers;
+};
+
+export type dbtGetScheduleResponse = (dbtGetScheduleResponseSuccess | dbtGetScheduleResponseError)
+
+export const getDbtGetScheduleUrl = (workspace: string,
+    id: string,
+    env: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/environments/${encodeURIComponent(env)}/redeploy-schedule`
+}
+
+/**
+ * The environment's "Run again on a schedule": daily, weekly or hourly in a time zone, on or off, next run, last result, approval state and the last build duration. `schedule` is `null` when none is set yet. Only write-audit-publish environments can have one.
+ * @summary Read the scheduled rerun of an environment
+ */
+export const dbtGetSchedule = async (workspace: string,
+    id: string,
+    env: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtGetScheduleResponse> => {
+
+  return customInstance<dbtGetScheduleResponse>(getDbtGetScheduleUrl(workspace,id,env),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtGetScheduleQueryKey = (workspace: string,
+    id: string,
+    env: string,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/environments/${encodeURIComponent(env)}/redeploy-schedule`
+    ] as const;
+    }
+
+
+export const getDbtGetScheduleQueryOptions = <TData = Awaited<ReturnType<typeof dbtGetSchedule>>, TError = ErrorBody>(workspace: string,
+    id: string,
+    env: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetSchedule>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtGetScheduleQueryKey(workspace,id,env);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtGetSchedule>>> = ({ signal }) => dbtGetSchedule(workspace,id,env, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined && env !== null && env !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtGetSchedule>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtGetScheduleQueryResult = NonNullable<Awaited<ReturnType<typeof dbtGetSchedule>>>
+export type DbtGetScheduleQueryError = ErrorBody
+
+
+export function useDbtGetSchedule<TData = Awaited<ReturnType<typeof dbtGetSchedule>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    env: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetSchedule>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtGetSchedule>>,
+          TError,
+          Awaited<ReturnType<typeof dbtGetSchedule>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtGetSchedule<TData = Awaited<ReturnType<typeof dbtGetSchedule>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    env: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetSchedule>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtGetSchedule>>,
+          TError,
+          Awaited<ReturnType<typeof dbtGetSchedule>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtGetSchedule<TData = Awaited<ReturnType<typeof dbtGetSchedule>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    env: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetSchedule>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Read the scheduled rerun of an environment
+ */
+
+export function useDbtGetSchedule<TData = Awaited<ReturnType<typeof dbtGetSchedule>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    env: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetSchedule>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtGetScheduleQueryOptions(workspace,id,env,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtPutScheduleResponse200 = {
+  data: DbtRedeployScheduleView
+  status: 200
+}
+
+export type dbtPutScheduleResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type dbtPutScheduleResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtPutScheduleResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtPutScheduleResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtPutScheduleResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type dbtPutScheduleResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtPutScheduleResponseSuccess = (dbtPutScheduleResponse200) & {
+  headers: Headers;
+};
+export type dbtPutScheduleResponseError = (dbtPutScheduleResponse400 | dbtPutScheduleResponse401 | dbtPutScheduleResponse403 | dbtPutScheduleResponse404 | dbtPutScheduleResponse409 | dbtPutScheduleResponse500) & {
+  headers: Headers;
+};
+
+export type dbtPutScheduleResponse = (dbtPutScheduleResponseSuccess | dbtPutScheduleResponseError)
+
+export const getDbtPutScheduleUrl = (workspace: string,
+    id: string,
+    env: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/environments/${encodeURIComponent(env)}/redeploy-schedule`
+}
+
+/**
+ * Sets the schedule to daily, weekly or hourly at a local time in a time zone, on or off. Needs write-audit-publish on and a current release (`wap_not_enabled`, `wap_no_current_release`). Only the owner may change it (`schedule_not_owner`); somebody who may deploy takes it over first. Editing the form lapses an approval for the old form. Switching an existing schedule off works without write-audit-publish or a current release. Where a run to this environment needs approval the schedule waits for it; where none is needed it starts at its next firing.
+ * @summary Create or change the scheduled rerun of an environment
+ */
+export const dbtPutSchedule = async (workspace: string,
+    id: string,
+    env: string,
+    dbtRedeployScheduleRequest: DbtRedeployScheduleRequest, options?: Parameters<typeof customInstance>[1]): Promise<dbtPutScheduleResponse> => {
+
+  return customInstance<dbtPutScheduleResponse>(getDbtPutScheduleUrl(workspace,id,env),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dbtRedeployScheduleRequest)
+  }
+);}
+
+
+
+
+
+export const getDbtPutScheduleMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtPutSchedule>>, TError,{workspace: string;id: string;env: string;data: DbtRedeployScheduleRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtPutSchedule>>, TError,{workspace: string;id: string;env: string;data: DbtRedeployScheduleRequest}, TContext> => {
+
+const mutationKey = ['dbtPutSchedule'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtPutSchedule>>, {workspace: string;id: string;env: string;data: DbtRedeployScheduleRequest}> = (props) => {
+          const {workspace,id,env,data} = props ?? {};
+
+          return  dbtPutSchedule(workspace,id,env,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtPutScheduleMutationResult = NonNullable<Awaited<ReturnType<typeof dbtPutSchedule>>>
+    export type DbtPutScheduleMutationBody = DbtRedeployScheduleRequest
+    export type DbtPutScheduleMutationError = ErrorBody
+
+    /**
+ * @summary Create or change the scheduled rerun of an environment
+ */
+export const useDbtPutSchedule = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtPutSchedule>>, TError,{workspace: string;id: string;env: string;data: DbtRedeployScheduleRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtPutSchedule>>,
+        TError,
+        {workspace: string;id: string;env: string;data: DbtRedeployScheduleRequest},
+        TContext
+      > => {
+      return useMutation(getDbtPutScheduleMutationOptions(options), queryClient);
+    }
+    export type dbtApproveScheduleResponse200 = {
+  data: DbtRedeployScheduleView
+  status: 200
+}
+
+export type dbtApproveScheduleResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type dbtApproveScheduleResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtApproveScheduleResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtApproveScheduleResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtApproveScheduleResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type dbtApproveScheduleResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtApproveScheduleResponseSuccess = (dbtApproveScheduleResponse200) & {
+  headers: Headers;
+};
+export type dbtApproveScheduleResponseError = (dbtApproveScheduleResponse400 | dbtApproveScheduleResponse401 | dbtApproveScheduleResponse403 | dbtApproveScheduleResponse404 | dbtApproveScheduleResponse409 | dbtApproveScheduleResponse500) & {
+  headers: Headers;
+};
+
+export type dbtApproveScheduleResponse = (dbtApproveScheduleResponseSuccess | dbtApproveScheduleResponseError)
+
+export const getDbtApproveScheduleUrl = (workspace: string,
+    id: string,
+    env: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/environments/${encodeURIComponent(env)}/redeploy-schedule/approve`
+}
+
+/**
+ * A person who may approve deployments in the environment approves the schedule once; the runs after start by themselves. Nobody approves their own schedule where the policy forbids that for deployments (403 `self_approval`). 409 `schedule_not_waiting_approval` when no approval is needed or it is already approved. The body carries the release and timing the approver was shown; 409 `schedule_changed` when either is no longer current. An approval holds for that release and timing only.
+ * @summary Approve the scheduled rerun for the release and timing shown
+ */
+export const dbtApproveSchedule = async (workspace: string,
+    id: string,
+    env: string,
+    dbtRedeployApproveRequest: DbtRedeployApproveRequest, options?: Parameters<typeof customInstance>[1]): Promise<dbtApproveScheduleResponse> => {
+
+  return customInstance<dbtApproveScheduleResponse>(getDbtApproveScheduleUrl(workspace,id,env),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dbtRedeployApproveRequest)
+  }
+);}
+
+
+
+
+
+export const getDbtApproveScheduleMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtApproveSchedule>>, TError,{workspace: string;id: string;env: string;data: DbtRedeployApproveRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtApproveSchedule>>, TError,{workspace: string;id: string;env: string;data: DbtRedeployApproveRequest}, TContext> => {
+
+const mutationKey = ['dbtApproveSchedule'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtApproveSchedule>>, {workspace: string;id: string;env: string;data: DbtRedeployApproveRequest}> = (props) => {
+          const {workspace,id,env,data} = props ?? {};
+
+          return  dbtApproveSchedule(workspace,id,env,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtApproveScheduleMutationResult = NonNullable<Awaited<ReturnType<typeof dbtApproveSchedule>>>
+    export type DbtApproveScheduleMutationBody = DbtRedeployApproveRequest
+    export type DbtApproveScheduleMutationError = ErrorBody
+
+    /**
+ * @summary Approve the scheduled rerun for the release and timing shown
+ */
+export const useDbtApproveSchedule = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtApproveSchedule>>, TError,{workspace: string;id: string;env: string;data: DbtRedeployApproveRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtApproveSchedule>>,
+        TError,
+        {workspace: string;id: string;env: string;data: DbtRedeployApproveRequest},
+        TContext
+      > => {
+      return useMutation(getDbtApproveScheduleMutationOptions(options), queryClient);
+    }
+    export type dbtTakeOverResponse200 = {
+  data: DbtRedeployScheduleView
+  status: 200
+}
+
+export type dbtTakeOverResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtTakeOverResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtTakeOverResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtTakeOverResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type dbtTakeOverResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtTakeOverResponseSuccess = (dbtTakeOverResponse200) & {
+  headers: Headers;
+};
+export type dbtTakeOverResponseError = (dbtTakeOverResponse401 | dbtTakeOverResponse403 | dbtTakeOverResponse404 | dbtTakeOverResponse409 | dbtTakeOverResponse500) & {
+  headers: Headers;
+};
+
+export type dbtTakeOverResponse = (dbtTakeOverResponseSuccess | dbtTakeOverResponseError)
+
+export const getDbtTakeOverUrl = (workspace: string,
+    id: string,
+    env: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/environments/${encodeURIComponent(env)}/redeploy-schedule/take-over`
+}
+
+/**
+ * A person who may deploy to the environment becomes the owner of a schedule that is paused, or whose owner can no longer deploy (409 `schedule_not_paused` otherwise). The new owner's own approval no longer counts; the pause is cleared and the next run is recomputed.
+ * @summary Take over the scheduled rerun of an environment
+ */
+export const dbtTakeOver = async (workspace: string,
+    id: string,
+    env: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtTakeOverResponse> => {
+
+  return customInstance<dbtTakeOverResponse>(getDbtTakeOverUrl(workspace,id,env),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtTakeOverMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtTakeOver>>, TError,{workspace: string;id: string;env: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtTakeOver>>, TError,{workspace: string;id: string;env: string}, TContext> => {
+
+const mutationKey = ['dbtTakeOver'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtTakeOver>>, {workspace: string;id: string;env: string}> = (props) => {
+          const {workspace,id,env} = props ?? {};
+
+          return  dbtTakeOver(workspace,id,env,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtTakeOverMutationResult = NonNullable<Awaited<ReturnType<typeof dbtTakeOver>>>
+
+    export type DbtTakeOverMutationError = ErrorBody
+
+    /**
+ * @summary Take over the scheduled rerun of an environment
+ */
+export const useDbtTakeOver = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtTakeOver>>, TError,{workspace: string;id: string;env: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtTakeOver>>,
+        TError,
+        {workspace: string;id: string;env: string},
+        TContext
+      > => {
+      return useMutation(getDbtTakeOverMutationOptions(options), queryClient);
+    }
     export type dbtEnvironmentStateResponse200 = {
   data: DbtEnvironmentStateDto
   status: 200
@@ -13524,7 +14153,7 @@ export const getDbtSetWapUrl = (workspace: string,
 }
 
 /**
- * With WAP on, a deployment builds into `<schema>__r<release number>` and publishes `SECURITY DEFINER` views in `<schema>`; the release schemas are denied to everyone but the environment's service account and platform admins. The first deployment after turning it on needs `confirm_adopt` (409 `wap_adoption_required`). Setting the value it already has is a no-op.
+ * With WAP on, a deployment builds into `<schema>__r<release number>` and publishes `SECURITY DEFINER` views in `<schema>`; the release schemas are denied to everyone but the environment's service account and platform admins. The first deployment after turning it on needs `confirm_adopt` (409 `wap_adoption_required`). Jobs that build models are stopped while it is on (`wap_build_refused`): turning it on returns them in `wap_stopped_jobs`. While a run that builds models is running it cannot be turned on (409 `wap_build_running`). Setting the value it already has is a no-op.
  * @summary Turn write-audit-publish on or off for an environment
  */
 export const dbtSetWap = async (workspace: string,

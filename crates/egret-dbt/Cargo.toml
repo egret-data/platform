@@ -32,6 +32,7 @@ serde_json.workspace = true
 serde_norway.workspace = true
 base64.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 futures-util.workspace = true
 tracing.workspace = true
 metrics.workspace = true

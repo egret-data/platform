@@ -56365,7 +56365,7 @@
             }
           },
           "409": {
-            "description": "`pipeline_not_deployed`, `pipeline_invalid`, `pipeline_overlap_skipped` or `partition_running`; `engine_runtime_required`: a step kind needs the engine runtime",
+            "description": "`pipeline_not_deployed`, `pipeline_invalid`, `pipeline_overlap_skipped`, `partition_running` or `wap_build_refused`; `engine_runtime_required`: a step kind needs the engine runtime",
             "content": {
               "application/json": {
                 "schema": {
@@ -56548,6 +56548,657 @@
         ]
       }
     },
+    "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/redeploy": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Run the current release again through write-audit-publish",
+        "description": "A `redeploy` deployment of the environment's current release: it builds every model into a fresh `<schema>__r<number>_<build>` schema, audits it and only then points the published views at it. Readers keep seeing the previous data until the audit passes. Same permission, gate, approvals and one-open-deployment rule as a promotion; the deployment says `kind: redeploy` and the release it reruns in `release_id`.",
+        "operationId": "create_redeploy",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtRedeployRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtDeploymentDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:deploy, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or environment not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The environment does not use write-audit-publish (`wap_not_enabled`), has no current release (`wap_no_current_release`), needs `confirm_adopt` (`wap_adoption_required`) or already has an open deployment (`deploy_in_progress`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "423": {
+            "description": "The environment is in a freeze window (`freeze_window`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/redeploy-schedule": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Read the scheduled rerun of an environment",
+        "description": "The environment's \"Run again on a schedule\": daily, weekly or hourly in a time zone, on or off, next run, last result, approval state and the last build duration. `schedule` is `null` when none is set yet. Only write-audit-publish environments can have one.",
+        "operationId": "get_schedule",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtRedeployScheduleView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:release:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or environment not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Create or change the scheduled rerun of an environment",
+        "description": "Sets the schedule to daily, weekly or hourly at a local time in a time zone, on or off. Needs write-audit-publish on and a current release (`wap_not_enabled`, `wap_no_current_release`). Only the owner may change it (`schedule_not_owner`); somebody who may deploy takes it over first. Editing the form lapses an approval for the old form. Switching an existing schedule off works without write-audit-publish or a current release. Where a run to this environment needs approval the schedule waits for it; where none is needed it starts at its next firing.",
+        "operationId": "put_schedule",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtRedeployScheduleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtRedeployScheduleView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid schedule form or time zone",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:deploy, no deploy access to the environment, or not the owner (`schedule_not_owner`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or environment not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The environment does not use write-audit-publish (`wap_not_enabled`) or has no current release (`wap_no_current_release`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/redeploy-schedule/approve": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Approve the scheduled rerun for the release and timing shown",
+        "description": "A person who may approve deployments in the environment approves the schedule once; the runs after start by themselves. Nobody approves their own schedule where the policy forbids that for deployments (403 `self_approval`). 409 `schedule_not_waiting_approval` when no approval is needed or it is already approved. The body carries the release and timing the approver was shown; 409 `schedule_changed` when either is no longer current. An approval holds for that release and timing only.",
+        "operationId": "approve_schedule",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtRedeployApproveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtRedeployScheduleView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:deploy, no approve access to the environment, or `self_approval`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project, environment or schedule not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The release or timing changed (`schedule_changed`), the schedule is not waiting for approval (`schedule_not_waiting_approval`) or the environment has no current release (`wap_no_current_release`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/redeploy-schedule/take-over": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Take over the scheduled rerun of an environment",
+        "description": "A person who may deploy to the environment becomes the owner of a schedule that is paused, or whose owner can no longer deploy (409 `schedule_not_paused` otherwise). The new owner's own approval no longer counts; the pause is cleared and the next run is recomputed.",
+        "operationId": "take_over",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtRedeployScheduleView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:deploy, or no deploy access to the environment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project, environment or schedule not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The schedule is not paused and its owner can still deploy (`schedule_not_paused`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/state": {
       "get": {
         "tags": [
@@ -56673,7 +57324,7 @@
           "dbt"
         ],
         "summary": "Turn write-audit-publish on or off for an environment",
-        "description": "With WAP on, a deployment builds into `<schema>__r<release number>` and publishes `SECURITY DEFINER` views in `<schema>`; the release schemas are denied to everyone but the environment's service account and platform admins. The first deployment after turning it on needs `confirm_adopt` (409 `wap_adoption_required`). Setting the value it already has is a no-op.",
+        "description": "With WAP on, a deployment builds into `<schema>__r<release number>` and publishes `SECURITY DEFINER` views in `<schema>`; the release schemas are denied to everyone but the environment's service account and platform admins. The first deployment after turning it on needs `confirm_adopt` (409 `wap_adoption_required`). Jobs that build models are stopped while it is on (`wap_build_refused`): turning it on returns them in `wap_stopped_jobs`. While a run that builds models is running it cannot be turned on (409 `wap_build_running`). Setting the value it already has is a no-op.",
         "operationId": "set_wap",
         "parameters": [
           {
@@ -58275,7 +58926,7 @@
             }
           },
           "409": {
-            "description": "A job with this name exists in the project",
+            "description": "A job with this name exists in the project, or the job builds models in a safe-publish environment (`wap_build_refused`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -58743,7 +59394,7 @@
             }
           },
           "409": {
-            "description": "A job with this name exists in the project",
+            "description": "A job with this name exists in the project, or the job builds models in a safe-publish environment (`wap_build_refused`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -58873,7 +59524,7 @@
             }
           },
           "409": {
-            "description": "The job already has an active run and `on_overlap` is `skip` (`job_overlap_skipped`)",
+            "description": "The job already has an active run and `on_overlap` is `skip` (`job_overlap_skipped`), or the run builds models in a safe-publish environment (`wap_build_refused`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -61204,7 +61855,7 @@
           {
             "name": "kind",
             "in": "query",
-            "description": "`promote` (default) or `rollback`.",
+            "description": "`promote` (default), `rollback` or `redeploy`.",
             "required": false,
             "schema": {
               "oneOf": [
@@ -61964,7 +62615,7 @@
             }
           },
           "409": {
-            "description": "`run_not_finished`, `run_not_rerunnable`, `retry_unavailable`, `pipeline_overlap_skipped` or `partition_running`; `engine_runtime_required`",
+            "description": "`run_not_finished`, `run_not_rerunnable`, `retry_unavailable`, `pipeline_overlap_skipped`, `partition_running` or `wap_build_refused`; `engine_runtime_required`",
             "content": {
               "application/json": {
                 "schema": {
@@ -100125,7 +100776,8 @@
         "type": "string",
         "enum": [
           "promote",
-          "rollback"
+          "rollback",
+          "redeploy"
         ]
       },
       "DbtDeployGateViewer": {
@@ -100348,7 +101000,8 @@
         "type": "string",
         "enum": [
           "promote",
-          "rollback"
+          "rollback",
+          "redeploy"
         ]
       },
       "DbtDeploymentPage": {
@@ -101517,6 +102170,17 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "has_redeploy_schedule": {
+            "type": "boolean",
+            "description": "A redeploy schedule is set on this environment, on or off."
+          },
+          "wap_stopped_jobs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtWapStoppedJob"
+            },
+            "description": "Jobs that build models and will be stopped now that safe publish is on; only the\nsafe-publish switch response fills it."
           }
         }
       },
@@ -106983,6 +107647,307 @@
           }
         }
       },
+      "DbtRedeployApproveRequest": {
+        "type": "object",
+        "description": "Body of `POST .../redeploy-schedule/approve`: the release and timing the approver was shown.\nThe approval is refused (`schedule_changed`) when either is no longer the current one.",
+        "required": [
+          "release_id",
+          "cadence",
+          "minute",
+          "timezone"
+        ],
+        "properties": {
+          "release_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "cadence": {
+            "$ref": "#/components/schemas/DbtRedeployCadence"
+          },
+          "hour": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "minute": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "weekday": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "timezone": {
+            "type": "string"
+          }
+        }
+      },
+      "DbtRedeployCadence": {
+        "type": "string",
+        "enum": [
+          "daily",
+          "weekly",
+          "hourly"
+        ]
+      },
+      "DbtRedeployRequest": {
+        "type": "object",
+        "description": "Body of `POST .../environments/{env}/redeploy`: run the environment's current release again\nthrough write-audit-publish.",
+        "properties": {
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "confirm_adopt": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Must be `true` when the environment has not adopted its tables yet (as for a deployment)."
+          }
+        }
+      },
+      "DbtRedeployScheduleDto": {
+        "type": "object",
+        "description": "The schedule of an environment.",
+        "required": [
+          "environment_id",
+          "enabled",
+          "cadence",
+          "minute",
+          "timezone",
+          "state",
+          "consecutive_failures",
+          "needs_approval",
+          "required_approvals",
+          "approvals",
+          "approval_lapsed"
+        ],
+        "properties": {
+          "environment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "cadence": {
+            "$ref": "#/components/schemas/DbtRedeployCadence"
+          },
+          "hour": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "minute": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "weekday": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "next_run_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the next run is due; `null` when off, paused or waiting for approval."
+          },
+          "state": {
+            "$ref": "#/components/schemas/DbtRedeployScheduleState"
+          },
+          "last_run_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`running`, `ok`, `failed`, `refused` or `skipped`; `null` before the first run."
+          },
+          "last_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_deployment_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "consecutive_failures": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Failed runs in a row; at 3 or more the screen says so."
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "owner_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "paused_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Plain reason while `state` is `paused`."
+          },
+          "needs_approval": {
+            "type": "boolean",
+            "description": "Whether the promotion policy currently requires an approval for a run."
+          },
+          "required_approvals": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "approvals": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Distinct approvals recorded for the current form and release."
+          },
+          "approved_release_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "release_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The environment's current release, which an approval would be for."
+          },
+          "take_over_open": {
+            "type": "boolean",
+            "description": "Whether somebody who may deploy can take the schedule over: it is paused, or its owner\ncan no longer deploy here."
+          },
+          "approval_lapsed": {
+            "type": "boolean",
+            "description": "True after an earlier approval lapsed (release change, edit or stricter policy):\nthe screen and the notice say \"Needs approval again\"."
+          }
+        }
+      },
+      "DbtRedeployScheduleRequest": {
+        "type": "object",
+        "description": "Body of `PUT .../environments/{env}/redeploy-schedule`: daily, weekly or hourly at a local\ntime. `hour` is 0-23 for daily/weekly; `weekday` is 0 (Sunday) to 6 for weekly; an hourly\nschedule runs at `minute` of every hour.",
+        "required": [
+          "cadence",
+          "minute",
+          "timezone",
+          "enabled"
+        ],
+        "properties": {
+          "cadence": {
+            "$ref": "#/components/schemas/DbtRedeployCadence"
+          },
+          "hour": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "minute": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "weekday": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DbtRedeployScheduleState": {
+        "type": "string",
+        "description": "What the schedule is doing now (the screen's states; `empty` is `schedule: null`).",
+        "enum": [
+          "off",
+          "scheduled",
+          "waiting_approval",
+          "paused",
+          "running",
+          "failed"
+        ]
+      },
+      "DbtRedeployScheduleView": {
+        "type": "object",
+        "description": "The environment's schedule and the facts the form shows before it is saved.",
+        "properties": {
+          "schedule": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtRedeployScheduleDto",
+                "description": "`null` when the environment has no schedule yet."
+              }
+            ]
+          },
+          "last_build_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Duration in seconds of the last deployment build of this environment, when one finished."
+          }
+        }
+      },
       "DbtRejectBackfillRequest": {
         "type": "object",
         "required": [
@@ -109650,6 +110615,23 @@
           "adopted": {
             "type": "boolean",
             "description": "The tables that lived in the published schema were moved into the first release schema.\nThe first deployment of a WAP environment that is not adopted yet needs `confirm_adopt`."
+          }
+        }
+      },
+      "DbtWapStoppedJob": {
+        "type": "object",
+        "description": "A job that builds models; when write-audit-publish is turned on for its environment, runs of\nthis job are stopped.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
           }
         }
       },

@@ -214,7 +214,7 @@ export default function DeploymentPage() {
     <PageContainer width="narrow">
       <DetailHeader
         back={back}
-        title={`${dep.kind === "rollback" ? "Rollback" : "Deployment"} to ${envName}`}
+        title={`${dep.kind === "rollback" ? "Rollback" : dep.kind === "redeploy" ? "Rerun" : "Deployment"} to ${envName}`}
         status={<StatusBadge tone={DEPLOYMENT_STATUS_TONE[dep.status]}>{DEPLOYMENT_STATUS_LABEL[dep.status]}</StatusBadge>}
         description={<span className="font-mono text-xs">{move}</span>}
         actions={
