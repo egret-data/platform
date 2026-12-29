@@ -18,7 +18,7 @@ pub type Objects = Vec<(&'static str, Uuid)>;
 
 /// The datasets behind `objects`. A dashboard counts through its chart cards. An object that no
 /// longer exists is skipped: its absence is reported by the existence checks, not here.
-pub async fn datasets_behind(
+async fn datasets_behind(
     charts: &ChartRepo,
     dashboards: &DashboardRepo,
     workspace_id: Uuid,
