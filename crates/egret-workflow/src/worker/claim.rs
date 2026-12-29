@@ -1255,8 +1255,8 @@ async fn resume_deferred_start(pool: &PgPool, execution_id: Uuid) -> Result<bool
 /// registers it on every deployment, over egret-bin's query port.)*
 /// *(2026-10-28, package #4 Task C6: `egret.dataset.refresh`, `core.http` and
 /// `core.slack` are no longer rows at all, so the types no deployment serves
-/// are `egret.dataapi.call` and `egret.report.send`; `TASK_TYPES` is 40 rows,
-/// 30 of them served on every deployment by `runtime::handlers_for`, which
+/// are `egret.dataapi.call` and `egret.report.send`; `TASK_TYPES` is 39 rows,
+/// 29 of them served on every deployment by `runtime::handlers_for`, which
 /// `runtime`'s `every_row_is_served_executor_level_a_script_or_deferred`
 /// holds. And since no-silent-stall Task 4 none of this hangs: the worker
 /// FAILS such a run -- the paragraph below is the history that fix closed.)* [`reap`] then

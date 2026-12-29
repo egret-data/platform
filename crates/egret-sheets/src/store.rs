@@ -1900,6 +1900,9 @@ const POLICY_SELECT: &str = "SELECT mode, schedule, enabled, point, point_at, st
                                FROM sheets.refresh_policies WHERE workbook_id = $1";
 const POLICY_SELECT_LOCKED: &str = "SELECT mode, schedule, enabled, point, point_at, status \
                                FROM sheets.refresh_policies WHERE workbook_id = $1 FOR UPDATE";
+const POLICY_SELECT_LOCKED_SKIP: &str = "SELECT mode, schedule, enabled, point, point_at, status \
+                               FROM sheets.refresh_policies WHERE workbook_id = $1 \
+                               FOR UPDATE SKIP LOCKED";
 
 /// One scheduled workbook of a workspace, for the admin list.
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -1953,6 +1956,20 @@ pub async fn policy_get_locked(
     workbook: Uuid,
 ) -> Result<Option<PolicyRecord>> {
     let row: Option<PolicyRowTuple> = sqlx::query_as(POLICY_SELECT_LOCKED)
+        .bind(workbook)
+        .fetch_optional(conn)
+        .await
+        .map_err(row_err)?;
+    Ok(policy_record(row))
+}
+
+/// [`policy_get_locked`] with `SKIP LOCKED`: `None` when another transaction (a save) holds
+/// the row, so the repair loop skips it instead of overwriting a change in flight.
+pub async fn policy_get_locked_skip(
+    conn: &mut sqlx::PgConnection,
+    workbook: Uuid,
+) -> Result<Option<PolicyRecord>> {
+    let row: Option<PolicyRowTuple> = sqlx::query_as(POLICY_SELECT_LOCKED_SKIP)
         .bind(workbook)
         .fetch_optional(conn)
         .await

@@ -42,6 +42,11 @@ pub trait SheetRefreshFlowPort: Send + Sync {
         workspace: Uuid,
         workbook: Uuid,
     ) -> Result<Option<DateTime<Utc>>, String>;
+    /// Whether a first failure is waiting for its retry (`attempt = 2` with `retry_at` set).
+    async fn pending_retry(&self, workspace: Uuid, workbook: Uuid) -> Result<bool, String> {
+        let _ = (workspace, workbook);
+        Ok(false)
+    }
 }
 
 /// What moved a workbook's refresh point: the schedule (as the owner), a writer's
@@ -54,6 +59,25 @@ pub enum RefreshVia {
     RunNow,
 }
 
+/// What a scheduled run was asked to do: the firing time and the attempt number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScheduledRun {
+    pub fired_at: DateTime<Utc>,
+    /// 1 or 2.
+    pub attempt: u8,
+}
+
+/// What the scheduler should do after a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterRun {
+    /// Move on to the next time.
+    Next,
+    /// Retry once after the delay, keeping the firing time.
+    RetryAfter(std::time::Duration),
+    /// Pause the schedule.
+    Stop,
+}
+
 /// The result of one refresh run, for the flow task's execution state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefreshOutcome {
@@ -61,6 +85,8 @@ pub struct RefreshOutcome {
     pub state: String,
     /// Keys of the tabs whose validation failed (never engine text).
     pub failed_tabs: Vec<String>,
+    /// What the schedule does next.
+    pub after: AfterRun,
 }
 
 /// Called by the schedule's flow task: runs one refresh of `workbook` as its owner.
@@ -70,8 +96,14 @@ pub trait SheetRefreshPort: Send + Sync {
         &self,
         workspace: Uuid,
         workbook: Uuid,
-        fired_at: DateTime<Utc>,
+        run: ScheduledRun,
     ) -> Result<RefreshOutcome, String>;
+    /// A first timeout's retry will not run (skipped as late or cancelled by an edit): send the
+    /// failure email that was held back for the retry.
+    async fn retry_given_up(&self, workspace: Uuid, workbook: Uuid) -> Result<(), String> {
+        let _ = (workspace, workbook);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

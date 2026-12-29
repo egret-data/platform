@@ -892,9 +892,6 @@ pub async fn handlers_for(
     // the dbt side is installed by `egret-bin` once dbt is built.
     handlers.add_publishable(Arc::new(crate::worker::handlers::dbt_run_job::RunJob::new()));
     handlers.add_publishable(Arc::new(
-        crate::worker::handlers::sheets_refresh::RefreshWorkbook::new(),
-    ));
-    handlers.add_publishable(Arc::new(
         crate::worker::handlers::dbt_run_pipeline::RunPipeline::new(),
     ));
     // R1.5 PR 5a: the tasks of an engine-driven dbt pipeline run.
@@ -1171,8 +1168,6 @@ pub fn served_for(cfg: &egret_config::WorkflowConfig) -> Served {
         sql::TYPE_ID,
         // `io.egret.dbt.RunJob` (P3 BE#3).
         crate::worker::handlers::dbt_run_job::TYPE_ID,
-        // `io.egret.sheets.RefreshWorkbook` (R5 S4 B4).
-        crate::worker::handlers::sheets_refresh::TYPE_ID,
         // `io.egret.dbt.RunPipeline` (P4.4 b2b).
         crate::worker::handlers::dbt_run_pipeline::TYPE_ID,
         // `io.egret.dbt.StartRun`/`RunStep`/`FinishRun` (R1.5 PR 5a).
@@ -1368,8 +1363,8 @@ mod tests {
     /// executor-level, a script type a runner serves, or one of the two
     /// deferred `egret.*` types. A new row with no handler, or a deferred type
     /// that gains one, fails here -- and the counts the comments in
-    /// `spec::registry`, `worker::claim` and egret-bin's `main.rs` give (46 =
-    /// 39 + 4 + 4 + 2) are this test's, so they need not be restated.
+    /// `spec::registry`, `worker::claim` and egret-bin's `main.rs` give (39 +
+    /// 4 + 4 + 2) are this test's, so they need not be restated.
     #[tokio::test]
     async fn every_row_is_served_executor_level_a_script_or_deferred() {
         const DEFERRED: [&str; 2] = ["egret.dataapi.call", "egret.report.send"];
@@ -1399,7 +1394,7 @@ mod tests {
         }
         assert_eq!(
             (served, executor, script, deferred),
-            (40, 4, 4, 2),
+            (39, 4, 4, 2),
             "the counts the comments quote"
         );
         for removed in ["core.http", "core.slack", "egret.dataset.refresh"] {

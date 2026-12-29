@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use common::*;
+use egret_automation::sheet_refresh::SheetRefreshScheduler;
 use egret_core::Error;
-use egret_workflow::managed::SheetFlows;
 use serde_json::{json, Value};
 use tokio::sync::Notify;
 use uuid::Uuid;
@@ -21,55 +21,31 @@ fn daily(hour: u32, enabled: bool) -> Value {
         "timezone": "Asia/Ho_Chi_Minh" } })
 }
 
-async fn ws_id(f: &Fixture) -> Uuid {
-    sqlx::query_scalar("SELECT id FROM workspaces WHERE slug = $1")
-        .bind(&f.slug)
-        .fetch_one(&f.db.pool)
-        .await
-        .unwrap()
-}
-
-/// F1 (S3-1): the hidden flow belongs to the workbook's owner, whoever last changed the policy.
+/// F1 (S3-1): the schedule row belongs to the workbook's owner, whoever last changed the policy.
 #[tokio::test]
-async fn an_admins_pause_leaves_the_flow_with_the_owner() {
+async fn an_admins_pause_leaves_the_row_updated_by_the_owner() {
     let f = fixture_with(|st| {
-        st.sheets.refresh_flow = Some(Arc::new(SheetFlows::new(st.db.clone())));
+        let db = st.db.clone();
+        st.sheets.refresh_flow = Some(Arc::new(SheetRefreshScheduler::new(db)));
     })
     .await;
-    let ws = ws_id(&f).await;
     let wb = f.workbook(&[("t1", "orders")]).await;
     let (s, v) = f.put_refresh(wb, &f.owner_tok, daily(8, true)).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let (s, v) = f.put_refresh(wb, &f.admin_tok, daily(8, false)).await;
     assert_eq!(s, StatusCode::OK, "{v}");
 
-    let flow_id = format!("refresh-{wb}");
-    let (owner_of_flow,): (Option<Uuid>,) = sqlx::query_as(
-        "SELECT created_by FROM workflow.flows WHERE workspace_id = $1 AND flow_id = $2",
+    let (updated_by, generation, enabled): (Uuid, i64, bool) = sqlx::query_as(
+        "SELECT updated_by, generation, enabled FROM automation.sheet_refreshes \
+          WHERE workbook_id = $1",
     )
-    .bind(ws)
-    .bind(&flow_id)
+    .bind(wb)
     .fetch_one(&f.db.pool)
     .await
     .unwrap();
-    assert_eq!(owner_of_flow, Some(f.owner));
-    let versions: Vec<(Option<Uuid>,)> = sqlx::query_as(
-        "SELECT v.created_by FROM workflow.flow_versions v JOIN workflow.flows fl ON fl.id = v.flow_id \
-          WHERE fl.workspace_id = $1 AND fl.flow_id = $2 ORDER BY v.version",
-    )
-    .bind(ws)
-    .bind(&flow_id)
-    .fetch_all(&f.db.pool)
-    .await
-    .unwrap();
-    assert!(
-        versions.len() >= 2,
-        "the pause is a new version: {versions:?}"
-    );
-    assert!(
-        versions.iter().all(|(by,)| *by == Some(f.owner)),
-        "{versions:?}"
-    );
+    assert_eq!(updated_by, f.owner);
+    assert_eq!(generation, 2);
+    assert!(!enabled);
 }
 
 /// F2 (S3-2): a run does not hold a pool connection while it validates, and a second run
