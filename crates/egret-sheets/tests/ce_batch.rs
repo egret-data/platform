@@ -387,6 +387,32 @@ fn a_writer_back_from_offline_is_not_refused_for_others_cells() {
     assert_eq!(moved(texts(500, "x"), &walked(5000, cells)), Ok(500));
 }
 
+/// Looking for merges that are gone again costs no more on a log full of merges.
+#[test]
+fn a_write_past_thousands_of_merges_is_quick() {
+    let log: Vec<Entry> = (0..5000u32)
+        .map(|i| {
+            let step = Step::Merged {
+                tab: "s1".into(),
+                added: vec![CellRange {
+                    r0: 1000 + i,
+                    c0: 0,
+                    r1: 1000 + i,
+                    c1: 1,
+                }],
+                removed: Vec::new(),
+            };
+            Entry::new(i64::from(i) + 1, None, vec![step])
+        })
+        .collect();
+    let started = std::time::Instant::now();
+    assert_eq!(moved(texts(150, "x"), &log), Ok(150));
+    let took = started.elapsed();
+    println!("150 cells past 5,000 merges: {took:?}");
+    let most = if cfg!(debug_assertions) { 2000 } else { 200 };
+    assert!(took.as_millis() < most, "{took:?}");
+}
+
 /// A table or a pivot that was placed and is gone again keeps no one from the cells it covered.
 #[test]
 fn a_late_write_where_an_object_was_placed_and_removed_is_written() {
