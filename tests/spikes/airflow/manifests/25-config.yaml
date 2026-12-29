@@ -1,0 +1,39 @@
+# Airflow 3.4.1 settings without secrets; `stack` writes the Secret
+# `airflow-secrets` with keys it generates for this cluster.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: airflow-env, namespace: af-a}
+data:
+  AIRFLOW__CORE__EXECUTOR: KubernetesExecutor
+  AIRFLOW__CORE__PARALLELISM: "12"
+  AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+  AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-api-server.af-a.svc:8080/execution/
+  AIRFLOW__API__BASE_URL: http://airflow-api-server.af-a.svc:8080
+  AIRFLOW__API__WORKERS: "1"
+  AIRFLOW__KUBERNETES_EXECUTOR__NAMESPACE: af-a
+  AIRFLOW__KUBERNETES_EXECUTOR__DELETE_WORKER_PODS: "True"
+  AIRFLOW__KUBERNETES_EXECUTOR__POD_TEMPLATE_FILE: /etc/airflow/pod/worker.yaml
+  AIRFLOW__COSMOS__ENABLE_TELEMETRY: "False"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: airflow-worker-pod, namespace: af-a}
+data:
+  worker.yaml: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      name: airflow-worker
+      labels: {app: airflow-worker}
+    spec:
+      serviceAccountName: airflow-worker
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      containers:
+        - name: base
+          image: egret-spike-airflow:3.4.1-cosmos1.16.1
+          imagePullPolicy: Never
+          envFrom: [{configMapRef: {name: airflow-env}}]
+          resources:
+            requests: {memory: 512Mi}
+            limits: {memory: 512Mi, cpu: "1"}

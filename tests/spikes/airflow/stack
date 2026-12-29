@@ -1,0 +1,345 @@
+#!/usr/bin/env bash
+# The disposable, memory-capped Airflow cluster of the A0 spikes.
+#
+#   stack up <core|starrocks|multi> [--no-airflow]   preflight, watchdog, cluster, cap, CNI, Airflow
+#   stack verify                                     the containment checks, PASS/FAIL (before Airflow)
+#   stack airflow                                    Postgres and Airflow on a cluster that is up
+#   stack smoke                                      one task in a worker pod
+#   stack status                                     JSON: cap, memory used, pods
+#   stack load <image>                               a local image into the node
+#   stack down                                       removes everything of ours; safe to repeat
+#
+# A CI job has right of way: between steps, `up`, `airflow` and `verify` take the stack down and
+# exit 75 when one runs. Env: A0_KUBECONFIG, A0_OUT (raw results; default /tmp/egret-a0-results).
+set -euo pipefail
+
+DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=lib/machine.sh
+. "$DIR/lib/machine.sh"
+A0_CTX="kind-$A0_CLUSTER"
+A0_KUBECONFIG="${A0_KUBECONFIG:-$A0_STATE_DIR/kubeconfig}"
+A0_OUT="${A0_OUT:-/tmp/egret-a0-results}"
+IMAGE=egret-spike-airflow:3.4.1-cosmos1.16.1
+CALICO_VERSION=v3.29.3
+UNIT=egret-a0-watchdog
+CHECK_NS=a0-check
+FAILS=0
+
+k() { kubectl --kubeconfig "$A0_KUBECONFIG" --context "$A0_CTX" "$@"; }
+say() { printf '\n== %s (%s)\n' "$*" "$(date +%T)"; }
+pass() { printf 'PASS  %s\n' "$*"; }
+fail() { printf 'FAIL  %s\n' "$*"; FAILS=$((FAILS + 1)); }
+cap_of() { case "$1" in core) echo 14 ;; starrocks) echo 12 ;; multi) echo 18 ;; esac; }
+reserve_of() { case "$1" in core) echo 46Gi ;; starrocks) echo 48Gi ;; multi) echo 42Gi ;; esac; }
+node_cgroup() { echo "/sys/fs/cgroup/system.slice/docker-$(docker inspect -f '{{.Id}}' "$A0_NODE").scope"; }
+
+# Between two steps: stop for CI, and notice a watchdog that fired or died.
+checkpoint() {
+  if [ -e "$A0_REASON_FILE" ]; then
+    echo "the watchdog fired: $(cat "$A0_REASON_FILE")" >&2
+    down
+    exit 75
+  fi
+  if ! systemctl --user is-active --quiet "$UNIT"; then
+    echo "the watchdog is not running: taking the stack down" >&2
+    down
+    exit 1
+  fi
+  if [ "$(ci_state)" != idle ]; then
+    echo "a CI job is running (or CI cannot be asked): taking the stack down" >&2
+    down
+    exit 75
+  fi
+}
+
+start_watchdog() {
+  systemctl --user reset-failed "$UNIT" 2>/dev/null || true
+  command rm -f "$A0_REASON_FILE"
+  systemd-run --user -q --collect --unit="$UNIT" -p MemoryMax=200M \
+    -p "StandardOutput=append:$A0_STATE_DIR/watchdog.log" -p "StandardError=append:$A0_STATE_DIR/watchdog.log" \
+    -E "PATH=$PATH" -E "A0_STATE_DIR=$A0_STATE_DIR" \
+    bash "$DIR/lib/machine.sh" watchdog --min-gb 12 --samples 3 --every 5
+}
+
+load() {
+  # `kind load` fails on some images of Docker's containerd store; then import one platform.
+  kind load docker-image --name "$A0_CLUSTER" "$1" 2>/dev/null ||
+    docker save --platform linux/amd64 "$1" | docker exec -i "$A0_NODE" ctr -n k8s.io images import - >/dev/null
+}
+
+up() {
+  local profile="${1:-}" airflow=1
+  [ "${2:-}" = --no-airflow ] && airflow=0
+  preflight "$profile" || exit 1
+  mkdir -p "$A0_STATE_DIR" "$A0_OUT"
+  chmod 700 "$A0_STATE_DIR"
+  start_watchdog
+  checkpoint
+
+  say "kind cluster $A0_CLUSTER ($profile)"
+  sed "s/memory: 46Gi/memory: $(reserve_of "$profile")/" "$DIR/kind.yaml" >"$A0_STATE_DIR/kind.yaml"
+  kind create cluster --name "$A0_CLUSTER" --config "$A0_STATE_DIR/kind.yaml" --kubeconfig "$A0_KUBECONFIG"
+  say "cap the node: $(cap_of "$profile") GB, no swap, 10 CPUs"
+  cap_node "$(cap_of "$profile")" 10
+  echo "$profile" >"$A0_STATE_DIR/profile"
+  checkpoint
+
+  say "Calico $CALICO_VERSION"
+  curl -fsSL "https://raw.githubusercontent.com/projectcalico/calico/$CALICO_VERSION/manifests/calico.yaml" |
+    sed 's|# - name: CALICO_IPV4POOL_CIDR|- name: CALICO_IPV4POOL_CIDR|; s|#   value: "192.168.0.0/16"|  value: "10.244.0.0/16"|' \
+      >"$A0_STATE_DIR/calico.yaml"
+  k apply -f "$A0_STATE_DIR/calico.yaml" >/dev/null
+  k -n kube-system rollout status ds/calico-node --timeout=300s
+  k wait --for=condition=Ready node --all --timeout=300s
+  k -n kube-system rollout status deploy/coredns --timeout=180s
+  checkpoint
+  [ "$airflow" = 1 ] && airflow_up
+  return 0
+}
+
+airflow_up() {
+  checkpoint
+  say "images"
+  load postgres:16
+  load "$IMAGE"
+  checkpoint
+
+  say "Postgres"
+  k apply -f "$DIR/manifests/00-namespaces.yaml"
+  local pg
+  pg=$(openssl rand -hex 16)
+  (
+    umask 077
+    printf 'POSTGRES_PASSWORD=%s\n' "$pg" >"$A0_STATE_DIR/postgres.env"
+    {
+      printf 'AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:%s@postgres.af-db.svc:5432/airflow\n' "$pg"
+      printf 'AIRFLOW__CORE__FERNET_KEY=%s\n' "$(openssl rand -base64 32 | tr '+/' '-_')"
+      printf 'AIRFLOW__API__SECRET_KEY=%s\n' "$(openssl rand -hex 32)"
+      printf 'AIRFLOW__API_AUTH__JWT_SECRET=%s\n' "$(openssl rand -hex 32)"
+    } >"$A0_STATE_DIR/airflow.env"
+  )
+  k -n af-db create secret generic postgres --from-env-file="$A0_STATE_DIR/postgres.env"
+  k -n af-a create secret generic airflow-secrets --from-env-file="$A0_STATE_DIR/airflow.env"
+  for f in 10-postgres 20-rbac 25-config 30-network; do k apply -f "$DIR/manifests/$f.yaml"; done
+  k -n af-db rollout status deploy/postgres --timeout=180s
+  checkpoint
+
+  say "database migration"
+  k apply -f "$DIR/manifests/35-migrate.yaml"
+  k -n af-a wait --for=condition=complete job/airflow-migrate --timeout=600s
+  checkpoint
+
+  say "Airflow"
+  k apply -f "$DIR/manifests/40-airflow.yaml"
+  local d
+  for d in api-server scheduler dag-processor triggerer; do
+    k -n af-a rollout status "deploy/airflow-$d" --timeout=420s
+  done
+}
+
+smoke() {
+  local s="deploy/airflow-scheduler" state="" i
+  checkpoint
+  say "smoke: one task in a worker pod"
+  for i in $(seq 30); do
+    grep -q '^a0_smoke ' <<<"$(k -n af-a exec "$s" -c scheduler -- airflow dags list -o plain 2>/dev/null)" && break
+    sleep 4
+  done
+  k -n af-a exec "$s" -c scheduler -- airflow dags unpause a0_smoke >/dev/null
+  k -n af-a exec "$s" -c scheduler -- airflow dags trigger a0_smoke >/dev/null
+  for i in $(seq 45); do
+    state=$(k -n af-a exec "$s" -c scheduler -- airflow dags list-runs a0_smoke -o plain 2>/dev/null |
+      grep -oE ' (success|failed) ' | head -1 | tr -d ' ' || true)
+    [ -n "$state" ] && break
+    sleep 4
+  done
+  if [ "$state" = success ]; then pass smoke_task; else fail "smoke_task (state: ${state:-none after 180 s})"; fi
+}
+
+# ------------------------------------------------------------------------------ containment
+pod() { # pod <name> <image> <memory request or ""> <shell command>
+  local res='{}'
+  [ -n "$3" ] && res="{requests: {memory: $3}}"
+  cat <<YAML
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: $1, namespace: $CHECK_NS, labels: {app: $1, group: ${1%-*}}}
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 0
+  containers:
+    - name: c
+      image: $2
+      imagePullPolicy: Never
+      command: [sh, -c, '$4']
+      resources: $res
+YAML
+}
+many() { for i in $(seq 40); do pod "$1-$i" busybox:latest "$2" "sleep 600"; done; }
+drop() { k -n "$CHECK_NS" delete pods "$@" --force --grace-period=0 --wait=true >/dev/null 2>&1; }
+
+cap_is_set() {
+  local want=$(($1 * 1073741824)) got cg
+  got=$(docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}' "$A0_NODE")
+  cg=$(node_cgroup)
+  echo "      docker: $got; cgroup memory.max=$(cat "$cg/memory.max") memory.swap.max=$(cat "$cg/memory.swap.max")"
+  if [ "$got" = "$want $want" ] && [ "$(cat "$cg/memory.max")" = "$want" ] && [ "$(cat "$cg/memory.swap.max")" = 0 ]; then
+    pass "cap_is_set ($1 GB, no swap)"
+  else fail "cap_is_set (want $want for both)"; fi
+}
+
+hog_dies_inside_node() {
+  local cg base low now reason="" ready=0 drop_mb end
+  cg=$(node_cgroup)
+  base=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
+  low=$base
+  # 80 x 256 MiB of written (not only reserved) memory = 20 GiB.
+  pod hog python:3.12-slim "" \
+    'exec python -u -c "a=[]; [(a.append(bytes([1])*(256<<20)), print((i+1)*256)) for i in range(80)]"' \
+    >"$A0_STATE_DIR/hog.yaml"
+  k apply -f "$A0_STATE_DIR/hog.yaml" >/dev/null
+  end=$((SECONDS + 300))
+  local n=0
+  while [ $SECONDS -lt $end ]; do
+    now=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
+    [ "$now" -lt "$low" ] && low=$now
+    n=$((n + 1))
+    if [ $((n % 4)) = 0 ]; then
+      reason=$(k -n "$CHECK_NS" get pod hog -o jsonpath='{.status.containerStatuses[0].state.terminated.reason}' 2>/dev/null || true)
+      [ -n "$reason" ] && break
+    fi
+    sleep 0.25
+  done
+  drop_mb=$(((base - low) / 1024))
+  k wait --for=condition=Ready node --all --timeout=180s >/dev/null 2>&1 && ready=1
+  k -n "$CHECK_NS" logs hog >"$A0_OUT/hog.log" 2>&1 || true
+  {
+    echo "reason=$reason last_allocated_mib=$(tail -1 "$A0_OUT/hog.log") host_memavailable_kb_before=$base lowest=$low drop_mib=$drop_mb samples=$n"
+    echo "node memory.peak=$(cat "$cg/memory.peak") swap.current=$(cat "$cg/memory.swap.current") node_ready_after=$ready"
+    tr '\n' ' ' <"$cg/memory.events"; echo
+  } | tee "$A0_OUT/hog.txt" | sed 's/^/      /'
+  drop hog || true
+  if [ "$reason" = OOMKilled ] && [ "$drop_mb" -le $((15 * 1024)) ] && [ "$ready" = 1 ]; then
+    pass hog_dies_inside_node
+  else fail hog_dies_inside_node; fi
+}
+
+overcommit_stays_pending() {
+  local fits counts
+  fits=$(k get nodes,pods -A -o json | python3 -I "$DIR/lib/fits.py" 512)
+  many over 512Mi >"$A0_STATE_DIR/over.yaml"
+  k apply -f "$A0_STATE_DIR/over.yaml" >/dev/null
+  sleep 45
+  counts=$(k -n "$CHECK_NS" get pods -l group=over -o json | python3 -I "$DIR/lib/fits.py" count)
+  echo "      room for $fits pods of 512 MiB; running pending_for_memory = $counts" | tee "$A0_OUT/overcommit.txt"
+  drop -l group=over || true
+  if [ "$fits" -lt 40 ] && [ "$counts" = "$fits $((40 - fits))" ]; then
+    pass "overcommit_stays_pending ($((40 - fits)) of 40 Pending)"
+  else fail overcommit_stays_pending; fi
+}
+
+reaches() { k -n "$CHECK_NS" exec client -- wget -qO- -T 3 "http://$1:8080/" >/dev/null 2>&1; }
+
+policy_is_enforced() {
+  local ip before denied=0 after=0 i
+  {
+    pod server busybox:latest "" "echo ok >/tmp/index.html && exec httpd -f -p 8080 -h /tmp"
+    pod client busybox:latest "" "sleep 600"
+  } >"$A0_STATE_DIR/policy-pods.yaml"
+  k apply -f "$A0_STATE_DIR/policy-pods.yaml" >/dev/null
+  k -n "$CHECK_NS" wait --for=condition=Ready pod/server pod/client --timeout=120s >/dev/null
+  ip=$(k -n "$CHECK_NS" get pod server -o jsonpath='{.status.podIP}')
+  sleep 3
+  before=0; reaches "$ip" && before=1
+  k apply -f - >/dev/null <<YAML
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: deny, namespace: $CHECK_NS}
+spec: {podSelector: {matchLabels: {app: server}}, policyTypes: [Ingress]}
+YAML
+  for i in $(seq 10); do
+    reaches "$ip" || { denied=1; break; }
+    sleep 2
+  done
+  k -n "$CHECK_NS" delete networkpolicy deny >/dev/null
+  for i in $(seq 10); do
+    reaches "$ip" && { after=1; break; }
+    sleep 2
+  done
+  echo "      reached before=$before, refused under deny=$denied, reached after=$after"
+  drop server client || true
+  if [ "$before$denied$after" = 111 ]; then pass policy_is_enforced; else fail policy_is_enforced; fi
+}
+
+forty_pods_start() {
+  local ready=0 errors
+  many forty 64Mi >"$A0_STATE_DIR/forty.yaml"
+  k apply -f "$A0_STATE_DIR/forty.yaml" >/dev/null
+  k -n "$CHECK_NS" wait --for=condition=Ready pod -l group=forty --timeout=240s >/dev/null 2>&1 && ready=1
+  errors=$({
+    k get events -A 2>/dev/null
+    docker exec "$A0_NODE" journalctl -u kubelet -u containerd --no-pager 2>/dev/null
+  } | grep -ci 'too many open files' || true)
+  echo "      all 40 ready=$ready; lines with 'too many open files': $errors" | tee "$A0_OUT/forty.txt"
+  drop -l group=forty || true
+  if [ "$ready" = 1 ] && [ "$errors" = 0 ]; then pass forty_pods_start; else fail forty_pods_start; fi
+}
+
+verify() {
+  local profile
+  profile=$(cat "$A0_STATE_DIR/profile")
+  mkdir -p "$A0_OUT"
+  checkpoint
+  say "containment checks"
+  load busybox:latest
+  load python:3.12-slim
+  k create namespace "$CHECK_NS" >/dev/null
+  cap_is_set "$(cap_of "$profile")"
+  checkpoint
+  hog_dies_inside_node
+  if [ "$FAILS" != 0 ]; then
+    echo "hog_dies_inside_node or the cap failed: nothing else may run on this machine" >&2
+    down
+    exit 1
+  fi
+  local c
+  for c in overcommit_stays_pending policy_is_enforced forty_pods_start; do
+    checkpoint
+    "$c"
+  done
+  k delete namespace "$CHECK_NS" --wait=false >/dev/null
+}
+
+status() {
+  local cg pods
+  cg=$(node_cgroup)
+  pods=$(k get pods -A -o json | python3 -I "$DIR/lib/fits.py" pods)
+  printf '{"profile":"%s","cap_bytes":%s,"used_bytes":%s,"peak_bytes":%s,"pods":%s}\n' \
+    "$(cat "$A0_STATE_DIR/profile")" "$(cat "$cg/memory.max")" "$(cat "$cg/memory.current")" \
+    "$(cat "$cg/memory.peak")" "$pods"
+}
+
+down() {
+  say "down"
+  mkdir -p "$A0_OUT"
+  command cp -f "$A0_STATE_DIR/watchdog.log" "$A0_OUT/watchdog.log" 2>/dev/null || true
+  cleanup
+  systemctl --user stop "$UNIT" 2>/dev/null || true
+  command rm -rf "$A0_STATE_DIR"
+}
+
+cmd="${1:-}"
+[ $# -gt 0 ] && shift
+case "$cmd" in
+  up) up "$@" ;;
+  verify) verify ;;
+  airflow) airflow_up ;;
+  smoke) smoke ;;
+  status) status ;;
+  load) load "$1" ;;
+  down) down ;;
+  *) sed -n '2,14p' "$0" >&2; exit 64 ;;
+esac
+[ "$FAILS" = 0 ]

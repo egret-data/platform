@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata: {name: af-db, labels: {egret.io/spike: airflow-a0}}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: af-a, labels: {egret.io/spike: airflow-a0}}

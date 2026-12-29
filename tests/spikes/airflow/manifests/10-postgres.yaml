@@ -1,0 +1,33 @@
+# Throwaway metadata database: no volume, it dies with the cluster. Password: Secret `postgres`.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: postgres, namespace: af-db}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata: {labels: {app: postgres}}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: postgres
+          image: postgres:16
+          imagePullPolicy: Never
+          env:
+            - {name: POSTGRES_USER, value: airflow}
+            - {name: POSTGRES_DB, value: airflow}
+          envFrom: [{secretRef: {name: postgres}}]
+          ports: [{containerPort: 5432}]
+          readinessProbe:
+            exec: {command: [pg_isready, -h, 127.0.0.1, -U, airflow]}
+            periodSeconds: 3
+          resources:
+            requests: {memory: 256Mi}
+            limits: {memory: 1Gi}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: postgres, namespace: af-db}
+spec:
+  selector: {app: postgres}
+  ports: [{port: 5432}]

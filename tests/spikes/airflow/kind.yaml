@@ -1,0 +1,21 @@
+# The A0 cluster: one node, which `stack` caps as a Docker container before anything runs in it.
+# From deploy/k8s/kind-dbt.yaml: kindnet does not enforce NetworkPolicy, so Calico is installed.
+# The kubelet sees the host's memory, not the cap, so the difference is reserved: pods then share
+# about 12 GB and the scheduler leaves the rest Pending. `stack` changes the reserve per profile.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking:
+  disableDefaultCNI: true
+  podSubnet: 10.244.0.0/16
+  serviceSubnet: 10.96.0.0/12
+nodes:
+  - role: control-plane
+    kubeadmConfigPatches:
+      - |
+        kind: KubeletConfiguration
+        systemReserved:
+          memory: 46Gi
+        kubeReserved:
+          memory: 512Mi
+        evictionHard:
+          memory.available: 500Mi

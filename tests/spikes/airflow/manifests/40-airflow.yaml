@@ -1,0 +1,106 @@
+# The four Airflow components of 3.4.1, as plain manifests (the chart of that tag is for 3.3.2).
+apiVersion: v1
+kind: Service
+metadata: {name: airflow-api-server, namespace: af-a}
+spec:
+  selector: {app: airflow-api-server}
+  ports: [{port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: airflow-api-server, namespace: af-a}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: airflow-api-server}}
+  template:
+    metadata:
+      labels: {app: airflow-api-server, app.kubernetes.io/part-of: airflow-core}
+    spec:
+      serviceAccountName: airflow-api-server
+      containers:
+        - name: api-server
+          image: egret-spike-airflow:3.4.1-cosmos1.16.1
+          imagePullPolicy: Never
+          args: [api-server]
+          envFrom:
+            - configMapRef: {name: airflow-env}
+            - secretRef: {name: airflow-secrets}
+          resources:
+            requests: {memory: 768Mi}
+            limits: {memory: 2Gi}
+          ports: [{containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /api/v2/monitor/health, port: 8080}
+            periodSeconds: 5
+            failureThreshold: 60
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: airflow-scheduler, namespace: af-a}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: airflow-scheduler}}
+  template:
+    metadata:
+      labels: {app: airflow-scheduler, app.kubernetes.io/part-of: airflow-core}
+    spec:
+      serviceAccountName: airflow-scheduler
+      containers:
+        - name: scheduler
+          image: egret-spike-airflow:3.4.1-cosmos1.16.1
+          imagePullPolicy: Never
+          args: [scheduler]
+          envFrom:
+            - configMapRef: {name: airflow-env}
+            - secretRef: {name: airflow-secrets}
+          resources:
+            requests: {memory: 512Mi}
+            limits: {memory: 1536Mi}
+          volumeMounts: [{name: pod-template, mountPath: /etc/airflow/pod}]
+      volumes: [{name: pod-template, configMap: {name: airflow-worker-pod}}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: airflow-dag-processor, namespace: af-a}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: airflow-dag-processor}}
+  template:
+    metadata:
+      labels: {app: airflow-dag-processor, app.kubernetes.io/part-of: airflow-core}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: dag-processor
+          image: egret-spike-airflow:3.4.1-cosmos1.16.1
+          imagePullPolicy: Never
+          args: [dag-processor]
+          envFrom:
+            - configMapRef: {name: airflow-env}
+            - secretRef: {name: airflow-secrets}
+          resources:
+            requests: {memory: 384Mi}
+            limits: {memory: 1Gi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: airflow-triggerer, namespace: af-a}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: airflow-triggerer}}
+  template:
+    metadata:
+      labels: {app: airflow-triggerer, app.kubernetes.io/part-of: airflow-core}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: triggerer
+          image: egret-spike-airflow:3.4.1-cosmos1.16.1
+          imagePullPolicy: Never
+          args: [triggerer]
+          envFrom:
+            - configMapRef: {name: airflow-env}
+            - secretRef: {name: airflow-secrets}
+          resources:
+            requests: {memory: 384Mi}
+            limits: {memory: 1Gi}

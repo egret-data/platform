@@ -1,0 +1,31 @@
+# Default deny for incoming traffic. The database takes connections from Airflow's own
+# components only, so a worker pod cannot reach it. K-4 adds the boundary between instances.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: deny-ingress, namespace: af-db}
+spec: {podSelector: {}, policyTypes: [Ingress]}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: postgres-from-airflow, namespace: af-db}
+spec:
+  podSelector: {matchLabels: {app: postgres}}
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: af-a}}
+          podSelector: {matchLabels: {app.kubernetes.io/part-of: airflow-core}}
+      ports: [{port: 5432}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: deny-ingress, namespace: af-a}
+spec: {podSelector: {}, policyTypes: [Ingress]}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: api-server-from-own-namespace, namespace: af-a}
+spec:
+  podSelector: {matchLabels: {app: airflow-api-server}}
+  ingress:
+    - from: [{podSelector: {}}]
+      ports: [{port: 8080}]

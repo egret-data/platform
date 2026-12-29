@@ -1,0 +1,45 @@
+# The scheduler's KubernetesExecutor manages worker pods in its own namespace; the API server
+# reads the logs of running ones. Nothing is cluster-wide. Workers get no token.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: airflow-scheduler, namespace: af-a}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: airflow-api-server, namespace: af-a}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: airflow-worker, namespace: af-a}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: airflow-executor, namespace: af-a}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [create, get, list, watch, patch, delete]
+  - apiGroups: [""]
+    resources: [pods/log, events]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: airflow-logs, namespace: af-a}
+rules:
+  - apiGroups: [""]
+    resources: [pods, pods/log]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: airflow-executor, namespace: af-a}
+subjects: [{kind: ServiceAccount, name: airflow-scheduler}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: airflow-executor}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: airflow-logs, namespace: af-a}
+subjects: [{kind: ServiceAccount, name: airflow-api-server}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: airflow-logs}
