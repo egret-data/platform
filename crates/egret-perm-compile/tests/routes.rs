@@ -10890,7 +10890,7 @@ fn older_of(v: &Value) -> Vec<(String, bool, Option<String>)> {
 /// `person(region, name, pin)`. Now `salary` is `pay`, `hours` was dropped and
 /// made again, `bonus` was dropped, and in `person` the names `region` and
 /// `name` were swapped and `pin` was dropped.
-async fn renamed_table(f: &Fixture) {
+async fn renamed_table(f: &Fixture) -> (Uuid, Uuid) {
     let (_, lk) = stub_catalog(f).await;
     let t = lakekeeper_stub::add_table(
         &f.db,
@@ -10928,6 +10928,7 @@ async fn renamed_table(f: &Fixture) {
                           person(json!([field(7, "name"), field(8, "region")]))]}),
     )
     .await;
+    (lk, t)
 }
 
 #[tokio::test]
@@ -11599,4 +11600,38 @@ async fn removing_a_restriction_lists_what_stays_on_the_older_name() {
     allow["effect"] = json!("allow");
     let out = done(&f, &token, "PATCH", &path, Some(allow)).await;
     assert_eq!(out["older_names"], kept(copy));
+}
+
+/// A column that has the older name today: what stays on it protects that
+/// column, and the answer says so.
+#[tokio::test]
+async fn what_stays_on_a_name_a_column_has_today_says_so() {
+    let Some(f) = setup().await else { return };
+    let token = admin_session(&f).await;
+    let (lk, t) = renamed_table(&f).await;
+    let a = known_user(&f, unique("older-today")).await;
+    let grant = made(&f, &token, "/perm/grants", deny_on(&f, "pay", &[&a])).await;
+    let deny = deny_id_on(&f, "salary").await;
+    let body = hash_on(&f, &unique("today"), "pay", &[]);
+    let rule = made(&f, &token, "/perm/rules", body).await;
+    let (mask, _) = masks_on(&f, "salary").await[0].clone();
+
+    // A new column takes the older name.
+    let field =
+        |id: i64, name: &str| json!({"id": id, "name": name, "type": "string", "required": false});
+    lakekeeper_stub::set_schema(
+        &f.db,
+        lk,
+        t,
+        4,
+        json!({"type": "struct", "schema-id": 4,
+               "fields": [field(1, "id"), field(2, "pay"), field(10, "Salary")]}),
+    )
+    .await;
+
+    let kept = |id: Uuid| json!([{"column": "salary", "outcome": "kept", "id": id, "column_in_use": true}]);
+    let gone = done(&f, &token, "DELETE", &grant, None).await;
+    assert_eq!(gone["older_names"], kept(deny));
+    let gone = done(&f, &token, "DELETE", &rule, None).await;
+    assert_eq!(gone["older_names"], kept(mask));
 }

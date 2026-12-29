@@ -108,7 +108,7 @@ function Grants({
   const deleteGrant = usePermDeleteGrant({
     mutation: {
       onSuccess: (answer) => {
-        reportOlderVersions(answer);
+        reportOlderVersions(answer, "grant");
         void queryClient.invalidateQueries({ queryKey: getPermListGrantsQueryKey() });
         toast.success("Grant deleted.");
       },

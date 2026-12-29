@@ -65,6 +65,7 @@ import {
   type RuleEntry,
 } from "@/routes/governance/ruleDraft";
 import { OlderVersionsNotice } from "@/components/access/OlderVersionsNotice";
+import { OlderNamesNotice } from "@/components/access/OlderNamesNotice";
 import { reportOlderVersions } from "@/components/access/reportOlderVersions";
 
 /*
@@ -574,6 +575,7 @@ function RuleForm({
         existing
           ? await patchRule.mutateAsync({ id: existing.id, data: body })
           : await createRule.mutateAsync({ data: body }),
+        "rule",
       );
       if (draftKey) clearRuleDraft(draftKey);
       toast.success(existing ? "Rule updated." : "Rule created.");
@@ -867,6 +869,7 @@ function RuleForm({
               )}
               {/* Without an effect (an older server), the recompile is all there is to say: shown open. */}
               <OlderVersionsNotice older={preview.compile.older_versions} />
+              <OlderNamesNotice names={preview.compile.older_names} kind="rule" preview />
               <RecompileDetails preview={preview} open={effect ? undefined : true} />
             </div>
           )}

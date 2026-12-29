@@ -958,6 +958,10 @@ pub struct OlderName {
     /// The grant or rule on that name: the one changed, or left there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<Uuid>,
+    /// Said on `kept`: a column of today's table has this name, so what stays
+    /// on it restricts that column. Absent when no column does.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub column_in_use: bool,
 }
 
 impl OlderName {
@@ -967,6 +971,7 @@ impl OlderName {
             column: column.into(),
             outcome,
             id: None,
+            column_in_use: false,
         }
     }
 }
@@ -1264,6 +1269,7 @@ pub async fn follow_change_via(
                     column: older,
                     outcome: OlderNameOutcome::Updated,
                     id: Some(row_id(copy)),
+                    column_in_use: false,
                 });
                 updates.push(CopyUpdate {
                     before: copy.clone(),
@@ -1283,6 +1289,7 @@ pub async fn follow_change_via(
                 OlderNameOutcome::Differs
             },
             id: copy.or_else(|| there.first()).map(row_id),
+            column_in_use: false,
         });
     }
     Ok((out, updates))
@@ -1318,6 +1325,7 @@ pub async fn left_on_older_names_via(
                     column: older.clone(),
                     outcome: OlderNameOutcome::Kept,
                     id: Some(row_id(&r)),
+                    column_in_use: in_use,
                 });
             }
         }

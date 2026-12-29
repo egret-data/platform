@@ -52,6 +52,7 @@ vi.mock("@/components/perm/ScopePicker", () => ({
   ),
 }));
 
+import { toast } from "sonner";
 import * as permApi from "@/api/generated/perm/perm";
 import * as governance from "@/api/generated/control-plane-governance/control-plane-governance";
 import * as tagsApi from "@/api/tags";
@@ -1500,5 +1501,27 @@ describe("RuleDialog — older versions", () => {
     await user.click(screen.getByRole("button", { name: "Preview" }));
     const notice = await screen.findByRole("group", { name: "Older versions" });
     expect(notice).toHaveTextContent("wh.sales.orders.email: 3 kept snapshots");
+  });
+
+  test("says before saving what will become of the older names, and after it what did", async () => {
+    const warning = vi.spyOn(toast, "warning");
+    const older_names = [{ column: "salary", outcome: "in_use", id: "r2" }];
+    previewMutateAsync.mockResolvedValueOnce({
+      status: 200,
+      data: { ...OK_PREVIEW_ONE.data, compile: { ...OK_PREVIEW_ONE.data.compile, older_names } },
+    });
+    patchMutateAsync.mockResolvedValueOnce({ status: 200, data: { older_names } });
+    const user = userEvent.setup();
+    renderDialog({ entry: { kind: "edit", rule: { id: "r1", name: "m", kind: { type: "mask", mask_type: "MASK" }, selector: { type: "tag", key: "pii_v2" }, exempt: { include: [], exclude: [] } } } });
+
+    await user.click(screen.getByRole("button", { name: "Preview" }));
+    const notice = await screen.findByRole("group", { name: "Older names" });
+    expect(notice).toHaveTextContent("Will be left as it is on salary: another column has this name today");
+    expect(within(notice).getByRole("link")).toHaveAttribute("href", "/governance/rules/r2");
+
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(warning).toHaveBeenCalledWith("Older versions", expect.anything()));
+    const description = warning.mock.lastCall![1]!.description as React.ReactElement<{ children: React.ReactElement<{ kind: string }>[] }>;
+    expect(description.props.children[1].props.kind).toBe("rule");
   });
 });

@@ -51,7 +51,7 @@ export default function GrantPage() {
     mutation: {
       // Stays on the page, which then says the id names no grant; the toast says why.
       onSuccess: (answer) => {
-        reportOlderVersions(answer);
+        reportOlderVersions(answer, "grant");
         void queryClient.invalidateQueries({ queryKey: getPermListGrantsQueryKey() });
         toast.success("Grant deleted.");
       },

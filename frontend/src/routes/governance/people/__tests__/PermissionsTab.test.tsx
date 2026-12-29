@@ -10,7 +10,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import PeopleRoutes from "@/routes/governance/people/PeopleRoutes";
 import { expectStackedLabels } from "@/routes/governance/people/__tests__/stackedTable";
 
-const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
 
 type Answer = { status: number; body: unknown } | "never";
@@ -50,7 +50,7 @@ function serve(
           return reply(Array.isArray(engineGrants) ? engineGrants[Math.min(asked, engineGrants.length - 1)] : engineGrants);
         }
         if (call === "GET /perm/engine-capabilities") return reply(capabilities);
-        if (method === "DELETE") return reply({ status: 200, body: {} });
+        if (method === "DELETE") return reply({ status: 200, body: { older_names: [{ column: "salary", outcome: "kept", id: "left" }] } });
       }
       // #4b route B: pending unless a test answers it (`HW`), so egret's own sections are what these tests read.
       const hw = /^\/api\/control-plane\/governance\/principals\/(user|group|role)\/([^/]+)\/handwritten$/.exec(url.pathname);
@@ -359,6 +359,7 @@ describe("a principal's Permissions tab", () => {
     await userEvent.click(within(confirm).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(calls).toContain("DELETE /perm/grants/g-role"));
     await waitFor(() => expect(calls.filter((c) => c === "GET /perm/grants")).toHaveLength(2));
+    await waitFor(() => expect(toast.warning.mock.lastCall?.[1].description.props.children[1].props.kind).toBe("grant"));
   });
 
   it("offers neither without policy:update", async () => {
