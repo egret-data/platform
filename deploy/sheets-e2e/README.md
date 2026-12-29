@@ -91,6 +91,24 @@ makes its own workbook, or only reads the one above.
 | `sheets-rights-charts` | `sheets_all` makes, moves, sizes, restacks and changes charts while `sheets_masked` or `sheets_north` watches: values, tooltips, **Show data** and every text painted on a canvas. |
 | `sheets-rights-live` | `sheets_all` edits while `sheets_masked` or `sheets_north` watches: every answer, the live stream and the page are searched for seeded values |
 
+## Co-editing live tests (`sheets-coedit-live.spec.ts`, T17)
+
+Opt-in, and it needs a stack built from the **switch-on** code: the backend with `coedit::READY = true` and a
+`frontend/dist` with the co-editing screens. Point `SHEETS_E2E_BIN` / `SHEETS_E2E_DIST` at those builds, or rebuild the
+images (`docker compose -p egret-sheets-e2e -f deploy/sheets-e2e/docker-compose.yml build`) from the switch-on branch.
+
+```sh
+just sheets-e2e-coedit
+```
+
+That runs `start.sh` (idempotent) and then `test-coedit.sh`, which sets `EGRET_E2E_SHEETS_RIGHTS` and
+`EGRET_E2E_SHEETS_COEDIT=1` and runs `tests/e2e/sheets-coedit-live.spec.ts`. The spec turns `sheets.coedit` on as the
+admin for the run and puts the previous value back afterwards; it invents one user refused at the table source
+(`sheets_coedit_refused_*@egret.local`) and deletes it when done. It covers two and three browsers typing, an insert above
+a waiting write, the same cell, undo that skips another person's cell, deleting a sheet someone is on, restoring a
+version, offline and back, reload with unsent work, keyboard-only use, axe, and a leak check of the answers, raw stream
+and page for three people plus the refused source.
+
 ## From format 1 to 2, and back
 
 `deploy/sheets-e2e/upgrade.sh` runs `sheets-schema2-upgrade-real.spec.ts`: a workbook the previous release made, met by a viewer, an

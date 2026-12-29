@@ -8,7 +8,7 @@ import { apiFetch } from "@/api/client";
 import type { EditsEvent, ResyncEvent } from "@/api/generated/model";
 import { describeOps } from "../collab/reapply";
 import { onSignOut } from "../collab/signOutSync";
-import { listCoeditUnsentTabs } from "../collab/unsentStore";
+import { listCoeditUnsentTabs, loadCoeditUnsent } from "../collab/unsentStore";
 import type { ApplyOpsResponse, CellOp } from "../grid/sheet/types";
 import type { KeptView, SheetOps, UseSheetOpsOptions } from "../grid/sheet/useSheetOps";
 import type { CoeditController, CoeditHost, CoeditSnapshot } from "./coeditQueue";
@@ -107,6 +107,7 @@ const EMPTY: CoeditSnapshot = {
   readOnly: null,
   canUndo: false,
   canRedo: false,
+  storeTrimmed: false,
 };
 
 interface Buffered {
@@ -132,20 +133,29 @@ function failedSnapshot(held: Buffered): CoeditSnapshot {
 /** Kept text of one sheet tab, for the workbook-level list when its pane is not on screen. */
 export interface CoeditWorkbookKept {
   tab: string;
+  /** The sheet's name, remembered so a deleted sheet is not shown by its key. */
+  name?: string | null;
   kept: KeptView;
 }
 
 /** A problem or read-only sentence of one sheet tab, shown at workbook level when that tab is not open. */
 export interface CoeditWorkbookProblem {
   tab: string;
+  name?: string | null;
   message: string;
   readOnly: string | null;
 }
 
 /** What the workbook holds that no open pane's banner would show (a deleted or closed sheet's kept text and waits). */
+export interface CoeditWorkbookTrimmed {
+  tab: string;
+  name?: string | null;
+}
+
 export interface CoeditWorkbookSnapshot {
   kept: CoeditWorkbookKept[];
   problems: CoeditWorkbookProblem[];
+  trimmed?: CoeditWorkbookTrimmed[];
 }
 
 export interface TabCoeditEntry {
@@ -176,6 +186,8 @@ export class CoeditRegistry {
   private readonly workbookId: string | null;
   private readonly user: string | null;
   private readonly workbookListeners = new Set<() => void>();
+  private readonly tabNames = new Map<string, string>();
+  private restored = false;
   private disposed = false;
   private warningAttached = false;
   private readonly unsubscribeSignOut: () => void;
@@ -187,7 +199,51 @@ export class CoeditRegistry {
     this.workbookId = options.workbookId ?? null;
     this.user = options.user ?? null;
     this.unsubscribeSignOut = onSignOut(() => this.onSignOut());
+  }
+
+  /** Starts the stored writes of every tab of this workbook: called from an effect, never during render. */
+  restore(): void {
+    if (this.disposed || this.restored) return;
+    this.restored = true;
     this.restoreStored();
+  }
+
+  /** Remembers the names of the tabs seen so far; a tab later deleted keeps its name. */
+  noteTabNames(keys: readonly string[], names: readonly string[]): void {
+    let changed = false;
+    for (let i = 0; i < keys.length && i < names.length; i++) {
+      const key = keys[i]!;
+      const name = names[i]!;
+      if (key !== "" && name !== "" && this.tabNames.get(key) !== name) {
+        this.tabNames.set(key, name);
+        changed = true;
+      }
+    }
+    if (changed) this.notifyWorkbook();
+  }
+
+  private nameFor(tab: string): string | null {
+    const known = this.tabNames.get(tab);
+    if (known !== undefined) return known;
+    const options = this.entries.get(tab)?.optionsRef?.current;
+    const names = options?.tabNames?.();
+    const keys = options?.tabKeys?.();
+    if (names !== undefined && keys !== undefined) {
+      const i = keys.indexOf(tab);
+      const name = i >= 0 ? names[i] : undefined;
+      if (name !== undefined && name !== "") {
+        this.tabNames.set(tab, name);
+        return name;
+      }
+    }
+    if (this.user != null && this.user !== "" && this.workbookId != null && this.workbookId !== "") {
+      const stored = loadCoeditUnsent(this.user, this.workbookId, tab)?.name;
+      if (stored !== undefined && stored !== "") {
+        this.tabNames.set(tab, stored);
+        return stored;
+      }
+    }
+    return null;
   }
 
   /** After a reload every stored sheet tab of this workbook gets its controller again, not only the open one. */
@@ -248,14 +304,17 @@ export class CoeditRegistry {
   workbookSnapshot(): CoeditWorkbookSnapshot {
     const kept: CoeditWorkbookKept[] = [];
     const problems: CoeditWorkbookProblem[] = [];
+    const trimmed: CoeditWorkbookTrimmed[] = [];
     for (const entry of this.entries.values()) {
       const snap = entry.snap;
       if (snap === null) continue;
-      if (snap.kept !== null) kept.push({ tab: entry.tab, kept: snap.kept });
+      const name = this.nameFor(entry.tab);
+      if (snap.kept !== null) kept.push({ tab: entry.tab, name, kept: snap.kept });
       const message = snap.readOnly ?? snap.problem?.message ?? null;
-      if (message !== null) problems.push({ tab: entry.tab, message, readOnly: snap.readOnly });
+      if (message !== null) problems.push({ tab: entry.tab, name, message, readOnly: snap.readOnly });
+      if (snap.storeTrimmed) trimmed.push({ tab: entry.tab, name });
     }
-    return { kept, problems };
+    return { kept, problems, trimmed };
   }
 
   subscribeWorkbook(listener: () => void): () => void {
@@ -408,6 +467,7 @@ export class CoeditRegistry {
       get workbookId() {
         return workbookOf();
       },
+      tabName: () => this.nameFor(entry.tab) ?? undefined,
       get session() {
         return options()?.session ?? null;
       },
@@ -483,7 +543,7 @@ export class CoeditRegistry {
   }
 }
 
-const EMPTY_WORKBOOK: CoeditWorkbookSnapshot = { kept: [], problems: [] };
+const EMPTY_WORKBOOK: CoeditWorkbookSnapshot = { kept: [], problems: [], trimmed: [] };
 
 /** What the workbook's other sheet tabs hold that the open pane's banner does not show. */
 export function useCoeditWorkbook(registry: CoeditRegistry | null): CoeditWorkbookSnapshot {
@@ -519,6 +579,7 @@ export function useCoedit(options: UseSheetOpsOptions): SheetOps | null {
     if (!enabled || bus === null || !fallback) return;
     const initial = optionsRef.current;
     const owned = new CoeditRegistry({ client, bus, ws: initial.ws, workbookId: initial.workbookId, user: initial.user ?? null });
+    owned.restore();
     ownRef.current = owned;
     return () => {
       owned.dispose();
@@ -624,7 +685,7 @@ export function useCoedit(options: UseSheetOpsOptions): SheetOps | null {
     pending: s.pending,
     problem: s.problem,
     kept: s.kept,
-    keepFailed: false,
+    keepFailed: s.storeTrimmed,
     reapplyKept,
     discardKept,
     reload,

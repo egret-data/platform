@@ -27747,16 +27747,6 @@
               }
             }
           },
-          "501": {
-            "description": "`not_implemented`: part of the contract, not built yet",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
           "503": {
             "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`)",
             "content": {
@@ -28246,7 +28236,7 @@
           "sheets"
         ],
         "summary": "Live changes of a workbook",
-        "description": "Server-sent events: `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`; where the workbook is edited together also `edits` (an `EditsEvent`), `presence` (a `PresenceEvent`) and `resync` (a `ResyncEvent`), not sent yet. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.",
+        "description": "Server-sent events: `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`; where the workbook is edited together also `edits` (an `EditsEvent`), `presence` (a `PresenceEvent`) and `resync` (a `ResyncEvent`). With `from`, the `edits` after that rev are sent first. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.",
         "operationId": "open_stream",
         "parameters": [
           {
@@ -28361,16 +28351,6 @@
           },
           "500": {
             "description": "Internal error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "`not_implemented`: `from` where the workbook is edited together: part of the contract, not built yet",
             "content": {
               "application/json": {
                 "schema": {
@@ -28979,24 +28959,6 @@
               }
             }
           },
-          "501": {
-            "description": "`not_implemented`: an `undo` on an old `base_rev` where the workbook is edited together: part of the contract, not built yet; nothing is written",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "examples": {
-                  "not_implemented": {
-                    "value": {
-                      "error": "not implemented yet",
-                      "code": "not_implemented"
-                    }
-                  }
-                }
-              }
-            }
-          },
           "503": {
             "description": "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)",
             "content": {
@@ -29202,7 +29164,7 @@
         },
         "responses": {
           "200": {
-            "description": "Cells in the range, computed for the viewer",
+            "description": "Cells in the range, computed for the viewer; with `layout`, also `rev` and the sheet's layout",
             "content": {
               "application/json": {
                 "schema": {
@@ -29253,16 +29215,6 @@
           },
           "410": {
             "description": "Session expired (`session_expired`); open the tab again",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "`not_implemented`: `layout`: part of the contract, not built yet",
             "content": {
               "application/json": {
                 "schema": {
@@ -121963,7 +121915,7 @@
           },
           "layout": {
             "type": "boolean",
-            "description": "Also send `rev` and `layout`, to follow a change that moved or restyled more than cells.\n501 `not_implemented` on a server that cannot do it yet."
+            "description": "Also send `rev` and `layout`, to follow a change that moved or restyled more than cells."
           }
         }
       },

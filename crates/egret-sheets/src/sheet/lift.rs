@@ -1119,11 +1119,9 @@ impl SheetModel {
             }
         }
         for (sheet, r, c, cell) in cells {
-            if self.overlay_cell((sheet, r, c)).is_some() {
-                continue;
-            }
             self.write_cell(sheet, r, c, Some(&cell))?;
         }
+        self.stale = true;
         Ok(())
     }
 

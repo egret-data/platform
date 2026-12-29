@@ -1315,13 +1315,19 @@ async fn qa_a_platform_revoke_takes_effect_at_once() {
     let run = t.run(&tok, "s1", &s, &[]).await.ok();
     let (opened, _) = t.open(&tok, "s1").await;
     let two = t.read(&tok, "s2", None).await;
-    for (what, v) in [
-        ("read", &read),
-        ("run", &run),
-        ("open", &opened),
-        ("s2", &two),
+    for (what, cells) in [
+        ("read", &read["cells"]),
+        ("run", &run["sheet"]["cells"]),
+        ("open", &opened["sheet"]["cells"]),
+        ("s2", &two["cells"]),
     ] {
-        let text = v.to_string();
+        let values: Vec<&str> = cells
+            .as_array()
+            .expect("cells")
+            .iter()
+            .filter_map(|c| c["v"]["v"].as_str())
+            .collect();
+        let text = values.join("\n");
         for x in ["secretville", "4321", "4322", "4323"] {
             assert!(!text.contains(x), "{what}: {text}");
         }

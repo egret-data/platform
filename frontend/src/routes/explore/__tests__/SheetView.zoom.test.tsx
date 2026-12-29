@@ -16,7 +16,7 @@ vi.mock("@/hooks/useWorkspaceFeatures", () => ({
 installKeymapScreen();
 afterEach(() => localStorage.removeItem(ZOOM_KEY));
 
-const zoomButton = () => within(screen.getByRole("toolbar", { name: "Formatting" })).getByRole("button", { name: "Zoom" });
+const zoomButton = () => within(screen.getByRole("toolbar", { name: "Formatting" })).getByRole("button", { name: /^Zoom:/ });
 const writes = () => server.requests.filter(r => r.method !== "GET");
 
 async function pickZoom(level: string) {

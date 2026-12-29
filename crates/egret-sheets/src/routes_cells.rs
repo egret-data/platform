@@ -21,6 +21,7 @@ use egret_core::http::{ApiError, ErrorBody};
 use egret_core::{Error, WorkspaceContext};
 use egret_workspace::context::WsContext;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::audit;
@@ -33,8 +34,8 @@ use crate::collab::routes_edit::{lease_refused, write_guard};
 use crate::dto::{
     ApplyOpsRequest, ApplyOpsResponse, CellOp, CellRange, ExtractBlock, LinkedBlock,
     OpenTabResponse, PivotsRunRequest, PivotsRunResponse, ReadCellsRequest, ReadCellsResponse,
-    RefreshMode, SheetCell, SheetObject, SheetTab, TabKind, TabMerges, TabObjects, ValidationError,
-    Workbook,
+    RefreshMode, SheetCell, SheetObject, SheetSnapshot, SheetTab, TabKind, TabMerges, TabObjects,
+    ValidationError, Workbook,
 };
 use crate::extract::{links, write};
 use crate::pivot_engine::{self, NoKeys, Placed, PreparedPivots, Wait, Want};
@@ -853,8 +854,6 @@ enum OpsOutcome {
         (status = 408, description = "`body_timeout`: a body over about 1 MB took more than 2 minutes to arrive", body = ErrorBody),
         (status = 428, description = "`precondition_required`: If-Match is missing, and so is `base_rev`", body = ErrorBody),
         (status = 429, description = "`too_many_large_edits`: a body over about 1 MB while the caller's last one is not finished, or while the server has 2 going. It is read only after the permission, the lease and the rev are checked", body = ErrorBody),
-        (status = 501, description = "`not_implemented`: an `undo` on an old `base_rev` where the workbook is edited together: part of the contract, not built yet; nothing is written", body = ErrorBody,
-         examples(("not_implemented" = (value = json!({ "error": "not implemented yet", "code": "not_implemented" }))))),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)", body = ErrorBody),
     ),
 )]
@@ -1351,6 +1350,9 @@ pub(crate) async fn write_cells(
     let mut write = None;
     if let Some(t) = together {
         (lane, dropped, rebased) = (Some(t.lane), t.dropped, t.rebased);
+        let undoes = t.undoes;
+        let mut steps = steps;
+        steps.extend(t.kept);
         // The log keeps what the writer is answered, so both are made ready before the save.
         hide_rules_put_back(st, ctx, &mut inverse).await;
         links::seal(&mut inverse, &st.signer, wb.id, viewer);
@@ -1359,6 +1361,7 @@ pub(crate) async fn write_cells(
             write_id: t.write_id,
             steps,
             inverse: inverse.clone(),
+            undoes,
             rows: extent.0,
             cols: extent.1,
         });
@@ -1667,8 +1670,13 @@ pub(crate) async fn apply_sheet_ops(
     let write = together.as_ref().map(|t| log::Write {
         client: t.client,
         write_id: t.write_id,
-        steps: steps_of(&req.ops, &ops::Applied::default(), &wb.doc, &applied.doc),
+        steps: {
+            let mut steps = steps_of(&req.ops, &ops::Applied::default(), &wb.doc, &applied.doc);
+            steps.extend(t.kept.iter().cloned());
+            steps
+        },
         inverse: applied.inverse.clone(),
+        undoes: t.undoes.clone(),
         rows: 0,
         cols: 0,
     });
@@ -1767,13 +1775,12 @@ pub(crate) async fn apply_sheet_ops(
     ),
     request_body = ReadCellsRequest,
     responses(
-        (status = 200, description = "Cells in the range, computed for the viewer", body = ReadCellsResponse),
+        (status = 200, description = "Cells in the range, computed for the viewer; with `layout`, also `rev` and the sheet's layout", body = ReadCellsResponse),
         (status = 400, description = "Invalid range (`invalid_input`), a data tab (`invalid_input`) or an invalid session (`invalid_session`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "No read access to the workbook; `session_forbidden` (the session belongs to another user)", body = ErrorBody),
         (status = 404, description = "No such workbook or tab", body = ErrorBody),
         (status = 410, description = "Session expired (`session_expired`); open the tab again", body = ErrorBody),
-        (status = 501, description = "`not_implemented`: `layout`: part of the contract, not built yet", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)", body = ErrorBody),
     ),
 )]
@@ -1794,10 +1801,6 @@ pub(crate) async fn read_cells(
         };
         ValidationError::new(field, e.inner().to_string())
     })?;
-    // Built by co-editing T11.
-    if req.layout {
-        return Err(domain(SheetsHttpError::NotImplemented));
-    }
     // A read that met a workbook which moved on runs once more on the fresh row.
     match read_cells_on(&st, &ctx, &wb, &tab, &req).await {
         Err(e) if moved_on(&e) => {
@@ -1806,6 +1809,142 @@ pub(crate) async fn read_cells(
         }
         done => done,
     }
+}
+
+/// Digest of the workbook's data sources: a model whose tables changed is never advanced.
+fn tables_sig(doc: &crate::dto::WorkbookDoc) -> String {
+    let sources = crate::doc::data_sources(doc);
+    let bytes = serde_json::to_vec(&sources).unwrap_or_default();
+    Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// What the read job starts from: the cached model of this rev, an older model to advance, or
+/// a new model built from the stored grids.
+enum ReadPrep {
+    Advance(
+        Box<SheetModel>,
+        Vec<(String, String, Arc<Grid>)>,
+        Option<crate::sheet::lift::LiftEnv>,
+    ),
+    Fresh(
+        Vec<(String, String, Grid)>,
+        Option<crate::sheet::lift::LiftEnv>,
+    ),
+}
+
+fn unwrap_grid(grid: Arc<Grid>) -> Grid {
+    match Arc::try_unwrap(grid) {
+        Ok(g) => g,
+        Err(g) => (*g).clone(),
+    }
+}
+
+/// The model run of `cells/read` where people edit together: one reader of the workbook queues
+/// before the workbook's calculation permit ([`EvalGate::acquire_reader`]); a cached model of an
+/// older rev of the same viewer is advanced to this rev instead of building a new one. A sheet
+/// added, removed or renamed or a changed table builds a new model.
+#[allow(clippy::too_many_arguments)]
+async fn with_read_model<T, F>(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    wb: &Workbook,
+    key: &CacheKey,
+    pins: &BTreeMap<String, i64>,
+    session_issued_at: Option<chrono::DateTime<chrono::Utc>>,
+    pivots: PreparedPivots,
+    sources: String,
+    job: F,
+) -> SheetsResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce(SheetModel, Placed) -> Result<T, String> + Send + 'static,
+{
+    let deadline = tokio::time::Instant::now() + st.sheets.limits.eval_timeout;
+    let permits = st
+        .sheets
+        .gate
+        .acquire_reader(ctx.workspace_id.0, wb.id, deadline)
+        .await
+        .map_err(gate_error)?;
+    let cache = st.sheets.cache.clone();
+    let cached = cache.take_keeping_older(key);
+    let prep = match &cached {
+        Some(_) => None,
+        None => {
+            let grids = load_grids(st, ctx, wb).await?;
+            let next: Vec<(String, String, Arc<Grid>)> = grids
+                .into_iter()
+                .map(|(key, name, grid)| (key, name, Arc::new(grid)))
+                .collect();
+            let older = cache.take_older(key).and_then(|(_rev, model)| {
+                let same_tabs = model.tabs().len() == next.len()
+                    && model
+                        .tabs()
+                        .iter()
+                        .zip(&next)
+                        .all(|(t, (key, name, _))| t.key == *key && t.name == *name);
+                (same_tabs && model.sources() == sources).then_some(model)
+            });
+            let env = crate::lift_engine::prepare(
+                st,
+                ctx,
+                wb,
+                pins,
+                deadline.into_std(),
+                session_issued_at,
+            )
+            .await?;
+            Some(match older {
+                Some(model) => ReadPrep::Advance(Box::new(model), next, env),
+                None => {
+                    let grids = next
+                        .into_iter()
+                        .map(|(key, name, grid)| (key, name, unwrap_grid(grid)))
+                        .collect();
+                    ReadPrep::Fresh(grids, env)
+                }
+            })
+        }
+    };
+    let ran = EvalGate::run_blocking(permits, deadline, move || {
+        let (mut model, placed) = match (cached, prep) {
+            (Some(mut model), _) => {
+                model.set_lift_deadline(deadline.into_std());
+                (model, None)
+            }
+            (None, Some(ReadPrep::Advance(model, next, env))) => {
+                let mut model = *model;
+                model.set_lift_deadline(deadline.into_std());
+                model.replace_env(env)?;
+                model.put_grids(next)?;
+                let placed = pivots.place(&mut model, None)?;
+                (model, Some(placed))
+            }
+            (None, Some(ReadPrep::Fresh(grids, env))) => (SheetModel::assemble(grids, env)?, None),
+            (None, None) => unreachable!("a cached model is handled above"),
+        };
+        let placed = match placed {
+            Some(placed) => placed,
+            None => pivots.place(&mut model, None)?,
+        };
+        let _held = cache.hold(model.approx_bytes());
+        model.settle()?;
+        pivots.remember(&placed);
+        job(model, placed)
+    })
+    .await
+    .map_err(gate_error)?;
+    ran.map_err(internal)
+}
+
+/// The layout part of a read answer: the sheet as `open` shows it, without its cells.
+fn layout_only(mut snapshot: SheetSnapshot) -> SheetSnapshot {
+    snapshot.cells.clear();
+    snapshot.truncated = false;
+    snapshot
 }
 
 async fn read_cells_on(
@@ -1834,17 +1973,33 @@ async fn read_cells_on(
     let tab_key = tab.to_string();
     let want = Want::new(tab, Wait::UpTo(pivot_engine::EDIT_WAIT));
     let pivots = pivot_engine::prepare(st, ctx, wb, want, &pins, issued_at).await?;
-    let (model, cells) = with_model(st, ctx, wb, &key, &pins, issued_at, pivots, move |m, _| {
+    let sources = tables_sig(&wb.doc);
+    let layout_wanted = req.layout;
+    let job_sources = sources.clone();
+    let job = move |mut m: SheetModel, _: Placed| {
         let cells = m.read(&tab_key, range);
-        Ok((m, cells))
-    })
-    .await?;
+        let layout = layout_wanted.then(|| m.snapshot(&tab_key, 0)).flatten();
+        m.set_sources(job_sources);
+        Ok((m, cells, layout))
+    };
+    let together = crate::coedit::mode_of(st, ctx.workspace_id).await? == EditMode::Coedit;
+    let (model, cells, layout) = if together {
+        st.sheets.cache.keep_older(wb.id);
+        with_read_model(st, ctx, wb, &key, &pins, issued_at, pivots, sources, job).await?
+    } else {
+        with_model(st, ctx, wb, &key, &pins, issued_at, pivots, job).await?
+    };
     st.sheets.cache.put(key, model);
     let cells = cells.ok_or_else(|| internal("read tab is not in the model"))?;
+    let layout = match (layout_wanted, layout) {
+        (true, Some(snapshot)) => Some(layout_only(snapshot)),
+        (true, None) => return Err(internal("read tab is not in the model")),
+        (false, _) => None,
+    };
     Ok(Json(ReadCellsResponse {
         cells,
-        rev: None,
-        layout: None,
+        rev: layout_wanted.then_some(wb.rev),
+        layout,
     }))
 }
 

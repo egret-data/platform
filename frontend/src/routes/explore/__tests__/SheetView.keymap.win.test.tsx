@@ -93,18 +93,25 @@ describe("where a shortcut must do nothing", () => {
     const grid = await openPlan();
     fireEvent.keyDown(grid, opener);
     const over = await screen.findByRole(role);
+    const selectedTab = () => screen.getAllByRole("tab", { hidden: true }).find(t => t.getAttribute("aria-selected") === "true")?.textContent;
+    const before = selectedTab();
     for (const key of [
       { key: "b", code: "KeyB", ctrlKey: true },
       { key: "\\", code: "Backslash", ctrlKey: true },
       { key: "!", code: "Digit1", ctrlKey: true, shiftKey: true },
       { key: "O", code: "KeyO", altKey: true, shiftKey: true },
+      { key: "ArrowDown", code: "ArrowDown", altKey: true },
+      { key: "ArrowUp", code: "ArrowUp", altKey: true },
+      { key: "PageDown", code: "PageDown", ctrlKey: true, shiftKey: true },
     ]) {
       const event = createEvent.keyDown(over, key);
       fireEvent(over, event);
-      expect(event.defaultPrevented, key.code).toBe(false);
+      // A menu handles its own arrow and page navigation; the sheet must not change for any key.
+      if (role === "dialog") expect(event.defaultPrevented, key.code).toBe(false);
     }
     await act(async () => void (await new Promise(resolve => setTimeout(resolve, 30))));
     expect(opsSent()).toEqual([]);
+    expect(selectedTab(), "the sheet behind the overlay did not change").toBe(before);
     expect(screen.getAllByRole(role)).toEqual([over]);
     // Closed again, the same key works.
     fireEvent.keyDown(document.activeElement ?? over, { key: "Escape", code: "Escape" });

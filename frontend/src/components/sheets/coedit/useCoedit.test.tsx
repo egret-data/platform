@@ -7,7 +7,8 @@ import type { CellOp } from "../grid/sheet/types";
 import { SheetCellSource } from "../grid/sheet/SheetCellSource";
 import { useSheetOps } from "../grid/sheet/useSheetOps";
 import { CoeditMockServer } from "./__tests__/coeditServer";
-import { createCoeditBus } from "./useCoedit";
+import { CoeditRegistry, createCoeditBus, useCoeditWorkbook } from "./useCoedit";
+import { saveCoeditUnsent } from "../collab/unsentStore";
 
 const ME = "0b6f4f3e-7d1a-4c55-9b0e-2a4f6c1d8e90";
 
@@ -51,7 +52,7 @@ beforeEach(() => {
   });
 });
 
-function setup(initialCells: { r: number; c: number; i: string }[] = [], strict = false) {
+function setup(initialCells: { r: number; c: number; i: string }[] = [], strict = false, user: string | null = null) {
   for (const cell of initialCells) {
     server.foreign("s1", "c-setup", [{ op: "set", r: cell.r, c: cell.c, input: cell.i }], { id: "u0", name: "Setup" });
   }
@@ -71,6 +72,7 @@ function setup(initialCells: { r: number; c: number; i: string }[] = [], strict 
         rev: server.rev,
         source,
         onReload,
+        user,
         coedit: { enabled: true, client: ME, bus },
       }),
     strict ? { wrapper: StrictMode } : undefined,
@@ -83,6 +85,71 @@ async function ready(bus: ReturnType<typeof createCoeditBus>) {
 }
 
 describe("co-edit in useSheetOps", () => {
+  it("restores a stored write from an effect, once, also under React.StrictMode", async () => {
+    sessionStorage.clear();
+    saveCoeditUnsent(ME, "wb1", "s1", { writes: [{ ops: [set(0, 1, "restored")], baseRev: server.rev, writeId: "w-restored" }] });
+    const { source, bus } = setup([], true, ME);
+    await source.ensure(0, 40);
+    await ready(bus);
+    await waitFor(() => expect(server.cellsOf("s1").map(c => c.i)).toContain("restored"));
+    const posts = calls.filter(c => c.path.endsWith("/cells"));
+    expect(posts).toHaveLength(1);
+    expect(new Headers(posts[0]!.init.headers).get("X-Egret-Sheet-Write")).toBe("w-restored");
+  });
+
+  it("CoeditRegistry sends nothing from its constructor; restore() starts its stored writes", async () => {
+    sessionStorage.clear();
+    saveCoeditUnsent(ME, "wb1", "s1", { writes: [{ ops: [set(0, 1, "restored")], baseRev: server.rev, writeId: "w-restored" }] });
+    const bus = createCoeditBus();
+    const registry = new CoeditRegistry({ client: ME, bus, ws: "w", workbookId: "wb1", user: ME });
+    await sleep(30);
+    expect(calls.filter(c => c.path.endsWith("/cells"))).toHaveLength(0);
+    registry.restore();
+    await waitFor(() => expect(calls.filter(c => c.path.endsWith("/cells"))).toHaveLength(1));
+    registry.restore();
+    await sleep(30);
+    expect(calls.filter(c => c.path.endsWith("/cells"))).toHaveLength(1);
+    registry.dispose();
+  });
+
+  it("CoeditRegistry's workbook snapshot follows a renamed sheet", async () => {
+    sessionStorage.clear();
+    saveCoeditUnsent(ME, "wb1", "s2", { writes: [], kept: { ops: [set(0, 0, "kept")], why: null }, name: "Old name" });
+    const bus = createCoeditBus();
+    const registry = new CoeditRegistry({ client: ME, bus, ws: "w", workbookId: "wb1", user: ME });
+    registry.restore();
+    registry.noteTabNames(["s2"], ["Old name"]);
+    const hook = renderHook(() => useCoeditWorkbook(registry));
+    await waitFor(() => expect(hook.result.current.kept).toHaveLength(1));
+    expect(hook.result.current.kept[0]!.name).toBe("Old name");
+    act(() => registry.noteTabNames(["s2"], ["Sales"]));
+    await waitFor(() => expect(hook.result.current.kept[0]!.name).toBe("Sales"));
+    registry.dispose();
+  });
+
+  it("CoeditRegistry carries a closed sheet's trimmed-storage warning at workbook level", async () => {
+    sessionStorage.clear();
+    saveCoeditUnsent(ME, "wb1", "s2", { writes: [{ ops: [set(0, 0, "typed")], baseRev: server.rev, writeId: "w-s2" }] });
+    const original = Storage.prototype.setItem;
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key.includes(":coedit:s2")) throw new DOMException("full", "QuotaExceededError");
+      return original.call(this, key, value);
+    });
+    try {
+      holds.push(new Promise<void>(() => undefined));
+      const bus = createCoeditBus();
+      const registry = new CoeditRegistry({ client: ME, bus, ws: "w", workbookId: "wb1", user: ME });
+      registry.noteTabNames(["s2"], ["Budget"]);
+      registry.restore();
+      const hook = renderHook(() => useCoeditWorkbook(registry));
+      await waitFor(() => expect((hook.result.current.trimmed ?? []).map(t => t.tab)).toEqual(["s2"]));
+      await waitFor(() => expect((hook.result.current.trimmed ?? [])[0]!.name).toBe("Budget"));
+      registry.dispose();
+    } finally {
+      setItem.mockRestore();
+    }
+  });
+
   it("still sends under React.StrictMode (dev double mount)", async () => {
     const { source, bus, hook } = setup([], true);
     await source.ensure(0, 40);

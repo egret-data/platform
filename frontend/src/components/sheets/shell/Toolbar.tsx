@@ -141,8 +141,8 @@ export function Toolbar({ actions, ctx }: ToolbarProps) {
       {dropdowns(group).map(m => {
         if (m.name === "Font") return <FontBox key={m.name} ctx={ctx} list={m.list} />;
         if (m.name === "Font size") return <SizeBox key={m.name} ctx={ctx} />;
-        if (m.name === "Zoom") return <ActionDropdown key={m.name} label="Zoom" ctx={ctx} list={m.list} always className="w-14 justify-between" trigger={<span className="text-xs tabular-nums">{ctx.zoom}%</span>} />;
-        if (m.name === "More number formats") return <ActionDropdown key={m.name} label={m.name} ctx={ctx} list={m.list} trigger={<span className="text-xs font-medium">123</span>} />;
+        if (m.name === "Zoom") return <ActionDropdown key={m.name} label="Zoom" shown={`${ctx.zoom}%`} ctx={ctx} list={m.list} always className="w-14 justify-between" trigger={<span className="text-xs tabular-nums">{ctx.zoom}%</span>} />;
+        if (m.name === "More number formats") return <ActionDropdown key={m.name} label={m.name} shown="123" ctx={ctx} list={m.list} trigger={<span className="text-xs font-medium">123</span>} />;
         const Icon = OVERFLOW_ICON[m.name] ?? AlignLeft;
         return <ActionDropdown key={m.name} label={m.name} ctx={ctx} list={m.list} trigger={<Icon aria-hidden className="h-4 w-4" />} />;
       })}
@@ -186,7 +186,7 @@ function ActionButton({ action: a, ctx }: { action: ShellAction; ctx: ShellConte
     <button
       type="button"
       data-toolbar-item
-      aria-label={name}
+      aria-label={spec.text === undefined ? name : `${name}: ${spec.text}`}
       aria-disabled={why !== null ? true : undefined}
       aria-pressed={spec.pressed === undefined ? undefined : spec.pressed(ctx)}
       title={why ?? (a.menu === "Format" && a.id !== "format.paint" ? formatTitle(ctx, keys === undefined ? name : `${name} (${keys.text})`) : keys === undefined ? name : `${name} (${keys.text})`)}

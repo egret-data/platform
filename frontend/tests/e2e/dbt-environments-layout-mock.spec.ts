@@ -68,6 +68,10 @@ test.describe("#1350 dbt Environments and Jobs layout, mock API", () => {
         if (width >= 1024) {
           expect((await box(page.getByRole("columnheader", { name: "State" }))).right, "State ends before the actions").toBeLessThanOrEqual(actions.x + 1);
         }
+        if (width >= 1280) {
+          expect((await box(page.getByRole("columnheader", { name: "State" }))).width, "State has room for its column").toBeGreaterThanOrEqual(80);
+          expect(await lines(table.getByText("9 days ago").first()), "the relative time stays on one line").toBeLessThanOrEqual(1);
+        }
       }
     });
   }
@@ -82,6 +86,8 @@ test.describe("#1350 dbt Environments and Jobs layout, mock API", () => {
       const table = page.getByTestId("environments-table");
       await expect(table).toBeVisible({ timeout: 60_000 });
       await page.screenshot({ path: `${SHOTS}/environments-long-target-${width}.png` });
+      const scroller = table.locator("xpath=ancestor::*[@data-slot='table-container']");
+      expect(await scroller.evaluate((e) => e.scrollWidth - e.clientWidth), "the table does not push sideways").toBeLessThanOrEqual(0);
       const actions = await box(page.getByRole("button", { name: "Who can deploy to prod" }).locator("xpath=ancestor::td"));
       expect((await box(page.getByRole("columnheader", { name: "State" }))).right, "State ends before the actions").toBeLessThanOrEqual(actions.x + 1);
     });

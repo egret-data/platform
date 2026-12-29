@@ -36,6 +36,7 @@ interface Options {
   user?: string;
   workbookId?: string;
   offline?: boolean;
+  tabName?: string;
 }
 
 class Harness {
@@ -52,6 +53,8 @@ class Harness {
   holdSend: boolean;
   holdRead: boolean;
   offline: boolean;
+  tabName?: string;
+  readonly user?: string;
   reloads = 0;
   /** Replaces the next answer with one of these (an Error throws it, a reply returns it). */
   answers: ((req: { body: ApplyOpsRequest; headers: Record<string, string> }) => ApplyOpsResponse | Error | null)[] = [];
@@ -64,6 +67,8 @@ class Harness {
     this.holdSend = options.holdSend === true;
     this.holdRead = options.holdRead === true;
     this.offline = options.offline === true;
+    this.tabName = options.tabName;
+    this.user = options.user;
     this.shownRev = this.server.rev;
     this.copyShown();
     this.controller = new CoeditController({
@@ -72,6 +77,7 @@ class Harness {
       session: "sess",
       user: options.user ?? null,
       workbookId: options.workbookId,
+      tabName: () => this.tabName,
       initialRev: this.server.rev,
       refreshMinMs: options.refreshMinMs ?? 0,
       send: async (body, headers) => {
@@ -112,7 +118,8 @@ class Harness {
   }
 
   private applyNow(body: ApplyOpsRequest, headers: Record<string, string>): ApplyOpsResponse {
-    const reply = this.server.write({ tab: this.tab, body: body as unknown as { ops: Record<string, unknown>[] }, headers });
+    const author = this.user === undefined ? undefined : { id: this.user, name: "Me" };
+    const reply = this.server.write({ tab: this.tab, body: body as unknown as { ops: Record<string, unknown>[] }, headers, author });
     if (reply.status !== 200) {
       const err = reply.body as { error?: string; code?: string };
       throw new ApiError(reply.status, err.error ?? "the write failed", err.code, reply.body);
@@ -199,7 +206,7 @@ describe("typing never waits", () => {
 describe("edits events and reads", () => {
   it("reads the visible rows once at most every refresh_min_ms for someone else's events, and never for my own", async () => {
     vi.useFakeTimers();
-    const h = new Harness({ refreshMinMs: 250 });
+    const h = new Harness({ refreshMinMs: 250, user: "u1" });
     await vi.advanceTimersByTimeAsync(0);
     const start = h.server.reads;
 
@@ -897,4 +904,118 @@ describe("undo and redo around refused and split writes", () => {
     await flush(40);
     expect(inputs(h)).toHaveLength(2501);
   });
+});
+
+describe("the four S4 findings (T16FIX)", () => {
+  it("a write refused within 5 s of a network failure does not show the offline sentence later", async () => {
+    vi.useFakeTimers();
+    try {
+      sessionStorage.clear();
+      const h = new Harness();
+      h.answers.push(() => new ApiError(503, "unavailable", "unavailable"));
+      h.answers.push(() => new ApiError(409, "rejected", "op_rejected", { error: "rejected", code: "op_rejected", details: { index: 0, reason: "changed", by: { id: "u2", name: "Lan" } } }));
+      void h.controller.submit([set(0, 0, "x")]);
+      await drain();
+      await vi.advanceTimersByTimeAsync(COEDIT_RETRY_MS[0]!);
+      await drain();
+      await vi.advanceTimersByTimeAsync(COEDIT_OFFLINE_MS + 1000);
+      await drain();
+      const snap = h.controller.getSnapshot();
+      expect(snap.problem).toBeNull();
+      expect(snap.offline).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the oldest writes that fit the stored copy and says the rest is only in this tab", async () => {
+    sessionStorage.clear();
+    const big = "x".repeat(400_000);
+    const h = new Harness({ offline: true, user: USER, workbookId: WB });
+    void h.controller.submit([set(0, 0, `first-${big}`)]);
+    void h.controller.submit([set(1, 0, `second-${big}`)]);
+    void h.controller.submit([set(2, 0, `third-${big}`)]);
+    await flush();
+    const stored = loadCoeditUnsent(USER, WB, "s1");
+    expect(stored).not.toBeNull();
+    const inputs = stored!.writes.map(w => JSON.stringify(w.ops));
+    expect(inputs[0]).toContain("first-");
+    expect(inputs[1]).toContain("second-");
+    expect(inputs.join("")).not.toContain("third-");
+    expect(h.controller.getSnapshot().storeTrimmed).toBe(true);
+  });
+
+  it("stores the sheet name with the unsent copy so a deleted sheet is known by its name", async () => {
+    sessionStorage.clear();
+    const h = new Harness({ user: USER, workbookId: WB, offline: true, tabName: "Plan" });
+    void h.controller.submit([set(0, 0, "x")]);
+    await flush();
+    expect(loadCoeditUnsent(USER, WB, "s1")?.name).toBe("Plan");
+  });
+
+  it("says the copy is only in this tab when the first queued write is too large to store", async () => {
+    sessionStorage.clear();
+    const h = new Harness({ offline: true, user: USER, workbookId: WB });
+    void h.controller.submit([set(0, 0, "x".repeat(1_100_000))]);
+    await flush();
+    expect(loadCoeditUnsent(USER, WB, "s1")).toBeNull();
+    expect(h.controller.getSnapshot().storeTrimmed).toBe(true);
+  });
+
+  it("says the copy is only in this tab when the browser refuses to store it", async () => {
+    sessionStorage.clear();
+    const original = Storage.prototype.setItem;
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key.includes(`:coedit:s1`)) throw new DOMException("full", "QuotaExceededError");
+      return original.call(this, key, value);
+    });
+    try {
+      const h = new Harness({ offline: true, user: USER, workbookId: WB });
+      void h.controller.submit([set(0, 0, "x")]);
+      await flush();
+      expect(h.controller.getSnapshot().storeTrimmed).toBe(true);
+    } finally {
+      setItem.mockRestore();
+    }
+  });
+});
+
+describe("a write refused as version_too_old from the mocked server", () => {
+  it("lists the typed text to copy on the sheet", async () => {
+    sessionStorage.clear();
+    const h = new Harness();
+    h.server.logFloor = h.server.rev + 1;
+    await h.controller.submit([set(0, 0, "typed before the log moved")]);
+    const snap = h.controller.getSnapshot();
+    expect(snap.problem?.code).toBe("version_too_old");
+    expect(snap.problem?.message).toBe(COEDIT_SENTENCES.versionTooOld);
+    expect(snap.kept?.rows.map(r => r.text)).toContain("typed before the log moved");
+    expect(snap.kept?.copyText).toContain("typed before the log moved");
+  });
+});
+
+describe("a write is mine when its author is me and its client is this tab", () => {
+  const MY_ID = "5c1d9f30-1111-4222-8333-944455556666";
+
+  it("does not take another person's write under my tab's client id for my own", async () => {
+    const server = new CoeditMockServer();
+    const h = new Harness({ server, holdSend: true, holdRead: true, user: MY_ID });
+    void h.controller.submit([set(5, 2, "waiting")]);
+    await flush();
+    server.foreign("s1", ME, [{ op: "insert_rows", at: 0, count: 2 }], { id: "u2", name: "Lan" });
+    h.controller.applyEdits(server.events.at(-1)!);
+    expect(h.overlayAt(7, 2)).toBe("waiting");
+    expect(h.overlayAt(5, 2)).toBeUndefined();
+  });
+
+  it("takes no write for its own while my id is unknown and this tab waits for none", async () => {
+    const server = new CoeditMockServer();
+    const h = new Harness({ server });
+    await h.controller.submit([set(2, 1, "mine")]);
+    await flush();
+    server.foreign("s1", ME, [{ op: "set", r: 2, c: 1, input: "theirs" }], { id: "u2", name: "Lan" });
+    h.controller.applyEdits(server.events.at(-1)!);
+    expect(h.controller.getSnapshot().notice).toContain("Lan");
+  });
+
 });

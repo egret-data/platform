@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 use crate::coedit::dto::{DropReason, Dropped, LineAxis, OpRejected, RejectReason};
-use crate::coedit::steps::{BandAction, LinkAction, RenameKind, Step};
+use crate::coedit::steps::{BandAction, CellChange, LinkAction, RenameKind, Step};
 use crate::collab::dto::Person;
 use crate::collab::places::{self, Place};
 use crate::dto::{
@@ -420,6 +420,173 @@ pub fn rebase_in(
     rebase_in_with_pivots(batch, default_tab, log, names, &PivotGroups::new())
 }
 
+/// [`rebase_in`] for an op that reads a source, alone in its batch. `target` is what its write
+/// covers, as far as it is known: only input or a line change that meets it asks for another
+/// review, not anything on the sheet.
+pub fn rebase_extract(
+    batch: Vec<CellOp>,
+    default_tab: &str,
+    log: &[Entry],
+    names: &Names,
+    target: &[CellRange],
+) -> Result<Rebased, Rejected> {
+    walkable(log)?;
+    for (index, op) in batch.iter().enumerate() {
+        check_bounds(index, op)?;
+    }
+    affordable(&batch, log)?;
+    match batch.first() {
+        Some(op) if !log.is_empty() => {
+            transform_extract_op(0, op, log, names, default_tab, Some(target))
+        }
+        _ => Ok(Rebased {
+            ops: batch,
+            dropped: Vec::new(),
+        }),
+    }
+}
+
+/// A log with no hole, no restored version and no more entries than are walked.
+fn walkable(log: &[Entry]) -> Result<(), Rejected> {
+    let current_rev = log.last().map_or(0, |e| e.seq);
+    let hole = log.windows(2).any(|pair| pair[1].seq != pair[0].seq + 1);
+    let reset = |e: &Entry| e.steps.iter().any(|s| matches!(s, Step::Reset));
+    if hole || log.len() > 5000 || log.iter().any(reset) {
+        return Err(Rejected::VersionTooOld { current_rev });
+    }
+    Ok(())
+}
+
+/// How much walking a write may ask of the lane: a line, move or sheet step passed once by one op,
+/// or by one row of a pasted grid, is one unit: 500 ops past 1,500 steps. Up to this the walk stays
+/// near 100 ms (release build, loaded machine).
+const MOST_WALK: u64 = 750_000;
+
+/// Blocks of written cells passed for one unit: there is nothing to move at them.
+const CELLS_A_UNIT: u64 = 20;
+
+/// `version_too_old` for a write whose walk would take too long, before it starts.
+pub(crate) fn affordable(batch: &[CellOp], log: &[Entry]) -> Result<(), Rejected> {
+    // Steps but cell writes, blocks of those, steps a formula is read again at, lines inserted or
+    // deleted, areas written or moved.
+    let (mut steps, mut written) = (0u64, 0u64);
+    let (mut rereads, mut lines, mut areas) = (0u64, 0u64, 0u64);
+    for step in log.iter().flat_map(|e| &e.steps) {
+        if let Step::Cells { ranges, .. } = step {
+            written += (ranges.len() as u64).max(1);
+            areas += ranges.len() as u64;
+            continue;
+        }
+        steps += 1;
+        match step {
+            Step::Insert { .. } | Step::Delete { .. } => {
+                lines += 1;
+                rereads += 1;
+            }
+            Step::Move { .. } => {
+                areas += 1;
+                rereads += 1;
+            }
+            Step::Renamed { .. } => rereads += 1,
+            _ => {}
+        }
+    }
+    let steps = steps + written / CELLS_A_UNIT;
+    let formula = |input: &str| u64::from(input.starts_with('='));
+    let mut cost = 0u64;
+    for op in batch {
+        // `cells`: the inputs of a grid, each looked at again where a formula would be.
+        let (walks, cells, formulas) = match op {
+            CellOp::Set { input, .. } => (1, 0, formula(input)),
+            CellOp::SetAll { input, .. } => (1, 0, formula(input)),
+            CellOp::SetRange { inputs, .. } => (
+                inputs.len() as u64,
+                inputs.iter().map(|row| row.len() as u64).sum(),
+                inputs.iter().flatten().map(|i| formula(i)).sum(),
+            ),
+            CellOp::CondInsert { .. } | CellOp::CondUpdate { .. } => (1, 0, 1),
+            _ => (1, 0, 0),
+        };
+        cost = cost
+            .saturating_add(walks.max(1).saturating_mul(steps))
+            // Reading a formula again costs about twenty plain units, a cell an eighth of one.
+            .saturating_add(formulas.saturating_mul(20 * rereads))
+            .saturating_add((cells / 8).saturating_mul(rereads));
+        if keeps_areas(op) {
+            // Every line step moves every area kept so far: a 32nd of a unit each.
+            cost = cost.saturating_add(lines.saturating_mul(areas) / 32);
+        }
+    }
+    if cost > MOST_WALK {
+        let current_rev = log.last().map_or(0, |e| e.seq);
+        return Err(Rejected::VersionTooOld { current_rev });
+    }
+    Ok(())
+}
+
+/// Ops whose walk holds on to the areas written since the base rev.
+fn keeps_areas(op: &CellOp) -> bool {
+    !matches!(
+        op,
+        CellOp::Set { .. }
+            | CellOp::SetRange { .. }
+            | CellOp::SetAll { .. }
+            | CellOp::Clear { .. }
+            | CellOp::Format { .. }
+            | CellOp::Borders { .. }
+            | CellOp::InsertRows { .. }
+            | CellOp::DeleteRows { .. }
+            | CellOp::InsertCols { .. }
+            | CellOp::DeleteCols { .. }
+            | CellOp::Resize { .. }
+            | CellOp::Freeze { .. }
+            | CellOp::Copy { .. }
+            | CellOp::Fill { .. }
+            | CellOp::Move { .. }
+    )
+}
+
+/// Who first changed a cell of `target` or moved the lines or a block under it.
+fn meets(log: &[Entry], tab: &str, target: &[CellRange]) -> Option<Option<Person>> {
+    let hit = |range: &CellRange| target.iter().any(|t| intersects(t, range));
+    log.iter()
+        .find(|entry| {
+            entry.steps.iter().any(|step| match step {
+                // Lines at or before the last of the target shift some of it.
+                Step::Insert {
+                    tab: on, axis, at, ..
+                }
+                | Step::Delete {
+                    tab: on, axis, at, ..
+                } => {
+                    on == tab
+                        && target.iter().any(|t| match axis {
+                            LineAxis::Rows => *at <= t.r1,
+                            LineAxis::Cols => *at <= t.c1,
+                        })
+                }
+                Step::Cells {
+                    tab: on,
+                    ranges,
+                    what,
+                    ..
+                } => on == tab && *what != Some(CellChange::Style) && ranges.iter().any(hit),
+                Step::Move { from, src, to, dst } => {
+                    let landing = CellRange {
+                        r0: dst.r,
+                        c0: dst.c,
+                        r1: dst.r + (src.r1 - src.r0),
+                        c1: dst.c + (src.c1 - src.c0),
+                    };
+                    (from == tab && hit(src)) || (to == tab && hit(&landing))
+                }
+                Step::Tab { .. } => step_tabs(step).iter().any(|t| t == tab),
+                _ => false,
+            })
+        })
+        .map(|entry| entry.author.clone())
+}
+
 /// [`rebase_in`] with the writer's base pivot groups.
 pub fn rebase_in_with_pivots(
     batch: Vec<CellOp>,
@@ -429,21 +596,11 @@ pub fn rebase_in_with_pivots(
     pivots: &PivotGroups,
 ) -> Result<Rebased, Rejected> {
     let head = log.last().map_or(0, |e| e.seq);
-    for pair in log.windows(2) {
-        if pair[1].seq != pair[0].seq + 1 {
-            return Err(Rejected::VersionTooOld { current_rev: head });
-        }
-    }
-    if log.len() > 5000
-        || log
-            .iter()
-            .any(|e| e.steps.iter().any(|s| matches!(s, Step::Reset)))
-    {
-        return Err(Rejected::VersionTooOld { current_rev: head });
-    }
+    walkable(log)?;
     for (index, op) in batch.iter().enumerate() {
         check_bounds(index, op)?;
     }
+    affordable(&batch, log)?;
     if log.is_empty() {
         return Ok(Rebased {
             ops: batch,
@@ -890,6 +1047,72 @@ fn del_run(c: u32, inputs: Vec<String>, at: u32, count: u32) -> (Option<(u32, Ve
     (Some((nc, out_inputs)), overlap as u64)
 }
 
+/// The areas of `Merged` steps, by entry, step and place in it, that a later step takes apart.
+fn merges_taken_apart(log: &[Entry]) -> BTreeSet<(usize, usize, usize)> {
+    type Area<'a> = (&'a str, u32, u32, u32, u32);
+    fn area<'a>(tab: &'a str, m: &CellRange) -> Area<'a> {
+        (tab, m.r0, m.c0, m.r1, m.c1)
+    }
+    let mut gone = BTreeSet::new();
+    // The merges there are, by where each one is: a log can hold thousands.
+    let mut merged: BTreeMap<Area<'_>, Vec<(usize, usize, usize)>> = BTreeMap::new();
+    for (e, entry) in log.iter().enumerate() {
+        for (s, step) in entry.steps.iter().enumerate() {
+            match step {
+                Step::Merged {
+                    tab,
+                    added,
+                    removed,
+                } => {
+                    for m in removed {
+                        gone.extend(merged.remove(&area(tab, m)).into_iter().flatten());
+                    }
+                    for (i, m) in added.iter().enumerate() {
+                        merged.entry(area(tab, m)).or_default().push((e, s, i));
+                    }
+                }
+                Step::Unmerged { tab, ranges } => {
+                    for m in ranges {
+                        gone.extend(merged.remove(&area(tab, m)).into_iter().flatten());
+                    }
+                }
+                // Lines move a merge and can leave one cell of it, which is no merge.
+                Step::Insert {
+                    tab,
+                    axis,
+                    at,
+                    count,
+                }
+                | Step::Delete {
+                    tab,
+                    axis,
+                    at,
+                    count,
+                } => {
+                    let insert = matches!(step, Step::Insert { .. });
+                    let axis = axis_of(*axis);
+                    for ((t, r0, c0, r1, c1), ids) in std::mem::take(&mut merged) {
+                        let m = CellRange { r0, c0, r1, c1 };
+                        let now = if t != tab {
+                            Some(m)
+                        } else if insert {
+                            Some(grow_rect_insert(m, axis, *at, *count))
+                        } else {
+                            del_rect(m, axis, *at, *count).0.filter(|n| area_of(n) > 1)
+                        };
+                        match now {
+                            Some(now) => merged.entry(area(t, &now)).or_default().extend(ids),
+                            None => gone.extend(ids),
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    gone
+}
+
 fn hidden_rects(step_ranges: &[CellRange]) -> Vec<CellRange> {
     let mut out = Vec::new();
     for m in step_ranges {
@@ -1284,8 +1507,9 @@ fn transform_write_pieces(
         )
     });
 
-    for entry in log {
-        for step in &entry.steps {
+    let gone = merges_taken_apart(log);
+    for (at_entry, entry) in log.iter().enumerate() {
+        for (at_step, step) in entry.steps.iter().enumerate() {
             let author = entry.author.as_ref();
             match step {
                 Step::Insert {
@@ -1697,7 +1921,14 @@ fn transform_write_pieces(
                     pieces = next;
                 }
                 Step::Merged { tab: mt, added, .. } => {
-                    let hidden = hidden_rects(added);
+                    // A merge that is gone again hides nothing.
+                    let stayed: Vec<CellRange> = added
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| !gone.contains(&(at_entry, at_step, *i)))
+                        .map(|(_, m)| *m)
+                        .collect();
+                    let hidden = hidden_rects(&stayed);
                     if hidden.is_empty() {
                         continue;
                     }
@@ -2637,7 +2868,7 @@ fn transform_op(
         | CellOp::ObjectDelete { .. } => transform_object_op(index, op, log, names),
         CellOp::PivotToggle { .. } => transform_pivot_toggle(index, op, log, names, pivots),
         CellOp::Extract { .. } | CellOp::ExtractUpdate { .. } | CellOp::Explode { .. } => {
-            transform_extract_op(index, op, log, names, default_tab)
+            transform_extract_op(index, op, log, names, default_tab, None)
         }
         CellOp::TabInsert { .. }
         | CellOp::TabDuplicate { .. }
@@ -3932,6 +4163,7 @@ fn step_tabs(step: &Step) -> Vec<String> {
                 out.push(t.clone());
             }
         }
+        Step::Kept { tab, .. } => out.push(tab.clone()),
         Step::Reset => {}
     }
     out.sort();
@@ -4950,6 +5182,7 @@ fn transform_extract_op(
     log: &[Entry],
     names: &Names,
     default_tab: &str,
+    target: Option<&[CellRange]>,
 ) -> Result<Rebased, Rejected> {
     let replay = Replay::build(log, names);
     let path_tab = default_tab.to_string();
@@ -5009,11 +5242,13 @@ fn transform_extract_op(
     if let Some(by) = table_changed {
         return Err(Rejected::ExtractReviewChanged { index, by });
     }
-    if let Some(by) = replay.touched.get(&path_tab) {
-        return Err(Rejected::ExtractReviewChanged {
-            index,
-            by: by.clone(),
-        });
+    // With no target given, the whole sheet is one.
+    let met = match target {
+        Some(target) => meets(log, &path_tab, target),
+        None => replay.touched.get(&path_tab).cloned(),
+    };
+    if let Some(by) = met {
+        return Err(Rejected::ExtractReviewChanged { index, by });
     }
     Ok(Rebased {
         ops: vec![op.clone()],
@@ -5601,6 +5836,23 @@ fn carry_step(step: Step, otab: &str, oaxis: Axis, line: Line) -> Option<Step> {
                 added,
                 removed,
             }
+        }
+        Step::Kept { tab, ranges, by } if tab.as_str() == otab => {
+            let ranges: Vec<CellRange> = if insert {
+                ranges
+                    .into_iter()
+                    .flat_map(|r| ins_rect(r, oaxis, at, count, axis_max(oaxis)).0)
+                    .collect()
+            } else {
+                ranges
+                    .into_iter()
+                    .filter_map(|r| del_rect(r, oaxis, at, count).0)
+                    .collect()
+            };
+            if ranges.is_empty() {
+                return None;
+            }
+            Step::Kept { tab, ranges, by }
         }
         Step::Unmerged { tab, ranges } if tab.as_str() == otab => {
             let ranges: Vec<CellRange> = ranges

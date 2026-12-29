@@ -448,7 +448,9 @@ export class SheetCellSource implements CellSource {
       this.mergeIndex = new MergeIndex(own.ranges);
       this.notify(0, Math.max(0, this.rows - 1));
     }
-    if (response.rows !== this.rows || response.cols !== this.cols) {
+    // A co-edited write with nothing left to apply (an undo of cells others changed since) answers 0 × 0: not a size.
+    const sized = response.rows > 0 || response.cols > 0;
+    if (sized && (response.rows !== this.rows || response.cols !== this.cols)) {
       this.rows = response.rows;
       this.cols = response.cols;
       this.rebuildColumns();

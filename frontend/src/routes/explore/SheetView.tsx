@@ -139,6 +139,7 @@ import { useActiveTab } from "@/components/sheets/collab/useActiveTab";
 import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
 import { PresenceAvatars } from "@/components/sheets/coedit/PresenceAvatars";
 import { usePresenceRoster, usePresenceSender, usePresenceStore, type PresenceEntry } from "@/components/sheets/coedit/presenceStore";
+import { CoeditWorkbookBanner } from "@/components/sheets/coedit/CoeditBanner";
 import { createCoeditBus, CoeditRegistry, useCoeditWorkbook } from "@/components/sheets/coedit/useCoedit";
 import { splitOpsByKind } from "@/components/sheets/coedit/docOps";
 import { COEDIT_GATE } from "@/components/sheets/collab/gate";
@@ -171,7 +172,6 @@ import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 
 // The comments pane loads on demand (spec §10): nobody who never opens it downloads it.
 const CommentsPane = lazy(() => import("@/components/sheets/collab/comments/CommentsPane"));
-const CoeditWorkbookBanner = lazy(() => import("@/components/sheets/coedit/CoeditBanner").then(m => ({ default: m.CoeditWorkbookBanner })));
 const ShareDialog = lazy(() => import("@/components/sharing/ShareDialog").then(m => ({ default: m.ShareDialog })));
 
 const STATUS_TEXT: Record<Exclude<SaveStatus, "conflict">, string> = {
@@ -709,7 +709,11 @@ function Workbench({
     () => (coedit ? new CoeditRegistry({ client: clientId, bus: coeditBus, ws, workbookId: id, user: me?.user_id ?? null }) : null),
     [coedit, clientId, coeditBus, ws, id, me?.user_id],
   );
-  useEffect(() => () => coeditRegistry?.dispose(), [coeditRegistry]);
+  useEffect(() => {
+    if (coeditRegistry === null) return;
+    coeditRegistry.restore();
+    return () => coeditRegistry.dispose();
+  }, [coeditRegistry]);
   const coeditWorkbook = useCoeditWorkbook(coeditRegistry);
   // Write access taken away while people type: the stream's state says so within 30 s, and every open sheet goes read-only.
   useEffect(() => {
@@ -1313,7 +1317,7 @@ function Workbench({
   // Alt+Down/Up and Ctrl+Shift+PgDn/PgUp in a grid switch tabs, as they do on the strip; a cell or formula editor keeps
   // its keys. Focus moves to the new tab's grid so the next press works too.
   const onGridAreaKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.defaultPrevented || isTextEntry(event.target)) return;
+    if (event.defaultPrevented || isTextEntry(event.target) || overlayOpen()) return;
     const step = tabStep(event.nativeEvent);
     if (step === 0) return;
     event.preventDefault();
@@ -1381,6 +1385,10 @@ function Workbench({
     if (read?.ok === true) void refreshSources(queryClient, ws, id, [read.openKey]);
   };
   const tabsNow = value.doc.tabs ?? [];
+  useEffect(() => {
+    if (coeditRegistry === null) return;
+    coeditRegistry.noteTabNames(tabsNow.map(t => t.key), tabsNow.map(t => t.name));
+  }, [coeditRegistry, tabsNow]);
   // Tables on the open sheet (G3 F11): what each has read, the one that is selected, and the side pane about one of them.
   const [liveTables] = useState(() => new LiveTables());
   const [readAgain, setReadAgain] = useState(0);
@@ -2028,14 +2036,12 @@ function Workbench({
       {!coedit && <EditRequestBanner requests={lease.requests} answer={lease.answer} />}
       <MergeNotice lines={editor.mergeNotice} dismiss={editor.dismissMergeNotice} />
       {coedit && (
-        <Suspense fallback={null}>
-          <CoeditWorkbookBanner
-            state={coeditWorkbook}
-            excludeTab={sheetTab ? activeKey : null}
-            tabNames={Object.fromEntries(tabsNow.map(t => [t.key, t.name]))}
-            onDiscard={tabs => coeditRegistry?.discardKept(tabs)}
-          />
-        </Suspense>
+        <CoeditWorkbookBanner
+          state={coeditWorkbook}
+          excludeTab={sheetTab ? activeKey : null}
+          tabNames={Object.fromEntries(tabsNow.map(t => [t.key, t.name]))}
+          onDiscard={tabs => coeditRegistry?.discardKept(tabs)}
+        />
       )}
       {!writable && <p className="mt-1 text-xs text-muted-foreground">View only: you can read this workbook but not change it.</p>}
 

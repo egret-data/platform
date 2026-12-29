@@ -742,6 +742,30 @@ describe("SheetTabGrid: the focus after a header menu", () => {
   });
 });
 
+describe("SheetTabGrid: undo and redo from Glide's accessibility cell", () => {
+  beforeEach(() => void Object.defineProperties(HTMLElement.prototype, { clientWidth: { configurable: true, value: 900 }, clientHeight: { configurable: true, value: 400 } }));
+  afterEach(() => ["clientWidth", "clientHeight"].forEach(side => Reflect.deleteProperty(HTMLElement.prototype, side)));
+
+  it("Ctrl+Z and Ctrl+Y on a cell's td run undo and redo once, and other keys stay with the cell", async () => {
+    const { ops, canvas } = await mount();
+    const cell = await vi.waitFor(() => {
+      const td = canvas.querySelector<HTMLElement>('td[role="gridcell"]');
+      expect(td).not.toBeNull();
+      return td!;
+    });
+    cell.focus();
+    const undoEvent = new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true });
+    cell.dispatchEvent(undoEvent);
+    expect(ops.undo).toHaveBeenCalledTimes(1);
+    expect(undoEvent.defaultPrevented).toBe(true);
+    fireEvent.keyDown(cell, { key: "y", ctrlKey: true });
+    expect(ops.redo).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(cell, { key: "ArrowRight" });
+    expect(ops.undo).toHaveBeenCalledTimes(1);
+    expect(ops.redo).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("SheetTabGrid: Enter in the Name box before the cells are drawn", () => {
   it("gives the keys to the grid once it is there", async () => {
     // A sheet that is still opening: its box has no size yet, so there is no grid to take the keys.
@@ -773,3 +797,52 @@ describe("SheetTabGrid: Enter in the Name box before the cells are drawn", () =>
     await vi.waitFor(() => expect(canvas.contains(document.activeElement)).toBe(true));
   });
 });
+
+describe("SheetTabGrid: the grid's keys do nothing while an overlay is open", () => {
+  it("a dialog or menu stops typing and Delete from reaching the cells", async () => {
+    for (const role of ["dialog", "menu"] as const) {
+      const over = document.createElement("div");
+      over.setAttribute("role", role);
+      document.body.append(over);
+      try {
+        const { ops, canvas } = await mount();
+        fireEvent.keyDown(canvas, { key: "Delete", code: "Delete", keyCode: 46 });
+        await act(async () => void (await new Promise(resolve => setTimeout(resolve, 30))));
+        expect(ops.submit, role).not.toHaveBeenCalled();
+        // A grid shortcut with an id (F2 opens the editor) is blocked as well.
+        fireEvent.keyDown(canvas, { key: "F2", code: "F2", keyCode: 113 });
+        expect(screen.queryByRole("textbox", { name: "Formula" })).toBeNull();
+      } finally {
+        over.remove();
+      }
+    }
+  });
+
+  it("an open menu stops Undo from a table that has the focus", async () => {
+    const over = document.createElement("div");
+    over.setAttribute("role", "menu");
+    document.body.append(over);
+    try {
+      const source = new SheetCellSource(snapshot, { tab: "Sheet 1" });
+      const ops = fakeOps();
+      render(
+        <SheetTabGrid
+          ws="ws" workbookId="wb1" source={source} ops={ops} tab="Sheet 1" mode="light" canWrite
+          functions={FUNCTIONS} initialCell={{ row: 4, col: 2 }}
+          objectLayer={() => <button type="button" data-object-id="o1">in the table</button>}
+        />,
+      );
+      const inTable = await screen.findByRole("button", { name: "in the table" });
+      inTable.focus();
+      fireEvent.keyDown(inTable, { key: "z", code: "KeyZ", keyCode: 90, ctrlKey: true });
+      await act(async () => void (await new Promise(resolve => setTimeout(resolve, 20))));
+      expect(ops.undo).not.toHaveBeenCalled();
+      over.remove();
+      fireEvent.keyDown(inTable, { key: "z", code: "KeyZ", keyCode: 90, ctrlKey: true });
+      expect(ops.undo).toHaveBeenCalled();
+    } finally {
+      over.remove();
+    }
+  });
+});
+

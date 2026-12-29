@@ -359,6 +359,49 @@ describe("a row chart's axes fit what they draw", () => {
   });
 
   /**
+   * 90 to 110 px is narrower than any card the clearing gap was measured for: at these widths
+   * `rowLabelCap` cannot keep a readable piece of a label beside the title, and the flat 28px gap
+   * drew the rotated category title straight across the labels. The title is omitted there, and
+   * the width its 26px band occupied goes to cutting the labels, so every label stays on the card.
+   */
+  it.each([90, 100, 110])("draws no axis title over the labels on a %ipx row chart", (width) => {
+    const size = { width, height: 184 };
+    const option = buildCartesianOption(cols, rows, rowCfg, size) as {
+      yAxis: { name?: string; axisLabel: { formatter: (v: string) => string } };
+    };
+    const svg = render(option as Parameters<typeof render>[0], size);
+    const texts = parseTexts(svg);
+    expect(texts.find((t) => t.text === "category" && t.c !== 0), "the title is hidden where it cannot clear the labels").toBeUndefined();
+    const drawn = CATEGORIES.map((c) => option.yAxis.axisLabel.formatter(c));
+    const labels = texts.filter((t) => t.c === 0 && drawn.includes(t.text));
+    expect(labels).toHaveLength(CATEGORIES.length);
+    for (const l of labels) expect(inkX(l, familyOf(svg))[0]).toBeGreaterThanOrEqual(0);
+  });
+
+  /**
+   * Very narrow row charts used to cut date categories to the shared year (`202…`), so every date
+   * looked the same. Date-like labels keep a readable prefix and suffix instead; when both ends
+   * are shared (a month of the same day), a window around the differing digits still tells them
+   * apart — and a single date never loses its month and day to `202…`.
+   */
+  it("cuts date labels on a very narrow row chart to distinct labels, never just 202…", () => {
+    const dateCols = [{ name: "day", type: "date" }, { name: "revenue", type: "double" }];
+    const dateRows = [["2026-01-01", 300_000], ["2026-02-01", 200_000], ["2026-03-01", 100_000]];
+    const size = { width: 126, height: 184 };
+    const cfg = { kind: "row" as const, xAxis: "day", yMetrics: ["revenue"], xAxisType: "date" };
+    const option = buildCartesianOption(dateCols, dateRows, cfg, size) as {
+      yAxis: { axisLabel: { formatter: (v: string) => string } };
+    };
+    const drawn = dateRows.map((r) => option.yAxis.axisLabel.formatter(String(r[0])));
+    expect(new Set(drawn).size, `drawn: ${drawn.join(" | ")}`).toBe(3);
+    for (const l of drawn) expect(l).not.toBe("202…");
+    const single = buildCartesianOption(dateCols, [["2026-01-01", 10]], cfg, size) as {
+      yAxis: { axisLabel: { formatter: (v: string) => string } };
+    };
+    expect(single.yAxis.axisLabel.formatter("2026-01-01")).not.toBe("202…");
+  });
+
+  /**
    * NAMES THAT SHARE A LONG START (#1356). Cut at the end they all read `Northern R…`, and a picture
    * or a PDF has no tooltip to tell them apart. Those are cut in the middle; a name that reads as
    * itself when cut at the end keeps its start. The bounds are read from the render: every label
@@ -391,6 +434,60 @@ describe("a row chart's axes fit what they draw", () => {
   it("gives the end more room when the middle cut still reads the same", () => {
     const drawn = namesDrawn(["Northern Region East branch", "Northern Region West branch", "Northern Region Main branch"]);
     expect(new Set(drawn).size).toBe(3);
+  });
+
+  it("cuts three names that share a long start to three distinct labels, keeps duplicate names equal, and fits a very short width", () => {
+    const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+    const graphemes = (text: string) => Array.from(segmenter.segment(text), (s) => s.segment);
+    const measure = (text: string) => ({ width: graphemes(text).length * 6, height: 0 });
+    const names = [
+      "Northern Region Wholesale Accounts East",
+      "Northern Region Wholesale Accounts West",
+      "Northern Region Wholesale Accounts South",
+    ];
+    const cut = cutRowLabels(names, 30, measure);
+    const texts = names.map((n) => cut.get(n) ?? n);
+    expect(new Set(texts).size).toBe(3);
+    for (const t of texts) expect(graphemes(t).length * 6).toBeLessThanOrEqual(30);
+    // Equal full names stay equal, and one map entry serves both.
+    const same = cutRowLabels([names[0]!, names[0]!], 30, measure);
+    expect(same.size).toBe(1);
+    expect(graphemes(same.get(names[0]!)!).length * 6).toBeLessThanOrEqual(30);
+    // The narrowest width the card keeps a readable piece at (24px) still fits.
+    const tiny = cutRowLabels([names[0]!], 24, measure);
+    expect(graphemes(tiny.get(names[0]!)!).length * 6).toBeLessThanOrEqual(24);
+  });
+
+  it("cuts between grapheme clusters: never through a combining mark or a joined emoji", () => {
+    const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+    const graphemes = (text: string) => Array.from(segmenter.segment(text), (s) => s.segment);
+    const measure = (text: string) => ({ width: graphemes(text).length * 6, height: 0 });
+    const accented = "e\u0301";
+    const family = "👨‍👩‍👧‍👦";
+    const names = [accented.repeat(12) + "A", accented.repeat(12) + "B", family.repeat(6) + " East", family.repeat(6) + " West"];
+    const allowed = new Set(["…", ...names.flatMap(graphemes)]);
+    for (let cap = 24; cap <= 72; cap++) {
+      const cut = [...cutRowLabels(names, cap, measure).values()];
+      for (const text of cut) {
+        for (const g of graphemes(text)) expect(allowed.has(g), JSON.stringify(text)).toBe(true);
+      }
+    }
+  });
+
+  it("keeps every distinct cut name in the SVG that PNG export serialises and a PDF prints", () => {
+    // PNG export rasterises the chart's own <svg> (`svgToPngBlob`) and PrintObject draws the same
+    // ChartRenderer/option builder, so the labels on this SVG are the ones both files carry.
+    const names = [
+      "Northern Region Wholesale Accounts East",
+      "Northern Region Wholesale Accounts West",
+      "Northern Region Wholesale Accounts South",
+    ];
+    const option = buildCartesianOption(cols, names.map((n, i) => [n, 400_000 - i * 90_000]), rowCfg, CARD);
+    const svg = render(option as Parameters<typeof render>[0], CARD);
+    const labels = parseTexts(svg).filter((t) => t.text.includes("…") && t.c === 0 && !t.text.startsWith("reve")).map((t) => t.text);
+    expect(labels).toHaveLength(3);
+    expect(new Set(labels).size).toBe(3);
+    for (const name of names) expect(svg).not.toContain(`>${name}<`);
   });
 
   it("never cuts an emoji in half, at any width", () => {

@@ -54,7 +54,7 @@ test.describe("toolbar parity (mock)", () => {
   test("the font box shows Default, lists each font in its own face, and a pick formats the cell and refocuses the grid", async ({ page }) => {
     const posted = await open(page);
     await clickCell(page, 1, 0);
-    const font = toolbar(page).getByRole("button", { name: "Font", exact: true });
+    const font = toolbar(page).getByRole("button", { name: /^Font:/ });
     await expect(font).toHaveText(/Default/);
     await font.click();
     const georgia = page.getByRole("menuitemcheckbox", { name: "Georgia" });

@@ -9,10 +9,12 @@ pub mod dto;
 pub mod lane;
 pub(crate) mod log;
 pub mod position;
+pub(crate) mod presence;
 pub mod routes;
 pub mod steps;
 pub mod sweep;
 pub mod transform;
+pub mod undo;
 
 use egret_core::ids::WorkspaceId;
 

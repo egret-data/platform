@@ -5827,11 +5827,6 @@ export type sheetsSendPresenceResponse500 = {
   status: 500
 }
 
-export type sheetsSendPresenceResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsSendPresenceResponse503 = {
   data: ErrorBody
   status: 503
@@ -5840,7 +5835,7 @@ export type sheetsSendPresenceResponse503 = {
 export type sheetsSendPresenceResponseSuccess = (sheetsSendPresenceResponse204) & {
   headers: Headers;
 };
-export type sheetsSendPresenceResponseError = (sheetsSendPresenceResponse400 | sheetsSendPresenceResponse401 | sheetsSendPresenceResponse403 | sheetsSendPresenceResponse404 | sheetsSendPresenceResponse409 | sheetsSendPresenceResponse500 | sheetsSendPresenceResponse501 | sheetsSendPresenceResponse503) & {
+export type sheetsSendPresenceResponseError = (sheetsSendPresenceResponse400 | sheetsSendPresenceResponse401 | sheetsSendPresenceResponse403 | sheetsSendPresenceResponse404 | sheetsSendPresenceResponse409 | sheetsSendPresenceResponse500 | sheetsSendPresenceResponse503) & {
   headers: Headers;
 };
 
@@ -6459,11 +6454,6 @@ export type sheetsOpenStreamResponse500 = {
   status: 500
 }
 
-export type sheetsOpenStreamResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsOpenStreamResponse503 = {
   data: ErrorBody
   status: 503
@@ -6472,7 +6462,7 @@ export type sheetsOpenStreamResponse503 = {
 export type sheetsOpenStreamResponseSuccess = (sheetsOpenStreamResponse200) & {
   headers: Headers;
 };
-export type sheetsOpenStreamResponseError = (sheetsOpenStreamResponse400 | sheetsOpenStreamResponse401 | sheetsOpenStreamResponse404 | sheetsOpenStreamResponse429 | sheetsOpenStreamResponse500 | sheetsOpenStreamResponse501 | sheetsOpenStreamResponse503) & {
+export type sheetsOpenStreamResponseError = (sheetsOpenStreamResponse400 | sheetsOpenStreamResponse401 | sheetsOpenStreamResponse404 | sheetsOpenStreamResponse429 | sheetsOpenStreamResponse500 | sheetsOpenStreamResponse503) & {
   headers: Headers;
 };
 
@@ -6496,7 +6486,7 @@ export const getSheetsOpenStreamUrl = (ws: string,
 }
 
 /**
- * Server-sent events: `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`; where the workbook is edited together also `edits` (an `EditsEvent`), `presence` (a `PresenceEvent`) and `resync` (a `ResyncEvent`), not sent yet. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.
+ * Server-sent events: `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`; where the workbook is edited together also `edits` (an `EditsEvent`), `presence` (a `PresenceEvent`) and `resync` (a `ResyncEvent`). With `from`, the `edits` after that rev are sent first. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.
  * @summary Live changes of a workbook
  */
 export const sheetsOpenStream = async (ws: string,
@@ -6933,11 +6923,6 @@ export type sheetsApplyOpsResponse429 = {
   status: 429
 }
 
-export type sheetsApplyOpsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsApplyOpsResponse503 = {
   data: ErrorBody
   status: 503
@@ -6946,7 +6931,7 @@ export type sheetsApplyOpsResponse503 = {
 export type sheetsApplyOpsResponseSuccess = (sheetsApplyOpsResponse200) & {
   headers: Headers;
 };
-export type sheetsApplyOpsResponseError = (sheetsApplyOpsResponse400 | sheetsApplyOpsResponse401 | sheetsApplyOpsResponse403 | sheetsApplyOpsResponse404 | sheetsApplyOpsResponse408 | sheetsApplyOpsResponse409 | sheetsApplyOpsResponse410 | sheetsApplyOpsResponse413 | sheetsApplyOpsResponse428 | sheetsApplyOpsResponse429 | sheetsApplyOpsResponse501 | sheetsApplyOpsResponse503) & {
+export type sheetsApplyOpsResponseError = (sheetsApplyOpsResponse400 | sheetsApplyOpsResponse401 | sheetsApplyOpsResponse403 | sheetsApplyOpsResponse404 | sheetsApplyOpsResponse408 | sheetsApplyOpsResponse409 | sheetsApplyOpsResponse410 | sheetsApplyOpsResponse413 | sheetsApplyOpsResponse428 | sheetsApplyOpsResponse429 | sheetsApplyOpsResponse503) & {
   headers: Headers;
 };
 
@@ -7178,11 +7163,6 @@ export type sheetsReadCellsResponse410 = {
   status: 410
 }
 
-export type sheetsReadCellsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsReadCellsResponse503 = {
   data: ErrorBody
   status: 503
@@ -7191,7 +7171,7 @@ export type sheetsReadCellsResponse503 = {
 export type sheetsReadCellsResponseSuccess = (sheetsReadCellsResponse200) & {
   headers: Headers;
 };
-export type sheetsReadCellsResponseError = (sheetsReadCellsResponse400 | sheetsReadCellsResponse401 | sheetsReadCellsResponse403 | sheetsReadCellsResponse404 | sheetsReadCellsResponse410 | sheetsReadCellsResponse501 | sheetsReadCellsResponse503) & {
+export type sheetsReadCellsResponseError = (sheetsReadCellsResponse400 | sheetsReadCellsResponse401 | sheetsReadCellsResponse403 | sheetsReadCellsResponse404 | sheetsReadCellsResponse410 | sheetsReadCellsResponse503) & {
   headers: Headers;
 };
 

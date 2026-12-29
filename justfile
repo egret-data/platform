@@ -103,6 +103,11 @@ sheets-e2e-start:
 sheets-e2e-test *args:
     ./deploy/sheets-e2e/test.sh {{args}}
 
+# Co-editing browser tests on that stack (E2E ONLY; needs the switch-on builds, T17): starts it if needed, then runs them
+sheets-e2e-coedit *args:
+    ./deploy/sheets-e2e/start.sh
+    ./deploy/sheets-e2e/test-coedit.sh {{args}}
+
 # After the tests: no value of the seeded table in the audit log or the server log
 sheets-e2e-no-values:
     ./deploy/sheets-e2e/check-no-values.sh

@@ -437,7 +437,7 @@ fn move_gives_the_move_and_rewritten_dependents() {
                 to: "s1".into(),
                 dst: addr(4, 2),
             },
-            cells("s2", vec![rng(0, 0, 0, 0)], Some(CellChange::Text)),
+            cells("s2", vec![rng(0, 0, 0, 0)], Some(CellChange::Rewrite)),
         ]
     );
 }
@@ -515,8 +515,8 @@ fn insert_rows_gives_the_insert_and_rewritten_formulas() {
         steps,
         vec![
             insert("s1", LineAxis::Rows, 1, 1),
-            cells("s1", vec![rng(3, 0, 3, 0)], Some(CellChange::Text)),
-            cells("s2", vec![rng(0, 0, 0, 0)], Some(CellChange::Text)),
+            cells("s1", vec![rng(3, 0, 3, 0)], Some(CellChange::Rewrite)),
+            cells("s2", vec![rng(0, 0, 0, 0)], Some(CellChange::Rewrite)),
         ]
     );
 }
@@ -2129,7 +2129,7 @@ fn insert_rows_keeps_rewritten_formulas_on_other_sheets() {
         steps,
         vec![
             insert("s1", LineAxis::Rows, 0, 2),
-            cells("s2", vec![rng(0, 0, 0, 0)], Some(CellChange::Text)),
+            cells("s2", vec![rng(0, 0, 0, 0)], Some(CellChange::Rewrite)),
         ]
     );
 }

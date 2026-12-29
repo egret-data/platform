@@ -72,6 +72,8 @@ export interface CoeditSnapshot {
   unsent: boolean;
   /** The sheet is read-only while this sentence stands (offline backlog full, 20 editors, lost write access). */
   readOnly: string | null;
+  /** The stored copy could not hold everything: the rest is only in this tab. */
+  storeTrimmed: boolean;
   /** The stack holds only my own cell steps; undoing the newest is possible, also while it waits for its answer. */
   canUndo: boolean;
   canRedo: boolean;
@@ -84,6 +86,8 @@ export interface CoeditHost {
   /** Who is signed in and the workbook, to keep unsent work and kept text across a reload. */
   user?: string | null;
   workbookId?: string;
+  /** The sheet's name now, stored with what waits so a deleted sheet is known by its name. */
+  tabName?: () => string | undefined;
   /** Workbook rev when the tab opened. */
   initialRev: number;
   refreshMinMs?: number;
@@ -261,6 +265,8 @@ export class CoeditController {
   private offlineTimer: ReturnType<typeof setTimeout> | null = null;
   /** Offline since the first failure, until a write gets through: the 5 s sentence waits on this, not on one attempt. */
   private offlineWait = false;
+  private storeTrimmed = false;
+  private tabName: string | null = null;
   private full = false;
   private readOnly: { kind: "offline" | "full" | "lost"; sentence: string } | null = null;
   private persistQueued = false;
@@ -286,6 +292,7 @@ export class CoeditController {
     if (user == null || user === "" || wb == null || wb === "") return;
     const saved = loadCoeditUnsent(user, wb, this.host.tab);
     if (saved === null) return;
+    if (saved.name !== undefined) this.tabName = saved.name;
     if (saved.kept !== undefined) {
       this.keptOps = [...saved.kept.ops];
       this.keptWhy = saved.kept.why;
@@ -322,6 +329,7 @@ export class CoeditController {
       rev: this.rev,
       unsent: this.queue.length > 0 || this.keptOps.length > 0,
       readOnly: this.readOnly?.sentence ?? null,
+      storeTrimmed: this.storeTrimmed,
       canUndo: this.canUndoNow(),
       canRedo: this.history.canRedo(),
     };
@@ -757,6 +765,14 @@ export class CoeditController {
 
   /** What was refused leaves the screen, and the server's cells are read in its place. */
   private afterRefusal(): void {
+    // The server answered, so the connection is back: no offline sentence may fire later for nothing.
+    if (this.offlineTimer !== null) {
+      clearTimeout(this.offlineTimer);
+      this.offlineTimer = null;
+    }
+    this.offlineWait = false;
+    this.offline = false;
+    if (this.readOnly?.kind === "offline" && this.queuedOps() < COEDIT_OFFLINE_MAX_OPS) this.readOnly = null;
     if (this.queue.length === 0 && this.waiting === "write") this.clearProblem();
     this.recomputeOverlay();
     this.requestRead("answer");
@@ -872,8 +888,20 @@ export class CoeditController {
     const writes = this.queue
       .filter(w => w.ops.length > 0 && w.kind !== "undo" && w.kind !== "redo")
       .map(w => ({ ops: w.ops, baseRev: w.baseRev, writeId: w.requestId, ...(w.tab === undefined ? {} : { tab: w.tab }) }));
+    const name = this.host.tabName?.();
+    if (name !== undefined && name !== "") this.tabName = name;
     const kept = this.keptOps.length > 0 ? { ops: this.keptOps, why: this.keptWhy } : undefined;
-    saveCoeditUnsent(user, wb, this.host.tab, writes.length === 0 && kept === undefined ? null : { writes, ...(kept === undefined ? {} : { kept }) });
+    const result = saveCoeditUnsent(
+      user,
+      wb,
+      this.host.tab,
+      writes.length === 0 && kept === undefined ? null : { writes, ...(kept === undefined ? {} : { kept }), ...(this.tabName === null ? {} : { name: this.tabName }) },
+    );
+    const trimmed = result !== "saved";
+    if (trimmed !== this.storeTrimmed) {
+      this.storeTrimmed = trimmed;
+      this.notify();
+    }
   }
 
   private allUnsent(work: Work | null): CellOp[][] {
@@ -911,7 +939,7 @@ export class CoeditController {
     if (event.refresh_min_ms > 0) this.refreshMinMs = event.refresh_min_ms;
     this.latestRev = Math.max(this.latestRev, event.rev);
     if (event.rev <= this.coordRev) return;
-    const mine = event.client === this.host.client;
+    const mine = this.wroteIt(event);
     if (!mine) this.detectOverwrite(event.author, event.steps);
     this.moveScreen(event.rev, event.steps, mine);
     this.coordRev = event.rev;
@@ -930,6 +958,17 @@ export class CoeditController {
       this.requestRead("event");
     }
     this.notify();
+  }
+
+  /**
+   * Whether `event` is a write of this tab. Another person can send this tab's client id, so the author counts too.
+   * Until my id is known, only a write this tab is waiting for can be mine.
+   */
+  private wroteIt(event: EditsEvent): boolean {
+    if (event.client !== this.host.client) return false;
+    const me = this.host.user;
+    if (me != null && me !== "") return event.author.id === me;
+    return this.answered.some(w => w.answerRev === event.rev) || this.queue.some(w => w.state === "inflight" || (w.requestId !== null && this.offline));
   }
 
   /** A write of mine right after the screen's rev that moved nothing: the screen's layout is its rev's too. */

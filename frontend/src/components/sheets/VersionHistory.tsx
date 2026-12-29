@@ -45,6 +45,8 @@ export function VersionHistory({ ws, id, currentVersion, canRestore, unsavedCopi
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const list = useSheetsListVersions(ws, id, { query: { retry: false } });
   const items = ((list.data?.data as { items?: VersionSummary[] } | undefined)?.items ?? []) as VersionSummary[];
+  // Cell writes move the version without the editor adopting it: the newest saved row is the one that is current.
+  const current = items.reduce((newest, v) => Math.max(newest, v.version), currentVersion);
   const detail = useSheetsGetVersion(ws, id, preview?.kind === "version" ? preview.version : 0, {
     query: { enabled: preview?.kind === "version", retry: false },
   });
@@ -83,7 +85,7 @@ export function VersionHistory({ ws, id, currentVersion, canRestore, unsavedCopi
               <li key={v.version} className="border-b px-3 py-2 text-sm">
                 <p className="font-medium tabular-nums">
                   Version {v.version}
-                  {v.version === currentVersion && <span className="ml-1.5 rounded bg-muted px-1.5 py-0.5 text-xs font-normal text-muted-foreground">current</span>}
+                  {v.version === current && <span className="ml-1.5 rounded bg-muted px-1.5 py-0.5 text-xs font-normal text-muted-foreground">current</span>}
                 </p>
                 <p className="text-xs text-muted-foreground">
                   {v.author} · {formatDate(v.created_at)}
@@ -98,7 +100,7 @@ export function VersionHistory({ ws, id, currentVersion, canRestore, unsavedCopi
                     size="sm"
                     variant="outline"
                     aria-label={`Restore version ${v.version}`}
-                    disabled={!canRestore || v.version === currentVersion}
+                    disabled={!canRestore || v.version === current}
                     onClick={() => {
                       setRestoreError(null);
                       onRestore(v.version).catch((error: unknown) => setRestoreError(copyOrRestoreErrorText(error, "Failed to restore the version.")));
