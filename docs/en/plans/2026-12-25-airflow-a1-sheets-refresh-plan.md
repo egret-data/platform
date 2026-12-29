@@ -110,8 +110,8 @@ spec's sentence.
 
 | Path | Change |
 |---|---|
-| `migrations/03NN_sheet_refreshes.sql` | New table |
-| `migrations/03NN+1_drop_sheets_flows.sql` | Removes old flows, narrows the check |
+| `migrations/0318_sheet_refreshes.sql` | New table |
+| `migrations/0319_drop_sheets_flows.sql` | Removes old flows, narrows the check |
 | `crates/egret-analytics-api/src/sheet_refresh.rs` | `ScheduledRun`, `AfterRun` |
 | `crates/egret-automation/src/sheet_refresh/mod.rs` | `SheetRefreshScheduler`, the port implementation |
 | `crates/egret-automation/src/sheet_refresh/next_fire.rs` | Time calculation, pure |
@@ -146,6 +146,33 @@ No code. The result is a comment in the task's brief and, if needed, a commit th
 | Whether any user-visible release already contains S4. If not, Task 7 still keeps the data step, because the demo and staging have flows | 7 |
 | Sheets docs pages: `refresh.md` and the administrators' schedule page are planned in the S4 spec, but are not in `origin/main` of the docs repository today | 8 |
 | `df -h /` ≥ 200 GB | — |
+
+### Gate result (2026-12-29, at `batch/release-13` 8e322713c + `fix/owner-may-run` da6408dce)
+
+- [x] Release line is `batch/release-13` (merged into `feat/airflow-a1-sheets-refresh`), which carries
+  S4 and later Sheets slices (folder FK 0317, S5 live hub, co-edit). `98bb99139` is not an ancestor;
+  the diff of the refresh files against it is empty except `main.rs` (new slices' wiring).
+- [x] Next free migration is **0318**; this slice uses `0318_sheet_refreshes.sql` and
+  `0319_drop_sheets_flows.sql` (0317 is `0317_sheets_folder_fk.sql` on this base).
+- [x] `SheetRefreshFlowPort` (sync/remove/next_run with `RefreshFlowSpec`) and `SheetRefreshPort`
+  (`run_scheduled(workspace, workbook, fired_at) -> RefreshOutcome`) are unchanged.
+- [x] `put_refresh` still holds the policy row (`load_policy_locked`) while calling `port.sync`
+  before its own commit (`routes_refresh.rs:162-224`), so the port must write from another
+  connection and must not touch `refresh_policies` (as planned).
+- [x] `delete_workbook` still calls `on_delete` after `store::delete` (`routes_workbook.rs:2037-2044`).
+- [x] Open finding stands: `context::for_user` is unchanged (principal + active workspace + a role;
+  no `sheets` feature, no `sheet:write`); `fix/owner-may-run` only added a creator check for
+  `egret.sql` workflow tasks. D9's `sheet:write` check and the Task 4 table stay as written.
+- [x] No route changes a workbook's owner; `POST …/duplicate` exists (`routes_workbook.rs:1590`).
+  The pause message suggesting a copy is valid.
+- [x] Tests naming `SheetFlows`/`RefreshWorkbook`/`egret.sheets`:
+  `egret-sheets/tests/{s4_b3_followups,s4_refresh_policy,s4_schedule,s4_settings_schedules}.rs`,
+  `egret-workflow/src/{managed.rs,runtime.rs,spec/registry.rs,spec/schema/egret-task-schemas.json,worker/handlers/sheets_refresh.rs}`,
+  `egret-workflow/tests/{managed_sheets,runtime}.rs`. No S5 or grid slice added a scheduled run or
+  another caller of the refresh port.
+- [x] Docs repo: no `platform/explore/sheets/refresh.md` page yet; administrators' schedules page is
+  `platform/explore/alerts-and-reports/schedules.md`.
+- [x] `df -h /` free 676 GB (≥ 200 GB).
 
 ---
 
@@ -196,7 +223,7 @@ Alerts have the same croner edge in zones with daylight saving. Do **not** chang
 
 ## Task 2: Table and store
 
-**Files:** create `migrations/03NN_sheet_refreshes.sql`, `src/sheet_refresh/store.rs`,
+**Files:** create `migrations/0318_sheet_refreshes.sql`, `src/sheet_refresh/store.rs`,
 `crates/egret-automation/tests/sheet_refresh_store.rs`; modify `sheet_refresh/mod.rs`.
 
 ```sql
@@ -464,8 +491,8 @@ and that pass is missed; the release note says so.
 
 ## Task 7: Remove the managed flow
 
-**Files:** create `migrations/03NN+1_drop_sheets_flows.sql`,
-`crates/egret-workflow/tests/migration_03NN_drop_sheets_flows.rs` (pattern:
+**Files:** create `migrations/0319_drop_sheets_flows.sql`,
+`crates/egret-workflow/tests/migration_0319_drop_sheets_flows.rs` (pattern:
 `migration_0192_backfills.rs`). In `crates/egret-workflow` remove `SheetFlows`, `sheets_*` and the Sheets
 branch of `refuse_managed_only_tasks` (`src/managed.rs`), `worker/handlers/sheets_refresh.rs`, its use in
 `handlers/mod.rs`, `runtime.rs:895` and `:1174`, `spec/registry.rs:110`,
