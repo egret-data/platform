@@ -21,7 +21,7 @@ use crate::sheet::SheetService;
 use crate::SheetsApiState;
 
 /// Whether this build can do it. Until then `sheets.coedit = on` is refused.
-pub const READY: bool = false;
+pub const READY: bool = true;
 /// People who edit one workbook at the same time.
 pub const MAX_EDITORS: u32 = 20;
 
