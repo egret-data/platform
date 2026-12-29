@@ -1,13 +1,21 @@
 //! The next time a scheduled item fires (D8): workbook refresh schedules, alerts and reports.
 //!
-//! A daily or weekly schedule runs exactly once per local day, across both clock changes; an
-//! hourly schedule runs every real hour. Fixed daily/weekly times are resolved on the local
-//! calendar (earliest pass of a repeated hour, first valid time after a gap); hourly walks real
-//! UTC minutes. Other expressions fall back to `croner`.
+//! A fixed-time schedule — literal minute and hour values, lists or ranges, with any day of month,
+//! month and weekday (including the `@daily`/`@weekly`/`@monthly`/`@yearly` aliases) — runs once
+//! per matching local day on the local calendar: the earliest pass of a repeated time, the first
+//! valid local time after a gap, once for each listed time. Two listed times whose gap resolution
+//! lands on the same instant share that firing, because a firing is an instant.
+//!
+//! A schedule whose minute or hour field is a wildcard or a step (hourly `M * * * *`, `*/5 * * * *`,
+//! `0,30 * * * *`, `0 */2 * * *`, `@hourly`) runs in real time against the local clock: every real
+//! hour of the repeated autumn hour fires, and local times inside the spring gap do not exist.
+//! The "exactly once per local day" guarantee holds only for the fixed-time forms.
 
+use std::collections::HashMap;
 use std::str::FromStr;
+use std::sync::{Arc, OnceLock, RwLock};
 
-use chrono::{DateTime, Datelike, Duration, LocalResult, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
 use croner::Cron;
 
@@ -17,6 +25,27 @@ fn parse_zone(timezone: &str) -> Result<Tz, CronError> {
     Tz::from_str(timezone).map_err(|_| CronError::UnknownTimezone(timezone.to_string()))
 }
 
+/// Parsing a five-field crontab fills croner's 5000-year bitfield each time; schedules call this
+/// repeatedly with the same expression, so keep the validated parse per expression.
+fn parse_cron(cron: &str) -> Result<Arc<Cron>, CronError> {
+    static CACHE: OnceLock<RwLock<HashMap<String, Arc<Cron>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Some(found) = cache.read().unwrap_or_else(|e| e.into_inner()).get(cron) {
+        return Ok(found.clone());
+    }
+    let parsed =
+        Arc::new(Cron::from_str(cron).map_err(|e| CronError::InvalidCrontab(e.to_string()))?);
+    cache
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(cron.to_string(), parsed.clone());
+    Ok(parsed)
+}
+
+fn cron_field(r: Result<bool, croner::errors::CronError>) -> Result<bool, CronError> {
+    r.map_err(|e| CronError::InvalidCrontab(e.to_string()))
+}
+
 /// The first firing of `cron` in `timezone` strictly after `after`, in UTC.
 pub fn next_fire(
     cron: &str,
@@ -24,107 +53,119 @@ pub fn next_fire(
     after: DateTime<Utc>,
 ) -> Result<DateTime<Utc>, CronError> {
     let tz = parse_zone(timezone)?;
-    let fields: Vec<&str> = cron.split_whitespace().collect();
-    if fields.len() == 5 {
-        if let Some(minute) = fields[0].parse::<u32>().ok().filter(|m| *m < 60) {
-            let days_wild = fields[2] == "*" && fields[3] == "*";
-            if fields[1] == "*" && days_wild && fields[4] == "*" {
-                return hourly(&tz, after, minute);
+    let trimmed = cron.trim();
+    if !trimmed.starts_with('@') && trimmed.split_whitespace().count() != 5 {
+        return Err(CronError::InvalidCrontab(
+            "a crontab has five fields".to_string(),
+        ));
+    }
+    let parsed = parse_cron(cron)?;
+    let pattern = &parsed.pattern;
+    let fixed_times = pattern.minutes.step == 1
+        && !pattern.minutes.from_wildcard
+        && pattern.hours.step == 1
+        && !pattern.hours.from_wildcard;
+    if fixed_times {
+        fixed_next(&parsed, &tz, after)
+    } else {
+        periodic_next(&parsed, &tz, after)
+    }
+}
+
+fn date_matches(cron: &Cron, date: NaiveDate) -> Result<bool, CronError> {
+    let p = &cron.pattern;
+    Ok(cron_field(p.year_match(date.year()))?
+        && cron_field(p.month_match(date.month()))?
+        && cron_field(p.day_match(date.year(), date.month(), date.day()))?)
+}
+
+/// One run per matching local date for every listed time: earliest pass of a repeated time, first
+/// valid local time after a gap. The earliest instant strictly after `after` wins; duplicate
+/// instants (from several gap times resolving to the same first valid time) fire once.
+fn fixed_next(cron: &Cron, tz: &Tz, after: DateTime<Utc>) -> Result<DateTime<Utc>, CronError> {
+    let minutes: Vec<u32> = (0..60)
+        .filter(|m| cron.pattern.minute_match(*m).unwrap_or(false))
+        .collect();
+    let hours: Vec<u32> = (0..24)
+        .filter(|h| cron.pattern.hour_match(*h).unwrap_or(false))
+        .collect();
+    if minutes.is_empty() || hours.is_empty() {
+        return Err(CronError::NoOccurrence);
+    }
+    let first_date = tz.from_utc_datetime(&after.naive_utc()).date_naive();
+    let mut best: Option<DateTime<Utc>> = None;
+    for offset in 0..=SEARCH_DAYS {
+        let date = first_date + Duration::days(offset);
+        if let Some(found) = best {
+            let found_date = tz.from_utc_datetime(&found.naive_utc()).date_naive();
+            if date > found_date {
+                break;
             }
-            if days_wild {
-                if let Some(hour) = fields[1].parse::<u32>().ok().filter(|h| *h < 24) {
-                    if fields[4] == "*" {
-                        return fixed_next(minute, hour, None, &tz, after);
-                    }
-                    if let Some(dow) = fields[4].parse::<u8>().ok().filter(|d| *d <= 7) {
-                        return fixed_next(minute, hour, Some(dow % 7), &tz, after);
-                    }
+        }
+        if !date_matches(cron, date)? {
+            continue;
+        }
+        for &hour in &hours {
+            for &minute in &minutes {
+                let Some(naive) = date.and_hms_opt(hour, minute, 0) else {
+                    continue;
+                };
+                let instant = resolve_local(tz, naive)?;
+                if instant > after && best.is_none_or(|b| instant < b) {
+                    best = Some(instant);
                 }
             }
         }
     }
-    next_general(cron, &tz, after)
+    best.ok_or(CronError::NoOccurrence)
 }
 
-/// General cron expressions: `croner`, asking again a minute further when an inclusive search
-/// answers with an occurrence at or before `after` (the minute it started in, or a repeated
-/// hour's earlier pass).
-fn next_general(cron: &str, tz: &Tz, after: DateTime<Utc>) -> Result<DateTime<Utc>, CronError> {
-    let parsed = Cron::from_str(cron).map_err(|e| CronError::InvalidCrontab(e.to_string()))?;
-    let mut start = base_minute(tz, after);
-    for _ in 0..=240 {
-        let next = parsed
-            .find_next_occurrence(&start, true)
-            .map_err(|_| CronError::NoOccurrence)?;
-        let next_utc = next.with_timezone(&Utc);
-        if next_utc > after {
-            return Ok(next_utc);
-        }
-        start += Duration::minutes(1);
-    }
-    Err(CronError::NoOccurrence)
-}
-
-/// `after`'s local instant at second 0. Cron fires at second 0, so an inclusive search from
-/// here never skips a firing between `after` and the next whole minute.
-fn base_minute(tz: &Tz, after: DateTime<Utc>) -> DateTime<Tz> {
-    let local = tz.from_utc_datetime(&after.naive_utc());
-    local
-        .with_second(0)
-        .and_then(|d| d.with_nanosecond(0))
-        .unwrap_or(local)
-}
-
-fn hourly(tz: &Tz, after: DateTime<Utc>, minute: u32) -> Result<DateTime<Utc>, CronError> {
-    // Walk the 180 UTC minutes after `after`, jumping straight to the next one whose local
-    // minute is M instead of examining each minute.
-    let window_start = DateTime::from_timestamp(after.timestamp().div_euclid(60) * 60 + 60, 0)
+/// Walk the UTC minute grid in real time, matching the local clock against the cron fields.
+/// Repeated autumn local hours match twice (both passes); spring gap times never appear.
+fn periodic_next(cron: &Cron, tz: &Tz, after: DateTime<Utc>) -> Result<DateTime<Utc>, CronError> {
+    let p = &cron.pattern;
+    let mut candidate = DateTime::from_timestamp(after.timestamp().div_euclid(60) * 60 + 60, 0)
         .ok_or(CronError::NoOccurrence)?;
-    let limit = window_start + Duration::minutes(180);
-    let mut candidate = window_start;
-    while candidate <= limit {
+    let mut dates_left = SEARCH_DAYS;
+    loop {
         let local = tz.from_utc_datetime(&candidate.naive_utc());
-        if local.minute() != minute {
-            let delta = (i64::from(minute) - i64::from(local.minute())).rem_euclid(60);
-            candidate += Duration::minutes(delta);
+        if !date_matches(cron, local.date_naive())? {
+            if dates_left == 0 {
+                return Err(CronError::NoOccurrence);
+            }
+            dates_left -= 1;
+            let next_date = local.date_naive() + Duration::days(1);
+            let midnight = next_date
+                .and_hms_opt(0, 0, 0)
+                .ok_or(CronError::NoOccurrence)?;
+            let start = resolve_local(tz, midnight)?;
+            candidate = if start > candidate {
+                start
+            } else {
+                candidate + Duration::minutes(1)
+            };
             continue;
         }
-        if candidate > after {
+        if cron_field(p.second_match(local.second()))?
+            && cron_field(p.minute_match(local.minute()))?
+            && cron_field(p.hour_match(local.hour()))?
+        {
             return Ok(candidate);
         }
-        candidate += Duration::minutes(60);
+        let mut delta = 1u32;
+        while delta <= 60 && !cron_field(p.minute_match((local.minute() + delta) % 60))? {
+            delta += 1;
+        }
+        if delta > 60 {
+            return Err(CronError::NoOccurrence);
+        }
+        candidate += Duration::minutes(i64::from(delta));
     }
-    Err(CronError::NoOccurrence)
 }
 
-/// One run per matching local date: earliest pass of a repeated time, first valid local time
-/// after a gap. The result is the next such run strictly after `after`, so a time that already
-/// ran today moves to the next matching date.
-fn fixed_next(
-    minute: u32,
-    hour: u32,
-    dow: Option<u8>,
-    tz: &Tz,
-    after: DateTime<Utc>,
-) -> Result<DateTime<Utc>, CronError> {
-    let first_date = tz.from_utc_datetime(&after.naive_utc()).date_naive();
-    for offset in 0..=8i64 {
-        let date = first_date + Duration::days(offset);
-        if let Some(d) = dow {
-            if date.weekday().num_days_from_sunday() as u8 != d {
-                continue;
-            }
-        }
-        let Some(naive) = date.and_hms_opt(hour, minute, 0) else {
-            return Err(CronError::NoOccurrence);
-        };
-        let instant = resolve_local(tz, naive)?;
-        if instant > after {
-            return Ok(instant);
-        }
-    }
-    Err(CronError::NoOccurrence)
-}
+/// Twelve years covers every five-field calendar date, including 29 February across a skipped
+/// century leap year.
+const SEARCH_DAYS: i64 = 366 * 12;
 
 fn resolve_local(tz: &Tz, naive: chrono::NaiveDateTime) -> Result<DateTime<Utc>, CronError> {
     match tz.from_local_datetime(&naive) {
@@ -390,6 +431,260 @@ mod tests {
                             );
                         }
                     }
+                }
+            }
+        }
+    }
+
+    fn parsed(cron: &str) -> Cron {
+        Cron::from_str(cron).unwrap()
+    }
+
+    fn is_fixed_times(cron: &Cron) -> bool {
+        let p = &cron.pattern;
+        p.minutes.step == 1
+            && !p.minutes.from_wildcard
+            && p.hours.step == 1
+            && !p.hours.from_wildcard
+    }
+
+    fn minute_values(cron: &Cron) -> Vec<u32> {
+        (0..60)
+            .filter(|m| cron.pattern.minute_match(*m).unwrap())
+            .collect()
+    }
+
+    fn hour_values(cron: &Cron) -> Vec<u32> {
+        (0..24)
+            .filter(|h| cron.pattern.hour_match(*h).unwrap())
+            .collect()
+    }
+
+    fn date_matches(cron: &Cron, date: chrono::NaiveDate) -> bool {
+        let p = &cron.pattern;
+        p.year_match(date.year()).unwrap()
+            && p.month_match(date.month()).unwrap()
+            && p.day_match(date.year(), date.month(), date.day()).unwrap()
+    }
+
+    fn fixed_reference_set(
+        cron: &Cron,
+        tz: &Tz,
+        from: DateTime<Utc>,
+        until: DateTime<Utc>,
+    ) -> std::collections::BTreeSet<DateTime<Utc>> {
+        let minutes = minute_values(cron);
+        let hours = hour_values(cron);
+        let first = tz.from_utc_datetime(&from.naive_utc()).date_naive() - Duration::days(2);
+        let last = tz.from_utc_datetime(&until.naive_utc()).date_naive() + Duration::days(2);
+        let mut set = std::collections::BTreeSet::new();
+        let mut date = first;
+        while date <= last {
+            if date_matches(cron, date) {
+                for &hour in &hours {
+                    for &minute in &minutes {
+                        let naive = date.and_hms_opt(hour, minute, 0).unwrap();
+                        set.insert(resolve_local(tz, naive).unwrap());
+                    }
+                }
+            }
+            date += Duration::days(1);
+        }
+        set
+    }
+
+    fn reference_runs(
+        cron: &str,
+        zone: &str,
+        from: DateTime<Utc>,
+        until: DateTime<Utc>,
+    ) -> Vec<DateTime<Utc>> {
+        let c = parsed(cron);
+        let tz: Tz = zone.parse().unwrap();
+        let fixed = if is_fixed_times(&c) {
+            Some(fixed_reference_set(&c, &tz, from, until))
+        } else {
+            None
+        };
+        let mut t = DateTime::from_timestamp(from.timestamp().div_euclid(60) * 60 + 60, 0).unwrap();
+        let mut out = Vec::new();
+        while t < until {
+            let fires = match &fixed {
+                Some(set) => set.contains(&t),
+                None => {
+                    let local = tz.from_utc_datetime(&t.naive_utc());
+                    let p = &c.pattern;
+                    p.year_match(local.year()).unwrap()
+                        && p.month_match(local.month()).unwrap()
+                        && p.day_match(local.year(), local.month(), local.day())
+                            .unwrap()
+                        && p.hour_match(local.hour()).unwrap()
+                        && p.minute_match(local.minute()).unwrap()
+                        && p.second_match(0).unwrap()
+                }
+            };
+            if fires {
+                out.push(t);
+            }
+            t += Duration::minutes(1);
+        }
+        out
+    }
+
+    fn transitions_in_2027(zone: &str) -> Vec<DateTime<Utc>> {
+        let tz: Tz = zone.parse().unwrap();
+        let start = utc("2027-01-01T00:00:00Z");
+        let end = utc("2028-01-01T00:00:00Z");
+        let mut prev = tz.offset_from_utc_datetime(&start.naive_utc());
+        let mut t = start;
+        let mut transitions = Vec::new();
+        while t < end {
+            let off = tz.offset_from_utc_datetime(&t.naive_utc());
+            if off != prev {
+                transitions.push(t);
+            }
+            prev = off;
+            t += Duration::hours(1);
+        }
+        transitions
+    }
+
+    #[test]
+    fn monthly_preset_runs_once_on_the_spring_day() {
+        let runs = runs_between(
+            "30 1 28 * *",
+            "Europe/Berlin",
+            utc("2027-03-27T12:00:00Z"),
+            utc("2027-03-29T12:00:00Z"),
+        );
+        assert_eq!(runs, vec![utc("2027-03-28T00:30:00Z")]);
+    }
+
+    #[test]
+    fn day_ranges_and_the_daily_alias_run_once_on_the_spring_day() {
+        let berlin = runs_between(
+            "30 1 * * 0-6",
+            "Europe/Berlin",
+            utc("2027-03-27T12:00:00Z"),
+            utc("2027-03-28T12:00:00Z"),
+        );
+        assert_eq!(berlin, vec![utc("2027-03-28T00:30:00Z")]);
+        let london = runs_between(
+            "@daily",
+            "Europe/London",
+            utc("2027-03-27T12:00:00Z"),
+            utc("2027-03-29T12:00:00Z"),
+        );
+        assert_eq!(
+            london,
+            vec![utc("2027-03-28T00:00:00Z"), utc("2027-03-28T23:00:00Z")]
+        );
+    }
+
+    #[test]
+    fn lists_do_not_skip_the_gap_time() {
+        let both_in_gap = runs_between(
+            "0,30 2 * * *",
+            "Europe/Berlin",
+            utc("2027-03-27T22:59:59Z"),
+            utc("2027-03-28T20:00:00Z"),
+        );
+        assert_eq!(both_in_gap, vec![utc("2027-03-28T01:00:00Z")]);
+        let one_in_gap = runs_between(
+            "30 2,14 * * *",
+            "Europe/Berlin",
+            utc("2027-03-27T22:59:59Z"),
+            utc("2027-03-28T20:00:00Z"),
+        );
+        assert_eq!(
+            one_in_gap,
+            vec![utc("2027-03-28T01:00:00Z"), utc("2027-03-28T12:30:00Z")]
+        );
+    }
+
+    #[test]
+    fn periodic_forms_run_in_real_time_through_the_repeated_hour() {
+        // Berlin 2027-10-31 is 25 real hours, from 00:00 CEST to 00:00 CET.
+        let from = utc("2027-10-30T21:59:59Z");
+        let until = utc("2027-10-31T23:00:00Z");
+        for (cron, runs, max_gap) in [
+            ("*/5 * * * *", 300, 5),
+            ("*/15 * * * *", 100, 15),
+            ("0,30 * * * *", 50, 30),
+            ("0 * * * 0-6", 25, 60),
+        ] {
+            let got = runs_between(cron, "Europe/Berlin", from, until);
+            assert_eq!(got.len(), runs, "{cron}: {got:?}");
+            for w in got.windows(2) {
+                let gap = (w[1] - w[0]).num_minutes();
+                assert!(gap <= max_gap, "{cron}: {gap}m hole at {}", w[0]);
+            }
+        }
+    }
+
+    #[test]
+    fn editor_forms_match_a_minute_by_minute_reference_across_change_days() {
+        let zones = [
+            "Europe/London",
+            "Europe/Berlin",
+            "America/New_York",
+            "America/Havana",
+            "Africa/Cairo",
+        ];
+        let forms = [
+            "*/1 * * * *",
+            "*/5 * * * *",
+            "*/15 * * * *",
+            "*/30 * * * *",
+            "0 * * * *",
+            "15 * * * *",
+            "15 */2 * * *",
+            "30 2 * * *",
+            "30 1 * * *",
+            "0 0 * * *",
+            "30 2 * * 0",
+            "30 2 * * 1",
+            "30 1 28 * *",
+            "30 2 15 * *",
+            "30 1 * * 0-6",
+            "30 2 * * 1-7",
+            "@daily",
+            "@hourly",
+            "30 2 * * SUN",
+            "30 2 * * 0,6",
+            "30 2 */1 * *",
+            "30 2 1-31 * *",
+            "0,30 2 * * *",
+            "30 2,14 * * *",
+            "30 1-3 * * *",
+            "0,30 * * * *",
+            "0 * * * 0-6",
+            "0 */2 * * *",
+            "0 3 * * 0-6",
+        ];
+        let ordinary_from = utc("2027-06-27T18:00:00Z");
+        let ordinary_until = utc("2027-06-28T18:00:00Z");
+        for zone in zones {
+            let transitions = transitions_in_2027(zone);
+            assert_eq!(transitions.len(), 2, "{zone}: {transitions:?}");
+            let windows = [
+                (
+                    "spring",
+                    transitions[0] - Duration::hours(24),
+                    transitions[0] + Duration::hours(24),
+                ),
+                (
+                    "autumn",
+                    transitions[1] - Duration::hours(24),
+                    transitions[1] + Duration::hours(24),
+                ),
+                ("ordinary", ordinary_from, ordinary_until),
+            ];
+            for (label, from, until) in windows {
+                for form in forms {
+                    let got = runs_between(form, zone, from, until);
+                    let want = reference_runs(form, zone, from, until);
+                    assert_eq!(got, want, "{form} {zone} {label}");
                 }
             }
         }
