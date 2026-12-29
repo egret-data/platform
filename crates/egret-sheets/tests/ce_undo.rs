@@ -689,6 +689,24 @@ async fn an_undo_keeps_what_another_person_pasted_over_my_cell() {
 }
 
 #[tokio::test]
+async fn an_undo_with_nothing_left_to_apply_answers_the_sheet_size() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    me.ok(1, json!([put(1200, 30, "far")])).await;
+    let mine = me.ok(2, json!([put(0, 0, "mine")])).await;
+    lan.ok(3, json!([put(0, 0, "lan")])).await;
+
+    let v = me.undo(&mine).await;
+    assert_eq!(dropped(&v), [by_other(1)], "{v}");
+    assert_eq!(
+        (v["rows"].as_u64(), v["cols"].as_u64()),
+        (Some(1201), Some(31)),
+        "{v}"
+    );
+}
+
+#[tokio::test]
 async fn an_undo_follows_my_cell_that_another_person_cut() {
     let b = Bench::new().await;
     let me = b.writer();
