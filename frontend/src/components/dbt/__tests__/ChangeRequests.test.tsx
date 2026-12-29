@@ -90,17 +90,17 @@ describe("Changes page", () => {
     expect(server.calls.some((c) => c.path.endsWith("/change-requests") && c.query.get("mine") === "true")).toBe(true);
     await userEvent.type(screen.getByLabelText("Branch"), "no/such");
     await userEvent.tab();
-    expect(await screen.findByText("No change request matches these filters")).toBeTruthy();
+    expect(await screen.findByText("No pull request matches these filters")).toBeTruthy();
   });
 
-  it("says why when the user may not read change requests (guard: dbt:cr:read)", async () => {
+  it("says why when the user may not read pull requests (guard: dbt:cr:read)", async () => {
     setup("changes", ["dbt:read"]);
     expect(await screen.findByText(/dbt:cr:read/, undefined, LONG)).toBeTruthy();
     expect(screen.queryByText("Add orders_daily model")).toBeNull();
   });
 });
 
-describe("Change request page", () => {
+describe("Pull request page", () => {
   it("shows the overview with its timeline, the CI schema and a link to the host", async () => {
     setup("changes/p1/12");
     expect(await screen.findByText("#12 Add orders_daily model", undefined, LONG)).toBeTruthy();
@@ -314,14 +314,14 @@ describe("Change request page", () => {
   it("closes an open request after a confirmation, and reopens it", async () => {
     setup("changes/p1/12");
     await userEvent.click(await screen.findByRole("button", { name: "Close" }, LONG));
-    await userEvent.click(await screen.findByRole("button", { name: "Close change request" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Close pull request" }));
     expect(await screen.findByRole("button", { name: "Reopen" })).toBeTruthy();
     expect(server.changeRequests.find((c) => c.number === 12)!.status).toBe("closed");
   });
 
   it("answers a missing request in a sentence", async () => {
     setup("changes/p1/99");
-    expect(await screen.findByText("This change request does not exist.", undefined, LONG)).toBeTruthy();
+    expect(await screen.findByText("This pull request does not exist.", undefined, LONG)).toBeTruthy();
   });
 });
 
@@ -431,7 +431,7 @@ describe("Git connection tab", () => {
   });
 });
 
-describe("Create change request dialog", () => {
+describe("Open a pull request dialog", () => {
   function renderDialog(canPush: boolean) {
     server = new FakeDbtServer({ permissions: ALL });
     server.seedChangeRequests();
@@ -450,11 +450,11 @@ describe("Create change request dialog", () => {
     const onCreated = renderDialog(true);
     (server as unknown as { branch: string }).branch = "feature/new-thing";
     await userEvent.type(screen.getByLabelText("Title"), "New thing");
-    await userEvent.click(screen.getByRole("button", { name: "Create change request" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create pull request" }));
     expect(await screen.findByText(/not on the remote repository yet/, undefined, LONG)).toBeTruthy();
     const push = await screen.findByRole("button", { name: "Push branch and create" });
     // One primary action at a time: the plain Create button is gone while Push is offered.
-    expect(screen.queryByRole("button", { name: "Create change request" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Create pull request" })).toBeNull();
     await userEvent.click(push);
     await waitFor(() => expect(onCreated).toHaveBeenCalled());
     expect(server.calls.some((c) => c.path.endsWith("/session/git/push"))).toBe(true);
@@ -463,7 +463,7 @@ describe("Create change request dialog", () => {
   it("without a Studio session it points at the Git panel instead of a Push button", async () => {
     renderDialog(false);
     await userEvent.type(screen.getByLabelText("Title"), "New thing");
-    await userEvent.click(screen.getByRole("button", { name: "Create change request" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create pull request" }));
     expect(await screen.findByText(/Push it from the Studio's Git panel/, undefined, LONG)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Push branch and create" })).toBeNull();
   });
@@ -473,7 +473,7 @@ describe("Create change request dialog", () => {
     server.remoteBranches.add("feature/new-thing");
     server.changeRequests[0].head_branch = "feature/new-thing";
     await userEvent.type(screen.getByLabelText("Title"), "New thing");
-    await userEvent.click(screen.getByRole("button", { name: "Create change request" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create pull request" }));
     const alert = await screen.findByRole("alert", undefined, LONG);
     expect(alert.textContent).not.toContain("change_request_exists");
     expect(alert.textContent?.length).toBeGreaterThan(20);

@@ -36,7 +36,7 @@ export function ImpactPanel({ ws, projectId, n }: { ws: string; projectId: strin
   const d = q.data?.status === 200 ? q.data.data : undefined;
   if (q.isError || !d) {
     const kind = dbtErrorKind(q.error);
-    if (kind === "forbidden") return <Forbidden level="section" reason="You need the dbt:cr:read permission to see the impact of a change request." />;
+    if (kind === "forbidden") return <Forbidden level="section" reason="You need the dbt:cr:read permission to see the impact of a pull request." />;
     if (kind === "plan_not_ready") {
       return (
         <p className="text-sm text-muted-foreground" data-testid="impact-not-ready">

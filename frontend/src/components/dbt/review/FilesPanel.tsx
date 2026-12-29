@@ -126,7 +126,7 @@ export function FilesPanel({ ws, projectId, n, hostUrl }: { ws: string; projectI
   if (q.isLoading) return <ListSkeleton rows={5} cols={2} />;
   const data = q.data?.status === 200 ? q.data.data : undefined;
   if (q.isError || !data) {
-    if (dbtErrorKind(q.error) === "forbidden") return <Forbidden level="section" reason="You need the dbt:cr:read permission to see the files of a change request." />;
+    if (dbtErrorKind(q.error) === "forbidden") return <Forbidden level="section" reason="You need the dbt:cr:read permission to see the files of a pull request." />;
     return (
       <Alert variant="destructive">
         <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
@@ -138,7 +138,7 @@ export function FilesPanel({ ws, projectId, n, hostUrl }: { ws: string; projectI
       </Alert>
     );
   }
-  if (data.files.length === 0) return <p className="text-sm text-muted-foreground" data-testid="files-empty">This change request has no file changes yet.</p>;
+  if (data.files.length === 0) return <p className="text-sm text-muted-foreground" data-testid="files-empty">This pull request has no file changes yet.</p>;
   const adds = data.files.reduce((a, f) => a + f.additions, 0);
   const dels = data.files.reduce((a, f) => a + f.deletions, 0);
   return (
