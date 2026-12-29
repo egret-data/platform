@@ -73,7 +73,7 @@ function mount(zoom: number | undefined) {
   const onColumnWidth = vi.fn();
   const source = new ServerWindowSource({ ws: WS, workbookId: WORKBOOK, tab: TAB });
   render(<SheetGrid source={source} columns={view} frozen={0} sort={[]} filters={[]} mode="light" zoom={zoom} onColumnWidth={onColumnWidth} onColumnMove={() => {}} onHeaderMenu={() => {}} onLoadError={() => {}} />);
-  return { onColumnWidth };
+  return { onColumnWidth, source };
 }
 
 describe("SheetGrid (data tab) at a zoom", () => {
@@ -116,6 +116,19 @@ describe("SheetGrid (data tab) at a zoom", () => {
     act(() => captured.props!.onColumnResizeEnd(column, 100, 0));
     expect(onColumnWidth).not.toHaveBeenCalled();
     expect([captured.props!.minColumnWidth, captured.props!.maxColumnWidth]).toEqual([100, 1000]);
+  });
+
+  it("a double-click fits the column to its data, not to the width Glide measured", async () => {
+    const { onColumnWidth, source } = mount(1);
+    await vi.waitFor(() => expect(source.peek(0, 0)).toBeDefined());
+    const column = { id: view[0]!.id };
+    act(() => captured.props!.onColumnResizeStart(column, 120, 0));
+    act(() => captured.props!.onColumnResizeEnd(column, 120, 0));
+    act(() => captured.props!.onColumnResize(column, 420, 0));
+    expect(onColumnWidth).toHaveBeenCalledTimes(1);
+    const width = onColumnWidth.mock.calls[0]![1] as number;
+    expect(width).toBeGreaterThanOrEqual(80);
+    expect(width).toBeLessThan(200);
   });
 
   it("draws the header on a canvas scaled by the zoom, at the header's own place", () => {

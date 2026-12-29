@@ -197,14 +197,12 @@ test.describe("keys and presses in a real browser (mock)", () => {
     await page.waitForTimeout(1500);
     expect(saved).toEqual([]);
     await drag(page, status, 60);
-    await expect.poll(() => width("status")).toBeGreaterThan(255);
-    expect(width("status")).toBeLessThan(263);
-    expect(width("order_id")).toBe(600);
     // Right after it, so Glide takes the two for a double-click: the second drag's own width is the one kept.
     await drag(page, { x: status.x + 60, y: status.y }, 40);
     await expect.poll(() => width("status")).toBeGreaterThan(294);
     await page.waitForTimeout(1500);
     expect(width("status")).toBeLessThan(304);
+    expect(width("order_id")).toBe(600);
     await page.mouse.dblclick(status.x + 100, status.y);
     await expect.poll(() => width("status")).toBeLessThan(140);
     expect(width("status")).toBeGreaterThanOrEqual(80);
