@@ -18,6 +18,23 @@ use egret_dbt_api::{DbtAlertIncident, DbtAlertMeasure, DbtAlertPort, DbtAlertPor
 use egret_metastore::Db;
 use uuid::Uuid;
 
+/// A run needs an owner who is still a member of the schedule's workspace.
+async fn owners_join_the_workspace(pool: &sqlx::PgPool, schedule: uuid::Uuid) {
+    sqlx::query(
+        "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, scope_id) \
+         SELECT 'user', o.user_id, r.id, 'workspace', s.workspace_id \
+           FROM automation.schedule_owners o \
+           JOIN automation.schedules s ON s.id = o.schedule_id \
+           JOIN roles r ON r.scope = 'workspace' AND r.name = 'ws_viewer' \
+          WHERE o.schedule_id = $1 \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(schedule)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 struct NeverEngine;
 #[async_trait::async_trait]
 impl QueryRunner for NeverEngine {
@@ -193,6 +210,7 @@ async fn setup(pool: sqlx::PgPool, open: usize, send_resolved: bool, grace_s: i3
         .execute(&db.pool)
         .await
         .unwrap();
+    owners_join_the_workspace(&db.pool, schedule).await;
     sqlx::query(
         "INSERT INTO automation.schedule_recipients (schedule_id, kind, config) \
          VALUES ($1,'webhook',$2)",
@@ -524,10 +542,7 @@ async fn a_deactivated_owner_gets_an_error_and_nothing_is_sent(pool: sqlx::PgPoo
     let l = log(&fx).await;
     assert_eq!(l.len(), 1);
     assert_eq!(l[0].0, "error");
-    assert_eq!(
-        l[0].2.as_deref(),
-        Some("owner can no longer read this project")
-    );
+    assert_eq!(l[0].2.as_deref(), Some("schedule has no owner to run as"));
     assert_eq!(*fx.dbt.measured.lock().unwrap(), 0, "nothing was measured");
     assert!(fx.hooks.lock().unwrap().is_empty(), "nothing was sent");
 }
@@ -582,7 +597,12 @@ async fn with_the_real_policy_engine_an_owner_who_loses_the_grant_or_the_account
                 .expect("build CedarPdp"),
         )
     };
-    // With the grant: the alert fires.
+    // With the grant: the alert fires. It replaces the membership `setup` gave the owner.
+    sqlx::query("DELETE FROM access_grants WHERE principal_id = $1")
+        .bind(owner)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
     grant().await;
     fx.runner.pdp = pdp(fx.db.clone()).await;
     tick(&fx).await;

@@ -267,6 +267,17 @@ async fn workspace(r: &AutomationRunner, port: u16, alerts: usize, minutes_ago: 
             .execute(pool)
             .await
             .unwrap();
+        // A run needs an owner who is still a member of the workspace.
+        sqlx::query(
+            "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, scope_id) \
+             SELECT 'user', $1, id, 'workspace', $2 FROM roles \
+              WHERE scope = 'workspace' AND name = 'ws_viewer' ON CONFLICT DO NOTHING",
+        )
+        .bind(user)
+        .bind(ws)
+        .execute(pool)
+        .await
+        .unwrap();
         sqlx::query(
             "INSERT INTO automation.schedule_recipients (schedule_id, kind, config) \
              VALUES ($1,'email',$2)",

@@ -205,6 +205,8 @@ async fn live() -> Result<Live, String> {
     };
 
     let (ws, owner) = common::seed_workspace(&db).await;
+    // `egret.sql` runs for a member of the workspace.
+    common::grant(&db, ws, owner, &[]).await;
     let (other_ws, _other_owner) = common::seed_workspace(&db).await;
 
     let database_id = register_starrocks(&db, ws, owner, &host, port).await;

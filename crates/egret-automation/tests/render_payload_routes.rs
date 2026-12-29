@@ -161,6 +161,18 @@ async fn setup(pool: sqlx::PgPool) -> Fx {
     .await
     .unwrap();
 
+    // The token's owner must still be a member of the workspace.
+    sqlx::query(
+        "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, scope_id) \
+         SELECT 'user', $1, id, 'workspace', $2 FROM roles \
+          WHERE scope = 'workspace' AND name = 'ws_viewer'",
+    )
+    .bind(owner)
+    .bind(ws)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
     // Never actually dialed — execution goes through `FakeEngine`, not a real
     // connector — but `compile_chart_sql` still needs a real `query.databases`
     // row (engine + dataset source) to compile the chart's spec to SQL text.
