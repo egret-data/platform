@@ -232,7 +232,7 @@ Later tasks add their own tables, so that no table exists before something write
   no longer offered in the picker and keeps its issues. Deleting one leaves its issues without a milestone.
 - **Labels** belong to the workspace, up to 200, at most 20 per issue. An unknown name typed in the picker is created. No name is reserved: sync
   needs no `epic` label any more. Colour is one of eight names mapped to theme tokens.
-- **Assignees:** up to 10 [M]. Only people who can read plans.
+- **Assignees:** up to 10 [M]. Only people who can read plans can be added. Someone already assigned who lost that right stays, and does not stop others from being added.
 - **Closing a parent does nothing to its sub-issues.** They stay open, the parent shows "1 of 3", and they can still be worked on, moved or closed.
   Closing the last sub-issue does not close the parent. Reopening a sub-issue does not reopen the parent. New sub-issues may be added to a closed parent.
 - **Delete** is soft and is in the "…" menu of the issue page. It frees the sub-issues: they become top issues, with an event on each. Links, branches
@@ -265,13 +265,15 @@ Later tasks add their own tables, so that no table exists before something write
 | The issue is already closed | Nothing; its reason stays |
 | Another linked pull request is still open | Closed all the same, as on GitHub. The other one stays linked |
 | Merged into another branch | Nothing |
-| Egret first hears of the pull request when it is already merged | Same as the first row |
+| Egret first hears of the pull request through the message of its merge (`pull_request`, action `closed`, merged) | Same as the first row |
+| Egret first hears of an already merged pull request in any other way: its text is edited, a review comes in, the repository was connected later | **Nothing is linked and nothing is closed.** Its text is old, and its author may edit it without being allowed to merge |
 | The same message arrives again, or an older one arrives late | Nothing: the stored state does not change |
 | A person reopens the issue afterwards | It stays open. Only a new merge closes it |
 | The pull request is linked after it was merged | Nothing. A person closes the issue |
 | The merged change is reverted later | Nothing. The issue stays closed |
 
-An issue is closed by a merge under the name of the person who merged in Egret, or without a name when the merge happened on GitHub.
+An issue is closed by a merge under the name of the person who merged in Egret, or without a name when the merge happened on GitHub. Only the merge route of Egret passes a name:
+someone who opened or edited the pull request in Egret is never shown as the one who closed the issue.
 Then the text is "Closed as completed in #50".
 
 Unlike GitHub's newest behaviour [D], a link never moves the status to In progress or In review. The owner decided this on 2026-12-29.
@@ -337,12 +339,13 @@ Every link means "merging closes this issue". A pair may have several sources; i
 description as checked and disabled, with "Linked by the description. Edit it to remove the link." The mock lets one untick it; GitHub does not [D], and neither do we.
 
 - **Keywords** [D]: `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`, any case, optionally followed by a colon, then the key: `Closes EG-9`.
-  Each key needs its own word: `Closes EG-9, EG-10` links only EG-9. Text in code and in HTML comments is ignored. Commit messages are not read.
+  Each key needs its own word: `Closes EG-9, EG-10` links only EG-9. Text in code (backticks, fences, `<code>`, `<pre>`) and in HTML comments is ignored; a comment or block that is never closed runs to the end, so an invisible keyword does nothing. Commit messages are not read.
 - As on GitHub [D], keywords count only while the base is the default branch. A person may link a pull request with any base; it closes the issue only if it is
   merged into the default branch.
 - The description is read again whenever it or the base changes, until the pull request is merged. After that its links are history.
 - **From a branch:** a pull request seen for the first time whose head branch was made for an issue (7.2) in the same dbt project is linked to it, as on GitHub [D]. The branch *name* is
-  never interpreted: a branch called `9-anything` made elsewhere links nothing.
+  never interpreted: a branch called `9-anything` made elsewhere links nothing. **Only the first pull request counts:** the row in `plan_branches` is deleted when it is linked, so a name used again
+  later never links, or closes, the issue a second time.
 - Up to 10 issues per pull request and 10 pull requests per issue [D]. A person gets an error; from text the first ten count.
 - An issue may be linked to pull requests of any dbt project of its workspace.
 - Text finds only issues of the workspace the dbt project belongs to. Anything else is ignored without a message, so text cannot test whether an issue exists.
@@ -387,6 +390,8 @@ Assigning, the status and the milestone do not change.
 | Detail | Needs | Otherwise |
 |---|---|---|
 | Linked pull requests on an issue | `dbt:cr:read` | `null` and a count: "2 linked pull requests" |
+| Timeline events that name a pull request: `pull_request_linked`, `pull_request_unlinked`, and `closed` by a merge | `dbt:cr:read` | The two link events are left out. `closed` stays, without number and dbt project: "Closed as completed by a pull request" |
+| Branches of an issue (name, dbt project, git command, Studio link) and `branch_created` | `dbt:cr:read` | `branches` is empty and the event is left out |
 | Delivery stage | `dbt:environment:read` | Left out |
 | Linked issues on a pull request | `dbt:plan:read` | The block and its timeline events are left out |
 
@@ -520,7 +525,7 @@ part of the title, or be the key (`EG-9`, any case). `"two words"` is one value.
 - The pull request list (26) takes `is:open`, `is:closed` (includes merged), `is:merged`, `is:draft`, `author:`, `review:required|approved|changes-requested`, `project:` (name of a dbt project), `head:` (branch) and words. A
   number such as `#50` finds that pull request.
 
-The box has a small tokenizer in the browser for the menus; it only splits and joins terms. Both sides run the same list of examples, `crates/egret-dbt/tests/fixtures/plan_search.json`.
+The box has a small tokenizer in the browser for the menus; it only splits and joins terms. Both sides run the same list of examples, `crates/egret-dbt/tests/fixtures/plan_search.json`, which is part of the contract (T1).
 
 ### 9.4 Errors
 
@@ -694,6 +699,8 @@ Goals on the test data (10,000 issues, 5,000 pull requests, 500 releases), serve
 - A page uses a fixed number of queries whatever the number of issues. A test counts them.
 - The board refreshes every 30 seconds while visible and when the window gets the focus. No live connection.
 - The lock of the tree is held for one short transaction, without any call to a host.
+- The limits of 200 labels and 200 milestones are counted under the lock of the row in `plan_workspaces`, the limit of 2,000 comments under the lock of the issue, so two writers cannot pass them.
+- One pull request that cannot be written does not stop the sync of the others: `reconcile_project` logs it, goes on, and marks the dbt project stale at the end. Today it stops at the first error [C, `cr_api.rs`].
 
 ---
 
@@ -703,8 +710,9 @@ Goals on the test data (10,000 issues, 5,000 pull requests, 500 releases), serve
   issue makes no request to another site. `EG-9` becomes a link to an issue; `#9` stays text.
 - Titles, labels, milestones and branch names are text everywhere. Control and bidirectional override characters are refused in them.
 - **Workspaces.** Every query has `workspace_id`, and composite keys stop rows across workspaces, links to pull requests included. A test calls every endpoint with ids of another workspace and compares with an unknown id.
-- **Text from the Git host can close issues of the workspace**, when the pull request is merged into the default branch. Whoever can merge there can do that; it is visible in
-  the timeline and undone with Reopen. It can do nothing else. Pull requests from forks are never read [C, `webhook.rs`].
+- **Text from the Git host can close issues of the workspace**, when the pull request is merged into the default branch. It takes a merge that Egret sees happen: a pull request that was merged
+  before Egret knew it closes nothing, whatever is written into it later (section 5). So it takes someone who can merge there. The text is what the host shows when Egret reads the merge; if the
+  message of a merge was lost, that is up to five minutes later, and an edit by the author in between counts. Accepted: a closed issue is visible in the timeline and undone with Reopen. It can do nothing else. Pull requests from forks are never read [C, `webhook.rs`].
 - **A repository connected in two workspaces:** `Closes EG-9` means EG-9 in each of them. This is written in the docs.
 - **Branches:** the name is checked against Git's rules and sent as a value in the request body. The branch starts at the default branch. The call uses the existing egress guard and token.
 - **Release contents:** no new network path. It reuses the clone with its host check and credential.
