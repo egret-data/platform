@@ -47,12 +47,15 @@ pub enum Step {
         to: String,
         dst: CellAddr,
     },
-    /// Cells changed; `what` is `text` or `style` when only one of the two did.
+    /// Cells changed; `what` is `text` or `style` when only one of the two did. `cleared` says the
+    /// op left those cells empty (a clear, or typing nothing), never a value.
     Cells {
         tab: String,
         ranges: Vec<CellRange>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         what: Option<CellChange>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cleared: bool,
     },
     /// Areas were merged; `removed` were unmerged or replaced by the same op.
     Merged {
@@ -91,6 +94,9 @@ pub enum Step {
         /// The pivot group key a `pivot_toggle` changed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
+        /// The new size of a table an `object_resize` changed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<crate::dto::TableSize>,
     },
     Rule {
         tab: String,
@@ -261,6 +267,8 @@ pub struct OpChange {
     /// Cells whose formula text changed by a line or move op (already in final places).
     pub rewrote: BTreeMap<String, BTreeSet<(u32, u32)>>,
     pub what: CellWhat,
+    /// The op left every cell it wrote empty.
+    pub cleared: bool,
     /// Steps that come after the op's `Cells` step (objects, rules, bands, links, renames).
     pub tail: Vec<Step>,
 }
@@ -348,6 +356,7 @@ fn push_change(out: &mut Vec<Step>, change: &OpChange) {
             tab: tab.clone(),
             ranges: rectangles(cells),
             what,
+            cleared: change.cleared,
         });
     }
     out.extend(change.tail.iter().cloned());
@@ -660,6 +669,7 @@ fn tab_steps(ops: &[CellOp], before: &WorkbookDoc, after: &WorkbookDoc) -> Vec<S
                     to: Some(Anchor { r: 0, c: 0 }),
                     index: None,
                     key: None,
+                    size: None,
                 });
                 let chart = take_object(&mut cur, &host, id);
                 if cur.tabs.iter().any(|t| t.key == *key) {
@@ -717,6 +727,7 @@ fn tab_steps(ops: &[CellOp], before: &WorkbookDoc, after: &WorkbookDoc) -> Vec<S
                     to: Some(*anchor),
                     index: None,
                     key: None,
+                    size: None,
                 });
                 let chart = take_object(&mut cur, &host, id);
                 if let Some(tab) = tab_for(&mut cur, to_tab) {

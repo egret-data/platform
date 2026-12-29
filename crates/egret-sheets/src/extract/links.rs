@@ -212,6 +212,62 @@ fn cut_columns(l: &mut ExtractLink, at: u32, count: u32, insert: bool) {
     l.columns.drain(i..end);
 }
 
+/// `range` after `count` rows or columns were inserted or deleted at `at`; `None` when no cell
+/// of it is left. The same rule [`lines`] applies to every link.
+pub fn range_after_lines(
+    range: &CellRange,
+    axis: Axis,
+    at: u32,
+    count: u32,
+    insert: bool,
+) -> Option<CellRange> {
+    merges::shift_range(range, axis, at, count, insert)
+}
+
+/// `link` after `count` rows or columns were inserted or deleted at `at` of its sheet; `None`
+/// when no cell of its block is left. The same rule [`lines`] applies to every link.
+pub fn follow_lines(
+    link: &ExtractLink,
+    axis: Axis,
+    at: u32,
+    count: u32,
+    insert: bool,
+) -> Option<ExtractLink> {
+    let range = merges::shift_range(&link.range, axis, at, count, insert)?;
+    let mut next = link.clone();
+    if axis == Axis::Cols {
+        cut_columns(&mut next, at, count, insert);
+    }
+    next.range = range;
+    Some(next)
+}
+
+/// `link` on `link_tab` after its block was cut from `src` of sheet `from` and pasted at `dst` of
+/// sheet `to`: the whole block follows; a block only partly in `src` stays where it is.
+pub fn follow_move(
+    link_tab: &str,
+    link: &ExtractLink,
+    from: &str,
+    to: &str,
+    src: CellRange,
+    dst: crate::dto::CellAddr,
+) -> (String, ExtractLink) {
+    if link_tab != from || !contains(&src, &link.range) {
+        return (link_tab.to_string(), link.clone());
+    }
+    let dr = i64::from(dst.r) - i64::from(src.r0);
+    let dc = i64::from(dst.c) - i64::from(src.c0);
+    let by = |v: u32, d: i64| (i64::from(v) + d) as u32;
+    let mut next = link.clone();
+    next.range = CellRange {
+        r0: by(next.range.r0, dr),
+        c0: by(next.range.c0, dc),
+        r1: by(next.range.r1, dr),
+        c1: by(next.range.c1, dc),
+    };
+    (to.to_string(), next)
+}
+
 /// Whether an insert would push a block over the sheet's edge.
 pub fn pushed_off(grid: &Grid, axis: Axis, over: impl Fn(u32) -> bool) -> bool {
     grid.extracts.iter().any(|l| {

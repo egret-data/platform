@@ -1340,6 +1340,7 @@ fn object_op(
                 to: Some(object_anchor(object)),
                 index: None,
                 key: None,
+                size: None,
             });
             vec![CellOp::ObjectDelete {
                 tab: Some(host),
@@ -1366,6 +1367,7 @@ fn object_op(
                 to: None,
                 index: None,
                 key: None,
+                size: None,
             });
             let mut inverse = vec![CellOp::ObjectInsert {
                 tab: Some(host.clone()),
@@ -1471,6 +1473,7 @@ fn object_op(
                     to: Some(*anchor),
                     index: None,
                     key: None,
+                    size: None,
                 });
             }
             vec![CellOp::ObjectMove {
@@ -1537,6 +1540,10 @@ fn object_op(
             )?;
             let anchor = object_anchor(&next);
             let kind = kind_of(&next);
+            let table_size = match &next {
+                SheetObject::Table { size, .. } => Some(*size),
+                _ => None,
+            };
             object_host(index, objects, &host)?[pos] = next;
             mark(applied, &host);
             if resized {
@@ -1550,6 +1557,7 @@ fn object_op(
                     to: Some(anchor),
                     index: None,
                     key: None,
+                    size: table_size,
                 });
             }
             vec![inverse]
@@ -1613,6 +1621,7 @@ fn object_op(
                     to: Some(object_anchor(&object)),
                     index: None,
                     key: None,
+                    size: None,
                 });
                 if let (
                     SheetObject::Table {
@@ -1694,6 +1703,7 @@ fn object_op(
                 to: Some(at_anchor),
                 index: None,
                 key: Some(key.clone()),
+                size: None,
             });
             vec![CellOp::PivotToggle {
                 tab: Some(host),
@@ -1725,6 +1735,7 @@ fn object_op(
                 to: Some(anchor),
                 index: Some(*to),
                 key: None,
+                size: None,
             });
             vec![CellOp::ObjectOrder {
                 tab: Some(host),
@@ -1882,6 +1893,7 @@ fn one_tab(
             set_input(grid, *r, *c, input);
             touch(applied, &key, (*r, *c));
             applied.cur.what = crate::coedit::steps::CellWhat::Text;
+            applied.cur.cleared = input.is_empty();
             if old == *input {
                 applied.cur.cells.remove(&key);
             }
@@ -1944,6 +1956,7 @@ fn one_tab(
                 }
             }
             applied.cur.what = crate::coedit::steps::CellWhat::Text;
+            applied.cur.cleared = inputs.iter().all(|row| row.iter().all(|v| v.is_empty()));
             if changed.is_empty() {
                 applied.cur.cells.remove(&key);
             } else {
@@ -1958,6 +1971,7 @@ fn one_tab(
                 ClearWhat::Formats => crate::coedit::steps::CellWhat::Style,
                 ClearWhat::All => crate::coedit::steps::CellWhat::Both,
             };
+            applied.cur.cleared = matches!(what, ClearWhat::Contents | ClearWhat::All);
             let mut inv = Vec::new();
             if matches!(what, ClearWhat::Contents | ClearWhat::All) {
                 let gone: Vec<crate::dto::ExtractLink> = grid
@@ -2127,6 +2141,7 @@ fn one_tab(
         CellOp::Merge { range, mode, .. } => {
             check_range(index, range)?;
             applied.cur.what = crate::coedit::steps::CellWhat::Text;
+            applied.cur.cleared = true;
             let new = merges::areas(range, *mode);
             if new.is_empty() {
                 return Err(invalid(index, "Select at least two cells to merge."));
@@ -2578,6 +2593,7 @@ fn shifting(
                 }
             }
             applied.cur.what = crate::coedit::steps::CellWhat::Text;
+            applied.cur.cleared = input.is_empty();
             if changed.is_empty() {
                 applied.cur.cells.remove(key);
             } else {
