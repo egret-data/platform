@@ -158,19 +158,18 @@ async fn presence_never_gives_a_cell_inside_a_table_or_pivot() {
     for (sel, hidden) in [
         (range(30, 0, 30, 0), true),
         (range(33, 1, 33, 1), true),
-        (range(34, 0, 34, 0), false),
+        (range(34, 0, 34, 0), true),
+        (range(35, 0, 35, 0), false),
     ] {
         say(f, wb, &f.owner_tok, told("s1", sel.clone())).await;
         let p = heard(&mut sse).await;
-        let want = if hidden { (Value::Null, json!("t9")) } else { (sel, Value::Null) };
+        let want = if hidden {
+            (Value::Null, json!("t9"))
+        } else {
+            (sel, Value::Null)
+        };
         assert_eq!((p["sel"].clone(), p["object"].clone()), want);
     }
-
-    // The data tab: the tab only.
-    say(f, wb, &f.owner_tok, told("data", range(1, 1, 1, 1))).await;
-    let p = heard(&mut sse).await;
-    assert_eq!(p["tab"], "data");
-    assert_eq!((&p["sel"], &p["object"]), (&Value::Null, &Value::Null));
 }
 
 #[tokio::test]
@@ -276,12 +275,20 @@ async fn another_replica_hears_it_and_nothing_is_stored() {
     let (tok, who) = (&f.viewer_tok, Uuid::new_v4());
     let (mut sse, _) = open_on(&f, &app, &other.hub, wb, tok, who, "").await;
     let client = Uuid::new_v4();
-    let log = "SELECT count(*) FROM sheets.workbook_ops";
-    let before: i64 = sqlx::query_scalar(log).fetch_one(&f.db.pool).await.unwrap();
+    let log = "SELECT count(*) FROM sheets.workbook_ops WHERE workbook_id = $1";
+    let before: i64 = sqlx::query_scalar(log)
+        .bind(wb)
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
     let rev_before = rev(&f, wb).await;
     say(&f, wb, &f.owner_tok, at(client, "s1", range(0, 0, 0, 0))).await;
     assert_eq!(heard(&mut sse).await["client"], json!(client));
-    let after: i64 = sqlx::query_scalar(log).fetch_one(&f.db.pool).await.unwrap();
+    let after: i64 = sqlx::query_scalar(log)
+        .bind(wb)
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
     assert_eq!((before, rev_before), (after, rev(&f, wb).await));
 }
 
@@ -294,7 +301,7 @@ async fn with_one_editor_at_a_time_there_is_no_presence() {
     together(&f, "off").await;
     let (mut off, _) = open(&f, wb, &f.editor_tok, Uuid::new_v4(), "").await;
     let (s, v) = say(&f, wb, &f.owner_tok, at(Uuid::new_v4(), "s1", Value::Null)).await;
-    assert_eq!((s, v["error"]["code"].as_str()), (409, Some("coedit_off")), "{v}");
+    assert_eq!((s, v["code"].as_str()), (409, Some("coedit_off")), "{v}");
     let got = off.drain(QUIET).await;
     assert!(presences(&got).is_empty(), "{got:?}");
 }

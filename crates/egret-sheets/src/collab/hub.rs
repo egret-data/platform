@@ -9,7 +9,7 @@
 //! The state carries no value, name or `lease_id` of its own making: counters, the lease row
 //! (turned into a per-receiver `EditState` by the stream) and the refresh point time.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,10 +19,14 @@ use egret_core::{Error, Result, UserId};
 use egret_metastore::Db;
 use sqlx::postgres::{PgListener, PgPoolOptions};
 use sqlx::PgConnection;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::coedit::dto::{EditsEvent, PresenceEvent};
+use crate::coedit::log;
+use crate::coedit::presence::{self, Registry};
+use crate::coedit::steps::{self, Step};
 use crate::collab::lease::{self, LeaseRow};
 use crate::store;
 
@@ -34,6 +38,8 @@ pub const THROTTLE: Duration = Duration::from_millis(100);
 pub const MAX_PER_WORKBOOK: u32 = 100;
 /// Streams of one person on one workbook on this replica (§6.3).
 pub const MAX_PER_USER: u32 = 10;
+/// Writes kept for the streams of one workbook; a reader further behind reads it again.
+const WINDOW: usize = 256;
 /// Wait before the listener tries again after a failed connection.
 const RETRY: Duration = Duration::from_millis(500);
 
@@ -127,6 +133,8 @@ pub struct DocCounters {
 /// One published state of a workbook.
 #[derive(Debug, Clone, Default)]
 pub struct LiveSnapshot {
+    /// The last writes, for the streams of a workbook that is edited together.
+    pub(crate) edits: Arc<Window>,
     /// `false` until the first read: a stream waits for it before `hello`.
     pub ready: bool,
     /// `None`: the workbook no longer exists.
@@ -173,6 +181,9 @@ struct Inner {
     stop: CancellationToken,
     books: Mutex<Books>,
     reads: AtomicU64,
+    presence: Registry,
+    presence_ttl: Duration,
+    sweeping: AtomicBool,
     listening: AtomicBool,
     started: AtomicBool,
     /// `application_name` of the listener connection, so a test can find (and end) it.
@@ -191,6 +202,103 @@ impl Default for LiveHub {
             .expect("valid lazy postgres url");
         LiveHub::new(db, 0, CancellationToken::new())
     }
+}
+
+/// One write as every stream sends it.
+#[derive(Debug, Clone)]
+pub(crate) enum Frame {
+    /// The data of the event `edits`, built once: every receiver gets these bytes.
+    Edits(Arc<str>),
+    /// A version was restored: there are no steps across it.
+    Restored,
+}
+
+/// The writes after rev `floor`, oldest first.
+#[derive(Debug, Default)]
+pub(crate) struct Window {
+    pub(crate) floor: i64,
+    pub(crate) frames: VecDeque<(i64, Frame)>,
+}
+
+/// The `refresh_min_ms` of a workbook that is edited together. Co-editing C6 makes it follow the
+/// time the last calculation took (T11): this is the one place that gives it.
+pub(crate) fn coedit_refresh_min_ms(_wb: Uuid) -> u64 {
+    1_000
+}
+
+/// The writes after rev `after` up to `upto` as frames. `None` when they cannot all be had: too
+/// many, or one is not in the log.
+pub(crate) async fn frames(
+    db: &Db,
+    wb: Uuid,
+    after: i64,
+    upto: i64,
+) -> Result<Option<Vec<(i64, Frame)>>> {
+    if upto - after > WINDOW as i64 {
+        return Ok(None);
+    }
+    let Some(entries) = log::tail(db, wb, after, upto).await? else {
+        return Ok(None);
+    };
+    let mut out = Vec::with_capacity(entries.len());
+    for e in entries {
+        if e.steps.iter().any(|s| matches!(s, Step::Reset)) {
+            out.push((e.seq, Frame::Restored));
+            continue;
+        }
+        let (Some(author), Some(client)) = (e.author, e.client) else {
+            return Ok(None);
+        };
+        let event = EditsEvent {
+            rev: e.seq,
+            author,
+            client,
+            steps: steps::wire(&e.steps),
+            refresh_min_ms: coedit_refresh_min_ms(wb),
+        };
+        let data = serde_json::to_string(&event).map_err(|e| Error::Internal(e.into()))?;
+        out.push((e.seq, Frame::Edits(data.into())));
+    }
+    Ok(Some(out))
+}
+
+/// The window up to the rev of `snap`, from the one of `prev`.
+async fn follow(
+    db: &Db,
+    wb: Uuid,
+    prev: &LiveSnapshot,
+    snap: &LiveSnapshot,
+) -> Result<Arc<Window>> {
+    let Some(rev) = snap.counters.map(|c| c.rev) else {
+        return Ok(prev.edits.clone());
+    };
+    let empty = || {
+        Arc::new(Window {
+            floor: rev,
+            frames: VecDeque::new(),
+        })
+    };
+    // The first read: nothing before it is kept.
+    let Some(last) = prev.counters.map(|c| c.rev) else {
+        return Ok(empty());
+    };
+    if rev <= last {
+        return Ok(prev.edits.clone());
+    }
+    let Some(new) = frames(db, wb, last, rev).await? else {
+        return Ok(empty());
+    };
+    let mut window = Window {
+        floor: prev.edits.floor,
+        frames: prev.edits.frames.clone(),
+    };
+    window.frames.extend(new);
+    while window.frames.len() > WINDOW {
+        if let Some((seq, _)) = window.frames.pop_front() {
+            window.floor = seq;
+        }
+    }
+    Ok(Arc::new(window))
 }
 
 /// The server's `refresh_min_ms` for `streams` open on a workbook (§6.2).
@@ -213,6 +321,9 @@ impl LiveHub {
                 stop,
                 books: Mutex::new(Books::default()),
                 reads: AtomicU64::new(0),
+                presence: Registry::default(),
+                presence_ttl: presence::TTL,
+                sweeping: AtomicBool::new(false),
                 listening: AtomicBool::new(false),
                 started: AtomicBool::new(false),
                 name: format!("egret-sheets-hub-{}", Uuid::new_v4().simple()),
@@ -231,8 +342,48 @@ impl LiveHub {
 
     /// How long a presence is kept when nothing more is heard from it. Call before the first
     /// stream.
-    pub fn with_presence_ttl(self, _ttl: Duration) -> Self {
-        self
+    pub fn with_presence_ttl(self, presence_ttl: Duration) -> Self {
+        let inner = Arc::try_unwrap(self.inner)
+            .unwrap_or_else(|_| panic!("with_presence_ttl on a shared hub"));
+        LiveHub {
+            inner: Arc::new(Inner {
+                presence_ttl,
+                ..inner
+            }),
+        }
+    }
+
+    /// Whether a `presence` request of `client` is taken.
+    pub(crate) fn admit_presence(&self, wb: Uuid, client: Uuid, user: Uuid) -> bool {
+        self.start_sweeper();
+        self.inner.presence.admit(wb, client, user)
+    }
+
+    /// Hands `event` to the streams of `wb`, here and on the other replicas.
+    pub(crate) async fn publish_presence(
+        &self,
+        wb: Uuid,
+        user: Uuid,
+        event: PresenceEvent,
+    ) -> Result<()> {
+        publish(&self.inner, wb, user, event).await
+    }
+
+    fn start_sweeper(&self) {
+        if self.inner.sweeping.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            let pause = (inner.presence_ttl / 4).max(Duration::from_millis(100));
+            loop {
+                tokio::select! {
+                    () = inner.stop.cancelled() => return,
+                    () = tokio::time::sleep(pause) => {}
+                }
+                inner.presence.sweep(inner.presence_ttl);
+            }
+        });
     }
 
     pub fn times(&self) -> StreamTimes {
@@ -322,6 +473,7 @@ impl LiveHub {
             wb,
             user,
             rx,
+            joined: None,
         };
         self.start_listener();
         if let Some(gen) = spawn_read {
@@ -362,6 +514,8 @@ pub struct LiveWatch {
     wb: Uuid,
     user: UserId,
     rx: watch::Receiver<Arc<LiveSnapshot>>,
+    /// The `client` whose presence ends with this stream.
+    joined: Option<Uuid>,
 }
 
 impl LiveWatch {
@@ -375,6 +529,15 @@ impl LiveWatch {
         Some(snap.clone())
     }
 
+    /// The presence of the others, for a stream of `client`: what comes from now, and who is
+    /// there already.
+    pub(crate) fn join(&mut self, client: Uuid) -> (broadcast::Receiver<Arc<str>>, Vec<Arc<str>>) {
+        self.hub.start_sweeper();
+        self.joined = Some(client);
+        let presence = &self.hub.inner.presence;
+        presence.join(self.wb, client, self.user.0)
+    }
+
     pub fn workbook(&self) -> Uuid {
         self.wb
     }
@@ -382,6 +545,20 @@ impl LiveWatch {
 
 impl Drop for LiveWatch {
     fn drop(&mut self) {
+        let (wb, user) = (self.wb, self.user.0);
+        if let Some(client) = self.joined {
+            let inner = self.hub.inner.clone();
+            if inner.presence.part(wb, client, user) {
+                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                    runtime.spawn(async move {
+                        let gone = Registry::gone(client);
+                        if let Err(e) = publish(&inner, wb, user, gone).await {
+                            tracing::warn!(error = %e, "sheets hub: presence end not sent");
+                        }
+                    });
+                }
+            }
+        }
         self.hub.release(self.wb, self.user);
     }
 }
@@ -438,7 +615,14 @@ async fn read_loop(inner: Arc<Inner>, wb: Uuid, gen: u64) {
         };
         let prev = prev.unwrap_or_default();
         inner.reads.fetch_add(1, Ordering::SeqCst);
-        match read_state(&inner.db, wb).await {
+        let read = match read_state(&inner.db, wb).await {
+            Ok(mut snap) => follow(&inner.db, wb, &prev, &snap).await.map(|edits| {
+                snap.edits = edits;
+                snap
+            }),
+            Err(e) => Err(e),
+        };
+        match read {
             Ok(mut snap) => {
                 snap.seq = prev.seq;
                 for (i, heard) in kinds.iter().enumerate() {
@@ -477,6 +661,19 @@ async fn read_loop(inner: Arc<Inner>, wb: Uuid, gen: u64) {
     }
 }
 
+async fn publish(inner: &Inner, wb: Uuid, user: Uuid, event: PresenceEvent) -> Result<()> {
+    let Some(payload) = inner.presence.publish(wb, user, event) else {
+        return Ok(());
+    };
+    sqlx::query("SELECT pg_notify($1, $2)")
+        .bind(presence::CHANNEL)
+        .bind(payload)
+        .execute(&inner.db.pool)
+        .await
+        .map_err(|e| Error::Internal(e.into()))?;
+    Ok(())
+}
+
 async fn read_state(db: &Db, wb: Uuid) -> Result<LiveSnapshot> {
     let mut conn = db
         .pool
@@ -502,6 +699,7 @@ async fn read_state(db: &Db, wb: Uuid) -> Result<LiveSnapshot> {
         .await?
         .and_then(|p| p.point_at);
     Ok(LiveSnapshot {
+        edits: Arc::default(),
         ready: true,
         counters: Some(DocCounters {
             rev,
@@ -529,7 +727,7 @@ async fn connect_listener(inner: &Inner) -> std::result::Result<PgListener, sqlx
     let mut listener = PgListener::connect_with(&pool).await?;
     // The pool is ours alone; a reconnect builds a new one.
     listener.ignore_pool_close_event(true);
-    listener.listen(CHANNEL).await?;
+    listener.listen_all([CHANNEL, presence::CHANNEL]).await?;
     Ok(listener)
 }
 
@@ -571,6 +769,7 @@ async fn listen_loop(inner: Arc<Inner>) {
                 n = listener.try_recv() => n,
             };
             match next {
+                Ok(Some(n)) if n.channel() == presence::CHANNEL => inner.presence.hear(n.payload()),
                 Ok(Some(n)) => {
                     if let Some((wb, kind)) = parse_payload(n.payload()) {
                         mark(&inner, Some(wb), &[kind]);

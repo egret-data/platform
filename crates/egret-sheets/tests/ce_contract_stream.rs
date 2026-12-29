@@ -152,11 +152,7 @@ async fn presence_checks_what_it_is_sent() {
         range(5, 0, 5, 701),
     ] {
         let (s, v) = say(&f, wb, tok, here(sel.clone())).await;
-        assert_eq!(
-            (s, v["code"].as_str()),
-            (501, Some("not_implemented")),
-            "{sel}"
-        );
+        assert_eq!((s, v["code"].as_str()), (204, None), "{sel}");
     }
     let with = |key: &str, value: Value| {
         let mut b = here(Value::Null);
@@ -249,8 +245,7 @@ async fn from_is_for_co_editing_only() {
     assert_eq!(s, 200);
     assert!(hello.contains("\"mode\":\"coedit\""), "{hello}");
     let (s, v) = stream(&f, wb, &from).await;
-    assert_eq!(s, 501, "{v}");
-    assert!(v.contains("not_implemented"), "{v}");
+    assert_eq!(s, 200, "{v}");
     let (s, _) = stream(&f, wb, &format!("client={CLIENT}&from=x")).await;
     assert_eq!(s, 400);
 }
@@ -354,7 +349,7 @@ fn the_openapi_fragment_has_the_stream_presence_and_read() {
     let presence = &api["paths"][format!("{base}/presence")]["post"];
     let sent = &presence["requestBody"]["content"]["application/json"]["example"];
     serde_json::from_value::<PresenceRequest>(sent.clone()).unwrap();
-    for status in ["204", "400", "403", "404", "409", "501"] {
+    for status in ["204", "400", "403", "404", "409"] {
         assert!(presence["responses"][status].is_object(), "{status}");
     }
     let off = &presence["responses"]["409"]["content"]["application/json"]["example"];

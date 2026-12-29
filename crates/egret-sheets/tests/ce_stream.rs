@@ -65,50 +65,119 @@ fn script(source: &Value) -> Vec<(&'static str, Value)> {
     let mut table = table("t9", "Sales", 40, 0, source.clone());
     let mut list = vec![
         ("s1", json!([put(0, 0, "a"), put(1, 0, "7")])),
-        ("s1", json!([{ "op": "set_range", "r": 2, "c": 0, "inputs": [["b", "c"]] }])),
-        ("s1", json!([{ "op": "set_all", "range": cells(3, 0, 3, 1), "input": "d" }])),
-        ("s1", json!([{ "op": "copy", "src": { "tab": "s1", "range": cells(0, 0, 0, 0) },
-                        "dst": cells(4, 0, 4, 0), "mode": "all" }])),
-        ("s1", json!([{ "op": "move", "src": { "tab": "s1", "range": cells(4, 0, 4, 0) },
-                        "dst": at(5, 1) }])),
-        ("s1", json!([{ "op": "fill", "src": cells(1, 0, 1, 0), "dst": cells(1, 0, 2, 0),
-                        "series": false }])),
-        ("s1", json!([{ "op": "format", "range": cells(0, 0, 0, 0), "style": { "b": true } }])),
-        ("s1", json!([{ "op": "clear", "range": cells(3, 0, 3, 1), "what": "contents" }])),
+        (
+            "s1",
+            json!([{ "op": "set_range", "r": 2, "c": 0, "inputs": [["b", "c"]] }]),
+        ),
+        (
+            "s1",
+            json!([{ "op": "set_all", "range": cells(3, 0, 3, 1), "input": "d" }]),
+        ),
+        (
+            "s1",
+            json!([{ "op": "copy", "src": { "tab": "s1", "range": cells(0, 0, 0, 0) },
+                        "dst": cells(4, 0, 4, 0), "mode": "all" }]),
+        ),
+        (
+            "s1",
+            json!([{ "op": "move", "src": { "tab": "s1", "range": cells(4, 0, 4, 0) },
+                        "dst": at(5, 1) }]),
+        ),
+        (
+            "s1",
+            json!([{ "op": "fill", "src": cells(1, 0, 1, 0), "dst": cells(1, 0, 2, 0),
+                        "series": false }]),
+        ),
+        (
+            "s1",
+            json!([{ "op": "format", "range": cells(0, 0, 0, 0), "style": { "b": true } }]),
+        ),
+        (
+            "s1",
+            json!([{ "op": "clear", "range": cells(3, 0, 3, 1), "what": "contents" }]),
+        ),
         ("s1", json!([{ "op": "insert_rows", "at": 0, "count": 1 }])),
         ("s1", json!([{ "op": "delete_rows", "at": 0, "count": 1 }])),
         ("s1", json!([{ "op": "insert_cols", "at": 0, "count": 1 }])),
         ("s1", json!([{ "op": "delete_cols", "at": 0, "count": 1 }])),
-        ("s1", json!([{ "op": "resize", "rows": { "0": 40 }, "cols": {} }])),
+        (
+            "s1",
+            json!([{ "op": "resize", "rows": { "0": 40 }, "cols": {} }]),
+        ),
         ("s1", json!([{ "op": "freeze", "rows": 1, "columns": 0 }])),
-        ("s1", json!([{ "op": "borders", "range": cells(0, 0, 0, 0), "preset": "all",
-                        "side": { "style": "thin", "color": "#000000" } }])),
-        ("s1", json!([{ "op": "merge", "range": cells(10, 0, 11, 1), "mode": "all" }])),
-        ("s1", json!([{ "op": "unmerge", "range": cells(10, 0, 11, 1) }])),
-        ("s1", json!([{ "op": "cond_insert", "rule": rule("cf_1", 0), "at": 0 }])),
-        ("s1", json!([{ "op": "cond_insert", "rule": rule("cf_2", 1), "at": 1 }])),
-        ("s1", json!([{ "op": "cond_update", "rule": rule("cf_1", 2) }])),
+        (
+            "s1",
+            json!([{ "op": "borders", "range": cells(0, 0, 0, 0), "preset": "all",
+                        "side": { "style": "thin", "color": "#000000" } }]),
+        ),
+        (
+            "s1",
+            json!([{ "op": "merge", "range": cells(10, 0, 11, 1), "mode": "all" }]),
+        ),
+        (
+            "s1",
+            json!([{ "op": "unmerge", "range": cells(10, 0, 11, 1) }]),
+        ),
+        (
+            "s1",
+            json!([{ "op": "cond_insert", "rule": rule("cf_1", 0), "at": 0 }]),
+        ),
+        (
+            "s1",
+            json!([{ "op": "cond_insert", "rule": rule("cf_2", 1), "at": 1 }]),
+        ),
+        (
+            "s1",
+            json!([{ "op": "cond_update", "rule": rule("cf_1", 2) }]),
+        ),
         ("s1", json!([{ "op": "cond_move", "id": "cf_2", "to": 0 }])),
         ("s1", json!([{ "op": "cond_delete", "id": "cf_2" }])),
         ("s1", json!([{ "op": "band_set", "band": band }])),
         ("s1", json!([{ "op": "band_delete", "id": "b1" }])),
-        ("s1", json!([{ "op": "object_insert", "object": table.clone() }])),
-        ("s1", json!([{ "op": "object_move", "id": "t9", "anchor": at(50, 0) }])),
-        ("s1", json!([{ "op": "object_resize", "id": "t9", "size": { "rows": 5, "cols": 2 } }])),
+        (
+            "s1",
+            json!([{ "op": "object_insert", "object": table.clone() }]),
+        ),
+        (
+            "s1",
+            json!([{ "op": "object_move", "id": "t9", "anchor": at(50, 0) }]),
+        ),
+        (
+            "s1",
+            json!([{ "op": "object_resize", "id": "t9", "size": { "rows": 5, "cols": 2 } }]),
+        ),
     ];
     table["name"] = json!("Sales 2");
     table["anchor"] = at(50, 0);
     table["size"] = json!({ "rows": 5, "cols": 2 });
     list.extend([
-        ("s1", json!([{ "op": "object_update", "object": table.clone() }])),
-        ("s1", json!([{ "op": "object_insert",
-                        "object": g4_common::table("t8", "Other", 70, 0, source.clone()) }])),
-        ("s1", json!([{ "op": "object_order", "id": "t8", "index": 0 }])),
+        (
+            "s1",
+            json!([{ "op": "object_update", "object": table.clone() }]),
+        ),
+        (
+            "s1",
+            json!([{ "op": "object_insert",
+                        "object": g4_common::table("t8", "Other", 70, 0, source.clone()) }]),
+        ),
+        (
+            "s1",
+            json!([{ "op": "object_order", "id": "t8", "index": 0 }]),
+        ),
         ("s1", json!([{ "op": "object_delete", "id": "t8" }])),
-        ("s1", json!([{ "op": "tab_insert", "key": "s3", "name": "Three", "index": 3 }])),
-        ("s1", json!([{ "op": "tab_duplicate", "from": "s3", "key": "s4", "name": "Copy",
-                        "ids": {} }])),
-        ("s1", json!([{ "op": "tab_rename", "key": "s3", "name": "Renamed" }])),
+        (
+            "s1",
+            json!([{ "op": "tab_insert", "key": "s3", "name": "Three", "index": 3 }]),
+        ),
+        (
+            "s1",
+            json!([{ "op": "tab_duplicate", "from": "s3", "key": "s4", "name": "Copy",
+                        "ids": {} }]),
+        ),
+        (
+            "s1",
+            json!([{ "op": "tab_rename", "key": "s3", "name": "Renamed" }]),
+        ),
         ("s1", json!([{ "op": "tab_move", "key": "s3", "index": 0 }])),
     ]);
     list
@@ -141,20 +210,32 @@ async fn every_receiver_gets_the_same_bytes() {
             assert_eq!(edits.data["client"], json!(client));
             assert_eq!(edits.data["author"]["id"], json!(f.owner));
             let all = before.into_iter().chain([edits]);
-            out.extend(all.filter(|f| f.event != "state").map(|f| (f.event, f.text)));
+            out.extend(
+                all.filter(|f| f.event != "state")
+                    .map(|f| (f.event, f.text)),
+            );
         }
     }
     assert!(tags.len() >= 30, "{tags:?}");
     for (i, sse) in streams.iter_mut().enumerate() {
         let rest = sse.drain(QUIET).await.into_iter();
-        got[i].extend(rest.filter(|f| f.event != "state").map(|f| (f.event, f.text)));
+        got[i].extend(
+            rest.filter(|f| f.event != "state")
+                .map(|f| (f.event, f.text)),
+        );
     }
     assert_eq!(got[0], got[1]);
     assert_eq!(got[0], got[2]);
-    let edits: Vec<&String> = got[0].iter().filter(|(e, _)| e == "edits").map(|(_, d)| d).collect();
+    let edits: Vec<&String> = got[0]
+        .iter()
+        .filter(|(e, _)| e == "edits")
+        .map(|(_, d)| d)
+        .collect();
     assert_eq!(edits.len(), script(&f.table_source("orders")).len());
     // Nothing anybody typed travels.
-    for typed in ["\"d\"", "#ff0000", "Sales", "Renamed", "Three", "amount", "north"] {
+    for typed in [
+        "\"d\"", "#ff0000", "Sales", "Renamed", "Three", "amount", "north",
+    ] {
         assert!(edits.iter().all(|e| !e.contains(typed)), "{typed}");
     }
 }
@@ -168,11 +249,10 @@ async fn a_rule_change_on_a_refused_table_is_silent() {
     let ops = json!([{ "op": "object_insert", "object": table }]);
     write(f, wb, &f.owner_tok, client, "s1", ops).await;
     let (mut sse, _) = open(f, wb, &f.viewer_tok, Uuid::new_v4(), "").await;
-    let rule = json!({ "id": "cf_1", "target": { "kind": "table", "object": "t9",
-                                                  "columns": ["amount"] },
+    let rule = json!({ "id": "cf_1", "target": { "kind": "columns", "columns": ["amount"] },
                        "when": { "kind": "number", "op": "gt", "a": "5" },
                        "style": { "fill": "#ff0000" } });
-    let ops = json!([{ "op": "cond_insert", "rule": rule, "at": 0 }]);
+    let ops = json!([{ "op": "cond_insert", "object": "t9", "rule": rule, "at": 0 }]);
     let rev = write(f, wb, &f.owner_tok, client, "s1", ops).await;
     let (edits, _) = sse.until("edits").await;
     assert_eq!(edits.data["rev"], rev);
@@ -281,9 +361,11 @@ async fn a_rename_of_the_workbook_leaves_no_hole_in_the_log() {
     let (f, wb) = bench().await;
     let client = Uuid::new_v4();
     let (mut sse, _) = open(&f, wb, &f.viewer_tok, Uuid::new_v4(), "").await;
-    let (s, v) = f.call("GET", &format!("/{wb}"), &f.owner_tok, None).await;
+    let (s, h, v) = f
+        .call_with("GET", &format!("/{wb}"), &f.owner_tok, &[], None)
+        .await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    let at = v["rev"].to_string();
+    let at = h["etag"].to_str().unwrap().to_string();
     let body = json!({ "name": "Another name", "doc": v["doc"] });
     let (s, _, v) = f
         .call_with(
@@ -334,7 +416,11 @@ async fn a_slow_reader_is_told_to_read_again_and_holds_nobody_up() {
     assert!(got.iter().all(|f| f.event != "resync"));
 
     let late = slow.drain(QUIET).await;
-    let resyncs: Vec<&Value> = late.iter().filter(|f| f.event == "resync").map(|f| &f.data).collect();
+    let resyncs: Vec<&Value> = late
+        .iter()
+        .filter(|f| f.event == "resync")
+        .map(|f| &f.data)
+        .collect();
     assert_eq!(resyncs, [&json!({ "reason": "too_old" })]);
     assert!(edit_revs(&late).is_empty(), "{:?}", edit_revs(&late));
     let next = write(&f, wb, &f.owner_tok, client, "s1", json!([put(0, 1, "y")])).await;
@@ -360,27 +446,18 @@ async fn with_one_editor_at_a_time_no_edits_are_sent() {
     let (f, wb) = bench().await;
     together(&f, "off").await;
     let (mut sse, _) = open(&f, wb, &f.viewer_tok, Uuid::new_v4(), "&from=1").await;
-    let (s, v) = f
-        .call(
-            "POST",
-            &format!("/{wb}/edit"),
-            &f.owner_tok,
-            Some(json!({ "client": Uuid::new_v4() })),
-        )
-        .await;
-    assert_eq!(s, StatusCode::OK, "{v}");
+    let lease = take(&f, wb, &f.owner_tok, Uuid::new_v4()).await.to_string();
     let at = rev(&f, wb).await.to_string();
     // A deleted sheet is logged in both modes.
     let ops = json!([{ "op": "tab_insert", "key": "s2", "name": "Two", "index": 1 }]);
     for ops in [ops, json!([{ "op": "tab_delete", "key": "s2" }])] {
         let at = rev(&f, wb).await.to_string();
-        let lease = v["lease_id"].as_str().unwrap_or_default();
         let (s, _, v) = f
             .call_with(
                 "POST",
                 &format!("/{wb}/tabs/s1/cells"),
                 &f.owner_tok,
-                &[("If-Match", &at), ("X-Egret-Sheet-Lease", lease)],
+                &[("If-Match", &at), ("X-Egret-Sheet-Lease", &lease)],
                 Some(json!({ "ops": ops })),
             )
             .await;
@@ -390,14 +467,25 @@ async fn with_one_editor_at_a_time_no_edits_are_sent() {
     let got = sse.drain(QUIET).await;
     let names: BTreeSet<&str> = got.iter().map(|f| f.event.as_str()).collect();
     assert!(names.contains("rev"), "{names:?}");
-    assert!(!names.contains("edits") && !names.contains("resync"), "{names:?}");
+    assert!(
+        !names.contains("edits") && !names.contains("resync"),
+        "{names:?}"
+    );
 }
 
 #[tokio::test]
 async fn edits_and_the_edit_state_say_the_same_wait() {
     let (f, wb) = bench().await;
     let (mut sse, hello) = open(&f, wb, &f.viewer_tok, Uuid::new_v4(), "").await;
-    write(&f, wb, &f.owner_tok, Uuid::new_v4(), "s1", json!([put(0, 0, "x")])).await;
+    write(
+        &f,
+        wb,
+        &f.owner_tok,
+        Uuid::new_v4(),
+        "s1",
+        json!([put(0, 0, "x")]),
+    )
+    .await;
     let edits = sse.until("edits").await.0;
     assert_eq!(edits.data["refresh_min_ms"], hello["refresh_min_ms"]);
     assert!(edits.data["refresh_min_ms"].as_u64().unwrap() >= 250);

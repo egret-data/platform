@@ -32,7 +32,9 @@ pub struct Sse {
 }
 
 impl Sse {
+    /// The next event within `wait`. Keep-alive comments do not count.
     pub async fn next_within(&mut self, wait: Duration) -> Option<Frame> {
+        let until = tokio::time::Instant::now() + wait;
         loop {
             if let Some(i) = self.buf.find("\n\n") {
                 let block: String = self.buf.drain(..i + 2).collect();
@@ -54,7 +56,7 @@ impl Sse {
                 }
                 return Some(f);
             }
-            match tokio::time::timeout(wait, self.body.next()).await {
+            match tokio::time::timeout_at(until, self.body.next()).await {
                 Ok(Some(Ok(bytes))) => self.buf.push_str(&String::from_utf8_lossy(&bytes)),
                 _ => return None,
             }
@@ -176,5 +178,7 @@ pub fn at(client: Uuid, tab: &str, sel: Value) -> Value {
 /// The revs of the `edits` among `frames`.
 pub fn edit_revs(frames: &[Frame]) -> Vec<i64> {
     let edits = frames.iter().filter(|f| f.event == "edits");
-    edits.map(|f| f.data["rev"].as_i64().expect("rev")).collect()
+    edits
+        .map(|f| f.data["rev"].as_i64().expect("rev"))
+        .collect()
 }
