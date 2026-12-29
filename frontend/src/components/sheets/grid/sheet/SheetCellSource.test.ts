@@ -43,6 +43,13 @@ describe("SheetCellSource: a CellSource over a sheet snapshot", () => {
     expect(source.frozen).toEqual({ rows: 1, columns: 0 });
   });
 
+  it("keeps the grid's size when an answer carries none: a co-edited write of which nothing was left to apply", () => {
+    const source = new SheetCellSource(snapshot(), { tab: "Sheet 1" });
+    source.merge(response({ rows: 0, cols: 0, reload: true }));
+    expect(source.rowCount()).toBe(1000);
+    expect(source.columns).toHaveLength(26);
+  });
+
   it("peeks values; an empty cell of a complete snapshot is null; outside the grid is undefined", () => {
     const source = new SheetCellSource(snapshot(), { tab: "Sheet 1" });
     expect(source.peek(0, 0)).toEqual({ t: "s", v: "Region" });
