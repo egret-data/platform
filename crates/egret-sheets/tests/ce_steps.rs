@@ -47,6 +47,7 @@ fn cells(tab: &str, ranges: Vec<CellRange>, what: Option<CellChange>) -> Step {
         tab: tab.to_string(),
         ranges,
         what,
+        cleared: false,
     }
 }
 
@@ -478,11 +479,12 @@ fn clear_gives_the_cells_that_had_something() {
     }))]);
     assert_eq!(
         steps,
-        vec![cells(
-            "s1",
-            vec![rng(0, 0, 0, 0), rng(2, 0, 2, 0)],
-            Some(CellChange::Text)
-        )]
+        vec![Step::Cells {
+            tab: "s1".into(),
+            ranges: vec![rng(0, 0, 0, 0), rng(2, 0, 2, 0)],
+            what: Some(CellChange::Text),
+            cleared: true,
+        }]
     );
 }
 
@@ -610,7 +612,12 @@ fn merge_gives_merged_and_the_hidden_cells_it_cleared() {
                 added: vec![rng(0, 0, 0, 1)],
                 removed: Vec::new(),
             },
-            cells("s1", vec![rng(0, 1, 0, 1)], Some(CellChange::Text)),
+            Step::Cells {
+                tab: "s1".into(),
+                ranges: vec![rng(0, 1, 0, 1)],
+                what: Some(CellChange::Text),
+                cleared: true,
+            },
         ]
     );
 }

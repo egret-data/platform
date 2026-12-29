@@ -171,6 +171,7 @@ fn cells(tab: &str, ranges: Vec<CellRange>, what: Option<CellChange>) -> Step {
         tab: tab.into(),
         ranges,
         what,
+        cleared: false,
     }
 }
 
@@ -1697,7 +1698,21 @@ fn position_walks_lines_moves_and_parks_deleted_cells() {
 }
 
 #[test]
-fn only_t3_ops_are_transformed_the_rest_fail_in_the_open() {
+fn only_t3_and_t4_ops_are_transformed_the_rest_fail_in_the_open() {
+    // T5 owns the remaining tags; T4 owns these:
+    let t4 = [
+        "merge",
+        "unmerge",
+        "cond_insert",
+        "cond_update",
+        "cond_delete",
+        "cond_move",
+        "band_set",
+        "band_delete",
+        "extract_unlink",
+        "extract_relink",
+        "comment_attach",
+    ];
     let t3 = [
         "set",
         "set_range",
@@ -1717,12 +1732,10 @@ fn only_t3_ops_are_transformed_the_rest_fail_in_the_open() {
     ];
     let mut checked = 0;
     for tag in CELL_OP_TAGS {
-        if t3.contains(tag) {
+        if t3.contains(tag) || t4.contains(tag) {
             continue;
         }
         let body = match *tag {
-            "merge" => json!({ "op": tag, "tab": "s1", "range": rng(0, 0, 1, 1), "mode": "all" }),
-            "unmerge" => json!({ "op": tag, "tab": "s1", "range": rng(0, 0, 1, 1) }),
             "object_insert" => json!({ "op": tag, "tab": "s1",
                 "object": table_json("t1", "Orders", 0, 0, 2, 2) }),
             "object_move" => json!({ "op": tag, "tab": "s1", "id": "c1", "anchor": anchor(1, 1) }),
@@ -1733,7 +1746,6 @@ fn only_t3_ops_are_transformed_the_rest_fail_in_the_open() {
             "object_update" => json!({ "op": tag, "tab": "s1",
                 "object": table_json("t1", "Orders", 0, 0, 2, 2) }),
             "object_delete" => json!({ "op": tag, "tab": "s1", "id": "c1" }),
-            "comment_attach" => json!({ "op": tag, "tab": "s1", "items": [] }),
             "pivot_toggle" => {
                 json!({ "op": tag, "tab": "s1", "id": "p1", "key": "0123456789abcdef" })
             }
@@ -1742,19 +1754,8 @@ fn only_t3_ops_are_transformed_the_rest_fail_in_the_open() {
                 "skip_columns": [], "accept_unknown": [] }),
             "extract_update" => json!({ "op": tag, "id": "l1", "source_session": null,
                 "review": "r", "skip_columns": [], "accept_unknown": [] }),
-            "extract_unlink" => json!({ "op": tag, "tab": "s1", "id": "l1" }),
-            "extract_relink" => json!({ "op": tag, "tab": "s1", "seal": "seal" }),
             "explode" => json!({ "op": tag, "object": "t1", "source_session": null,
                 "review": "r", "header": false, "skip_columns": [], "accept_unknown": [] }),
-            "cond_insert" => json!({ "op": tag, "tab": "s1",
-                "rule": rule_json("r1", rng(0, 0, 0, 0)), "at": 0 }),
-            "cond_update" => json!({ "op": tag, "tab": "s1",
-                "rule": rule_json("r1", rng(0, 0, 0, 0)) }),
-            "cond_delete" => json!({ "op": tag, "tab": "s1", "id": "r1" }),
-            "cond_move" => json!({ "op": tag, "tab": "s1", "id": "r1", "to": 0 }),
-            "band_set" => json!({ "op": tag, "tab": "s1",
-                "band": band_json("b1", rng(0, 0, 0, 0)) }),
-            "band_delete" => json!({ "op": tag, "tab": "s1", "id": "b1" }),
             "tab_insert" => json!({ "op": tag, "key": "s3", "name": "Three", "index": 0 }),
             "tab_duplicate" => {
                 json!({ "op": tag, "from": "s1", "key": "s3", "name": "Copy", "ids": {} })
@@ -1774,7 +1775,7 @@ fn only_t3_ops_are_transformed_the_rest_fail_in_the_open() {
         assert_eq!(err, Rejected::NotImplemented { index: 0, tag }, "{tag}");
         checked += 1;
     }
-    assert_eq!(checked, CELL_OP_TAGS.len() - t3.len());
+    assert_eq!(checked, CELL_OP_TAGS.len() - t3.len() - t4.len());
 }
 
 // ── property test against a slow, separate oracle ───────────────────────────
