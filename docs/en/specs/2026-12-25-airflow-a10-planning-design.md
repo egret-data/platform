@@ -207,6 +207,8 @@ Indexes: issues by `(workspace_id, created_at DESC, id DESC)` and `(workspace_id
 `parent_id`, `milestone_id`; assignees by `user_id`; issue labels by `label_id`; links by `change_request_id`; branches by `issue_id`; timeline by
 `(issue_id, created_at, id)`.
 
+One column is added to an existing table: `dbt.change_requests.plan_merge_pending boolean NOT NULL DEFAULT false` (section 5).
+
 Later tasks add their own tables, so that no table exists before something writes it: `release_contents` and `change_request_reverts` (T5),
 `plan_notices` (T6), `cr_comments` and `cr_review_requests` (T8).
 
@@ -267,6 +269,7 @@ Later tasks add their own tables, so that no table exists before something write
 | Merged into another branch | Nothing |
 | Egret first hears of the pull request through the message of its merge (`pull_request`, action `closed`, merged) | Same as the first row |
 | Egret first hears of an already merged pull request in any other way: its text is edited, a review comes in, the repository was connected later | **Nothing is linked and nothing is closed.** Its text is old, and its author may edit it without being allowed to merge |
+| The same, and the message of its merge comes afterwards (every message reads the pull request anew, so a late `opened` can already show it merged) | Same as the first row, once: the pull request is marked `plan_merge_pending` when it is first stored as merged without that message, and the merge message acts on the mark and clears it |
 | The same message arrives again, or an older one arrives late | Nothing: the stored state does not change |
 | A person reopens the issue afterwards | It stays open. Only a new merge closes it |
 | The pull request is linked after it was merged | Nothing. A person closes the issue |
@@ -345,7 +348,7 @@ description as checked and disabled, with "Linked by the description. Edit it to
 - The description is read again whenever it or the base changes, until the pull request is merged. After that its links are history.
 - **From a branch:** a pull request seen for the first time whose head branch was made for an issue (7.2) in the same dbt project is linked to it, as on GitHub [D]. The branch *name* is
   never interpreted: a branch called `9-anything` made elsewhere links nothing. **Only the first pull request counts:** the row in `plan_branches` is deleted when it is linked, so a name used again
-  later never links, or closes, the issue a second time.
+  later never links, or closes, the issue a second time. That the branch then leaves the list on the issue is intended: the pull request stands there instead. A link refused by the limit of ten deletes the row too.
 - Up to 10 issues per pull request and 10 pull requests per issue [D]. A person gets an error; from text the first ten count.
 - An issue may be linked to pull requests of any dbt project of its workspace.
 - Text finds only issues of the workspace the dbt project belongs to. Anything else is ignored without a message, so text cannot test whether an issue exists.
@@ -712,7 +715,7 @@ Goals on the test data (10,000 issues, 5,000 pull requests, 500 releases), serve
 - **Workspaces.** Every query has `workspace_id`, and composite keys stop rows across workspaces, links to pull requests included. A test calls every endpoint with ids of another workspace and compares with an unknown id.
 - **Text from the Git host can close issues of the workspace**, when the pull request is merged into the default branch. It takes a merge that Egret sees happen: a pull request that was merged
   before Egret knew it closes nothing, whatever is written into it later (section 5). So it takes someone who can merge there. The text is what the host shows when Egret reads the merge; if the
-  message of a merge was lost, that is up to five minutes later, and an edit by the author in between counts. Accepted: a closed issue is visible in the timeline and undone with Reopen. It can do nothing else. Pull requests from forks are never read [C, `webhook.rs`].
+  message of a merge was lost, that is at the next sync that works, normally within five minutes, and an edit by the author in between counts. Accepted: a closed issue is visible in the timeline and undone with Reopen. It can do nothing else. Pull requests from forks are never read [C, `webhook.rs`].
 - **A repository connected in two workspaces:** `Closes EG-9` means EG-9 in each of them. This is written in the docs.
 - **Branches:** the name is checked against Git's rules and sent as a value in the request body. The branch starts at the default branch. The call uses the existing egress guard and token.
 - **Release contents:** no new network path. It reuses the clone with its host check and credential.
