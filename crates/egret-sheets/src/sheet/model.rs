@@ -6,6 +6,7 @@
 //! text is kept in the grid), so dependents see the error and the refused function never runs.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use ironcalc_base::cell::CellValue;
 use ironcalc_base::types::{CellType, SheetState, Style};
@@ -72,6 +73,9 @@ pub struct SheetModel {
     pub(super) cond: CondMemo,
     /// Something was put into IronCalc that no evaluation has seen yet.
     pub(super) stale: bool,
+    /// Digest of the workbook's data sources (`doc::data_sources`) the model's lifts were built
+    /// from: a table that came, went or changed makes a new model, never an advance.
+    sources: String,
 }
 
 /// A fed formula's weighted calls ([`cost::Call`]) and the input IronCalc holds for it.
@@ -148,6 +152,17 @@ pub(super) fn as_input(v: Option<&Cell>, pivot: bool) -> String {
         Some(Cell::S { v }) => value_text(v),
         Some(Cell::Null) | None => String::new(),
     }
+}
+
+/// Whether IronCalc reads this input as a formula rather than a value.
+fn is_formula_input(input: &str) -> bool {
+    if let Some(body) = input.strip_prefix('=') {
+        return !body.is_empty();
+    }
+    if let Some(body) = input.strip_prefix(['+', '-']) {
+        return !body.is_empty() && body.trim().parse::<f64>().is_err();
+    }
+    false
 }
 
 /// Text as an input that keeps it text.
@@ -304,17 +319,21 @@ impl SheetModel {
             dirty: BTreeSet::new(),
             cond: CondMemo::default(),
             stale: true,
+            sources: String::new(),
         };
-        for t in 0..me.tabs.len() {
-            let sheet = me.tabs[t].sheet;
-            let cells: Vec<((u32, u32), GridCell)> = me.tabs[t]
-                .grid
-                .cells
-                .iter()
-                .map(|(k, v)| (*k, v.clone()))
-                .collect();
-            for ((r, c), cell) in cells {
-                me.write_cell(sheet, r, c, Some(&cell))?;
+        for formulas in [false, true] {
+            for t in 0..me.tabs.len() {
+                let sheet = me.tabs[t].sheet;
+                let cells: Vec<((u32, u32), GridCell)> = me.tabs[t]
+                    .grid
+                    .cells
+                    .iter()
+                    .filter(|(_, v)| is_formula_input(&v.input) == formulas)
+                    .map(|(k, v)| (*k, v.clone()))
+                    .collect();
+                for ((r, c), cell) in cells {
+                    me.write_cell(sheet, r, c, Some(&cell))?;
+                }
             }
         }
         Ok(me)
@@ -344,6 +363,160 @@ impl SheetModel {
 
     pub fn tabs(&self) -> &[ModelTab] {
         &self.tabs
+    }
+
+    /// Digest of the document's data sources this model was built from (a co-editing read
+    /// refuses to advance a model whose tables changed).
+    pub fn sources(&self) -> &str {
+        &self.sources
+    }
+
+    /// Record which data sources the model's lifts were built from.
+    pub fn set_sources(&mut self, sources: String) {
+        self.sources = sources;
+    }
+
+    /// Move the model's grids to `next` (the stored content of a newer revision) in place
+    /// without evaluating: cells whose input or style changed go into IronCalc, and when a
+    /// formula or a number format changed the formulas are laid down again in build order so
+    /// inherited formats match a new model. Answers `Err` when a sheet came, went, was renamed
+    /// or was reordered: the caller builds a new model instead. [`Self::settle`] or
+    /// [`Self::sync`] must follow.
+    pub fn put_grids(&mut self, next: Vec<(String, String, Arc<Grid>)>) -> Result<(), String> {
+        if next.len() != self.tabs.len() {
+            return Err("sheet model: sheets were added or removed".into());
+        }
+        for ((key, name, _), tab) in next.iter().zip(&self.tabs) {
+            if tab.key != *key || tab.name != *name {
+                return Err("sheet model: sheets were renamed or reordered".into());
+            }
+        }
+        let mut any = self.stale;
+        let mut format_sync = false;
+        type CellChange = (u32, u32, Option<GridCell>);
+        let mut changed: Vec<(usize, Vec<CellChange>)> = Vec::new();
+        for (i, (_, _, grid)) in next.into_iter().enumerate() {
+            if self.tabs[i].grid == *grid {
+                continue;
+            }
+            any = true;
+            let changes: Vec<CellChange> = {
+                let old = &self.tabs[i].grid;
+                let mut touched = BTreeSet::new();
+                for (k, cell) in &old.cells {
+                    if grid.cells.get(k) != Some(cell) {
+                        touched.insert(*k);
+                    }
+                }
+                for k in grid.cells.keys() {
+                    if !old.cells.contains_key(k) {
+                        touched.insert(*k);
+                    }
+                }
+                touched
+                    .into_iter()
+                    .map(|(r, c)| (r, c, grid.cells.get(&(r, c)).cloned()))
+                    .collect()
+            };
+            for (r, c, new) in &changes {
+                let old = self.tabs[i].grid.cells.get(&(*r, *c));
+                let old_formula = old.is_some_and(|x| is_formula_input(&x.input));
+                let new_formula = new.as_ref().is_some_and(|x| is_formula_input(&x.input));
+                if old_formula || new_formula {
+                    format_sync = true;
+                }
+            }
+            let full = match Arc::try_unwrap(grid) {
+                Ok(g) => g,
+                Err(g) => (*g).clone(),
+            };
+            self.tabs[i].grid = full;
+            changed.push((i, changes));
+        }
+        let mut covered: BTreeMap<u32, BTreeSet<(u32, u32)>> = BTreeMap::new();
+        for (i, changes) in &changed {
+            let sheet = self.tabs[*i].sheet;
+            for (r, c, new) in changes {
+                let new_formula = new.as_ref().is_some_and(|x| is_formula_input(&x.input));
+                if new_formula {
+                    continue;
+                }
+                let before = self.num_fmt_at(sheet, *r, *c)?;
+                self.write_cell(sheet, *r, *c, new.as_ref())?;
+                let after = self.num_fmt_at(sheet, *r, *c)?;
+                if before != after {
+                    format_sync = true;
+                }
+                if self.overlay_cell((sheet, *r, *c)).is_some() {
+                    covered.entry(sheet).or_default().insert((*r, *c));
+                }
+            }
+        }
+        if format_sync {
+            for t in 0..self.tabs.len() {
+                let sheet = self.tabs[t].sheet;
+                let formulas: Vec<((u32, u32), GridCell)> = self.tabs[t]
+                    .grid
+                    .cells
+                    .iter()
+                    .filter(|(_, v)| is_formula_input(&v.input))
+                    .map(|(k, v)| (*k, v.clone()))
+                    .collect();
+                for ((r, c), _) in &formulas {
+                    let (row, col) = (*r as i32 + 1, *c as i32 + 1);
+                    self.model
+                        .set_cell_style(sheet, row, col, &Style::default())
+                        .map_err(ic)?;
+                    if self.overlay_cell((sheet, *r, *c)).is_some() {
+                        covered.entry(sheet).or_default().insert((*r, *c));
+                    }
+                }
+            }
+            for t in 0..self.tabs.len() {
+                let sheet = self.tabs[t].sheet;
+                let formulas: Vec<((u32, u32), GridCell)> = self.tabs[t]
+                    .grid
+                    .cells
+                    .iter()
+                    .filter(|(_, v)| is_formula_input(&v.input))
+                    .map(|(k, v)| (*k, v.clone()))
+                    .collect();
+                for ((r, c), cell) in formulas {
+                    self.write_cell(sheet, r, c, Some(&cell))?;
+                }
+            }
+        }
+        for (sheet, cells) in covered {
+            let cells: Vec<(u32, u32)> = cells.into_iter().collect();
+            self.restore_overlay_cells(sheet, &cells)?;
+        }
+        if any || format_sync {
+            self.stale = true;
+        }
+        Ok(())
+    }
+
+    fn num_fmt_at(&self, sheet: u32, r: u32, c: u32) -> Result<String, String> {
+        let (row, col) = (r as i32 + 1, c as i32 + 1);
+        self.model
+            .get_style_for_cell(sheet, row, col)
+            .map(|s| s.num_fmt)
+            .map_err(ic)
+    }
+
+    /// Move the model to `next` (the stored content of a newer revision) in place: only cells
+    /// whose input or style changed go into IronCalc, then one evaluation. Answers `Err` when a
+    /// sheet came, went, was renamed or was reordered: the caller builds a new model instead.
+    /// The result equals a build from `next`; lifted values keep their read time, so the cache
+    /// TTL still expires the model [`crate::sheet::cache::DEFAULT_LIFT_TTL`] after they were read.
+    pub fn advance(&mut self, next: Vec<(String, String, Arc<Grid>)>) -> Result<(), String> {
+        self.put_grids(next)?;
+        if self.stale {
+            self.evaluate_lifted()?;
+            self.stale = false;
+            self.recompute();
+        }
+        Ok(())
     }
 
     pub fn tab(&self, key: &str) -> Option<&ModelTab> {

@@ -206,12 +206,20 @@ pub(crate) async fn edit_state(
     let refresh_point_at = store::policy_get(&st.db.pool, wb.id)
         .await?
         .and_then(|p| p.point_at);
+    let mode = crate::coedit::mode_of(st, ctx.workspace_id).await?;
     let facts = EditFacts {
-        mode: crate::coedit::mode_of(st, ctx.workspace_id).await?,
+        mode,
         row,
         counters: counters_of(wb),
         refresh_point_at,
-        refresh_min_ms: st.hub.refresh_min_ms(wb.id),
+        refresh_min_ms: match mode {
+            EditMode::Coedit => crate::collab::hub::coedit_refresh_min_ms(
+                &st.sheets.gate,
+                wb.id,
+                st.hub.streams(wb.id),
+            ),
+            EditMode::Lease => st.hub.refresh_min_ms(wb.id),
+        },
     };
     Ok(build_state(
         me,

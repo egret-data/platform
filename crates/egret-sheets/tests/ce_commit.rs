@@ -422,33 +422,93 @@ async fn twenty_writers_two_replicas() {
 
 // ── who may write ───────────────────────────────────────────────────────────
 
+/// A new workspace editor and their session.
+async fn member(f: &Fixture, wb: Uuid) -> (Uuid, String) {
+    let email = format!("{}@ce.local", Uuid::new_v4().simple());
+    let uid: Uuid =
+        sqlx::query_scalar("INSERT INTO users (provider, email) VALUES ('local', $1) RETURNING id")
+            .bind(email)
+            .fetch_one(&f.db.pool)
+            .await
+            .unwrap();
+    grant_object(f, wb, uid, "ws_editor").await;
+    let tok = f
+        .state
+        .sessions
+        .create(egret_core::ids::UserId(uid), "test", "127.0.0.1")
+        .await
+        .unwrap()
+        .token;
+    (uid, tok)
+}
+
 #[tokio::test]
 async fn the_21st_editor_is_told_the_workbook_is_full() {
     let b = Bench::new().await;
-    let mut editors = Vec::new();
-    for i in 0..20 {
-        let one = b.writer();
+    let mut people = Vec::new();
+    for _ in 0..20 {
+        people.push(member(&b.f, b.wb).await);
+    }
+    let editors: Vec<_> = people.iter().map(|(_, tok)| b.writer_as(tok)).collect();
+    for (i, one) in (0..20).zip(&editors) {
         one.ok(1 + i, json!([put(i as u32, 0, "x")])).await;
-        editors.push(one);
     }
     let late = b.writer();
     let (s, v) = late.write(21, json!([put(30, 0, "y")])).await;
     assert_eq!((s, v["code"].as_str()), (409, Some("coedit_full")), "{v}");
     assert_eq!(v["details"]["limit"], 20, "{v}");
     assert_eq!((b.rev().await, b.log().await.len()), (21, 20));
-    // Someone already there goes on.
-    editors[0].ok(21, json!([put(31, 0, "z")])).await;
+    // Someone already there goes on, from this tab or another.
+    b.writer_as(&people[0].1)
+        .ok(21, json!([put(31, 0, "z")]))
+        .await;
     // One stops for over a minute.
     sqlx::query(
         "UPDATE sheets.workbook_ops SET created_at = now() - interval '61 seconds' \
-          WHERE workbook_id = $1 AND client = $2",
+          WHERE workbook_id = $1 AND author = $2",
     )
     .bind(b.wb)
-    .bind(editors[1].client)
+    .bind(people[1].0)
     .execute(&b.f.db.pool)
     .await
     .unwrap();
     late.ok(22, json!([put(30, 0, "y")])).await;
+}
+
+#[tokio::test]
+async fn one_person_with_many_tabs_counts_once() {
+    let b = Bench::new().await;
+    for i in 0..21 {
+        b.writer().ok(1 + i, json!([put(i as u32, 0, "x")])).await;
+    }
+    let (_, tok) = member(&b.f, b.wb).await;
+    b.writer_as(&tok).ok(22, json!([put(40, 0, "y")])).await;
+}
+
+#[tokio::test]
+async fn a_write_keeps_the_client_it_was_sent_with() {
+    let b = Bench::new().await;
+    let owner = b.writer();
+    owner.ok(1, json!([put(0, 0, "a")])).await;
+    let (other, tok) = member(&b.f, b.wb).await;
+    let mut copied = b.writer_as(&tok);
+    copied.client = owner.client;
+    copied.ok(2, json!([put(1, 0, "b")])).await;
+    // Author and client together name the tab: the owner's tab sees another author.
+    let last = b.log().await.pop().unwrap();
+    assert_eq!((last.1, last.2), (other, owner.client));
+    owner.ok(3, json!([put(2, 0, "c")])).await;
+    assert_eq!(b.log().await.pop().unwrap().2, owner.client);
+}
+
+#[tokio::test]
+async fn the_nil_client_is_refused() {
+    let b = Bench::new().await;
+    let mut nil = b.writer();
+    nil.client = Uuid::nil();
+    let (s, v) = nil.write(1, json!([put(0, 0, "a")])).await;
+    assert_eq!((s, v["code"].as_str()), (400, Some("invalid_input")), "{v}");
+    assert_eq!((b.rev().await, b.log().await.len()), (1, 0));
 }
 
 #[tokio::test]

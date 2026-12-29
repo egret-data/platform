@@ -253,6 +253,37 @@ impl SheetModel {
         Ok(())
     }
 
+    /// After cells under shown pivots were written or formatted again, put each covered
+    /// touched cell's pivot output back into IronCalc (with its look's number format).
+    pub(super) fn restore_overlay_cells(
+        &mut self,
+        sheet: u32,
+        cells: &[(u32, u32)],
+    ) -> Result<(), String> {
+        let Some(o) = self.overlays.get(&sheet) else {
+            return Ok(());
+        };
+        let mut mine: Vec<(u32, u32, Option<Computed>, Option<String>)> = Vec::new();
+        for &(r, c) in cells {
+            if !o.covers(r, c) {
+                continue;
+            }
+            let cell = o.cells.get(&(r, c)).cloned();
+            let format = o.look(r, c).and_then(|s| s.num_fmt.clone());
+            mine.push((r, c, cell, format));
+        }
+        for (r, c, cell, format) in mine {
+            self.write_cell(sheet, r, c, None)?;
+            if let Some((v, _)) = cell {
+                self.write_literal(sheet, r, c, &v)?;
+                if let Some(format) = format {
+                    let _ = self.formatted(sheet, r, c, &v, &format)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The overlays of `tab` as they are shown.
     pub fn overlays(&self, tab: &str) -> &[Overlay] {
         self.tab(tab)

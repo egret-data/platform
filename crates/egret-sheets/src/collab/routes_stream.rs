@@ -27,12 +27,13 @@ use egret_workspace::model::workspace_role_rank;
 use futures_util::stream::{self, Stream};
 use serde::Serialize;
 use serde_json::json;
+use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use crate::coedit::dto as coedit_dto;
+use crate::coedit::dto::{self as coedit_dto, ResyncEvent, ResyncReason};
 use crate::collab::dto::{EditMode, EditState, StreamBye, StreamRefresh, StreamRev};
-use crate::collab::hub::{LiveKind, LiveSnapshot, LiveWatch, TooManyStreams};
+use crate::collab::hub::{self, Frame, LiveKind, LiveSnapshot, LiveWatch, TooManyStreams};
 use crate::collab::routes_edit::{build_state, edit_target, EditFacts, EditRights};
 use crate::dto::ValidationError;
 use crate::routes_workbook::{
@@ -48,7 +49,7 @@ pub const RETRY_MS: u64 = 1_000;
     get,
     path = "/api/v1/ws/{ws}/sheets/{id}/stream",
     summary = "Live changes of a workbook",
-    description = "Server-sent events: `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`; where the workbook is edited together also `edits` (an `EditsEvent`), `presence` (a `PresenceEvent`) and `resync` (a `ResyncEvent`), not sent yet. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.",
+    description = "Server-sent events: `hello`, `state`, `rev`, `refresh`, `comments`, `trashed`, `revoked`, `bye`; where the workbook is edited together also `edits` (an `EditsEvent`), `presence` (a `PresenceEvent`) and `resync` (a `ResyncEvent`). With `from`, the `edits` after that rev are sent first. They say what kind of thing changed, never a value; read through the usual routes. A client ignores unknown events. Needs read.",
     tag = "sheets",
     params(
         ("ws" = String, Path, description = "Workspace id or slug"),
@@ -68,7 +69,6 @@ pub const RETRY_MS: u64 = 1_000;
         (status = 404, description = "No such workbook, or you cannot read it", body = ErrorBody),
         (status = 429, description = "`too_many_streams`: this server serves its `max_streams`; poll instead", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 501, description = "`not_implemented`: `from` where the workbook is edited together: part of the contract, not built yet", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); `stream_not_ready`: the server could not start the stream in time, poll instead", body = ErrorBody),
     ),
 )]
@@ -86,6 +86,9 @@ pub(crate) async fn open_stream(
         .ok_or_else(|| ValidationError::new("client", "client is missing or not a UUID"))?;
     let (wb, write) = edit_target(&st, &ctx, id).await?;
     let mode = crate::coedit::mode_of(&st, ctx.workspace_id).await?;
+    if mode == EditMode::Coedit && client.is_nil() {
+        return Err(ValidationError::new("client", "client must not be the nil UUID").into());
+    }
     let from = match raw.get("from") {
         None => None,
         Some(text) => match text.parse::<i64>() {
@@ -95,10 +98,6 @@ pub(crate) async fn open_stream(
             _ => return Err(ValidationError::new("from", "from is a revision number").into()),
         },
     };
-    // Built by co-editing T10.
-    if mode == EditMode::Coedit && from.is_some() {
-        return Err(domain(SheetsHttpError::NotImplemented));
-    }
     let rights = EditRights {
         write,
         // Only a writer can take over, so a reader pays no manage check: opening stays at 3 calls.
@@ -110,6 +109,10 @@ pub(crate) async fn open_stream(
         .watch(id, ctx.principal.user_id)
         .await
         .map_err(|TooManyStreams| domain(SheetsHttpError::TooManyStreams))?;
+    // Only where people edit together does the hub keep the writes and the presence.
+    if mode == EditMode::Coedit {
+        watch.together();
+    }
     let times = st.hub.times();
     // A hub that cannot read (the database is slow or gone) must not hold the request, and the
     // place, for ever: on a timeout `watch` drops here and frees its place.
@@ -118,6 +121,28 @@ pub(crate) async fn open_stream(
         Ok(None) => return Err(Error::Internal(anyhow::anyhow!("sheets hub stopped")).into()),
         Err(_) => return Err(domain(SheetsHttpError::StreamNotReady)),
     };
+    let (presence, there) = match mode {
+        EditMode::Coedit => {
+            let (presence, there) = watch.join(client);
+            (Some(presence), there)
+        }
+        EditMode::Lease => (None, Vec::new()),
+    };
+    let head = first.counters.map_or(0, |c| c.rev);
+    // The browser may know a rev (from its own write, or a read) before this replica does: what is
+    // at or below `from` is not sent again. Further ahead than the window is no rev of this log.
+    let from = from.filter(|_| mode == EditMode::Coedit);
+    let too_far = from.is_some_and(|from| from > head.saturating_add(hub::WINDOW as i64));
+    let replay = match from {
+        Some(from) if from < head => {
+            Some(hub::frames(&st.db, &st.sheets.gate, id, st.hub.streams(id), from, head).await?)
+        }
+        _ if too_far => Some(None),
+        _ => None,
+    };
+    let seen = from
+        .filter(|_| !too_far)
+        .map_or(head, |from| from.max(head));
     let mut live = Live {
         st,
         token,
@@ -135,6 +160,8 @@ pub(crate) async fn open_stream(
         recheck_every: times.recheck,
         queue: VecDeque::new(),
         done: false,
+        seen,
+        presence,
     };
     if first.counters.is_none() || first.trashed {
         live.end("trashed", &json!({}));
@@ -142,6 +169,14 @@ pub(crate) async fn open_stream(
         let hello = live.state(&first);
         live.last_state = Some(timeless(&hello));
         live.push("hello", &hello);
+        match replay {
+            Some(Some(frames)) => frames.iter().for_each(|(_, f)| live.send_frame(f)),
+            Some(None) => live.resync(ResyncReason::TooOld),
+            None => {}
+        }
+        there
+            .iter()
+            .for_each(|data| live.push_data("presence", data));
     }
     let sse = Sse::new(live.into_stream()).keep_alive(
         KeepAlive::new()
@@ -185,6 +220,19 @@ struct Live {
     recheck_every: Duration,
     queue: VecDeque<Event>,
     done: bool,
+    /// The rev this stream has sent the `edits` up to.
+    seen: i64,
+    /// `None` until this stream is one of a workbook that is edited together.
+    presence: Option<broadcast::Receiver<Arc<str>>>,
+}
+
+async fn next_presence(
+    rx: &mut Option<broadcast::Receiver<Arc<str>>>,
+) -> Result<Arc<str>, RecvError> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
 }
 
 /// An `EditState` without what moves by itself (times) or has its own event (counters), to
@@ -221,6 +269,43 @@ impl Live {
         }
     }
 
+    /// An event whose data is already encoded.
+    fn push_data(&mut self, name: &str, data: &str) {
+        self.next_id += 1;
+        let event = Event::default().event(name).id(self.next_id.to_string());
+        self.queue.push_back(event.data(data));
+    }
+
+    fn resync(&mut self, reason: ResyncReason) {
+        self.push("resync", &ResyncEvent { reason });
+    }
+
+    fn send_frame(&mut self, frame: &Frame) {
+        match frame {
+            Frame::Edits(data) => self.push_data("edits", data),
+            Frame::Restored => self.resync(ResyncReason::Restored),
+        }
+    }
+
+    /// The writes of `snap` this stream has not sent, where the workbook is edited together.
+    fn send_edits(&mut self, snap: &LiveSnapshot) {
+        let Some(rev) = snap.counters.map(|c| c.rev).filter(|rev| *rev > self.seen) else {
+            return;
+        };
+        if self.mode == EditMode::Coedit {
+            if snap.edits.floor > self.seen {
+                self.resync(ResyncReason::TooOld);
+            } else {
+                for (seq, frame) in &snap.edits.frames {
+                    if *seq > self.seen && *seq <= rev {
+                        self.send_frame(frame);
+                    }
+                }
+            }
+        }
+        self.seen = rev;
+    }
+
     /// The last event: the stream ends after it.
     fn end<T: Serialize>(&mut self, name: &str, data: &T) {
         self.push(name, data);
@@ -238,9 +323,19 @@ impl Live {
             row: &snap.lease,
             counters: snap.counters.unwrap_or_default(),
             refresh_point_at: snap.refresh_point_at,
-            refresh_min_ms: self.st.hub.refresh_min_ms(self.watch.workbook()),
+            refresh_min_ms: self.wait_ms(),
         };
         build_state(self.user, Some(self.client), self.rights, &facts)
+    }
+
+    fn wait_ms(&self) -> u64 {
+        let wb = self.watch.workbook();
+        match self.mode {
+            EditMode::Coedit => {
+                hub::coedit_refresh_min_ms(&self.st.sheets.gate, wb, self.st.hub.streams(wb))
+            }
+            EditMode::Lease => self.st.hub.refresh_min_ms(wb),
+        }
     }
 
     fn send_state(&mut self, snap: &LiveSnapshot, force: bool) {
@@ -258,6 +353,7 @@ impl Live {
             self.end("trashed", &json!({}));
             return;
         }
+        self.send_edits(&snap);
         let prev = self.last.clone();
         let heard = |k: LiveKind| snap.seq[k.index()] > prev.seq[k.index()];
         if let Some(c) = snap
@@ -269,7 +365,7 @@ impl Live {
                 version: c.version,
                 layout_rev: c.layout_rev,
                 doc_rev: c.doc_rev,
-                refresh_min_ms: self.st.hub.refresh_min_ms(self.watch.workbook()),
+                refresh_min_ms: self.wait_ms(),
             };
             self.push("rev", &rev);
         }
@@ -294,9 +390,24 @@ impl Live {
             Ok(Check::Ok(ctx, rights, mode)) => {
                 self.ctx = *ctx;
                 if (rights, mode) != (self.rights, self.mode) {
+                    let switched = mode != self.mode;
                     (self.rights, self.mode) = (rights, mode);
                     let snap = self.last.clone();
                     self.send_state(&snap, false);
+                    if switched {
+                        self.resync(ResyncReason::Mode);
+                        self.seen = snap.counters.map_or(self.seen, |c| c.rev);
+                        if mode == EditMode::Coedit {
+                            self.watch.together();
+                            if self.presence.is_none() {
+                                let (presence, there) = self.watch.join(self.client);
+                                self.presence = Some(presence);
+                                for data in there {
+                                    self.push_data("presence", &data);
+                                }
+                            }
+                        }
+                    }
                 }
             }
             Ok(Check::Revoked) => self.end("revoked", &json!({})),
@@ -323,6 +434,13 @@ impl Live {
                     self.on_snapshot(snap);
                 }
                 Err(_) => self.bye(),
+            },
+            there = next_presence(&mut self.presence) => match there {
+                Ok(data) if self.mode == EditMode::Coedit => self.push_data("presence", &data),
+                // With one editor at a time there is none; a reader that fell behind hears
+                // each tab again within seconds.
+                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => self.bye(),
             },
         }
     }

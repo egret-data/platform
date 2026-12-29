@@ -130,15 +130,16 @@ pub async fn find_write(
     }))
 }
 
-/// Browser tabs other than `client` that wrote in the last minute.
-pub async fn other_editors(tx: &mut PgConnection, wb: Uuid, client: Uuid) -> Result<i64> {
+/// People other than `author` who wrote cells in the last minute, however many tabs each has. A
+/// row under the nil client is a save of the whole document, not an edit.
+pub async fn other_editors(tx: &mut PgConnection, wb: Uuid, author: Uuid) -> Result<i64> {
     sqlx::query_scalar(
-        "SELECT count(DISTINCT client) FROM sheets.workbook_ops \
-          WHERE workbook_id = $1 AND client <> $2 AND client <> $3 \
+        "SELECT count(DISTINCT author) FROM sheets.workbook_ops \
+          WHERE workbook_id = $1 AND author <> $2 AND client <> $3 \
             AND created_at > now() - make_interval(secs => $4)",
     )
     .bind(wb)
-    .bind(client)
+    .bind(author)
     .bind(Uuid::nil())
     .bind(f64::from(EDITING_SECS))
     .fetch_one(tx)
@@ -146,7 +147,8 @@ pub async fn other_editors(tx: &mut PgConnection, wb: Uuid, client: Uuid) -> Res
     .map_err(db_err)
 }
 
-/// Adds the row of the write that made rev `seq`, in that write's transaction.
+/// Adds the row of the write that made rev `seq`, in that write's transaction. `client` is kept as
+/// sent: a browser tab knows its own write by `author` and `client` together.
 pub async fn append(
     tx: &mut PgConnection,
     wb: Uuid,

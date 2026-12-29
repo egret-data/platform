@@ -2779,7 +2779,6 @@ pub struct ReadCellsRequest {
     pub session: Option<String>,
     pub range: CellRange,
     /// Also send `rev` and `layout`, to follow a change that moved or restyled more than cells.
-    /// 501 `not_implemented` on a server that cannot do it yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub layout: bool,
 }

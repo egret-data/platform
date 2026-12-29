@@ -327,6 +327,8 @@ async fn fixture_on(
     );
     let (sink, rx) = AuditSink::new(4096);
     let engine = Arc::new(FakeEngine::new());
+    let sheets: egret_sheets::sheet::SheetService = Default::default();
+    let gate = sheets.gate.clone();
     let mut st = SheetsApiState {
         db: db.clone(),
         sessions: sessions.clone(),
@@ -337,12 +339,13 @@ async fn fixture_on(
         exec: engine.clone(),
         signer: SessionSigner::new(b"s4-refresh-test-secret"),
         windows: Default::default(),
-        sheets: Default::default(),
+        sheets,
         hub: egret_sheets::collab::hub::LiveHub::new(
             db.clone(),
             1000,
             tokio_util::sync::CancellationToken::new(),
-        ),
+        )
+        .with_gate(gate),
     };
     configure(&mut st);
     Fixture {
