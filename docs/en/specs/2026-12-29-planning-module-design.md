@@ -1,6 +1,6 @@
 # Planning: one place for the work of a data team
 
-- Status: **draft, waits for the owner's approval** (direction agreed 2026-12-29)
+- Status: approved by the owner on 2026-12-29 with every default of section 14 (D1 to D5)
 - Date: 2026-12-29
 - Changes: [Slice A10](2026-12-25-airflow-a10-planning-design.md). What this document does not mention stays as approved there.
 - Code read at: `4f8757ce6` (`origin/main`)
