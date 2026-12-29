@@ -57,6 +57,8 @@ pub(crate) struct Together {
     pub rebased: bool,
     /// The write this one takes back.
     pub undoes: Vec<i64>,
+    /// Steps of the log beside those of the ops.
+    pub kept: Vec<Step>,
 }
 
 impl Together {
@@ -71,6 +73,7 @@ impl Together {
         self.dropped = m.dropped;
         self.rebased = m.moved;
         self.undoes = m.undoes;
+        self.kept = m.kept;
     }
 }
 
@@ -80,6 +83,7 @@ struct Moved {
     dropped: Vec<Dropped>,
     moved: bool,
     undoes: Vec<i64>,
+    kept: Vec<Step>,
 }
 
 /// The parts of a request that do not change between tries.
@@ -194,6 +198,7 @@ async fn read_early(
         return Ok(None);
     }
     let tail = based(st, &head, sent).await?;
+    let earlier = earlier(st, &head, sent, &tail).await?;
     let mut req = sent.req.clone();
     let mut forget = BTreeSet::new();
     let guard = &sent.guard;
@@ -213,7 +218,7 @@ async fn read_early(
         }],
         _ => Vec::new(),
     };
-    rebase(&mut req, tab, tail, &head, who, Some(&first))?;
+    rebase(&mut req, tab, (tail, earlier), &head, who, Some(&first))?;
     let Some(op) = req.ops.first() else {
         return Ok(None);
     };
@@ -239,6 +244,21 @@ async fn based(st: &SheetsApiState, head: &Workbook, sent: &Sent) -> SheetsResul
     // An undo reads the write it takes back too; that one must still be in the log.
     let undo = sent.req.undo && sent.req.base_rev.is_some();
     since(st, head, if undo { sent.base - 1 } else { sent.base }).await
+}
+
+/// The log before the write an undo takes back, when the undo has a use for it.
+async fn earlier(
+    st: &SheetsApiState,
+    head: &Workbook,
+    sent: &Sent,
+    tail: &[Entry],
+) -> SheetsResult<Vec<Entry>> {
+    let undo = sent.req.undo && sent.req.base_rev.is_some();
+    let Some(undone) = tail.first().filter(|e| undo && undo::wants_earlier(e)) else {
+        return Ok(Vec::new());
+    };
+    let most = LONGEST_WALK - i64::try_from(tail.len()).unwrap_or(LONGEST_WALK);
+    Ok(log::before(&st.db, head.id, undone.seq - 1, most.max(0)).await?)
 }
 
 /// The rev the ops were made on: `base_rev`, or `If-Match` for a page from before the upgrade.
@@ -382,6 +402,7 @@ async fn attempt(
     read: Option<Prepared>,
 ) -> SheetsResult<Response> {
     let tail = based(st, head, sent).await?;
+    let earlier = earlier(st, head, sent, &tail).await?;
     let Sent { req, guard, .. } = sent;
     let mut req = req.clone();
     let mut together = Together {
@@ -392,6 +413,7 @@ async fn attempt(
         dropped: Vec::new(),
         rebased: false,
         undoes: Vec::new(),
+        kept: Vec::new(),
     };
     let who = together.who();
     let sheet_ops = req.ops.iter().any(CellOp::is_sheet_op);
@@ -403,7 +425,7 @@ async fn attempt(
             }));
         }
         find_tab(&head.doc, tab)?;
-        together.moved(rebase(&mut req, tab, tail, head, who, None)?);
+        together.moved(rebase(&mut req, tab, (tail, earlier), head, who, None)?);
         return routes_cells::apply_sheet_ops(
             st,
             ctx,
@@ -426,7 +448,14 @@ async fn attempt(
         let replaced = r.how.replaces.as_ref().map(|link| link.range);
         std::iter::once(r.cells.range).chain(replaced).collect()
     });
-    together.moved(rebase(&mut req, tab, tail, head, who, covers.as_deref())?);
+    together.moved(rebase(
+        &mut req,
+        tab,
+        (tail, earlier),
+        head,
+        who,
+        covers.as_deref(),
+    )?);
     if req.ops.is_empty() {
         let body = unchanged(head.rev, head.version, 0, 0, Vec::new(), together.dropped);
         return Ok(([(ETAG, etag(head.rev))], Json(body)).into_response());
@@ -478,11 +507,11 @@ fn names_at(doc: &WorkbookDoc, tail: &[Entry]) -> Names {
 }
 
 /// Moves the ops past `tail`. Nothing to move past leaves every op as sent. An undo's `tail`
-/// starts with the write it takes back.
+/// starts with the write it takes back, and `earlier` is the log before that.
 fn rebase(
     req: &mut ApplyOpsRequest,
     tab: &str,
-    tail: Vec<Entry>,
+    (tail, earlier): (Vec<Entry>, Vec<Entry>),
     head: &Workbook,
     who: Undoer,
     covers: Option<&[CellRange]>,
@@ -492,10 +521,17 @@ fn rebase(
     }
     let ops = std::mem::take(&mut req.ops);
     let mut undoes = Vec::new();
+    let mut kept = Vec::new();
     let done = if req.undo && req.base_rev.is_some() {
         undoes = vec![tail[0].seq];
         let names = names_at(&head.doc, &tail[1..]);
-        undo::rebase(ops.clone(), tab, tail, &names, who)
+        undo::rebase(ops.clone(), tab, tail, &earlier, &names, who).map(|done| {
+            kept = done.kept;
+            transform::Rebased {
+                ops: done.ops,
+                dropped: done.dropped,
+            }
+        })
     } else {
         let names = names_at(&head.doc, &tail);
         match covers.filter(|_| ops.first().is_some_and(CellOp::reads_source)) {
@@ -510,5 +546,6 @@ fn rebase(
         dropped: done.dropped,
         moved,
         undoes,
+        kept,
     })
 }

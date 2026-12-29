@@ -53,8 +53,31 @@ fn db_err(e: sqlx::Error) -> Error {
 /// The writes after rev `after`, up to rev `upto`, oldest first. `None` when one of them is not
 /// in the log or cannot be read: there is no walking across it.
 pub async fn tail(db: &Db, wb: Uuid, after: i64, upto: i64) -> Result<Option<Vec<Entry>>> {
-    type Row = (i64, Uuid, Option<String>, Uuid, Value, Option<Vec<i64>>);
-    let rows: Vec<Row> = sqlx::query_as(
+    let rows = rows(db, wb, after, upto).await?;
+    if i64::try_from(rows.len()).ok() != Some(upto - after) {
+        return Ok(None);
+    }
+    Ok(rows.into_iter().map(entry).collect())
+}
+
+/// The newest writes up to rev `upto`, at most `most`, oldest first: as far back as the log has
+/// each of them.
+pub async fn before(db: &Db, wb: Uuid, upto: i64, most: i64) -> Result<Vec<Entry>> {
+    let rows = rows(db, wb, upto.saturating_sub(most), upto).await?;
+    let mut out: Vec<Entry> = rows
+        .into_iter()
+        .rev()
+        .zip(0..)
+        .map_while(|(row, back)| entry(row).filter(|e| e.seq == upto - back))
+        .collect();
+    out.reverse();
+    Ok(out)
+}
+
+type Row = (i64, Uuid, Option<String>, Uuid, Value, Option<Vec<i64>>);
+
+async fn rows(db: &Db, wb: Uuid, after: i64, upto: i64) -> Result<Vec<Row>> {
+    sqlx::query_as(
         "SELECT o.seq, o.author, \
                 COALESCE(NULLIF(btrim(u.name), ''), split_part(u.email::text, '@', 1)), \
                 o.client, o.steps, o.undoes \
@@ -68,25 +91,20 @@ pub async fn tail(db: &Db, wb: Uuid, after: i64, upto: i64) -> Result<Option<Vec
     .bind(upto)
     .fetch_all(&db.pool)
     .await
-    .map_err(db_err)?;
-    if i64::try_from(rows.len()).ok() != Some(upto - after) {
-        return Ok(None);
-    }
-    Ok(rows
-        .into_iter()
-        .map(|(seq, author, name, client, steps, undoes)| {
-            Some(Entry {
-                seq,
-                author: Some(Person {
-                    id: author,
-                    name: name.unwrap_or_else(|| FORMER_USER.into()),
-                }),
-                client: Some(client),
-                steps: serde_json::from_value(steps).ok()?,
-                undoes: undoes.unwrap_or_default(),
-            })
-        })
-        .collect())
+    .map_err(db_err)
+}
+
+fn entry((seq, author, name, client, steps, undoes): Row) -> Option<Entry> {
+    Some(Entry {
+        seq,
+        author: Some(Person {
+            id: author,
+            name: name.unwrap_or_else(|| FORMER_USER.into()),
+        }),
+        client: Some(client),
+        steps: serde_json::from_value(steps).ok()?,
+        undoes: undoes.unwrap_or_default(),
+    })
 }
 
 /// The write `author` already made under `write_id`: its rev and the answer it got.

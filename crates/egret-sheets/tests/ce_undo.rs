@@ -909,9 +909,25 @@ async fn borders_an_undo_left_in_place_are_still_their_writers() {
     let borders = json!({ "op": "borders", "range": area(0, 0, 0, 1), "preset": "outer",
                           "side": { "style": "thin", "color": "#000000" } });
     let theirs = lan.ok(2, json!([borders, put(2, 2, "b")])).await;
-    third.ok(3, json!([bold(0, 0)])).await;
+    let bolded = third.ok(3, json!([bold(0, 0)])).await;
+    // The bold keeps lan's undo off (0,0), then goes: the borders there are still lan's.
     lan.undo(&theirs).await;
+    third.undo(&bolded).await;
 
     let v = me.undo(&mine).await;
-    assert_eq!(dropped(&v), [by_other(2)], "{v}");
+    assert_eq!(dropped(&v), [by_other(1)], "{v}");
+}
+
+#[tokio::test]
+async fn a_cut_another_person_took_back_does_not_protect() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let mine = me.ok(1, json!([put(2, 2, "a")])).await;
+    let cut = lan.ok(2, json!([cut_one(2, 2, 3, 0)])).await;
+    lan.undo(&cut).await;
+
+    let v = me.undo(&mine).await;
+    assert_eq!(dropped(&v), [], "{v}");
+    assert_eq!(b.cells().await, texts(&[]));
 }

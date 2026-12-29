@@ -1350,6 +1350,8 @@ pub(crate) async fn write_cells(
     if let Some(t) = together {
         (lane, dropped, rebased) = (Some(t.lane), t.dropped, t.rebased);
         let undoes = t.undoes;
+        let mut steps = steps;
+        steps.extend(t.kept);
         // The log keeps what the writer is answered, so both are made ready before the save.
         hide_rules_put_back(st, ctx, &mut inverse).await;
         links::seal(&mut inverse, &st.signer, wb.id, viewer);
@@ -1667,7 +1669,11 @@ pub(crate) async fn apply_sheet_ops(
     let write = together.as_ref().map(|t| log::Write {
         client: t.client,
         write_id: t.write_id,
-        steps: steps_of(&req.ops, &ops::Applied::default(), &wb.doc, &applied.doc),
+        steps: {
+            let mut steps = steps_of(&req.ops, &ops::Applied::default(), &wb.doc, &applied.doc);
+            steps.extend(t.kept.iter().cloned());
+            steps
+        },
         inverse: applied.inverse.clone(),
         undoes: t.undoes.clone(),
         rows: 0,

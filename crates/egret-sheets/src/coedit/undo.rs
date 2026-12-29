@@ -9,13 +9,15 @@
 //! - cells that others changed since are left out (`changed_by_other`), text and style apart;
 //! - the writer's own later changes in the same browser tab do not stand in the way.
 
-use std::collections::BTreeSet;
+mod carried;
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use uuid::Uuid;
 
 use crate::coedit::dto::{DropReason, Dropped, LineAxis, OpRejected, RejectReason};
-use crate::coedit::steps::{CellChange, Step};
-use crate::coedit::transform::{self, Entry, Names, Rebased, Rejected};
+use crate::coedit::steps::{rectangles, CellChange, Step};
+use crate::coedit::transform::{self, Entry, Names, Rejected};
 use crate::collab::dto::Person;
 use crate::dto::{CellAddr, CellOp, CellRange, ClearWhat, CopyMode};
 use crate::sheet::content::{MAX_COLS, MAX_ROWS};
@@ -34,33 +36,52 @@ impl Undoer {
     }
 }
 
+/// What [`rebase`] made of an undo.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Undone {
+    pub ops: Vec<CellOp>,
+    pub dropped: Vec<Dropped>,
+    /// For the log, after the write's own steps: cells later undos must not write over.
+    pub kept: Vec<Step>,
+}
+
+/// Whether [`rebase`] wants the log before the undone write.
+pub fn wants_earlier(undone: &Entry) -> bool {
+    carried::may_carry(undone)
+}
+
 /// [`transform::rebase_in`] for an undo. `log` starts with the undone write itself (seq = the
-/// request's `base_rev`) and goes up to the head.
+/// request's `base_rev`) and goes up to the head; `earlier` is the log before it, as far back as
+/// there is one (see [`wants_earlier`]).
 pub fn rebase(
     ops: Vec<CellOp>,
     default_tab: &str,
     mut log: Vec<Entry>,
+    earlier: &[Entry],
     names: &Names,
     who: Undoer,
-) -> Result<Rebased, Rejected> {
+) -> Result<Undone, Rejected> {
     let Some(base) = log.first().map(|e| e.seq) else {
-        return Ok(Rebased {
+        return Ok(Undone {
             ops,
-            dropped: Vec::new(),
+            ..Undone::default()
         });
     };
     // Earlier requests of this same undo: the ops sent now already follow them.
     let parts: Vec<usize> = (1..log.len())
         .filter(|&i| who.wrote(&log[i]) && log[i].undoes.contains(&base))
         .collect();
+    let head = log.last().map_or(base, |e| e.seq);
+    let too_old = Rejected::VersionTooOld { current_rev: head };
+    let pairs = carried::pairs(&log[0], earlier, who).ok_or_else(|| too_old.clone())?;
+    let written: Vec<(String, CellRange)> = parts.iter().flat_map(|&i| typed(&log[i])).collect();
     cancel(&mut log, &parts);
     log.remove(0);
     for i in parts.iter().rev() {
-        log[i - 1].steps.clear();
+        log[i - 1].steps.retain(|s| matches!(s, Step::Kept { .. }));
     }
 
-    let head = log.last().map_or(base, |e| e.seq);
-    let held = protected(&log, who).ok_or(Rejected::VersionTooOld { current_rev: head })?;
+    let mut held = protected(&log, who).ok_or(too_old)?;
     // The writer's own cells and objects are theirs to take back; only places still move.
     for entry in log.iter_mut().filter(|e| who.wrote(e)) {
         entry.steps.retain(|s| {
@@ -71,10 +92,14 @@ pub fn rebase(
                     | Step::Move { .. }
                     | Step::Renamed { .. }
                     | Step::Tab { .. }
+                    | Step::Kept { .. }
                     | Step::Reset
             )
         });
     }
+    let stay = carried::holds(&pairs, &ops, default_tab, &held, &written, &log, names);
+    held.cells.extend(stay.iter().cloned());
+    held.lines.extend(stay.iter().cloned());
 
     let kept = keep_others(ops, default_tab, held)?;
     let (ops, origin): (Vec<CellOp>, Vec<usize>) = kept.ops.into_iter().unzip();
@@ -96,9 +121,81 @@ pub fn rebase(
         d
     }));
     dropped.sort_by_key(|d| d.index);
-    Ok(Rebased {
+    let kept = left_in_place(stay, &log, default_tab, &done.ops);
+    Ok(Undone {
         ops: done.ops,
         dropped,
+        kept,
+    })
+}
+
+/// The cells an entry wrote a text in.
+fn typed(entry: &Entry) -> impl Iterator<Item = (String, CellRange)> + '_ {
+    entry.steps.iter().flat_map(|s| match s {
+        Step::Cells {
+            tab, ranges, what, ..
+        } if !matches!(what, Some(CellChange::Style | CellChange::Rewrite)) => {
+            ranges.iter().map(|r| (tab.clone(), *r)).collect()
+        }
+        _ => Vec::new(),
+    })
+}
+
+/// `stay`, in the places after `log` and the undo's own `ops`, as steps of the log.
+fn left_in_place(
+    mut stay: Vec<Held>,
+    log: &[Entry],
+    default_tab: &str,
+    ops: &[CellOp],
+) -> Vec<Step> {
+    for step in log.iter().flat_map(|e| &e.steps) {
+        stay = follow(stay, step);
+    }
+    for op in ops {
+        if let Some(step) = line_step(op, default_tab) {
+            stay = follow(stay, &step);
+        }
+    }
+    let mut cells: BTreeMap<(String, Option<Uuid>), (Option<Person>, BTreeSet<(u32, u32)>)> =
+        BTreeMap::new();
+    for h in stay {
+        let of = (h.tab, h.by.as_ref().map(|p| p.id));
+        let (_, at) = cells.entry(of).or_insert((h.by, BTreeSet::new()));
+        at.insert((h.range.r0, h.range.c0));
+    }
+    cells
+        .into_iter()
+        .map(|((tab, _), (by, at))| Step::Kept {
+            tab,
+            ranges: rectangles(&at),
+            by,
+        })
+        .collect()
+}
+
+fn line_step(op: &CellOp, default_tab: &str) -> Option<Step> {
+    let (tab, axis, at, count, insert) = match op {
+        CellOp::InsertRows { tab, at, count } => (tab, LineAxis::Rows, *at, *count, true),
+        CellOp::InsertCols { tab, at, count } => (tab, LineAxis::Cols, *at, *count, true),
+        CellOp::DeleteRows { tab, at, count } => (tab, LineAxis::Rows, *at, *count, false),
+        CellOp::DeleteCols { tab, at, count } => (tab, LineAxis::Cols, *at, *count, false),
+        _ => return None,
+    };
+    let tab = tab.clone().unwrap_or_else(|| default_tab.to_string());
+    Some(if insert {
+        Step::Insert {
+            tab,
+            axis,
+            at,
+            count,
+        }
+    } else {
+        Step::Delete {
+            tab,
+            axis,
+            at,
+            count,
+        }
     })
 }
 
@@ -146,20 +243,251 @@ fn cancel(log: &mut [Entry], parts: &[usize]) {
     // The shortest span first: what lies inside another pair is gone before that one is moved.
     pairs.sort_by_key(|(d, u)| u.last().map_or(0, |last| last - d));
     for (d, undone_by) in pairs {
-        cancel_deletes(log, d, &undone_by);
-        // What the two changed, the second put back: a cut among it too, so nothing follows it.
-        for i in std::iter::once(d).chain(undone_by) {
-            log[i].steps.retain(|s| {
-                matches!(
-                    s,
-                    Step::Insert { .. }
-                        | Step::Delete { .. }
-                        | Step::Renamed { .. }
-                        | Step::Tab { .. }
-                        | Step::Reset
-                )
-            });
+        let gaps = cancel_deletes(log, d, &undone_by);
+        cancel_written(log, d, &undone_by, gaps);
+    }
+}
+
+/// A block of the log's steps, and how many of them came before the places it is told in.
+type Placed = (usize, Held);
+
+/// Takes out what entry `d` changed and `undone_by` put back: the cells both wrote, text and style
+/// apart. What only one of the two wrote is a change like any other, so it stays. `gaps` are
+/// lines the undo put back, with all their cells.
+fn cancel_written(log: &mut [Entry], d: usize, undone_by: &[usize], gaps: Vec<Placed>) {
+    let last = undone_by.last().copied().unwrap_or(d);
+    let steps: Vec<Step> = log[d..=last]
+        .iter()
+        .flat_map(|e| e.steps.iter().cloned())
+        .collect();
+    // Where the steps of each entry start in `steps`.
+    let starts: Vec<usize> = log[d..=last]
+        .iter()
+        .scan(0, |n, e| {
+            let at = *n;
+            *n += e.steps.len();
+            Some(at)
+        })
+        .collect();
+    let blocks = |i: usize| -> Vec<Placed> {
+        let mut out = Vec::new();
+        for (k, step) in log[i].steps.iter().enumerate() {
+            // A cut changes both of its ends.
+            if let Step::Move { from, src, to, dst } = step {
+                for (tab, range) in [(from, *src), (to, landing(src, *dst))] {
+                    out.extend([true, false].map(|text| {
+                        let held = Held {
+                            text,
+                            ..Held::text(tab, range, None)
+                        };
+                        (starts[i - d] + k + 1, held)
+                    }));
+                }
+                continue;
+            }
+            let Step::Cells {
+                tab, ranges, what, ..
+            } = step
+            else {
+                continue;
+            };
+            for text in [true, false] {
+                if !changes(*what, text) {
+                    continue;
+                }
+                out.extend(ranges.iter().map(|r| {
+                    let held = Held {
+                        text,
+                        ..Held::text(tab, *r, None)
+                    };
+                    (starts[i - d] + k + 1, held)
+                }));
+            }
         }
+        out
+    };
+    let mut wrote = blocks(d);
+    let theirs: Vec<Placed> = undone_by.iter().flat_map(|&i| blocks(i)).collect();
+    let cuts: Vec<bool> = log[d]
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(k, step)| {
+            let Step::Move { src, dst, from, to } = step else {
+                return false;
+            };
+            let landing = landing(src, *dst);
+            theirs.iter().any(|(at, h)| {
+                carry(h.clone(), &steps, *at, k + 1).iter().any(|h| {
+                    h.tab == *to && overlap(&h.range, &landing).is_some()
+                        || h.tab == *from && overlap(&h.range, src).is_some()
+                })
+            })
+        })
+        .collect();
+    // What of `from` is left once `taken` is, in the places of `at`.
+    let left = |block: &Held, at: usize, taken: &[Placed]| -> Vec<CellRange> {
+        let mut out = vec![block.range];
+        for (from, h) in taken {
+            if h.text != block.text || out.is_empty() {
+                continue;
+            }
+            for h in carry(h.clone(), &steps, *from, at) {
+                if h.tab == block.tab {
+                    out = out.into_iter().flat_map(|r| without(r, &h.range)).collect();
+                }
+            }
+        }
+        out
+    };
+    let mut told: Vec<(usize, Vec<Step>)> = Vec::new();
+    let tell = |i: usize, taken: &[Placed]| -> Vec<Step> {
+        let mut out = Vec::new();
+        for (k, step) in log[i].steps.iter().enumerate() {
+            match step {
+                Step::Cells {
+                    tab,
+                    ranges,
+                    what,
+                    cleared,
+                } if *what != Some(CellChange::Rewrite) => {
+                    let at = starts[i - d] + k + 1;
+                    let [text, style] = [true, false].map(|text| -> Vec<CellRange> {
+                        if !changes(*what, text) {
+                            return Vec::new();
+                        }
+                        ranges
+                            .iter()
+                            .flat_map(|r| {
+                                let block = Held {
+                                    text,
+                                    ..Held::text(tab, *r, None)
+                                };
+                                left(&block, at, taken)
+                            })
+                            .collect()
+                    });
+                    let mut push = |ranges: Vec<CellRange>, what| {
+                        if !ranges.is_empty() {
+                            out.push(Step::Cells {
+                                tab: tab.clone(),
+                                ranges,
+                                what,
+                                cleared: *cleared,
+                            });
+                        }
+                    };
+                    if text == style {
+                        push(text, *what);
+                    } else {
+                        push(text, Some(CellChange::Text));
+                        push(style, Some(CellChange::Style));
+                    }
+                }
+                Step::Cells { .. } => {}
+                // A cut none of whose cells were put back still has them as its writer's. Its
+                // places are not followed: it may have been of empty cells, and be undone.
+                Step::Move { from, src, to, dst } if i == d => {
+                    if !cuts[k] {
+                        let cells = |tab: &String, range| Step::Cells {
+                            tab: tab.clone(),
+                            ranges: vec![range],
+                            what: None,
+                            cleared: false,
+                        };
+                        out.extend([cells(from, *src), cells(to, landing(src, *dst))]);
+                    }
+                }
+                _ => out.push(step.clone()),
+            }
+        }
+        out
+    };
+    for &i in undone_by {
+        let mut of = wrote.clone();
+        of.extend(
+            gaps.iter()
+                .flat_map(|(at, h)| [true, false].map(|text| (*at, Held { text, ..h.clone() }))),
+        );
+        told.push((i, tell(i, &of)));
+    }
+    told.push((d, tell(d, &theirs)));
+    wrote.clear();
+    for (i, steps) in told {
+        log[i].steps = steps;
+    }
+}
+
+/// The cells a cut of `src` to `dst` landed on.
+fn landing(src: &CellRange, dst: CellAddr) -> CellRange {
+    CellRange {
+        r0: dst.r,
+        c0: dst.c,
+        r1: dst.r + (src.r1 - src.r0),
+        c1: dst.c + (src.c1 - src.c0),
+    }
+}
+
+/// Whether a `Cells` step of `what` changed the text, or else the style.
+fn changes(what: Option<CellChange>, text: bool) -> bool {
+    match what {
+        None => true,
+        Some(CellChange::Text) => text,
+        Some(CellChange::Style) => !text,
+        Some(CellChange::Rewrite) => false,
+    }
+}
+
+/// `held`, told in the places after `from` of `steps`, in the places after `to` of them.
+fn carry(held: Held, steps: &[Step], from: usize, to: usize) -> Vec<Held> {
+    let mut held = vec![held];
+    if from <= to {
+        for step in &steps[from..to] {
+            held = follow(held, step);
+        }
+    } else {
+        for step in steps[to..from].iter().rev() {
+            held = follow(held, &reversed(step));
+        }
+    }
+    held
+}
+
+/// The step that takes a step of places back.
+fn reversed(step: &Step) -> Step {
+    match step.clone() {
+        Step::Insert {
+            tab,
+            axis,
+            at,
+            count,
+        } => Step::Delete {
+            tab,
+            axis,
+            at,
+            count,
+        },
+        Step::Delete {
+            tab,
+            axis,
+            at,
+            count,
+        } => Step::Insert {
+            tab,
+            axis,
+            at,
+            count,
+        },
+        Step::Move { from, src, to, dst } => Step::Move {
+            from: to,
+            src: landing(&src, dst),
+            to: from,
+            dst: CellAddr {
+                r: src.r0,
+                c: src.c0,
+            },
+        },
+        other => other,
     }
 }
 
@@ -172,8 +500,10 @@ struct Gap {
     count: u32,
 }
 
-/// Takes out every delete of entry `d` that an insert of `undone_by` put back.
-fn cancel_deletes(log: &mut [Entry], d: usize, undone_by: &[usize]) {
+/// Takes out every delete of entry `d` that an insert of `undone_by` put back, and says which
+/// lines those were.
+fn cancel_deletes(log: &mut [Entry], d: usize, undone_by: &[usize]) -> Vec<Placed> {
+    let mut gaps: Vec<Placed> = Vec::new();
     let deletes: Vec<usize> = log[d]
         .steps
         .iter()
@@ -234,7 +564,29 @@ fn cancel_deletes(log: &mut [Entry], d: usize, undone_by: &[usize]) {
             }
         }
         log[d].steps.remove(at);
+        let stayed = Step::Insert {
+            tab: gap.tab.clone(),
+            axis: gap.axis,
+            at: line,
+            count,
+        };
+        for (before, held) in &mut gaps {
+            *before -= 1;
+            // Lines of the other axis are not moved by these.
+            if let Some(moved) = follow(vec![held.clone()], &stayed).pop() {
+                *held = moved;
+            }
+        }
+        let whole = CellRange {
+            r0: 0,
+            c0: 0,
+            r1: MAX_ROWS - 1,
+            c1: MAX_COLS - 1,
+        };
+        let band = spanning(whole, gap.axis, line, line + count - 1);
+        gaps.push((at, Held::text(&gap.tab, band, None)));
     }
+    gaps
 }
 
 impl Gap {
@@ -486,6 +838,21 @@ struct Held {
     lines_only: bool,
 }
 
+impl Held {
+    /// The text of `range`, as `by`'s.
+    fn text(tab: &str, range: CellRange, by: Option<Person>) -> Self {
+        Self {
+            tab: tab.to_string(),
+            range,
+            text: true,
+            by,
+            pasted: None,
+            only: None,
+            lines_only: false,
+        }
+    }
+}
+
 /// What a delete of `back` leaves of the held cells: those on lines of the other axis, which a
 /// delete of those lines must still go around.
 fn orphaned(held: &[Held], back: &Step) -> Vec<Held> {
@@ -608,6 +975,7 @@ fn pasted_over(from: &str, src: &CellRange, to: &str, dst: CellAddr) -> Vec<Cell
 /// What others changed and the writer has not changed since, in the places the sheet had at the
 /// base of the log. A cut moves what a later write is aimed at and leaves a later delete of lines
 /// where it was, so the two are kept apart.
+#[derive(Debug, Clone)]
 struct Protected {
     /// For ops that write cells.
     cells: Vec<Held>,
@@ -622,6 +990,10 @@ fn protected(log: &[Entry], who: Undoer) -> Option<Protected> {
     let mut cuts = 0usize;
     for entry in log {
         for step in &entry.steps {
+            if let Step::Kept { tab, ranges, by } = step {
+                held.extend(ranges.iter().map(|r| Held::text(tab, *r, by.clone())));
+                continue;
+            }
             let Step::Cells {
                 tab, ranges, what, ..
             } = step
@@ -1164,7 +1536,7 @@ mod tests {
         };
         let log: Vec<Entry> = (1..=2_000).map(cells).collect();
         let names = Names::default();
-        let got = rebase(Vec::new(), "s1", log, &names, who);
+        let got = rebase(Vec::new(), "s1", log, &[], &names, who);
         assert_eq!(got, Err(Rejected::VersionTooOld { current_rev: 2_000 }));
     }
 }

@@ -4082,6 +4082,7 @@ fn step_tabs(step: &Step) -> Vec<String> {
                 out.push(t.clone());
             }
         }
+        Step::Kept { tab, .. } => out.push(tab.clone()),
         Step::Reset => {}
     }
     out.sort();
@@ -5754,6 +5755,23 @@ fn carry_step(step: Step, otab: &str, oaxis: Axis, line: Line) -> Option<Step> {
                 added,
                 removed,
             }
+        }
+        Step::Kept { tab, ranges, by } if tab.as_str() == otab => {
+            let ranges: Vec<CellRange> = if insert {
+                ranges
+                    .into_iter()
+                    .flat_map(|r| ins_rect(r, oaxis, at, count, axis_max(oaxis)).0)
+                    .collect()
+            } else {
+                ranges
+                    .into_iter()
+                    .filter_map(|r| del_rect(r, oaxis, at, count).0)
+                    .collect()
+            };
+            if ranges.is_empty() {
+                return None;
+            }
+            Step::Kept { tab, ranges, by }
         }
         Step::Unmerged { tab, ranges } if tab.as_str() == otab => {
             let ranges: Vec<CellRange> = ranges

@@ -309,7 +309,8 @@ fn round(seed: u64, both: bool, seen: &mut Seen) -> Result<(), String> {
 
     for (seq, inverse) in mine.into_iter().rev() {
         let tail = sheet.log[seq as usize - 1..].to_vec();
-        let Ok(done) = undo::rebase(inverse, "s1", tail, &names, undoer()) else {
+        let earlier = &sheet.log[..seq as usize - 1];
+        let Ok(done) = undo::rebase(inverse, "s1", tail, earlier, &names, undoer()) else {
             seen.refused += 1;
             continue;
         };
