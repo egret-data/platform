@@ -87,6 +87,32 @@ calculations run one after another (calculated from the table, not measured):
 So "seen by others in under a second" is a promise for sheets up to about 10,000 filled cells. Larger ones slow down in a
 controlled way (C6). Writers always go before readers (C5).
 
+### Measured for T11 (`advance`)
+
+Release build, one thread, 10 columns with 2 formulas (`=A*B+SUM(C:F)` and `=SUM(A:F)`), median of 3 builds and 5
+advances (one cell edited each), on the same machine. "Advance after one edit" is `SheetModel::advance`; the read path also
+parses the stored content once (column 5).
+
+| Filled cells | Build a model | Advance after one edit (p50) | Parse the stored content | Compare two contents | Model size |
+|---|---|---|---|---|---|
+| 1,000 | 1.9 ms | 0.70 ms | 0.08 ms | 0.006 ms | 0.3 MB |
+| 10,000 | 20.8 ms | 6.9 ms | 0.97 ms | 0.08 ms | 2.6 MB |
+| 50,000 | 114 ms | 52 ms | 6.3 ms | 1.8 ms | 12.8 MB |
+| 100,000 | 232 ms | 111 ms | 14 ms | 5.5 ms | 25.6 MB |
+
+At 10,000 cells a read after one edit (parse 0.97 ms + advance 6.9 ms) is 7.9 ms against a 20.8 ms build: under half.
+With one table (a fake lift formula over `Orders`) and with one pivot (a 5-row overlay with a formula reading it), same method:
+
+| Variant | Filled cells | Build a model | Advance after one edit |
+|---|---|---|---|
+| one table | 10,000 | 24.3 ms | 11.2 ms |
+| one table | 50,000 | 120 ms | 61 ms |
+| one pivot | 10,000 | 20.3 ms | 9.6 ms |
+| one pivot | 50,000 | 107 ms | 56 ms |
+
+Beyond 10,000 cells the models are larger and the gain is under half only at 10,000; the bigger sizes hold about 0.45 of a
+build (advance still recalculates every value). This is what the T11 acceptance check covers.
+
 ## Decisions in this plan
 
 | # | Decision | Why |
@@ -660,20 +686,24 @@ Presence goes over a second channel `sheets_presence`, is kept in memory for 30 
 
 **Files:** `sheet/{cache.rs,model.rs,gate.rs}`, `routes_cells.rs` (`read_cells_on`); `tests/ce_advance.rs`.
 
-**Interfaces.** Produces: `SheetModel::advance(&mut self, next: Vec<(key, name, Arc<Grid>)>)`,
-`ModelCache::take_older(&key) -> Option<(rev, SheetModel)>`, and a `Lane::Readers(workbook)` of one permit taken before the
-workbook's own. In co-edit mode a newer revision no longer drops other viewers' models (today `sheet/cache.rs:174`).
+**Interfaces.** Produces: `SheetModel::advance(&mut self, next: Vec<(key, name, Arc<Grid>)>) -> Result<(), String>` (a
+changed sheet set, renamed sheet or changed table builds a new model; `sources`/`set_sources` carry the data-source digest),
+`ModelCache::take_older(&key) -> Option<(rev, SheetModel)>`, `ModelCache::take_keeping_older`/`keep_older(workbook)`, and
+`EvalGate::acquire_reader`/`run_reader` taking one `Lane::Readers(workbook)` permit before the workbook's own. In co-edit
+mode a newer revision no longer drops other viewers' models (today `sheet/cache.rs:174`). `coedit_refresh_min_ms` and
+`EvalGate::refresh_min_ms(workbook, streams)` implement C6.
 
-- [ ] **Red:** `an_advanced_model_equals_a_new_one`: 300 random write sequences, every cell, format, note and style equal, with tables,
+- [x] **Red:** `an_advanced_model_equals_a_new_one`: 300 random write sequences, every cell, format, note and style equal, with tables,
       pivots, merges and refused formulas.
-- [ ] **Red:** sheets added, removed or renamed, or a changed table → a new model, never an advance.
-- [ ] **Red:** `an_advanced_model_still_expires`: 60 s after its values were read, however often it advanced.
-- [ ] **Red:** `a_writer_waits_for_one_reader`: 20 reads waiting, a write comes: it runs second.
-- [ ] **Red:** `refresh_min_ms` follows C6, from the last measured time, 250 ms at least and 5 s at most.
-- [ ] **Red:** `cells/read` with `layout: true` gives the same layout as `open`, and `rev` is the revision the cells are from.
-- [ ] Measure: the table of "Measured" again, with `advance`, plus one table and one pivot.
+- [x] **Red:** sheets added, removed or renamed, or a changed table → a new model, never an advance.
+- [x] **Red:** `an_advanced_model_still_expires`: 60 s after its values were read, however often it advanced.
+- [x] **Red:** `a_writer_waits_for_one_reader`: 20 reads waiting, a write comes: it runs second.
+- [x] **Red:** `refresh_min_ms` follows C6, from the last measured time, 250 ms at least and 5 s at most.
+- [x] **Red:** `cells/read` with `layout: true` gives the same layout as `open`, and `rev` is the revision the cells are from.
+- [x] Measure: the table of "Measured" again, with `advance`, plus one table and one pivot.
 - Edge cases: two revisions at once; an evaluation that times out (the model is dropped, the next read builds); over 512 MB.
-- Mutations: refresh `lifted_since` on advance; take another viewer's model; skip cells that became empty.
+- Mutations: refresh `lifted_since` on advance; take another viewer's model; skip cells that became empty; plus taking the
+  oldest revision instead of the newest, using the writer lane for readers, and advancing a changed table.
 - **Acceptance:** `binary(ce_advance)` green; at 10,000 cells a read after one edit costs less than half of a build.
 
 ## T12 — positions in the browser (Egret Frontend DS, S)
@@ -858,9 +888,24 @@ machine busy (load 20 to 50). "Rebased" is sent 5 revisions old. Times in ms.
 
 The database load of 20 writers on a large sheet was not measured.
 
+## Changed while building T11
+
+**Built 2026-12-29** on `feat/r5-sheets-coedit-t11`, PR CE-11.
+
+| Was | Is | Why |
+|---|---|---|
+| In co-edit mode a newer revision no longer drops other viewers' models (today `sheet/cache.rs:174`) | The cache keeps other viewers' models only for a workbook marked by a co-editing read (`ModelCache::keep_older`); lease mode keeps today's drop rule exactly | The cache has no workspace mode and the write path is outside T11's files; the mark is set by `read_cells_on` in co-edit mode. With the setting off, the existing cache tests and `ce_off_same` are unchanged |
+| `SheetModel::advance(&mut self, next: Vec<(key, name, Arc<Grid>)>)` | Returns `Result<(), String>`: shape checked before any write, so a refused advance changes nothing. `SheetModel::sources`/`set_sources` carry a digest of `doc::data_sources`; `read_cells_on` compares it before advancing | A table rename or source change changes no sheet count or tab name, so the digest is what makes a changed table build a new model. `data_sources` also covers a table's columns and calculated columns |
+| `Lane::Readers(workbook)` | `EvalGate::acquire_reader`/`run_reader` take it before the workbook's permit; used by the co-edit `cells/read` path (`read_cells_on`), never by lease reads or writes | Freezes the C5 rule to the paths this task owns; `a_writer_waits_for_one_reader` covers the gate |
+| `refresh_min_ms` follows C6 | `coedit_refresh_min_ms(last, streams)` and `EvalGate::refresh_min_ms(workbook, streams)`; `run_blocking` records each workbook's last calculated time | Wiring it into the stream event and `EditState` belongs to T10, not to T11's files |
+| `cells/read` with `layout` is 501 | Built: `layout` is the same `SheetSnapshot` as `open` with `cells: []` and `truncated: false`, and `rev` is the loaded row's rev (not the head when a read answers) | T1c's 501 is removed from the route and `openapi.json`; `npm run gen:api` removed the 501 response type. `a_read_says_the_rev_its_cells_are_from_not_the_newest` bumps the head on the database while the read waits at the gate |
+| Two revisions at once | A read of rev R never takes a model of rev R+1, and saves keep both cached | `two_revisions_at_once_keep_both_models` and `take_older` picks the newest lower rev |
+| Over 512 MB | Reuses `put`'s existing refusal; `an_advanced_model_over_the_cap_is_not_kept` advances a model, then proves the cache keeps neither | No new cap logic |
+| Timeout | Reuses `with_model`'s rule: a read that times out never puts a model, the next read builds | Existing 503 tests (`s2_sheet_ops`) cover it; the read path calls the same gate |
+
 ## Not verified in this plan
 
-- Recalculation was measured without tables, pivots and rules, on one sheet, on a busy machine. T11 measures again with them.
+- Recalculation was measured without tables, pivots and rules, on one sheet, on a busy machine; T11 measures again with one table and one pivot (Measured for T11).
 - The time to store a whole tab per write (D-C8) and the database load of 20 writers were not measured. T7 does.
 - The numbers for 20 viewers are calculated, not run. T17 runs them.
 - *G5* line following (`resize_with_lines`, `shift_homes`) was read on a branch that is still in review. T5 checks it again on main.
