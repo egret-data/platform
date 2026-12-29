@@ -20,7 +20,7 @@ function hexOf(el: HTMLElement): string {
 }
 
 describe("the pickers on the Data tab", () => {
-  const props: VizControlProps<CartesianConfig> = { config: {}, onChange: () => {}, columns: [], metrics: [], resultColumns: [], rows: [], temporalUnits: {}, columnSettings: {}, unitRow: () => null };
+  const props: VizControlProps<CartesianConfig> = { config: { yMetrics: [] }, onChange: () => {}, columns: [], metrics: [], resultColumns: [], rows: [], temporalUnits: {}, columnSettings: {}, unitRow: () => null };
 
   it.each([
     ["bar", "x", "X-axis"],
