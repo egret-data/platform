@@ -845,3 +845,29 @@ async fn one_workbook_that_cannot_be_swept_does_not_end_the_sweep() {
         .unwrap();
     assert_eq!(left, [bad]);
 }
+
+// ── several ops in one write ────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_late_write_of_several_ops_passes_two_committed_line_ops() {
+    let b = Bench::new().await;
+    let one = b.writer();
+    let filled: Vec<Value> = (0..12).map(|r| put(r, 0, &format!("id{r}"))).collect();
+    one.ok(1, json!(filled)).await;
+    let other = b.writer();
+    other
+        .ok(2, json!([{ "op": "insert_rows", "at": 0, "count": 5 }]))
+        .await;
+    other
+        .ok(3, json!([{ "op": "delete_rows", "at": 10, "count": 1 }]))
+        .await;
+    let late = json!([{ "op": "insert_rows", "at": 8, "count": 1 }, put(6, 0, "C")]);
+    let got = one.ok(2, late).await;
+    assert!(got["dropped"].is_null(), "{got}");
+    let cells = b.cells().await;
+    let texts: Vec<&str> = cells.values().map(String::as_str).collect();
+    assert_eq!(
+        texts,
+        ["id0", "id1", "id2", "id3", "id4", "C", "id7", "id8", "id9", "id10", "id11"]
+    );
+}
