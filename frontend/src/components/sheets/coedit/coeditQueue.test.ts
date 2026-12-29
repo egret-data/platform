@@ -2,10 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
 import type { ApplyOpsRequest } from "@/api/generated/model";
 import type { ApplyOpsResponse, CellOp } from "../grid/sheet/types";
-import { CoeditController } from "./coeditQueue";
+import { COEDIT_NOTICE_MS, CoeditController, splitOps } from "./coeditQueue";
 import { COEDIT_SENTENCES, type OverlayCell } from "./overlay";
 import { hashPresenceColor } from "./presenceStore";
 import { CoeditMockServer, type MockCell } from "./__tests__/coeditServer";
+
+const ME = "0b6f4f3e-7d1a-4c55-9b0e-2a4f6c1d8e90";
 
 const flush = async (rounds = 8) => {
   for (let i = 0; i < rounds; i++) await Promise.resolve();
@@ -52,7 +54,7 @@ class Harness {
     this.server = options.server ?? new CoeditMockServer();
     this.server.refreshMinMs = options.refreshMinMs ?? 0;
     this.tab = options.tab ?? "s1";
-    this.client = options.client ?? "c-me";
+    this.client = options.client ?? ME;
     this.holdSend = options.holdSend === true;
     this.holdRead = options.holdRead === true;
     this.shownRev = this.server.rev;
@@ -195,7 +197,7 @@ describe("edits events and reads", () => {
     h.controller.applyEdits({
       rev: h.server.rev + 1,
       author: { id: "u1", name: "Me" },
-      client: "c-me",
+      client: ME,
       steps: [{ step: "cells", tab: "s1", ranges: [{ r0: 0, c0: 0, r1: 0, c1: 0 }] }],
       refresh_min_ms: 250,
     });
@@ -224,7 +226,7 @@ describe("edits events and reads", () => {
     const ownEvent = (rev: number) => ({
       rev,
       author: { id: "u-me", name: "Me" },
-      client: "c-me",
+      client: ME,
       steps: [{ step: "cells" as const, tab: "s1", ranges: [{ r0: 2, c0: 1, r1: 2, c1: 1 }] }],
       refresh_min_ms: 0,
     });
@@ -276,13 +278,18 @@ describe("answers and their screen", () => {
     expect((reply2.body as { rebased?: boolean }).rebased).toBe(true);
     // Through the controller, on a server whose foreign insert is not yet in my event stream.
     const h2 = new Harness({ holdRead: true, holdSend: true });
-    h2.server.foreign("s1", "c-lan", [{ op: "insert_rows", at: 0, count: 1 }]);
+    const insert = h2.server.foreign("s1", "c-lan", [{ op: "insert_rows", at: 0, count: 1 }]);
     const submitting = h2.controller.submit([set(4, 0, "mine")]);
     await flush();
     const held = h2.held[0]!;
     // Move the server's fork point: send this write against the older base.
     const real = h2.server.write({ tab: "s1", body: { base_rev: 10, client: h2.client, ops: [set(4, 0, "mine")] } as never, headers: held.headers });
     held.resolve(real.body as ApplyOpsResponse);
+    await flush();
+    // The insert's event is still on its way: the screen has the old layout, and so has what is pending on it.
+    expect(h2.overlayAt(4, 0)).toBe("mine");
+    expect(h2.heldReads).toHaveLength(0);
+    h2.controller.applyEdits(insert.event);
     await flush();
     expect(h2.overlayAt(5, 0)).toBe("mine");
     expect(h2.overlayAt(4, 0)).toBeUndefined();
@@ -454,14 +461,49 @@ describe("edge cases", () => {
 
   it("two sheets opened one after the other keep their own cells and overlay", async () => {
     const server = new CoeditMockServer();
-    const s1 = new Harness({ server, tab: "s1", client: "c-a" });
+    const s1 = new Harness({ server, tab: "s1", client: "aaaaaaaa-0000-4000-8000-000000000001" });
     await s1.controller.submit([set(0, 0, "one")]);
     await flush();
     s1.controller.dispose();
-    const s2 = new Harness({ server, tab: "s2", client: "c-b" });
+    const s2 = new Harness({ server, tab: "s2", client: "bbbbbbbb-0000-4000-8000-000000000002" });
     await s2.controller.submit([set(0, 0, "two")]);
     await flush();
     expect(server.cellsOf("s1").map(c => c.i)).toContain("one");
     expect(server.cellsOf("s2").map(c => c.i)).toContain("two");
+  });
+});
+
+describe("request limits and the status line", () => {
+  it("splits at 500 ops and cuts a big set_range by rows at 100,000 cells", () => {
+    const many = Array.from({ length: 1_001 }, (_, i) => set(i, 0, "x"));
+    expect(splitOps(many).map(part => part.length)).toEqual([500, 500, 1]);
+    const row = Array.from({ length: 100 }, () => "v");
+    const parts = splitOps([{ op: "set_range", r: 3, c: 0, inputs: Array.from({ length: 1_500 }, () => row) }]);
+    const shape = parts.map(part => part.map(op => (op.op === "set_range" ? [op.r, op.inputs.length] : null)));
+    expect(shape).toEqual([[[3, 1_000]], [[1_003, 500]]]);
+  });
+
+  it("a notice goes away by itself", async () => {
+    vi.useFakeTimers();
+    try {
+      const h = new Harness();
+      h.controller.applyResync({ reason: "restored" });
+      expect(h.controller.getSnapshot().notice).toBe(COEDIT_SENTENCES.versionTooOld);
+      await vi.advanceTimersByTimeAsync(COEDIT_NOTICE_MS);
+      expect(h.controller.getSnapshot().notice).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("names the cell where my text is now, after lines were inserted above it", async () => {
+    const h = new Harness();
+    await h.controller.submit([set(3, 2, "mine")]);
+    await flush();
+    h.controller.applyEdits(h.server.foreign("s1", "bbbbbbbb-0000-4000-8000-000000000002", [{ op: "insert_rows", at: 0, count: 2 }]).event);
+    await flush();
+    h.controller.applyEdits(h.server.foreign("s1", "bbbbbbbb-0000-4000-8000-000000000002", [set(5, 2, "theirs")]).event);
+    await flush();
+    expect(h.controller.getSnapshot().notice).toContain("C6");
   });
 });

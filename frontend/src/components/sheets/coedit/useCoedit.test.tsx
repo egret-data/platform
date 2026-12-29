@@ -8,6 +8,8 @@ import { useSheetOps } from "../grid/sheet/useSheetOps";
 import { CoeditMockServer } from "./__tests__/coeditServer";
 import { createCoeditBus } from "./useCoedit";
 
+const ME = "0b6f4f3e-7d1a-4c55-9b0e-2a4f6c1d8e90";
+
 const apiFetch = vi.fn();
 vi.mock("@/api/client", async importOriginal => ({
   ...(await importOriginal<typeof import("@/api/client")>()),
@@ -67,7 +69,7 @@ function setup(initialCells: { r: number; c: number; i: string }[] = []) {
       rev: server.rev,
       source,
       onReload,
-      coedit: { enabled: true, client: "c-me", bus },
+      coedit: { enabled: true, client: ME, bus },
     }),
   );
   return { source, bus, hook, onReload };
@@ -100,7 +102,7 @@ describe("co-edit in useSheetOps", () => {
     expect(posts).toHaveLength(1);
     const body = JSON.parse(posts[0]!.init.body as string) as { base_rev: number; client: string; ops: CellOp[] };
     expect(body.base_rev).toBe(10);
-    expect(body.client).toBe("c-me");
+    expect(body.client).toBe(ME);
     expect(body.ops).toEqual([set(0, 1, "hello")]);
     const headers = new Headers(posts[0]!.init.headers);
     expect(headers.get("X-Egret-Sheet-Write")).toMatch(/\S/);
@@ -109,6 +111,29 @@ describe("co-edit in useSheetOps", () => {
     expect(calls.some(c => c.path.includes("/edit"))).toBe(false);
     expect(server.cellsOf("s1").map(c => c.i)).toContain("hello");
     expect(hook.result.current.notice ?? null).toBeNull();
+  });
+
+  it("warns on leaving the page while a change is not saved, and not after", async () => {
+    const { source, bus, hook } = setup();
+    await source.ensure(0, 40);
+    await ready(bus);
+    const leave = () => {
+      const event = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    let release!: () => void;
+    holds.push(new Promise<void>(resolve => (release = resolve)));
+    let submitting: Promise<void> = Promise.resolve();
+    act(() => {
+      submitting = hook.result.current.submit([set(0, 1, "hello")]);
+    });
+    await waitFor(() => expect(leave()).toBe(true));
+    release();
+    await act(async () => {
+      await submitting;
+    });
+    await waitFor(() => expect(leave()).toBe(false));
   });
 
   it("reads once for someone else's edits event and not at all for my own", async () => {
@@ -125,7 +150,7 @@ describe("co-edit in useSheetOps", () => {
       bus.edits({
         rev: foreign.event.rev + 1,
         author: { id: "u1", name: "Ada" },
-        client: "c-me",
+        client: ME,
         steps: [{ step: "cells", tab: "s1", ranges: [{ r0: 3, c0: 3, r1: 3, c1: 3 }] }],
         refresh_min_ms: 0,
       }),

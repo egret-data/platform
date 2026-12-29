@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { ApiError, apiFetch } from "@/api/client";
 import { errorText } from "@/lib/errorText";
 import { pasteProblemText } from "../clipboard/pasteParse";
-import { cellName } from "../theme/sheetTheme";
 import { canRedoStep, canUndoStep, createSteps, popRedoStep, popUndoStep, pushStep, type Step } from "../../doc/docHistory";
 import { StepStore } from "../../doc/stepStore";
 import type { SheetCellSource } from "./SheetCellSource";
@@ -13,7 +12,7 @@ import { TEXT } from "../../collab/leaseController";
 import { appliedOf, leaseCode } from "../../collab/leaseErrors";
 import type { TabObjects, WorkbookDoc } from "@/api/generated/model";
 import { splitKeptOps, tabNamesIn } from "../../collab/keptFormulas";
-import { canReapply, describeOps, MERGE_TEXT, UNMERGE_TEXT, type OpRow } from "../../collab/reapply";
+import { canReapply, copyTextOf, describeOps, MERGE_TEXT, UNMERGE_TEXT, type OpRow } from "../../collab/reapply";
 import { isSignedOut, onSignOut } from "../../collab/signOutSync";
 import { aboutOf, clearUnsent, clearUnsentExcept, entriesOf, loadUnsent, onLeftBehind, saveUnsent, splitByTab, unsentOf, updateLeftBehind, type Unsent, type UnsentEntry } from "../../collab/unsentStore";
 import type { ApplyOpsResponse, CellOp, ExtractOp } from "./types";
@@ -273,18 +272,6 @@ const NOT_REPEATABLE = new Set<string>(["pivot_toggle", "move", "copy", "insert_
 
 /** An extract's own step cannot be sent again: what redoes it is what the answer to its undo names. */
 const NO_REDO: CellOp[] = [];
-
-/** Every change of the ops as `address<TAB>text`, with no cap. */
-function copyTextOf(ops: readonly CellOp[]): string {
-  const lines: string[] = [];
-  const typed = (r: number, c: number, input: string) => lines.push(`${cellName(r, c)}\t${input === "" ? "Empty" : input}`);
-  for (const op of ops) {
-    if (op.op === "set") typed(op.r, op.c, op.input);
-    else if (op.op === "set_range") op.inputs.forEach((row, i) => row.forEach((input, j) => typed(op.r + i, op.c + j, input)));
-    else for (const row of describeOps([op])) lines.push(`${row.cell}\t${row.text}`);
-  }
-  return lines.join("\n");
-}
 
 const foldName = (name: string) => name.trim().normalize("NFC").toLowerCase();
 
