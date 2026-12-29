@@ -1,0 +1,188 @@
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/api/client";
+import type { EditsEvent, SheetSnapshot } from "@/api/generated/model";
+import type { CellOp } from "../grid/sheet/types";
+import { SheetCellSource } from "../grid/sheet/SheetCellSource";
+import { useSheetOps } from "../grid/sheet/useSheetOps";
+import { CoeditMockServer } from "./__tests__/coeditServer";
+import { createCoeditBus } from "./useCoedit";
+
+const apiFetch = vi.fn();
+vi.mock("@/api/client", async importOriginal => ({
+  ...(await importOriginal<typeof import("@/api/client")>()),
+  apiFetch: (...args: unknown[]) => apiFetch(...args),
+}));
+
+const set = (r: number, c: number, input: string): CellOp => ({ op: "set", r, c, input });
+const sleep = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
+
+let server: CoeditMockServer;
+let calls: { path: string; init: RequestInit }[];
+let holds: Promise<void>[];
+
+beforeEach(() => {
+  server = new CoeditMockServer();
+  server.refreshMinMs = 0;
+  calls = [];
+  holds = [];
+  apiFetch.mockReset();
+  apiFetch.mockImplementation(async (path: string, init: RequestInit = {}) => {
+    calls.push({ path, init });
+    const body = typeof init.body === "string" && init.body !== "" ? JSON.parse(init.body) : undefined;
+    if (path.endsWith("/cells") && holds.length > 0) await holds.shift();
+    if (path.endsWith("/cells/read")) {
+      const cells = server.readCells("s1", body.range).cells;
+      return new Response(JSON.stringify({ cells }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (path.endsWith("/cells")) {
+      const headers = Object.fromEntries(new Headers(init.headers));
+      const reply = server.write({ tab: "s1", body, headers });
+      if (reply.status !== 200) {
+        const err = reply.body as { error?: string; code?: string };
+        throw new ApiError(reply.status, err.error ?? "the write failed", err.code, reply.body);
+      }
+      return new Response(JSON.stringify(reply.body), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    throw new Error(`unexpected request ${path}`);
+  });
+});
+
+function setup(initialCells: { r: number; c: number; i: string }[] = []) {
+  for (const cell of initialCells) {
+    server.foreign("s1", "c-setup", [{ op: "set", r: cell.r, c: cell.c, input: cell.i }], { id: "u0", name: "Setup" });
+  }
+  const source = new SheetCellSource(server.snapshot("s1") as unknown as SheetSnapshot, {
+    tab: "s1",
+    readCells: async range => server.readCells("s1", range).cells as never,
+  });
+  const bus = createCoeditBus();
+  const onReload = vi.fn();
+  const hook = renderHook(() =>
+    useSheetOps({
+      ws: "w",
+      workbookId: "wb1",
+      tab: "s1",
+      session: "sess",
+      rev: server.rev,
+      source,
+      onReload,
+      coedit: { enabled: true, client: "c-me", bus },
+    }),
+  );
+  return { source, bus, hook, onReload };
+}
+
+async function ready(bus: ReturnType<typeof createCoeditBus>) {
+  await waitFor(() => expect(bus.from()).not.toBeNull());
+}
+
+describe("co-edit in useSheetOps", () => {
+  it("sends base_rev, client and the write id, shows typed text at once and clears it on the read", async () => {
+    const { source, bus, hook } = setup();
+    await source.ensure(0, 40);
+    await ready(bus);
+    let release!: () => void;
+    holds.push(new Promise<void>(resolve => (release = resolve)));
+    let submitting: Promise<void> = Promise.resolve();
+    act(() => {
+      submitting = hook.result.current.submit([set(0, 1, "hello")]);
+    });
+    await waitFor(() => expect(source.display(0, 1)).toBe("hello"));
+    expect(source.isPending(0, 1)).toBe(true);
+    release();
+    await act(async () => {
+      await submitting;
+    });
+    await waitFor(() => expect(source.isPending(0, 1)).toBe(false));
+    expect(source.display(0, 1)).toBe("hello");
+    const posts = calls.filter(c => c.path.endsWith("/cells"));
+    expect(posts).toHaveLength(1);
+    const body = JSON.parse(posts[0]!.init.body as string) as { base_rev: number; client: string; ops: CellOp[] };
+    expect(body.base_rev).toBe(10);
+    expect(body.client).toBe("c-me");
+    expect(body.ops).toEqual([set(0, 1, "hello")]);
+    const headers = new Headers(posts[0]!.init.headers);
+    expect(headers.get("X-Egret-Sheet-Write")).toMatch(/\S/);
+    expect(headers.get("If-Match")).toBeNull();
+    // No lease route was called.
+    expect(calls.some(c => c.path.includes("/edit"))).toBe(false);
+    expect(server.cellsOf("s1").map(c => c.i)).toContain("hello");
+    expect(hook.result.current.notice ?? null).toBeNull();
+  });
+
+  it("reads once for someone else's edits event and not at all for my own", async () => {
+    const { source, bus } = setup();
+    await source.ensure(0, 40);
+    await ready(bus);
+    const before = server.reads;
+    const foreign = server.foreign("s1", "c-lan", [{ op: "set", r: 1, c: 2, input: "lan" }]);
+    act(() => bus.edits(foreign.event as unknown as EditsEvent));
+    await waitFor(() => expect(server.reads).toBe(before + 1));
+    await waitFor(() => expect(source.display(1, 2)).toBe("lan"));
+
+    act(() =>
+      bus.edits({
+        rev: foreign.event.rev + 1,
+        author: { id: "u1", name: "Ada" },
+        client: "c-me",
+        steps: [{ step: "cells", tab: "s1", ranges: [{ r0: 3, c0: 3, r1: 3, c1: 3 }] }],
+        refresh_min_ms: 0,
+      }),
+    );
+    await sleep(20);
+    expect(server.reads).toBe(before + 1);
+  });
+
+  it("flashes a cell of mine another person changes and names it in the notice for the status bar", async () => {
+    const { source, bus, hook } = setup();
+    await source.ensure(0, 40);
+    await ready(bus);
+    let submitting: Promise<void> = Promise.resolve();
+    act(() => {
+      submitting = hook.result.current.submit([set(3, 2, "mine")]);
+    });
+    await act(async () => {
+      await submitting;
+    });
+    await waitFor(() => expect(source.isPending(3, 2)).toBe(false));
+    const foreign = server.foreign("s1", "c-lan", [{ op: "set", r: 3, c: 2, input: "theirs" }]);
+    act(() => bus.edits(foreign.event as unknown as EditsEvent));
+    await waitFor(() => expect(hook.result.current.notice).toBe("Lan changed C4"));
+    expect(hook.result.current.flash).toMatchObject({ tab: "s1", r: 3, c: 2, who: "Lan" });
+    expect(typeof hook.result.current.flash?.color).toBe("number");
+  });
+
+  it("reports a dropped write's sentence from the answer", async () => {
+    const { source, bus, hook } = setup();
+    await source.ensure(0, 40);
+    await ready(bus);
+    apiFetch.mockImplementationOnce(async (path: string) => {
+      if (path.endsWith("/cells")) {
+        return new Response(
+          JSON.stringify({
+            rev: server.rev + 1,
+            version: 1,
+            changed: [],
+            styles: [],
+            inverse: [],
+            rows: 40,
+            cols: 26,
+            reload: false,
+            dropped: [{ index: 0, cells: 2, reason: "deleted", by: { id: "u2", name: "Lan" } }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ cells: [] }), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    let submitting: Promise<void> = Promise.resolve();
+    act(() => {
+      submitting = hook.result.current.submit([set(0, 0, "gone")]);
+    });
+    await act(async () => {
+      await submitting;
+    });
+    await waitFor(() => expect(hook.result.current.notice).toBe("Lan deleted those rows, so 2 of your changes had no place."));
+  });
+});
