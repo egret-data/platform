@@ -153,6 +153,10 @@ pub struct RunPlanRow {
     pub pinned_sha: Option<String>,
     pub steps: Vec<String>,
     pub timeout_s: i32,
+    /// A write-audit-publish build copies history tables before it builds; that copy has its own
+    /// limit. Zero for a run that copies nothing.
+    #[sqlx(default)]
+    pub copy_timeout_s: i32,
     pub generate_docs: bool,
     pub env_git_ref: Option<String>,
     pub target_catalog: String,

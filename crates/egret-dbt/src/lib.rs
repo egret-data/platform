@@ -173,7 +173,7 @@ pub use pool_store::PoolRepo;
 pub use wap_adopt::{
     adopt as adopt_wap, record_adoption, Retry, WapAdopted, WapError, WapSql, WapTarget,
 };
-pub use wap_build::PodWapBuilder;
+pub use wap_build::{PodWapBuilder, WAP_LIMIT_S};
 pub use wap_gc::{collect as collect_wap_schemas, sweep_red_wap_schemas, GcEnv, GcOutcome};
 pub use wap_schedule::runner::{
     spawn as spawn_redeploy_schedule_runner, tick_once as redeploy_schedule_tick,
