@@ -29,6 +29,20 @@ export function describeDoc(doc: WorkbookDoc): string {
 const formatDate = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
+/** The author names of a version; the old single `author` id is the fallback for an older server. */
+function authorNames(v: VersionSummary): string[] {
+  const names = (v.authors ?? []).map(a => a.display_name).filter(name => name !== "");
+  return names.length > 0 ? names : [v.author];
+}
+
+/** "Lan", "Lan and Minh", "Lan, Minh and 2 others". */
+function shortAuthors(names: readonly string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  const rest = names.length - 2;
+  return `${names[0]}, ${names[1]} and ${rest} ${rest === 1 ? "other" : "others"}`;
+}
+
 interface VersionHistoryProps {
   ws: string;
   id: string;
@@ -54,7 +68,7 @@ export function VersionHistory({ ws, id, currentVersion, canRestore, unsavedCopi
   const previewDoc = preview?.kind === "version" ? (detail.data?.data as { doc?: WorkbookDoc } | undefined)?.doc : copy?.value.doc;
 
   return (
-    <div className="flex h-full flex-col" data-name="version-history">
+    <div className="flex h-full min-w-0 flex-col" data-name="version-history">
       <div className="min-h-0 flex-1 overflow-y-auto">
         {list.isLoading ? (
           <div className="space-y-2 p-3">
@@ -81,36 +95,50 @@ export function VersionHistory({ ws, id, currentVersion, canRestore, unsavedCopi
                 </div>
               </li>
             ))}
-            {items.map(v => (
-              <li key={v.version} className="border-b px-3 py-2 text-sm">
-                <p className="font-medium tabular-nums">
-                  Version {v.version}
-                  {v.version === current && <span className="ml-1.5 rounded bg-muted px-1.5 py-0.5 text-xs font-normal text-muted-foreground">current</span>}
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  {v.author} · {formatDate(v.created_at)}
-                  {v.label !== null && v.label !== undefined && v.label !== "" ? ` · ${v.label}` : ""}
-                </p>
-                <div className="mt-1.5 flex gap-1.5">
-                  <Button type="button" size="sm" variant="outline" aria-label={`Preview version ${v.version}`} onClick={() => setPreview({ kind: "version", version: v.version })}>
-                    Preview
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    aria-label={`Restore version ${v.version}`}
-                    disabled={!canRestore || v.version === current}
-                    onClick={() => {
-                      setRestoreError(null);
-                      onRestore(v.version).catch((error: unknown) => setRestoreError(copyOrRestoreErrorText(error, "Failed to restore the version.")));
-                    }}
-                  >
-                    Restore
-                  </Button>
-                </div>
-              </li>
-            ))}
+            {items.map(v => {
+              const names = authorNames(v);
+              const allNames = names.join(", ");
+              return (
+                <li key={v.version} className="min-w-0 border-b px-3 py-2 text-sm">
+                  <p className="font-medium tabular-nums">
+                    Version {v.version}
+                    {v.version === current && <span className="ml-1.5 rounded bg-muted px-1.5 py-0.5 text-xs font-normal text-muted-foreground">current</span>}
+                  </p>
+                  <p className="min-w-0 break-words text-xs text-muted-foreground">
+                    <span title={allNames}>
+                      {names.length > 2 ? (
+                        <>
+                          <span aria-hidden="true">{shortAuthors(names)}</span>
+                          <span className="sr-only">{allNames}</span>
+                        </>
+                      ) : (
+                        shortAuthors(names)
+                      )}
+                    </span>{" "}
+                    · {formatDate(v.created_at)}
+                    {v.label !== null && v.label !== undefined && v.label !== "" ? ` · ${v.label}` : ""}
+                  </p>
+                  <div className="mt-1.5 flex gap-1.5">
+                    <Button type="button" size="sm" variant="outline" aria-label={`Preview version ${v.version}`} onClick={() => setPreview({ kind: "version", version: v.version })}>
+                      Preview
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      aria-label={`Restore version ${v.version}`}
+                      disabled={!canRestore || v.version === current}
+                      onClick={() => {
+                        setRestoreError(null);
+                        onRestore(v.version).catch((error: unknown) => setRestoreError(copyOrRestoreErrorText(error, "Failed to restore the version.")));
+                      }}
+                    >
+                      Restore
+                    </Button>
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         )}
         {restoreError !== null && (
