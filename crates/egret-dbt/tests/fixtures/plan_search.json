@@ -1,0 +1,1474 @@
+[
+  {
+    "q": "",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "is:open",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": true,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "is:closed",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": false,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "IS:closed",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": false,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "is:open is:closed",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": false,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "label:bug",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [
+        [
+          "bug"
+        ]
+      ],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "label:a label:b",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [
+        [
+          "a"
+        ],
+        [
+          "b"
+        ]
+      ],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "label:a,b",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [
+        [
+          "a",
+          "b"
+        ]
+      ],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "label:\"needs review\"",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [
+        [
+          "needs review"
+        ]
+      ],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "LABEL:\"needs review\"",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [
+        [
+          "needs review"
+        ]
+      ],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "label:bug label:\"needs review\"",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [
+        [
+          "bug"
+        ],
+        [
+          "needs review"
+        ]
+      ],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "assignee:@me",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": "@me",
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "assignee:Minh",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": {
+        "name": "Minh"
+      },
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "assignee:00000000-0000-0000-0000-000000000001",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": {
+        "id": "00000000-0000-0000-0000-000000000001"
+      },
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "ASSIGNEE:@me",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": "@me",
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "assignee:@me assignee:Minh",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": {
+        "name": "Minh"
+      },
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "author:@me",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": "@me",
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "author:Minh",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": {
+        "name": "Minh"
+      },
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "author:11111111-2222-3333-4444-555555555555",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": {
+        "id": "11111111-2222-3333-4444-555555555555"
+      },
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "AUTHOR:Minh",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": {
+        "name": "Minh"
+      },
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "milestone:2027-01",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": "2027-01",
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "milestone:\"Sprint 1\"",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": "Sprint 1",
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "MILESTONE:Sprint",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": "Sprint",
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "type:bug",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": "bug",
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "type:feature",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": "feature",
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "type:task",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": "task",
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "type:bug type:task",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": "task",
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "TYPE:bug",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": "bug",
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "status:todo",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": "todo",
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "status:in-progress",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": "in_progress",
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "status:in-review",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": "in_review",
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "status:done",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": "done",
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "STATUS:done",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": "done",
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "status:todo status:done",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": "done",
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "reason:completed",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": "completed",
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "reason:\"not planned\"",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": "not_planned",
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "reason:duplicate",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": "duplicate",
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "REASON:duplicate",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": "duplicate",
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "parent:EG-9",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": 9,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "parent:eg-9",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": 9,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "PARENT:EG-12",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": 12,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "no:label",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [
+        "label"
+      ],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "no:assignee",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [
+        "assignee"
+      ],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "no:milestone",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [
+        "milestone"
+      ],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "no:type",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [
+        "type"
+      ],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "no:parent",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [
+        "parent"
+      ],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "no:label no:type",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [
+        "label",
+        "type"
+      ],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "NO:label",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [
+        "label"
+      ],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "sort:created-desc",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "sort:created-asc",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-asc"
+    }
+  },
+  {
+    "q": "sort:updated-desc",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "updated-desc"
+    }
+  },
+  {
+    "q": "sort:updated-asc",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "updated-asc"
+    }
+  },
+  {
+    "q": "SORT:updated-asc",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "updated-asc"
+    }
+  },
+  {
+    "q": "sort:updated-asc sort:created-asc",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-asc"
+    }
+  },
+  {
+    "q": "EG-9",
+    "want": {
+      "words": [],
+      "key": 9,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "eg-9",
+    "want": {
+      "words": [],
+      "key": 9,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "hotfix EG-9",
+    "want": {
+      "words": [
+        "hotfix"
+      ],
+      "key": 9,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "#9",
+    "want": {
+      "words": [
+        "#9"
+      ],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "9",
+    "want": {
+      "words": [
+        "9"
+      ],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "EG-09",
+    "want": {
+      "words": [
+        "EG-09"
+      ],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "EG-99999999999",
+    "want": {
+      "words": [
+        "EG-99999999999"
+      ],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "title",
+    "want": {
+      "words": [
+        "title"
+      ],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "\"two words\"",
+    "want": {
+      "words": [
+        "two words"
+      ],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "two words",
+    "want": {
+      "words": [
+        "two",
+        "words"
+      ],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "unclosed \"two words",
+    "want": {
+      "words": [
+        "unclosed",
+        "two words"
+      ],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "label:\"needs review",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": null,
+      "labels": [
+        [
+          "needs review"
+        ]
+      ],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "fix: a bug",
+    "want": {
+      "words": [
+        "fix:",
+        "a",
+        "bug"
+      ],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "foo:bar",
+    "want": {
+      "words": [
+        "foo:bar"
+      ],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "label:",
+    "want": {
+      "words": [
+        "label:"
+      ],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "is:open  sort:created-asc",
+    "want": {
+      "words": [],
+      "key": null,
+      "open": true,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-asc"
+    }
+  },
+  {
+    "q": "foo\tbar",
+    "want": {
+      "words": [
+        "foo",
+        "bar"
+      ],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "foo　bar",
+    "want": {
+      "words": [
+        "foo",
+        "bar"
+      ],
+      "key": null,
+      "open": null,
+      "labels": [],
+      "assignee": null,
+      "author": null,
+      "milestone": null,
+      "issue_type": null,
+      "status": null,
+      "reason": null,
+      "parent": null,
+      "no": [],
+      "sort": "created-desc"
+    }
+  },
+  {
+    "q": "word1 is:open label:bug label:urgent assignee:@me author:Minh milestone:2027-01 type:bug status:in-progress reason:completed parent:EG-9 no:label sort:updated-desc",
+    "want": {
+      "words": [
+        "word1"
+      ],
+      "key": null,
+      "open": true,
+      "labels": [
+        [
+          "bug"
+        ],
+        [
+          "urgent"
+        ]
+      ],
+      "assignee": "@me",
+      "author": {
+        "name": "Minh"
+      },
+      "milestone": "2027-01",
+      "issue_type": "bug",
+      "status": "in_progress",
+      "reason": "completed",
+      "parent": 9,
+      "no": [
+        "label"
+      ],
+      "sort": "updated-desc"
+    }
+  },
+  {
+    "q": "is:banana",
+    "error": {
+      "code": "plan_search_invalid",
+      "term": "is:banana"
+    }
+  },
+  {
+    "q": "sort:up",
+    "error": {
+      "code": "plan_search_invalid",
+      "term": "sort:up"
+    }
+  },
+  {
+    "q": "no:cheese",
+    "error": {
+      "code": "plan_search_invalid",
+      "term": "no:cheese"
+    }
+  },
+  {
+    "q": "parent:9",
+    "error": {
+      "code": "plan_search_invalid",
+      "term": "parent:9"
+    }
+  },
+  {
+    "q": "IS:banana",
+    "error": {
+      "code": "plan_search_invalid",
+      "term": "IS:banana"
+    }
+  },
+  {
+    "q": "is:open is:banana",
+    "error": {
+      "code": "plan_search_invalid",
+      "term": "is:banana"
+    }
+  },
+  {
+    "q": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "error": {
+      "code": "plan_search_invalid",
+      "term": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  }
+]

@@ -84,6 +84,26 @@ export type DbtErrorKind =
   | "manifest_unavailable"
   | "selector_invalid"
   | "validation"
+  | "invalid_input"
+  | "invalid_cursor"
+  | "plan_search_invalid"
+  | "plan_not_author"
+  | "plan_issue_stale"
+  | "plan_parent_cycle"
+  | "plan_depth_limit"
+  | "plan_children_limit"
+  | "plan_label_exists"
+  | "plan_milestone_exists"
+  | "plan_branch_exists"
+  | "plan_limit_reached"
+  | "plan_link_from_description"
+  | "plan_parent_not_found"
+  | "plan_label_not_found"
+  | "plan_milestone_not_found"
+  | "plan_person_not_allowed"
+  | "plan_no_git_host"
+  | "plan_text_too_long"
+  | "plan_too_many"
   | "forbidden"
   | "not_found"
   | "other";
@@ -169,6 +189,26 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "file_not_in_diff":
     case "deploy_not_allowed_in_env":
     case "policy_invalid":
+    case "invalid_input":
+    case "invalid_cursor":
+    case "plan_search_invalid":
+    case "plan_not_author":
+    case "plan_issue_stale":
+    case "plan_parent_cycle":
+    case "plan_depth_limit":
+    case "plan_children_limit":
+    case "plan_label_exists":
+    case "plan_milestone_exists":
+    case "plan_branch_exists":
+    case "plan_limit_reached":
+    case "plan_link_from_description":
+    case "plan_parent_not_found":
+    case "plan_label_not_found":
+    case "plan_milestone_not_found":
+    case "plan_person_not_allowed":
+    case "plan_no_git_host":
+    case "plan_text_too_long":
+    case "plan_too_many":
       return error.code;
   }
   // A bad preview `limit` is a plain 400 without a code ("limit must be between 1 and 100").
@@ -374,6 +414,46 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
       return "The data of this release was already removed (only the active release and the 2 before it are kept), so you can't roll back to it. Deploy it again instead.";
     case "wap_adoption_required":
       return "This environment was switched to safe publish but its existing tables have not been moved yet. Confirm the one-time switch to deploy.";
+    case "invalid_input":
+      return serverText(error) ?? "Some of what was sent is not valid. Check the fields and try again.";
+    case "invalid_cursor":
+      return "This page link is not valid any more. Clear the filters and start again from the first page.";
+    case "plan_search_invalid":
+      return "The search text has a term with a value that is not recognised. Remove that term, or check the values it accepts, then search again.";
+    case "plan_not_author":
+      return "Only the author of this comment, or someone with the dbt:manage permission, can do that. Ask them or a workspace admin to change it.";
+    case "plan_issue_stale":
+      return "Someone changed this issue's title or description after you opened it. Reload, compare both texts, then keep yours or theirs.";
+    case "plan_parent_cycle":
+      return "An issue cannot become a sub-issue of itself or of one of its own sub-issues. Choose a different parent.";
+    case "plan_depth_limit":
+      return "Sub-issues can be nested at most 8 levels deep. Choose a parent higher up the tree.";
+    case "plan_children_limit":
+      return "An issue can have at most 100 sub-issues. Remove one, or make this a top-level issue.";
+    case "plan_label_exists":
+      return "A label with this name already exists in this workspace. Choose another name, or use the existing label.";
+    case "plan_milestone_exists":
+      return "A milestone with this title already exists in this workspace. Choose another title.";
+    case "plan_branch_exists":
+      return "A branch with this name already exists for this issue. Choose another name.";
+    case "plan_limit_reached":
+      return "A limit of issues, labels, milestones or links was reached. Remove one you no longer need, then try again.";
+    case "plan_link_from_description":
+      return "This link comes from the Closes EG-… text in the pull request description. Edit the description to remove the link.";
+    case "plan_parent_not_found":
+      return "The parent issue does not exist in this workspace. Choose another parent.";
+    case "plan_label_not_found":
+      return "That label no longer exists in this workspace. Reload the labels and choose again.";
+    case "plan_milestone_not_found":
+      return "That milestone no longer exists in this workspace. Reload the milestones and choose again.";
+    case "plan_person_not_allowed":
+      return "That person does not exist or cannot read plans in this workspace. Choose someone else.";
+    case "plan_no_git_host":
+      return "This dbt project is not connected to GitHub, so a branch cannot be created. Connect it in the project's Git connection settings first.";
+    case "plan_text_too_long":
+      return "This text is longer than its limit. Shorten it and try again.";
+    case "plan_too_many":
+      return "There are too many items. Remove one you no longer need, then try again.";
     case "forbidden":
       return forbiddenText(error);
     default:

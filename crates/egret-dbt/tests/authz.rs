@@ -358,6 +358,13 @@ fn is_p45_stub(path: &str) -> bool {
     false
 }
 
+/// Slice A10 planning contract (T1b): the 23 routes answer 501 until T2 and T3 land their
+/// handlers. Each later task takes its routes out of this list.
+fn is_planning_stub(path: &str) -> bool {
+    path.starts_with("/api/ws/{workspace}/dbt/plan/")
+        || path.ends_with("/dbt/projects/{id}/change-requests/{cr}/issues")
+}
+
 /// The router and the OpenAPI fragment declare the same routes: every documented operation
 /// is mounted (answers for an admin (501 for session routes), never an unmounted 404/405), so a route cannot be added to one
 /// and forgotten in the other.
@@ -393,7 +400,12 @@ async fn every_documented_operation_is_mounted() {
             .replace("{flow}", &Uuid::new_v4().to_string())
             .replace("{key}", "2026-01-01")
             .replace("{node}", "model.shop.orders")
-            .replace("{name}", "manifest.json");
+            .replace("{name}", "manifest.json")
+            .replace("{comment}", &Uuid::new_v4().to_string())
+            .replace("{label}", &Uuid::new_v4().to_string())
+            .replace("{milestone}", &Uuid::new_v4().to_string())
+            .replace("{project}", &Uuid::new_v4().to_string())
+            .replace("{cr}", "1");
         for method in item.as_object().unwrap().keys() {
             let (status, body) = fx
                 .send(&method.to_uppercase(), &rest, Some(&admin), true)
@@ -412,7 +424,7 @@ async fn every_documented_operation_is_mounted() {
                 // Project routes are real now: they answer with their own status, and an
                 // unmounted route would be a 404/405 with NO json error body.
                 assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED, "{method} {path}");
-                if !is_p44_stub(path) {
+                if !is_p44_stub(path) && !is_planning_stub(path) {
                     assert_ne!(status, StatusCode::NOT_IMPLEMENTED, "{method} {path}");
                 }
                 assert!(
@@ -424,7 +436,7 @@ async fn every_documented_operation_is_mounted() {
         }
     }
     assert_eq!(
-        checked, 179,
-        "the contract declares 179 operations (110 + 27 P4.4 stubs + 13 P4.5 + build-upstream + 15 designs + 2 legacy flows + 5 G2 external assets + redeploy + 4 scheduled rerun)"
+        checked, 202,
+        "the contract declares 202 operations (179 + 23 slice A10 planning)"
     );
 }

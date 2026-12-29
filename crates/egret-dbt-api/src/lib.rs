@@ -11,6 +11,7 @@ pub mod designs;
 pub mod external_assets;
 pub mod observability;
 pub mod pipeline;
+pub mod planning;
 pub mod ports;
 pub mod release;
 pub mod review;
@@ -25,6 +26,7 @@ pub use designs::*;
 pub use external_assets::*;
 pub use observability::*;
 pub use pipeline::*;
+pub use planning::*;
 pub use release::*;
 pub use review::*;
 pub use schedule::*;
@@ -339,6 +341,46 @@ pub mod codes {
     /// schema; `details.missing` lists them and `details.build_select` is the selector that
     /// builds them (`POST …/session/build-upstream` takes the same list).
     pub const UPSTREAM_NOT_BUILT: &str = "upstream_not_built";
+    // Slice A10 (planning): codes of spec section 9.4.
+    /// 400: a malformed request body, path or query on a planning route.
+    pub const INVALID_INPUT: &str = "invalid_input";
+    /// 400: the search text is malformed (`details.term`).
+    pub const PLAN_SEARCH_INVALID: &str = "plan_search_invalid";
+    /// 403: editing another person's comment, or deleting without the right.
+    pub const PLAN_NOT_AUTHOR: &str = "plan_not_author";
+    /// 409: `text_version` is old (`details.current` has title, description and version).
+    pub const PLAN_ISSUE_STALE: &str = "plan_issue_stale";
+    /// 409: the new parent is the issue itself or one of its descendants.
+    pub const PLAN_PARENT_CYCLE: &str = "plan_parent_cycle";
+    /// 409: the tree would go deeper than 8 levels.
+    pub const PLAN_DEPTH_LIMIT: &str = "plan_depth_limit";
+    /// 409: the parent would have more than 100 sub-issues.
+    pub const PLAN_CHILDREN_LIMIT: &str = "plan_children_limit";
+    /// 409: a label with this name exists in the workspace (any case).
+    pub const PLAN_LABEL_EXISTS: &str = "plan_label_exists";
+    /// 409: a milestone with this title exists in the workspace (any case).
+    pub const PLAN_MILESTONE_EXISTS: &str = "plan_milestone_exists";
+    /// 409: a branch with this name exists for the issue.
+    pub const PLAN_BRANCH_EXISTS: &str = "plan_branch_exists";
+    /// 409: a limit of the slice was reached (20,000 issues, 200 labels or milestones, 10
+    /// pull requests per issue, 10 assignees, 20 labels).
+    pub const PLAN_LIMIT_REACHED: &str = "plan_limit_reached";
+    /// 409: removing a link that the description of the pull request makes.
+    pub const PLAN_LINK_FROM_DESCRIPTION: &str = "plan_link_from_description";
+    /// 422: unknown, deleted or in another workspace parent (`details` has nothing more).
+    pub const PLAN_PARENT_NOT_FOUND: &str = "plan_parent_not_found";
+    /// 422: unknown, deleted or in another workspace label.
+    pub const PLAN_LABEL_NOT_FOUND: &str = "plan_label_not_found";
+    /// 422: unknown, deleted or in another workspace milestone.
+    pub const PLAN_MILESTONE_NOT_FOUND: &str = "plan_milestone_not_found";
+    /// 422: an assignee or mention who is unknown or cannot read plans.
+    pub const PLAN_PERSON_NOT_ALLOWED: &str = "plan_person_not_allowed";
+    /// 422: a branch without a GitHub connection.
+    pub const PLAN_NO_GIT_HOST: &str = "plan_no_git_host";
+    /// 422: text is over its limit (`details.field`, `details.max`).
+    pub const PLAN_TEXT_TOO_LONG: &str = "plan_text_too_long";
+    /// 422: more than the limit of items (`details.field`, `details.max`).
+    pub const PLAN_TOO_MANY: &str = "plan_too_many";
 }
 
 /// Codes that start the one-line `summary` of a failed or errored CI check (and the run's

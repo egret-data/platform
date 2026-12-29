@@ -34,6 +34,14 @@ pub enum DbtHttpError {
         message: String,
         details: Option<serde_json::Value>,
     },
+    /// Planning (slice A10): the status, `code`, text and `details` are chosen where the rule
+    /// is checked; the codes are listed in `egret_dbt_api::codes`.
+    Plan {
+        status: StatusCode,
+        code: &'static str,
+        message: String,
+        details: Option<serde_json::Value>,
+    },
     /// 409: the project has no CI environment.
     CiNotConfigured,
     /// 409: a CI run is already active on this head.
@@ -294,6 +302,7 @@ impl DbtHttpError {
             | Self::MissingPermission(_) => StatusCode::FORBIDDEN,
             Self::Validation(_) => StatusCode::BAD_REQUEST,
             Self::Design { status, .. } => *status,
+            Self::Plan { status, .. } => *status,
             Self::FreezeWindow => StatusCode::LOCKED,
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
             Self::NotConfigured | Self::SessionTlsFailed => StatusCode::SERVICE_UNAVAILABLE,
@@ -411,6 +420,7 @@ impl DbtHttpError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Design { code, .. } => code,
+            Self::Plan { code, .. } => code,
             Self::GitSecretBindForbidden => codes::GIT_SECRET_BIND_FORBIDDEN,
             Self::GitHostChangeRequiresBind => codes::GIT_HOST_CHANGE_REQUIRES_BIND,
             Self::NotImplemented => codes::NOT_IMPLEMENTED,
@@ -564,6 +574,7 @@ impl DbtHttpError {
             Self::MissingPermission(msg) => msg.clone(),
             Self::DbtVersionUnavailable(v) => egret_config::DbtPodConfig::unavailable_message(v),
             Self::Design { message, .. } => message.clone(),
+            Self::Plan { message, .. } => message.clone(),
             Self::DeployNotAllowedInEnv(env) => format!("You need deploy access to {env}"),
             other => other.fixed_message().to_string(),
         }
@@ -737,6 +748,7 @@ impl DbtHttpError {
             | Self::Validation(_)
             | Self::MissingPermission(_)
             | Self::Design { .. }
+            | Self::Plan { .. }
             | Self::DeployNotAllowedInEnv(_)
             | Self::DbtVersionUnavailable(_)
             | Self::CloneFailed(_) => unreachable!("see message()"),
@@ -771,6 +783,7 @@ impl DbtHttpError {
                 "build_select": build_select(m),
             })),
             Self::Design { details, .. } => details.clone(),
+            Self::Plan { details, .. } => details.clone(),
             _ => None,
         }
     }
@@ -1157,6 +1170,16 @@ mod tests {
                 ),
                 422,
                 "design_deadline_invalid",
+            ),
+            (
+                DbtHttpError::Plan {
+                    status: StatusCode::CONFLICT,
+                    code: egret_dbt_api::codes::PLAN_ISSUE_STALE,
+                    message: "stale".into(),
+                    details: Some(serde_json::json!({ "current": {} })),
+                },
+                409,
+                "plan_issue_stale",
             ),
         ];
         for (e, status, code) in all {

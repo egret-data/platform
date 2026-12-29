@@ -1,4 +1,5 @@
-//! `egret-dbt`: the dbt Studio router (every route is real; none answers 501).
+//! `egret-dbt`: the dbt Studio router (every route is real; none answers 501 except the
+//! planning contract stubs declared in slice A10 T1).
 //!
 //! Gating, in the order a request meets it:
 //! 1. session authentication (`WsContext`);
