@@ -204,6 +204,26 @@ describe("Needs attention", () => {
     expect(screen.getByText("Not checked for you: classification clearances (needs `tag:read`).")).toBeInTheDocument();
   });
 
+  it("names the older-version rule expression check when the reader cannot run it", async () => {
+    serve(
+      ok(
+        response({
+          notChecked: [
+            { kind: "older_versions_expression_misread", requires: ["policy:read"], any: false },
+            { kind: "older_versions_expression_not_checked", requires: ["policy:read"], any: false },
+          ],
+        }),
+      ),
+    );
+    openOverview();
+    expect(
+      await screen.findByText(
+        "Not checked for you: row filters and custom masks on older versions (needs `policy:read`).",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText(/^Not checked for you: row filters and custom masks/)).toHaveLength(1);
+  });
+
   // Spec 2026-10-20-ranger-surface-auth A12: an engine whose Ranger credential is rejected.
   it("names the engine credential check and links a rejected engine to its page", async () => {
     serve(
