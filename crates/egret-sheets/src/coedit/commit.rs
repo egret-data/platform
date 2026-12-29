@@ -1,7 +1,7 @@
-//! A write of a workbook people edit together (plan "T7"). In order: the write lane, the retry
-//! lookup, the head and the log since the write's base, the rights and source checks on the head,
-//! the transform, and the save, which under the row lock reads the setting again, checks the rev,
-//! counts the editors, and adds the log row.
+//! A write of a workbook people edit together (plan "T7"). A write that reads a source reads it
+//! first. Then, in order: the write lane, the head, the right to write, the retry lookup, the log
+//! since the write's base, the source checks on the head, the transform, and the save, which under
+//! the row lock reads the setting again, checks the rev, counts the editors, and adds the log row.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -10,6 +10,7 @@ use axum::extract::Request;
 use axum::http::header::ETAG;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use egret_core::authz::require_object;
 use egret_core::http::ApiError;
 use egret_core::{Error, WorkspaceContext};
 use serde_json::Value;
@@ -26,12 +27,14 @@ use crate::dto::{
     ApplyOpsRequest, ApplyOpsResponse, CellOp, ValidationError, Workbook, WorkbookDoc,
 };
 use crate::routes_cells;
-use crate::routes_extract::ExtractRefused;
-use crate::routes_workbook::{domain, etag, find_tab, if_match, SheetsHttpError, SheetsResult};
+use crate::routes_extract::{self, ExtractRefused, Prepared};
+use crate::routes_workbook::{
+    domain, etag, find_tab, if_match, resolve, SheetsHttpError, SheetsResult, PERM_WRITE,
+};
 use crate::settings::SheetsSettings;
 use crate::sheet::content::{MAX_COLS, MAX_ROWS};
 use crate::sheet::ops;
-use crate::{store, SheetsApiState};
+use crate::SheetsApiState;
 
 /// A write that another replica gets in front of is made again: at least `TRIES` times, and then
 /// while `TRY_FOR` lasts. Two busy replicas take turns, so a count alone runs out.
@@ -79,19 +82,28 @@ pub(crate) async fn commit(
     let req = ApplyOpsRequest::parse(body)?;
     let base = base_of(&req, &guard, if_match)?;
     bounded(st, &req.ops)?;
+    if req.ops.len() > 1 && req.ops.iter().any(CellOp::reads_source) {
+        return Err(domain(SheetsHttpError::Extract(ExtractRefused::NotAlone)));
+    }
     let sent = Sent { req, guard, base };
-    let author = ctx.principal.user_id.0;
+    // Read before the lane: no one waits for a warehouse.
+    let read = match read_early(st, ctx, ws_settings, wb.id, tab, &sent).await {
+        Ok(read) => read,
+        // The same write, sent through another replica, may be stored by now.
+        Err(e) => return made_before(st, ctx, wb.id, &sent).await?.ok_or(e),
+    };
 
     let started = Instant::now();
     let mut tries = 1;
     loop {
         let lane = st.sheets.lanes.enter(wb.id).await;
-        if let Some(write_id) = sent.guard.write_id {
-            if let Some((rev, first)) = log::find_write(&st.db, wb.id, author, write_id).await? {
-                return Ok(again(st, ctx, rev, first).await);
-            }
+        // The head before the lookup: a write that another replica stores after the lookup then
+        // fails the rev check instead of being moved past itself.
+        let head = head(st, ctx, wb.id).await?;
+        if let Some(answer) = made_before(st, ctx, wb.id, &sent).await? {
+            return Ok(answer);
         }
-        match attempt(st, ctx, ws_settings, wb.id, tab, &sent, lane).await {
+        match attempt(st, ctx, ws_settings, &head, tab, &sent, lane, read.clone()).await {
             // A page from before the upgrade cannot be moved: its conflict is the answer.
             Err(e)
                 if sent.req.base_rev.is_some()
@@ -104,6 +116,85 @@ pub(crate) async fn commit(
             done => return done,
         }
     }
+}
+
+/// The workbook now, if the caller may still write it.
+async fn head(st: &SheetsApiState, ctx: &WorkspaceContext, id: Uuid) -> SheetsResult<Workbook> {
+    let (obj, wb) = resolve(st, ctx, id).await?;
+    require_object(&*st.pdp, ctx, PERM_WRITE, obj).await?;
+    if wb.deleted_at.is_some() {
+        return Err(Error::NotFound("sheet".into()).into());
+    }
+    Ok(wb)
+}
+
+/// The answer to this write, if it is in the log.
+async fn made_before(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    id: Uuid,
+    sent: &Sent,
+) -> SheetsResult<Option<Response>> {
+    let Some(write_id) = sent.guard.write_id else {
+        return Ok(None);
+    };
+    let author = ctx.principal.user_id.0;
+    Ok(match log::find_write(&st.db, id, author, write_id).await? {
+        Some((rev, first)) => Some(again(st, ctx, rev, first).await),
+        None => None,
+    })
+}
+
+/// The rows of a write that reads a source, after the checks that need no lane. Those are made
+/// again inside it, on the head of that moment.
+async fn read_early(
+    st: &SheetsApiState,
+    ctx: &WorkspaceContext,
+    ws_settings: &SheetsSettings,
+    id: Uuid,
+    tab: &str,
+    sent: &Sent,
+) -> SheetsResult<Option<Prepared>> {
+    if !sent.req.ops.first().is_some_and(CellOp::reads_source) {
+        return Ok(None);
+    }
+    let head = head(st, ctx, id).await?;
+    let written = match sent.guard.write_id {
+        Some(write_id) => log::find_write(&st.db, id, ctx.principal.user_id.0, write_id).await?,
+        None => None,
+    };
+    if written.is_some() {
+        return Ok(None);
+    }
+    let tail = based(st, &head, sent).await?;
+    let mut req = sent.req.clone();
+    let mut forget = BTreeSet::new();
+    let guard = &sent.guard;
+    routes_cells::ready_ops(st, ctx, &head, tab, &mut req, &mut forget, head.rev, guard).await?;
+    rebase(&mut req, tab, &tail, &head)?;
+    let Some(op) = req.ops.first() else {
+        return Ok(None);
+    };
+    let target = find_tab(&head.doc, tab)?;
+    routes_extract::prepare(st, ctx, &head, &target, op, guard, ws_settings)
+        .await
+        .map(Some)
+}
+
+/// The log between the write's base and `head`, after checking the base against it.
+async fn based(st: &SheetsApiState, head: &Workbook, sent: &Sent) -> SheetsResult<Vec<Entry>> {
+    if sent.base > head.rev {
+        let why = "base_rev is newer than the workbook";
+        return Err(ValidationError::new("base_rev", why).into());
+    }
+    // A page from before the upgrade is written only when nothing changed since it read.
+    if sent.req.base_rev.is_none() && sent.base != head.rev {
+        return Err(domain(SheetsHttpError::VersionConflict {
+            current_rev: head.rev,
+            applied: false,
+        }));
+    }
+    since(st, head, sent.base).await
 }
 
 /// The rev the ops were made on: `base_rev`, or `If-Match` for a page from before the upgrade.
@@ -235,33 +326,19 @@ fn refused(r: Rejected) -> SheetsHttpError {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn attempt(
     st: &SheetsApiState,
     ctx: &WorkspaceContext,
     ws_settings: &SheetsSettings,
-    id: Uuid,
+    head: &Workbook,
     tab: &str,
     sent: &Sent,
     lane: OwnedMutexGuard<()>,
+    read: Option<Prepared>,
 ) -> SheetsResult<Response> {
-    let head = store::get(&st.db, ctx.workspace_id, id)
-        .await?
-        .filter(|wb| wb.deleted_at.is_none())
-        .ok_or_else(|| Error::NotFound("sheet".into()))?;
-    let Sent { req, guard, base } = sent;
-    let base = *base;
-    if base > head.rev {
-        let why = "base_rev is newer than the workbook";
-        return Err(ValidationError::new("base_rev", why).into());
-    }
-    // A page from before the upgrade is written only when nothing changed since it read.
-    if req.base_rev.is_none() && base != head.rev {
-        return Err(domain(SheetsHttpError::VersionConflict {
-            current_rev: head.rev,
-            applied: false,
-        }));
-    }
-    let tail = since(st, &head, base).await?;
+    let tail = based(st, head, sent).await?;
+    let Sent { req, guard, .. } = sent;
     let mut req = req.clone();
     let mut together = Together {
         client: req.client.unwrap_or(ctx.principal.user_id.0),
@@ -279,12 +356,12 @@ async fn attempt(
             }));
         }
         find_tab(&head.doc, tab)?;
-        rebase(&mut req, tab, &tail, &head, &mut together)?;
+        (together.dropped, together.rebased) = rebase(&mut req, tab, &tail, head)?;
         return routes_cells::apply_sheet_ops(
             st,
             ctx,
             ws_settings,
-            &head,
+            head,
             head.rev,
             guard,
             req,
@@ -296,9 +373,8 @@ async fn attempt(
     // Rights and sources are those of the head, not of what the writer saw.
     let mut forget = BTreeSet::new();
     let ready =
-        routes_cells::ready_ops(st, ctx, &head, tab, &mut req, &mut forget, head.rev, guard)
-            .await?;
-    rebase(&mut req, tab, &tail, &head, &mut together)?;
+        routes_cells::ready_ops(st, ctx, head, tab, &mut req, &mut forget, head.rev, guard).await?;
+    (together.dropped, together.rebased) = rebase(&mut req, tab, &tail, head)?;
     if req.ops.is_empty() {
         let body = unchanged(head.rev, head.version, 0, 0, Vec::new(), together.dropped);
         return Ok(([(ETAG, etag(head.rev))], Json(body)).into_response());
@@ -307,7 +383,7 @@ async fn attempt(
         st,
         ctx,
         ws_settings,
-        &head,
+        head,
         head.rev,
         guard,
         req,
@@ -316,6 +392,7 @@ async fn attempt(
         forget,
         None,
         Some(together),
+        read,
     )
     .await
 }
@@ -348,16 +425,16 @@ fn names_at(doc: &WorkbookDoc, tail: &[Entry]) -> Names {
     names
 }
 
-/// Moves the ops past `tail`. Nothing to move past leaves every op as sent.
+/// Moves the ops past `tail`: what was dropped, and whether a position moved. Nothing to move
+/// past leaves every op as sent.
 fn rebase(
     req: &mut ApplyOpsRequest,
     tab: &str,
     tail: &[Entry],
     head: &Workbook,
-    together: &mut Together,
-) -> SheetsResult<()> {
+) -> SheetsResult<(Vec<Dropped>, bool)> {
     if tail.is_empty() {
-        return Ok(());
+        return Ok((Vec::new(), false));
     }
     // T9: an undo leaves out what others changed since. Until then it is not written over them.
     if req.undo {
@@ -367,8 +444,7 @@ fn rebase(
     let names = names_at(&head.doc, tail);
     let done =
         transform::rebase_in(ops.clone(), tab, tail, &names).map_err(|r| domain(refused(r)))?;
-    together.rebased = done.ops != ops;
-    together.dropped = done.dropped;
+    let moved = done.ops != ops;
     req.ops = done.ops;
-    Ok(())
+    Ok((done.dropped, moved))
 }

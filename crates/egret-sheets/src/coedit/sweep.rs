@@ -23,14 +23,17 @@ pub async fn sweep(db: &Db) -> Result<()> {
              OR (inverse IS NOT NULL AND created_at < now() - interval '10 minutes') \
           UNION \
          SELECT workbook_id FROM sheets.workbook_ops \
-          GROUP BY workbook_id HAVING count(*) > $1",
+          GROUP BY workbook_id HAVING count(*) > $1 \
+          ORDER BY workbook_id",
     )
     .bind(KEPT)
     .fetch_all(&db.pool)
     .await
     .map_err(db_err)?;
     for wb in due {
-        sweep_one(db, wb).await?;
+        if let Err(error) = sweep_one(db, wb).await {
+            tracing::warn!(workbook = %wb, %error, "sweeping one workbook's co-editing log failed");
+        }
     }
     Ok(())
 }
