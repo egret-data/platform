@@ -32,6 +32,7 @@ use crate::sheet::content::{MAX_COLS, MAX_ROWS};
 use crate::sheet::merges;
 use crate::sheet::ops::op_tab;
 use crate::sheet::shift::{self, Axis, Edit};
+use crate::sheet::MAX_CELLS_PER_REQUEST;
 
 /// One committed write after the batch's base rev, as the log keeps it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -148,6 +149,11 @@ pub enum Rejected {
         index: usize,
         by: Option<Person>,
     },
+    /// 400 `invalid_op`: a position or size no sheet has, or a set_all too large to write out.
+    InvalidOp {
+        index: usize,
+        reason: String,
+    },
 }
 
 /// The pivot groups the writer saw at its base rev, by pivot id and the cell relative to its
@@ -166,6 +172,201 @@ impl PivotGroups {
     pub fn with(mut self, pivot: &str, r: u32, c: u32, key: &str) -> Self {
         self.at.insert((pivot.to_string(), r, c), key.to_string());
         self
+    }
+}
+
+/// Bound every op of the batch before any transform computes with its positions, using checked
+/// arithmetic, so a huge range is refused before it is written out cell by cell.
+fn check_bounds(index: usize, op: &CellOp) -> Result<(), Rejected> {
+    let bad = |reason: &str| {
+        Err(Rejected::InvalidOp {
+            index,
+            reason: reason.to_string(),
+        })
+    };
+    let cell = |r: u32, c: u32| -> Result<(), Rejected> {
+        if r >= MAX_ROWS || c >= MAX_COLS {
+            return bad(&format!(
+                "outside the sheet ({MAX_ROWS} rows × {MAX_COLS} columns)"
+            ));
+        }
+        Ok(())
+    };
+    let range = |r: &CellRange| -> Result<(), Rejected> {
+        if r.r0 > r.r1 || r.c0 > r.c1 {
+            return bad("range ends before it starts");
+        }
+        if r.r1 >= MAX_ROWS || r.c1 >= MAX_COLS {
+            return bad(&format!(
+                "outside the sheet ({MAX_ROWS} rows × {MAX_COLS} columns)"
+            ));
+        }
+        Ok(())
+    };
+    let end_in = |start: u32, len: u64, max: u32| -> Result<(), Rejected> {
+        if len == 0 {
+            return Ok(());
+        }
+        let end = u64::from(start)
+            .checked_add(len - 1)
+            .ok_or(Rejected::InvalidOp {
+                index,
+                reason: "range size overflows".into(),
+            })?;
+        if end >= u64::from(max) {
+            return bad(&format!(
+                "outside the sheet ({MAX_ROWS} rows × {MAX_COLS} columns)"
+            ));
+        }
+        Ok(())
+    };
+    match op {
+        CellOp::Set { r, c, .. } => cell(*r, *c),
+        CellOp::SetRange { r, c, inputs, .. } => {
+            cell(*r, *c)?;
+            let rows = inputs.len() as u64;
+            let width = inputs.iter().map(|row| row.len()).max().unwrap_or(0) as u64;
+            end_in(*r, rows, MAX_ROWS)?;
+            end_in(*c, width, MAX_COLS)?;
+            Ok(())
+        }
+        CellOp::SetAll { range: r, .. } => {
+            range(r)?;
+            let rows = u64::from(r.r1 - r.r0) + 1;
+            let cols = u64::from(r.c1 - r.c0) + 1;
+            let cells = rows.checked_mul(cols).ok_or(Rejected::InvalidOp {
+                index,
+                reason: "range size overflows".into(),
+            })?;
+            if cells > MAX_CELLS_PER_REQUEST {
+                return bad(&format!(
+                    "set_all covers {cells} cells; at most {MAX_CELLS_PER_REQUEST} are allowed"
+                ));
+            }
+            Ok(())
+        }
+        CellOp::Copy { src, dst, .. } => {
+            range(&src.range)?;
+            range(dst)
+        }
+        CellOp::Move { src, dst, .. } => {
+            range(&src.range)?;
+            cell(dst.r, dst.c)?;
+            let height = u64::from(src.range.r1 - src.range.r0) + 1;
+            let width = u64::from(src.range.c1 - src.range.c0) + 1;
+            end_in(dst.r, height, MAX_ROWS)?;
+            end_in(dst.c, width, MAX_COLS)
+        }
+        CellOp::Fill { src, dst, .. } => {
+            range(src)?;
+            range(dst)
+        }
+        CellOp::Clear { range: r, .. }
+        | CellOp::Format { range: r, .. }
+        | CellOp::Borders { range: r, .. }
+        | CellOp::Merge { range: r, .. }
+        | CellOp::Unmerge { range: r, .. } => range(r),
+        CellOp::InsertRows { at, count, .. } | CellOp::DeleteRows { at, count, .. } => {
+            if *at >= MAX_ROWS {
+                return bad("outside the sheet (100000 rows)");
+            }
+            if *count == 0 || at.checked_add(*count).is_none_or(|e| e > MAX_ROWS) {
+                return bad("line count is outside the sheet");
+            }
+            Ok(())
+        }
+        CellOp::InsertCols { at, count, .. } | CellOp::DeleteCols { at, count, .. } => {
+            if *at >= MAX_COLS {
+                return bad("outside the sheet (702 columns)");
+            }
+            if *count == 0 || at.checked_add(*count).is_none_or(|e| e > MAX_COLS) {
+                return bad("line count is outside the sheet");
+            }
+            Ok(())
+        }
+        CellOp::Resize { tab: _, rows, cols } => {
+            for (map, max) in [(rows, MAX_ROWS), (cols, MAX_COLS)] {
+                if let Some(map) = map {
+                    for key in map.keys() {
+                        if let Ok(k) = key.parse::<u32>() {
+                            if k >= max {
+                                return bad("outside the sheet");
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        CellOp::Freeze { rows, columns, .. } => {
+            if *rows >= MAX_ROWS || *columns >= MAX_COLS {
+                return bad(&format!(
+                    "outside the sheet ({MAX_ROWS} rows × {MAX_COLS} columns)"
+                ));
+            }
+            Ok(())
+        }
+        CellOp::CondInsert { rule, .. } | CellOp::CondUpdate { rule, .. } => match &rule.target {
+            CondTarget::Cells { ranges } => {
+                for r in ranges {
+                    range(r)?;
+                }
+                Ok(())
+            }
+            CondTarget::Columns { .. } => Ok(()),
+        },
+        CellOp::CondDelete { .. } | CellOp::CondMove { .. } | CellOp::BandDelete { .. } => Ok(()),
+        CellOp::BandSet { band, .. } => range(&band.range),
+        CellOp::CommentAttach { items, .. } => {
+            for it in items {
+                if it.r >= MAX_ROWS || it.c.is_some_and(|c| c >= MAX_COLS) {
+                    return bad(&format!(
+                        "outside the sheet ({MAX_ROWS} rows × {MAX_COLS} columns)"
+                    ));
+                }
+            }
+            Ok(())
+        }
+        CellOp::Extract { at, .. } => cell(at.r, at.c),
+        CellOp::ExtractUpdate { .. }
+        | CellOp::ExtractUnlink { .. }
+        | CellOp::ExtractRelink { .. }
+        | CellOp::Explode { .. } => Ok(()),
+        CellOp::ObjectInsert { object, .. } => {
+            let anchor = match object {
+                SheetObject::Table { anchor, .. }
+                | SheetObject::Pivot { anchor, .. }
+                | SheetObject::Chart { anchor, .. } => *anchor,
+            };
+            cell(anchor.r, anchor.c)
+        }
+        CellOp::ObjectMove { anchor, home, .. } => {
+            cell(anchor.r, anchor.c)?;
+            if let Some(h) = home {
+                cell(h.anchor.r, h.anchor.c)?;
+            }
+            Ok(())
+        }
+        CellOp::ObjectUpdate { object, .. } => {
+            let anchor = match object {
+                SheetObject::Table { anchor, .. }
+                | SheetObject::Pivot { anchor, .. }
+                | SheetObject::Chart { anchor, .. } => *anchor,
+            };
+            cell(anchor.r, anchor.c)
+        }
+        CellOp::ObjectOrder { .. }
+        | CellOp::ObjectResize { .. }
+        | CellOp::ObjectDelete { .. }
+        | CellOp::PivotToggle { .. }
+        | CellOp::TabInsert { .. }
+        | CellOp::TabDuplicate { .. }
+        | CellOp::TabRename { .. }
+        | CellOp::TabMove { .. }
+        | CellOp::TabDelete { .. }
+        | CellOp::TabRestore { .. }
+        | CellOp::ChartOwnSheet { .. } => Ok(()),
+        CellOp::ChartMoveBack { anchor, .. } => cell(anchor.r, anchor.c),
     }
 }
 
@@ -238,6 +439,9 @@ pub fn rebase_in_with_pivots(
     {
         return Err(Rejected::VersionTooOld { current_rev: head });
     }
+    for (index, op) in batch.iter().enumerate() {
+        check_bounds(index, op)?;
+    }
     if log.is_empty() {
         return Ok(Rebased {
             ops: batch,
@@ -247,18 +451,36 @@ pub fn rebase_in_with_pivots(
 
     let mut out: Vec<CellOp> = Vec::new();
     let mut dropped: Vec<Dropped> = Vec::new();
-    let mut current_log: Vec<Entry> = log.to_vec();
+    // The carried log is cloned only when a line or move op before another op changes it.
+    let mut current_log: Option<Vec<Entry>> = None;
     let total = batch.len();
     for (index, op) in batch.into_iter().enumerate() {
         let resolved = resolve_tabs(&op, default_tab);
-        let got = transform_op(index, &resolved, &current_log, names, default_tab, pivots)?;
+        let got = transform_op(
+            index,
+            &resolved,
+            current_log.as_deref().unwrap_or(log),
+            names,
+            default_tab,
+            pivots,
+        )?;
         out.extend(got.ops);
         dropped.extend(got.dropped);
         if out.len() > 5000 {
             return Err(Rejected::VersionTooOld { current_rev: head });
         }
-        if index + 1 < total {
-            current_log = carry_log(&current_log, index, &resolved, default_tab)?;
+        if index + 1 < total
+            && (line_op_tab(&resolved).is_some() || matches!(resolved, CellOp::Move { .. }))
+        {
+            if current_log.is_none() {
+                current_log = Some(log.to_vec());
+            }
+            carry_log_in_place(
+                current_log.as_mut().expect("cloned above"),
+                index,
+                &resolved,
+                default_tab,
+            )?;
         }
     }
     if out.len() > 5000 {
@@ -413,7 +635,13 @@ fn with_span(axis: Axis, rect: CellRange, l0: u32, l1: u32) -> CellRange {
 }
 
 fn area_of(rect: &CellRange) -> u64 {
-    (u64::from(rect.r1) - u64::from(rect.r0) + 1) * (u64::from(rect.c1) - u64::from(rect.c0) + 1)
+    let rows = u64::from(rect.r1)
+        .saturating_sub(u64::from(rect.r0))
+        .saturating_add(1);
+    let cols = u64::from(rect.c1)
+        .saturating_sub(u64::from(rect.c0))
+        .saturating_add(1);
+    rows.saturating_mul(cols)
 }
 
 fn contains(rect: &CellRange, r: u32, c: u32) -> bool {
@@ -1431,6 +1659,35 @@ fn transform_write_pieces(
                                 }
                                 next.push(WritePiece::Cell(p));
                             }
+                            WritePiece::Borders(p) if p.tab.as_str() == from.as_str() => {
+                                let mut stay = Vec::new();
+                                let mut go = Vec::new();
+                                if let Some(i) = intersect(&p.range, src) {
+                                    stay.extend(subtract_rect(p.range, &i));
+                                    go.push(mapped_rect(&i, src, dst));
+                                } else {
+                                    stay.push(p.range);
+                                }
+                                for range in stay {
+                                    next.push(WritePiece::Borders(BordersPiece {
+                                        range,
+                                        ..p.clone()
+                                    }));
+                                }
+                                for range in go {
+                                    let tab = if p.tab.as_str() == to.as_str() {
+                                        p.tab.clone()
+                                    } else {
+                                        to.clone()
+                                    };
+                                    moved_pieces.push(WritePiece::Borders(BordersPiece {
+                                        tab,
+                                        range,
+                                        preset: p.preset,
+                                        side: p.side.clone(),
+                                    }));
+                                }
+                            }
                             other => next.push(other),
                         }
                     }
@@ -1683,12 +1940,9 @@ fn transform_insert_at(at: u32, step: &Step, tab: &str, axis: Axis) -> Option<u3
     }
 }
 
-fn transform_delete_ranges(
-    ranges: &[(u32, u32)],
-    step: &Step,
-    tab: &str,
-    axis: Axis,
-) -> Vec<(u32, u32)> {
+/// Transform the delete `ranges` through one step, in place. Steps that do not insert or delete
+/// lines on this tab leave them untouched (no copy).
+fn transform_delete_ranges(ranges: &mut Vec<(u32, u32)>, step: &Step, tab: &str, axis: Axis) {
     match step {
         Step::Insert {
             tab: st,
@@ -1696,19 +1950,38 @@ fn transform_delete_ranges(
             at: y_at,
             count: y_n,
         } if st.as_str() == tab && axis_of(*sa) == axis => {
-            let mut out = Vec::new();
-            for &(a, c) in ranges {
-                let end = a + c;
-                if *y_at <= a {
-                    out.push((a + *y_n, c));
-                } else if *y_at >= end {
-                    out.push((a, c));
-                } else {
-                    out.push((a, *y_at - a));
-                    out.push((*y_at + *y_n, end - *y_at));
+            if ranges.is_empty() {
+                return;
+            }
+            let y_at = *y_at;
+            let y_n = *y_n;
+            if let Some(&(la, lc)) = ranges.last() {
+                if y_at > la.saturating_add(lc) {
+                    return;
+                }
+                if y_at == la.saturating_add(lc) {
+                    return;
                 }
             }
-            out
+            // Ranges whose start is before y_at; the last one may straddle y_at.
+            let pos = ranges.partition_point(|&(a, _)| a < y_at);
+            if pos > 0 {
+                let (a, c) = ranges[pos - 1];
+                let end = a.saturating_add(c);
+                if end > y_at {
+                    // Split the one range that holds the insertion point.
+                    ranges[pos - 1] = (a, y_at - a);
+                    let right = (y_at.saturating_add(y_n), end - y_at);
+                    for (ra, _) in ranges.iter_mut().skip(pos) {
+                        *ra = ra.saturating_add(y_n);
+                    }
+                    ranges.insert(pos, right);
+                    return;
+                }
+            }
+            for (ra, _) in ranges.iter_mut().skip(pos) {
+                *ra = ra.saturating_add(y_n);
+            }
         }
         Step::Delete {
             tab: st,
@@ -1717,8 +1990,8 @@ fn transform_delete_ranges(
             count: y_n,
         } if st.as_str() == tab && axis_of(*sa) == axis => {
             let end = *y_at + *y_n;
-            let mut out = Vec::new();
-            for &(a, c) in ranges {
+            let mut out = Vec::with_capacity(ranges.len());
+            for &(a, c) in ranges.iter() {
                 let (ai, ci, yi, ye) =
                     (i64::from(a), i64::from(c), i64::from(*y_at), i64::from(end));
                 let before = if yi < ai { ai.min(ye) - yi } else { 0 };
@@ -1730,9 +2003,9 @@ fn transform_delete_ranges(
                     out.push(((ai - before) as u32, surv as u32));
                 }
             }
-            out
+            *ranges = out;
         }
-        _ => ranges.to_vec(),
+        _ => {}
     }
 }
 
@@ -1794,12 +2067,11 @@ fn transform_line_op(index: usize, op: &CellOp, log: &[Entry]) -> Result<Rebased
                     at = next;
                 }
             } else {
-                let next = transform_delete_ranges(&ranges, step, &tab, axis);
-                if next.is_empty() {
+                transform_delete_ranges(&mut ranges, step, &tab, axis);
+                if ranges.is_empty() {
                     dropped.push(appeared_dropped(author, index, 0, DropReason::Deleted));
                     dropped_op = true;
                 }
-                ranges = next;
             }
         }
     }
@@ -1808,6 +2080,9 @@ fn transform_line_op(index: usize, op: &CellOp, log: &[Entry]) -> Result<Rebased
         if insert {
             ops.push(line_op(&tab, axis, true, at, count));
         } else {
+            // Applied one after the other on the sheet, the higher range first, so the lower
+            // one does not shift the place the higher one names.
+            ranges.sort_by_key(|r| std::cmp::Reverse(r.0));
             for (a, c) in ranges {
                 ops.push(line_op(&tab, axis, false, a, c));
             }
@@ -2053,54 +2328,86 @@ fn transform_paste(index: usize, op: &CellOp, log: &[Entry]) -> Result<Rebased, 
                 }
                 Step::Move { from, src, to, dst } => {
                     let (cur_tab, cur_src) = paste_src(&st);
-                    if cur_tab.as_str() != from.as_str() || !intersects(&cur_src, src) {
-                        continue;
-                    }
-                    let whole = contains_rect(src, &cur_src);
-                    if !whole {
-                        return Err(reject_op(
-                            index,
-                            if is_move {
-                                RejectReason::Cut
-                            } else {
-                                RejectReason::SourceGone
-                            },
-                            author,
-                        ));
-                    }
-                    if is_move && cur_src == *src && cur_tab == *from {
-                        return Err(reject_op(index, RejectReason::Cut, author));
-                    }
-                    if matches!(st, Paste::Fill { .. }) && to.as_str() != st.tab() {
-                        return Err(reject_op(index, RejectReason::SourceGone, author));
-                    }
-                    let mapped = mapped_rect(&cur_src, src, dst);
-                    let (dr, dc) = (
-                        i64::from(dst.r) - i64::from(src.r0),
-                        i64::from(dst.c) - i64::from(src.c0),
-                    );
-                    match &mut st {
-                        Paste::Copy {
-                            src: s, src_tab: t, ..
-                        } => {
-                            *s = mapped;
-                            *t = to.clone();
+                    let source_moved =
+                        cur_tab.as_str() == from.as_str() && intersects(&cur_src, src);
+                    if source_moved {
+                        let whole = contains_rect(src, &cur_src);
+                        if !whole {
+                            return Err(reject_op(
+                                index,
+                                if is_move {
+                                    RejectReason::Cut
+                                } else {
+                                    RejectReason::SourceGone
+                                },
+                                author,
+                            ));
                         }
-                        Paste::Move {
-                            src: s, src_tab: t, ..
-                        } => {
-                            *s = mapped;
-                            *t = to.clone();
+                        if is_move && cur_src == *src && cur_tab == *from {
+                            return Err(reject_op(index, RejectReason::Cut, author));
                         }
-                        Paste::Fill { src: s, dst, .. } => {
-                            *s = mapped;
-                            let moved_dst = CellRange {
-                                r0: (i64::from(dst.r0) + dr) as u32,
-                                c0: (i64::from(dst.c0) + dc) as u32,
-                                r1: (i64::from(dst.r1) + dr) as u32,
-                                c1: (i64::from(dst.c1) + dc) as u32,
-                            };
-                            *dst = moved_dst;
+                        if matches!(st, Paste::Fill { .. }) && to.as_str() != st.tab() {
+                            return Err(reject_op(index, RejectReason::SourceGone, author));
+                        }
+                        let mapped = mapped_rect(&cur_src, src, dst);
+                        let (dr, dc) = (
+                            i64::from(dst.r) - i64::from(src.r0),
+                            i64::from(dst.c) - i64::from(src.c0),
+                        );
+                        match &mut st {
+                            Paste::Copy {
+                                src: s, src_tab: t, ..
+                            } => {
+                                *s = mapped;
+                                *t = to.clone();
+                            }
+                            Paste::Move {
+                                src: s, src_tab: t, ..
+                            } => {
+                                *s = mapped;
+                                *t = to.clone();
+                            }
+                            Paste::Fill { src: s, dst, .. } => {
+                                *s = mapped;
+                                let moved_dst = CellRange {
+                                    r0: (i64::from(dst.r0) + dr) as u32,
+                                    c0: (i64::from(dst.c0) + dc) as u32,
+                                    r1: (i64::from(dst.r1) + dr) as u32,
+                                    c1: (i64::from(dst.c1) + dc) as u32,
+                                };
+                                *dst = moved_dst;
+                            }
+                        }
+                    }
+                    // The destination follows a Move of its cells as a write does; a fill
+                    // followed its source above already.
+                    if !(source_moved && matches!(st, Paste::Fill { .. })) {
+                        let dst_tab = st.tab().to_string();
+                        let dst_range = match &st {
+                            Paste::Copy { dst, .. } | Paste::Fill { dst, .. } => *dst,
+                            Paste::Move { dst, .. } => *dst,
+                        };
+                        if dst_tab.as_str() == from.as_str() && intersects(&dst_range, src) {
+                            if !contains_rect(src, &dst_range) {
+                                return Err(reject_op(index, RejectReason::Changed, author));
+                            }
+                            let mapped = mapped_rect(&dst_range, src, dst);
+                            match &mut st {
+                                Paste::Copy { tab, dst, .. } | Paste::Move { tab, dst, .. } => {
+                                    *tab = to.clone();
+                                    *dst = mapped;
+                                }
+                                Paste::Fill { tab, dst, .. } => {
+                                    if to.as_str() != tab.as_str() {
+                                        return Err(reject_op(
+                                            index,
+                                            RejectReason::SourceGone,
+                                            author,
+                                        ));
+                                    }
+                                    *dst = mapped;
+                                }
+                            }
                         }
                     }
                 }
@@ -4978,19 +5285,21 @@ fn op_tabs(op: &CellOp, default_tab: &str) -> Vec<String> {
     }
 }
 
-fn carry_log(
-    log: &[Entry],
+/// Carry the log in place through an earlier line or move op of the batch, so the next op reads
+/// its positions in the same coordinate system. No step is copied when the op does not change it.
+fn carry_log_in_place(
+    log: &mut [Entry],
     index: usize,
     op: &CellOp,
     default_tab: &str,
-) -> Result<Vec<Entry>, Rejected> {
+) -> Result<(), Rejected> {
     let line = line_op_tab(op).is_some();
     let is_move = matches!(op, CellOp::Move { .. });
     if !line && !is_move {
-        return Ok(log.to_vec());
+        return Ok(());
     }
     let tabs = op_tabs(op, default_tab);
-    for entry in log {
+    for entry in log.iter() {
         for step in &entry.steps {
             if let Step::Move { from, to, .. } = step {
                 if tabs
@@ -5010,156 +5319,185 @@ fn carry_log(
             }
         }
     }
-    let mut out = Vec::with_capacity(log.len());
-    for entry in log {
-        let mut steps = Vec::new();
-        for step in &entry.steps {
-            if line {
-                steps.extend(carry_line_step(step, op));
-            } else if is_move {
+    if line {
+        for entry in log.iter_mut() {
+            carry_line_steps_in_place(&mut entry.steps, op);
+        }
+        return Ok(());
+    }
+    for entry in log.iter_mut() {
+        let old = std::mem::take(&mut entry.steps);
+        let mut steps = Vec::with_capacity(old.len());
+        for step in old {
+            if is_move {
                 steps.extend(carry_move_step(step, op, default_tab));
             } else {
-                steps.push(step.clone());
+                steps.push(step);
             }
         }
-        out.push(Entry {
-            steps,
-            ..entry.clone()
-        });
+        entry.steps = steps;
     }
-    Ok(out)
+    Ok(())
 }
 
-fn line_step_through_line_step(step: &Step, op: &CellOp) -> Vec<Step> {
+/// Carry a log's steps through an earlier line op, mutating single steps in place so the common
+/// path allocates nothing.
+fn carry_line_steps_in_place(steps: &mut Vec<Step>, op: &CellOp) {
     let Some((otab, oaxis, x_insert)) = line_op_tab(op) else {
-        return vec![step.clone()];
+        return;
     };
-    let otab = otab.to_string();
     let (xat, xcount) = match op {
         CellOp::InsertRows { at, count, .. }
         | CellOp::DeleteRows { at, count, .. }
         | CellOp::InsertCols { at, count, .. }
         | CellOp::DeleteCols { at, count, .. } => (*at, *count),
-        _ => return vec![step.clone()],
+        _ => return,
     };
-    match step {
-        Step::Insert {
-            tab: st,
-            axis: sa,
-            at,
-            count,
-        } if st.as_str() == otab.as_str() && axis_of(*sa) == oaxis => {
-            let nat = if x_insert {
-                if xat <= *at {
-                    *at + xcount
-                } else {
-                    *at
-                }
-            } else {
-                let end = xat + xcount;
-                if *at < xat {
-                    *at
-                } else if *at <= end {
-                    xat
-                } else {
-                    *at - xcount
-                }
-            };
-            vec![Step::Insert {
-                tab: st.clone(),
-                axis: *sa,
-                at: nat,
-                count: *count,
-            }]
-        }
-        Step::Delete {
-            tab: st,
-            axis: sa,
-            at,
-            count,
-        } if st.as_str() == otab.as_str() && axis_of(*sa) == oaxis => {
-            let ranges = [(*at, *count)];
-            let next = if x_insert {
-                let mut out = Vec::new();
-                for (a, c) in ranges {
-                    let end = a + c;
-                    if xat <= a {
-                        out.push((a + xcount, c));
-                    } else if xat >= end {
-                        out.push((a, c));
+    let mut i = 0;
+    while i < steps.len() {
+        let line_here = matches!(
+            &steps[i],
+            Step::Insert { tab, axis, .. } | Step::Delete { tab, axis, .. }
+                if tab.as_str() == otab && axis_of(*axis) == oaxis
+        );
+        if line_here {
+            match &mut steps[i] {
+                Step::Insert { at, count, .. } => {
+                    let nat = if x_insert {
+                        if xat <= *at {
+                            *at + xcount
+                        } else {
+                            *at
+                        }
                     } else {
-                        out.push((a, xat - a));
-                        out.push((xat + xcount, end - xat));
+                        let end = xat + xcount;
+                        if *at < xat {
+                            *at
+                        } else if *at <= end {
+                            xat
+                        } else {
+                            *at - xcount
+                        }
+                    };
+                    *at = nat;
+                    let _ = count;
+                }
+                Step::Delete {
+                    tab,
+                    axis,
+                    at,
+                    count,
+                } => {
+                    let mut next = vec![(*at, *count)];
+                    if x_insert {
+                        let mut out = Vec::new();
+                        for (a, c) in next {
+                            let end = a + c;
+                            if xat <= a {
+                                out.push((a + xcount, c));
+                            } else if xat >= end {
+                                out.push((a, c));
+                            } else {
+                                out.push((a, xat - a));
+                                out.push((xat + xcount, end - xat));
+                            }
+                        }
+                        next = out;
+                    } else {
+                        transform_delete_ranges(
+                            &mut next,
+                            &Step::Delete {
+                                tab: otab.to_string(),
+                                axis: *axis,
+                                at: xat,
+                                count: xcount,
+                            },
+                            otab,
+                            oaxis,
+                        );
+                    }
+                    next.sort_by_key(|r| std::cmp::Reverse(r.0));
+                    if next.len() == 1 {
+                        *at = next[0].0;
+                        *count = next[0].1;
+                    } else if next.is_empty() {
+                        steps.remove(i);
+                        continue;
+                    } else {
+                        let extra: Vec<Step> = next[1..]
+                            .iter()
+                            .map(|&(a, c)| Step::Delete {
+                                tab: tab.clone(),
+                                axis: *axis,
+                                at: a,
+                                count: c,
+                            })
+                            .collect();
+                        *at = next[0].0;
+                        *count = next[0].1;
+                        steps.splice(i + 1..i + 1, extra);
                     }
                 }
-                out
-            } else {
-                transform_delete_ranges(
-                    &ranges,
-                    &Step::Delete {
-                        tab: otab.clone(),
-                        axis: *sa,
-                        at: xat,
-                        count: xcount,
-                    },
-                    &otab,
-                    oaxis,
-                )
-            };
-            next.into_iter()
-                .map(|(a, c)| Step::Delete {
-                    tab: st.clone(),
-                    axis: *sa,
-                    at: a,
-                    count: c,
-                })
-                .collect()
+                _ => unreachable!(),
+            }
+            i += 1;
+            continue;
         }
-        _ => vec![step.clone()],
+        let other_here = matches!(
+            &steps[i],
+            Step::Cells { tab, .. }
+                | Step::Merged { tab, .. }
+                | Step::Unmerged { tab, .. }
+                | Step::Layout { tab, .. }
+                if tab.as_str() == otab
+        );
+        if other_here {
+            let old = std::mem::replace(&mut steps[i], Step::Reset);
+            let new = carry_line_step(old, op);
+            if new.len() == 1 {
+                let only = new.into_iter().next().unwrap();
+                steps[i] = only;
+                i += 1;
+            } else if new.is_empty() {
+                steps.remove(i);
+            } else {
+                let n = new.len();
+                steps.splice(i..=i, new);
+                i += n;
+            }
+        } else {
+            i += 1;
+        }
     }
 }
 
-fn carry_line_step(step: &Step, op: &CellOp) -> Vec<Step> {
+fn carry_line_step(step: Step, op: &CellOp) -> Vec<Step> {
     let Some((otab, oaxis, insert)) = line_op_tab(op) else {
-        return vec![step.clone()];
+        return vec![step];
     };
-    let otab = otab.to_string();
     let (at, count) = match op {
         CellOp::InsertRows { at, count, .. }
         | CellOp::DeleteRows { at, count, .. }
         | CellOp::InsertCols { at, count, .. }
         | CellOp::DeleteCols { at, count, .. } => (*at, *count),
-        _ => return vec![step.clone()],
+        _ => return vec![step],
     };
     match step {
-        Step::Insert { .. } | Step::Delete { .. } => {
-            let (st, sa) = match step {
-                Step::Insert { tab, axis, .. } | Step::Delete { tab, axis, .. } => {
-                    (tab.clone(), axis_of(*axis))
-                }
-                _ => unreachable!(),
-            };
-            if st.as_str() == otab.as_str() && sa == oaxis {
-                line_step_through_line_step(step, op)
-            } else {
-                vec![step.clone()]
-            }
-        }
         Step::Cells {
             tab,
             ranges,
             what,
             cleared,
-        } if tab.as_str() == otab.as_str() => {
+        } if tab.as_str() == otab => {
             let mut out_ranges = Vec::new();
             if insert {
                 for rect in ranges {
-                    let (rs, _) = ins_rect(*rect, oaxis, at, count, axis_max(oaxis));
+                    let (rs, _) = ins_rect(rect, oaxis, at, count, axis_max(oaxis));
                     out_ranges.extend(rs);
                 }
             } else {
                 for rect in ranges {
-                    let (r, _) = del_rect(*rect, oaxis, at, count);
+                    let (r, _) = del_rect(rect, oaxis, at, count);
                     out_ranges.extend(r);
                 }
             }
@@ -5167,10 +5505,10 @@ fn carry_line_step(step: &Step, op: &CellOp) -> Vec<Step> {
                 Vec::new()
             } else {
                 vec![Step::Cells {
-                    tab: tab.clone(),
+                    tab,
                     ranges: out_ranges,
-                    what: *what,
-                    cleared: *cleared,
+                    what,
+                    cleared,
                 }]
             }
         }
@@ -5178,7 +5516,7 @@ fn carry_line_step(step: &Step, op: &CellOp) -> Vec<Step> {
             tab,
             added,
             removed,
-        } if tab.as_str() == otab.as_str() => {
+        } if tab.as_str() == otab => {
             let follow = |r: CellRange| -> Option<CellRange> {
                 if insert {
                     Some(grow_rect_insert(r, oaxis, at, count))
@@ -5192,28 +5530,25 @@ fn carry_line_step(step: &Step, op: &CellOp) -> Vec<Step> {
                 Vec::new()
             } else {
                 vec![Step::Merged {
-                    tab: tab.clone(),
+                    tab,
                     added,
                     removed,
                 }]
             }
         }
-        Step::Unmerged { tab, ranges } if tab.as_str() == otab.as_str() => {
+        Step::Unmerged { tab, ranges } if tab.as_str() == otab => {
             let mut next = Vec::new();
             for r in ranges {
                 if insert {
-                    next.push(grow_rect_insert(*r, oaxis, at, count));
-                } else if let (Some(n), _) = del_rect(*r, oaxis, at, count) {
+                    next.push(grow_rect_insert(r, oaxis, at, count));
+                } else if let (Some(n), _) = del_rect(r, oaxis, at, count) {
                     next.push(n);
                 }
             }
             if next.is_empty() {
                 Vec::new()
             } else {
-                vec![Step::Unmerged {
-                    tab: tab.clone(),
-                    ranges: next,
-                }]
+                vec![Step::Unmerged { tab, ranges: next }]
             }
         }
         Step::Layout {
@@ -5221,7 +5556,7 @@ fn carry_line_step(step: &Step, op: &CellOp) -> Vec<Step> {
             rows,
             cols,
             frozen,
-        } if tab.as_str() == otab.as_str() => {
+        } if tab.as_str() == otab => {
             let shift_keys = |keys: &[u32]| -> Vec<u32> {
                 let mut out = Vec::new();
                 for &k in keys {
@@ -5237,30 +5572,30 @@ fn carry_line_step(step: &Step, op: &CellOp) -> Vec<Step> {
                 out
             };
             let (nrows, ncols) = match oaxis {
-                Axis::Rows => (shift_keys(rows), cols.clone()),
-                Axis::Cols => (rows.clone(), shift_keys(cols)),
+                Axis::Rows => (shift_keys(&rows), cols),
+                Axis::Cols => (rows, shift_keys(&cols)),
             };
             if nrows.is_empty() && ncols.is_empty() && frozen.is_none() {
                 Vec::new()
             } else {
                 vec![Step::Layout {
-                    tab: tab.clone(),
+                    tab,
                     rows: nrows,
                     cols: ncols,
-                    frozen: frozen.clone(),
+                    frozen,
                 }]
             }
         }
-        _ => vec![step.clone()],
+        other => vec![other],
     }
 }
 
-fn carry_move_step(step: &Step, op: &CellOp, default_tab: &str) -> Vec<Step> {
+fn carry_move_step(step: Step, op: &CellOp, default_tab: &str) -> Vec<Step> {
     let CellOp::Move { tab, src, dst, .. } = op else {
-        return vec![step.clone()];
+        return vec![step];
     };
-    let from = src.tab.clone();
-    let to = tab.clone().unwrap_or_else(|| default_tab.to_string());
+    let from = src.tab.as_str();
+    let to = tab.as_deref().unwrap_or(default_tab);
     let s_rect = src.range;
     let d_rect = CellRange {
         r0: dst.r,
@@ -5298,7 +5633,7 @@ fn carry_move_step(step: &Step, op: &CellOp, default_tab: &str) -> Vec<Step> {
             out.insert(tab.to_string(), stay);
         }
         if !go.is_empty() {
-            out.entry(to.clone()).or_default().extend(go);
+            out.entry(to.to_string()).or_default().extend(go);
         }
         out
     };
@@ -5308,13 +5643,13 @@ fn carry_move_step(step: &Step, op: &CellOp, default_tab: &str) -> Vec<Step> {
             ranges,
             what,
             cleared,
-        } => map_rects(tab, ranges)
+        } => map_rects(&tab, &ranges)
             .into_iter()
             .map(|(tab, ranges)| Step::Cells {
                 tab,
                 ranges,
-                what: *what,
-                cleared: *cleared,
+                what,
+                cleared,
             })
             .collect(),
         Step::Merged {
@@ -5322,8 +5657,8 @@ fn carry_move_step(step: &Step, op: &CellOp, default_tab: &str) -> Vec<Step> {
             added,
             removed,
         } => {
-            let mut added_map = map_rects(tab, added);
-            let removed_map = map_rects(tab, removed);
+            let mut added_map = map_rects(&tab, &added);
+            let removed_map = map_rects(&tab, &removed);
             let mut tabs: BTreeSet<String> = BTreeSet::new();
             tabs.extend(added_map.keys().cloned());
             tabs.extend(removed_map.keys().cloned());
@@ -5341,10 +5676,10 @@ fn carry_move_step(step: &Step, op: &CellOp, default_tab: &str) -> Vec<Step> {
             }
             out
         }
-        Step::Unmerged { tab, ranges } => map_rects(tab, ranges)
+        Step::Unmerged { tab, ranges } => map_rects(&tab, &ranges)
             .into_iter()
             .map(|(tab, ranges)| Step::Unmerged { tab, ranges })
             .collect(),
-        _ => vec![step.clone()],
+        other => vec![other],
     }
 }
