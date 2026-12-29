@@ -730,6 +730,37 @@ fn an_advanced_model_has_the_same_inherited_number_format_as_a_new_one() {
         snapshot(&fresh, "s1"),
         "the inherited number format f is the same"
     );
+    assert_eq!(
+        r_cell(&snapshot(&advanced, "s1"), 0, 0)["f"],
+        json!("5.00"),
+        "the formula inherits the format of the cell it reads"
+    );
+
+    // A cell whose format changes later re-formats the formulas that read it.
+    let before = BTreeMap::from([("s1".to_string(), grid_with(&[(0, 0, "=A2+0"), (1, 0, "5")]))]);
+    let mut advanced = model_from(&before, None);
+    assert_eq!(r_cell(&snapshot(&advanced, "s1"), 0, 0)["f"], Value::Null);
+    let mut after = before.clone();
+    after
+        .get_mut("s1")
+        .unwrap()
+        .cells
+        .get_mut(&(1, 0))
+        .unwrap()
+        .style
+        .num_fmt = Some("0.00".into());
+    advanced.advance(tabs_of(&after)).unwrap();
+    let fresh = model_from(&after, None);
+    assert_eq!(
+        snapshot(&advanced, "s1"),
+        snapshot(&fresh, "s1"),
+        "a changed reference format reaches the formulas that read it"
+    );
+    assert_eq!(
+        r_cell(&snapshot(&advanced, "s1"), 0, 0)["f"],
+        json!("5.00"),
+        "the formula reads the new format of A2"
+    );
 }
 
 #[test]
@@ -1886,4 +1917,111 @@ async fn removed_workspace_member_is_decided_again_on_read() {
         "prior_read vs no earlier read, member removed: {seen:?}"
     );
     assert_ne!(seen[0].0, StatusCode::OK, "{seen:?}");
+}
+
+// ── QA round 2: formulas keep inherited formats; overlays survive edits under them ──
+
+#[tokio::test]
+async fn formats_of_formulas_over_formatted_cells() {
+    let t = g4_common::T::with(vec![], vec![], |_| {}).await;
+    let tok = t.f.editor_tok.clone();
+    let mut ops = vec![];
+    for (c, v) in ["2026-12-29", "50%", "$5.00", "1,234.50"]
+        .iter()
+        .enumerate()
+    {
+        ops.push(json!({ "op": "set", "r": 0, "c": c, "input": v }));
+    }
+    for (c, f) in ["=A1+7", "=B1", "=SUM(C1:C1)", "=D1*2"].iter().enumerate() {
+        ops.push(json!({ "op": "set", "r": 1, "c": c, "input": f }));
+    }
+    t.ops(&tok, "s1", None, json!(ops)).await.ok();
+    let r = t.read(&tok, "s1", None).await;
+    let f = |row: u32, col: u32| r_cell(&r, row, col)["f"].clone();
+    assert_eq!(at(&r["cells"], 1, 0), json!("46392"), "{r}");
+    assert_eq!(f(1, 0), json!("2027-01-05"), "{r}");
+    assert_eq!(at(&r["cells"], 1, 1), json!("0.5"), "{r}");
+    assert_eq!(f(1, 1), json!("50%"), "{r}");
+    assert_eq!(at(&r["cells"], 1, 2), json!("5"), "{r}");
+    assert_eq!(f(1, 2), json!("$5.00"), "{r}");
+    assert_eq!(at(&r["cells"], 1, 3), json!("2469"), "{r}");
+    assert_eq!(f(1, 3), json!("2,469.00"), "{r}");
+}
+
+fn r_cell(r: &Value, row: u32, col: u32) -> Value {
+    r["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["r"] == row && x["c"] == col && x.get("tab").is_none_or(Value::is_null))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+#[tokio::test]
+async fn an_edit_under_a_standing_pivot_keeps_its_values() {
+    let cases = [
+        (
+            "bold B2",
+            json!([{ "op": "format", "range": { "r0": 1, "c0": 1, "r1": 1, "c1": 1 },
+                      "style": { "b": true } }]),
+        ),
+        (
+            "bold whole A1:C5",
+            json!([{ "op": "format", "range": { "r0": 0, "c0": 0, "r1": 4, "c1": 2 },
+                      "style": { "b": true } }]),
+        ),
+        (
+            "unrelated H9",
+            json!([{ "op": "set", "r": 8, "c": 7, "input": "x" }]),
+        ),
+    ];
+    for (name, edit) in cases {
+        for coedit in [false, true] {
+            let t = g4_common::T::with(vec![g4_common::pivot("p1", 0, 0)], vec![], |st| {
+                st.sheets.coedit_ready = true
+            })
+            .await;
+            let tok = t.f.editor_tok.clone();
+            t.sees(t.f.editor, &[("a", 1), ("b", 2)]);
+            t.ops_unseen(
+                "s1",
+                json!([{ "op": "set", "r": 0, "c": 5, "input": "=B2" },
+                       { "op": "set", "r": 1, "c": 5, "input": "=SUM(B2:B3)" }]),
+            )
+            .await;
+            if coedit {
+                coedit_setting_on(&t).await;
+            }
+            let (_, s) = t.open(&tok, "s1").await;
+            t.run(&tok, "s1", &s, &[]).await.ok();
+            let before = t.read(&tok, "s1", Some(&s)).await;
+            for (r, c, want) in [(1, 1, "1"), (0, 5, "1"), (1, 5, "3")] {
+                assert_eq!(
+                    at(&before["cells"], r, c),
+                    json!(want),
+                    "{name} coedit={coedit} before: {before}"
+                );
+            }
+            if coedit {
+                owner_coedit_write(&t, "s1", edit.clone()).await;
+            } else {
+                t.ops(&t.f.owner_tok, "s1", None, edit.clone()).await.ok();
+            }
+            let after = t.read(&tok, "s1", Some(&s)).await;
+            let again = t.read(&tok, "s1", Some(&s)).await;
+            for (r, c, want) in [(1, 1, "1"), (0, 5, "1"), (1, 5, "3")] {
+                assert_eq!(
+                    at(&after["cells"], r, c),
+                    json!(want),
+                    "{name} coedit={coedit} after: {after}"
+                );
+                assert_eq!(
+                    at(&again["cells"], r, c),
+                    json!(want),
+                    "{name} coedit={coedit} next read: {again}"
+                );
+            }
+        }
+    }
 }

@@ -154,25 +154,15 @@ pub(super) fn as_input(v: Option<&Cell>, pivot: bool) -> String {
     }
 }
 
-/// Whether the formula text names a cell, range or structured (table) reference.
-fn formula_names_cells(input: &str) -> bool {
-    use ironcalc_base::expressions::lexer::{Lexer, LexerMode};
-    use ironcalc_base::expressions::token::TokenType;
-    let Some(body) = input.strip_prefix('=') else {
-        return false;
-    };
-    let (locale, language) = crate::sheet::shift::lexer_env();
-    let mut lexer = Lexer::new("", LexerMode::A1, locale, language);
-    lexer.set_formula(body);
-    loop {
-        match lexer.next_token() {
-            TokenType::EOF | TokenType::Illegal(_) => return false,
-            TokenType::Reference { .. }
-            | TokenType::Range { .. }
-            | TokenType::StructuredReference { .. } => return true,
-            _ => {}
-        }
+/// Whether IronCalc reads this input as a formula rather than a value.
+fn is_formula_input(input: &str) -> bool {
+    if let Some(body) = input.strip_prefix('=') {
+        return !body.is_empty();
     }
+    if let Some(body) = input.strip_prefix(['+', '-']) {
+        return !body.is_empty() && body.trim().parse::<f64>().is_err();
+    }
+    false
 }
 
 /// Text as an input that keeps it text.
@@ -331,16 +321,19 @@ impl SheetModel {
             stale: true,
             sources: String::new(),
         };
-        for t in 0..me.tabs.len() {
-            let sheet = me.tabs[t].sheet;
-            let cells: Vec<((u32, u32), GridCell)> = me.tabs[t]
-                .grid
-                .cells
-                .iter()
-                .map(|(k, v)| (*k, v.clone()))
-                .collect();
-            for ((r, c), cell) in cells {
-                me.write_cell(sheet, r, c, Some(&cell))?;
+        for formulas in [false, true] {
+            for t in 0..me.tabs.len() {
+                let sheet = me.tabs[t].sheet;
+                let cells: Vec<((u32, u32), GridCell)> = me.tabs[t]
+                    .grid
+                    .cells
+                    .iter()
+                    .filter(|(_, v)| is_formula_input(&v.input) == formulas)
+                    .map(|(k, v)| (*k, v.clone()))
+                    .collect();
+                for ((r, c), cell) in cells {
+                    me.write_cell(sheet, r, c, Some(&cell))?;
+                }
             }
         }
         Ok(me)
@@ -384,9 +377,11 @@ impl SheetModel {
     }
 
     /// Move the model's grids to `next` (the stored content of a newer revision) in place
-    /// without evaluating: only cells whose input or style changed go into IronCalc. Answers
-    /// `Err` when a sheet came, went, was renamed or was reordered: the caller builds a new
-    /// model instead. [`Self::settle`] or [`Self::sync`] must follow.
+    /// without evaluating: cells whose input or style changed go into IronCalc, and when a
+    /// formula or a number format changed the formulas are laid down again in build order so
+    /// inherited formats match a new model. Answers `Err` when a sheet came, went, was renamed
+    /// or was reordered: the caller builds a new model instead. [`Self::settle`] or
+    /// [`Self::sync`] must follow.
     pub fn put_grids(&mut self, next: Vec<(String, String, Arc<Grid>)>) -> Result<(), String> {
         if next.len() != self.tabs.len() {
             return Err("sheet model: sheets were added or removed".into());
@@ -397,13 +392,15 @@ impl SheetModel {
             }
         }
         let mut any = self.stale;
+        let mut format_sync = false;
+        type CellChange = (u32, u32, Option<GridCell>);
+        let mut changed: Vec<(usize, Vec<CellChange>)> = Vec::new();
         for (i, (_, _, grid)) in next.into_iter().enumerate() {
             if self.tabs[i].grid == *grid {
                 continue;
             }
             any = true;
-            let sheet = self.tabs[i].sheet;
-            let touched: Vec<(u32, u32)> = {
+            let changes: Vec<CellChange> = {
                 let old = &self.tabs[i].grid;
                 let mut touched = BTreeSet::new();
                 for (k, cell) in &old.cells {
@@ -416,22 +413,95 @@ impl SheetModel {
                         touched.insert(*k);
                     }
                 }
-                touched.into_iter().collect()
+                touched
+                    .into_iter()
+                    .map(|(r, c)| (r, c, grid.cells.get(&(r, c)).cloned()))
+                    .collect()
             };
-            for (r, c) in touched {
-                let cell = grid.cells.get(&(r, c));
-                self.write_cell(sheet, r, c, cell)?;
+            for (r, c, new) in &changes {
+                let old = self.tabs[i].grid.cells.get(&(*r, *c));
+                let old_formula = old.is_some_and(|x| is_formula_input(&x.input));
+                let new_formula = new.as_ref().is_some_and(|x| is_formula_input(&x.input));
+                if old_formula || new_formula {
+                    format_sync = true;
+                }
             }
             let full = match Arc::try_unwrap(grid) {
                 Ok(g) => g,
                 Err(g) => (*g).clone(),
             };
             self.tabs[i].grid = full;
+            changed.push((i, changes));
         }
-        if any {
+        let mut covered: BTreeMap<u32, BTreeSet<(u32, u32)>> = BTreeMap::new();
+        for (i, changes) in &changed {
+            let sheet = self.tabs[*i].sheet;
+            for (r, c, new) in changes {
+                let new_formula = new.as_ref().is_some_and(|x| is_formula_input(&x.input));
+                if new_formula {
+                    continue;
+                }
+                let before = self.num_fmt_at(sheet, *r, *c)?;
+                self.write_cell(sheet, *r, *c, new.as_ref())?;
+                let after = self.num_fmt_at(sheet, *r, *c)?;
+                if before != after {
+                    format_sync = true;
+                }
+                if self.overlay_cell((sheet, *r, *c)).is_some() {
+                    covered.entry(sheet).or_default().insert((*r, *c));
+                }
+            }
+        }
+        if format_sync {
+            for t in 0..self.tabs.len() {
+                let sheet = self.tabs[t].sheet;
+                let formulas: Vec<((u32, u32), GridCell)> = self.tabs[t]
+                    .grid
+                    .cells
+                    .iter()
+                    .filter(|(_, v)| is_formula_input(&v.input))
+                    .map(|(k, v)| (*k, v.clone()))
+                    .collect();
+                for ((r, c), _) in &formulas {
+                    let (row, col) = (*r as i32 + 1, *c as i32 + 1);
+                    self.model
+                        .set_cell_style(sheet, row, col, &Style::default())
+                        .map_err(ic)?;
+                    if self.overlay_cell((sheet, *r, *c)).is_some() {
+                        covered.entry(sheet).or_default().insert((*r, *c));
+                    }
+                }
+            }
+            for t in 0..self.tabs.len() {
+                let sheet = self.tabs[t].sheet;
+                let formulas: Vec<((u32, u32), GridCell)> = self.tabs[t]
+                    .grid
+                    .cells
+                    .iter()
+                    .filter(|(_, v)| is_formula_input(&v.input))
+                    .map(|(k, v)| (*k, v.clone()))
+                    .collect();
+                for ((r, c), cell) in formulas {
+                    self.write_cell(sheet, r, c, Some(&cell))?;
+                }
+            }
+        }
+        for (sheet, cells) in covered {
+            let cells: Vec<(u32, u32)> = cells.into_iter().collect();
+            self.restore_overlay_cells(sheet, &cells)?;
+        }
+        if any || format_sync {
             self.stale = true;
         }
         Ok(())
+    }
+
+    fn num_fmt_at(&self, sheet: u32, r: u32, c: u32) -> Result<String, String> {
+        let (row, col) = (r as i32 + 1, c as i32 + 1);
+        self.model
+            .get_style_for_cell(sheet, row, col)
+            .map(|s| s.num_fmt)
+            .map_err(ic)
     }
 
     /// Move the model to `next` (the stored content of a newer revision) in place: only cells
@@ -565,7 +635,6 @@ impl SheetModel {
                 verdict.substitute()
             }
         };
-        let accepted = refused.is_none();
         if refused.is_some() {
             calls.clear();
         }
@@ -609,12 +678,6 @@ impl SheetModel {
         if let Some(fmt) = cell.and_then(|x| x.style.num_fmt.as_ref()) {
             let mut style = self.model.get_style_for_cell(sheet, row, col).map_err(ic)?;
             style.num_fmt = fmt.clone();
-            self.model
-                .set_cell_style(sheet, row, col, &style)
-                .map_err(ic)?;
-        } else if accepted && input.starts_with('=') && formula_names_cells(input) {
-            let mut style = self.model.get_style_for_cell(sheet, row, col).map_err(ic)?;
-            style.num_fmt = "general".to_string();
             self.model
                 .set_cell_style(sheet, row, col, &style)
                 .map_err(ic)?;

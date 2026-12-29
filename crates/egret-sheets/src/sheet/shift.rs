@@ -119,7 +119,7 @@ enum Outcome {
     RefError,
 }
 
-pub(super) fn lexer_env() -> (&'static Locale, &'static Language) {
+fn lexer_env() -> (&'static Locale, &'static Language) {
     // Both are compiled into IronCalc; "en" is always there.
     let locale = get_locale("en").expect("IronCalc has the en locale");
     let language = get_language("en").expect("IronCalc has the en language");
