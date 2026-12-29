@@ -1123,7 +1123,8 @@ impl TagState {
                 }
             }
             Step::Renamed { .. } => {}
-            Step::Reset => {}
+            // Kept changes nothing: it records what an undo left in place.
+            Step::Reset | Step::Kept { .. } => {}
         }
     }
 }
@@ -1206,7 +1207,7 @@ fn step_tabs_local(step: &Step) -> Vec<String> {
                 out.push(t.clone());
             }
         }
-        Step::Reset => {}
+        Step::Reset | Step::Kept { .. } => {}
     }
     out.sort();
     out.dedup();
@@ -4551,7 +4552,6 @@ fn row_identity_model() -> Model {
 }
 
 #[test]
-#[ignore = "product: transform.rs change for Egret Backend: a merge that was unmerged no longer hides a late write"]
 fn a_late_write_into_a_cell_a_gone_merge_hid_is_written() {
     let names = Names::from_doc(&WorkbookDoc {
         schema: 2,
