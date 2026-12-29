@@ -530,6 +530,8 @@ pub struct Fixture {
     pub clock: Arc<AtomicI64>,
     pub st: SheetsApiState,
     audit_rx: Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<AuditEvent>>>,
+    /// This fixture's private database, when the test asked for one of its own.
+    _test_db: Option<egret_test_db::TestDatabase>,
 }
 
 async fn seed_user(db: &Db) -> Uuid {
@@ -598,8 +600,28 @@ pub async fn fixture() -> Fixture {
     fixture_with(Opts::default()).await
 }
 
+/// A fixture on a database cloned for this test alone, for the export sweeps that reach every
+/// job in the database.
+pub async fn fixture_fresh() -> Fixture {
+    fixture_fresh_with(Opts::default()).await
+}
+
+pub async fn fixture_fresh_with(opts: Opts) -> Fixture {
+    let test_db = egret_test_db::fresh().await.expect("DATABASE_URL");
+    let url = test_db.url().to_string();
+    fixture_on(url, Some(test_db), opts).await
+}
+
 pub async fn fixture_with(opts: Opts) -> Fixture {
     let url = egret_test_db::url().await.expect("DATABASE_URL");
+    fixture_on(url, None, opts).await
+}
+
+async fn fixture_on(
+    url: String,
+    test_db: Option<egret_test_db::TestDatabase>,
+    opts: Opts,
+) -> Fixture {
     let db = Db::connect(&url, 8).await.expect("connect");
     db.migrate().await.expect("migrate");
     let owner = seed_user(&db).await;
@@ -701,6 +723,7 @@ pub async fn fixture_with(opts: Opts) -> Fixture {
         store,
         clock,
         audit_rx: Arc::new(tokio::sync::Mutex::new(rx)),
+        _test_db: test_db,
     }
 }
 

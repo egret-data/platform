@@ -795,6 +795,90 @@ pub async fn url() -> Option<String> {
     }
 }
 
+/// A private, already-migrated database for one test, cloned from the template.
+///
+/// [`url`] gives one database per process: under `cargo test` all tests of a binary share it.
+/// A test whose work reaches rows another test in the same binary would also reach asks for
+/// one of these instead; it is dropped when the guard is dropped.
+pub struct TestDatabase {
+    url: String,
+    name: String,
+    admin_url: String,
+    /// Kept open while the guard lives so the stale-clone sweep cannot drop it.
+    _sentinel: sqlx::PgConnection,
+}
+
+impl TestDatabase {
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+impl Drop for TestDatabase {
+    fn drop(&mut self) {
+        let admin_url = self.admin_url.clone();
+        let name = self.name.clone();
+        let _ = std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(async {
+                    use sqlx::Connection;
+                    if let Ok(mut admin) = sqlx::PgConnection::connect(&admin_url).await {
+                        let stmt = format!(r#"DROP DATABASE IF EXISTS "{name}" WITH (FORCE)"#);
+                        let _ = sqlx::query(sqlx::AssertSqlSafe(stmt))
+                            .execute(&mut admin)
+                            .await;
+                    }
+                });
+            }
+        })
+        .join();
+    }
+}
+
+/// Clone the migration template into a database of this test's own. The name is one the
+/// abandoned-clone sweep may drop, and a sentinel session keeps it visible while the guard lives.
+pub async fn fresh() -> Option<TestDatabase> {
+    let url = url().await?;
+    let admin_url = admin_url_of(&url)?;
+    let template = template_db();
+    let name = format!("egret_t_{}", uuid::Uuid::new_v4().simple());
+    let mut admin = admin_conn(&url).await?;
+    sqlx::query("SELECT pg_advisory_lock(8_25_2026)")
+        .execute(&mut admin)
+        .await
+        .ok()?;
+    let stmt = format!(r#"CREATE DATABASE "{name}" TEMPLATE "{template}""#);
+    let made = sqlx::query(sqlx::AssertSqlSafe(stmt))
+        .execute(&mut admin)
+        .await
+        .is_ok();
+    let db_url = made.then(|| {
+        url.rsplit_once('/')
+            .map(|(base, _)| format!("{base}/{name}"))
+    });
+    let sentinel = match db_url.as_ref().and_then(|u| u.as_deref()) {
+        Some(u) => {
+            use sqlx::Connection;
+            sqlx::PgConnection::connect(u).await.ok()
+        }
+        None => None,
+    };
+    sqlx::query("SELECT pg_advisory_unlock(8_25_2026)")
+        .execute(&mut admin)
+        .await
+        .ok();
+    let (url, sentinel) = (db_url??, sentinel?);
+    Some(TestDatabase {
+        url,
+        name,
+        admin_url,
+        _sentinel: sentinel,
+    })
+}
+
 /// A real `catalog.warehouses` row, with the workspace and storage connection it
 /// needs, and its id. `PUT …/resource-tags` refuses a warehouse id that names no
 /// warehouse, so a fixture that attaches a classification needs one.

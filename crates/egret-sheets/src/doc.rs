@@ -8,6 +8,10 @@ use crate::dto::{check_object_json, SheetObject, TabKind, ValidationError, Workb
 pub const MAX_TABS: usize = 20;
 pub const MAX_COLUMNS_PER_TAB: usize = 500;
 pub const MAX_DOC_BYTES: usize = 1_048_576;
+/// What [`upgrade`] may add around one tab (its sheet, the object's place and a second name of
+/// 31 characters): not counted against `max_doc_bytes`, or a schema-1 document near the limit
+/// could not be saved any more once it is schema 2.
+const OBJECT_ROOM_BYTES: usize = 512;
 /// Calculated columns per data tab (S2 spec §5, `sheets.max_calc_columns`).
 pub const MAX_CALC_COLUMNS: usize = 50;
 
@@ -704,7 +708,8 @@ pub fn validate_with(doc: &WorkbookDoc, limits: &Limits) -> Result<(), Validatio
     }
     let bytes = serde_json::to_vec(doc)
         .map_err(|e| ValidationError::new("doc", format!("cannot serialise document: {e}")))?;
-    if bytes.len() > limits.max_doc_bytes {
+    let objects: usize = doc.tabs.iter().map(|t| t.objects.len()).sum();
+    if bytes.len() > limits.max_doc_bytes + objects * OBJECT_ROOM_BYTES {
         return Err(ValidationError::new(
             "doc",
             format!("document exceeds 1 MiB ({} bytes)", bytes.len()),
@@ -740,7 +745,7 @@ fn sanitise_tab_name(name: &str) -> String {
 
 /// `base`, or `base (2)`, `base (3)`, … when its folded form is taken; the result fits the
 /// name limit and is added to `taken`.
-fn unique_tab_name(base: &str, taken: &mut Vec<String>) -> String {
+pub(crate) fn unique_tab_name(base: &str, taken: &mut Vec<String>) -> String {
     use crate::sheet::model::{fold_tab_name, MAX_TAB_NAME};
     let mut candidate = base.to_string();
     let mut n = 2u32;

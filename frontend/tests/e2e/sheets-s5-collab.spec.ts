@@ -763,7 +763,8 @@ test.describe("Sheets S5 hand-over and live view (real server, two browsers, two
     });
   }
 
-  test("9. with the default document schema a workbook with comments keeps schema 1 and gains no field", async ({ browser }) => {
+  test("9. on a server set to doc_schema 1 a workbook with comments keeps schema 1 and gains no field", async ({ browser }) => {
+    test.skip(process.env.EGRET_E2E_SHEETS_DOC_SCHEMA !== "1", "opt-in: EGRET_E2E_SHEETS_DOC_SCHEMA=1, for a server that is set to 1");
     const id = await make("s5q1 schema");
     const a = await open(browser, ADMIN, id);
     try {

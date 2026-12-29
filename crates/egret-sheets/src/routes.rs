@@ -9,9 +9,10 @@
 //! [`crate::routes_export`] (export jobs) and [`crate::routes_import`] (file imports).
 
 use axum::extract::DefaultBodyLimit;
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::Router;
 use egret_core::http::ErrorBody;
+use egret_core::Ack;
 
 use crate::coedit::routes::*;
 use crate::collab::dto::*;
@@ -83,6 +84,11 @@ pub(crate) fn sheets_router() -> Router<SheetsApiState> {
         .route(
             "/v1/ws/{workspace}/sheets/{id}/duplicate",
             post(duplicate_workbook),
+        )
+        .route("/v1/ws/{workspace}/sheets/{id}/folder", patch(set_folder))
+        .route(
+            "/v1/ws/{workspace}/sheets/{id}/bookmark",
+            post(bookmark_add).delete(bookmark_remove),
         )
         .route("/v1/ws/{workspace}/sheets/{id}/trash", post(trash_workbook))
         .route(
@@ -299,6 +305,9 @@ where
         get_workbook,
         update_workbook,
         duplicate_workbook,
+        set_folder,
+        bookmark_add,
+        bookmark_remove,
         trash_workbook,
         restore_workbook,
         delete_workbook,
@@ -372,6 +381,8 @@ where
         WorkbookCreate,
         WorkbookUpdate,
         WorkbookDuplicate,
+        WorkbookSetFolder,
+        Ack,
         VersionSummary,
         VersionsResponse,
         VersionDetail,

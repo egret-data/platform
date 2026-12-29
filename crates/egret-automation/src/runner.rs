@@ -345,6 +345,7 @@ impl AutomationRunner {
         if matches!(s.r#type.as_str(), "report" | "alert") {
             self.ensure_targets_not_trashed(s).await?;
             self.ensure_dataset_not_blocked(s).await?;
+            self.ensure_owner_may_impersonate(s).await?;
         }
         match s.r#type.as_str() {
             "report" => {
@@ -370,6 +371,7 @@ impl AutomationRunner {
         // The owner is the identity everything downstream runs as (§5.2).
         let owner = self.resolve_owner(s.id).await?;
         let identity = owner_identity(
+            &self.db,
             owner,
             s.workspace_id,
             database_id,
@@ -707,6 +709,65 @@ impl AutomationRunner {
         }
     }
 
+    /// A run on an impersonating connection needs nothing from its owner, so an owner who is
+    /// disabled or out of the workspace is refused here, before any query, render or delivery.
+    /// `owner_identity` refuses the same owner, but an image report reads through the render
+    /// routes, where a refused card is only an error on the page that would still be sent.
+    async fn ensure_owner_may_impersonate(&self, s: &Schedule) -> Result<(), EvalError> {
+        let mut objects: Vec<(&str, uuid::Uuid)> = Vec::new();
+        objects.extend(s.chart_id.map(|id| ("chart", id)));
+        objects.extend(s.dashboard_id.map(|id| ("dashboard", id)));
+        let stored = self
+            .schedules
+            .targets_for(s.id)
+            .await
+            .map_err(|e| EvalError::Query(e.to_string()))?;
+        objects.extend(stored.iter().map(|t| {
+            (
+                if t.kind == "chart" {
+                    "chart"
+                } else {
+                    "dashboard"
+                },
+                t.object_id,
+            )
+        }));
+        if objects.is_empty() {
+            return Ok(());
+        }
+        let datasets = crate::blocked::datasets_behind(
+            &self.charts,
+            &self.dashboards,
+            s.workspace_id,
+            &objects,
+        )
+        .await
+        .map_err(EvalError::Query)?;
+        for dataset_id in datasets {
+            let Some(dataset) = self
+                .datasets
+                .get(dataset_id)
+                .await
+                .map_err(|e| EvalError::Query(e.to_string()))?
+                // A dataset of another workspace is refused by the read itself.
+                .filter(|d| d.workspace_id == s.workspace_id)
+            else {
+                continue;
+            };
+            let database = self
+                .databases
+                .get_in_workspace(s.workspace_id, dataset.database_id)
+                .await
+                .map_err(|e| EvalError::Query(e.to_string()))?;
+            if egret_query::impersonates(&database) {
+                let owner = self.resolve_owner(s.id).await?;
+                return crate::evaluator::ensure_owner_is_member(&self.db, s.workspace_id, owner)
+                    .await;
+            }
+        }
+        Ok(())
+    }
+
     /// KI-394 (S4): the schedule's chart, dashboard or the dataset behind them must not be in the
     /// trash. Checked before any query, render or delivery; the run fails with this reason.
     async fn ensure_targets_not_trashed(&self, s: &Schedule) -> Result<(), EvalError> {
@@ -986,6 +1047,7 @@ impl AutomationRunner {
         .map_err(bi_compile_err)?;
 
         let identity = owner_identity(
+            &self.db,
             owner,
             s.workspace_id,
             database_id,

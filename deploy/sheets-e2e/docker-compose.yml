@@ -98,8 +98,6 @@ services:
       EGRET_ENGINES__DOCKER__NETWORK: ${SHEETS_E2E_PROJECT:-egret-sheets-e2e}_default
       EGRET_ENGINES__DOCKER__PROJECT: ${SHEETS_E2E_PROJECT:-egret-sheets-e2e}
       EGRET_ENGINES__DOCKER__CALLBACK_URL: http://egret:8080
-      # Tables, pivots and rules on a sheet need document schema 2 (the default is still 1).
-      EGRET_SHEETS__DOC_SCHEMA: "2"
       EGRET_LOG__FILTER: info,egret=debug
     healthcheck:
       test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf \"GET /readyz HTTP/1.0\\r\\n\\r\\n\" >&3 && head -1 <&3 | grep -q 200'"]

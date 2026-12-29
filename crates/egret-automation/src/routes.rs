@@ -1096,6 +1096,19 @@ async fn set_folder(
                 )))
             }
         }
+        egret_core::authz::require_object(
+            &*st.pdp,
+            &ctx,
+            MANAGE,
+            egret_core::authz::ObjectRef {
+                kind: "folder".into(),
+                id: folder_id,
+                folder_id: None,
+                workspace_id: ctx.workspace_id,
+            },
+        )
+        .await
+        .map_err(AutomationApiError::from)?;
     }
     ack(st
         .schedules

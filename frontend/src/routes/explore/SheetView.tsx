@@ -1687,7 +1687,7 @@ function Workbench({
     openRefreshSettings: () => setRefreshSettingsOpen(true),
     canGoToRow: statusTable !== null || (tab !== undefined && !sheetTab && !vizTab && meta !== null),
     goToRow: () => setGoToOpen(true),
-    newWorkbook: () => navigate(`/explore/${ws}/sheets?new=1`),
+    newWorkbook: () => navigate(`/explore/${ws}/sheets?new=1${workbook.folder_id ? `&folder=${workbook.folder_id}` : ""}`),
     openList: () => navigate(`/explore/${ws}/sheets`),
     makeCopy: () =>
       copyWorkbook.mutate(

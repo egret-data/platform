@@ -29,6 +29,18 @@ const ROUTES: &[(&str, &str)] = &[
         "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/duplicate",
     ),
     (
+        "PATCH",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/folder",
+    ),
+    (
+        "POST",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/bookmark",
+    ),
+    (
+        "DELETE",
+        "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/bookmark",
+    ),
+    (
         "POST",
         "/v1/ws/ws1/sheets/00000000-0000-0000-0000-000000000001/trash",
     ),
@@ -272,9 +284,10 @@ const ROUTES: &[(&str, &str)] = &[
 async fn every_sheets_route_without_a_session_returns_401() {
     assert_eq!(
         ROUTES.len(),
-        65,
+        68,
         "precondition: 18 S1 operations + 4 S2 operations + 3 S3 operations + 12 S4 operations \
-         + 24 S5 operations + 1 G4 operation + 1 G6 operation + the format view of G7b + the presence of co-editing"
+         + 24 S5 operations + 1 G4 operation + 1 G6 operation + the format view of G7b \
+         + the presence of co-editing + the folder move and two bookmark operations"
     );
     let app = sheets_app(SheetsApiState::default());
     let mut problems = Vec::new();

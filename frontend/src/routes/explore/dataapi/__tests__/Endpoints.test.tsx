@@ -1567,6 +1567,18 @@ describe("Endpoints — folders", () => {
     expect(screen.getByText("Reporting")).toBeInTheDocument();
   });
 
+  it("shows the server's sentence when creating a folder is refused", async () => {
+    const refusal = "a folder with that name already exists";
+    vi.mocked(foldersApi.foldersFoldersCreate).mockRejectedValueOnce(new ApiError(409, refusal));
+    const user = userEvent.setup();
+    renderTwoFolders();
+    await screen.findByText("Daily report");
+    await user.click(screen.getByRole("button", { name: "New folder" }));
+    await user.type(await screen.findByPlaceholderText("Folder name"), "Ops");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(refusal));
+  });
+
   it("moves the row whose menu was used into a brand-new folder", async () => {
     const user = userEvent.setup();
     renderTwoFolders();

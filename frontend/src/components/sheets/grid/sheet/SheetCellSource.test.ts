@@ -209,3 +209,35 @@ describe("SheetCellSource.selectionStats: what the status bar sums", () => {
     expect(stats).toMatchObject({ count: 2, numeric: 1, sum: "1" });
   });
 });
+
+describe("SheetCellSource: sizes go with inserted and deleted lines", () => {
+  const sized = () => new SheetCellSource(snapshot({ row_heights: { "0": 30, "1": 30, "4": 32 }, col_widths: { "0": 140, "2": 50 } }), { tab: "Sheet 1" });
+
+  it("a new row has the default height and those below keep theirs", () => {
+    const source = sized();
+    source.applyLayout([{ op: "insert_rows", at: 1, count: 2 }]);
+    expect(source.sizedRows()).toEqual({ "0": 30, "3": 30, "6": 32 });
+    source.applyLayout([{ op: "delete_rows", at: 1, count: 2 }]);
+    expect(source.sizedRows()).toEqual({ "0": 30, "1": 30, "4": 32 });
+  });
+
+  it("a deleted row takes its height along, in the order of the ops", () => {
+    const source = sized();
+    source.applyLayout([{ op: "delete_rows", at: 0, count: 2 }, { op: "resize", rows: { "2": 40 } }]);
+    expect(source.sizedRows()).toEqual({ "2": 40 });
+  });
+
+  it("columns do the same, and the grid's own list follows", () => {
+    const source = sized();
+    source.applyLayout([{ op: "insert_cols", at: 1, count: 1 }]);
+    expect(source.columns.slice(0, 4).map(c => c.width)).toEqual([140, 120, 120, 50]);
+    source.applyLayout([{ op: "delete_cols", at: 0, count: 1 }]);
+    expect(source.columns.slice(0, 3).map(c => c.width)).toEqual([120, 120, 50]);
+  });
+
+  it("an edit of another sheet moves nothing here", () => {
+    const source = sized();
+    source.applyLayout([{ op: "insert_rows", tab: "Sheet 2", at: 0, count: 1 }]);
+    expect(source.sizedRows()).toEqual({ "0": 30, "1": 30, "4": 32 });
+  });
+});

@@ -105,5 +105,11 @@ sec=$(doc "$full" Secret egret-secrets)
 ! has 'storage-' "$sec" || fail "storage creds in egret-secrets"
 echo "no-secret-in-configmap OK"
 
+# 7. the format of workbooks: the server's default unless a value names one, also with values from before the key was there
+! has 'EGRET_SHEETS__DOC_SCHEMA' "$def" || fail "default names a workbook format"
+has 'EGRET_SHEETS__DOC_SCHEMA: "1"' "$(tpl --set sheets.docSchema=1)" || fail "sheets.docSchema is not passed on"
+! has 'EGRET_SHEETS__DOC_SCHEMA' "$(tpl --set sheets=null)" || fail "values without sheets"
+echo "sheets format OK"
+
 helm lint . >/dev/null; helm lint . "${DB[@]}" "${S3[@]}" >/dev/null
 echo "external deps render OK"

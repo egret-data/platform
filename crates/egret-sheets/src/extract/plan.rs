@@ -585,6 +585,24 @@ fn in_json(text: &str) -> usize {
 }
 
 impl Extracted {
+    /// An extract made of cells already read, without a source (fixture and unit tests).
+    pub fn from_cells(
+        cells: Vec<(u32, u32, Input)>,
+        range: CellRange,
+        columns: Vec<String>,
+        report: ExtractReport,
+        unknown: usize,
+    ) -> Self {
+        Self {
+            cells,
+            range,
+            columns,
+            report,
+            unknown,
+            bytes: 0,
+        }
+    }
+
     /// A value with nothing to show stores no cell. Stops the read at [`super::MAX_BYTES`].
     fn put(&mut self, r: u32, c: usize, v: Input) -> SheetsResult<()> {
         match v.how {

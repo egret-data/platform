@@ -730,7 +730,7 @@ async fn a_schema_2_duplicate_saved_mid_copy_copies_one_whole_state_with_its_obj
             max_filled_cells: u64::MAX,
             max_sheet_rows: egret_sheets::sheet::content::MAX_ROWS,
         };
-        store::duplicate(&db, WorkspaceId(ws), UserId(owner), wb, "Copy", &caps).await
+        store::duplicate(&db, WorkspaceId(ws), UserId(owner), wb, "Copy", None, &caps).await
     });
     let start = tokio::time::Instant::now();
     let dup_pid = loop {

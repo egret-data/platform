@@ -25,6 +25,7 @@ import type {
 } from '@tanstack/react-query';
 
 import type {
+  Ack,
   ApplyOpsRequest,
   ApplyOpsResponse,
   Comment,
@@ -98,6 +99,7 @@ import type {
   WorkbookDashboards,
   WorkbookDuplicate,
   WorkbookList,
+  WorkbookSetFolder,
   WorkbookUpdate
 } from '../model';
 
@@ -1557,6 +1559,228 @@ export const useSheetsDeleteWorkbook = <TError = ErrorBody,
         TContext
       > => {
       return useMutation(getSheetsDeleteWorkbookMutationOptions(options), queryClient);
+    }
+    export type sheetsBookmarkAddResponse200 = {
+  data: Ack
+  status: 200
+}
+
+export type sheetsBookmarkAddResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsBookmarkAddResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsBookmarkAddResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsBookmarkAddResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsBookmarkAddResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsBookmarkAddResponseSuccess = (sheetsBookmarkAddResponse200) & {
+  headers: Headers;
+};
+export type sheetsBookmarkAddResponseError = (sheetsBookmarkAddResponse401 | sheetsBookmarkAddResponse403 | sheetsBookmarkAddResponse404 | sheetsBookmarkAddResponse500 | sheetsBookmarkAddResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsBookmarkAddResponse = (sheetsBookmarkAddResponseSuccess | sheetsBookmarkAddResponseError)
+
+export const getSheetsBookmarkAddUrl = (ws: string,
+    id: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/bookmark`
+}
+
+/**
+ * @summary Bookmark a workbook
+ */
+export const sheetsBookmarkAdd = async (ws: string,
+    id: string, options?: Parameters<typeof customInstance>[1]): Promise<sheetsBookmarkAddResponse> => {
+
+  return customInstance<sheetsBookmarkAddResponse>(getSheetsBookmarkAddUrl(ws,id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getSheetsBookmarkAddMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsBookmarkAdd>>, TError,{ws: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsBookmarkAdd>>, TError,{ws: string;id: string}, TContext> => {
+
+const mutationKey = ['sheetsBookmarkAdd'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsBookmarkAdd>>, {ws: string;id: string}> = (props) => {
+          const {ws,id} = props ?? {};
+
+          return  sheetsBookmarkAdd(ws,id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsBookmarkAddMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsBookmarkAdd>>>
+
+    export type SheetsBookmarkAddMutationError = ErrorBody
+
+    /**
+ * @summary Bookmark a workbook
+ */
+export const useSheetsBookmarkAdd = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsBookmarkAdd>>, TError,{ws: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsBookmarkAdd>>,
+        TError,
+        {ws: string;id: string},
+        TContext
+      > => {
+      return useMutation(getSheetsBookmarkAddMutationOptions(options), queryClient);
+    }
+    export type sheetsBookmarkRemoveResponse200 = {
+  data: Ack
+  status: 200
+}
+
+export type sheetsBookmarkRemoveResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsBookmarkRemoveResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsBookmarkRemoveResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsBookmarkRemoveResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsBookmarkRemoveResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsBookmarkRemoveResponseSuccess = (sheetsBookmarkRemoveResponse200) & {
+  headers: Headers;
+};
+export type sheetsBookmarkRemoveResponseError = (sheetsBookmarkRemoveResponse401 | sheetsBookmarkRemoveResponse403 | sheetsBookmarkRemoveResponse404 | sheetsBookmarkRemoveResponse500 | sheetsBookmarkRemoveResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsBookmarkRemoveResponse = (sheetsBookmarkRemoveResponseSuccess | sheetsBookmarkRemoveResponseError)
+
+export const getSheetsBookmarkRemoveUrl = (ws: string,
+    id: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/bookmark`
+}
+
+/**
+ * @summary Remove a workbook bookmark
+ */
+export const sheetsBookmarkRemove = async (ws: string,
+    id: string, options?: Parameters<typeof customInstance>[1]): Promise<sheetsBookmarkRemoveResponse> => {
+
+  return customInstance<sheetsBookmarkRemoveResponse>(getSheetsBookmarkRemoveUrl(ws,id),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getSheetsBookmarkRemoveMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsBookmarkRemove>>, TError,{ws: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsBookmarkRemove>>, TError,{ws: string;id: string}, TContext> => {
+
+const mutationKey = ['sheetsBookmarkRemove'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsBookmarkRemove>>, {ws: string;id: string}> = (props) => {
+          const {ws,id} = props ?? {};
+
+          return  sheetsBookmarkRemove(ws,id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsBookmarkRemoveMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsBookmarkRemove>>>
+
+    export type SheetsBookmarkRemoveMutationError = ErrorBody
+
+    /**
+ * @summary Remove a workbook bookmark
+ */
+export const useSheetsBookmarkRemove = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsBookmarkRemove>>, TError,{ws: string;id: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsBookmarkRemove>>,
+        TError,
+        {ws: string;id: string},
+        TContext
+      > => {
+      return useMutation(getSheetsBookmarkRemoveMutationOptions(options), queryClient);
     }
     export type sheetsListCommentsResponse200 = {
   data: CommentPage
@@ -4482,7 +4706,125 @@ export function useSheetsDownloadExport<TData = Awaited<ReturnType<typeof sheets
 
 
 
-export type sheetsCheckFormulaResponse200 = {
+export type sheetsSetFolderResponse200 = {
+  data: Ack
+  status: 200
+}
+
+export type sheetsSetFolderResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type sheetsSetFolderResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type sheetsSetFolderResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type sheetsSetFolderResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type sheetsSetFolderResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type sheetsSetFolderResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type sheetsSetFolderResponseSuccess = (sheetsSetFolderResponse200) & {
+  headers: Headers;
+};
+export type sheetsSetFolderResponseError = (sheetsSetFolderResponse400 | sheetsSetFolderResponse401 | sheetsSetFolderResponse403 | sheetsSetFolderResponse404 | sheetsSetFolderResponse500 | sheetsSetFolderResponse503) & {
+  headers: Headers;
+};
+
+export type sheetsSetFolderResponse = (sheetsSetFolderResponseSuccess | sheetsSetFolderResponseError)
+
+export const getSheetsSetFolderUrl = (ws: string,
+    id: string,) => {
+
+
+
+
+  return `/api/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}/folder`
+}
+
+/**
+ * Moves the workbook into a sheet folder of this workspace, or back to Uncategorized with `folder_id: null`. Changes no document, history version, rev or edit lease.
+ * @summary Move a workbook to a folder
+ */
+export const sheetsSetFolder = async (ws: string,
+    id: string,
+    workbookSetFolder: WorkbookSetFolder, options?: Parameters<typeof customInstance>[1]): Promise<sheetsSetFolderResponse> => {
+
+  return customInstance<sheetsSetFolderResponse>(getSheetsSetFolderUrl(ws,id),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(workbookSetFolder)
+  }
+);}
+
+
+
+
+
+export const getSheetsSetFolderMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsSetFolder>>, TError,{ws: string;id: string;data: WorkbookSetFolder}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof sheetsSetFolder>>, TError,{ws: string;id: string;data: WorkbookSetFolder}, TContext> => {
+
+const mutationKey = ['sheetsSetFolder'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof sheetsSetFolder>>, {ws: string;id: string;data: WorkbookSetFolder}> = (props) => {
+          const {ws,id,data} = props ?? {};
+
+          return  sheetsSetFolder(ws,id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SheetsSetFolderMutationResult = NonNullable<Awaited<ReturnType<typeof sheetsSetFolder>>>
+    export type SheetsSetFolderMutationBody = WorkbookSetFolder
+    export type SheetsSetFolderMutationError = ErrorBody
+
+    /**
+ * @summary Move a workbook to a folder
+ */
+export const useSheetsSetFolder = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof sheetsSetFolder>>, TError,{ws: string;id: string;data: WorkbookSetFolder}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof sheetsSetFolder>>,
+        TError,
+        {ws: string;id: string;data: WorkbookSetFolder},
+        TContext
+      > => {
+      return useMutation(getSheetsSetFolderMutationOptions(options), queryClient);
+    }
+    export type sheetsCheckFormulaResponse200 = {
   data: FormulaCheckResponse
   status: 200
 }

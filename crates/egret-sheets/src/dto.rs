@@ -63,6 +63,8 @@ pub struct WorkbookSummary {
     pub id: Uuid,
     pub name: String,
     pub folder_id: Option<Uuid>,
+    /// Whether the CALLER has bookmarked this workbook.
+    pub bookmarked: bool,
     pub created_by: Uuid,
     /// The creator's display name (`users.name`), so a reader without
     /// `workspace:manage_members` can show an owner. `null` when the creator
@@ -282,6 +284,12 @@ pub struct WorkbookUpdate {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct WorkbookDuplicate {
     pub name: String,
+}
+
+/// Move a workbook into a folder, or back to Uncategorized with `folder_id: null`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WorkbookSetFolder {
+    pub folder_id: Option<Uuid>,
 }
 
 /// One entry of the version history (GET `…/versions`).
@@ -2138,8 +2146,7 @@ pub enum CellOp {
         id: String,
     },
     /// Add a sheet. The inverse is `tab_delete`. `key` is made by the client: `[a-z0-9]{1,16}`,
-    /// not used in the workbook. This op and the seven after it answer 501 `not_implemented` on a
-    /// server that cannot do them yet.
+    /// not used in the workbook.
     TabInsert {
         key: String,
         name: String,
@@ -2170,7 +2177,13 @@ pub enum CellOp {
         index: u32,
     },
     /// Delete a sheet. The inverse is `tab_restore`.
-    TabDelete { key: String },
+    TabDelete {
+        key: String,
+        /// Undo only: the active tab it had before the deleted tab became active.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(ignore)]
+        active: Option<String>,
+    },
     /// Put back the sheet that the write with rev `seq` deleted. 403 `source_forbidden` when the
     /// caller cannot read the source of one of its tables. The inverse is `tab_delete`.
     TabRestore { key: String, seq: i64 },
@@ -2180,6 +2193,10 @@ pub enum CellOp {
         /// As in `tab_insert`.
         key: String,
         name: String,
+        /// Undo only: where the chart's own sheet was and how it looked before `chart_move_back`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(ignore)]
+        restore: Option<ChartOwnRestore>,
     },
     /// Move a chart that fills its sheet to `anchor` of `to_tab` and delete the sheet it leaves.
     /// The inverse is `chart_own_sheet`.
@@ -2187,7 +2204,32 @@ pub enum CellOp {
         id: String,
         to_tab: String,
         anchor: Anchor,
+        /// Undo only: where the chart was among its host's objects and the active tab before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(ignore)]
+        restore: Option<ChartBackRestore>,
     },
+}
+
+/// Undo metadata for `chart_own_sheet`: the chart's own sheet before `chart_move_back`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ChartOwnRestore {
+    /// The place of the own sheet in the tabs list.
+    pub index: u32,
+    /// The chart's anchor on its own sheet.
+    pub anchor: Anchor,
+    /// The chart's home before the move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<ChartHome>,
+    /// The active tab before the move.
+    pub active: String,
+}
+
+/// Undo metadata for `chart_move_back`: where the chart was in its host, and the active tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ChartBackRestore {
+    pub index: u32,
+    pub active: String,
 }
 
 impl CellOp {
@@ -2277,6 +2319,8 @@ fn optional_fields(tag: &str) -> &'static [&'static str] {
     match tag {
         "extract_unlink" | "extract_relink" => &["tab"],
         "tab_insert" => &["content"],
+        "tab_delete" => &["active"],
+        "chart_own_sheet" | "chart_move_back" => &["restore"],
         _ => &[],
     }
 }

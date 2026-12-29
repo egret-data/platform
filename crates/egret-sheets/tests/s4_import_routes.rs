@@ -11,7 +11,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use chrono::Utc;
-use common::{fixture_with, sheet_mutation, Fixture};
+use common::{fixture_fresh_with, fixture_with, sheet_mutation, Fixture};
 use egret_sheets::import::store::{sweep_expired, ImportService};
 use egret_sheets::import::turns::{ReadTurns, Reader};
 use egret_storage::MemStore;
@@ -43,7 +43,19 @@ async fn setup() -> T {
     setup_with(|_| {}).await
 }
 
+async fn setup_fresh() -> T {
+    setup_fresh_with(|_| {}).await
+}
+
 async fn setup_with(tune: impl FnOnce(&mut ImportService)) -> T {
+    setup_using(false, tune).await
+}
+
+async fn setup_fresh_with(tune: impl FnOnce(&mut ImportService)) -> T {
+    setup_using(true, tune).await
+}
+
+async fn setup_using(fresh: bool, tune: impl FnOnce(&mut ImportService)) -> T {
     let store = MemStore::new();
     let tmp = std::env::temp_dir().join(format!("egret-b6-{}", Uuid::new_v4().simple()));
     std::fs::create_dir_all(&tmp).unwrap();
@@ -53,7 +65,11 @@ async fn setup_with(tune: impl FnOnce(&mut ImportService)) -> T {
     let s2 = skew.clone();
     svc.clock = Some(Arc::new(move || Utc::now() + *s2.lock().unwrap()));
     tune(&mut svc);
-    let f = fixture_with(move |st| st.sheets.imports = svc).await;
+    let f = if fresh {
+        fixture_fresh_with(move |st| st.sheets.imports = svc).await
+    } else {
+        fixture_with(move |st| st.sheets.imports = svc).await
+    };
     let ws: Uuid = sqlx::query_scalar("SELECT id FROM workspaces WHERE slug = $1")
         .bind(&f.slug)
         .fetch_one(&f.db.pool)
@@ -1301,7 +1317,7 @@ async fn a_read_that_timed_out_keeps_its_turn_until_it_stops() {
 
 #[tokio::test]
 async fn sweeper_deletes_expired_uploads_objects_and_rows() {
-    let t = setup().await;
+    let t = setup_fresh().await;
     let wb = t.workbook().await;
     let (_, old) = t
         .upload_to(wb, &t.f.editor_tok, "a.csv", &csv_rows(2))

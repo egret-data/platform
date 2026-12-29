@@ -146,6 +146,7 @@ struct SummaryRow {
     id: Uuid,
     name: String,
     folder_id: Option<Uuid>,
+    bookmarked: bool,
     created_by: Uuid,
     created_by_name: Option<String>,
     created_at: DateTime<Utc>,
@@ -160,6 +161,7 @@ impl From<SummaryRow> for WorkbookSummary {
             id: r.id,
             name: r.name,
             folder_id: r.folder_id,
+            bookmarked: r.bookmarked,
             created_by: r.created_by,
             created_by_name: r.created_by_name,
             created_at: r.created_at,
@@ -250,6 +252,7 @@ pub async fn get(db: &Db, ws: WorkspaceId, id: Uuid) -> Result<Option<Workbook>>
 pub async fn list(
     db: &Db,
     ws: WorkspaceId,
+    user: UserId,
     folder_id: Option<Uuid>,
     q: Option<&str>,
     trashed: bool,
@@ -257,7 +260,10 @@ pub async fn list(
     let rows: Vec<SummaryRow> = sqlx::query_as(
         "SELECT w.id, w.name, w.folder_id, w.created_by, \
                 NULLIF(btrim(u.name), '') AS created_by_name, \
-                w.created_at, w.updated_at, w.version, w.deleted_at \
+                w.created_at, w.updated_at, w.version, w.deleted_at, \
+                EXISTS (SELECT 1 FROM analytics.bookmarks b \
+                         WHERE b.user_id = $5 AND b.entity_type = 'sheet' \
+                           AND b.entity_id = w.id) AS bookmarked \
            FROM sheets.workbooks w \
            LEFT JOIN users u ON u.id = w.created_by \
           WHERE w.workspace_id = $1 \
@@ -270,6 +276,7 @@ pub async fn list(
     .bind(trashed)
     .bind(folder_id)
     .bind(q)
+    .bind(user.0)
     .fetch_all(&db.pool)
     .await
     .map_err(row_err)?;
@@ -290,7 +297,10 @@ pub async fn list_candidates_for_guest(
     let rows: Vec<SummaryRow> = sqlx::query_as(
         "SELECT w.id, w.name, w.folder_id, w.created_by, \
                 NULLIF(btrim(cu.name), '') AS created_by_name, w.created_at, w.updated_at, \
-                w.version, w.deleted_at \
+                w.version, w.deleted_at, \
+                EXISTS (SELECT 1 FROM analytics.bookmarks b \
+                         WHERE b.user_id = $5 AND b.entity_type = 'sheet' \
+                           AND b.entity_id = w.id) AS bookmarked \
            FROM sheets.workbooks w \
            LEFT JOIN users cu ON cu.id = w.created_by \
           WHERE w.workspace_id = $1 \
@@ -316,6 +326,54 @@ pub async fn list_candidates_for_guest(
     .await
     .map_err(row_err)?;
     Ok(rows.into_iter().map(WorkbookSummary::from).collect())
+}
+
+/// Move a workbook into a folder (`Some`) or back to Uncategorized (`None`). Changes only
+/// `folder_id`: never the document, its history version, its `rev`, or an edit lease.
+pub async fn set_folder(
+    db: &Db,
+    ws: WorkspaceId,
+    id: Uuid,
+    folder_id: Option<Uuid>,
+) -> Result<bool> {
+    let res = sqlx::query(
+        "UPDATE sheets.workbooks SET folder_id = $3 WHERE id = $1 AND workspace_id = $2",
+    )
+    .bind(id)
+    .bind(ws.0)
+    .bind(folder_id)
+    .execute(&db.pool)
+    .await
+    .map_err(row_err)?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Bookmark a workbook for `user` (idempotent).
+pub async fn add_bookmark(db: &Db, user: UserId, workbook_id: Uuid) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO analytics.bookmarks (user_id, entity_type, entity_id) \
+         VALUES ($1, 'sheet', $2) ON CONFLICT DO NOTHING",
+    )
+    .bind(user.0)
+    .bind(workbook_id)
+    .execute(&db.pool)
+    .await
+    .map_err(row_err)?;
+    Ok(())
+}
+
+/// Remove `user`'s bookmark from a workbook (idempotent).
+pub async fn remove_bookmark(db: &Db, user: UserId, workbook_id: Uuid) -> Result<()> {
+    sqlx::query(
+        "DELETE FROM analytics.bookmarks \
+          WHERE user_id = $1 AND entity_type = 'sheet' AND entity_id = $2",
+    )
+    .bind(user.0)
+    .bind(workbook_id)
+    .execute(&db.pool)
+    .await
+    .map_err(row_err)?;
+    Ok(())
 }
 
 /// Insert a workbook with its initial version 1.
@@ -1461,6 +1519,7 @@ pub async fn duplicate(
     caller: UserId,
     source_id: Uuid,
     name: &str,
+    folder_id: Option<Uuid>,
     caps: &DocCaps,
 ) -> Result<DuplicateOutcome> {
     let mut tx = db.pool.begin().await.map_err(row_err)?;
@@ -1492,7 +1551,7 @@ pub async fn duplicate(
         ws,
         caller,
         name,
-        source.folder_id,
+        folder_id,
         &source.doc,
         Some(source.id),
     )
@@ -1565,6 +1624,60 @@ pub async fn restore_version(
     from_version: i64,
     caps: &DocCaps,
     checked_rev: i64,
+) -> Result<RestoreOutcome> {
+    restore_version_in(
+        db,
+        ws,
+        workbook_id,
+        guard,
+        expected_rev,
+        from_version,
+        caps,
+        checked_rev,
+        false,
+    )
+    .await
+}
+
+/// [`restore_version`] that also writes the `Reset` step of the op log when `reset` (co-edit
+/// mode), so a late write on an older rev is refused as too old.
+#[allow(clippy::too_many_arguments)]
+pub async fn restore_version_logged(
+    db: &Db,
+    ws: WorkspaceId,
+    workbook_id: Uuid,
+    guard: &WriteGuard,
+    expected_rev: Option<i64>,
+    from_version: i64,
+    caps: &DocCaps,
+    checked_rev: i64,
+    reset: bool,
+) -> Result<RestoreOutcome> {
+    restore_version_in(
+        db,
+        ws,
+        workbook_id,
+        guard,
+        expected_rev,
+        from_version,
+        caps,
+        checked_rev,
+        reset,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn restore_version_in(
+    db: &Db,
+    ws: WorkspaceId,
+    workbook_id: Uuid,
+    guard: &WriteGuard,
+    expected_rev: Option<i64>,
+    from_version: i64,
+    caps: &DocCaps,
+    checked_rev: i64,
+    reset: bool,
 ) -> Result<RestoreOutcome> {
     let author = guard.user;
     let mut tx = db.pool.begin().await.map_err(row_err)?;
@@ -1652,6 +1765,23 @@ pub async fn restore_version(
     prune_versions(&mut tx, workbook_id, next).await?;
     prune_contents(&mut tx, workbook_id).await?;
     lease::accept(&mut tx, workbook_id, guard, check, true, true).await?;
+    if reset {
+        let steps = serde_json::json!([{ "step": "reset" }]);
+        let write_id = guard.write_id.unwrap_or_else(Uuid::new_v4);
+        sqlx::query(
+            "INSERT INTO sheets.workbook_ops (workbook_id, seq, author, client, write_id, steps) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(workbook_id)
+        .bind(rev + 1)
+        .bind(author.0)
+        .bind(Uuid::nil())
+        .bind(write_id)
+        .bind(&steps)
+        .execute(&mut *tx)
+        .await
+        .map_err(row_err)?;
+    }
     let wb = load(&mut tx, ws, workbook_id).await?.ok_or_else(|| {
         Error::Internal(anyhow::anyhow!(
             "workbook {workbook_id} vanished mid-restore"
@@ -1713,6 +1843,11 @@ pub async fn delete(db: &Db, ws: WorkspaceId, id: Uuid) -> Result<DeleteOutcome>
     .await
     .map_err(row_err)?;
     sqlx::query("DELETE FROM tag_assignments WHERE object_type = 'sheet' AND object_id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(row_err)?;
+    sqlx::query("DELETE FROM analytics.bookmarks WHERE entity_type = 'sheet' AND entity_id = $1")
         .bind(id)
         .execute(&mut *tx)
         .await
@@ -1893,4 +2028,314 @@ pub async fn policy_record_run(
     }
     .map_err(row_err)?;
     Ok(done.rows_affected() > 0)
+}
+
+// ── Co-editing T8: sheet ops on the document ────────────────────────────────
+
+/// How long `tab_delete` keeps a deleted sheet's content for `tab_restore`.
+const DELETED_PIN: &str = "24 hours";
+
+/// Deleted-tab records kept in `sheets.workbook_ops` for `tab_restore`.
+pub async fn load_deleted_tabs(
+    db: &Db,
+    workbook_id: Uuid,
+    seqs: &[i64],
+) -> Result<std::collections::BTreeMap<i64, Vec<crate::sheet::tab_ops::DeletedTabRecord>>> {
+    let mut out = std::collections::BTreeMap::new();
+    if seqs.is_empty() {
+        return Ok(out);
+    }
+    let rows: Vec<(i64, Value)> = sqlx::query_as(
+        "SELECT seq, steps FROM sheets.workbook_ops \
+          WHERE workbook_id = $1 AND seq = ANY($2) \
+            AND created_at > now() - interval '24 hours'",
+    )
+    .bind(workbook_id)
+    .bind(seqs)
+    .fetch_all(&db.pool)
+    .await
+    .map_err(row_err)?;
+    for (seq, steps) in rows {
+        let list: Vec<crate::sheet::tab_ops::DeletedTabRecord> = steps
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|step| {
+                if step.get("step").and_then(Value::as_str) != Some("tab") {
+                    return None;
+                }
+                serde_json::from_value(step.get("deleted")?.clone()).ok()
+            })
+            .collect();
+        if !list.is_empty() {
+            out.insert(seq, list);
+        }
+    }
+    Ok(out)
+}
+
+/// Which of `refs` name content stored for this workbook.
+pub async fn stored_content_refs(
+    db: &Db,
+    workbook_id: Uuid,
+    refs: &[String],
+) -> Result<BTreeSet<String>> {
+    let hashes: Vec<[u8; 32]> = refs.iter().filter_map(|r| content::parse_ref(r)).collect();
+    if hashes.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let keys: Vec<Vec<u8>> = hashes.iter().map(|h| h.to_vec()).collect();
+    let found: Vec<Vec<u8>> = sqlx::query_scalar(
+        "SELECT hash FROM sheets.tab_contents WHERE workbook_id = $1 AND hash = ANY($2)",
+    )
+    .bind(workbook_id)
+    .bind(&keys)
+    .fetch_all(&db.pool)
+    .await
+    .map_err(row_err)?;
+    let mut out = BTreeSet::new();
+    for h in found {
+        if let Ok(h) = <[u8; 32]>::try_from(h.as_slice()) {
+            out.insert(content::content_ref(&h));
+        }
+    }
+    Ok(out)
+}
+
+/// Save a document changed by sheet ops (T8): the same checks and coalescing as a PUT, a
+/// deleted sheet's content pinned for a day, and its record in `sheets.workbook_ops` so
+/// `tab_restore` can put it back.
+#[allow(clippy::too_many_arguments)]
+pub async fn save_tab_ops(
+    db: &Db,
+    ws: WorkspaceId,
+    id: Uuid,
+    guard: &WriteGuard,
+    doc: &WorkbookDoc,
+    expected_rev: i64,
+    max_filled_cells: u64,
+    max_sheet_rows: u32,
+    deleted: &[crate::sheet::tab_ops::DeletedTabRecord],
+    client: Option<Uuid>,
+) -> Result<UpdateOutcome> {
+    let author = guard.user;
+    let mut doc = doc.clone();
+    let mut tx = db.pool.begin().await.map_err(row_err)?;
+    let locked: Option<(i64, i64, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT version, rev, deleted_at FROM sheets.workbooks \
+          WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(ws.0)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(row_err)?;
+    let Some((current, rev, deleted_at)) = locked else {
+        return Ok(UpdateOutcome::NotFound);
+    };
+    if deleted_at.is_some() {
+        return Ok(UpdateOutcome::NotFound);
+    }
+    let check = lease::check_write(&mut tx, id, guard).await?;
+    match check {
+        LeaseCheck::Locked => {
+            return Ok(UpdateOutcome::Locked(lease::state_in(&mut tx, id).await?))
+        }
+        LeaseCheck::Lost => return Ok(UpdateOutcome::Lost(lease::state_in(&mut tx, id).await?)),
+        LeaseCheck::Free | LeaseCheck::Held => {}
+    }
+    if rev != expected_rev {
+        let applied = lease::applied(&mut tx, id, guard).await?;
+        return Ok(UpdateOutcome::VersionConflict {
+            current_rev: rev,
+            applied,
+        });
+    }
+    let previous = load(&mut tx, ws, id).await?.map(|w| w.doc);
+    settle_sheet_refs(&mut tx, id, &mut doc, previous.as_ref()).await?;
+    if let Some(previous) = &previous {
+        drop_copied_links(&mut tx, id, &mut doc, previous).await?;
+        let _rewrote = apply_renames(&mut tx, id, &mut doc, previous).await?;
+    }
+    let would = sheet_cells(&mut tx, id, &doc).await?;
+    if would > max_filled_cells {
+        let had = match &previous {
+            Some(p) => sheet_cells(&mut tx, id, p).await?,
+            None => 0,
+        };
+        if would > had {
+            return Ok(UpdateOutcome::SheetTooLarge {
+                limit: max_filled_cells,
+                would,
+            });
+        }
+    }
+    if let Some(previous) = &previous {
+        if let Some(out) = objects_breach(&mut tx, id, &doc, previous, max_sheet_rows).await? {
+            return Ok(out);
+        }
+    }
+    for (i, tab) in doc.tabs.iter().enumerate() {
+        let kept = previous.as_ref().is_some_and(|p| {
+            p.tabs
+                .iter()
+                .any(|o| o.key == tab.key && o.kind == TabKind::Sheet)
+        });
+        if tab.kind != TabKind::Sheet || kept {
+            continue;
+        }
+        if let Some(e) = tab_rows_breach(&mut tx, id, i, tab, max_sheet_rows).await? {
+            return Ok(UpdateOutcome::Invalid(e));
+        }
+    }
+    let layout = previous.as_ref().is_none_or(|p| moves_layout(p, &doc));
+    let doc_json = doc_to_json(&doc)?;
+    let new_rev = rev + 1;
+
+    let latest: Option<(i64, Uuid, Option<String>, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT version, author, label, created_at FROM sheets.workbook_versions \
+          WHERE workbook_id = $1 ORDER BY version DESC LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(row_err)?;
+    let now = Utc::now();
+    let coalesce = latest
+        .as_ref()
+        .is_some_and(|(v, author_id, label, created_at)| {
+            *v == current
+                && *v > 1
+                && *author_id == author.0
+                && label.is_none()
+                && now.signed_duration_since(*created_at).num_seconds() < AUTOSAVE_WINDOW_SECS
+        });
+    if coalesce {
+        sqlx::query(
+            "UPDATE sheets.tab_contents c \
+                SET pinned_until = GREATEST(c.pinned_until, now() + $4::interval) \
+              WHERE c.workbook_id = $1 \
+                AND (c.pinned_until IS NULL OR c.pinned_until < now() + $4::interval) \
+                AND EXISTS (SELECT 1 FROM sheets.workbook_versions v, \
+                                   jsonb_array_elements(v.doc -> 'tabs') t \
+                             WHERE v.workbook_id = $1 AND v.version = $3 \
+                               AND t ->> 'content' = 'sha256:' || encode(c.hash, 'hex')) \
+                AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements($2::jsonb -> 'tabs') n \
+                                 WHERE n ->> 'content' = 'sha256:' || encode(c.hash, 'hex'))",
+        )
+        .bind(id)
+        .bind(&doc_json)
+        .bind(current)
+        .bind(REPLACED_PIN)
+        .execute(&mut *tx)
+        .await
+        .map_err(row_err)?;
+        sqlx::query(
+            "UPDATE sheets.workbook_versions SET doc = $2 WHERE workbook_id = $1 AND version = $3",
+        )
+        .bind(id)
+        .bind(&doc_json)
+        .bind(current)
+        .execute(&mut *tx)
+        .await
+        .map_err(row_err)?;
+        sqlx::query(
+            "UPDATE sheets.workbooks SET updated_at = now(), rev = rev + 1 \
+              WHERE id = $1 AND workspace_id = $2",
+        )
+        .bind(id)
+        .bind(ws.0)
+        .execute(&mut *tx)
+        .await
+        .map_err(row_err)?;
+    } else {
+        let next = current + 1;
+        sqlx::query(
+            "UPDATE sheets.workbooks \
+                SET version = $2, updated_at = now(), rev = rev + 1 \
+              WHERE id = $1 AND workspace_id = $3",
+        )
+        .bind(id)
+        .bind(next)
+        .bind(ws.0)
+        .execute(&mut *tx)
+        .await
+        .map_err(row_err)?;
+        sqlx::query(
+            "INSERT INTO sheets.workbook_versions (workbook_id, version, doc, author, label) \
+             VALUES ($1, $2, $3, $4, NULL)",
+        )
+        .bind(id)
+        .bind(next)
+        .bind(&doc_json)
+        .bind(author.0)
+        .execute(&mut *tx)
+        .await
+        .map_err(row_err)?;
+        prune_versions(&mut tx, id, next).await?;
+    }
+    // Pin the content of every sheet tab that went, so a restore works after the old versions
+    // are gone.
+    let new_keys: BTreeSet<&str> = doc.tabs.iter().map(|t| t.key.as_str()).collect();
+    let mut removed: Vec<Vec<u8>> = Vec::new();
+    if let Some(prev) = &previous {
+        for tab in &prev.tabs {
+            if tab.kind == TabKind::Sheet && !new_keys.contains(tab.key.as_str()) {
+                if let Some(h) = tab.content.as_deref().and_then(content::parse_ref) {
+                    removed.push(h.to_vec());
+                }
+            }
+        }
+    }
+    if !removed.is_empty() {
+        sqlx::query(
+            "UPDATE sheets.tab_contents \
+                SET pinned_until = GREATEST(pinned_until, now() + $2::interval) \
+              WHERE workbook_id = $1 AND hash = ANY($3)",
+        )
+        .bind(id)
+        .bind(DELETED_PIN)
+        .bind(&removed)
+        .execute(&mut *tx)
+        .await
+        .map_err(row_err)?;
+    }
+    if !deleted.is_empty() {
+        let steps = Value::Array(
+            deleted
+                .iter()
+                .map(|record| serde_json::json!({ "step": "tab", "deleted": record }))
+                .collect(),
+        );
+        let write_id = guard.write_id.unwrap_or_else(Uuid::new_v4);
+        sqlx::query(
+            "INSERT INTO sheets.workbook_ops \
+             (workbook_id, seq, author, client, write_id, steps) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(id)
+        .bind(new_rev)
+        .bind(author.0)
+        .bind(client.unwrap_or_else(Uuid::nil))
+        .bind(write_id)
+        .bind(&steps)
+        .execute(&mut *tx)
+        .await
+        .map_err(row_err)?;
+    }
+    prune_contents(&mut tx, id).await?;
+    places::on_save(
+        &mut tx,
+        id,
+        previous.as_ref(),
+        &doc,
+        &mut places::Job::default(),
+    )
+    .await?;
+    lease::accept(&mut tx, id, guard, check, true, layout).await?;
+    let wb = load(&mut tx, ws, id)
+        .await?
+        .ok_or_else(|| Error::Internal(anyhow::anyhow!("workbook {id} vanished mid-update")))?;
+    tx.commit().await.map_err(row_err)?;
+    Ok(UpdateOutcome::Updated(wb))
 }

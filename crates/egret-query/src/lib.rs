@@ -15,8 +15,8 @@ pub mod registry;
 // (the same surface the two former crates exposed). Sub-module paths
 // (`egret_query::execution::…`, `egret_query::registry::…`) remain available too.
 pub use execution::{
-    engine_router, rows_to_csv, EngineApiError, EngineError, EngineState, JobManager, Query,
-    QueryStore, TrackedEngine,
+    delegation_identity, engine_router, impersonates, rows_to_csv, Delegation, DelegationError,
+    EngineApiError, EngineError, EngineState, JobManager, Query, QueryStore, TrackedEngine,
 };
 pub use registry::{
     workspace_database_router, DatabaseError, DatabaseRepo, DatabaseState, DbApiError,

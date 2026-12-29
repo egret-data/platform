@@ -476,6 +476,16 @@ fn reads(session: &str) -> [(&'static str, Value); 4] {
     ]
 }
 
+/// The session token and the time it was minted at change when the two opens cross a second;
+/// everything a read returns about the data stays the same.
+fn without_session_time(mut v: Value) -> Value {
+    if let Some(o) = v.as_object_mut() {
+        o.remove("session");
+        o.remove("data_as_of");
+    }
+    v
+}
+
 #[tokio::test]
 async fn reads_by_object_id_match_reads_by_tab_key() {
     let f = fixture().await;
@@ -510,7 +520,11 @@ async fn reads_by_object_id_match_reads_by_tab_key() {
             .await;
         assert_eq!(st1, StatusCode::OK, "{route}: {v1}");
         assert_eq!(st2, StatusCode::OK, "{route}: {v2}");
-        assert_eq!(v1, v2, "{route}");
+        assert_eq!(
+            without_session_time(v1),
+            without_session_time(v2),
+            "{route}"
+        );
     }
 }
 
