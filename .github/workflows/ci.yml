@@ -43,7 +43,7 @@ jobs:
   # pull request whose `changes` job did not succeed (fail closed: never a vacuous green).
   changes:
     if: github.event_name == 'pull_request'
-    runs-on: ${{ vars.CI_RUNNER == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
+    runs-on: ${{ vars.CI_RUNNER == 'local' && vars.CI_SMALL_JOBS != 'github' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
     permissions:
       contents: read
       pull-requests: read
@@ -180,7 +180,7 @@ jobs:
   helm:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.helm == 'true') }}
-    runs-on: ${{ vars.CI_RUNNER == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
+    runs-on: ${{ vars.CI_RUNNER == 'local' && vars.CI_SMALL_JOBS != 'github' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -249,7 +249,7 @@ jobs:
   rust-frontend-guard:
     needs: changes
     if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.code == 'true' && needs.changes.outputs.rust != 'true' }}
-    runs-on: ${{ vars.CI_RUNNER == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
+    runs-on: ${{ vars.CI_RUNNER == 'local' && vars.CI_SMALL_JOBS != 'github' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -455,7 +455,7 @@ jobs:
   ranger-differential:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust == 'true') }}
-    runs-on: ${{ vars.CI_RUNNER == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
+    runs-on: ${{ vars.CI_RUNNER == 'local' && vars.CI_SMALL_JOBS != 'github' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -511,7 +511,7 @@ jobs:
   opa-differential:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust == 'true') }}
-    runs-on: ${{ vars.CI_RUNNER == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
+    runs-on: ${{ vars.CI_RUNNER == 'local' && vars.CI_SMALL_JOBS != 'github' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
     services:
       postgres:
         image: postgres:16
@@ -590,7 +590,7 @@ jobs:
   opa-e2e:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.opa == 'true') }}
-    runs-on: ${{ vars.CI_RUNNER == 'local' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
+    runs-on: ${{ vars.CI_RUNNER == 'local' && vars.CI_SMALL_JOBS != 'github' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","egret-local"]') || 'ubuntu-latest' }}
     timeout-minutes: 90
     permissions:
       contents: read
