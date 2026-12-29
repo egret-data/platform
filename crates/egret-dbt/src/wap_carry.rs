@@ -233,4 +233,70 @@ mod tests {
         );
         assert_eq!(got[1].unique_id, "snapshot.p.s");
     }
+
+    /// A real Trino behind its CLI in the container `EGRET_TRINO_CONTAINER`.
+    struct Cli(String);
+
+    #[async_trait::async_trait]
+    impl crate::wap_adopt::WapSql for Cli {
+        async fn execute(&self, t: &crate::wap_adopt::WapTarget, sql: &str) -> Result<(), String> {
+            self.query(t, sql, usize::MAX).await.map(|_| ())
+        }
+        async fn query(
+            &self,
+            _: &crate::wap_adopt::WapTarget,
+            sql: &str,
+            _: usize,
+        ) -> Result<crate::engine_sql::Selected, String> {
+            let out = std::process::Command::new("docker")
+                .args(["exec", &self.0, "trino", "--output-format", "JSON"])
+                .args(["--execute", sql])
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+            }
+            let rows = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter_map(|l| serde_json::from_str::<serde_json::Map<String, Value>>(l).ok())
+                .map(|row| row.into_iter().map(|(_, v)| v).collect())
+                .collect();
+            Ok(crate::engine_sql::Selected {
+                rows,
+                ..Default::default()
+            })
+        }
+        async fn tables_in(
+            &self,
+            _: &crate::wap_adopt::WapTarget,
+            _: &str,
+        ) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+        async fn drop_wap_schema(
+            &self,
+            _: &crate::wap_adopt::WapTarget,
+            _: &str,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// Copies each table of `EGRET_TRINO_TABLES` from `iceberg.mart__r1` to `iceberg.mart__r2`.
+    #[tokio::test]
+    #[ignore = "needs a Trino with an Iceberg catalog"]
+    async fn copies_tables_on_a_real_trino() {
+        let sql = Cli(std::env::var("EGRET_TRINO_CONTAINER").expect("EGRET_TRINO_CONTAINER"));
+        let t = crate::wap_adopt::WapTarget {
+            workspace: uuid::Uuid::nil(),
+            database: uuid::Uuid::nil(),
+            catalog: "iceberg".into(),
+            run_as: "egret".into(),
+        };
+        let tables = std::env::var("EGRET_TRINO_TABLES").expect("EGRET_TRINO_TABLES");
+        for table in tables.split(',') {
+            let copied = copy_table(&sql, &t, "iceberg", "mart__r1", "mart__r2", table).await;
+            assert_eq!(copied, Ok(true), "{table}");
+        }
+    }
 }
