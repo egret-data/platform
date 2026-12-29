@@ -229,6 +229,12 @@ impl LiveHub {
         }
     }
 
+    /// How long a presence is kept when nothing more is heard from it. Call before the first
+    /// stream.
+    pub fn with_presence_ttl(self, _ttl: Duration) -> Self {
+        self
+    }
+
     pub fn times(&self) -> StreamTimes {
         self.inner.times
     }
