@@ -2648,6 +2648,45 @@ fn transform_op(
     }
 }
 
+/// Text written since the base rev, after a Move step: the source's moved text leaves its old
+/// place, the destination is new text (its author's), and whatever stood there is overwritten.
+fn text_rects_after_move(
+    rects: Vec<(String, CellRange, Option<Person>)>,
+    from: &str,
+    src: &CellRange,
+    to: &str,
+    dst: &CellRange,
+    author: &Option<Person>,
+) -> Vec<(String, CellRange, Option<Person>)> {
+    let mut next = Vec::new();
+    for (t, r, by) in rects {
+        let mut pieces = vec![r];
+        if t == from {
+            let mut after = Vec::new();
+            for p in pieces {
+                if let Some(i) = intersect(&p, src) {
+                    after.extend(subtract_rect(p, &i));
+                } else {
+                    after.push(p);
+                }
+            }
+            pieces = after;
+        }
+        if t == to {
+            let mut after = Vec::new();
+            for p in pieces {
+                after.extend(subtract_rect(p, dst));
+            }
+            pieces = after;
+        }
+        for p in pieces {
+            next.push((t.clone(), p, by.clone()));
+        }
+    }
+    next.push((to.to_string(), *dst, author.clone()));
+    next
+}
+
 // ── merge and unmerge ───────────────────────────────────────────────────────
 
 fn transform_merge(index: usize, op: &CellOp, log: &[Entry]) -> Result<Rebased, Rejected> {
@@ -2810,26 +2849,8 @@ fn transform_merge(index: usize, op: &CellOp, log: &[Entry]) -> Result<Rebased, 
                         r1: dst.r + (src.r1 - src.r0),
                         c1: dst.c + (src.c1 - src.c0),
                     };
-                    let mut next = Vec::new();
-                    for (t, r, by) in text_rects {
-                        if t == *from {
-                            if let Some(i) = intersect(&r, src) {
-                                for stay in subtract_rect(r, &i) {
-                                    next.push((t.clone(), stay, by.clone()));
-                                }
-                                next.push((to.clone(), mapped_rect(&i, src, dst), by));
-                            } else {
-                                next.push((t, r, by));
-                            }
-                        } else if t == *to {
-                            for stay in subtract_rect(r, &dst_rect) {
-                                next.push((t.clone(), stay, by.clone()));
-                            }
-                        } else {
-                            next.push((t, r, by));
-                        }
-                    }
-                    text_rects = next;
+                    text_rects =
+                        text_rects_after_move(text_rects, from, src, to, &dst_rect, &author);
                 }
                 Step::Merged {
                     tab: st,
@@ -4041,26 +4062,14 @@ impl Replay {
                             r1: dst.r + (src.r1 - src.r0),
                             c1: dst.c + (src.c1 - src.c0),
                         };
-                        let mut next = Vec::new();
-                        for (t, rect, by) in r.text_rects.drain(..) {
-                            if t == *from {
-                                if let Some(i) = intersect(&rect, src) {
-                                    for stay in subtract_rect(rect, &i) {
-                                        next.push((t.clone(), stay, by.clone()));
-                                    }
-                                    next.push((to.clone(), mapped_rect(&i, src, dst), by));
-                                } else {
-                                    next.push((t, rect, by));
-                                }
-                            } else if t == *to {
-                                for stay in subtract_rect(rect, &dst_rect) {
-                                    next.push((t.clone(), stay, by.clone()));
-                                }
-                            } else {
-                                next.push((t, rect, by));
-                            }
-                        }
-                        r.text_rects = next;
+                        r.text_rects = text_rects_after_move(
+                            std::mem::take(&mut r.text_rects),
+                            from,
+                            src,
+                            to,
+                            &dst_rect,
+                            &author,
+                        );
                         for l in r.links.values_mut() {
                             if !l.alive {
                                 continue;
