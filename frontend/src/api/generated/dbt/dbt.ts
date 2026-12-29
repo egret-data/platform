@@ -13645,7 +13645,7 @@ export const getDbtSetWapUrl = (workspace: string,
 }
 
 /**
- * With WAP on, a deployment builds into `<schema>__r<release number>` and publishes `SECURITY DEFINER` views in `<schema>`; the release schemas are denied to everyone but the environment's service account and platform admins. The first deployment after turning it on needs `confirm_adopt` (409 `wap_adoption_required`). Jobs that build models are stopped while it is on (`wap_build_refused`): turning it on returns them in `wap_stopped_jobs`. Setting the value it already has is a no-op.
+ * With WAP on, a deployment builds into `<schema>__r<release number>` and publishes `SECURITY DEFINER` views in `<schema>`; the release schemas are denied to everyone but the environment's service account and platform admins. The first deployment after turning it on needs `confirm_adopt` (409 `wap_adoption_required`). Jobs that build models are stopped while it is on (`wap_build_refused`): turning it on returns them in `wap_stopped_jobs`. While a run that builds models is running it cannot be turned on (409 `wap_build_running`). Setting the value it already has is a no-op.
  * @summary Turn write-audit-publish on or off for an environment
  */
 export const dbtSetWap = async (workspace: string,

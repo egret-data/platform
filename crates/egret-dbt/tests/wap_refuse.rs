@@ -446,6 +446,38 @@ async fn a_pipeline_build_run_queued_before_wap_ends_at_the_claim_and_engine_bin
 }
 
 #[tokio::test]
+async fn wap_is_not_turned_on_while_a_build_is_running() {
+    let c = setup().await;
+    let (s, j) = c.job("nightly", json!(["build"]), true).await;
+    assert_eq!(s, StatusCode::CREATED, "{j}");
+    let job: Uuid = j["id"].as_str().unwrap().parse().unwrap();
+    let repo = RunRepo::new(c.fx.db.clone());
+    let created = repo
+        .create(
+            c.fx.ws.0,
+            c.project,
+            job,
+            Trigger::User(c.admin.id),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let egret_dbt::Created::Run(run) = created else {
+        panic!("expected a queued run");
+    };
+    assert!(repo.claim(run, "test-owner", 4).await.unwrap());
+    let (s, e) = c.enable_wap().await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["code"], "wap_build_running", "{e}");
+    repo.finish(run, egret_dbt_api::DbtRunStatus::Success, None)
+        .await
+        .unwrap();
+    let (s, e) = c.enable_wap().await;
+    assert_eq!(s, StatusCode::OK, "{e}");
+}
+
+#[tokio::test]
 async fn a_scheduled_job_in_a_wap_environment_fails_with_the_sentence_not_success() {
     let c = setup().await;
     c.pinned_release().await;

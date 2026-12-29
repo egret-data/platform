@@ -144,6 +144,8 @@ pub mod codes {
     pub const WAP_NO_CURRENT_RELEASE: &str = "wap_no_current_release";
     /// 409: a run that builds models is refused in a write-audit-publish environment.
     pub const WAP_BUILD_REFUSED: &str = "wap_build_refused";
+    /// 409: a run that builds models is still running, so safe publish cannot be turned on yet.
+    pub const WAP_BUILD_RUNNING: &str = "wap_build_running";
     pub const RELEASE_DATA_GONE: &str = "release_data_gone";
     /// 423: the environment is inside a freeze window; a rollback is still allowed.
     pub const FREEZE_WINDOW: &str = "freeze_window";

@@ -941,6 +941,24 @@ impl ReleaseRepo {
         if before.enabled == enabled {
             return Ok(Vec::new());
         }
+        // A build that is already writing the published schema would go on doing so, unaudited.
+        if enabled {
+            let running: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM dbt.job_runs r \
+                   JOIN dbt.job_run_steps s ON s.run_id = r.id \
+                  WHERE r.environment_id = $1 AND r.status = 'running' \
+                    AND (s.step_type IN ('dbt.build','dbt.run','dbt.seed','dbt.snapshot','dbt.run_operation') \
+                         OR lower(split_part(btrim(s.command), ' ', 1)) \
+                            IN ('build','run','seed','snapshot','run-operation')))",
+            )
+            .bind(env)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(internal)?;
+            if running {
+                return Err(domain(DbtHttpError::WapBuildRunning));
+            }
+        }
         sqlx::query(
             "UPDATE dbt.environments SET wap = jsonb_set(wap, '{enabled}', to_jsonb($3::bool)), \
              updated_at = now() WHERE id = $1 AND project_id = $2",
