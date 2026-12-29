@@ -88,7 +88,7 @@ Every task ends with the mutations it lists **plus two of the bot's own**; each 
 | Hook | Compares the stored row with the row being written, not `kinds` | `kinds` miss a first sight of a merge and a changed base |
 | First sight of a merged pull request | Counts as a merge only when the webhook's own merge message brings it (`Heard::MergeDelivery`) | An author may edit an old text without being allowed to merge |
 | Data of the frontend tests | Canned answers, no second server | Rules written twice drift apart, and the copy proves nothing |
-| Hook failure | A database error fails the whole `apply_pr` | Otherwise the merge is recorded and its effect is lost for good. The next sync repeats it |
+| Hook failure | A database error fails the whole `apply_pr` | Otherwise the merge is recorded and its effect is lost for good. The next sync repeats it; for a pull request first seen in its merge message, a repeated delivery does (GitHub sends it again only when asked). The docs say so |
 | Closing by merge | One event, no audit row when nobody is signed in | A webhook has no person |
 | Handler layout | T1 creates one stub file per later owner | Two bots never edit one file |
 | Fields of later tasks | In the contract from T1 with fixed values: `delivery: null`, `branches: []`, `mentions: []`, `can_create_branch: false` | The UI shows them as soon as they are filled |
@@ -157,6 +157,7 @@ pub const DBT_PLAN_READ: &str = "dbt:plan:read";  pub const DBT_PLAN_WRITE: &str
 |---|---|
 | `applies_on_an_empty_database` | all nine tables and their indexes exist |
 | `applies_on_a_filled_database` | two workspaces with projects and change requests from before: no row changed |
+| `change_requests_get_the_mark` | `plan_merge_pending` is false on every old row, old merged ones included |
 | `roles_are_seeded` | `dbt:read` gives read; `dbt:develop` also write; `ws_admin` both; `ws_viewer` neither; a second run adds nothing |
 | `closed_and_done_are_one` | done without a reason, a reason without done, done without `closed_at`: refused |
 | `bad_parents_are_refused` | itself; an issue of another workspace; a deleted issue that keeps a parent |
@@ -227,7 +228,7 @@ pub async fn can_read_plans(st: &DbtState, ws: Uuid, user: Uuid) -> Result<bool>
 |---|---|
 | `parent_is_set_replaced_and_removed` | events `parent_changed` on the issue, `sub_issue_added` and `sub_issue_removed` on both parents |
 | `cycles_are_refused` | itself, its child, a grandchild at level 8: 409 `plan_parent_cycle`, nothing written |
-| `two_moves_never_make_a_cycle` | A under B and B under A, and a ring of three with three writers: one is refused, no deadlock, walking up from every issue ends. **Forced, not by luck:** the test holds the row of `plan_workspaces` in its own transaction, starts all writers, waits until `pg_locks` shows each of them waiting, then lets go |
+| `two_moves_never_make_a_cycle` | A under B and B under A, and a ring of three with three writers: one is refused, no deadlock, walking up from every issue ends. **Forced, not by luck:** the test holds the row of `plan_workspaces` in its own transaction, starts all writers, waits until `pg_locks` shows each of them waiting (only backends of the test's own database; a wait for a row shows as `transactionid` or `tuple`), then lets go |
 | `depth_counts_the_moved_subtree` | level 8 passes, 9 is refused: by creating, by moving a leaf, by moving a subtree of height 3 under level 6 |
 | `limits_hold_with_two_writers` | two adds at 99 children: one passes. Two moves that only together exceed 8 levels: one passes. Forced in the same way |
 | `bad_parents_have_one_answer` | unknown, deleted, other workspace: the same 422 `plan_parent_not_found` |
@@ -340,7 +341,7 @@ pub async fn unlink(tx: &mut PgConnection, ws: Uuid, project: Uuid, cr: i32, iss
 
 **The hook, in order,** right before `tx.commit()` in `apply_pr`, which now also reads `base_branch` of the old row and `default_branch` of the locked project. `apply_pr` and `apply_pr_settled` get `heard` and `merged_by`; only the merge route in `review_api.rs` passes a person:
 
-1. If the stored state was already `merged`: stop. If the row is new, already merged and `heard` is `Other`: stop. Nothing is linked, nothing is closed.
+1. If the row is new, already merged and `heard` is `Other`: set `plan_merge_pending` and stop; nothing is linked or closed. If the stored state was already `merged`: go on only when `heard` is `MergeDelivery` and the mark is set; clear the mark in the same transaction and treat the row as new and merging now. Otherwise stop. The mark is what separates this case from a replay after somebody reopened the issue.
 2. If the row is new, or its body or base changed: the wanted issues are `closes_in_text(body)` when the base is the default branch, else none. If new, also the issue of `plan_branches (project, head)`; that row is deleted in the same transaction once it has linked.
 3. Merging now = `new.status == "merged"` and the base is the default branch. If nothing is wanted, removed or merged: stop, without a lock.
 4. `lock_issues` for wanted, currently linked and removed issues in one call; read again.
@@ -360,6 +361,8 @@ pub async fn unlink(tx: &mut PgConnection, ws: Uuid, project: Uuid, cr: i32, iss
 | `merge_elsewhere_closes_nothing` | also when the base is later changed |
 | `first_seen_in_its_merge_delivery_closes` | the message of the opening was lost; the delivery `closed` with `merged` closes |
 | `edit_of_an_unknown_old_merged_pr_closes_nothing` | the pull request was merged before Egret knew it; deliveries `edited`, `synchronize` and a review, each with `Closes EG-9` in the text: no link, no event, issue unchanged; a second edit too |
+| `opened_handled_after_the_merge_then_the_merge_delivery_closes` | the host already shows the pull request merged when `opened` is handled: nothing; then `closed` with `merged`: linked, closed once, the branch row used; the same delivery again after a person reopened the issue: stays open |
+| `a_failed_first_sight_of_a_merge_is_not_lost` | the hook fails on the first merge delivery, a sync stores the row and sets the mark, the merge delivery sent again closes |
 | `connecting_a_repository_closes_nothing` | sync of a repository with old merged pull requests |
 | `only_the_merger_is_named` | opened in Egret by one, edited in Egret by another, merged on GitHub: closed without a name; merged in Egret: the person who merged |
 | `nothing_else_changes_a_status` | opened, draft, ready, new commit, reviewed, closed, reopened, linked: status and `updated_at` as before, except the link event |
