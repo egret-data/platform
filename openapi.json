@@ -131638,7 +131638,7 @@
           },
           "display_name": {
             "type": "string",
-            "description": "The person's display name; `\"Deleted user\"` when they are gone, of another workspace, or\nhave no name. Never an email or a part of one."
+            "description": "The person's display name; `\"Unnamed user\"` when they are a live member (or platform\nadmin) with no usable name, and `\"Deleted user\"` when they are gone or of another\nworkspace. Never an email or a part of one."
           }
         }
       },
