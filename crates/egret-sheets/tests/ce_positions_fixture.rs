@@ -56,7 +56,11 @@ struct Fixture {
 }
 
 fn tab(rng: &mut Rng) -> String {
-    if rng.below(2) == 0 { "s1".into() } else { "s2".into() }
+    if rng.below(2) == 0 {
+        "s1".into()
+    } else {
+        "s2".into()
+    }
 }
 
 fn axis(rng: &mut Rng) -> LineAxis {
@@ -110,6 +114,7 @@ fn step(rng: &mut Rng, kind: u32) -> Step {
             } else {
                 None
             },
+            cleared: false,
         },
         4 => Step::Merged {
             tab: tab(rng),
@@ -172,11 +177,7 @@ fn generate() -> Fixture {
         let names = Names::default();
         let (out_tab, out) = map_cell(&start.tab, start.r, start.c, &log, &names);
         let expected = match out {
-            Position::Live(r, c) => Some(Pos {
-                tab: out_tab,
-                r,
-                c,
-            }),
+            Position::Live(r, c) => Some(Pos { tab: out_tab, r, c }),
             Position::Parked { .. } => None,
         };
         // A case with a step that does not move a cell still proves the walker ignores it.
