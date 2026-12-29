@@ -96,6 +96,29 @@ pub async fn notify_failure(
     }
 }
 
+/// A first timeout's retry will not run: send the failure email that was held back for it.
+pub async fn notify_retry_given_up(st: &SheetsApiState, workspace: Uuid, workbook: Uuid) {
+    let ws = egret_core::WorkspaceId(workspace);
+    let wb = match store::get(&st.db, ws, workbook).await {
+        Ok(Some(wb)) => wb,
+        _ => return,
+    };
+    let row = match policy::load_policy(&st.db.pool, workbook).await {
+        Ok(Some(row)) => row,
+        _ => return,
+    };
+    let Some(status) = row.status else {
+        return;
+    };
+    if !is_retryable(&status) {
+        return;
+    }
+    let Ok(ctx) = egret_workspace::context::for_user(&st.db, workspace, wb.created_by).await else {
+        return;
+    };
+    notify_failure(st, &ctx, &wb, &status).await;
+}
+
 /// Keep a workbook's hidden flow in step with its policy: `enabled` is what the flow's trigger
 /// should be (the policy's own switch, unless a lifecycle step forces it off).
 pub async fn sync_flow(
@@ -278,7 +301,18 @@ impl SheetRefreshPort for ScheduledRefresh {
             match egret_workspace::context::for_user(&self.st.db, workspace, wb.created_by).await {
                 Ok(ctx) => ctx,
                 Err(egret_workspace::context::ContextError::Lookup(e)) => return Err(e.to_string()),
-                Err(_) => return self.pause(workspace, &wb, &row, OWNER_INACTIVE).await,
+                Err(_) => {
+                    let status: Option<String> =
+                        sqlx::query_scalar("SELECT status FROM workspaces WHERE id = $1")
+                            .bind(workspace)
+                            .fetch_optional(&self.st.db.pool)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                    if status.as_deref() != Some("active") {
+                        return Ok(skipped(AfterRun::Next));
+                    }
+                    return self.pause(workspace, &wb, &row, OWNER_INACTIVE).await;
+                }
             };
         // The scheduled run does what "Update for everyone" does, so the owner needs `sheet:write`.
         let obj = crate::routes_workbook::object_ref_for(&ctx, &wb);
@@ -313,6 +347,11 @@ impl SheetRefreshPort for ScheduledRefresh {
         }
         notify_failure(&self.st, &ctx, &wb, &status).await;
         Ok(outcome(&status, AfterRun::Next))
+    }
+
+    async fn retry_given_up(&self, workspace: Uuid, workbook: Uuid) -> Result<(), String> {
+        notify_retry_given_up(&self.st, workspace, workbook).await;
+        Ok(())
     }
 }
 

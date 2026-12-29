@@ -1,45 +1,20 @@
 //! The next time a workbook refresh schedule fires (D8).
 //!
 //! A daily or weekly schedule runs exactly once per local day, across both clock changes; an
-//! hourly schedule runs every real hour. `croner` alone gets the fixed-time cases nearly right
-//! but returns the earliest pass of a repeated hour even when that pass is already behind us, and
-//! skips the second pass for an hourly pattern. The rule here closes both.
+//! hourly schedule runs every real hour. Fixed daily/weekly times are resolved on the local
+//! calendar (earliest pass of a repeated hour, first valid time after a gap); hourly walks real
+//! UTC minutes. Other expressions fall back to `croner`.
 
-use std::collections::HashMap;
 use std::str::FromStr;
-use std::sync::{Arc, OnceLock, RwLock};
 
-use chrono::{DateTime, Duration, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, Duration, LocalResult, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
 use croner::Cron;
 
 use crate::cron::CronError;
 
-fn parse_cron(cron: &str) -> Result<Arc<Cron>, CronError> {
-    static CACHE: OnceLock<RwLock<HashMap<String, Arc<Cron>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
-    if let Some(c) = cache.read().unwrap().get(cron) {
-        return Ok(c.clone());
-    }
-    let parsed =
-        Arc::new(Cron::from_str(cron).map_err(|e| CronError::InvalidCrontab(e.to_string()))?);
-    cache
-        .write()
-        .unwrap()
-        .insert(cron.to_string(), parsed.clone());
-    Ok(parsed)
-}
-
 fn parse_zone(timezone: &str) -> Result<Tz, CronError> {
-    static CACHE: OnceLock<RwLock<HashMap<String, Tz>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
-    if let Some(z) = cache.read().unwrap().get(timezone) {
-        return Ok(*z);
-    }
-    let tz =
-        Tz::from_str(timezone).map_err(|_| CronError::UnknownTimezone(timezone.to_string()))?;
-    cache.write().unwrap().insert(timezone.to_string(), tz);
-    Ok(tz)
+    Tz::from_str(timezone).map_err(|_| CronError::UnknownTimezone(timezone.to_string()))
 }
 
 /// The first firing of `cron` in `timezone` strictly after `after`, in UTC.
@@ -49,20 +24,33 @@ pub fn next_fire(
     after: DateTime<Utc>,
 ) -> Result<DateTime<Utc>, CronError> {
     let tz = parse_zone(timezone)?;
-    let parsed = parse_cron(cron)?;
     let fields: Vec<&str> = cron.split_whitespace().collect();
-
-    // Hourly: `M * * * *`. `croner` drops the second pass of a repeated hour for wildcard jobs,
-    // so walk real UTC minutes instead: the local minute M happens once per real hour.
-    if fields.len() == 5 && fields[1] == "*" {
-        if let Ok(minute) = fields[0].parse::<u32>() {
-            if minute < 60 {
-                return hourly(&parsed, &tz, after, minute);
+    if fields.len() == 5 {
+        if let Some(minute) = fields[0].parse::<u32>().ok().filter(|m| *m < 60) {
+            let days_wild = fields[2] == "*" && fields[3] == "*";
+            if fields[1] == "*" && days_wild && fields[4] == "*" {
+                return hourly(&tz, after, minute);
+            }
+            if days_wild {
+                if let Some(hour) = fields[1].parse::<u32>().ok().filter(|h| *h < 24) {
+                    if fields[4] == "*" {
+                        return fixed_next(minute, hour, None, &tz, after);
+                    }
+                    if let Some(dow) = fields[4].parse::<u8>().ok().filter(|d| *d <= 7) {
+                        return fixed_next(minute, hour, Some(dow % 7), &tz, after);
+                    }
+                }
             }
         }
     }
+    next_general(cron, &tz, after)
+}
 
-    let mut start = base_minute(&tz, after);
+/// General cron expressions: `croner`, asking again from further ahead when a repeated hour
+/// answers with a pass that is already behind `after`.
+fn next_general(cron: &str, tz: &Tz, after: DateTime<Utc>) -> Result<DateTime<Utc>, CronError> {
+    let parsed = Cron::from_str(cron).map_err(|e| CronError::InvalidCrontab(e.to_string()))?;
+    let mut start = base_minute(tz, after);
     for attempt in 0..=4 {
         let next = parsed
             .find_next_occurrence(&start, true)
@@ -74,17 +62,15 @@ pub fn next_fire(
         if attempt == 4 {
             break;
         }
-        // In the second pass of a repeated hour `croner` can answer with the first pass, which
-        // is already behind `after`. Ask again from further ahead.
         let ahead = after + Duration::hours(i64::from(attempt + 1));
-        start = base_minute(&tz, ahead);
+        start = base_minute(tz, ahead);
     }
     Err(CronError::NoOccurrence)
 }
 
 /// `after`'s local instant at second 0. Cron fires at second 0, so an inclusive search from
 /// here never skips a firing between `after` and the next whole minute.
-fn base_minute(tz: &chrono_tz::Tz, after: DateTime<Utc>) -> DateTime<chrono_tz::Tz> {
+fn base_minute(tz: &Tz, after: DateTime<Utc>) -> DateTime<Tz> {
     let local = tz.from_utc_datetime(&after.naive_utc());
     local
         .with_second(0)
@@ -92,12 +78,7 @@ fn base_minute(tz: &chrono_tz::Tz, after: DateTime<Utc>) -> DateTime<chrono_tz::
         .unwrap_or(local)
 }
 
-fn hourly(
-    cron: &Cron,
-    tz: &chrono_tz::Tz,
-    after: DateTime<Utc>,
-    minute: u32,
-) -> Result<DateTime<Utc>, CronError> {
+fn hourly(tz: &Tz, after: DateTime<Utc>, minute: u32) -> Result<DateTime<Utc>, CronError> {
     // Walk the 180 UTC minutes after `after`, jumping straight to the next one whose local
     // minute is M instead of examining each minute.
     let window_start = DateTime::from_timestamp(after.timestamp().div_euclid(60) * 60 + 60, 0)
@@ -111,15 +92,61 @@ fn hourly(
             candidate += Duration::minutes(delta);
             continue;
         }
-        if cron
-            .is_time_matching(&local)
-            .map_err(|_| CronError::NoOccurrence)?
-        {
+        if candidate > after {
             return Ok(candidate);
         }
         candidate += Duration::minutes(60);
     }
     Err(CronError::NoOccurrence)
+}
+
+/// One run per matching local date: earliest pass of a repeated time, first valid local time
+/// after a gap. The result is the next such run strictly after `after`, so a time that already
+/// ran today moves to the next matching date.
+fn fixed_next(
+    minute: u32,
+    hour: u32,
+    dow: Option<u8>,
+    tz: &Tz,
+    after: DateTime<Utc>,
+) -> Result<DateTime<Utc>, CronError> {
+    let first_date = tz.from_utc_datetime(&after.naive_utc()).date_naive();
+    for offset in 0..=8i64 {
+        let date = first_date + Duration::days(offset);
+        if let Some(d) = dow {
+            if date.weekday().num_days_from_sunday() as u8 != d {
+                continue;
+            }
+        }
+        let Some(naive) = date.and_hms_opt(hour, minute, 0) else {
+            return Err(CronError::NoOccurrence);
+        };
+        let instant = resolve_local(tz, naive)?;
+        if instant > after {
+            return Ok(instant);
+        }
+    }
+    Err(CronError::NoOccurrence)
+}
+
+fn resolve_local(tz: &Tz, naive: chrono::NaiveDateTime) -> Result<DateTime<Utc>, CronError> {
+    match tz.from_local_datetime(&naive) {
+        LocalResult::Single(dt) => Ok(dt.with_timezone(&Utc)),
+        LocalResult::Ambiguous(earliest, _) => Ok(earliest.with_timezone(&Utc)),
+        LocalResult::None => {
+            // The time fell in a gap: run at the first valid local time after it.
+            let mut t = naive;
+            for _ in 0..(48 * 60) {
+                t += Duration::minutes(1);
+                match tz.from_local_datetime(&t) {
+                    LocalResult::Single(dt) => return Ok(dt.with_timezone(&Utc)),
+                    LocalResult::Ambiguous(earliest, _) => return Ok(earliest.with_timezone(&Utc)),
+                    LocalResult::None => {}
+                }
+            }
+            Err(CronError::NoOccurrence)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -283,5 +310,91 @@ mod tests {
             next_fire("x", "UTC", utc("2026-12-25T00:00:00Z")),
             Err(CronError::InvalidCrontab(_))
         ));
+    }
+
+    #[test]
+    fn london_midnight_after_the_run_goes_to_next_day() {
+        let next = next_fire("0 0 * * *", "Europe/London", utc("2027-03-28T00:01:00Z")).unwrap();
+        assert_eq!(next, utc("2027-03-28T23:00:00Z"));
+    }
+
+    #[test]
+    fn daily_runs_once_per_local_day_across_dst_for_zones() {
+        let zones = [
+            "Europe/London",
+            "Europe/Berlin",
+            "America/New_York",
+            "America/Havana",
+            "America/Santiago",
+            "Africa/Cairo",
+            "Asia/Beirut",
+            "Atlantic/Azores",
+        ];
+        for zone in zones {
+            let tz: Tz = zone.parse().unwrap();
+            let mut prev = tz.offset_from_utc_datetime(&utc("2027-01-01T00:00:00Z").naive_utc());
+            let mut t = utc("2027-01-01T00:00:00Z");
+            let end = utc("2028-01-01T00:00:00Z");
+            let mut transitions = Vec::new();
+            while t < end {
+                let off = tz.offset_from_utc_datetime(&t.naive_utc());
+                if off != prev {
+                    transitions.push(t);
+                }
+                prev = off;
+                t += Duration::hours(1);
+            }
+            assert!(!transitions.is_empty(), "{zone}: no clock change in 2027");
+            for tr in transitions {
+                let before = tr - Duration::hours(1);
+                let d1 = tz.from_utc_datetime(&before.naive_utc()).date_naive();
+                let d2 = tz.from_utc_datetime(&tr.naive_utc()).date_naive();
+                let mut dates = vec![d1];
+                if d2 != d1 {
+                    dates.push(d2);
+                }
+                for date in dates {
+                    for half in 0..48u32 {
+                        let hour = half / 2;
+                        let minute = if half % 2 == 0 { 0 } else { 30 };
+                        let cron = format!("{minute} {hour} * * *");
+                        let runs = runs_between(
+                            &cron,
+                            zone,
+                            tr - Duration::hours(36),
+                            tr + Duration::hours(36),
+                        );
+                        let mut by_date = std::collections::BTreeMap::new();
+                        for r in &runs {
+                            let d = tz.from_utc_datetime(&r.naive_utc()).date_naive();
+                            *by_date.entry(d).or_insert(0usize) += 1;
+                        }
+                        for (d, count) in &by_date {
+                            assert!(*count <= 1, "{zone} {cron}: {count} runs on {d}: {runs:?}");
+                        }
+                        let day_runs: Vec<_> = runs
+                            .iter()
+                            .filter(|r| tz.from_utc_datetime(&r.naive_utc()).date_naive() == date)
+                            .copied()
+                            .collect();
+                        assert_eq!(
+                            day_runs.len(),
+                            1,
+                            "{zone} {cron} on {date}: {day_runs:?}, all {runs:?}"
+                        );
+                        let r = day_runs[0];
+                        for mins in [1i64, 15, 30] {
+                            let after = r + Duration::minutes(mins);
+                            let next = next_fire(&cron, zone, after).unwrap();
+                            let nd = tz.from_utc_datetime(&next.naive_utc()).date_naive();
+                            assert!(
+                                nd > date,
+                                "{zone} {cron}: run {r}, now {after} -> {next} is still {nd}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

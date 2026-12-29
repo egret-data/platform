@@ -101,4 +101,10 @@ impl SheetRefreshFlowPort for SheetRefreshScheduler {
         .map_err(|e| e.to_string())?;
         Ok(next.flatten())
     }
+
+    async fn pending_retry(&self, workspace: Uuid, workbook: Uuid) -> Result<bool, String> {
+        store::retry_pending(&self.db, workspace, workbook)
+            .await
+            .map_err(|e| e.to_string())
+    }
 }

@@ -42,6 +42,11 @@ pub trait SheetRefreshFlowPort: Send + Sync {
         workspace: Uuid,
         workbook: Uuid,
     ) -> Result<Option<DateTime<Utc>>, String>;
+    /// Whether a first failure is waiting for its retry (`attempt = 2` with `retry_at` set).
+    async fn pending_retry(&self, workspace: Uuid, workbook: Uuid) -> Result<bool, String> {
+        let _ = (workspace, workbook);
+        Ok(false)
+    }
 }
 
 /// What moved a workbook's refresh point: the schedule (as the owner), a writer's
@@ -93,6 +98,12 @@ pub trait SheetRefreshPort: Send + Sync {
         workbook: Uuid,
         run: ScheduledRun,
     ) -> Result<RefreshOutcome, String>;
+    /// A first timeout's retry will not run (skipped as late or cancelled by an edit): send the
+    /// failure email that was held back for the retry.
+    async fn retry_given_up(&self, workspace: Uuid, workbook: Uuid) -> Result<(), String> {
+        let _ = (workspace, workbook);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -11,6 +11,8 @@ use axum::http::StatusCode;
 use chrono::Utc;
 use common::*;
 use egret_analytics_api::{AfterRun, RefreshOutcome, ScheduledRun, SheetRefreshPort};
+use egret_automation::sheet_refresh::runner::{tick_once, RunnerOptions};
+use egret_automation::sheet_refresh::SheetRefreshScheduler;
 use egret_core::Error;
 use egret_sheets::dto::RefreshStatus;
 use egret_sheets::refresh::schedule::{ScheduledRefresh, SheetNotifier, OWNER_NO_ACCESS};
@@ -72,6 +74,8 @@ async fn sx() -> Sx {
     let n = Arc::new(FakeNotifier::default());
     let nb = n.clone();
     let f = fixture_with(move |st| {
+        let db = st.db.clone();
+        st.sheets.refresh_flow = Some(Arc::new(SheetRefreshScheduler::new(db)));
         st.sheets.notifier = Some(nb);
     })
     .await;
@@ -82,6 +86,8 @@ async fn sx_fresh() -> Sx {
     let n = Arc::new(FakeNotifier::default());
     let nb = n.clone();
     let f = fixture_fresh_with(move |st| {
+        let db = st.db.clone();
+        st.sheets.refresh_flow = Some(Arc::new(SheetRefreshScheduler::new(db)));
         st.sheets.notifier = Some(nb);
     })
     .await;
@@ -555,4 +561,99 @@ async fn lost_source_fails_but_stays_scheduled() {
     assert_eq!(v["enabled"], json!(true), "a lost source stays scheduled");
     assert_eq!(v["status"]["tabs"][0]["code"], json!("source_forbidden"));
     assert_eq!(v["point_at"], before["point_at"]);
+}
+
+fn tick_opts() -> RunnerOptions {
+    RunnerOptions {
+        tick: Duration::from_millis(20),
+        concurrency: 4,
+        lease: Duration::from_secs(120),
+        renew_every: Duration::from_secs(1),
+        max_late: Duration::from_secs(30 * 60),
+    }
+}
+
+#[tokio::test]
+async fn a_retry_skipped_as_late_sends_the_failure_mail() {
+    let x = sx().await;
+    let wb = x.scheduled_workbook().await;
+    let (out, _) = timeout_fire(&x, wb, 1).await;
+    assert_eq!(out.after, AfterRun::RetryAfter(Duration::from_secs(300)));
+    assert_eq!(x.notified(), 0, "the first timeout sends no email");
+    sqlx::query(
+        "UPDATE automation.sheet_refreshes SET attempt = 2, \
+                retry_at = now() - interval '31 minutes', claim_token = NULL, lease_until = NULL \
+          WHERE workbook_id = $1",
+    )
+    .bind(wb)
+    .execute(&x.f.db.pool)
+    .await
+    .unwrap();
+    let port: Arc<dyn SheetRefreshPort> = x.port.clone();
+    let n = tick_once(&x.f.db, port, tick_opts()).await;
+    assert_eq!(n, 0, "the late retry is skipped");
+    assert_eq!(
+        x.notified(),
+        1,
+        "the deferred failure mail is sent when the retry is given up"
+    );
+    let calls = x.notifier.calls.lock().unwrap();
+    assert_eq!(calls[0].4.tabs[0].code, "engine_timeout");
+    drop(calls);
+    let (attempt, retry_at, next, enabled): (
+        i16,
+        Option<chrono::DateTime<Utc>>,
+        Option<chrono::DateTime<Utc>>,
+        bool,
+    ) = sqlx::query_as(
+        "SELECT attempt, retry_at, next_run_at, enabled FROM automation.sheet_refreshes \
+          WHERE workbook_id = $1",
+    )
+    .bind(wb)
+    .fetch_one(&x.f.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(attempt, 1);
+    assert!(retry_at.is_none());
+    assert!(next.unwrap() > Utc::now());
+    assert!(enabled);
+}
+
+#[tokio::test]
+async fn an_edit_that_abandons_the_retry_sends_the_failure_mail() {
+    let x = sx().await;
+    let wb = x.scheduled_workbook().await;
+    let (out, _) = timeout_fire(&x, wb, 1).await;
+    assert_eq!(out.after, AfterRun::RetryAfter(Duration::from_secs(300)));
+    assert_eq!(x.notified(), 0, "the first timeout sends no email");
+    sqlx::query(
+        "UPDATE automation.sheet_refreshes SET attempt = 2, \
+                retry_at = now() + interval '300 seconds' WHERE workbook_id = $1",
+    )
+    .bind(wb)
+    .execute(&x.f.db.pool)
+    .await
+    .unwrap();
+    let mut edited = daily(true);
+    edited["schedule"]["hour"] = json!(9);
+    let (s, v) = x.f.put_refresh(wb, &x.f.owner_tok, edited).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        x.notified(),
+        1,
+        "the deferred failure mail is sent when the edit cancels the retry"
+    );
+    let calls = x.notifier.calls.lock().unwrap();
+    assert_eq!(calls[0].4.tabs[0].code, "engine_timeout");
+    drop(calls);
+    let (cron, attempt, retry_at): (String, i16, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+        "SELECT cron, attempt, retry_at FROM automation.sheet_refreshes WHERE workbook_id = $1",
+    )
+    .bind(wb)
+    .fetch_one(&x.f.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(cron, "0 9 * * *");
+    assert_eq!(attempt, 1);
+    assert!(retry_at.is_none());
 }

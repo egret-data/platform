@@ -50,11 +50,16 @@ pub(crate) enum Decision {
 }
 
 pub(crate) fn decide(c: &Claim, max_late: Duration) -> Decision {
+    if c.reclaims >= 2 {
+        return Decision::SkipCrashed;
+    }
+    if c.reclaims == 1 {
+        // A run whose replica died is rerun once (D7), even when it is past the late limit.
+        return Decision::Run;
+    }
     let max_late = chrono::Duration::from_std(max_late).unwrap_or(chrono::Duration::MAX);
     if c.now.signed_duration_since(c.due_at) > max_late {
         Decision::SkipLate
-    } else if c.reclaims >= 2 {
-        Decision::SkipCrashed
     } else {
         Decision::Run
     }
@@ -120,9 +125,7 @@ async fn run_loop(
                                 "sheets refresh skipped: more than {:?} late",
                                 o.max_late
                             );
-                            if let Err(e) = store::finish(&db, &claim, Finish::Next).await {
-                                tracing::error!(error = %e, "sheets refresh: finish failed");
-                            }
+                            skip_claim(&db, port.as_ref(), &claim).await;
                         }
                         Decision::SkipCrashed => {
                             tracing::warn!(
@@ -180,13 +183,41 @@ async fn run_and_finish(db: Db, port: Arc<dyn SheetRefreshPort>, claim: Claim, o
         }
     };
     match store::finish(&db, &claim, how).await {
-        Ok(true) => {}
+        Ok(true) => {
+            if matches!(how, Finish::RetryAfter(_)) {
+                match store::retry_pending(&db, claim.workspace, claim.workbook).await {
+                    Ok(false) => {
+                        if let Err(e) = port.retry_given_up(claim.workspace, claim.workbook).await {
+                            tracing::warn!(workbook = %claim.workbook, error = %e, "sheets refresh: retry-given-up notify failed");
+                        }
+                    }
+                    Ok(true) => {}
+                    Err(e) => {
+                        tracing::warn!(workbook = %claim.workbook, error = %e, "sheets refresh: retry_pending check failed")
+                    }
+                }
+            }
+        }
         Ok(false) => {
             tracing::warn!(workbook = %claim.workbook, "sheets refresh lease lost; nothing written")
         }
         Err(e) => {
             tracing::error!(workbook = %claim.workbook, error = %e, "sheets refresh: finish failed")
         }
+    }
+}
+
+async fn skip_claim(db: &Db, port: &dyn SheetRefreshPort, claim: &Claim) {
+    match store::finish(db, claim, Finish::Next).await {
+        Ok(true) => {
+            if claim.attempt == 2 {
+                if let Err(e) = port.retry_given_up(claim.workspace, claim.workbook).await {
+                    tracing::warn!(workbook = %claim.workbook, error = %e, "sheets refresh: retry-given-up notify failed");
+                }
+            }
+        }
+        Ok(false) => {}
+        Err(e) => tracing::error!(error = %e, "sheets refresh: finish failed"),
     }
 }
 
@@ -276,15 +307,11 @@ pub async fn tick_once(db: &Db, port: Arc<dyn SheetRefreshPort>, o: RunnerOption
         match decide(&claim, o.max_late) {
             Decision::SkipLate => {
                 tracing::warn!(workbook = %claim.workbook, "sheets refresh skipped: more than {:?} late", o.max_late);
-                if let Err(e) = store::finish(db, &claim, Finish::Next).await {
-                    tracing::error!(error = %e, "sheets refresh: finish failed");
-                }
+                skip_claim(db, port.as_ref(), &claim).await;
             }
             Decision::SkipCrashed => {
                 tracing::warn!(workbook = %claim.workbook, reclaims = claim.reclaims, "sheets refresh skipped: the previous replica died twice");
-                if let Err(e) = store::finish(db, &claim, Finish::Next).await {
-                    tracing::error!(error = %e, "sheets refresh: finish failed");
-                }
+                skip_claim(db, port.as_ref(), &claim).await;
             }
             Decision::Run => {
                 let claim_for_task = claim;

@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use egret_analytics_api::SheetRefreshFlowPort;
 use egret_analytics_api::{AfterRun, RefreshOutcome, ScheduledRun, SheetRefreshPort};
-use egret_automation::sheet_refresh::runner::{spawn, RunnerOptions};
-use egret_automation::sheet_refresh::store::claim_due;
+use egret_automation::sheet_refresh::runner::{spawn, tick_once, RunnerOptions};
+use egret_automation::sheet_refresh::store::{claim_due, release};
 use egret_automation::sheet_refresh::SheetRefreshScheduler;
 use egret_metastore::Db;
 use tokio_util::sync::CancellationToken;
@@ -698,4 +698,91 @@ async fn alerts_are_not_delayed() {
     assert_eq!(port.len(), 4, "the refresh loop stayed at its 4 slots");
     cancel.cancel();
     h.await.unwrap();
+}
+
+#[tokio::test]
+async fn archived_workspace_stays_due_until_unarchived() {
+    let _g = DB_LOCK.lock().await;
+    let Some(fx) = setup().await else { return };
+    let wb = fx.scheduled("0 8 * * *", "UTC").await;
+    fx.due_ago(wb, 60).await;
+    let due = fx.row(wb).await.next_run_at.unwrap();
+    sqlx::query("UPDATE workspaces SET status = 'archived' WHERE id = $1")
+        .bind(fx.ws)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    let port = fake();
+    let n = tick_once(&fx.db, Arc::new(port.clone()), opts()).await;
+    assert_eq!(n, 0, "an archived workspace is not claimed");
+    assert!(port.calls().is_empty());
+    let r = fx.row(wb).await;
+    assert!(r.enabled, "the row is left alone");
+    assert_eq!(r.next_run_at, Some(due), "still due");
+    assert_eq!(r.claim_token, None);
+    assert_eq!(r.reclaims, 0);
+    sqlx::query("UPDATE workspaces SET status = 'active' WHERE id = $1")
+        .bind(fx.ws)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    let n = tick_once(&fx.db, Arc::new(port.clone()), opts()).await;
+    assert_eq!(n, 1, "unarchived: the normal run happens");
+    assert_eq!(port.calls(), vec![wb]);
+    let r = fx.row(wb).await;
+    assert!(r.next_run_at.unwrap() > chrono::Utc::now());
+    assert!(r.claim_token.is_none());
+}
+
+#[tokio::test]
+async fn a_dead_replicas_run_is_retried_even_when_late() {
+    let _g = DB_LOCK.lock().await;
+    let Some(fx) = setup().await else { return };
+    let wb = fx.scheduled("0 8 * * *", "UTC").await;
+    fx.due_ago(wb, 2 * 60 * 60).await;
+    let _old = claim_due(&fx.db, 1, Duration::from_secs(60))
+        .await
+        .unwrap()
+        .remove(0);
+    sqlx::query(
+        "UPDATE automation.sheet_refreshes SET lease_until = now() - interval '1 second' \
+          WHERE workbook_id = $1",
+    )
+    .bind(wb)
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+    let port = fake();
+    let n = tick_once(&fx.db, Arc::new(port.clone()), opts()).await;
+    assert_eq!(
+        n, 1,
+        "a lost replica's run is rerun (D7), not skipped as late"
+    );
+    assert_eq!(port.calls(), vec![wb]);
+    let r = fx.row(wb).await;
+    assert!(r.next_run_at.unwrap() > chrono::Utc::now());
+    assert!(r.claim_token.is_none());
+}
+
+#[tokio::test]
+async fn a_released_run_is_retried_even_when_late() {
+    let _g = DB_LOCK.lock().await;
+    let Some(fx) = setup().await else { return };
+    let wb = fx.scheduled("0 8 * * *", "UTC").await;
+    fx.due_ago(wb, 2 * 60 * 60).await;
+    let c = claim_due(&fx.db, 1, Duration::from_secs(60))
+        .await
+        .unwrap()
+        .remove(0);
+    assert!(release(&fx.db, &c).await.unwrap());
+    let port = fake();
+    let n = tick_once(&fx.db, Arc::new(port.clone()), opts()).await;
+    assert_eq!(
+        n, 1,
+        "a released claim is rerun at once, not skipped as late"
+    );
+    assert_eq!(port.calls(), vec![wb]);
+    let r = fx.row(wb).await;
+    assert!(r.next_run_at.unwrap() > chrono::Utc::now());
+    assert!(r.claim_token.is_none());
 }

@@ -65,12 +65,13 @@ pub async fn claim_due(
                 reclaims = CASE WHEN lease_until IS NOT NULL AND lease_until <= now() \
                                 THEN reclaims + 1 ELSE 0 END \
           WHERE workbook_id IN ( \
-            SELECT workbook_id FROM automation.sheet_refreshes \
-             WHERE enabled \
-               AND (claim_token IS NULL OR lease_until <= now()) \
-               AND COALESCE(retry_at, next_run_at) <= now() \
-             ORDER BY COALESCE(retry_at, next_run_at) \
-             FOR UPDATE SKIP LOCKED \
+            SELECT sr.workbook_id FROM automation.sheet_refreshes sr \
+              JOIN workspaces w ON w.id = sr.workspace_id AND w.status = 'active' \
+             WHERE sr.enabled \
+               AND (sr.claim_token IS NULL OR sr.lease_until <= now()) \
+               AND COALESCE(sr.retry_at, sr.next_run_at) <= now() \
+             ORDER BY COALESCE(sr.retry_at, sr.next_run_at) \
+             FOR UPDATE OF sr SKIP LOCKED \
              LIMIT $1 \
           ) \
          RETURNING workspace_id, workbook_id, claim_token, generation, next_run_at, \
@@ -212,7 +213,8 @@ pub async fn finish(db: &Db, c: &Claim, how: Finish) -> Result<bool, AutomationE
 pub async fn release(db: &Db, c: &Claim) -> Result<bool, AutomationError> {
     let n = sqlx::query(
         "UPDATE automation.sheet_refreshes \
-            SET claim_token = NULL, lease_until = NULL, reclaims = 0, updated_at = now() \
+            SET claim_token = NULL, lease_until = NULL, reclaims = 0, \
+                retry_at = CASE WHEN enabled THEN now() ELSE NULL END, updated_at = now() \
           WHERE workbook_id = $1 AND claim_token = $2 AND workspace_id = $3",
     )
     .bind(c.workbook)
@@ -223,4 +225,22 @@ pub async fn release(db: &Db, c: &Claim) -> Result<bool, AutomationError> {
     .map_err(AutomationError::from_db)?
     .rows_affected();
     Ok(n == 1)
+}
+
+/// Whether a first failure is waiting for its retry (`attempt = 2` with `retry_at` set).
+pub async fn retry_pending(
+    db: &Db,
+    workspace: Uuid,
+    workbook: Uuid,
+) -> Result<bool, AutomationError> {
+    let pending: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM automation.sheet_refreshes \
+          WHERE workbook_id = $1 AND workspace_id = $2 AND attempt = 2 AND retry_at IS NOT NULL)",
+    )
+    .bind(workbook)
+    .bind(workspace)
+    .fetch_one(&db.pool)
+    .await
+    .map_err(AutomationError::from_db)?;
+    Ok(pending)
 }
