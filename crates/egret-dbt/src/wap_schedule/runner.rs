@@ -522,7 +522,12 @@ async fn record_result(
 ) -> Result<(), String> {
     sqlx::query(
         "UPDATE dbt.redeploy_schedules SET next_run_at = $2, last_run_at = now(), \
-            last_status = $3, last_message = $4, failure_notified = false, \
+            last_status = CASE WHEN $3 IN ('skipped','refused') AND EXISTS ( \
+                SELECT 1 FROM dbt.deployments d \
+                 WHERE d.id = dbt.redeploy_schedules.last_deployment_id \
+                   AND d.status IN ('pending_approval','approved','deploying')) \
+              THEN 'running' ELSE $3 END, \
+            last_message = $4, failure_notified = false, \
             claim_token = NULL, lease_until = NULL, updated_at = now() \
           WHERE environment_id = $1 AND claim_token = $5",
     )

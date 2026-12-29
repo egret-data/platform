@@ -48,7 +48,7 @@ export function formatDuration(seconds: number): string {
 
 /** Cost sentence shown before the schedule is saved. */
 export function costSentence(lastBuildSeconds?: number | null): string {
-  const base = "Every run builds all models from the start";
+  const base = "Views and tables are built again; snapshots and incremental models add what is new";
   return lastBuildSeconds === null || lastBuildSeconds === undefined
     ? `${base}.`
     : `${base} — the last build took ${formatDuration(lastBuildSeconds)}.`;
@@ -228,9 +228,10 @@ export function RedeployScheduleDialog({
         ) : null}
 
         {schedule?.state === "running" ? (
-          <p className="text-sm text-muted-foreground" data-testid="redeploy-running">
-            A run of this schedule is in progress. Readers keep the previous data until the audit passes.
-          </p>
+          <div className="space-y-1 text-sm text-muted-foreground" data-testid="redeploy-running">
+            <p>A run of this schedule is in progress. Readers keep the previous data until the audit passes.</p>
+            {schedule.last_message ? <p data-testid="redeploy-running-note">{schedule.last_message}</p> : null}
+          </div>
         ) : null}
 
         {schedule?.state === "failed" ? (

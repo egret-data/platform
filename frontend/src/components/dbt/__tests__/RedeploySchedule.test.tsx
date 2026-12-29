@@ -114,7 +114,7 @@ describe("Scheduled rerun beside Run again on the Deploy page", () => {
     const dialog = await openDialog();
     expect(within(dialog).getByTestId("redeploy-schedule-state")).toHaveTextContent("No schedule");
     expect(within(dialog).getByTestId("redeploy-cost").textContent).toBe(
-      "Every run builds all models from the start — the last build took 4m 12s.",
+      "Views and tables are built again; snapshots and incremental models add what is new — the last build took 4m 12s.",
     );
     expect(sent(server, "PUT", "/environments/env1/redeploy-schedule")).toHaveLength(0);
     await userEvent.click(within(dialog).getByRole("button", { name: "Create schedule" }));
@@ -221,7 +221,7 @@ describe("Scheduled rerun beside Run again on the Deploy page", () => {
     expect(formatDuration(45)).toBe("45s");
     expect(formatDuration(252)).toBe("4m 12s");
     expect(formatDuration(300)).toBe("5m");
-    expect(costSentence(null)).toBe("Every run builds all models from the start.");
+    expect(costSentence(null)).toBe("Views and tables are built again; snapshots and incremental models add what is new.");
     expect(costSentence(252)).toContain("the last build took 4m 12s");
   });
 });

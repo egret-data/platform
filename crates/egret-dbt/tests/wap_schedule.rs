@@ -849,3 +849,53 @@ async fn rule3_environment_access_that_excludes_the_owner_pauses_the_schedule() 
         .unwrap()
         .contains("can no longer deploy"));
 }
+
+#[tokio::test]
+async fn a_long_running_build_is_not_taken_for_lost_by_the_schedule_loop() {
+    let c = setup().await;
+    c.put_schedule(&c.admin, Ctx::daily(true)).await;
+    c.due_now().await;
+    let stats = redeploy_schedule_tick(&c.runner()).await;
+    assert_eq!(stats.started, 1, "{stats:?}");
+    let dep = c.deployments().await[0].0;
+    // The build has run for hours (a heartbeat keeps the worker alive; the schedule loop does
+    // not look at elapsed time at all).
+    sqlx::query(
+        "UPDATE dbt.deployments SET started_at = now() - interval '5 hours', \
+            phase = 'writing', status = 'deploying', updated_at = now() - interval '2 hours' \
+          WHERE id = $1",
+    )
+    .bind(dep)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    c.due_now().await;
+    let stats = redeploy_schedule_tick(&c.runner()).await;
+    assert_eq!(stats.skipped, 1, "{stats:?}");
+    assert_eq!(
+        c.deployments().await.len(),
+        1,
+        "no second run and no failure"
+    );
+    let status: String = sqlx::query_scalar("SELECT status FROM dbt.deployments WHERE id = $1")
+        .bind(dep)
+        .fetch_one(&c.fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "deploying", "the long build is left alone");
+    let v = c.get_schedule().await;
+    assert_eq!(v["schedule"]["state"], "running", "{v}");
+    assert_eq!(v["schedule"]["last_status"], "running", "{v}");
+    assert_eq!(v["schedule"]["enabled"], true);
+    assert!(v["schedule"]["last_message"]
+        .as_str()
+        .unwrap()
+        .contains("another deployment is running"));
+    assert!(v["schedule"]["next_run_at"].is_string());
+    // A failed deployment later is still reconciled normally.
+    c.fail_last_deployment("audit_failed").await;
+    let stats = redeploy_schedule_tick(&c.runner()).await;
+    assert_eq!(stats.failed, 1, "{stats:?}");
+    let v = c.get_schedule().await;
+    assert_eq!(v["schedule"]["state"], "failed", "{v}");
+}
