@@ -147,9 +147,15 @@ export interface CoeditWorkbookProblem {
 }
 
 /** What the workbook holds that no open pane's banner would show (a deleted or closed sheet's kept text and waits). */
+export interface CoeditWorkbookTrimmed {
+  tab: string;
+  name?: string | null;
+}
+
 export interface CoeditWorkbookSnapshot {
   kept: CoeditWorkbookKept[];
   problems: CoeditWorkbookProblem[];
+  trimmed?: CoeditWorkbookTrimmed[];
 }
 
 export interface TabCoeditEntry {
@@ -204,11 +210,16 @@ export class CoeditRegistry {
 
   /** Remembers the names of the tabs seen so far; a tab later deleted keeps its name. */
   noteTabNames(keys: readonly string[], names: readonly string[]): void {
+    let changed = false;
     for (let i = 0; i < keys.length && i < names.length; i++) {
       const key = keys[i]!;
       const name = names[i]!;
-      if (key !== "" && name !== "") this.tabNames.set(key, name);
+      if (key !== "" && name !== "" && this.tabNames.get(key) !== name) {
+        this.tabNames.set(key, name);
+        changed = true;
+      }
     }
+    if (changed) this.notifyWorkbook();
   }
 
   private nameFor(tab: string): string | null {
@@ -293,6 +304,7 @@ export class CoeditRegistry {
   workbookSnapshot(): CoeditWorkbookSnapshot {
     const kept: CoeditWorkbookKept[] = [];
     const problems: CoeditWorkbookProblem[] = [];
+    const trimmed: CoeditWorkbookTrimmed[] = [];
     for (const entry of this.entries.values()) {
       const snap = entry.snap;
       if (snap === null) continue;
@@ -300,8 +312,9 @@ export class CoeditRegistry {
       if (snap.kept !== null) kept.push({ tab: entry.tab, name, kept: snap.kept });
       const message = snap.readOnly ?? snap.problem?.message ?? null;
       if (message !== null) problems.push({ tab: entry.tab, name, message, readOnly: snap.readOnly });
+      if (snap.storeTrimmed) trimmed.push({ tab: entry.tab, name });
     }
-    return { kept, problems };
+    return { kept, problems, trimmed };
   }
 
   subscribeWorkbook(listener: () => void): () => void {
@@ -530,7 +543,7 @@ export class CoeditRegistry {
   }
 }
 
-const EMPTY_WORKBOOK: CoeditWorkbookSnapshot = { kept: [], problems: [] };
+const EMPTY_WORKBOOK: CoeditWorkbookSnapshot = { kept: [], problems: [], trimmed: [] };
 
 /** What the workbook's other sheet tabs hold that the open pane's banner does not show. */
 export function useCoeditWorkbook(registry: CoeditRegistry | null): CoeditWorkbookSnapshot {

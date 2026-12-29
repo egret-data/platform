@@ -207,6 +207,57 @@ describe("unsent co-edit writes (T16 fix)", () => {
     expect(leaveWarns()).toBe(true);
   });
 
+  it("warns at workbook level when a background sheet's copy is only in this tab", async () => {
+    saveCoeditUnsent("u1", WORKBOOK, "s2", { writes: [{ ops: [{ op: "set", r: 0, c: 0, input: "typed on budget" }], baseRev: 1, writeId: "11111111-1111-4111-8111-111111111111" }] });
+    override = path => (path.includes("/tabs/s2/") ? json(503, { error: "unavailable", code: "unavailable" }) : undefined);
+    const original = Storage.prototype.setItem;
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key.includes(":coedit:s2")) throw new DOMException("full", "QuotaExceededError");
+      return original.call(this, key, value);
+    });
+    try {
+      await openCoedit();
+      await waitFor(() => {
+        const banner = document.querySelector('[data-name="coedit-workbook-banner"]');
+        expect(banner?.textContent).toContain("Budget: Some of your changes are only in this tab");
+      });
+      expect(document.querySelector('[data-name="coedit-workbook-banner"]')?.textContent).toContain("not kept if this page reloads or closes");
+    } finally {
+      setItem.mockRestore();
+    }
+  });
+
+  it("lists the text to copy when the open sheet's write is refused as version_too_old (T7S3)", async () => {
+    override = path => (path.includes("/tabs/s1/") ? json(409, { error: "This version is too old", code: "version_too_old", details: { current_rev: server.rev } }) : undefined);
+    await openCoedit();
+    await type("typed before the log moved");
+    await waitFor(() => expect(document.querySelector('[data-name="coedit-banner"] [role="alert"]')?.textContent).toContain(COEDIT_SENTENCES.versionTooOld));
+    const list = await screen.findByLabelText("Unsaved changes");
+    expect(list).toHaveTextContent("A1: typed before the log moved");
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    fireEvent.click(within(list).getByRole("button", { name: "Copy all" }));
+    await wait(0);
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("typed before the log moved"));
+  });
+
+  it("lists the text to copy when a sheet that is not open is refused as version_too_old (T7S3)", async () => {
+    saveCoeditUnsent("u1", WORKBOOK, "s2", { writes: [{ ops: [{ op: "set", r: 0, c: 0, input: "typed on budget" }], baseRev: 1, writeId: "11111111-1111-4111-8111-111111111111" }] });
+    override = path => (path.includes("/tabs/s2/") ? json(409, { error: "This version is too old", code: "version_too_old", details: { current_rev: server.rev } }) : undefined);
+    await openCoedit();
+    await waitFor(() => {
+      const banner = document.querySelector('[data-name="coedit-workbook-banner"]');
+      expect(banner?.querySelector('[role="alert"]')?.textContent).toContain(COEDIT_SENTENCES.versionTooOld);
+    });
+    const list = await screen.findByLabelText("Unsaved changes");
+    expect(list).toHaveTextContent("Budget!A1: typed on budget");
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    fireEvent.click(within(list).getByRole("button", { name: "Copy all" }));
+    await wait(0);
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("typed on budget"));
+  });
+
   it("gives a queued write its id, and a duplicated tab or a reopened screen sends the same ids; a disposed screen sends nothing more (S2.1)", async () => {
     let release: (() => void) | null = null;
     override = () => new Promise<Response>(resolve => {

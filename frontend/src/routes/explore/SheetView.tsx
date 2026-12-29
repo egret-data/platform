@@ -140,6 +140,7 @@ import { useActiveTab } from "@/components/sheets/collab/useActiveTab";
 import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
 import { PresenceAvatars } from "@/components/sheets/coedit/PresenceAvatars";
 import { usePresenceRoster, usePresenceSender, usePresenceStore, type PresenceEntry } from "@/components/sheets/coedit/presenceStore";
+import { CoeditWorkbookBanner } from "@/components/sheets/coedit/CoeditBanner";
 import { createCoeditBus, CoeditRegistry, useCoeditWorkbook } from "@/components/sheets/coedit/useCoedit";
 import { splitOpsByKind } from "@/components/sheets/coedit/docOps";
 import { COEDIT_GATE } from "@/components/sheets/collab/gate";
@@ -172,7 +173,6 @@ import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 
 // The comments pane loads on demand (spec §10): nobody who never opens it downloads it.
 const CommentsPane = lazy(() => import("@/components/sheets/collab/comments/CommentsPane"));
-const CoeditWorkbookBanner = lazy(() => import("@/components/sheets/coedit/CoeditBanner").then(m => ({ default: m.CoeditWorkbookBanner })));
 const ShareDialog = lazy(() => import("@/components/sharing/ShareDialog").then(m => ({ default: m.ShareDialog })));
 
 const STATUS_TEXT: Record<Exclude<SaveStatus, "conflict">, string> = {
@@ -2038,14 +2038,12 @@ function Workbench({
       {!coedit && <EditRequestBanner requests={lease.requests} answer={lease.answer} />}
       <MergeNotice lines={editor.mergeNotice} dismiss={editor.dismissMergeNotice} />
       {coedit && (
-        <Suspense fallback={null}>
-          <CoeditWorkbookBanner
-            state={coeditWorkbook}
-            excludeTab={sheetTab ? activeKey : null}
-            tabNames={Object.fromEntries(tabsNow.map(t => [t.key, t.name]))}
-            onDiscard={tabs => coeditRegistry?.discardKept(tabs)}
-          />
-        </Suspense>
+        <CoeditWorkbookBanner
+          state={coeditWorkbook}
+          excludeTab={sheetTab ? activeKey : null}
+          tabNames={Object.fromEntries(tabsNow.map(t => [t.key, t.name]))}
+          onDiscard={tabs => coeditRegistry?.discardKept(tabs)}
+        />
       )}
       {!writable && <p className="mt-1 text-xs text-muted-foreground">View only: you can read this workbook but not change it.</p>}
 
