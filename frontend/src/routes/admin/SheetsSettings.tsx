@@ -26,6 +26,7 @@ import type { CoeditSetting, RefreshSchedulesMode, RefreshState, SheetSchedule }
 import { errorText } from "@/lib/errorText";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 import { EXPORT_MAX_ROWS, IMPORT_MAX_MB, boundError, scheduleText } from "./SheetsSettingsText";
+import { COEDIT_AVAILABLE } from "./coeditFlag";
 
 const STATE_LABEL: Record<RefreshState, { text: string; tone: StatusTone }> = {
   ok: { text: "Succeeded", tone: "success" },
@@ -160,22 +161,24 @@ function LimitsForm({ ws, saved }: { ws: string; saved: { importMb: string; expo
             </SelectContent>
           </Select>
         </ConfigTableRow>
-        <ConfigTableRow
-          label="Edit together"
-          htmlFor="sheets-coedit"
-          details="Off: one person edits a workbook at a time. On: up to 20 people edit together, and every change is sent as it is typed."
-          more="Every workbook keeps its own active sheet. When 20 people are already editing, someone else can read along until a place opens."
-        >
-          <Select value={coedit} onValueChange={(v) => setCoedit(v as CoeditSetting)}>
-            <SelectTrigger id="sheets-coedit" aria-label="Edit together">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="off">Off</SelectItem>
-              <SelectItem value="on">On</SelectItem>
-            </SelectContent>
-          </Select>
-        </ConfigTableRow>
+        {COEDIT_AVAILABLE && (
+          <ConfigTableRow
+            label="Edit together"
+            htmlFor="sheets-coedit"
+            details="Off: one person edits a workbook at a time. On: up to 20 people edit together, and every change is sent as it is typed."
+            more="Every workbook keeps its own active sheet. When 20 people are already editing, someone else can read along until a place opens."
+          >
+            <Select value={coedit} onValueChange={(v) => setCoedit(v as CoeditSetting)}>
+              <SelectTrigger id="sheets-coedit" aria-label="Edit together">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="off">Off</SelectItem>
+                <SelectItem value="on">On</SelectItem>
+              </SelectContent>
+            </Select>
+          </ConfigTableRow>
+        )}
       </ConfigTable>
       {saveError ? (
         <Alert variant="destructive"><AlertDescription>{saveError}</AlertDescription></Alert>

@@ -294,7 +294,7 @@ export class CoeditController {
       if (write.ops.length === 0) continue;
       const work = this.work("edit", write.ops, () => undefined, () => undefined, null);
       work.baseRev = write.baseRev;
-      work.requestId = write.writeId;
+      if (write.writeId !== null) work.requestId = write.writeId;
       if (write.tab != null) work.tab = write.tab;
       this.queue.push(work);
     }
@@ -353,6 +353,7 @@ export class CoeditController {
   }
 
   dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
     this.unsubscribeSignOut();
     for (const timer of [this.readTimer, this.retryTimer, this.noticeTimer, this.eventTimer, this.offlineTimer]) if (timer !== null) clearTimeout(timer);
@@ -366,7 +367,11 @@ export class CoeditController {
   /** Sends `ops` as batches within the request limits, one request at a time, in order. Resolves when they are answered or refused. */
   submit(ops: CellOp[]): Promise<void> {
     if (ops.length === 0) return Promise.resolve();
-    if (this.readOnly !== null) return Promise.resolve();
+    if (this.readOnly !== null) {
+      // The offline backlog is full: what is typed now is listed for the person to copy, not dropped.
+      if (this.readOnly.kind === "offline") this.keepOps(ops, COEDIT_SENTENCES.offline);
+      return Promise.resolve();
+    }
     if (this.fatal) {
       // Nothing is sent until Reload: what is typed now is kept with the rest, not left waiting.
       this.keptOps = [...this.keptOps, ...ops];
@@ -378,10 +383,14 @@ export class CoeditController {
     if (this.offline || this.offlineWait) {
       const room = COEDIT_OFFLINE_MAX_OPS - this.queuedOps();
       if (room <= 0) {
+        this.keepOps(ops, COEDIT_SENTENCES.offline);
         this.setOfflineReadOnly();
         return Promise.resolve();
       }
-      if (send.length > room) send = send.slice(0, room);
+      if (send.length > room) {
+        this.keepOps(send.slice(room), COEDIT_SENTENCES.offline);
+        send = send.slice(0, room);
+      }
     }
     const chunks = splitOps(send);
     const group = ++nextGroup;
@@ -486,7 +495,7 @@ export class CoeditController {
       state: "queued",
       make,
       made: make === null,
-      requestId: null,
+      requestId: newWriteId(),
       answerRev: null,
       answer: null,
       cells: cellsOfOps(ops, this.host.tab),
@@ -499,7 +508,7 @@ export class CoeditController {
     if (this.busy || this.disposed || this.offline || this.full || this.fatal) return;
     this.busy = true;
     try {
-      while (this.queue.length > 0 && !this.fatal) {
+      while (this.queue.length > 0 && !this.fatal && !this.disposed) {
         const work = this.queue[0]!;
         if (work.make !== null && !work.made) {
           try {
@@ -548,6 +557,8 @@ export class CoeditController {
         };
         try {
           const reply = await this.host.send(body, { "Content-Type": "application/json", "X-Egret-Sheet-Write": work.requestId }, work.tab);
+          // The screen is gone (closed, signed out, access lost): stop at once.
+          if (this.disposed) return;
           this.queue.shift();
           // The next parts of a split batch hold the layout after this part: once it moved lines they must not be
           // rebased through it again, so they go on the revision its answer names.
@@ -573,6 +584,7 @@ export class CoeditController {
           work.done(reply);
           this.persist();
         } catch (error) {
+          if (this.disposed) return;
           const outcome = this.onFailed(work, error);
           if (outcome === "stop") break;
         }
@@ -823,6 +835,18 @@ export class CoeditController {
     this.keptOps = [];
     this.keptWhy = null;
     this.refusal = null;
+    this.queue = [];
+    // A request still on its way answers nobody: stop as a disposed controller does.
+    this.dispose();
+    this.notify();
+  }
+
+  /** Lists ops for the person to copy instead of dropping them. */
+  private keepOps(ops: readonly CellOp[], why: string | null): void {
+    if (ops.length === 0) return;
+    this.keptOps = [...this.keptOps, ...ops];
+    if (why !== null) this.keptWhy = why;
+    this.persist();
     this.notify();
   }
 
@@ -841,6 +865,7 @@ export class CoeditController {
 
   /** Keeps what waits and what was kept in this browser tab's session storage, so a reload sends or lists it. */
   private persist(): void {
+    if (this.disposed) return;
     const user = this.host.user;
     const wb = this.host.workbookId;
     if (user == null || user === "" || wb == null || wb === "" || isSignedOut()) return;

@@ -12,6 +12,13 @@ const h = vi.hoisted(() => ({
   reply: (_path: string, _init?: RequestInit): unknown => undefined,
   /** Workspace permissions the page sees; `undefined` is the hook's optimistic "not known yet". */
   perms: undefined as string[] | undefined,
+  /** The frontend switch the switch-on commit flips; off until then. */
+  coeditAvailable: true,
+}));
+vi.mock("../coeditFlag", () => ({
+  get COEDIT_AVAILABLE() {
+    return h.coeditAvailable;
+  },
 }));
 vi.mock("@/hooks/useWorkspaceFeatures", async (orig) => ({
   ...(await orig<typeof import("@/hooks/useWorkspaceFeatures")>()),
@@ -69,6 +76,7 @@ function renderPage() {
 beforeEach(() => {
   h.calls = [];
   h.perms = undefined;
+  h.coeditAvailable = true;
   reply();
 });
 
@@ -206,6 +214,21 @@ describe("SheetsSettings: edit together (T16)", () => {
   });
 
   it("shows On when the server has it on", async () => {
+    h.reply = (path) => (path.includes("/schedules") ? { items: [] } : { ...SETTINGS, coedit: "on" });
+    renderPage();
+    expect(await screen.findByRole("combobox", { name: "Edit together" })).toHaveTextContent("On");
+  });
+
+  it("hides the row until the switch-on turns it on", async () => {
+    h.coeditAvailable = false;
+    renderPage();
+    await screen.findByLabelText("Largest import (MB)");
+    expect(screen.queryByRole("combobox", { name: "Edit together" })).toBeNull();
+    expect(screen.queryByText(/edit together/i)).toBeNull();
+  });
+
+  it("appears when the switch-on flag is on and the server has it on", async () => {
+    h.coeditAvailable = true;
     h.reply = (path) => (path.includes("/schedules") ? { items: [] } : { ...SETTINGS, coedit: "on" });
     renderPage();
     expect(await screen.findByRole("combobox", { name: "Edit together" })).toHaveTextContent("On");

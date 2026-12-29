@@ -8,8 +8,9 @@ import { apiFetch } from "@/api/client";
 import type { EditsEvent, ResyncEvent } from "@/api/generated/model";
 import { describeOps } from "../collab/reapply";
 import { onSignOut } from "../collab/signOutSync";
+import { listCoeditUnsentTabs } from "../collab/unsentStore";
 import type { ApplyOpsResponse, CellOp } from "../grid/sheet/types";
-import type { SheetOps, UseSheetOpsOptions } from "../grid/sheet/useSheetOps";
+import type { KeptView, SheetOps, UseSheetOpsOptions } from "../grid/sheet/useSheetOps";
 import type { CoeditController, CoeditHost, CoeditSnapshot } from "./coeditQueue";
 
 export interface CoeditMode {
@@ -128,6 +129,25 @@ function failedSnapshot(held: Buffered): CoeditSnapshot {
   };
 }
 
+/** Kept text of one sheet tab, for the workbook-level list when its pane is not on screen. */
+export interface CoeditWorkbookKept {
+  tab: string;
+  kept: KeptView;
+}
+
+/** A problem or read-only sentence of one sheet tab, shown at workbook level when that tab is not open. */
+export interface CoeditWorkbookProblem {
+  tab: string;
+  message: string;
+  readOnly: string | null;
+}
+
+/** What the workbook holds that no open pane's banner would show (a deleted or closed sheet's kept text and waits). */
+export interface CoeditWorkbookSnapshot {
+  kept: CoeditWorkbookKept[];
+  problems: CoeditWorkbookProblem[];
+}
+
 export interface TabCoeditEntry {
   tab: string;
   optionsRef: { current: UseSheetOpsOptions } | null;
@@ -152,14 +172,32 @@ export class CoeditRegistry {
   private readonly entries = new Map<string, TabCoeditEntry>();
   private readonly bus: CoeditBus;
   private readonly client: string;
+  private readonly ws: string | null;
+  private readonly workbookId: string | null;
+  private readonly user: string | null;
+  private readonly workbookListeners = new Set<() => void>();
   private disposed = false;
   private warningAttached = false;
   private readonly unsubscribeSignOut: () => void;
 
-  constructor(options: { client: string; bus: CoeditBus }) {
+  constructor(options: { client: string; bus: CoeditBus; ws?: string | null; workbookId?: string | null; user?: string | null }) {
     this.client = options.client;
     this.bus = options.bus;
+    this.ws = options.ws ?? null;
+    this.workbookId = options.workbookId ?? null;
+    this.user = options.user ?? null;
     this.unsubscribeSignOut = onSignOut(() => this.onSignOut());
+    this.restoreStored();
+  }
+
+  /** After a reload every stored sheet tab of this workbook gets its controller again, not only the open one. */
+  private restoreStored(): void {
+    const { user, workbookId, ws } = this;
+    if (user == null || user === "" || workbookId == null || workbookId === "" || ws == null || ws === "") return;
+    for (const tab of listCoeditUnsentTabs(user, workbookId)) {
+      const entry = this.entry(tab);
+      if (entry.controller === null && !entry.creating && !entry.disposed) this.start(entry);
+    }
   }
 
   /** Signing out drops the kept text of every tab, as with one editor at a time. */
@@ -206,6 +244,39 @@ export class CoeditRegistry {
     };
   }
 
+  /** What no open pane shows: kept text and waits/problems of every sheet tab of the workbook. */
+  workbookSnapshot(): CoeditWorkbookSnapshot {
+    const kept: CoeditWorkbookKept[] = [];
+    const problems: CoeditWorkbookProblem[] = [];
+    for (const entry of this.entries.values()) {
+      const snap = entry.snap;
+      if (snap === null) continue;
+      if (snap.kept !== null) kept.push({ tab: entry.tab, kept: snap.kept });
+      const message = snap.readOnly ?? snap.problem?.message ?? null;
+      if (message !== null) problems.push({ tab: entry.tab, message, readOnly: snap.readOnly });
+    }
+    return { kept, problems };
+  }
+
+  subscribeWorkbook(listener: () => void): () => void {
+    this.workbookListeners.add(listener);
+    return () => {
+      this.workbookListeners.delete(listener);
+    };
+  }
+
+  private notifyWorkbook(): void {
+    for (const listener of [...this.workbookListeners]) listener();
+  }
+
+  /** Dismisses the kept text of `tabs` (or of every tab when none is named). */
+  discardKept(tabs?: readonly string[]): void {
+    for (const entry of this.entries.values()) {
+      if (tabs !== undefined && !tabs.includes(entry.tab)) continue;
+      entry.controller?.discardKept();
+    }
+  }
+
   /** A pane mounted for `optionsRef`: reuse its tab's controller or make one, and show what waits on the new source. */
   attach(tab: string, optionsRef: { current: UseSheetOpsOptions }): TabCoeditEntry {
     const entry = this.entry(tab);
@@ -248,11 +319,13 @@ export class CoeditRegistry {
     this.entries.clear();
     this.bus.detach();
     this.attachWarning(false);
+    this.notifyWorkbook();
   }
 
   private changed(entry: TabCoeditEntry): void {
     this.syncWarning();
     for (const listener of [...entry.listeners]) listener();
+    this.notifyWorkbook();
   }
 
   private syncWarning(): void {
@@ -273,11 +346,17 @@ export class CoeditRegistry {
     event.returnValue = "";
   };
 
+  private canStart(entry: TabCoeditEntry): boolean {
+    if (entry.optionsRef !== null) return true;
+    const { ws, workbookId, user } = this;
+    return ws !== null && ws !== "" && workbookId !== null && workbookId !== "" && user !== null && user !== "";
+  }
+
   private start(entry: TabCoeditEntry): void {
     entry.creating = true;
     void import("./coeditQueue").then(({ CoeditController: Controller }) => {
       entry.creating = false;
-      if (this.disposed || entry.disposed || entry.controller !== null || entry.optionsRef === null) return;
+      if (this.disposed || entry.disposed || entry.controller !== null || !this.canStart(entry)) return;
       const ctl = new Controller(this.hostFor(entry));
       entry.controller = ctl;
       entry.unsubscribeSnap = ctl.subscribe(() => {
@@ -314,81 +393,110 @@ export class CoeditRegistry {
   }
 
   private hostFor(entry: TabCoeditEntry): CoeditHost {
-    const options = () => entry.optionsRef!.current;
+    const options = () => entry.optionsRef?.current ?? null;
+    const wsOf = () => options()?.ws ?? this.ws ?? "";
+    const workbookOf = () => options()?.workbookId ?? this.workbookId ?? "";
+    const fallbackUser = this.user;
     return {
       get tab() {
-        return options().tab;
+        return options()?.tab ?? entry.tab;
       },
       client: this.client,
       get user() {
-        return options().user ?? null;
+        return options()?.user ?? fallbackUser;
       },
       get workbookId() {
-        return options().workbookId;
+        return workbookOf();
       },
       get session() {
-        return options().session;
+        return options()?.session ?? null;
       },
       get initialRev() {
         const o = options();
-        return o.rev ?? o.currentRev?.() ?? 0;
+        return o?.rev ?? o?.currentRev?.() ?? 0;
       },
       refreshMinMs: this.bus.minMs(),
       get steps() {
-        return options().steps;
+        return options()?.steps;
       },
       send: async (body, headers, tab) => {
         const o = options();
-        const path = `/v1/ws/${encodeURIComponent(o.ws)}/sheets/${encodeURIComponent(o.workbookId)}/tabs/${encodeURIComponent(tab ?? o.tab)}/cells`;
+        const targetTab = tab ?? o?.tab ?? entry.tab;
+        const path = `/v1/ws/${encodeURIComponent(wsOf())}/sheets/${encodeURIComponent(workbookOf())}/tabs/${encodeURIComponent(targetTab)}/cells`;
         const res = await apiFetch(path, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
         return (await res.json()) as ApplyOpsResponse;
       },
       read: async () => {
-        if (!entry.mounted) return undefined;
         const o = options();
+        if (!entry.mounted || o === null) return undefined;
         const next = await o.source.refreshVisible();
         if (next) void o.onReload();
         return undefined;
       },
       setOverlay: cells => {
-        if (entry.mounted) options().source.replacePending(cells);
+        const o = options();
+        if (entry.mounted && o !== null) o.source.replacePending(cells);
       },
       applySteps: steps => {
-        if (entry.mounted) options().source.applySteps(steps);
+        const o = options();
+        if (entry.mounted && o !== null) o.source.applySteps(steps);
       },
-      readWindow: () => (entry.mounted ? options().source.visibleRows() : null),
+      readWindow: () => {
+        const o = options();
+        return entry.mounted && o !== null ? o.source.visibleRows() : null;
+      },
       invalidate: (rows, covered) => {
-        if (entry.mounted) options().source.invalidateRows(rows, covered);
+        const o = options();
+        if (entry.mounted && o !== null) o.source.invalidateRows(rows, covered);
       },
       // The cells are read, so only what a reply says beside them is taken.
       applyShape: (reply, ops) => {
-        if (!entry.mounted) return;
-        const { source } = options();
+        const o = options();
+        if (!entry.mounted || o === null) return;
+        const { source } = o;
         source.merge({ ...reply, changed: [], reload: false });
         // Inserted and deleted lines are the event steps' work.
         source.applyLayout(ops.filter(op => op.op === "resize" || op.op === "freeze"));
       },
       onLayoutRev: rev => this.bus.setRev(rev),
-      onRev: rev => options().onRev?.(rev),
+      onRev: rev => options()?.onRev?.(rev),
       onReply: reply => {
-        if (entry.mounted) options().onReply?.(reply);
+        const o = options();
+        if (entry.mounted && o !== null) o.onReply?.(reply);
       },
-      onObjects: (rev, changed) => options().onObjects?.(rev, changed),
+      onObjects: (rev, changed) => options()?.onObjects?.(rev, changed),
       onExtracts: reply => {
-        if (entry.mounted) options().onExtracts?.(reply.extracts ?? []);
+        const o = options();
+        if (entry.mounted && o !== null) o.onExtracts?.(reply.extracts ?? []);
       },
       onReload: async () => {
-        if (!entry.mounted) return undefined;
         const o = options();
+        if (!entry.mounted || o === null) return undefined;
         // The rev first: the sheet opened after it is at least as new, and later events are applied again. Only the
         // number is taken; the document editor keeps its own token.
         const rev = await sheetsGetWorkbook(o.ws, o.workbookId).then(got => (got.data as Workbook).version, () => null);
-        if (entry.mounted) await options().onReload();
+        if (entry.mounted) await options()?.onReload();
         return rev;
       },
-      onWorkbookReload: () => options().reloadWorkbook?.(),
+      onWorkbookReload: () => options()?.reloadWorkbook?.(),
     };
   }
+}
+
+const EMPTY_WORKBOOK: CoeditWorkbookSnapshot = { kept: [], problems: [] };
+
+/** What the workbook's other sheet tabs hold that the open pane's banner does not show. */
+export function useCoeditWorkbook(registry: CoeditRegistry | null): CoeditWorkbookSnapshot {
+  const [snap, setSnap] = useState<CoeditWorkbookSnapshot>(EMPTY_WORKBOOK);
+  useEffect(() => {
+    if (registry === null) {
+      setSnap(EMPTY_WORKBOOK);
+      return;
+    }
+    setSnap(registry.workbookSnapshot());
+    return registry.subscribeWorkbook(() => setSnap(registry.workbookSnapshot()));
+  }, [registry]);
+  return snap;
 }
 
 /**
@@ -409,7 +517,8 @@ export function useCoedit(options: UseSheetOpsOptions): SheetOps | null {
   const fallback = mode?.registry === undefined;
   useEffect(() => {
     if (!enabled || bus === null || !fallback) return;
-    const owned = new CoeditRegistry({ client, bus });
+    const initial = optionsRef.current;
+    const owned = new CoeditRegistry({ client, bus, ws: initial.ws, workbookId: initial.workbookId, user: initial.user ?? null });
     ownRef.current = owned;
     return () => {
       owned.dispose();

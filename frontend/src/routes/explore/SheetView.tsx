@@ -140,7 +140,7 @@ import { useActiveTab } from "@/components/sheets/collab/useActiveTab";
 import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
 import { PresenceAvatars } from "@/components/sheets/coedit/PresenceAvatars";
 import { usePresenceRoster, usePresenceSender, usePresenceStore, type PresenceEntry } from "@/components/sheets/coedit/presenceStore";
-import { createCoeditBus, CoeditRegistry } from "@/components/sheets/coedit/useCoedit";
+import { createCoeditBus, CoeditRegistry, useCoeditWorkbook } from "@/components/sheets/coedit/useCoedit";
 import { splitOpsByKind } from "@/components/sheets/coedit/docOps";
 import { COEDIT_GATE } from "@/components/sheets/collab/gate";
 import { createCommentsClient, useComments } from "@/components/sheets/collab/comments/useComments";
@@ -172,6 +172,7 @@ import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 
 // The comments pane loads on demand (spec §10): nobody who never opens it downloads it.
 const CommentsPane = lazy(() => import("@/components/sheets/collab/comments/CommentsPane"));
+const CoeditWorkbookBanner = lazy(() => import("@/components/sheets/coedit/CoeditBanner").then(m => ({ default: m.CoeditWorkbookBanner })));
 const ShareDialog = lazy(() => import("@/components/sharing/ShareDialog").then(m => ({ default: m.ShareDialog })));
 
 const STATUS_TEXT: Record<Exclude<SaveStatus, "conflict">, string> = {
@@ -705,8 +706,12 @@ function Workbench({
   // Edited together (`EditState.mode` is coedit): only then do presence ui, cursors and sending exist.
   const coedit = live.state?.mode === "coedit";
   // The co-edit controllers live above the sheet panes, one per tab for this workbook: switching sheets keeps sending.
-  const coeditRegistry = useMemo(() => (coedit ? new CoeditRegistry({ client: clientId, bus: coeditBus }) : null), [coedit, clientId, coeditBus]);
+  const coeditRegistry = useMemo(
+    () => (coedit ? new CoeditRegistry({ client: clientId, bus: coeditBus, ws, workbookId: id, user: me?.user_id ?? null }) : null),
+    [coedit, clientId, coeditBus, ws, id, me?.user_id],
+  );
   useEffect(() => () => coeditRegistry?.dispose(), [coeditRegistry]);
+  const coeditWorkbook = useCoeditWorkbook(coeditRegistry);
   // Write access taken away while people type: the stream's state says so within 30 s, and every open sheet goes read-only.
   useEffect(() => {
     if (coedit && live.state?.can?.edit === false) coeditRegistry?.loseWriteAccess();
@@ -2024,6 +2029,16 @@ function Workbench({
       {!coedit && <EditControlBar lease={lease} canWrite={canWrite} />}
       {!coedit && <EditRequestBanner requests={lease.requests} answer={lease.answer} />}
       <MergeNotice lines={editor.mergeNotice} dismiss={editor.dismissMergeNotice} />
+      {coedit && (
+        <Suspense fallback={null}>
+          <CoeditWorkbookBanner
+            state={coeditWorkbook}
+            excludeTab={sheetTab ? activeKey : null}
+            tabNames={Object.fromEntries(tabsNow.map(t => [t.key, t.name]))}
+            onDiscard={tabs => coeditRegistry?.discardKept(tabs)}
+          />
+        </Suspense>
+      )}
       {!writable && <p className="mt-1 text-xs text-muted-foreground">View only: you can read this workbook but not change it.</p>}
 
       {tab !== undefined && !sheetTab && !vizTab && (

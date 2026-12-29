@@ -153,6 +153,28 @@ function isCoeditUnsentTab(v: unknown): v is CoeditUnsentTab {
   return isObject(v.kept) && Array.isArray(v.kept.ops) && v.kept.ops.every(op => isObject(op) && typeof op.op === "string") && (v.kept.why === null || typeof v.kept.why === "string");
 }
 
+/** Co-editing: the tab keys of this user and workbook that have a stored queue or kept text. */
+export function listCoeditUnsentTabs(user: string, wb: string): string[] {
+  const prefix = `${keyOf(user, wb)}:coedit:`;
+  const tabs: string[] = [];
+  try {
+    const s = storage();
+    if (s === null) return [];
+    for (let i = 0; i < s.length; i++) {
+      const key = s.key(i);
+      if (key?.startsWith(prefix) !== true) continue;
+      try {
+        tabs.push(decodeURIComponent(key.slice(prefix.length)));
+      } catch {
+        // A key we cannot decode is not a tab we stored.
+      }
+    }
+  } catch {
+    // As in remove().
+  }
+  return [...new Set(tabs)];
+}
+
 /** Co-editing: what this tab's controller still waits to send, and kept text, or null. */
 export function loadCoeditUnsent(user: string, wb: string, tab: string): CoeditUnsentTab | null {
   try {

@@ -7,6 +7,7 @@ import { COEDIT_SENTENCES, type OverlayCell } from "./overlay";
 import { hashPresenceColor } from "./presenceStore";
 import { CoeditMockServer, type MockCell } from "./__tests__/coeditServer";
 import { announceSignOut, noteSignedIn } from "../collab/signOutSync";
+import { loadCoeditUnsent } from "../collab/unsentStore";
 
 const ME = "0b6f4f3e-7d1a-4c55-9b0e-2a4f6c1d8e90";
 
@@ -744,6 +745,104 @@ describe("offline and lost access (T16)", () => {
     } finally {
       noteSignedIn();
     }
+  });
+});
+
+describe("write ids, dispose and the offline backlog (T16 fix)", () => {
+  it("gives a write its id when it is queued, keeps it in storage and repeats it on reload", async () => {
+    sessionStorage.clear();
+    const server = new CoeditMockServer();
+    server.refreshMinMs = 0;
+    const h1 = new Harness({ server, holdSend: true, user: USER, workbookId: WB });
+    void h1.controller.submit([set(0, 0, "first")]);
+    void h1.controller.submit([set(1, 0, "second")]);
+    await flush();
+    expect(h1.sends).toHaveLength(1);
+    const stored = loadCoeditUnsent(USER, WB, "s1")!;
+    expect(stored.writes).toHaveLength(2);
+    expect(stored.writes.every(w => typeof w.writeId === "string" && w.writeId !== "")).toBe(true);
+    const ids = stored.writes.map(w => w.writeId!);
+    expect(new Set(ids).size).toBe(2);
+    expect(h1.sends[0]!.headers["X-Egret-Sheet-Write"]).toBe(ids[0]);
+    h1.controller.dispose();
+    const h2 = new Harness({ server, user: USER, workbookId: WB });
+    for (let i = 0; i < 10; i++) await flush();
+    expect(h2.sends.map(send => send.headers["X-Egret-Sheet-Write"])).toEqual(ids);
+    for (const cell of server.cellsOf("s1")) expect(cell.i).toBeDefined();
+    expect(server.cellsOf("s1")).toHaveLength(2);
+  });
+
+  it("a disposed controller sends nothing more, writes nothing to storage and takes no answer", async () => {
+    sessionStorage.clear();
+    const h = new Harness({ holdSend: true, user: USER, workbookId: WB });
+    void h.controller.submit([set(0, 0, "first")]);
+    void h.controller.submit([set(1, 0, "second")]);
+    await flush();
+    expect(h.sends).toHaveLength(1);
+    const key = `egret:sheets:unsent:${USER}:${WB}:coedit:s1`;
+    const before = sessionStorage.getItem(key);
+    const overlayBefore = h.overlay.length;
+    h.controller.dispose();
+    const written: string[] = [];
+    const original = Storage.prototype.setItem;
+    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+      written.push(k);
+      return original.call(this, k, v);
+    });
+    await h.release();
+    for (let i = 0; i < 10; i++) await flush();
+    spy.mockRestore();
+    expect(h.sends).toHaveLength(1);
+    expect(written).toEqual([]);
+    expect(sessionStorage.getItem(key)).toBe(before);
+    expect(h.overlay).toHaveLength(overlayBefore);
+  });
+
+  it("sign-out while a write hangs sends nothing more, writes nothing and keeps nothing", async () => {
+    sessionStorage.clear();
+    const h = new Harness({ holdSend: true, user: USER, workbookId: WB });
+    void h.controller.submit([set(0, 0, "first")]);
+    void h.controller.submit([set(1, 0, "second")]);
+    await flush();
+    expect(h.sends).toHaveLength(1);
+    try {
+      announceSignOut();
+      await h.release();
+      for (let i = 0; i < 10; i++) await flush();
+      expect(h.sends).toHaveLength(1);
+      expect(sessionStorage.length).toBe(0);
+      expect(h.controller.getSnapshot().kept).toBeNull();
+    } finally {
+      noteSignedIn();
+    }
+  });
+
+  it("lists the ops that do not fit the offline backlog instead of dropping them", async () => {
+    sessionStorage.clear();
+    const server = new CoeditMockServer([{ key: "s1", rows: 60, cols: 50 }]);
+    server.refreshMinMs = 0;
+    const h = new Harness({ server, offline: true });
+    const first = Array.from({ length: 1900 }, (_, i) => set(Math.floor(i / 50), i % 50, `v${i}`));
+    void h.controller.submit(first);
+    await flush();
+    const extra = Array.from({ length: 200 }, (_, i) => set(40 + Math.floor(i / 50), i % 50, `overflow-${i}`));
+    void h.controller.submit(extra);
+    await flush();
+    const snap = h.controller.getSnapshot();
+    expect(snap.readOnly).toBe(COEDIT_SENTENCES.offline);
+    expect(snap.kept?.rows.map(row => row.text)).toContain("overflow-199");
+    expect(snap.kept?.total).toBe(100);
+    // Typing while the backlog is already full is listed too, not dropped.
+    void h.controller.submit([set(0, 0, "after full")]);
+    await flush();
+    expect(h.controller.getSnapshot().kept?.rows.map(row => row.text)).toContain("after full");
+    h.offline = false;
+    h.controller.retry();
+    for (let i = 0; i < 20; i++) await flush();
+    expect(h.controller.getSnapshot().readOnly).toBeNull();
+    const cells = h.server.cellsOf("s1");
+    expect(cells).toHaveLength(2000);
+    expect(cells.map(cell => cell.i)).not.toContain("overflow-199");
   });
 });
 
