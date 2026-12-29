@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::coedit::dto::PresenceEvent;
 use crate::collab::dto::Person;
+use crate::collab::lease::FORMER_USER;
 use crate::dto::{CellRange, SheetObject, TabKind, Workbook};
 use crate::sheet::content::{MAX_COLS, MAX_ROWS};
 use crate::sheet::objects::footprint;
@@ -322,16 +323,15 @@ pub(crate) async fn event(
     req: crate::coedit::dto::PresenceRequest,
 ) -> egret_core::Result<PresenceEvent> {
     let user = ctx.principal.user_id.0;
-    let name: Option<String> = sqlx::query_scalar(
-        "SELECT COALESCE(NULLIF(btrim(name), ''), split_part(email::text, '@', 1)) \
-           FROM users WHERE id = $1",
-    )
-    .bind(user)
-    .fetch_optional(&st.db.pool)
-    .await
-    .map_err(|e| Error::Internal(e.into()))?;
+    let name: Option<String> =
+        sqlx::query_scalar("SELECT COALESCE(NULLIF(btrim(name), ''), $2) FROM users WHERE id = $1")
+            .bind(user)
+            .bind(FORMER_USER)
+            .fetch_optional(&st.db.pool)
+            .await
+            .map_err(|e| Error::Internal(e.into()))?;
     let name: String = name
-        .unwrap_or_default()
+        .unwrap_or_else(|| FORMER_USER.into())
         .chars()
         .take(MAX_NAME_CHARS)
         .collect();

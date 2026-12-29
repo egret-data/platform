@@ -79,7 +79,7 @@ type Row = (i64, Uuid, Option<String>, Uuid, Value, Option<Vec<i64>>);
 async fn rows(db: &Db, wb: Uuid, after: i64, upto: i64) -> Result<Vec<Row>> {
     sqlx::query_as(
         "SELECT o.seq, o.author, \
-                COALESCE(NULLIF(btrim(u.name), ''), split_part(u.email::text, '@', 1)), \
+                NULLIF(btrim(u.name), ''), \
                 o.client, o.steps, o.undoes \
            FROM sheets.workbook_ops o \
            LEFT JOIN users u ON u.id = o.author \
