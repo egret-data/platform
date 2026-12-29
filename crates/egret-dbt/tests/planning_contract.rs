@@ -831,6 +831,7 @@ fn responses_have_every_field() {
         actor: None,
         event: None,
         data: None,
+        pull_request: None,
         body_md: None,
         mentions: vec![],
         created_at: stamp(),
@@ -848,6 +849,7 @@ fn responses_have_every_field() {
             "actor",
             "event",
             "data",
+            "pull_request",
             "body_md",
             "mentions",
             "created_at",
@@ -858,7 +860,14 @@ fn responses_have_every_field() {
         ])
     );
     assert_eq!(entry["kind"], "comment");
-    for null in ["actor", "event", "data", "body_md", "edited_at"] {
+    for null in [
+        "actor",
+        "event",
+        "data",
+        "pull_request",
+        "body_md",
+        "edited_at",
+    ] {
         assert_eq!(entry[null], Value::Null, "{null} is written out as null");
     }
 
@@ -1037,4 +1046,115 @@ fn plan_search_fixture_is_valid() {
             .any(|r| r["q"].as_str().is_some_and(|q| q.chars().count() == 501)),
         "the fixture holds a 501-character example"
     );
+}
+
+#[test]
+fn plan_timeline_fixture_is_valid() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/plan_timeline.json"
+    );
+    let text = std::fs::read_to_string(path).expect("read plan_timeline.json");
+    let entries: Vec<DbtPlanningTimelineEntry> =
+        serde_json::from_str(&text).expect("plan_timeline.json deserialises into timeline entries");
+
+    let event_data: [(&str, &[&str]); 19] = [
+        ("labeled", &["label_id", "name"]),
+        ("unlabeled", &["label_id", "name"]),
+        ("assigned", &["display_name", "user_id"]),
+        ("unassigned", &["display_name", "user_id"]),
+        ("type_changed", &["from", "to"]),
+        (
+            "milestone_changed",
+            &["from", "from_title", "to", "to_title"],
+        ),
+        ("status_changed", &["from", "to"]),
+        ("renamed", &["from", "to"]),
+        ("description_edited", &["from", "to"]),
+        ("parent_changed", &["from", "to"]),
+        ("sub_issue_added", &["issue_id", "number", "title"]),
+        ("sub_issue_removed", &["issue_id", "number", "title"]),
+        ("closed", &["change_request", "project_id", "reason"]),
+        ("reopened", &[]),
+        ("pull_request_linked", &["change_request", "project_id"]),
+        ("pull_request_unlinked", &["change_request", "project_id"]),
+        ("branch_created", &["name", "project_id"]),
+        ("issue_linked", &["issue"]),
+        ("issue_unlinked", &["issue"]),
+    ];
+
+    let mut events: Vec<&str> = Vec::new();
+    let mut comments = 0;
+    let mut deleted_comments = 0;
+    for entry in &entries {
+        match entry.kind {
+            DbtPlanningTimelineKind::Comment => {
+                assert!(entry.event.is_none(), "a comment has no event name");
+                assert!(entry.data.is_none(), "a comment has no event data");
+                if entry.deleted {
+                    deleted_comments += 1;
+                    assert!(
+                        entry.body_md.is_none(),
+                        "a deleted comment keeps its place without text"
+                    );
+                } else {
+                    comments += 1;
+                    assert!(entry.body_md.is_some(), "a comment has text");
+                }
+            }
+            DbtPlanningTimelineKind::Event => {
+                let name = entry.event.as_deref().expect("an event has a name");
+                events.push(name);
+                let (_, want_keys) = event_data
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .unwrap_or_else(|| panic!("unexpected event {name}"));
+                let data = entry
+                    .data
+                    .as_ref()
+                    .and_then(Value::as_object)
+                    .unwrap_or_else(|| panic!("{name}: data is an object"));
+                let got: BTreeSet<&str> = data.keys().map(String::as_str).collect();
+                let want: BTreeSet<&str> = want_keys.iter().copied().collect();
+                assert_eq!(got, want, "{name}: data holds exactly its fields");
+            }
+        }
+    }
+
+    let names: BTreeSet<&str> = events.iter().copied().collect();
+    let want_names: BTreeSet<&str> = event_data.iter().map(|(n, _)| *n).collect();
+    assert_eq!(events.len(), names.len(), "every event name appears once");
+    assert_eq!(
+        names, want_names,
+        "the fixture holds every event name of spec 9.2"
+    );
+    assert_eq!(comments, 1, "exactly one comment");
+    assert_eq!(deleted_comments, 1, "exactly one deleted comment");
+
+    let with_pull_request: BTreeSet<&str> = entries
+        .iter()
+        .filter_map(|e| {
+            e.pull_request
+                .as_ref()
+                .map(|_| e.event.as_deref().unwrap_or(""))
+        })
+        .collect();
+    assert_eq!(
+        with_pull_request,
+        ["closed", "pull_request_linked", "pull_request_unlinked"]
+            .into_iter()
+            .collect(),
+        "only events naming a pull request carry the typed field"
+    );
+    let closed = entries
+        .iter()
+        .find(|e| e.event.as_deref() == Some("closed"))
+        .unwrap();
+    let pull = closed
+        .pull_request
+        .as_ref()
+        .expect("closed names its pull request");
+    assert_eq!(pull.project.name, "shop");
+    assert_eq!(pull.number, 50);
+    assert_eq!(pull.state, DbtPlanningPullState::Merged);
 }

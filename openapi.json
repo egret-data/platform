@@ -110339,6 +110339,7 @@
           "actor",
           "event",
           "data",
+          "pull_request",
           "body_md",
           "mentions",
           "created_at",
@@ -110373,6 +110374,17 @@
             ]
           },
           "data": {},
+          "pull_request": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanningPullRef",
+                "description": "The pull request an event names (`pull_request_linked`, `pull_request_unlinked` and\n`closed` by a merge); `null` for other events and for a reader without `dbt:cr:read`."
+              }
+            ]
+          },
           "body_md": {
             "type": [
               "string",

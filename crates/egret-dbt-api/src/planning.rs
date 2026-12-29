@@ -325,6 +325,10 @@ pub struct DbtPlanningTimelineEntry {
     pub event: Option<String>,
     #[schema(required = true)]
     pub data: Option<serde_json::Value>,
+    /// The pull request an event names (`pull_request_linked`, `pull_request_unlinked` and
+    /// `closed` by a merge); `null` for other events and for a reader without `dbt:cr:read`.
+    #[schema(required = true)]
+    pub pull_request: Option<DbtPlanningPullRef>,
     #[schema(required = true)]
     pub body_md: Option<String>,
     /// People named in the comment; empty before T6.

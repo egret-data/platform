@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { DbtPlanningPerson } from './dbtPlanningPerson';
+import type { DbtPlanningPullRef } from './dbtPlanningPullRef';
 import type { DbtPlanningTimelineKind } from './dbtPlanningTimelineKind';
 
 /**
@@ -21,6 +22,7 @@ export interface DbtPlanningTimelineEntry {
   /** @nullable */
   event: string | null;
   data: unknown;
+  pull_request: null | DbtPlanningPullRef;
   /** @nullable */
   body_md: string | null;
   /** People named in the comment; empty before T6. */
