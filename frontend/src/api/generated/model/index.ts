@@ -796,6 +796,7 @@ export * from './dbtWapAuditTest';
 export * from './dbtWapGcState';
 export * from './dbtWapPublish';
 export * from './dbtWapState';
+export * from './dbtWapStoppedJob';
 export * from './dbtWebhookAck';
 export * from './dbtWebhookSecretDto';
 export * from './dbtWorkspaceRunPage';

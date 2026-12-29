@@ -239,6 +239,8 @@ pub enum DbtHttpError {
     WapNotEnabled,
     /// 409: the environment has no release pinned to rerun.
     WapNoCurrentRelease,
+    /// 409: a job run or pipeline step that builds models in a write-audit-publish environment.
+    WapBuildRefused,
     /// 409: the repository defines its own `generate_schema_name`, which write-audit-publish
     /// needs to own.
     WapMacroConflict,
@@ -379,6 +381,7 @@ impl DbtHttpError {
             | Self::WapAdoptionRequired
             | Self::WapNotEnabled
             | Self::WapNoCurrentRelease
+            | Self::WapBuildRefused
             | Self::ReleaseDataGone
             | Self::DeployWaiting(_)
             | Self::ReleaseExists
@@ -512,6 +515,7 @@ impl DbtHttpError {
             Self::WapAdoptionRequired => codes::WAP_ADOPTION_REQUIRED,
             Self::WapNotEnabled => codes::WAP_NOT_ENABLED,
             Self::WapNoCurrentRelease => codes::WAP_NO_CURRENT_RELEASE,
+            Self::WapBuildRefused => codes::WAP_BUILD_REFUSED,
             Self::WapMacroConflict => codes::WAP_MACRO_CONFLICT,
             Self::WapCatalogMismatch => codes::WAP_CATALOG_MISMATCH,
             Self::WapUnsupportedEngine => codes::WAP_UNSUPPORTED_ENGINE,
@@ -699,6 +703,7 @@ impl DbtHttpError {
             Self::WapNoCurrentRelease => {
                 "the environment has no current release to run again"
             }
+            Self::WapBuildRefused => crate::wap::BUILD_REFUSED_SENTENCE,
             Self::WapCatalogMismatch => {
                 "the environment's catalog is not attached to the engine under that name; \
                  write-audit-publish needs the same Iceberg catalog name on every engine"
@@ -788,6 +793,12 @@ impl IntoResponse for DbtHttpError {
 
 pub type DbtApiError = ApiError<DbtHttpError>;
 pub type DbtResult<T> = Result<T, DbtApiError>;
+
+/// Whether a failed call was refused because it builds models in a write-audit-publish
+/// environment.
+pub(crate) fn is_wap_build_refused(e: &DbtApiError) -> bool {
+    matches!(e, ApiError::Domain(DbtHttpError::WapBuildRefused))
+}
 
 #[cfg(test)]
 mod tests {
@@ -1050,6 +1061,7 @@ mod tests {
                 409,
                 "wap_no_current_release",
             ),
+            (DbtHttpError::WapBuildRefused, 409, "wap_build_refused"),
             (DbtHttpError::WapMacroConflict, 409, "wap_macro_conflict"),
             (
                 DbtHttpError::WapCatalogMismatch,

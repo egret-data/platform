@@ -41,3 +41,17 @@ export function timeoutProblem(minutes: number): string | null {
 
 /** The server's name rule for an environment. */
 export const ENV_NAME_RE = /^[a-z][a-z0-9_]{0,31}$/;
+
+
+/** Whether a step builds models (and is stopped while safe publish is on). */
+export function stepBuildsModels(step: string): boolean {
+  return /^(build|run|seed|snapshot)(\s|$)/.test(step.trim());
+}
+
+export function stepsBuildModels(steps: string[]): boolean {
+  return steps.some(stepBuildsModels);
+}
+
+/** The server's one sentence for `wap_build_refused`. */
+export const WAP_JOB_REFUSAL =
+  "This environment audits dbt data before publishing it, so a run that builds models is stopped here; use Run the current release again to refresh its data.";

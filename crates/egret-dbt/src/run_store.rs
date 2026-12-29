@@ -4,8 +4,11 @@
 //! from a missing one (404), for the run, its logs and its artifacts alike.
 
 use chrono::{DateTime, Utc};
+use egret_core::http::ApiError;
 use egret_core::{Error, Result};
 use egret_dbt_api::*;
+
+use crate::error::{DbtHttpError, DbtResult};
 use egret_metastore::Db;
 use sqlx::FromRow;
 use uuid::Uuid;
@@ -274,12 +277,15 @@ impl RunRepo {
         by: Trigger,
         git_ref: Option<&str>,
         steps_override: Option<&[String]>,
-    ) -> Result<Created> {
+    ) -> DbtResult<Created> {
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
-        let row: Option<(Uuid, Vec<String>, String, bool)> = sqlx::query_as(
-            "SELECT j.environment_id, j.steps, j.on_overlap, j.generate_docs FROM dbt.jobs j \
-             JOIN dbt.projects p ON p.id = j.project_id \
-             WHERE j.id = $1 AND j.project_id = $2 AND p.workspace_id = $3 FOR UPDATE OF j",
+        let row: Option<(Uuid, Vec<String>, String, bool, bool)> = sqlx::query_as(
+            "SELECT j.environment_id, j.steps, j.on_overlap, j.generate_docs, \
+                    COALESCE((e.wap->>'enabled')::boolean, false) \
+               FROM dbt.jobs j \
+               JOIN dbt.projects p ON p.id = j.project_id \
+               JOIN dbt.environments e ON e.id = j.environment_id \
+              WHERE j.id = $1 AND j.project_id = $2 AND p.workspace_id = $3 FOR UPDATE OF j",
         )
         .bind(job)
         .bind(project)
@@ -287,9 +293,13 @@ impl RunRepo {
         .fetch_optional(&mut *tx)
         .await
         .map_err(internal)?;
-        let Some((env, steps, on_overlap, generate_docs)) = row else {
-            return Err(Error::NotFound("dbt job".into()));
+        let Some((env, steps, on_overlap, generate_docs, wap_on)) = row else {
+            return Err(Error::NotFound("dbt job".into()).into());
         };
+        let used_steps = steps_override.unwrap_or(&steps);
+        if wap_on && crate::wap::steps_build_models(used_steps) {
+            return Err(ApiError::Domain(DbtHttpError::WapBuildRefused));
+        }
         if on_overlap == "skip" {
             let active: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM dbt.job_runs WHERE job_id = $1 \
@@ -337,7 +347,7 @@ impl RunRepo {
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
-        let mut used: Vec<String> = steps_override.unwrap_or(&steps).to_vec();
+        let mut used: Vec<String> = used_steps.to_vec();
         if generate_docs {
             used.push(crate::job_runner::DOCS_STEP.to_string());
         }
@@ -805,6 +815,13 @@ impl RunRepo {
         .map_err(internal)
     }
 
+    /// Whether the environment has write-audit-publish turned on now.
+    pub async fn environment_wap_enabled(&self, env: Uuid) -> Result<bool> {
+        crate::wap::environment_wap_enabled(&self.db.pool, env)
+            .await
+            .map_err(internal)
+    }
+
     pub async fn plan(&self, run: Uuid) -> Result<Option<RunPlanRow>> {
         let row: Option<RunPlanRow> = sqlx::query_as(
             "SELECT r.id, r.project_id, p.workspace_id, r.job_id, (r.purpose = 'freshness') AS freshness, r.environment_id, r.git_ref, \
@@ -877,6 +894,25 @@ impl RunRepo {
         .await
         .map_err(internal)?;
         let Some(ws) = ws else { return Ok(false) };
+        // A run queued before write-audit-publish was switched on (or a job run made before it):
+        // it builds models and this environment must not publish without the audit. End it here,
+        // before any pod is made.
+        if crate::wap::run_builds_models_in_wap(&mut *tx, run)
+            .await
+            .map_err(internal)?
+        {
+            sqlx::query(
+                "UPDATE dbt.job_runs SET status = 'error', error = $2, finished_at = now() \
+                 WHERE id = $1 AND status = 'queued'",
+            )
+            .bind(run)
+            .bind(crate::wap::build_refused_error())
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+            tx.commit().await.map_err(internal)?;
+            return Ok(false);
+        }
         sqlx::query(
             "SELECT pg_advisory_xact_lock(hashtextextended('dbt-run-slots:' || $1::text, 0))",
         )
@@ -1244,6 +1280,21 @@ impl RunRepo {
         run: Uuid,
         execution: Uuid,
     ) -> Result<Bound> {
+        if crate::wap::run_builds_models_in_wap(&self.db.pool, run)
+            .await
+            .map_err(internal)?
+        {
+            sqlx::query(
+                "UPDATE dbt.job_runs SET status = 'error', error = $2, finished_at = now() \
+                 WHERE id = $1 AND status = 'queued'",
+            )
+            .bind(run)
+            .bind(crate::wap::build_refused_error())
+            .execute(&self.db.pool)
+            .await
+            .map_err(internal)?;
+            return Ok(Bound::Ended);
+        }
         let moved = sqlx::query(
             "UPDATE dbt.job_runs r SET status = 'running', started_at = now(), \
                     claimed_by = 'engine', workflow_execution_id = $5 \

@@ -209,7 +209,9 @@ pub use process_exec::ProcessJobExecutor;
 pub use provisioner::RangerProvisioner;
 pub use replica::{Replica, BEAT_EVERY};
 pub use routes::{dbt_router, openapi, DbtState};
-pub use run_store::{Created, Deferral, RunPlanRow, RunRepo, SecretValues, StateRow, Trigger};
+pub use run_store::{
+    Bound, Created, Deferral, RunPlanRow, RunRepo, SecretValues, StateRow, Trigger,
+};
 pub use runs::{reclaim_orphans, Runs};
 pub use session_store::SessionRepo;
 pub use sessions::{ExternallyGrantedProvisioner, Runtime, SessionManager};

@@ -455,7 +455,7 @@ async fn update_promotion_policy(
     put,
     path = "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/wap",
     summary = "Turn write-audit-publish on or off for an environment",
-    description = "With WAP on, a deployment builds into `<schema>__r<release number>` and publishes `SECURITY DEFINER` views in `<schema>`; the release schemas are denied to everyone but the environment's service account and platform admins. The first deployment after turning it on needs `confirm_adopt` (409 `wap_adoption_required`). Setting the value it already has is a no-op.",
+    description = "With WAP on, a deployment builds into `<schema>__r<release number>` and publishes `SECURITY DEFINER` views in `<schema>`; the release schemas are denied to everyone but the environment's service account and platform admins. The first deployment after turning it on needs `confirm_adopt` (409 `wap_adoption_required`). Jobs that build models are stopped while it is on (`wap_build_refused`): turning it on returns them in `wap_stopped_jobs`. Setting the value it already has is a no-op.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -483,11 +483,23 @@ async fn set_wap(
     let ws = ctx.workspace_id.0;
     let notes = repo(&st).set_wap(ws, id, env, req.enabled).await?;
     emit(&st, &ctx, notes);
-    Ok(Json(
-        crate::deploy_store::DeployRepo::new(st.projects.db())
-            .get_environment(ws, id, env)
-            .await?,
-    ))
+    let mut dto = crate::deploy_store::DeployRepo::new(st.projects.db())
+        .get_environment(ws, id, env)
+        .await?;
+    if req.enabled {
+        // Turning safe publish on lists the enabled jobs it will stop.
+        dto.wap_stopped_jobs = crate::deploy_store::DeployRepo::new(st.projects.db())
+            .list_jobs(ws, id, Some(env))
+            .await?
+            .into_iter()
+            .filter(|j| j.enabled && crate::wap::steps_build_models(&j.steps))
+            .map(|j| DbtWapStoppedJob {
+                id: j.id,
+                name: j.name,
+            })
+            .collect();
+    }
+    Ok(Json(dto))
 }
 
 #[utoipa::path(
@@ -1081,6 +1093,7 @@ async fn get_deploy_gate(
         DbtPromotionPolicy,
         DbtSetWapRequest,
         DbtWapState,
+        DbtWapStoppedJob,
         DbtDeploymentStatus,
         DbtDeploymentKind,
         DbtApprovalDecision,

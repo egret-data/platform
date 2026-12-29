@@ -347,3 +347,38 @@ describe("Running the current release again through the audit", () => {
     expect(screen.queryByRole("button", { name: /Run the current release again/ })).toBeNull();
   });
 });
+
+describe("Safe publish on the Jobs tab", () => {
+  const seed = (s: FakeDbtServer) => {
+    s.environments.push(env({ release_id: "rel1", wap: { enabled: true, adopted: true } }));
+    s.releases.push(release(1));
+    s.jobs.push({
+      id: "job1",
+      project_id: PROJECT,
+      environment_id: "env1",
+      name: "nightly",
+      enabled: true,
+      steps: ["build"],
+      generate_docs: false,
+      defer_to: null,
+      timeout_s: 3600,
+      schedule: null,
+      api_trigger: false,
+      on_overlap: "skip",
+      notifications: {},
+      last_run: null,
+      next_run_at: null,
+      created_by: "u1",
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-01T00:00:00Z",
+    });
+  };
+
+  it("shows the refusal sentence at a stopped job and in its edit form", async () => {
+    open(`${PROJECT}?tab=jobs`, [...DEPLOYER, "dbt:job:manage", "dbt:job:run"], seed);
+    const sentence = await screen.findByTestId("job-wap-stopped-nightly", undefined, LONG);
+    expect(sentence.textContent).toContain("so a run that builds models is stopped here; use Run the current release again");
+    await userEvent.click(await screen.findByRole("button", { name: "Edit nightly" }, LONG));
+    expect((await screen.findByTestId("job-wap-refusal", undefined, LONG)).textContent).toContain("Run the current release again");
+  });
+});

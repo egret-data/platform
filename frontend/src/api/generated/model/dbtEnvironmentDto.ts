@@ -13,6 +13,7 @@ import type { DbtEnvViewerCan } from './dbtEnvViewerCan';
 import type { DbtPromotionPolicy } from './dbtPromotionPolicy';
 import type { DbtRunAs } from './dbtRunAs';
 import type { DbtWapState } from './dbtWapState';
+import type { DbtWapStoppedJob } from './dbtWapStoppedJob';
 
 /**
  * A deployment environment of a project. The development environment is the IDE session and is
@@ -60,4 +61,9 @@ export interface DbtEnvironmentDto {
   created_by?: string | null;
   created_at: string;
   updated_at: string;
+  /**
+     * Jobs that build models and will be stopped now that safe publish is on; only the
+     * safe-publish switch response fills it.
+     */
+  wap_stopped_jobs?: DbtWapStoppedJob[];
 }

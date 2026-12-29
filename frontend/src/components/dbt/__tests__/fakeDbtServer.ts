@@ -979,8 +979,15 @@ export class FakeDbtServer {
       }
       const d = need("dbt:job:manage");
       if (d) return d;
+      const buildsModels = (steps: unknown) =>
+        Array.isArray(steps) && steps.some((s) => /^(build|run|seed|snapshot)(\s|$)/.test(String(s).trim()));
+      const wapStopsJob = (envId: string, enabled: boolean, steps: unknown) =>
+        enabled && buildsModels(steps) && !!this.environments.find((e) => e.id === envId)?.wap?.enabled;
+      const WAP_SENTENCE =
+        "This environment audits dbt data before publishing it, so a run that builds models is stopped here; use Run the current release again to refresh its data.";
       if (method === "POST" && !id) {
         if (!this.environments.some((e) => e.id === b.environment_id)) return err(404, "not_found", "environment not found");
+        if (wapStopsJob(b.environment_id, b.enabled ?? true, b.steps)) return err(409, "wap_build_refused", WAP_SENTENCE);
         const job = {
           id: `job${this.nextId++}`,
           project_id: PROJECT,
@@ -1013,6 +1020,13 @@ export class FakeDbtServer {
         }
         if (b.clear_defer_to) next.defer_to = null;
         if (b.clear_schedule) next.schedule = null;
+        const prev = this.jobs[i];
+        if (
+          wapStopsJob(next.environment_id, next.enabled, next.steps) &&
+          (!prev.enabled || prev.environment_id !== next.environment_id || !buildsModels(prev.steps))
+        ) {
+          return err(409, "wap_build_refused", WAP_SENTENCE);
+        }
         this.jobs[i] = next;
         return { status: 200, body: next };
       }

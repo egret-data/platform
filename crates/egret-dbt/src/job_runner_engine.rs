@@ -157,6 +157,15 @@ impl JobRunner {
         if self.stopped(req.workspace, req.run).await {
             return result("cancelled", None, json!({}));
         }
+        if crate::wap::pipeline_step_builds_models(step_type.as_deref(), &command)
+            && self
+                .repo
+                .environment_wap_enabled(plan.environment_id)
+                .await
+                .unwrap_or(false)
+        {
+            return result("error", Some(crate::wap::build_refused_error()), json!({}));
+        }
         // `notify` steps are settled when the run ends (`notify_steps`), not run.
         if step_type.as_deref() == Some("notify") {
             return result(

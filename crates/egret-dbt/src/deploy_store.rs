@@ -153,6 +153,7 @@ impl From<EnvRow> for DbtEnvironmentDto {
             created_at: r.created_at,
             updated_at: r.updated_at,
             viewer_can: None,
+            wap_stopped_jobs: Vec::new(),
         }
     }
 }

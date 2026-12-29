@@ -157,10 +157,21 @@ impl DbtJobPort for ScheduledJobs {
                 egret_dbt_api::codes::DBT_NOT_CONFIGURED
             )));
         }
-        let start = match repo
+        let created = match repo
             .create(ws, project, job, Trigger::Schedule, None, None)
-            .await?
+            .await
         {
+            Ok(c) => c,
+            Err(e) if crate::error::is_wap_build_refused(&e) => {
+                return Ok(ScheduledStart::NotRunnable("wap_build_refused".into()))
+            }
+            Err(_) => {
+                return Err(egret_core::Error::Internal(anyhow::anyhow!(
+                    "creating the run failed"
+                )))
+            }
+        };
+        let start = match created {
             Created::Run(id) => ScheduledStart::Queued(id),
             Created::Skipped(id) => ScheduledStart::OverlapSkipped(id),
             // Only a manual trigger gets `Overlap`.

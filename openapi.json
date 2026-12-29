@@ -56413,7 +56413,7 @@
             }
           },
           "409": {
-            "description": "`pipeline_not_deployed`, `pipeline_invalid`, `pipeline_overlap_skipped` or `partition_running`; `engine_runtime_required`: a step kind needs the engine runtime",
+            "description": "`pipeline_not_deployed`, `pipeline_invalid`, `pipeline_overlap_skipped`, `partition_running` or `wap_build_refused`; `engine_runtime_required`: a step kind needs the engine runtime",
             "content": {
               "application/json": {
                 "schema": {
@@ -56862,7 +56862,7 @@
           "dbt"
         ],
         "summary": "Turn write-audit-publish on or off for an environment",
-        "description": "With WAP on, a deployment builds into `<schema>__r<release number>` and publishes `SECURITY DEFINER` views in `<schema>`; the release schemas are denied to everyone but the environment's service account and platform admins. The first deployment after turning it on needs `confirm_adopt` (409 `wap_adoption_required`). Setting the value it already has is a no-op.",
+        "description": "With WAP on, a deployment builds into `<schema>__r<release number>` and publishes `SECURITY DEFINER` views in `<schema>`; the release schemas are denied to everyone but the environment's service account and platform admins. The first deployment after turning it on needs `confirm_adopt` (409 `wap_adoption_required`). Jobs that build models are stopped while it is on (`wap_build_refused`): turning it on returns them in `wap_stopped_jobs`. Setting the value it already has is a no-op.",
         "operationId": "set_wap",
         "parameters": [
           {
@@ -58464,7 +58464,7 @@
             }
           },
           "409": {
-            "description": "A job with this name exists in the project",
+            "description": "A job with this name exists in the project, or the job builds models in a safe-publish environment (`wap_build_refused`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -58932,7 +58932,7 @@
             }
           },
           "409": {
-            "description": "A job with this name exists in the project",
+            "description": "A job with this name exists in the project, or the job builds models in a safe-publish environment (`wap_build_refused`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -59062,7 +59062,7 @@
             }
           },
           "409": {
-            "description": "The job already has an active run and `on_overlap` is `skip` (`job_overlap_skipped`)",
+            "description": "The job already has an active run and `on_overlap` is `skip` (`job_overlap_skipped`), or the run builds models in a safe-publish environment (`wap_build_refused`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -62153,7 +62153,7 @@
             }
           },
           "409": {
-            "description": "`run_not_finished`, `run_not_rerunnable`, `retry_unavailable`, `pipeline_overlap_skipped` or `partition_running`; `engine_runtime_required`",
+            "description": "`run_not_finished`, `run_not_rerunnable`, `retry_unavailable`, `pipeline_overlap_skipped`, `partition_running` or `wap_build_refused`; `engine_runtime_required`",
             "content": {
               "application/json": {
                 "schema": {
@@ -101708,6 +101708,13 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "wap_stopped_jobs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtWapStoppedJob"
+            },
+            "description": "Jobs that build models and will be stopped now that safe publish is on; only the\nsafe-publish switch response fills it."
           }
         }
       },
@@ -109860,6 +109867,23 @@
           "adopted": {
             "type": "boolean",
             "description": "The tables that lived in the published schema were moved into the first release schema.\nThe first deployment of a WAP environment that is not adopted yet needs `confirm_adopt`."
+          }
+        }
+      },
+      "DbtWapStoppedJob": {
+        "type": "object",
+        "description": "A job that builds models; when write-audit-publish is turned on for its environment, runs of\nthis job are stopped.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
           }
         }
       },

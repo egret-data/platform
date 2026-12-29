@@ -902,12 +902,29 @@ impl ReleaseRepo {
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
+        let stopped: Vec<(Uuid, String)> = if enabled {
+            let jobs: Vec<(Uuid, String, Vec<String>)> = sqlx::query_as(
+                "SELECT id, name, steps FROM dbt.jobs WHERE environment_id = $1 AND enabled \
+                 ORDER BY name",
+            )
+            .bind(env)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(internal)?;
+            jobs.into_iter()
+                .filter(|(_, _, steps)| crate::wap::steps_build_models(steps))
+                .map(|(id, name, _)| (id, name))
+                .collect()
+        } else {
+            Vec::new()
+        };
         tx.commit().await.map_err(internal)?;
         Ok(vec![note(
             "dbt_environment:wap",
             env,
             json!({"project_id": project, "environment": cur.name,
-                   "from": before.enabled, "to": enabled, "adopted": before.adopted}),
+                   "from": before.enabled, "to": enabled, "adopted": before.adopted,
+                   "stopped_jobs": stopped.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>()}),
         )])
     }
 
