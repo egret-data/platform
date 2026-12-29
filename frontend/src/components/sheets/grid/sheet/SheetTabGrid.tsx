@@ -935,6 +935,16 @@ export function SheetTabGrid({ ws, workbookId, source, ops, tab, mode, canWrite,
       if (editing !== null) return;
       const id = match(browserKey(event), "grid", isMacPlatform());
       if (id !== null && overlayOpen()) return;
+      // A key on Glide's accessibility cell bubbles through the canvas to the frame, which takes undo/redo once.
+      const rawTarget = event.rawEvent?.nativeEvent.target;
+      if (
+        (id === "edit.undo" || id === "edit.redo") &&
+        rawTarget instanceof Element &&
+        rawTarget.tagName === "TD" &&
+        rawTarget.closest("canvas") !== null
+      ) {
+        return;
+      }
       if (clip.onKey(event, id) || fill.onKey(id)) {
         event.cancel();
         return;

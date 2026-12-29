@@ -30,7 +30,6 @@ import { useSheetOps, type SheetOps, type UseSheetOpsOptions } from "./useSheetO
 import { CoeditBanner } from "../../coedit/CoeditBanner";
 import type { CoeditMode } from "../../coedit/useCoedit";
 
-
 export interface SheetTabPaneProps {
   ws: string;
   workbookId: string;

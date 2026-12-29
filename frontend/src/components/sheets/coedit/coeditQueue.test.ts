@@ -952,6 +952,46 @@ describe("the four S4 findings (T16FIX)", () => {
     await flush();
     expect(loadCoeditUnsent(USER, WB, "s1")?.name).toBe("Plan");
   });
+
+  it("says the copy is only in this tab when the first queued write is too large to store", async () => {
+    sessionStorage.clear();
+    const h = new Harness({ offline: true, user: USER, workbookId: WB });
+    void h.controller.submit([set(0, 0, "x".repeat(1_100_000))]);
+    await flush();
+    expect(loadCoeditUnsent(USER, WB, "s1")).toBeNull();
+    expect(h.controller.getSnapshot().storeTrimmed).toBe(true);
+  });
+
+  it("says the copy is only in this tab when the browser refuses to store it", async () => {
+    sessionStorage.clear();
+    const original = Storage.prototype.setItem;
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key.includes(`:coedit:s1`)) throw new DOMException("full", "QuotaExceededError");
+      return original.call(this, key, value);
+    });
+    try {
+      const h = new Harness({ offline: true, user: USER, workbookId: WB });
+      void h.controller.submit([set(0, 0, "x")]);
+      await flush();
+      expect(h.controller.getSnapshot().storeTrimmed).toBe(true);
+    } finally {
+      setItem.mockRestore();
+    }
+  });
+});
+
+describe("a write refused as version_too_old from the mocked server", () => {
+  it("lists the typed text to copy on the sheet", async () => {
+    sessionStorage.clear();
+    const h = new Harness();
+    h.server.logFloor = h.server.rev + 1;
+    await h.controller.submit([set(0, 0, "typed before the log moved")]);
+    const snap = h.controller.getSnapshot();
+    expect(snap.problem?.code).toBe("version_too_old");
+    expect(snap.problem?.message).toBe(COEDIT_SENTENCES.versionTooOld);
+    expect(snap.kept?.rows.map(r => r.text)).toContain("typed before the log moved");
+    expect(snap.kept?.copyText).toContain("typed before the log moved");
+  });
 });
 
 describe("my write kept under my own id, because the tab's client id was first another person's", () => {

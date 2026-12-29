@@ -72,4 +72,49 @@ describe("CoeditWorkbookBanner", () => {
     expect(screen.getByLabelText("Unsaved changes")).toHaveTextContent("Old sheet!A1: hello");
     expect(screen.queryByText(/s1:/)).toBeNull();
   });
+
+  it("prefers the sheet's live name over the name cached with its queue entry", () => {
+    render(
+      <CoeditWorkbookBanner
+        state={{
+          kept: [{ tab: "s1", name: "Old name", kept }],
+          problems: [{ tab: "s1", name: "Old name", message: "This change is based on an old state of the workbook. Reload and enter it again.", readOnly: null }],
+        }}
+        tabNames={{ s1: "Sales" }}
+        onDiscard={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("Sales: This change is based on an old state");
+    expect(screen.getByLabelText("Unsaved changes")).toHaveTextContent("Sales!A1: hello");
+    expect(screen.queryByText(/Old name/)).toBeNull();
+  });
+
+  it("says a sheet that is not open could not keep its copy in storage", () => {
+    render(
+      <CoeditWorkbookBanner
+        state={{
+          kept: [],
+          problems: [],
+          trimmed: [{ tab: "s2", name: "Budget" }],
+        }}
+        excludeTab="s1"
+        tabNames={{ s1: "Plan", s2: "Budget" }}
+        onDiscard={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("Budget: Some of your changes are only in this tab");
+    expect(screen.getByRole("status")).toHaveTextContent("not kept if this page reloads or closes");
+  });
+
+  it("shows no trimmed warning for the open sheet, whose own pane banner carries it", () => {
+    const { container } = render(
+      <CoeditWorkbookBanner
+        state={{ kept: [], problems: [], trimmed: [{ tab: "s1", name: "Plan" }] }}
+        excludeTab="s1"
+        tabNames={{ s1: "Plan" }}
+        onDiscard={vi.fn()}
+      />,
+    );
+    expect(container).toBeEmptyDOMElement();
+  });
 });

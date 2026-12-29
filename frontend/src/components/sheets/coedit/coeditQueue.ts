@@ -897,7 +897,7 @@ export class CoeditController {
       this.host.tab,
       writes.length === 0 && kept === undefined ? null : { writes, ...(kept === undefined ? {} : { kept }), ...(this.tabName === null ? {} : { name: this.tabName }) },
     );
-    const trimmed = result === "trimmed";
+    const trimmed = result !== "saved";
     if (trimmed !== this.storeTrimmed) {
       this.storeTrimmed = trimmed;
       this.notify();
