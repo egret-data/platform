@@ -69,6 +69,9 @@ pub(crate) async fn send_presence(
     if crate::coedit::mode_of(&st, ctx.workspace_id).await? == EditMode::Lease {
         return Err(domain(SheetsHttpError::CoeditOff));
     }
+    if req.client.is_nil() {
+        return Err(ValidationError::new("client", "client must not be the nil UUID").into());
+    }
     if !wb.doc.tabs.iter().any(|t| t.key == req.tab) {
         return Err(ValidationError::new("tab", "no such sheet in this workbook").into());
     }

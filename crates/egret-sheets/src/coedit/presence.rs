@@ -30,6 +30,8 @@ const MAX_TABS: usize = 10;
 /// How long a `client` stays its first user's after it was last heard from.
 const OWNED_FOR: Duration = Duration::from_secs(3_600);
 const MAX_OWNED: usize = 1_000;
+/// Client ids one person keeps on a workbook, so nobody's push out the others'.
+const MAX_OWNED_PER_USER: usize = 2 * MAX_TABS;
 /// Events a stream may be behind before the oldest are dropped.
 const BACKLOG: usize = 256;
 const MAX_NAME_CHARS: usize = 100;
@@ -55,10 +57,10 @@ struct Room {
     entries: HashMap<Uuid, Entry>,
     /// client → the first person who used it, and when it was last used.
     owners: HashMap<Uuid, (Uuid, Instant)>,
-    /// client → when its requests of the last second came.
+    /// user → when their requests of the last second came.
     rate: HashMap<Uuid, VecDeque<Instant>>,
-    /// client → streams open here.
-    streams: HashMap<Uuid, u32>,
+    /// (client, user) → streams open here.
+    streams: HashMap<(Uuid, Uuid), u32>,
     tx: broadcast::Sender<Arc<str>>,
 }
 
@@ -77,10 +79,20 @@ impl Default for Room {
 impl Room {
     /// Whether `client` is `user`'s: it becomes theirs if it is nobody's.
     fn claim(&mut self, client: Uuid, user: Uuid) -> bool {
-        if !self.owners.contains_key(&client) && self.owners.len() >= MAX_OWNED {
-            let oldest = self.owners.iter().min_by_key(|(_, (_, used))| *used);
-            if let Some(oldest) = oldest.map(|(c, _)| *c) {
-                self.owners.remove(&oldest);
+        if !self.owners.contains_key(&client) {
+            let theirs = self.owners.values().filter(|(u, _)| *u == user).count();
+            // Their own oldest goes first; another's only when very many people are here.
+            let of = (theirs >= MAX_OWNED_PER_USER).then_some(user);
+            if of.is_some() || self.owners.len() >= MAX_OWNED {
+                let oldest = self
+                    .owners
+                    .iter()
+                    .filter(|(_, (u, _))| of.is_none_or(|of| *u == of))
+                    .min_by_key(|(_, (_, used))| *used);
+                if let Some(oldest) = oldest.map(|(c, _)| *c) {
+                    self.owners.remove(&oldest);
+                    self.leave(oldest);
+                }
             }
         }
         let owner = self.owners.entry(client).or_insert((user, Instant::now()));
@@ -133,16 +145,13 @@ impl Registry {
         self.rooms.lock().expect("presence lock")
     }
 
-    /// Whether this request of `client` is taken: the client is `user`'s and has not sent more
-    /// than [`PER_SECOND`] in the last second.
+    /// Whether this request of `client` is taken: the client is `user`'s, and `user` has not sent
+    /// more than [`PER_SECOND`] in the last second, under whatever ids.
     pub(crate) fn admit(&self, wb: Uuid, client: Uuid, user: Uuid) -> bool {
         let mut rooms = self.rooms();
         let room = rooms.entry(wb).or_default();
-        if !room.claim(client, user) {
-            return false;
-        }
         let now = Instant::now();
-        let times = room.rate.entry(client).or_default();
+        let times = room.rate.entry(user).or_default();
         while times
             .front()
             .is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(1))
@@ -153,7 +162,7 @@ impl Registry {
             return false;
         }
         times.push_back(now);
-        true
+        room.claim(client, user)
     }
 
     /// Takes `event` of `user` in and hands it to the streams here.
@@ -217,27 +226,27 @@ impl Registry {
         let mut rooms = self.rooms();
         let room = rooms.entry(wb).or_default();
         room.claim(client, user);
-        *room.streams.entry(client).or_default() += 1;
+        *room.streams.entry((client, user)).or_default() += 1;
         let others = room.entries.iter().filter(|(c, _)| **c != client);
         let there = others.map(|(_, e)| e.data.clone()).collect();
         (room.tx.subscribe(), there)
     }
 
-    /// A stream of `client` closed. True when it was the last one here and `user` had a presence
-    /// under it, which is then to be taken away.
+    /// A stream of `user` under `client` closed. True when it was their last one here and they had
+    /// a presence under it, which is then to be taken away.
     pub(crate) fn part(&self, wb: Uuid, client: Uuid, user: Uuid) -> bool {
         let mut rooms = self.rooms();
         let Some(room) = rooms.get_mut(&wb) else {
             return false;
         };
-        let Some(n) = room.streams.get_mut(&client) else {
+        let Some(n) = room.streams.get_mut(&(client, user)) else {
             return false;
         };
         *n -= 1;
         if *n > 0 {
             return false;
         }
-        room.streams.remove(&client);
+        room.streams.remove(&(client, user));
         room.entries.get(&client).is_some_and(|e| e.user == user)
     }
 
@@ -271,55 +280,35 @@ impl Registry {
 }
 
 /// The selection `sel` on `tab` as the others may be told it. A table or pivot is named, never a
-/// cell in it: which row it is would tell how many rows the person sees. A pivot's size is the one
-/// the person saw last; before there is one, everything right of and below its anchor counts.
-fn redact(
-    st: &SheetsApiState,
-    ctx: &WorkspaceContext,
-    wb: &Workbook,
-    tab: &str,
-    sel: Option<CellRange>,
-) -> (Option<CellRange>, Option<String>) {
+/// cell in it: which row it is would tell how many rows the person sees. A pivot's size is known
+/// only to the replica that last calculated it, and this one may hold an older, smaller size, so
+/// everything right of and below its anchor counts as the pivot.
+fn redact(wb: &Workbook, tab: &str, sel: Option<CellRange>) -> (Option<CellRange>, Option<String>) {
     let Some(tab) = wb.doc.tabs.iter().find(|t| t.key == tab) else {
         return (None, None);
     };
     let Some(sel) = sel.filter(|_| tab.kind == TabKind::Sheet) else {
         return (None, None);
     };
-    let seen = crate::pivot_engine::last_seen(st, ctx, wb.id);
     let meets =
         |a: &CellRange| sel.r0 <= a.r1 && a.r0 <= sel.r1 && sel.c0 <= a.c1 && a.c0 <= sel.c1;
-    let mut unsized_pivot = None;
+    let mut pivot = None;
     for obj in &tab.objects {
-        let area = match obj {
-            SheetObject::Pivot { anchor, .. } => {
-                let extent = seen.remembered.as_ref().and_then(|f| f(obj));
-                let Some(e) = extent else {
-                    let rest = CellRange {
-                        r0: anchor.r,
-                        c0: anchor.c,
-                        r1: MAX_ROWS - 1,
-                        c1: MAX_COLS - 1,
-                    };
-                    if meets(&rest) {
-                        unsized_pivot.get_or_insert_with(|| obj.id().to_string());
-                    }
-                    continue;
-                };
-                Some(CellRange {
-                    r0: anchor.r,
-                    c0: anchor.c,
-                    r1: anchor.r.saturating_add(e.rows.max(1) - 1),
-                    c1: anchor.c.saturating_add(e.cols.max(1) - 1),
-                })
+        if let SheetObject::Pivot { anchor, .. } = obj {
+            let rest = CellRange {
+                r0: anchor.r,
+                c0: anchor.c,
+                r1: MAX_ROWS - 1,
+                c1: MAX_COLS - 1,
+            };
+            if meets(&rest) {
+                pivot.get_or_insert_with(|| obj.id().to_string());
             }
-            _ => footprint(obj, (MAX_ROWS, MAX_COLS)),
-        };
-        if area.is_some_and(|a| meets(&a)) {
+        } else if footprint(obj, (MAX_ROWS, MAX_COLS)).is_some_and(|a| meets(&a)) {
             return (None, Some(obj.id().to_string()));
         }
     }
-    match unsized_pivot {
+    match pivot {
         Some(id) => (None, Some(id)),
         None => (Some(sel), None),
     }
@@ -346,7 +335,7 @@ pub(crate) async fn event(
         .chars()
         .take(MAX_NAME_CHARS)
         .collect();
-    let (sel, object) = redact(st, ctx, wb, &req.tab, req.sel);
+    let (sel, object) = redact(wb, &req.tab, req.sel);
     Ok(PresenceEvent {
         client: req.client,
         user: Some(Person { id: user, name }),

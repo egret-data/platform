@@ -145,14 +145,19 @@ async fn presence_never_gives_a_cell_inside_a_table_or_pivot() {
     say(f, wb, &f.owner_tok, told("s2", inside_mine_only)).await;
     let p = heard(&mut sse).await;
     assert_eq!((&p["sel"], &p["object"]), (&Value::Null, &json!("p1")));
-    // Right below it, and right of it, is the sheet again.
+    // QA finding 8: a replica may hold an older, smaller size, so right below it and right of it
+    // count as the pivot too; above and left of its anchor is the sheet.
     let below = range(5 + mine.rows, 2, 5 + mine.rows, 2);
     let right = range(5, 2 + mine.cols, 5, 2 + mine.cols);
     for sel in [below, right] {
-        say(f, wb, &f.owner_tok, told("s2", sel.clone())).await;
+        say(f, wb, &f.owner_tok, told("s2", sel)).await;
         let p = heard(&mut sse).await;
-        assert_eq!((&p["sel"], &p["object"]), (&sel, &Value::Null));
+        assert_eq!((&p["sel"], &p["object"]), (&Value::Null, &json!("p1")));
     }
+    let above = range(4, 9, 4, 9);
+    say(f, wb, &f.owner_tok, told("s2", above.clone())).await;
+    let p = heard(&mut sse).await;
+    assert_eq!((&p["sel"], &p["object"]), (&above, &Value::Null));
 
     // A connected table: its header and rows.
     for (sel, hidden) in [
@@ -304,4 +309,41 @@ async fn with_one_editor_at_a_time_there_is_no_presence() {
     assert_eq!((s, v["code"].as_str()), (409, Some("coedit_off")), "{v}");
     let got = off.drain(QUIET).await;
     assert!(presences(&got).is_empty(), "{got:?}");
+}
+
+/// QA probe 4: fresh ids are no way round the limit, and do not push out another's tab.
+#[tokio::test]
+async fn fresh_client_ids_have_the_same_limit_and_push_nobody_out() {
+    let (f, wb) = bench().await;
+    let (mut sse, _) = open(&f, wb, &f.owner_tok, Uuid::new_v4(), "").await;
+    let editors = Uuid::new_v4();
+    say(&f, wb, &f.editor_tok, at(editors, "s1", range(0, 0, 0, 0))).await;
+    heard(&mut sse).await;
+    let from = std::time::Instant::now();
+    for _ in 0..1100 {
+        say(&f, wb, &f.viewer_tok, at(Uuid::new_v4(), "s1", Value::Null)).await;
+    }
+    let windows = 1 + from.elapsed().as_secs() as usize;
+    let got = presences(&sse.drain(QUIET).await);
+    let told = got.iter().filter(|p| p["left"] == false).count();
+    assert!(told <= 20 * windows, "{told} in {windows} s");
+    // The editor's id is still the editor's.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    say(&f, wb, &f.viewer_tok, at(editors, "s1", range(7, 0, 7, 0))).await;
+    let got = sse.drain(QUIET).await;
+    assert!(presences(&got).is_empty(), "{got:?}");
+}
+
+/// QA probe 5: a reader's stream under my id does not keep me there when I close mine.
+#[tokio::test]
+async fn another_persons_stream_under_my_id_does_not_hold_my_presence() {
+    let (f, wb) = bench().await;
+    let (mut sse, _) = open(&f, wb, &f.editor_tok, Uuid::new_v4(), "").await;
+    let client = Uuid::new_v4();
+    let (mine, _) = open(&f, wb, &f.owner_tok, client, "").await;
+    say(&f, wb, &f.owner_tok, at(client, "s1", range(0, 0, 0, 0))).await;
+    heard(&mut sse).await;
+    let (_theirs, _) = open(&f, wb, &f.viewer_tok, client, "").await;
+    drop(mine);
+    assert_eq!(heard(&mut sse).await, left(client));
 }

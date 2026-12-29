@@ -127,9 +127,8 @@ pub async fn other_editors(tx: &mut PgConnection, wb: Uuid, author: Uuid) -> Res
     .map_err(db_err)
 }
 
-/// Adds the row of the write that made rev `seq`, in that write's transaction. A `client` belongs
-/// to the first person who wrote under it: for anyone else the row takes their own id, so the
-/// first one's tab never reads the write as its own.
+/// Adds the row of the write that made rev `seq`, in that write's transaction. `client` is kept as
+/// sent: a browser tab knows its own write by `author` and `client` together.
 pub async fn append(
     tx: &mut PgConnection,
     wb: Uuid,
@@ -151,11 +150,7 @@ pub async fn append(
     sqlx::query(
         "INSERT INTO sheets.workbook_ops \
          (workbook_id, seq, author, client, write_id, steps, inverse) \
-         VALUES ($1, $2, $3, \
-                 CASE WHEN $4 <> $8 AND EXISTS (SELECT 1 FROM sheets.workbook_ops \
-                           WHERE workbook_id = $1 AND client = $4 AND author <> $3) \
-                      THEN $3 ELSE $4 END, \
-                 $5, $6, $7::jsonb)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)",
     )
     .bind(wb)
     .bind(seq)
@@ -164,7 +159,6 @@ pub async fn append(
     .bind(write.write_id)
     .bind(steps)
     .bind(answer)
-    .bind(Uuid::nil())
     .execute(tx)
     .await
     .map_err(db_err)?;
