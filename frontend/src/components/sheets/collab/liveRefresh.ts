@@ -10,7 +10,7 @@ export interface Shown {
   refresh_point_at: string | null;
 }
 
-export type RefreshPlan = "none" | "cells" | "reopen";
+export type RefreshPlan = "none" | "cells" | "reopen" | "refresh";
 
 /** Whether time `a` is after `b`; anything is after no time. */
 export function later(a: string | null, b: string | null): boolean {
@@ -33,11 +33,16 @@ export function planRefresh(event: LiveEvent, shown: Shown): RefreshPlan {
     case "rev": {
       const { rev, layout_rev, doc_rev } = event.data;
       if (rev <= shown.rev) return "none";
-      if (layout_rev > shown.layout_rev || doc_rev > shown.doc_rev) return "reopen";
+      if (layout_rev > shown.layout_rev || doc_rev > shown.doc_rev)
+        return "reopen";
       return shown.tabKind === "sheet" ? "cells" : "none";
     }
-    case "refresh":
-      return shown.tabKind === "data" && later(event.data.refresh_point_at, shown.refresh_point_at) ? "reopen" : "none";
+    case "refresh": {
+      if (!later(event.data.refresh_point_at, shown.refresh_point_at))
+        return "none";
+      if (shown.tabKind === "data") return "reopen";
+      return shown.tabKind === "sheet" ? "refresh" : "none";
+    }
     default:
       return "none";
   }
@@ -48,11 +53,16 @@ export function planRefresh(event: LiveEvent, shown: Shown): RefreshPlan {
  * one before it. `before` is the tab keys in order as the reader had them; `after` is the document now. Null: the open tab is
  * still there (or nothing is left), so nothing changes.
  */
-export function chooseActive(before: readonly string[], active: string, after: readonly string[]): string | null {
+export function chooseActive(
+  before: readonly string[],
+  active: string,
+  after: readonly string[],
+): string | null {
   if (after.includes(active) || after.length === 0) return null;
   const at = before.indexOf(active);
   if (at < 0) return after[0] ?? null;
   for (const key of before.slice(at + 1)) if (after.includes(key)) return key;
-  for (const key of [...before.slice(0, at)].reverse()) if (after.includes(key)) return key;
+  for (const key of [...before.slice(0, at)].reverse())
+    if (after.includes(key)) return key;
   return after[0] ?? null;
 }

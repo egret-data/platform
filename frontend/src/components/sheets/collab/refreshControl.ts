@@ -1,4 +1,4 @@
-export type RefreshKind = "cells" | "reopen";
+export type RefreshKind = "cells" | "reopen" | "refresh";
 
 export interface RefreshControlOptions {
   /** Makes the read; the control waits for it, so one runs at a time. */
@@ -47,7 +47,7 @@ export function createRefreshControl({ run, minMs, random = Math.random }: Refre
   return {
     request(kind) {
       if (disposed) return;
-      want = want === "reopen" || kind === "reopen" ? "reopen" : "cells";
+      want = want === "reopen" || kind === "reopen" ? "reopen" : want === "refresh" || kind === "refresh" ? "refresh" : "cells";
       void start();
     },
     dispose() {
