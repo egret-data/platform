@@ -1,6 +1,7 @@
 # Planning: one place for the work of a data team
 
-- Status: approved by the owner on 2026-12-29 with every default of section 14 (D1 to D5)
+- Status: **withdrawn by the owner on 2026-12-29 at 21:56. Do not build from this document.** Planning covers dbt and Airflow work only, as in
+  [Slice A10](2026-12-25-airflow-a10-planning-design.md); a module for all of Egret is too complex. It was approved earlier the same day.
 - Date: 2026-12-29
 - Changes: [Slice A10](2026-12-25-airflow-a10-planning-design.md). What this document does not mention stays as approved there.
 - Code read at: `4f8757ce6` (`origin/main`)
