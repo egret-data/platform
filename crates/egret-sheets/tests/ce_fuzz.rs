@@ -142,26 +142,32 @@ impl Model {
     fn new(g: &mut Rng) -> Self {
         let doc = WorkbookDoc {
             schema: 2,
-            tabs: vec![tab("s1", "Sheet1"), tab("s2", "Sheet 2")],
+            tabs: vec![
+                tab("s1", "Sheet1"),
+                tab("s2", "Sheet 2"),
+                tab("s6", "Chart 2"),
+            ],
             active_tab: "s1".into(),
         };
         let mut grids = BTreeMap::new();
         let mut objects = ObjectMap::new();
-        for key in ["s1", "s2"] {
+        for key in ["s1", "s2", "s6"] {
             let mut grid = Grid::default();
-            for r in 0..6u32 {
-                for c in 0..4u32 {
-                    if g.chance(2) {
-                        continue;
+            if key != "s6" {
+                for r in 0..6u32 {
+                    for c in 0..4u32 {
+                        if g.chance(2) {
+                            continue;
+                        }
+                        let tag = format!("{key}-{r}-{c}-{}", g.below(1000));
+                        grid.cells.insert(
+                            (r, c),
+                            GridCell {
+                                input: tag,
+                                style: Default::default(),
+                            },
+                        );
                     }
-                    let tag = format!("{key}-{r}-{c}-{}", g.below(1000));
-                    grid.cells.insert(
-                        (r, c),
-                        GridCell {
-                            input: tag,
-                            style: Default::default(),
-                        },
-                    );
                 }
             }
             grids.insert(key.to_string(), grid);
@@ -169,8 +175,20 @@ impl Model {
         }
         let chart = chart_object("c1", 8, 2, "s1", rng(0, 0, 1, 1));
         objects.get_mut("s1").expect("s1").push(chart);
+        let mut own_chart = chart_object("c2", 0, 0, "s1", rng(0, 0, 1, 1));
+        if let SheetObject::Chart {
+            fill_sheet, home, ..
+        } = &mut own_chart
+        {
+            *fill_sheet = true;
+            *home = Some(ChartHome {
+                tab: "s1".into(),
+                anchor: Anchor { r: 0, c: 0 },
+            });
+        }
+        objects.get_mut("s6").expect("s6").push(own_chart);
         let table = object_of(serde_json::json!({
-            "type": "table", "id": "t1", "name": "Table t1",
+            "type": "table", "id": "t1", "name": "Seed t1",
             "anchor": { "r": 10, "c": 0 }, "size": { "rows": 2, "cols": 2 },
             "source": { "type": "sql",
                 "database_id": "00000000-0000-0000-0000-000000000001",
@@ -214,12 +232,33 @@ impl Model {
             columns: Vec::new(),
             at: chrono::DateTime::<chrono::Utc>::from_timestamp(0, 0).expect("epoch"),
         });
+        let mut restores = BTreeMap::new();
+        restores.insert(
+            1,
+            vec![
+                DeletedTabRecord {
+                    tab: tab("s3", "Three"),
+                    index: 2,
+                    active: false,
+                },
+                DeletedTabRecord {
+                    tab: tab("s4", "Four"),
+                    index: 2,
+                    active: false,
+                },
+                DeletedTabRecord {
+                    tab: tab("s5", "Five"),
+                    index: 2,
+                    active: false,
+                },
+            ],
+        );
         Self {
             grids,
             objects,
             doc,
             comments: BTreeMap::new(),
-            restores: BTreeMap::new(),
+            restores,
         }
     }
 
@@ -593,6 +632,7 @@ struct CellTag {
     comment_dead: bool,
     moved_by_cut: bool,
     merge_hidden: bool,
+    has_text: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -626,6 +666,7 @@ struct TagState {
     toggled_objects: BTreeMap<String, bool>,
     toggled_keys: BTreeMap<(String, String), bool>,
     added_objects: BTreeMap<String, String>,
+    object_locs: BTreeMap<String, (String, bool)>,
     own_objects: BTreeMap<String, bool>,
     rule_lens: BTreeMap<(String, Option<String>), u32>,
     rule_events: RuleEvents,
@@ -658,6 +699,11 @@ impl TagState {
             );
             for r in 0..BASE_ROWS {
                 for c in 0..BASE_COLS {
+                    let has_text = model
+                        .grids
+                        .get(&t.key)
+                        .and_then(|g| g.cells.get(&(r, c)))
+                        .is_some_and(|c| !c.input.is_empty());
                     cells.insert(
                         (t.key.clone(), r, c),
                         CellTag {
@@ -670,6 +716,7 @@ impl TagState {
                             comment_dead: false,
                             moved_by_cut: false,
                             merge_hidden: false,
+                            has_text,
                         },
                     );
                 }
@@ -689,6 +736,7 @@ impl TagState {
             toggled_objects: BTreeMap::new(),
             toggled_keys: BTreeMap::new(),
             added_objects: BTreeMap::new(),
+            object_locs: BTreeMap::new(),
             own_objects: BTreeMap::new(),
             rule_lens: BTreeMap::new(),
             rule_events: BTreeMap::new(),
@@ -869,6 +917,7 @@ impl TagState {
                     if let Some(p) = &tag.place {
                         if in_ranges(p) {
                             tag.text_new = !*cleared;
+                            tag.has_text = !*cleared;
                         }
                     }
                 }
@@ -880,6 +929,7 @@ impl TagState {
                         if let Some(p) = &tag.place {
                             if in_ranges(p) {
                                 tag.text_new = true;
+                                tag.has_text = true;
                             }
                         }
                     }
@@ -910,6 +960,7 @@ impl TagState {
                                             comment_dead: false,
                                             moved_by_cut: false,
                                             merge_hidden: false,
+                                            has_text: true,
                                         },
                                     );
                                 }
@@ -955,6 +1006,8 @@ impl TagState {
                 ..
             } => {
                 self.object_steps.insert(id.clone());
+                self.object_locs
+                    .insert(id.clone(), (tab.clone(), *action != ObjectAction::Deleted));
                 self.touched.insert(tab.clone(), true);
                 match action {
                     ObjectAction::Deleted => {
@@ -1071,6 +1124,28 @@ impl TagState {
             }
             Step::Renamed { .. } => {}
             Step::Reset => {}
+        }
+    }
+}
+
+impl TagState {
+    fn apply_pending_move(&mut self, from: &str, src: CellRange, to: &str, dst: CellAddr) {
+        for tag in self.cells.values_mut().chain(self.extra_cells.values_mut()) {
+            if let Some(p) = &tag.place {
+                let source = p.tab == from
+                    && p.r >= src.r0
+                    && p.r <= src.r1
+                    && p.c >= src.c0
+                    && p.c <= src.c1;
+                if source {
+                    let mut np = p.clone();
+                    np.tab = to.to_string();
+                    np.r = dst.r + (p.r - src.r0);
+                    np.c = dst.c + (p.c - src.c0);
+                    tag.place = Some(np);
+                    tag.moved_by_cut = true;
+                }
+            }
         }
     }
 }
@@ -1240,282 +1315,6 @@ impl Oracle {
         }
     }
 
-    fn map_view_cell(&self, tab: &str, r: u32, c: u32) -> Option<(String, u32, u32)> {
-        let vt = self.view_tab(tab)?;
-        let rid = *vt.rows.get(r as usize)?;
-        let cid = *vt.cols.get(c as usize)?;
-        self.map_ids(tab, rid, cid)
-    }
-
-    fn line_pos(&self, tab: &str, axis: Axis, id: LineId) -> Option<u32> {
-        let tt = self.work_tab(tab)?;
-        match axis {
-            Axis::Rows => tt.rows.pos_line(id),
-            Axis::Cols => tt.cols.pos_line(id),
-        }
-    }
-
-    fn line_gap_or_pos(&self, tab: &str, axis: Axis, r: u32) -> Option<u32> {
-        let vt = self.view_tab(tab)?;
-        let id = *match axis {
-            Axis::Rows => vt.rows.get(r as usize)?,
-            Axis::Cols => vt.cols.get(r as usize)?,
-        };
-        match id {
-            LineId::Fresh(_) => self.line_pos(tab, axis, id),
-            LineId::Base(line) => {
-                let tt = self.work_tab(tab)?;
-                if let Some(p) = self.line_pos(tab, axis, id) {
-                    Some(p)
-                } else {
-                    Some(match axis {
-                        Axis::Rows => tt.rows.gap(line),
-                        Axis::Cols => tt.cols.gap(line),
-                    })
-                }
-            }
-        }
-    }
-
-    fn hidden_in_merges(&self, tab: &str, r: u32, c: u32) -> bool {
-        self.work_merges
-            .get(tab)
-            .is_some_and(|ms| merges::hidden_owner(ms, r, c).is_some())
-    }
-
-    fn map_rect_follow(
-        &self,
-        tab: &str,
-        range: CellRange,
-    ) -> Result<Option<(String, CellRange)>, ()> {
-        let vt = self.view_tab(tab).ok_or(())?;
-        let tt = self.work_tab(tab).ok_or(())?;
-        let mut row_positions: Vec<u32> = Vec::new();
-        for r in range.r0..=range.r1 {
-            let Some(id) = vt.rows.get(r as usize) else {
-                return Ok(None);
-            };
-            if let Some(p) = tt.rows.pos_line(*id) {
-                row_positions.push(p);
-            }
-        }
-        let mut col_positions: Vec<u32> = Vec::new();
-        for c in range.c0..=range.c1 {
-            let Some(id) = vt.cols.get(c as usize) else {
-                return Ok(None);
-            };
-            if let Some(p) = tt.cols.pos_line(*id) {
-                col_positions.push(p);
-            }
-        }
-        if row_positions.is_empty() || col_positions.is_empty() {
-            return Ok(None);
-        }
-        let line_rect = CellRange {
-            r0: *row_positions.iter().min().unwrap(),
-            r1: *row_positions.iter().max().unwrap(),
-            c0: *col_positions.iter().min().unwrap(),
-            c1: *col_positions.iter().max().unwrap(),
-        };
-        let mut placed: Vec<(String, u32, u32, u32, u32)> = Vec::new();
-        let mut holes = false;
-        for r in range.r0..=range.r1 {
-            for c in range.c0..=range.c1 {
-                let Some((t, nr, nc)) = self.map_view_cell(tab, r, c) else {
-                    holes = true;
-                    continue;
-                };
-                let Some(rp) = self.line_gap_or_pos(tab, Axis::Rows, r) else {
-                    holes = true;
-                    continue;
-                };
-                let Some(cp) = self.line_gap_or_pos(tab, Axis::Cols, c) else {
-                    holes = true;
-                    continue;
-                };
-                placed.push((t, nr, nc, rp, cp));
-            }
-        }
-        if placed.is_empty() {
-            return Ok(None);
-        }
-        let dest_tab = placed[0].0.clone();
-        let (br, bc) = (placed[0].3, placed[0].4);
-        let dr = i64::from(placed[0].1) - i64::from(br);
-        let dc = i64::from(placed[0].2) - i64::from(bc);
-        let all_same = placed.iter().all(|(t, nr, nc, rp, cp)| {
-            *t == dest_tab
-                && i64::from(*nr) == i64::from(*rp) + dr
-                && i64::from(*nc) == i64::from(*cp) + dc
-        });
-        if all_same {
-            let dest = CellRange {
-                r0: (i64::from(line_rect.r0) + dr).max(0) as u32,
-                c0: (i64::from(line_rect.c0) + dc).max(0) as u32,
-                r1: (i64::from(line_rect.r1) + dr).max(0) as u32,
-                c1: (i64::from(line_rect.c1) + dc).max(0) as u32,
-            };
-            return Ok(Some((dest_tab, dest)));
-        }
-        let any_moved = placed
-            .iter()
-            .any(|(t, nr, nc, rp, cp)| *t != tab || *nr != *rp || *nc != *cp);
-        if any_moved {
-            return Err(());
-        }
-        let unique: BTreeSet<(String, u32, u32)> = placed
-            .iter()
-            .map(|(t, r, c, _, _)| (t.clone(), *r, *c))
-            .collect();
-        let first_tab = placed[0].0.clone();
-        let rs: Vec<u32> = unique
-            .iter()
-            .filter(|(t, _, _)| *t == first_tab)
-            .map(|(_, r, _)| *r)
-            .collect();
-        let cs: Vec<u32> = unique
-            .iter()
-            .filter(|(t, _, _)| *t == first_tab)
-            .map(|(_, _, c)| *c)
-            .collect();
-        if !rs.is_empty() && !cs.is_empty() {
-            let rect = CellRange {
-                r0: *rs.iter().min().unwrap(),
-                r1: *rs.iter().max().unwrap(),
-                c0: *cs.iter().min().unwrap(),
-                c1: *cs.iter().max().unwrap(),
-            };
-            let area = (rect.r1 - rect.r0 + 1) as u64 * (rect.c1 - rect.c0 + 1) as u64;
-            if unique.len() as u64 == area {
-                return Ok(Some((first_tab, rect)));
-            }
-        }
-        if holes {
-            return Ok(Some((tab.to_string(), line_rect)));
-        }
-        Err(())
-    }
-
-    fn mark_move_text(&mut self, st: &str, src: CellRange, dt: &str, dst: CellRange) {
-        let in_src = |p: &CellPlace| {
-            p.tab == st && p.r >= src.r0 && p.r <= src.r1 && p.c >= src.c0 && p.c <= src.c1
-        };
-        let mut moved: BTreeSet<(u32, u32)> = BTreeSet::new();
-        for tag in self.tags.cells.values_mut() {
-            if let Some(p) = &tag.place {
-                if in_src(p) && tag.text_new {
-                    moved.insert((p.r - src.r0, p.c - src.c0));
-                    tag.text_new = false;
-                }
-            }
-        }
-        let mut gone_extras = Vec::new();
-        for (id, tag) in &self.tags.extra_cells {
-            if let Some(p) = &tag.place {
-                if in_src(p) {
-                    if tag.text_new {
-                        moved.insert((p.r - src.r0, p.c - src.c0));
-                    }
-                    gone_extras.push(*id);
-                }
-            }
-        }
-        for id in gone_extras {
-            self.tags.extra_cells.remove(&id);
-        }
-        let in_dst = |p: &CellPlace| {
-            p.tab == dt && p.r >= dst.r0 && p.r <= dst.r1 && p.c >= dst.c0 && p.c <= dst.c1
-        };
-        for tag in self.tags.cells.values_mut() {
-            if tag.place.as_ref().is_some_and(in_dst) {
-                tag.text_new = false;
-            }
-        }
-        let gone_extras: Vec<u64> = self
-            .tags
-            .extra_cells
-            .iter()
-            .filter(|(_, tag)| tag.place.as_ref().is_some_and(in_dst))
-            .map(|(id, _)| *id)
-            .collect();
-        for id in gone_extras {
-            self.tags.extra_cells.remove(&id);
-        }
-        for (dr, dc) in moved {
-            let (r, c) = (dst.r0 + dr, dst.c0 + dc);
-            let mut found = false;
-            for tag in self
-                .tags
-                .cells
-                .values_mut()
-                .chain(self.tags.extra_cells.values_mut())
-            {
-                if tag
-                    .place
-                    .as_ref()
-                    .is_some_and(|p| p.tab == dt && p.r == r && p.c == c)
-                {
-                    tag.text_new = true;
-                    found = true;
-                }
-            }
-            if !found {
-                self.tags.next_extra += 1;
-                let id = self.tags.next_extra;
-                self.tags.extra_cells.insert(
-                    id,
-                    CellTag {
-                        place: Some(CellPlace {
-                            tab: dt.to_string(),
-                            r,
-                            c,
-                        }),
-                        text_new: true,
-                        comment_dead: false,
-                        moved_by_cut: false,
-                        merge_hidden: false,
-                    },
-                );
-            }
-        }
-    }
-
-    fn line_only_rect(&self, tab: &str, range: CellRange) -> Option<(String, CellRange)> {
-        let vt = self.view_tab(tab)?;
-        let tt = self.work_tab(tab)?;
-        let mut rows = Vec::new();
-        for r in range.r0..=range.r1 {
-            if let Some(id) = vt.rows.get(r as usize) {
-                if let Some(p) = tt.rows.pos_line(*id) {
-                    rows.push(p);
-                }
-            }
-        }
-        let mut cols = Vec::new();
-        for c in range.c0..=range.c1 {
-            if let Some(id) = vt.cols.get(c as usize) {
-                if let Some(p) = tt.cols.pos_line(*id) {
-                    cols.push(p);
-                }
-            }
-        }
-        if rows.is_empty() || cols.is_empty() {
-            return None;
-        }
-        Some((
-            tab.to_string(),
-            CellRange {
-                r0: *rows.iter().min().unwrap(),
-                r1: *rows.iter().max().unwrap(),
-                c0: *cols.iter().min().unwrap(),
-                c1: *cols.iter().max().unwrap(),
-            },
-        ))
-    }
-
-    /// A paste range (`copy`/`fill`/`move` src or dst): every base cell stays together in one
-    /// rectangle of the same size; an inserted or deleted line inside refuses, a whole block move
-    /// follows.
     fn map_paste_rect(&self, tab: &str, range: CellRange) -> Result<(String, CellRange), ()> {
         let vt = self.view_tab(tab).ok_or(())?;
         let h = range.r1 - range.r0 + 1;
@@ -1575,6 +1374,170 @@ impl Oracle {
         ))
     }
 
+    fn map_write_cell(
+        &self,
+        tab: &str,
+        r: u32,
+        c: u32,
+        has_input: bool,
+    ) -> Option<(String, u32, u32)> {
+        let mut t = tab.to_string();
+        let mut rr = r;
+        let mut cc = c;
+        let later_unmerged = |i: usize, j: usize, mt: &str, area: &CellRange| -> bool {
+            for (ei, entry) in self.carried_log.iter().enumerate().skip(i) {
+                for (sj, step) in entry.steps.iter().enumerate() {
+                    if ei == i && sj <= j {
+                        continue;
+                    }
+                    if let Step::Unmerged { tab: ut, ranges } = step {
+                        if ut == mt && ranges.iter().any(|r| intersects(r, area)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        };
+        for (i, entry) in self.carried_log.iter().enumerate() {
+            for (j, step) in entry.steps.iter().enumerate() {
+                match step {
+                    Step::Insert {
+                        tab: st,
+                        axis,
+                        at,
+                        count,
+                    } if *st == t => {
+                        let (line, max) = match axis_of(*axis) {
+                            Axis::Rows => (&mut rr, MAX_ROWS),
+                            Axis::Cols => (&mut cc, MAX_COLS),
+                        };
+                        if *line >= *at {
+                            *line = line.saturating_add(*count);
+                            if *line >= max {
+                                return None;
+                            }
+                        }
+                    }
+                    Step::Delete {
+                        tab: st,
+                        axis,
+                        at,
+                        count,
+                    } if *st == t => {
+                        let line = match axis_of(*axis) {
+                            Axis::Rows => &mut rr,
+                            Axis::Cols => &mut cc,
+                        };
+                        if *line >= *at && *line < *at + *count {
+                            return None;
+                        }
+                        if *line >= *at + *count {
+                            *line -= *count;
+                        }
+                    }
+                    Step::Move { from, src, to, dst } => {
+                        if t == *from
+                            && rr >= src.r0
+                            && rr <= src.r1
+                            && cc >= src.c0
+                            && cc <= src.c1
+                        {
+                            rr = dst.r + (rr - src.r0);
+                            cc = dst.c + (cc - src.c0);
+                            t = to.clone();
+                        }
+                    }
+                    Step::Merged { tab: mt, added, .. } => {
+                        if has_input && t == *mt {
+                            for area in added {
+                                let hidden = (area.r1 > area.r0
+                                    && rr > area.r0
+                                    && rr <= area.r1
+                                    && cc >= area.c0
+                                    && cc <= area.c1)
+                                    || (area.c1 > area.c0
+                                        && rr == area.r0
+                                        && cc > area.c0
+                                        && cc <= area.c1);
+                                if hidden && !later_unmerged(i, j, mt, area) {
+                                    return None;
+                                }
+                            }
+                        }
+                    }
+                    Step::Tab {
+                        deleted,
+                        chart_back,
+                        ..
+                    } => {
+                        let gone: Vec<String> = deleted
+                            .iter()
+                            .map(|d| d.tab.key.clone())
+                            .chain(chart_back.iter().map(|c| c.from_tab.clone()))
+                            .collect();
+                        if gone.iter().any(|k| k == &t) {
+                            return None;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some((t, rr, cc))
+    }
+
+    fn map_view_cell(&self, tab: &str, r: u32, c: u32) -> Option<(String, u32, u32)> {
+        let vt = self.view_tab(tab)?;
+        let rid = *vt.rows.get(r as usize)?;
+        let cid = *vt.cols.get(c as usize)?;
+        self.map_ids(tab, rid, cid)
+    }
+
+    fn line_pos(&self, tab: &str, axis: Axis, id: LineId) -> Option<u32> {
+        let tt = self.work_tab(tab)?;
+        match axis {
+            Axis::Rows => tt.rows.pos_line(id),
+            Axis::Cols => tt.cols.pos_line(id),
+        }
+    }
+
+    fn line_only_rect(&self, tab: &str, range: CellRange) -> Option<(String, CellRange)> {
+        let vt = self.view_tab(tab)?;
+        let tt = self.work_tab(tab)?;
+        let mut rows = Vec::new();
+        for r in range.r0..=range.r1 {
+            if let Some(id) = vt.rows.get(r as usize) {
+                if let Some(p) = tt.rows.pos_line(*id) {
+                    rows.push(p);
+                }
+            }
+        }
+        let mut cols = Vec::new();
+        for c in range.c0..=range.c1 {
+            if let Some(id) = vt.cols.get(c as usize) {
+                if let Some(p) = tt.cols.pos_line(*id) {
+                    cols.push(p);
+                }
+            }
+        }
+        if rows.is_empty() || cols.is_empty() {
+            return None;
+        }
+        Some((
+            tab.to_string(),
+            CellRange {
+                r0: *rows.iter().min().unwrap(),
+                r1: *rows.iter().max().unwrap(),
+                c0: *cols.iter().min().unwrap(),
+                c1: *cols.iter().max().unwrap(),
+            },
+        ))
+    }
+
+    /// A paste range (`copy`/`fill`/`move` src or dst): every base cell stays together in one
+    /// rectangle of the same size; an inserted or deleted line inside refuses, a whole block move
+    /// follows.
     fn shifted_merges(&mut self, tab: &str, axis: Axis, at: u32, count: u32, insert: bool) {
         for maps in [&mut self.work_merges, &mut self.batch_merges] {
             if let Some(list) = maps.get_mut(tab) {
@@ -1772,35 +1735,6 @@ impl Oracle {
         self.tags.is_deleted_tab(tab) || !self.tags.live_tab(tab)
     }
 
-    fn rule_position(&self, tab: &str, object: &Option<String>, mut pos: u32) -> u32 {
-        if let Some(events) = self
-            .tags
-            .rule_events
-            .get(&(tab.to_string(), object.clone()))
-        {
-            for (action, at) in events {
-                match action {
-                    RuleAction::Inserted if *at <= pos => pos = pos.saturating_add(1),
-                    RuleAction::Deleted if *at < pos => pos = pos.saturating_sub(1),
-                    _ => {}
-                }
-            }
-        }
-        pos
-    }
-
-    fn dead_rule_target(&self, tab: &str, object: &Option<String>) -> bool {
-        if let Some(obj) = object {
-            if self.tags.deleted_objects.get(obj).copied().unwrap_or(false) {
-                return true;
-            }
-            if let Some(t) = self.object_tab(obj) {
-                return self.dead_tab_or_dropped(&t);
-            }
-        }
-        self.dead_tab_or_dropped(tab)
-    }
-
     fn apply_op(&mut self, op: &CellOp, index: usize) -> Result<(), Refusal> {
         let _ = index;
         match op {
@@ -1809,18 +1743,13 @@ impl Oracle {
                 if self.dead_tab_or_dropped(&tab) {
                     return Ok(());
                 }
-                if let Some((t, nr, nc)) = self.map_view_cell(&tab, *r, *c) {
-                    if !(!input.is_empty()
-                        && (self.hidden_in_merges(&t, nr, nc)
-                            || self.cell_merge_hidden(&tab, *r, *c)))
-                    {
-                        self.ops.push(CellOp::Set {
-                            tab: Some(t),
-                            r: nr,
-                            c: nc,
-                            input: input.clone(),
-                        });
-                    }
+                if let Some((t, nr, nc)) = self.map_write_cell(&tab, *r, *c, !input.is_empty()) {
+                    self.ops.push(CellOp::Set {
+                        tab: Some(t),
+                        r: nr,
+                        c: nc,
+                        input: input.clone(),
+                    });
                 }
                 Ok(())
             }
@@ -1835,21 +1764,18 @@ impl Oracle {
                 for (dr, row) in inputs.iter().enumerate() {
                     for (dc, input) in row.iter().enumerate() {
                         let (br, bc) = (*r + dr as u32, *c + dc as u32);
-                        if let Some((t, nr, nc)) = self.map_view_cell(&tab, br, bc) {
-                            if !(!input.is_empty()
-                                && (self.hidden_in_merges(&t, nr, nc)
-                                    || self.cell_merge_hidden(&tab, br, bc)))
-                            {
-                                writes.push((
-                                    self.cell_moved_by_cut(&tab, br, bc),
-                                    CellOp::Set {
-                                        tab: Some(t),
-                                        r: nr,
-                                        c: nc,
-                                        input: input.clone(),
-                                    },
-                                ));
-                            }
+                        if let Some((t, nr, nc)) =
+                            self.map_write_cell(&tab, br, bc, !input.is_empty())
+                        {
+                            writes.push((
+                                self.cell_moved_by_cut(&tab, br, bc),
+                                CellOp::Set {
+                                    tab: Some(t),
+                                    r: nr,
+                                    c: nc,
+                                    input: input.clone(),
+                                },
+                            ));
                         }
                     }
                 }
@@ -1865,17 +1791,14 @@ impl Oracle {
                 let mut writes = Vec::new();
                 for r in range.r0..=range.r1 {
                     for c in range.c0..=range.c1 {
-                        if let Some((t, nr, nc)) = self.map_view_cell(&tab, r, c) {
-                            let committed_hidden = self.hidden_in_merges(&t, nr, nc);
+                        if let Some((t, nr, nc)) =
+                            self.map_write_cell(&tab, r, c, !input.is_empty())
+                        {
                             let batch_hidden = self
                                 .batch_merges
                                 .get(&t)
                                 .is_some_and(|ms| merges::hidden_owner(ms, nr, nc).is_some());
-                            if !(!input.is_empty()
-                                && (committed_hidden
-                                    || batch_hidden
-                                    || self.cell_merge_hidden(&tab, r, c)))
-                            {
+                            if !(!input.is_empty() && batch_hidden) {
                                 writes.push((
                                     self.cell_moved_by_cut(&tab, r, c),
                                     CellOp::Set {
@@ -1900,7 +1823,7 @@ impl Oracle {
                 }
                 for r in range.r0..=range.r1 {
                     for c in range.c0..=range.c1 {
-                        if let Some((t, nr, nc)) = self.map_view_cell(&tab, r, c) {
+                        if let Some((t, nr, nc)) = self.map_write_cell(&tab, r, c, false) {
                             self.ops.push(CellOp::Clear {
                                 tab: Some(t),
                                 range: rng(nr, nc, nr, nc),
@@ -1918,7 +1841,7 @@ impl Oracle {
                 }
                 for r in range.r0..=range.r1 {
                     for c in range.c0..=range.c1 {
-                        if let Some((t, nr, nc)) = self.map_view_cell(&tab, r, c) {
+                        if let Some((t, nr, nc)) = self.map_write_cell(&tab, r, c, false) {
                             self.ops.push(CellOp::Format {
                                 tab: Some(t),
                                 range: rng(nr, nc, nr, nc),
@@ -1939,85 +1862,152 @@ impl Oracle {
                 if self.dead_tab_or_dropped(&tab) {
                     return Ok(());
                 }
-                let Some(vt) = self.view_tab(&tab).cloned() else {
-                    return Ok(());
-                };
-                let Some(tt) = self.work_tab(&tab).cloned() else {
-                    return Ok(());
-                };
-                let mut row_positions = Vec::new();
-                for r in range.r0..=range.r1 {
-                    if let Some(id) = vt.rows.get(r as usize) {
-                        if let Some(p) = tt.rows.pos_line(*id) {
-                            row_positions.push(p);
+                let mut pieces: Vec<(String, CellRange)> = vec![(tab, *range)];
+                let on_line = |range: &mut CellRange,
+                               t: &str,
+                               st: &str,
+                               axis: LineAxis,
+                               at: u32,
+                               count: u32,
+                               insert: bool|
+                 -> bool {
+                    if t != st {
+                        return true;
+                    }
+                    let (l0, l1, max) = match axis_of(axis) {
+                        Axis::Rows => (range.r0, range.r1, MAX_ROWS),
+                        Axis::Cols => (range.c0, range.c1, MAX_COLS),
+                    };
+                    if insert {
+                        let n0 = if l0 >= at {
+                            l0.saturating_add(count)
+                        } else {
+                            l0
+                        };
+                        let n1 = if l1 >= at {
+                            l1.saturating_add(count)
+                        } else {
+                            l1
+                        };
+                        if n0 >= max || n1 >= max {
+                            return false;
+                        }
+                        match axis_of(axis) {
+                            Axis::Rows => {
+                                range.r0 = n0;
+                                range.r1 = n1;
+                            }
+                            Axis::Cols => {
+                                range.c0 = n0;
+                                range.c1 = n1;
+                            }
+                        }
+                    } else {
+                        let end = at + count;
+                        if l0 >= at && l1 < end {
+                            return false;
+                        }
+                        let n0 = if l0 < at {
+                            l0
+                        } else if l0 < end {
+                            at
+                        } else {
+                            l0 - count
+                        };
+                        let n1 = if l1 < at {
+                            l1
+                        } else if l1 < end {
+                            at.saturating_sub(1)
+                        } else {
+                            l1 - count
+                        };
+                        match axis_of(axis) {
+                            Axis::Rows => {
+                                range.r0 = n0;
+                                range.r1 = n1;
+                            }
+                            Axis::Cols => {
+                                range.c0 = n0;
+                                range.c1 = n1;
+                            }
                         }
                     }
-                }
-                let mut col_positions = Vec::new();
-                for c in range.c0..=range.c1 {
-                    if let Some(id) = vt.cols.get(c as usize) {
-                        if let Some(p) = tt.cols.pos_line(*id) {
-                            col_positions.push(p);
-                        }
-                    }
-                }
-                if row_positions.is_empty() || col_positions.is_empty() {
-                    return Ok(());
-                }
-                let mut pieces = vec![CellRange {
-                    r0: *row_positions.iter().min().unwrap(),
-                    r1: *row_positions.iter().max().unwrap(),
-                    c0: *col_positions.iter().min().unwrap(),
-                    c1: *col_positions.iter().max().unwrap(),
-                }];
-                let mut moved_cells: Vec<(String, u32, u32)> = Vec::new();
-                for r in range.r0..=range.r1 {
-                    for c in range.c0..=range.c1 {
-                        let Some(rid) = vt.rows.get(r as usize).copied() else {
-                            continue;
-                        };
-                        let Some(cid) = vt.cols.get(c as usize).copied() else {
-                            continue;
-                        };
-                        let Some(er) = tt.rows.pos_line(rid) else {
-                            continue;
-                        };
-                        let Some(ec) = tt.cols.pos_line(cid) else {
-                            continue;
-                        };
-                        let Some((t, ar, ac)) = self.map_view_cell(&tab, r, c) else {
-                            continue;
-                        };
-                        if t != tab || ar != er || ac != ec {
-                            if t == tab {
+                    true
+                };
+                for entry in &self.carried_log {
+                    for step in &entry.steps {
+                        match step {
+                            Step::Insert {
+                                tab: st,
+                                axis,
+                                at,
+                                count,
+                            } => {
+                                pieces.retain_mut(|(t, r)| {
+                                    on_line(r, t, st, *axis, *at, *count, true)
+                                });
+                            }
+                            Step::Delete {
+                                tab: st,
+                                axis,
+                                at,
+                                count,
+                            } => {
+                                pieces.retain_mut(|(t, r)| {
+                                    on_line(r, t, st, *axis, *at, *count, false)
+                                });
+                            }
+                            Step::Move { from, src, to, dst } => {
                                 let mut next = Vec::new();
-                                for p in pieces {
-                                    next.extend(rect_minus_cell(p, er, ec));
+                                let mut moved = Vec::new();
+                                for (t, r) in pieces {
+                                    if t == *from {
+                                        if let Some(i) = intersect_range(&r, src) {
+                                            for stay in subtract_range(&r, &i) {
+                                                next.push((t.clone(), stay));
+                                            }
+                                            let dr = i64::from(dst.r) - i64::from(src.r0);
+                                            let dc = i64::from(dst.c) - i64::from(src.c0);
+                                            let mapped = CellRange {
+                                                r0: (i64::from(i.r0) + dr) as u32,
+                                                c0: (i64::from(i.c0) + dc) as u32,
+                                                r1: (i64::from(i.r1) + dr) as u32,
+                                                c1: (i64::from(i.c1) + dc) as u32,
+                                            };
+                                            moved.push((to.clone(), mapped));
+                                        } else {
+                                            next.push((t, r));
+                                        }
+                                    } else {
+                                        next.push((t, r));
+                                    }
                                 }
+                                next.extend(moved);
                                 pieces = next;
                             }
-                            moved_cells.push((t, ar, ac));
+                            Step::Tab {
+                                deleted,
+                                chart_back,
+                                ..
+                            } => {
+                                let gone: Vec<String> = deleted
+                                    .iter()
+                                    .map(|d| d.tab.key.clone())
+                                    .chain(chart_back.iter().map(|c| c.from_tab.clone()))
+                                    .collect();
+                                pieces.retain(|(t, _)| !gone.iter().any(|k| k == t));
+                            }
+                            _ => {}
                         }
                     }
                 }
-                for p in pieces {
+                for (t, range) in pieces {
                     self.ops.push(CellOp::Borders {
-                        tab: Some(tab.clone()),
-                        range: p,
+                        tab: Some(t),
+                        range,
                         preset: *preset,
                         side: side.clone(),
                     });
-                }
-                let mut seen = BTreeSet::new();
-                for (t, r, c) in moved_cells {
-                    if seen.insert((t.clone(), r, c)) {
-                        self.ops.push(CellOp::Borders {
-                            tab: Some(t),
-                            range: rng(r, c, r, c),
-                            preset: *preset,
-                            side: side.clone(),
-                        });
-                    }
                 }
                 Ok(())
             }
@@ -2146,40 +2136,10 @@ impl Oracle {
                 });
                 Ok(())
             }
-            CellOp::Move { tab, src, dst } => {
-                let tab = tab.clone().unwrap_or_else(|| "s1".into());
-                if self.dead_tab_or_dropped(&src.tab) {
-                    return Err(Refusal::Op(None));
+            CellOp::Move { .. } => {
+                if let Some(op) = self.paste_through_log(op)? {
+                    self.ops.push(op);
                 }
-                let line_src = self
-                    .line_only_rect(&src.tab, src.range)
-                    .map(|(_, range)| range)
-                    .unwrap_or(src.range);
-                if self
-                    .tags
-                    .moves
-                    .iter()
-                    .any(|(from, range, _, _)| from == &src.tab && *range == line_src)
-                {
-                    return Err(Refusal::Op(None));
-                }
-                let Ok((st, srange)) = self.map_paste_rect(&src.tab, src.range) else {
-                    return Err(Refusal::Op(None));
-                };
-                let Some((dt, nr, nc)) = self.map_view_cell(&tab, dst.r, dst.c) else {
-                    return Err(Refusal::Op(None));
-                };
-                if self.dead_tab_or_dropped(&tab) {
-                    return Ok(());
-                }
-                self.ops.push(CellOp::Move {
-                    tab: Some(dt.clone()),
-                    src: CellSource {
-                        tab: st.clone(),
-                        range: srange,
-                    },
-                    dst: CellAddr { r: nr, c: nc },
-                });
                 Ok(())
             }
             CellOp::Resize { tab, rows, cols } => {
@@ -2269,11 +2229,11 @@ impl Oracle {
                         };
                     }
                 }
-                let (new_tab, new_range) = match self.map_rect_follow(&tab, base_range) {
-                    Ok(Some(v)) => v,
-                    Ok(None) => return Ok(()),
-                    Err(()) => return Err(Refusal::Op(None)),
-                };
+                let (new_tab, new_range) =
+                    match self.merge_range_through_log(&tab, base_range, true)? {
+                        Some(v) => v,
+                        None => return Ok(()),
+                    };
                 let areas = merges::areas(&new_range, *mode);
                 if areas.is_empty() {
                     return Ok(());
@@ -2308,18 +2268,15 @@ impl Oracle {
                     }
                 }
                 let mut probe = self.tags.clone();
-                for p in &self.pending_ops {
-                    if let CellOp::Move {
-                        tab: mt, src, dst, ..
-                    } = p
-                    {
-                        let mt = mt.clone().unwrap_or_else(|| "s1".into());
-                        probe.apply_step(&Step::Move {
-                            from: src.tab.clone(),
-                            src: src.range,
-                            to: mt,
-                            dst: *dst,
-                        });
+                if !self.log.is_empty() {
+                    for p in &self.ops {
+                        if let CellOp::Move {
+                            tab: mt, src, dst, ..
+                        } = p
+                        {
+                            let mt = mt.clone().unwrap_or_else(|| "s1".into());
+                            probe.apply_pending_move(&src.tab, src.range, &mt, *dst);
+                        }
                     }
                 }
                 let text_hidden =
@@ -2352,14 +2309,11 @@ impl Oracle {
                 if self.dead_tab_or_dropped(&tab) {
                     return Ok(());
                 }
-                let (new_tab, new_range) = match self.map_rect_follow(&tab, *range) {
-                    Ok(Some(v)) => v,
-                    Ok(None) => return Ok(()),
-                    Err(()) => match self.line_only_rect(&tab, *range) {
+                let (new_tab, new_range) =
+                    match self.merge_range_through_log(&tab, *range, false)? {
                         Some(v) => v,
                         None => return Ok(()),
-                    },
-                };
+                    };
                 self.ops.push(CellOp::Unmerge {
                     tab: Some(new_tab.clone()),
                     range: new_range,
@@ -2716,7 +2670,7 @@ impl Oracle {
                 Ok(())
             }
             CellOp::ExtractUpdate { id, .. } => {
-                if self.tags.is_deleted_tab("s1") {
+                if self.tab_gone_now("s1") {
                     return Ok(());
                 }
                 if self
@@ -2725,6 +2679,15 @@ impl Oracle {
                     .get("t1")
                     .copied()
                     .unwrap_or(false)
+                {
+                    return Err(Refusal::ExtractSourceGone);
+                }
+                if !self.tags.links.contains_key(id)
+                    && self
+                        .tags
+                        .object_locs
+                        .values()
+                        .any(|(t, alive)| t == "s1" && !alive)
                 {
                     return Err(Refusal::ExtractSourceGone);
                 }
@@ -2753,8 +2716,94 @@ impl Oracle {
                 }
                 Ok(())
             }
-            CellOp::ExtractRelink { .. } => {
-                self.ops.push(op.clone());
+            CellOp::ExtractRelink { tab, seal, step } => {
+                let Some(inner) = step else {
+                    self.ops.push(op.clone());
+                    return Ok(());
+                };
+                let mut cur_tab = tab.clone().unwrap_or_default();
+                let mut link = inner.link.clone();
+                let cells = inner.cells.clone();
+                let mut dropped = false;
+                for entry in &self.carried_log {
+                    for st in &entry.steps {
+                        match st {
+                            Step::Tab {
+                                deleted,
+                                chart_back,
+                                ..
+                            } => {
+                                let gone: Vec<String> = deleted
+                                    .iter()
+                                    .map(|d| d.tab.key.clone())
+                                    .chain(chart_back.iter().map(|c| c.from_tab.clone()))
+                                    .collect();
+                                if gone.iter().any(|k| k == &cur_tab) {
+                                    dropped = true;
+                                }
+                            }
+                            Step::Insert {
+                                tab: st_tab,
+                                axis,
+                                at,
+                                count,
+                            } if st_tab == &cur_tab => {
+                                if let Some(next) = egret_sheets::extract::links::follow_lines(
+                                    &link,
+                                    axis_of(*axis),
+                                    *at,
+                                    *count,
+                                    true,
+                                ) {
+                                    link = next;
+                                } else {
+                                    dropped = true;
+                                }
+                            }
+                            Step::Delete {
+                                tab: st_tab,
+                                axis,
+                                at,
+                                count,
+                            } if st_tab == &cur_tab => {
+                                if let Some(next) = egret_sheets::extract::links::follow_lines(
+                                    &link,
+                                    axis_of(*axis),
+                                    *at,
+                                    *count,
+                                    false,
+                                ) {
+                                    link = next;
+                                } else {
+                                    dropped = true;
+                                }
+                            }
+                            Step::Move { from, src, to, dst } => {
+                                let (next_tab, next_link) =
+                                    egret_sheets::extract::links::follow_move(
+                                        &cur_tab, &link, from, to, *src, *dst,
+                                    );
+                                cur_tab = next_tab;
+                                link = next_link;
+                            }
+                            _ => {}
+                        }
+                        if dropped {
+                            break;
+                        }
+                    }
+                    if dropped {
+                        break;
+                    }
+                }
+                if dropped {
+                    return Ok(());
+                }
+                self.ops.push(CellOp::ExtractRelink {
+                    tab: Some(cur_tab),
+                    seal: seal.clone(),
+                    step: Some(Box::new(Relink { link, cells })),
+                });
                 Ok(())
             }
             CellOp::Explode { object, .. } => {
@@ -3186,6 +3235,48 @@ impl Oracle {
                                 ranges.into_iter().filter_map(follow).collect();
                             Step::Unmerged { tab: t, ranges }
                         }
+                        Step::Band {
+                            tab: t,
+                            id,
+                            action,
+                            range,
+                        } if t == tab => {
+                            let (action, range) =
+                                match merges::shift_range(&range, axis, at, count, insert) {
+                                    Some(range) => (action, range),
+                                    None => (BandAction::Delete, range),
+                                };
+                            Step::Band {
+                                tab: t,
+                                id,
+                                action,
+                                range,
+                            }
+                        }
+                        Step::Link {
+                            tab: t,
+                            id,
+                            object,
+                            range,
+                            header,
+                            action,
+                        } if t == tab => {
+                            let (action, range) =
+                                match merges::shift_range(&range, axis, at, count, insert) {
+                                    Some(range) => (action, range),
+                                    None => {
+                                        (egret_sheets::coedit::steps::LinkAction::Removed, range)
+                                    }
+                                };
+                            Step::Link {
+                                tab: t,
+                                id,
+                                object,
+                                range,
+                                header,
+                                action,
+                            }
+                        }
                         other => other,
                     };
                     steps.push(step);
@@ -3193,6 +3284,77 @@ impl Oracle {
             }
             entry.steps = steps;
         }
+    }
+
+    fn merge_range_through_log(
+        &self,
+        tab: &str,
+        range: CellRange,
+        is_merge: bool,
+    ) -> Result<Option<(String, CellRange)>, Refusal> {
+        let mut cur_tab = tab.to_string();
+        let mut cur_range = range;
+        for entry in &self.carried_log {
+            for step in &entry.steps {
+                match step {
+                    Step::Insert {
+                        tab: st,
+                        axis,
+                        at,
+                        count,
+                    } if *st == cur_tab => {
+                        match merges::shift_range(&cur_range, axis_of(*axis), *at, *count, true) {
+                            Some(next) => cur_range = next,
+                            None => return Ok(None),
+                        }
+                    }
+                    Step::Delete {
+                        tab: st,
+                        axis,
+                        at,
+                        count,
+                    } if *st == cur_tab => {
+                        match merges::shift_range(&cur_range, axis_of(*axis), *at, *count, false) {
+                            Some(next) => cur_range = next,
+                            None => return Ok(None),
+                        }
+                    }
+                    Step::Move { from, src, to, dst } => {
+                        if cur_tab == *from && intersects(&cur_range, src) {
+                            if contains_rect(src, &cur_range) {
+                                let dr = i64::from(dst.r) - i64::from(src.r0);
+                                let dc = i64::from(dst.c) - i64::from(src.c0);
+                                cur_range = CellRange {
+                                    r0: (i64::from(cur_range.r0) + dr) as u32,
+                                    c0: (i64::from(cur_range.c0) + dc) as u32,
+                                    r1: (i64::from(cur_range.r1) + dr) as u32,
+                                    c1: (i64::from(cur_range.c1) + dc) as u32,
+                                };
+                                cur_tab = to.clone();
+                            } else if is_merge {
+                                return Err(Refusal::Op(None));
+                            }
+                        }
+                    }
+                    Step::Tab {
+                        deleted,
+                        chart_back,
+                        ..
+                    } => {
+                        let gone: Vec<String> = deleted
+                            .iter()
+                            .map(|d| d.tab.key.clone())
+                            .chain(chart_back.iter().map(|c| c.from_tab.clone()))
+                            .collect();
+                        if gone.iter().any(|k| k == &cur_tab) {
+                            return Ok(None);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(Some((cur_tab, cur_range)))
     }
 
     fn rule_op_through_log(&self, op: &CellOp) -> Result<Option<CellOp>, Refusal> {
@@ -3661,7 +3823,7 @@ impl Oracle {
                 c1: (i64::from(range.c1) + dc) as u32,
             }
         };
-        for entry in &self.log {
+        for entry in &self.carried_log {
             for step in &entry.steps {
                 match step {
                     Step::Insert {
@@ -3772,26 +3934,6 @@ impl Oracle {
         }))
     }
 
-    fn cell_merge_hidden(&self, tab: &str, r: u32, c: u32) -> bool {
-        let Some(vt) = self.view_tab(tab) else {
-            return false;
-        };
-        let (Some(rid), Some(cid)) = (
-            vt.rows.get(r as usize).copied(),
-            vt.cols.get(c as usize).copied(),
-        ) else {
-            return false;
-        };
-        match (rid, cid) {
-            (LineId::Base(r0), LineId::Base(c0)) => self
-                .tags
-                .cells
-                .get(&(tab.to_string(), r0, c0))
-                .is_some_and(|t| t.merge_hidden),
-            _ => false,
-        }
-    }
-
     fn cell_moved_by_cut(&self, tab: &str, r: u32, c: u32) -> bool {
         let Some(vt) = self.view_tab(tab) else {
             return false;
@@ -3808,26 +3950,6 @@ impl Oracle {
                 .cells
                 .get(&(tab.to_string(), r0, c0))
                 .is_some_and(|t| t.moved_by_cut),
-            _ => false,
-        }
-    }
-
-    fn comment_overwritten(&self, tab: &str, r: u32, c: u32) -> bool {
-        let Some(vt) = self.view_tab(tab) else {
-            return false;
-        };
-        let (Some(rid), Some(cid)) = (
-            vt.rows.get(r as usize).copied(),
-            vt.cols.get(c as usize).copied(),
-        ) else {
-            return false;
-        };
-        match (rid, cid) {
-            (LineId::Base(r0), LineId::Base(c0)) => self
-                .tags
-                .cells
-                .get(&(tab.to_string(), r0, c0))
-                .is_some_and(|t| t.comment_dead),
             _ => false,
         }
     }
@@ -3898,53 +4020,6 @@ impl Oracle {
             None => at.c,
         };
         Ok(Some((tab.to_string(), row_pos, col_pos)))
-    }
-
-    fn rule_tab(&self, tab: &str, object: Option<&str>) -> String {
-        if let Some(obj) = object {
-            if let Some(t) = self.object_tab(obj) {
-                return t;
-            }
-        }
-        tab.to_string()
-    }
-
-    fn map_rule(
-        &self,
-        tab: String,
-        object: Option<String>,
-        rule: &CondRule,
-    ) -> Result<Option<(String, CondRule)>, Refusal> {
-        if self.dead_tab_or_dropped(&tab) {
-            return Ok(None);
-        }
-        if let Some(obj) = &object {
-            if self.tags.deleted_objects.get(obj).copied().unwrap_or(false) {
-                return Ok(None);
-            }
-        }
-        let cur_tab = self.rule_tab(&tab, object.as_deref());
-        let mut new_rule = rule.clone();
-        if let CondTarget::Cells { ranges } = &mut new_rule.target {
-            let mut mapped = Vec::new();
-            for r in ranges.iter() {
-                if let Some((_, nr)) = self.map_range_tagged(&cur_tab, *r) {
-                    mapped.push(nr);
-                }
-            }
-            if mapped.is_empty() {
-                return Ok(None);
-            }
-            *ranges = mapped;
-        }
-        Ok(Some((cur_tab, new_rule)))
-    }
-
-    fn map_range_tagged(&self, tab: &str, range: CellRange) -> Option<(String, CellRange)> {
-        match self.map_rect_follow(tab, range) {
-            Ok(v) => v,
-            Err(()) => self.line_only_rect(tab, range),
-        }
     }
 }
 
@@ -4057,6 +4132,47 @@ fn line_cross(ops: &[LineOp], steps: &[LineOp]) -> (Vec<LineOp>, Vec<LineOp>) {
     }
 }
 
+fn intersect_range(a: &CellRange, b: &CellRange) -> Option<CellRange> {
+    let r0 = a.r0.max(b.r0);
+    let r1 = a.r1.min(b.r1);
+    let c0 = a.c0.max(b.c0);
+    let c1 = a.c1.min(b.c1);
+    (r0 <= r1 && c0 <= c1).then_some(CellRange { r0, c0, r1, c1 })
+}
+
+fn subtract_range(range: &CellRange, cut: &CellRange) -> Vec<CellRange> {
+    let mut out = Vec::new();
+    if cut.r0 > range.r0 {
+        out.push(CellRange {
+            r1: cut.r0 - 1,
+            ..*range
+        });
+    }
+    if cut.r1 < range.r1 {
+        out.push(CellRange {
+            r0: cut.r1 + 1,
+            ..*range
+        });
+    }
+    if cut.c0 > range.c0 {
+        out.push(CellRange {
+            r0: cut.r0,
+            r1: cut.r1,
+            c1: cut.c0 - 1,
+            ..*range
+        });
+    }
+    if cut.c1 < range.c1 {
+        out.push(CellRange {
+            r0: cut.r0,
+            r1: cut.r1,
+            c0: cut.c1 + 1,
+            ..*range
+        });
+    }
+    out
+}
+
 fn intersects(a: &CellRange, b: &CellRange) -> bool {
     a.r0 <= b.r1 && b.r0 <= a.r1 && a.c0 <= b.c1 && b.c0 <= a.c1
 }
@@ -4073,44 +4189,6 @@ fn shift_rect(rect: CellRange, dr: i64, dc: i64) -> CellRange {
         r1: s(rect.r1, dr),
         c1: s(rect.c1, dc),
     }
-}
-
-fn rect_minus_cell(rect: CellRange, r: u32, c: u32) -> Vec<CellRange> {
-    if r < rect.r0 || r > rect.r1 || c < rect.c0 || c > rect.c1 {
-        return vec![rect];
-    }
-    let mut out = Vec::new();
-    if rect.r0 < r {
-        out.push(CellRange {
-            r0: rect.r0,
-            r1: r - 1,
-            ..rect
-        });
-    }
-    if r < rect.r1 {
-        out.push(CellRange {
-            r0: r + 1,
-            r1: rect.r1,
-            ..rect
-        });
-    }
-    if rect.c0 < c {
-        out.push(CellRange {
-            r0: r,
-            r1: r,
-            c0: rect.c0,
-            c1: c - 1,
-        });
-    }
-    if c < rect.c1 {
-        out.push(CellRange {
-            r0: r,
-            r1: r,
-            c0: c + 1,
-            c1: rect.c1,
-        });
-    }
-    out
 }
 
 // ── commits and invariants ──────────────────────────────────────────────────
@@ -4472,6 +4550,50 @@ fn row_identity_model() -> Model {
     }
 }
 
+#[test]
+#[ignore = "product: transform.rs change for Egret Backend: a merge that was unmerged no longer hides a late write"]
+fn a_late_write_into_a_cell_a_gone_merge_hid_is_written() {
+    let names = Names::from_doc(&WorkbookDoc {
+        schema: 2,
+        tabs: vec![tab("s1", "Sheet1")],
+        active_tab: "s1".into(),
+    });
+    let merged = rng(0, 1, 1, 2);
+    let log = vec![
+        Entry::new(
+            1,
+            Some(person(1)),
+            vec![Step::Merged {
+                tab: "s1".into(),
+                added: vec![merged],
+                removed: Vec::new(),
+            }],
+        ),
+        Entry::new(
+            2,
+            Some(person(2)),
+            vec![Step::Unmerged {
+                tab: "s1".into(),
+                ranges: vec![merged],
+            }],
+        ),
+    ];
+    let late = vec![row_op(serde_json::json!({
+        "op": "set", "tab": "s1", "r": 1, "c": 1, "input": "KEEP"
+    }))];
+    let got = rebase_in(late, "s1", &log, &names).expect("rebase");
+    assert_eq!(
+        got.ops,
+        vec![CellOp::Set {
+            tab: Some("s1".into()),
+            r: 1,
+            c: 1,
+            input: "KEEP".into(),
+        }],
+        "the merge is gone, so the text is written"
+    );
+}
+
 fn row_op(v: serde_json::Value) -> CellOp {
     serde_json::from_value(v).expect("a valid op")
 }
@@ -4641,10 +4763,12 @@ fn fuzz_replay_equals_sequential() {
         "fuzz took {elapsed:?}, over 60s"
     );
     if env_seed.is_none() {
-        for tag in CELL_OP_TAGS {
-            let n = ctx.seen.get(tag).copied().unwrap_or(0);
-            assert!(n >= 50, "tag {tag} reached only {n} times in the fuzz");
-        }
+        let low: Vec<(&&str, u32)> = CELL_OP_TAGS
+            .iter()
+            .map(|tag| (tag, ctx.seen.get(tag).copied().unwrap_or(0)))
+            .filter(|(_, n)| *n < 50)
+            .collect();
+        assert!(low.is_empty(), "tags under 50: {low:?}");
     }
 }
 

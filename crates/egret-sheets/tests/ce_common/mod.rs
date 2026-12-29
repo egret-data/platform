@@ -156,14 +156,14 @@ pub fn gen_tag_op(g: &mut Rng, tag: &str) -> CellOp {
         "merge" => op(json!({ "op": tag, "tab": t, "range": two, "mode": "all" })),
         "unmerge" => op(json!({ "op": tag, "tab": t, "range": range })),
         "object_insert" => op(json!({ "op": tag, "tab": t,
-            "object": table_json(oid, r0, c0) })),
-        "object_move" => op(json!({ "op": tag, "tab": t, "id": oid, "anchor": addr(r0, c0) })),
-        "object_order" => op(json!({ "op": tag, "tab": t, "id": oid, "index": g.below(3) })),
-        "object_resize" => op(json!({ "op": tag, "tab": t, "id": oid,
+            "object": table_json(oid, 6, c0) })),
+        "object_move" => op(json!({ "op": tag, "tab": t, "id": "t1", "anchor": addr(6, 0) })),
+        "object_order" => op(json!({ "op": tag, "tab": t, "id": "t1", "index": g.below(3) })),
+        "object_resize" => op(json!({ "op": tag, "tab": t, "id": "t1",
             "size": { "rows": 1 + g.below(4), "cols": 1 + g.below(4) } })),
         "object_update" => op(json!({ "op": tag, "tab": t,
-            "object": table_json(oid, r0, c0) })),
-        "object_delete" => op(json!({ "op": tag, "tab": t, "id": oid })),
+            "object": table_json("t1", 10, 0) })),
+        "object_delete" => op(json!({ "op": tag, "tab": t, "id": "t1" })),
         "comment_attach" => op(json!({ "op": tag, "tab": t,
             "items": [{ "thread": "00000000-0000-0000-0000-000000000001",
                         "r": r0, "c": c0 }] })),
@@ -175,7 +175,28 @@ pub fn gen_tag_op(g: &mut Rng, tag: &str) -> CellOp {
         "extract_update" => op(json!({ "op": tag, "id": "x1", "source_session": null,
             "review": "r", "skip_columns": [], "accept_unknown": [] })),
         "extract_unlink" => op(json!({ "op": tag, "tab": t, "id": "x1" })),
-        "extract_relink" => op(json!({ "op": tag, "tab": t, "seal": "seal" })),
+        "extract_relink" => {
+            let range = rng(8, 2, 8, 2);
+            let cells = egret_sheets::extract::links::cells_hash(
+                &egret_sheets::sheet::content::Grid::default(),
+                &range,
+            );
+            CellOp::ExtractRelink {
+                tab: Some(t.to_string()),
+                seal: "seal".into(),
+                step: Some(Box::new(Relink {
+                    link: ExtractLink {
+                        id: "x1".into(),
+                        object: "t1".into(),
+                        range,
+                        header: false,
+                        columns: vec!["a".into()],
+                        at: chrono::DateTime::<chrono::Utc>::from_timestamp(0, 0).expect("epoch"),
+                    },
+                    cells,
+                })),
+            }
+        }
         "explode" => op(json!({ "op": tag, "object": "t1", "source_session": null,
             "review": "r", "header": false, "skip_columns": [], "accept_unknown": [] })),
         "cond_insert" => op(json!({ "op": tag, "tab": t,
@@ -194,10 +215,10 @@ pub fn gen_tag_op(g: &mut Rng, tag: &str) -> CellOp {
         "tab_rename" => op(json!({ "op": tag, "key": "s1", "name": "Renamed" })),
         "tab_move" => op(json!({ "op": tag, "key": "s1", "index": g.below(2) })),
         "tab_delete" => op(json!({ "op": tag, "key": "s2" })),
-        "tab_restore" => op(json!({ "op": tag, "key": "s2", "seq": 1 })),
+        "tab_restore" => op(json!({ "op": tag, "key": sheet_key, "seq": 1 })),
         "chart_own_sheet" => op(json!({ "op": tag, "id": "c1", "key": sheet_key,
             "name": "Chart 1" })),
-        "chart_move_back" => op(json!({ "op": tag, "id": "c1", "to_tab": "s1",
+        "chart_move_back" => op(json!({ "op": tag, "id": "c2", "to_tab": "s1",
             "anchor": addr(0, 0) })),
         other => panic!("no generator for tag {other}"),
     }
