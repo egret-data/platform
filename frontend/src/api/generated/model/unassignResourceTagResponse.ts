@@ -20,7 +20,8 @@ export interface UnassignResourceTagResponse {
   older_versions: OlderVersions;
   /**
      * The names older versions of the table have for the column that still
-     * carry this classification (`kept`), or `unknown`. Absent when none.
+     * carry this classification (`kept`, with `column_in_use` when a column has
+     * the name today), or `unknown`. Absent when none.
      */
   older_names?: OlderName[];
 }

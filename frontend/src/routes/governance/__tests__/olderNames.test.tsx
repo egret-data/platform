@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast, Toaster } from "sonner";
 import type { OlderName, OlderVersionColumn, RuleView } from "@/api/generated/model";
 import { AuthContext } from "@/auth/useAuth";
+import { OlderNamesNotice } from "@/components/access/OlderNamesNotice";
 import { CatalogTagEditor } from "@/components/access/CatalogTagEditor";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import GrantPage from "@/routes/governance/people/GrantPage";
@@ -162,6 +163,40 @@ describe("what a write says of the older names", () => {
     expect(toastOf(box)).toHaveAttribute("data-type", "warning");
   });
 
+  it("never advises removing from a name a column has today, beside one no column has", async () => {
+    await deleteRule([
+      { column: "email", outcome: "kept", id: "r2", column_in_use: true },
+      { column: "salary", outcome: "kept", id: "r3" },
+    ]);
+    const box = await message();
+    expect(within(box).getByText(/restricted on salary/).textContent).toBe(
+      "Still restricted on salary. Remove it there too if you mean to.",
+    );
+    expect(within(box).getByText(/restricted on email/).textContent).toBe(
+      "Still restricted on email. A column of the table has this name today, and the restriction protects that column. Leave it unless you mean to unprotect that column.",
+    );
+    expect(within(box).getByRole("link", { name: "Open the rule on email (new tab)" })).toBeInTheDocument();
+    expect(toastOf(box)).toHaveAttribute("data-type", "warning");
+  });
+
+  it.each([
+    [false, "Still restricted on email, mail. Columns of the table have these names today, and the restriction protects those columns. Leave it unless you mean to unprotect those columns."],
+    [true, "Will stay restricted on email, mail. Columns of the table have these names today, and the restriction protects those columns. Leave it unless you mean to unprotect those columns."],
+  ])("several names columns have today (preview: %s)", (preview, sentence) => {
+    render(
+      <OlderNamesNotice
+        preview={preview}
+        names={[
+          { column: "email", outcome: "kept", column_in_use: true },
+          { column: "mail", outcome: "kept", column_in_use: true },
+        ]}
+      />,
+    );
+    const box = screen.getByRole("group", { name: "Older names" });
+    expect(box).toHaveTextContent(sentence);
+    expect(box).not.toHaveTextContent(/Remove it/);
+  });
+
   it("a deleted grant links to the grant left", async () => {
     openPage("/governance/grants/g1", { "DELETE /perm/grants/g1": ok({ older_names: [{ column: "salary", outcome: "kept", id: "g2" }] }) });
     await userEvent.click(await screen.findByRole("button", { name: "Delete" }, T));
@@ -234,6 +269,16 @@ describe("Remove classification: a catalog egret cannot read", () => {
     const box = await message();
     expect(box).toHaveTextContent("Still restricted on salary. Remove it there too if you mean to.");
     expect(within(box).queryByRole("link")).not.toBeInTheDocument();
+  });
+
+  it("does not advise removing from the name today's column has", async () => {
+    openClassification({
+      [DELETE_TAG]: ok({ ok: true, older_versions: NO_OLDER, older_names: [{ column: "email", outcome: "kept", column_in_use: true }] }),
+    });
+    await userEvent.click(within(await ask()).getByRole("button", { name: "Remove" }));
+    const box = await message();
+    expect(box).toHaveTextContent("Leave it unless you mean to unprotect that column.");
+    expect(box).not.toHaveTextContent(/Remove it/);
   });
 
   it("stays quiet when the server looked and found nothing", async () => {

@@ -11,8 +11,13 @@ import type { OlderName, OlderNameOutcome } from "@/api/generated/model";
 /** What the `id` of an entry names. A classification's removal gives none. */
 export type OlderNameKind = "grant" | "rule";
 
+/** An outcome, or `kept` on a name that a column of the table has today. */
+type Line = OlderNameOutcome | "kept_in_use";
+
+const lineOf = (n: OlderName): Line => (n.outcome === "kept" && n.column_in_use ? "kept_in_use" : n.outcome);
+
 /** In the order they are said. `asks`: the reader has something to check. */
-const OUTCOMES: Record<OlderNameOutcome, { asks: boolean; say: (names: string, many: boolean, preview: boolean) => string }> = {
+const OUTCOMES: Record<Line, { asks: boolean; say: (names: string, many: boolean, preview: boolean) => string }> = {
   differs: {
     asks: true,
     say: (n, many, preview) =>
@@ -35,6 +40,16 @@ const OUTCOMES: Record<OlderNameOutcome, { asks: boolean; say: (names: string, m
     say: (n, _many, preview) =>
       `${preview ? "Will stay" : "Still"} restricted on ${n}. Remove it there too if you mean to.`,
   },
+  // Never advise removing this one: it is today's column that would lose it.
+  kept_in_use: {
+    asks: true,
+    say: (n, many, preview) => {
+      const those = many ? "those columns" : "that column";
+      return `${preview ? "Will stay" : "Still"} restricted on ${n}. ${
+        many ? "Columns of the table have these names" : "A column of the table has this name"
+      } today, and the restriction protects ${those}. Leave it unless you mean to unprotect ${those}.`;
+    },
+  },
   unknown: {
     asks: true,
     say: (n, many) =>
@@ -45,7 +60,7 @@ const OUTCOMES: Record<OlderNameOutcome, { asks: boolean; say: (names: string, m
 };
 
 /** Whether any of them is for the reader to check. */
-export const olderNamesAsk = (names: OlderName[]): boolean => names.some((n) => OUTCOMES[n.outcome].asks);
+export const olderNamesAsk = (names: OlderName[]): boolean => names.some((n) => OUTCOMES[lineOf(n)].asks);
 
 const PAGE: Record<OlderNameKind, string> = { grant: "/governance/grants/", rule: "/governance/rules/" };
 
@@ -75,8 +90,8 @@ export function OlderNamesNotice({
         {asks ? <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" /> : null}
         <span>Older versions of the table</span>
       </p>
-      {(Object.keys(OUTCOMES) as OlderNameOutcome[]).map((outcome) => {
-        const entries = names.filter((n) => n.outcome === outcome);
+      {(Object.keys(OUTCOMES) as Line[]).map((outcome) => {
+        const entries = names.filter((n) => lineOf(n) === outcome);
         if (entries.length === 0) return null;
         const columns = [...new Set(entries.map((n) => n.column))];
         const linked = kind && !(preview && outcome === "covered") ? entries.filter((n) => n.id) : [];
