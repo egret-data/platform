@@ -17,7 +17,7 @@ use egret_sheets::coedit::transform::{Entry, Names};
 use egret_sheets::dto::CellRange;
 use serde::Serialize;
 
-const SEED: u64 = 0xC0ED17_1200_0001;
+const SEED: u64 = 0x00C0_ED17_1200_0001;
 const CASES: usize = 500;
 
 struct Rng(u64);
@@ -181,7 +181,7 @@ fn generate() -> Fixture {
             Position::Parked { .. } => None,
         };
         // A case with a step that does not move a cell still proves the walker ignores it.
-        assert_eq!(wire_steps.len() >= 1, true);
+        assert!(!wire_steps.is_empty());
         cases.push(Case {
             pos: start,
             steps: wire_steps,
