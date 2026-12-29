@@ -1739,3 +1739,226 @@ async fn get_workbook_carries_a_null_refresh_status() {
         "{got}"
     );
 }
+
+async fn set_display_name(f: &Fixture, id: Uuid, name: &str) {
+    sqlx::query("UPDATE users SET name = $2 WHERE id = $1")
+        .bind(id)
+        .bind(name)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+}
+
+async fn seed_version(
+    f: &Fixture,
+    wb: Uuid,
+    version: i64,
+    author: Uuid,
+    authors: Option<Vec<Uuid>>,
+) {
+    sqlx::query(
+        "INSERT INTO sheets.workbook_versions (workbook_id, version, doc, author, authors) \
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(wb)
+    .bind(version)
+    .bind(minimal_doc())
+    .bind(author)
+    .bind(authors)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+}
+
+async fn versions_of(f: &Fixture, wb: Uuid) -> Value {
+    let (status, _, body) = send(
+        &f.app,
+        "GET",
+        &format!("/v1/ws/{}/sheets/{wb}/versions", f.slug),
+        Some(&f.owner_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "versions: {body}");
+    body
+}
+
+#[tokio::test]
+async fn version_authors_name_every_writer_and_keep_the_existing_author() {
+    let f = fixture().await;
+    set_display_name(&f, f.owner, "Lan").await;
+    set_display_name(&f, f.editor, "Minh").await;
+    let (_, created) = create_workbook(&f, &f.owner_tok, "Orders", minimal_doc()).await;
+    let id = wb_id(&created);
+    seed_version(&f, id, 2, f.owner, Some(vec![f.owner, f.editor])).await;
+
+    let body = versions_of(&f, id).await;
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{body}");
+    let v2 = &items[0];
+    assert_eq!(v2["version"], 2);
+    assert_eq!(v2["author"], f.owner.to_string(), "the old field stays");
+    assert_eq!(
+        v2["authors"],
+        json!([
+            { "id": f.owner.to_string(), "display_name": "Lan" },
+            { "id": f.editor.to_string(), "display_name": "Minh" },
+        ]),
+        "{body}"
+    );
+    let v1 = &items[1];
+    assert_eq!(v1["version"], 1);
+    assert_eq!(
+        v1["authors"],
+        json!([{ "id": f.owner.to_string(), "display_name": "Lan" }]),
+        "a version without an authors list names its author: {body}"
+    );
+}
+
+#[tokio::test]
+async fn version_authors_show_deleted_user_for_gone_and_other_workspace_people() {
+    let f = fixture().await;
+    set_display_name(&f, f.owner, "Lan").await;
+    set_display_name(&f, f.outsider, "Out").await;
+    let gone = seed_user(&f.db).await;
+    set_display_name(&f, gone, "Gone").await;
+    add_member(&f.db, f.ws, gone, "ws_editor").await;
+    let (_, created) = create_workbook(&f, &f.owner_tok, "Orders", minimal_doc()).await;
+    let id = wb_id(&created);
+    seed_version(&f, id, 2, f.owner, Some(vec![f.owner, gone])).await;
+    seed_version(&f, id, 3, f.owner, Some(vec![f.owner, f.outsider])).await;
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(gone)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+
+    let body = versions_of(&f, id).await;
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(
+        items[0]["authors"],
+        json!([
+            { "id": f.owner.to_string(), "display_name": "Lan" },
+            { "id": f.outsider.to_string(), "display_name": "Deleted user" },
+        ]),
+        "a person of another workspace is never named: {body}"
+    );
+    assert_eq!(
+        items[1]["authors"],
+        json!([
+            { "id": f.owner.to_string(), "display_name": "Lan" },
+            { "id": gone.to_string(), "display_name": "Deleted user" },
+        ]),
+        "a deleted account is Deleted user: {body}"
+    );
+}
+
+#[tokio::test]
+async fn version_authors_with_equal_names_are_both_kept() {
+    let f = fixture().await;
+    set_display_name(&f, f.owner, "Lan").await;
+    set_display_name(&f, f.editor, "Lan").await;
+    let (_, created) = create_workbook(&f, &f.owner_tok, "Orders", minimal_doc()).await;
+    let id = wb_id(&created);
+    seed_version(&f, id, 2, f.owner, Some(vec![f.owner, f.editor])).await;
+
+    let body = versions_of(&f, id).await;
+    assert_eq!(
+        body["items"][0]["authors"],
+        json!([
+            { "id": f.owner.to_string(), "display_name": "Lan" },
+            { "id": f.editor.to_string(), "display_name": "Lan" },
+        ]),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn version_authors_never_include_an_email_or_a_part_of_one() {
+    let f = fixture().await;
+    let local = format!("CANARY_LOCAL_{}", uuid::Uuid::new_v4().simple());
+    let email = format!("{local}@egret.local");
+    let unnamed: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (provider, email, name) VALUES ('local', $1, '') RETURNING id",
+    )
+    .bind(&email)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    add_member(&f.db, f.ws, unnamed, "ws_editor").await;
+    set_display_name(&f, f.owner, "Lan").await;
+    let (_, created) = create_workbook(&f, &f.owner_tok, "Orders", minimal_doc()).await;
+    let id = wb_id(&created);
+    seed_version(&f, id, 2, f.owner, Some(vec![f.owner, unnamed])).await;
+
+    let body = versions_of(&f, id).await;
+    let raw = body.to_string();
+    assert!(!raw.contains(&email), "never an email: {raw}");
+    assert!(
+        !raw.contains(&local),
+        "never a part of an email either: {raw}"
+    );
+    assert_eq!(
+        body["items"][0]["authors"][1]["display_name"], "Deleted user",
+        "{body}"
+    );
+}
+
+#[derive(Clone, Default)]
+struct StatementCount(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for StatementCount {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if event.metadata().target() == "sqlx::query" {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+async fn counting_statements<T>(run: impl std::future::Future<Output = T>) -> (T, usize) {
+    use tracing_subscriber::layer::SubscriberExt;
+    let count = StatementCount::default();
+    let subscriber = tracing_subscriber::registry().with(count.clone());
+    let guard = tracing::subscriber::set_default(subscriber);
+    let out = run.await;
+    drop(guard);
+    (out, count.0.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+#[tokio::test]
+async fn a_page_of_fifty_versions_costs_the_same_statements_as_a_few() {
+    let f = fixture().await;
+    set_display_name(&f, f.owner, "Lan").await;
+    set_display_name(&f, f.editor, "Minh").await;
+    let (_, few) = create_workbook(&f, &f.owner_tok, "Few", minimal_doc()).await;
+    let few = wb_id(&few);
+    for version in 2..=5 {
+        let author = if version % 2 == 0 { f.owner } else { f.editor };
+        seed_version(&f, few, version, author, None).await;
+    }
+    let (_, many) = create_workbook(&f, &f.owner_tok, "Many", minimal_doc()).await;
+    let many = wb_id(&many);
+    for version in 2..=50 {
+        let author = if version % 2 == 0 { f.owner } else { f.editor };
+        seed_version(&f, many, version, author, None).await;
+    }
+    // Warm anything the route caches so the two counts differ only by the page size.
+    let _ = versions_of(&f, few).await;
+
+    let (a, spent_few) = counting_statements(versions_of(&f, few)).await;
+    let (b, spent_many) = counting_statements(versions_of(&f, many)).await;
+    assert_eq!(a["items"].as_array().unwrap().len(), 5, "{a}");
+    assert_eq!(b["items"].as_array().unwrap().len(), 50, "{b}");
+    assert_eq!(a["items"][0]["authors"][0]["display_name"], "Minh", "{a}");
+    assert_eq!(b["items"][0]["authors"][0]["display_name"], "Lan", "{b}");
+    assert!(spent_many > 0, "the statements of the request were counted");
+    assert_eq!(
+        spent_many, spent_few,
+        "50 versions cost the same statements as 5: {spent_many} vs {spent_few}"
+    );
+    assert!(
+        spent_many <= 30,
+        "a page of 50 versions cost {spent_many} statements"
+    );
+}

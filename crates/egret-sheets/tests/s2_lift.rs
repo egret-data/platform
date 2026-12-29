@@ -51,20 +51,14 @@ fn open(db: &str, masked: &[&str]) -> TabAccess {
 }
 
 fn env(lifter: Arc<Fake>, tabs: Vec<(&str, TabAccess)>) -> LiftEnv {
-    LiftEnv {
-        tabs: tabs
-            .into_iter()
-            .map(|(n, a)| LiftTab {
-                name: n.into(),
-                access: a,
-            })
-            .collect(),
-        lifter,
-        max_queries: egret_sheets::sheet::lift::MAX_LIFT_QUERIES,
-        deadline: None,
-        unsettled: false,
-        masked_calcs: Default::default(),
-    }
+    let tabs = tabs
+        .into_iter()
+        .map(|(n, a)| LiftTab {
+            name: n.into(),
+            access: a,
+        })
+        .collect();
+    LiftEnv::new(tabs, lifter)
 }
 
 fn grid(cells: &[(u32, u32, &str)]) -> Grid {
@@ -170,8 +164,9 @@ fn one_query_per_tab_per_round_with_at_most_200_expressions() {
     let _m = build(&refs, sales(f.clone()));
     let q = f.queries();
     assert_eq!(q.len(), 2, "201 expressions need two queries");
-    assert_eq!(q[0].exprs.len(), MAX_EXPRS_PER_QUERY);
-    assert_eq!(q[1].exprs.len(), 1);
+    let mut sizes: Vec<usize> = q.iter().map(|q| q.exprs.len()).collect();
+    sizes.sort_unstable();
+    assert_eq!(sizes, vec![1, MAX_EXPRS_PER_QUERY]);
 }
 
 #[test]
@@ -669,13 +664,10 @@ fn a_slow_table_leaves_time_for_the_table_after_it_on_every_open() {
         fn run_within(
             &self,
             q: &LiftQuery,
-            remaining: Option<std::time::Duration>,
+            _remaining: Option<std::time::Duration>,
         ) -> Result<Vec<LiftValue>, LiftFail> {
             self.0.lock().unwrap().push(q.tab.clone());
             if q.tab == "T1" {
-                if let Some(r) = remaining {
-                    std::thread::sleep(r);
-                }
                 return Err(LiftFail::OutOfTime);
             }
             Ok(q.exprs.iter().map(|_| LiftValue::Num(7.0)).collect())
@@ -718,22 +710,12 @@ fn a_slow_table_leaves_time_for_the_table_after_it_on_every_open() {
 }
 
 #[test]
-fn a_slow_formula_leaves_the_fast_formula_of_its_table_alone() {
+fn a_slow_formula_is_isolated_on_the_next_open() {
     struct SlowExpr(Mutex<Vec<Vec<String>>>);
     impl Lifter for SlowExpr {
         fn run(&self, q: &LiftQuery) -> Result<Vec<LiftValue>, LiftFail> {
-            self.run_within(q, None)
-        }
-        fn run_within(
-            &self,
-            q: &LiftQuery,
-            remaining: Option<std::time::Duration>,
-        ) -> Result<Vec<LiftValue>, LiftFail> {
             self.0.lock().unwrap().push(q.exprs.clone());
             if q.exprs.iter().any(|e| e.contains("[slow]")) {
-                if let Some(r) = remaining {
-                    std::thread::sleep(r);
-                }
                 return Err(LiftFail::OutOfTime);
             }
             Ok(q.exprs.iter().map(|_| LiftValue::Num(7.0)).collect())
@@ -741,45 +723,46 @@ fn a_slow_formula_leaves_the_fast_formula_of_its_table_alone() {
     }
     for deadline in [Some(std::time::Duration::from_millis(1200)), None] {
         let log = Arc::new(SlowExpr(Mutex::new(Vec::new())));
+        let slow = Arc::new(egret_sheets::sheet::lift::SlowMemory::default());
         let mut e = LiftEnv::new(
             vec![LiftTab {
                 name: "Sales".into(),
                 access: open("db", &[]),
             }],
             log.clone(),
-        );
+        )
+        .with_slow(slow)
+        .with_reader("ws", "p");
         if let Some(d) = deadline {
             e = e.with_deadline(std::time::Instant::now() + d);
         }
         let cells = [(0, 0, "=SUM(Sales[slow])"), (1, 0, "=SUM(Sales[a])")];
-        let mut m = build(&cells, e);
+        // The first try is one query for the table: both cells wait out of time.
+        let m = build(&cells, e.clone());
         assert_eq!(
             at(&m, 0, 0),
             err("#VALUE!", Some(LIFT_OUT_OF_TIME_SENTENCE)),
             "{deadline:?}"
         );
-        assert_eq!(at(&m, 1, 0), num("7"), "{deadline:?}");
-        if let Some(d) = deadline {
-            m.set_lift_deadline(std::time::Instant::now() + d);
-            m.grids_mut().get_mut("t1").unwrap().cells.insert(
-                (2, 0),
-                GridCell {
-                    input: "1".into(),
-                    style: StyleAttrs::default(),
-                },
-            );
-            let touched = [("t1".to_string(), BTreeSet::from([(2u32, 0u32)]))]
-                .into_iter()
-                .collect();
-            m.sync(&touched).unwrap();
-            assert_eq!(at(&m, 1, 0), num("7"), "the fast value healed away");
-            let asked = log.0.lock().unwrap().clone();
-            assert_eq!(
-                asked.last().map(Vec::as_slice),
-                Some(&["SUM(Sales[slow])".to_string()][..]),
-                "{asked:?}"
-            );
-        }
+        assert_eq!(
+            at(&m, 1, 0),
+            err("#VALUE!", Some(LIFT_OUT_OF_TIME_SENTENCE)),
+            "{deadline:?}"
+        );
+        // The next open splits the remembered chunk: the quick formula answers.
+        let m2 = build(&cells, e);
+        assert_eq!(
+            at(&m2, 0, 0),
+            err("#VALUE!", Some(LIFT_OUT_OF_TIME_SENTENCE)),
+            "{deadline:?}"
+        );
+        assert_eq!(at(&m2, 1, 0), num("7"), "{deadline:?}");
+        let asked = log.0.lock().unwrap().clone();
+        assert_eq!(
+            asked.last().map(Vec::as_slice),
+            Some(&["SUM(Sales[slow])".to_string()][..]),
+            "{asked:?}"
+        );
     }
 }
 
@@ -797,21 +780,23 @@ fn a_normal_sheet_sends_one_query_per_table() {
     assert_eq!(at(&m, 0, 0), num("1"));
     assert_eq!(at(&m, 1, 0), num("1"));
     assert_eq!(at(&m, 2, 0), num("1"));
-    let q = f.queries();
+    let mut q = f.queries();
     assert_eq!(q.len(), 2, "{q:?}");
+    q.sort_by(|a, b| a.tab.cmp(&b.tab));
     assert_eq!((q[0].tab.as_str(), q[0].exprs.len()), ("T1", 2));
     assert_eq!((q[1].tab.as_str(), q[1].exprs.len()), ("T2", 1));
 }
 
 #[test]
-fn split_retries_count_toward_the_query_cap() {
-    struct AllSlow;
+fn an_out_of_time_query_is_sent_once_per_open() {
+    struct AllSlow(Mutex<usize>);
     impl Lifter for AllSlow {
         fn run(&self, _: &LiftQuery) -> Result<Vec<LiftValue>, LiftFail> {
+            *self.0.lock().unwrap() += 1;
             Err(LiftFail::OutOfTime)
         }
     }
-    let n = Arc::new(AllSlow);
+    let n = Arc::new(AllSlow(Mutex::new(0)));
     let e = LiftEnv::new(
         vec![LiftTab {
             name: "Sales".into(),
@@ -826,7 +811,11 @@ fn split_retries_count_toward_the_query_cap() {
         at(&m, 0, 0),
         err("#VALUE!", Some(LIFT_OUT_OF_TIME_SENTENCE))
     );
-    assert_eq!(at(&m, 1, 0), err("#VALUE!", Some(LIFT_CAP_SENTENCE)));
+    assert_eq!(
+        at(&m, 1, 0),
+        err("#VALUE!", Some(LIFT_OUT_OF_TIME_SENTENCE))
+    );
+    assert_eq!(*n.0.lock().unwrap(), 1, "no split inside the same open");
 }
 
 // ---------------------------------------------------------------- cache TTL

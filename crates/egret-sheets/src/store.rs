@@ -1,6 +1,6 @@
 //! Workbook store (spec §4–§5): workbooks, versions, retention, autosave coalescing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use chrono::{DateTime, Utc};
 use egret_core::ids::{UserId, WorkspaceId};
@@ -10,12 +10,13 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::coedit::{log, MAX_EDITORS};
+use crate::collab::comments::names_of;
 use crate::collab::lease::{self, LeaseCheck, LeaseRow, WriteGuard};
 use crate::collab::places;
 use crate::doc;
 use crate::dto::{
-    CoeditSetting, SheetTab, TabKind, ValidationError, VersionSummary, Workbook, WorkbookDoc,
-    WorkbookSummary,
+    CoeditSetting, SheetTab, TabKind, ValidationError, VersionAuthor, VersionSummary, Workbook,
+    WorkbookDoc, WorkbookSummary, DELETED_USER,
 };
 use crate::settings;
 use crate::sheet::content::{self, Grid, SheetContent};
@@ -1641,14 +1642,18 @@ pub async fn duplicate(
     Ok(DuplicateOutcome::Created(created(db, ws, id).await?))
 }
 
-/// All versions of a workbook, newest first.
+type VersionRow = (i64, Uuid, Option<Vec<Uuid>>, DateTime<Utc>, Option<String>);
+
+/// All versions of a workbook, newest first. One query for the versions and one for everyone
+/// named in the page, however many versions there are.
 pub async fn list_versions(
     db: &Db,
     ws: WorkspaceId,
     workbook_id: Uuid,
 ) -> Result<Vec<VersionSummary>> {
-    let rows: Vec<(i64, Uuid, DateTime<Utc>, Option<String>)> = sqlx::query_as(
-        "SELECT v.version, v.author, v.created_at, v.label \
+    let mut conn = db.pool.acquire().await.map_err(row_err)?;
+    let rows: Vec<VersionRow> = sqlx::query_as(
+        "SELECT v.version, v.author, v.authors, v.created_at, v.label \
            FROM sheets.workbook_versions v \
            JOIN sheets.workbooks w ON w.id = v.workbook_id \
           WHERE w.id = $1 AND w.workspace_id = $2 \
@@ -1656,16 +1661,54 @@ pub async fn list_versions(
     )
     .bind(workbook_id)
     .bind(ws.0)
-    .fetch_all(&db.pool)
+    .fetch_all(&mut *conn)
     .await
     .map_err(row_err)?;
+    let mut ids: Vec<Uuid> = Vec::new();
+    for (_, author, authors, _, _) in &rows {
+        if !ids.contains(author) {
+            ids.push(*author);
+        }
+        if let Some(more) = authors {
+            for id in more {
+                if !ids.contains(id) {
+                    ids.push(*id);
+                }
+            }
+        }
+    }
+    let names = if ids.is_empty() {
+        HashMap::new()
+    } else {
+        names_of(&mut conn, ws.0, ids, false)
+            .await
+            .map_err(row_err)?
+    };
+    let named = |id: Uuid| VersionAuthor {
+        id,
+        display_name: names
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| DELETED_USER.into()),
+    };
     Ok(rows
         .into_iter()
-        .map(|(version, author, created_at, label)| VersionSummary {
-            version,
-            author,
-            created_at,
-            label,
+        .map(|(version, author, authors, created_at, label)| {
+            let mut who = vec![author];
+            if let Some(more) = authors {
+                for id in more {
+                    if !who.contains(&id) {
+                        who.push(id);
+                    }
+                }
+            }
+            VersionSummary {
+                version,
+                author,
+                authors: who.into_iter().map(named).collect(),
+                created_at,
+                label,
+            }
         })
         .collect())
 }

@@ -8,7 +8,6 @@ use egret_sheets::routes_formula::function_list;
 use egret_sheets::sheet::content::{Grid, GridCell, StyleAttrs};
 use egret_sheets::sheet::lift::{
     cells_only_sentence, LiftEnv, LiftFail, LiftQuery, LiftTab, LiftValue, Lifter, TabAccess,
-    MAX_LIFT_QUERIES,
 };
 use egret_sheets::sheet::model::SheetModel;
 use egret_sheets::{Cell, CellRange};
@@ -27,23 +26,17 @@ impl Lifter for Fake {
 }
 
 fn env(lifter: Arc<Fake>, tabs: &[&str]) -> LiftEnv {
-    LiftEnv {
-        tabs: tabs
-            .iter()
-            .map(|n| LiftTab {
-                name: (*n).into(),
-                access: TabAccess::Open {
-                    database: "db".into(),
-                    masked: Default::default(),
-                },
-            })
-            .collect(),
-        lifter,
-        max_queries: MAX_LIFT_QUERIES,
-        deadline: None,
-        unsettled: false,
-        masked_calcs: Default::default(),
-    }
+    let tabs = tabs
+        .iter()
+        .map(|n| LiftTab {
+            name: (*n).into(),
+            access: TabAccess::Open {
+                database: "db".into(),
+                masked: Default::default(),
+            },
+        })
+        .collect();
+    LiftEnv::new(tabs, lifter)
 }
 
 fn grid(cells: &[(u32, u32, &str)]) -> Grid {

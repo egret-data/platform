@@ -384,6 +384,7 @@ where
         WorkbookSetFolder,
         Ack,
         VersionSummary,
+        VersionAuthor,
         VersionsResponse,
         VersionDetail,
         WorkbookDoc,

@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.
  * OpenAPI spec version: 0.1.0
  */
+import type { VersionAuthor } from './versionAuthor';
 
 /**
  * One entry of the version history (GET `…/versions`).
@@ -12,6 +13,8 @@
 export interface VersionSummary {
   version: number;
   author: string;
+  /** Everyone who wrote in this version, `author` first, with display names. */
+  authors: VersionAuthor[];
   created_at: string;
   /**
      * e.g. "Restored from v12" or "Unsaved copy"; null for an ordinary save.
