@@ -939,7 +939,7 @@ export class CoeditController {
     if (event.refresh_min_ms > 0) this.refreshMinMs = event.refresh_min_ms;
     this.latestRev = Math.max(this.latestRev, event.rev);
     if (event.rev <= this.coordRev) return;
-    const mine = event.client === this.host.client;
+    const mine = this.wroteIt(event);
     if (!mine) this.detectOverwrite(event.author, event.steps);
     this.moveScreen(event.rev, event.steps, mine);
     this.coordRev = event.rev;
@@ -958,6 +958,17 @@ export class CoeditController {
       this.requestRead("event");
     }
     this.notify();
+  }
+
+  /**
+   * Whether `event` is a write of this tab. Another person can send this tab's client id, so the author counts too.
+   * Until my id is known, only a write this tab is waiting for can be mine.
+   */
+  private wroteIt(event: EditsEvent): boolean {
+    if (event.client !== this.host.client) return false;
+    const me = this.host.user;
+    if (me != null && me !== "") return event.author.id === me;
+    return this.answered.some(w => w.answerRev === event.rev) || this.queue.some(w => w.state === "inflight" || (w.requestId !== null && this.offline));
   }
 
   /** A write of mine right after the screen's rev that moved nothing: the screen's layout is its rev's too. */

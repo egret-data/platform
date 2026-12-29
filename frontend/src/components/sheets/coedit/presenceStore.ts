@@ -176,7 +176,8 @@ export class PresenceStore {
 
   apply(event: PresenceEvent): void {
     if (!this.enabled || this.disposed) return;
-    if (event.client === this.ownClient) return;
+    // My own tab's echo. Another person can send this tab's client id, so the user counts too.
+    if (!event.left && event.client === this.ownClient && (this.ownUserId === null || event.user?.id === this.ownUserId)) return;
     const now = this.now();
     if (event.left) {
       this.quietRejoins.delete(event.client);

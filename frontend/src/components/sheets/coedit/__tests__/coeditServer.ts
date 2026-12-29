@@ -94,6 +94,8 @@ export interface MockWriteRequest {
     ops: Record<string, unknown>[];
   };
   headers: Record<string, string>;
+  /** The signed-in person; without one, the person `client` was registered for. */
+  author?: MockPerson;
 }
 
 /**
@@ -103,6 +105,9 @@ export interface MockWriteRequest {
 export class CoeditMockServer {
   rev = 10;
   version = 1;
+  /** The rev of the last write that moved lines or cells, and of the last one that asks others to open the tab again. */
+  layoutRev = 0;
+  docRev = 0;
   readonly tabs = new Map<string, MockTab>();
   readonly log: MockLogEntry[] = [];
   private readonly answers = new Map<string, unknown>();
@@ -111,7 +116,8 @@ export class CoeditMockServer {
   reads = 0;
   writes = 0;
   requests: { path: string; body: unknown; headers: Record<string, string> }[] = [];
-  refreshMinMs = 250;
+  /** `hub::coedit_refresh_min_ms` for a workbook with few people in it. */
+  refreshMinMs = 1000;
   /** The oldest rev the log still reaches back to: a `base_rev` under it answers `version_too_old`. */
   logFloor = 0;
   /** When set, the next write answers this instead of applying (op_rejected, coedit_full, 501, ...). */
@@ -189,11 +195,31 @@ export class CoeditMockServer {
       can: { edit: true, take_over: false, comment: true },
       rev: this.rev,
       version: this.version,
-      layout_rev: 0,
-      doc_rev: 0,
+      layout_rev: this.layoutRev,
+      doc_rev: this.docRev,
       refresh_point_at: null,
       refresh_min_ms: this.refreshMinMs,
     };
+  }
+
+  /**
+   * What the real stream sends once a reader's last rev is `since` (`routes_stream.rs`): an `edits` frame per logged write,
+   * then one `rev` frame with the counters. A `rev` frame carries no cells: it is how values that depend on a write, which
+   * `edits` does not list, get read.
+   */
+  frames(since: number): string {
+    const later = this.events.filter(e => e.rev > since);
+    if (later.length === 0) return "";
+    const counters = { rev: this.rev, version: this.version, layout_rev: this.layoutRev, doc_rev: this.docRev, refresh_min_ms: this.refreshMinMs };
+    return later.map(e => sse("edits", e)).join("") + sse("rev", counters);
+  }
+
+  /** What a new or returning stream starts with: `hello`, then the writes after `from`, or `resync` when the log is past it. */
+  helloFrames(from?: number): string {
+    const hello = sse("hello", this.editState("coedit"));
+    if (from === undefined) return hello;
+    if (from < this.logFloor) return hello + sse("resync", { reason: "too_old" });
+    return hello + this.events.filter(e => e.rev > from).map(e => sse("edits", e)).join("");
   }
 
   /** One write, as `POST …/tabs/{tab}/cells` receives it. */
@@ -233,7 +259,7 @@ export class CoeditMockServer {
       this.nextError = null;
       if (over !== null) return over;
     }
-    const reply = this.applyInternal(req.tab, client, req.body.ops, baseRev, undefined, req.body.undo === true);
+    const reply = this.applyInternal(req.tab, client, req.body.ops, baseRev, req.author, req.body.undo === true);
     this.answers.set(answerKey, reply);
     if (this.loseNextAnswer !== null) {
       const lose = this.loseNextAnswer;
@@ -433,6 +459,7 @@ export class CoeditMockServer {
       changed.push(cell === undefined ? { r: Number(k.split(":")[0]), c: Number(k.split(":")[1]), i: null, v: { t: "null" }, f: null, s: 0 } : { ...cell });
     }
     this.rev += 1;
+    if (steps.some(s => s.step === "lines" || s.step === "moved")) this.layoutRev = this.rev;
     this.log.push({ seq: this.rev, client, author: who, steps });
     const event = { rev: this.rev, author: who, client, steps, refresh_min_ms: this.refreshMinMs } as unknown as EditsEvent;
     this.events.push(event);

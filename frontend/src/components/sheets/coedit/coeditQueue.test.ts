@@ -54,6 +54,7 @@ class Harness {
   holdRead: boolean;
   offline: boolean;
   tabName?: string;
+  readonly user?: string;
   reloads = 0;
   /** Replaces the next answer with one of these (an Error throws it, a reply returns it). */
   answers: ((req: { body: ApplyOpsRequest; headers: Record<string, string> }) => ApplyOpsResponse | Error | null)[] = [];
@@ -67,6 +68,7 @@ class Harness {
     this.holdRead = options.holdRead === true;
     this.offline = options.offline === true;
     this.tabName = options.tabName;
+    this.user = options.user;
     this.shownRev = this.server.rev;
     this.copyShown();
     this.controller = new CoeditController({
@@ -116,7 +118,8 @@ class Harness {
   }
 
   private applyNow(body: ApplyOpsRequest, headers: Record<string, string>): ApplyOpsResponse {
-    const reply = this.server.write({ tab: this.tab, body: body as unknown as { ops: Record<string, unknown>[] }, headers });
+    const author = this.user === undefined ? undefined : { id: this.user, name: "Me" };
+    const reply = this.server.write({ tab: this.tab, body: body as unknown as { ops: Record<string, unknown>[] }, headers, author });
     if (reply.status !== 200) {
       const err = reply.body as { error?: string; code?: string };
       throw new ApiError(reply.status, err.error ?? "the write failed", err.code, reply.body);
@@ -203,7 +206,7 @@ describe("typing never waits", () => {
 describe("edits events and reads", () => {
   it("reads the visible rows once at most every refresh_min_ms for someone else's events, and never for my own", async () => {
     vi.useFakeTimers();
-    const h = new Harness({ refreshMinMs: 250 });
+    const h = new Harness({ refreshMinMs: 250, user: "u1" });
     await vi.advanceTimersByTimeAsync(0);
     const start = h.server.reads;
 
@@ -989,4 +992,30 @@ describe("a write refused as version_too_old from the mocked server", () => {
     expect(snap.kept?.rows.map(r => r.text)).toContain("typed before the log moved");
     expect(snap.kept?.copyText).toContain("typed before the log moved");
   });
+});
+
+describe("a write is mine when its author is me and its client is this tab", () => {
+  const MY_ID = "5c1d9f30-1111-4222-8333-944455556666";
+
+  it("does not take another person's write under my tab's client id for my own", async () => {
+    const server = new CoeditMockServer();
+    const h = new Harness({ server, holdSend: true, holdRead: true, user: MY_ID });
+    void h.controller.submit([set(5, 2, "waiting")]);
+    await flush();
+    server.foreign("s1", ME, [{ op: "insert_rows", at: 0, count: 2 }], { id: "u2", name: "Lan" });
+    h.controller.applyEdits(server.events.at(-1)!);
+    expect(h.overlayAt(7, 2)).toBe("waiting");
+    expect(h.overlayAt(5, 2)).toBeUndefined();
+  });
+
+  it("takes no write for its own while my id is unknown and this tab waits for none", async () => {
+    const server = new CoeditMockServer();
+    const h = new Harness({ server });
+    await h.controller.submit([set(2, 1, "mine")]);
+    await flush();
+    server.foreign("s1", ME, [{ op: "set", r: 2, c: 1, input: "theirs" }], { id: "u2", name: "Lan" });
+    h.controller.applyEdits(server.events.at(-1)!);
+    expect(h.controller.getSnapshot().notice).toContain("Lan");
+  });
+
 });

@@ -13,7 +13,7 @@ export const TOOLBAR_BUTTON =
  * A toolbar dropdown of shell actions. It stays shut while formatting is off, and after an action that
  * changes the grid it gives the grid back its focus, so typing goes to the cell again (as the menu bar does).
  */
-export function ActionDropdown({ label, ctx, list, trigger, className, contentClassName, always = false }: { label: string; ctx: ShellContext; list: readonly ShellAction[]; trigger: React.ReactNode; className?: string; contentClassName?: string; always?: boolean }) {
+export function ActionDropdown({ label, ctx, list, trigger, shown, className, contentClassName, always = false }: { label: string; ctx: ShellContext; list: readonly ShellAction[]; trigger: React.ReactNode; /** The text the trigger shows, which the button's name has to carry. */ shown?: string; className?: string; contentClassName?: string; always?: boolean }) {
   // A formatting dropdown is off where formatting is; one that is not formatting (Zoom) is never off.
   const why = always ? null : formatAvailability(ctx);
   const [open, setOpen] = useState(false);
@@ -21,7 +21,7 @@ export function ActionDropdown({ label, ctx, list, trigger, className, contentCl
   return (
     <DropdownMenu modal={false} open={open && why === null} onOpenChange={next => setOpen(next && why === null)}>
       <DropdownMenuTrigger asChild>
-        <button type="button" data-toolbar-item aria-label={label} aria-disabled={why !== null ? true : undefined} title={why ?? label} className={cn(TOOLBAR_BUTTON, "gap-0.5", className)}>
+        <button type="button" data-toolbar-item aria-label={shown === undefined ? label : `${label}: ${shown}`} aria-disabled={why !== null ? true : undefined} title={why ?? label} className={cn(TOOLBAR_BUTTON, "gap-0.5", className)}>
           {trigger}
           <ChevronDown aria-hidden className="h-3 w-3 shrink-0" />
         </button>
@@ -57,6 +57,7 @@ export function FontBox({ ctx, list }: { ctx: ShellContext; list: readonly Shell
   return (
     <ActionDropdown
       label="Font"
+      shown={font ?? DEFAULT_FONT_LABEL}
       ctx={ctx}
       list={list}
       className="w-[100px] justify-between"

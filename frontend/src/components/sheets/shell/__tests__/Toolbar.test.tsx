@@ -46,10 +46,18 @@ describe("Toolbar", () => {
 
   it("carries undo, number formats, text, align, insert and refresh in groups", () => {
     setup({ tab: "data", sheetGrid: null });
-    for (const name of ["Undo", "Redo", "Format as currency", "Format as percent", "Decrease decimal places", "Increase decimal places", "More number formats", "Bold", "Italic", "Underline", "Align", "Insert pivot table", "Insert chart", "Refresh"]) {
+    for (const name of ["Undo", "Redo", "Format as currency", "Format as percent", /^Decrease decimal places/, /^Increase decimal places/, /^More number formats/, "Bold", "Italic", "Underline", "Align", "Insert pivot table", "Insert chart", "Refresh"]) {
       expect(within(bar()).getByRole("button", { name })).toBeInTheDocument();
     }
     expect(within(bar()).getAllByRole("separator").length).toBeGreaterThanOrEqual(4);
+  });
+
+  it("names every button that shows text with that text in it", () => {
+    setup({ zoom: 100 });
+    const shown = within(bar()).getAllByRole("button").filter(b => b.textContent!.trim() !== "" && b.hasAttribute("aria-label"));
+    expect(shown.length).toBeGreaterThanOrEqual(5);
+    // axe drops what stands in parentheses before it compares (WCAG 2.5.3).
+    expect(shown.filter(b => !b.getAttribute("aria-label")!.replace(/\([^()]*\)/g, "").includes(b.textContent!.trim())).map(b => b.getAttribute("aria-label"))).toEqual([]);
   });
 
   it("a viewer's write buttons are aria-disabled and explain why", () => {
@@ -64,7 +72,7 @@ describe("Toolbar", () => {
     await u.click(within(bar()).getByRole("button", { name: "Align" }));
     await u.click(await screen.findByRole("menuitem", { name: "Align center" }));
     expect(ctx.sheetGrid!.format).toHaveBeenCalledWith({ h: "center" });
-    await u.click(within(bar()).getByRole("button", { name: "More number formats" }));
+    await u.click(within(bar()).getByRole("button", { name: /^More number formats/ }));
     await u.click(await screen.findByRole("menuitem", { name: "Plain text" }));
     expect(ctx.sheetGrid!.format).toHaveBeenCalledWith({ num_fmt: "@" });
   });
@@ -116,7 +124,7 @@ describe("Toolbar", () => {
 
 const sized = (over: Partial<typeof PLAIN>) => makeGrid({ style: { ...PLAIN, ...over } });
 const sizeBox = () => within(bar()).getByRole("combobox", { name: "Font size" }) as HTMLInputElement;
-const fontBox = () => within(bar()).getByRole("button", { name: "Font" });
+const fontBox = () => within(bar()).getByRole("button", { name: /^Font:/ });
 
 describe("Toolbar: font and size", () => {
   it("shows the active cell's font and size", () => {
@@ -211,7 +219,7 @@ describe("Toolbar: font and size", () => {
     const { u } = setup({ tab, sheetGrid: null });
     const bold = within(bar()).getByRole("button", { name: "Bold" });
     expect(bold).toHaveAttribute("title", why);
-    for (const el of [fontBox(), sizeBox(), within(bar()).getByRole("button", { name: "More number formats" }), within(bar()).getByRole("button", { name: "Decrease font size" })]) {
+    for (const el of [fontBox(), sizeBox(), within(bar()).getByRole("button", { name: /^More number formats/ }), within(bar()).getByRole("button", { name: "Decrease font size" })]) {
       expect(el).toHaveAttribute("aria-disabled", "true");
       expect(el).toHaveAttribute("title", why);
     }
@@ -222,7 +230,7 @@ describe("Toolbar: font and size", () => {
 
   it("a viewer's font, size and number formats are off with the viewer reason", () => {
     setup({ writable: false });
-    for (const el of [fontBox(), sizeBox(), within(bar()).getByRole("button", { name: "More number formats" })]) {
+    for (const el of [fontBox(), sizeBox(), within(bar()).getByRole("button", { name: /^More number formats/ })]) {
       expect(el).toHaveAttribute("aria-disabled", "true");
       expect(el).toHaveAttribute("title", "You can view this workbook but not edit it");
     }
@@ -230,9 +238,9 @@ describe("Toolbar: font and size", () => {
 
   it("number formats read 123, the decimals .0 and .00, with the same names", () => {
     setup();
-    expect(within(bar()).getByRole("button", { name: "More number formats" })).toHaveTextContent("123");
-    expect(within(bar()).getByRole("button", { name: "Decrease decimal places" })).toHaveTextContent(".0");
-    expect(within(bar()).getByRole("button", { name: "Increase decimal places" })).toHaveTextContent(".00");
+    expect(within(bar()).getByRole("button", { name: /^More number formats/ })).toHaveTextContent("123");
+    expect(within(bar()).getByRole("button", { name: /^Decrease decimal places/ })).toHaveTextContent(".0");
+    expect(within(bar()).getByRole("button", { name: /^Increase decimal places/ })).toHaveTextContent(".00");
   });
 
   it("the colour buttons draw their colour as a bar, even white", () => {
@@ -322,8 +330,8 @@ describe("Toolbar: one row at every width", () => {
     width = 360;
     setup();
     expect(within(bar()).getByRole("button", { name: "More" })).toBeInTheDocument();
-    expect(within(bar()).getByRole("button", { name: "Zoom" })).toBeInTheDocument();
-    expect(within(bar()).queryByRole("button", { name: "More number formats" })).not.toBeInTheDocument();
+    expect(within(bar()).getByRole("button", { name: /^Zoom:/ })).toBeInTheDocument();
+    expect(within(bar()).queryByRole("button", { name: /^More number formats/ })).not.toBeInTheDocument();
   });
 
   it("narrow: the roving arrows reach every visible control and More", async () => {
@@ -338,7 +346,7 @@ describe("Toolbar: one row at every width", () => {
 describe("Toolbar: zoom", () => {
   it("shows the viewer's zoom and picking a level sets it", async () => {
     const { u, ctx } = setup({ zoom: 125 });
-    const zoom = within(bar()).getByRole("button", { name: "Zoom" });
+    const zoom = within(bar()).getByRole("button", { name: /^Zoom:/ });
     expect(zoom).toHaveTextContent("125%");
     await u.click(zoom);
     expect(screen.getByRole("menuitemcheckbox", { name: "125%" })).toHaveAttribute("aria-checked", "true");
@@ -348,7 +356,7 @@ describe("Toolbar: zoom", () => {
 
   it("a viewer, and a data tab, can zoom", async () => {
     const { u, ctx } = setup({ writable: false, tab: "data", sheetGrid: null });
-    const zoom = within(bar()).getByRole("button", { name: "Zoom" });
+    const zoom = within(bar()).getByRole("button", { name: /^Zoom:/ });
     expect(zoom).not.toHaveAttribute("aria-disabled");
     await u.click(zoom);
     await u.click(screen.getByRole("menuitemcheckbox", { name: "50%" }));

@@ -1,6 +1,6 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import { FakeSheetsServer, WB_URL, WORKBOOK, WS } from "../../src/components/sheets/grid/__tests__/fakeSheetsServer";
-import { CoeditMockServer, sse } from "../../src/components/sheets/coedit/__tests__/coeditServer";
+import { CoeditMockServer } from "../../src/components/sheets/coedit/__tests__/coeditServer";
 import type { WorkbookDoc } from "../../src/api/generated/model";
 
 /**
@@ -187,7 +187,7 @@ test.describe("Sheets: two people typing together, mocked server and stream (T13
     const ada = await openAs(browser, server, ADA, "__adaStream");
     const lan = await openAs(browser, server, LAN, "__lanStream");
     try {
-      const hello = sse("hello", server.editState("coedit"));
+      const hello = server.helloFrames();
       await pushEvents(ada.page, "__adaStream", hello);
       await pushEvents(lan.page, "__lanStream", hello);
       // Edited together: the presence layer exists (off would not render it) and no lease bar is shown.
@@ -195,7 +195,7 @@ test.describe("Sheets: two people typing together, mocked server and stream (T13
       await expect(lan.page.locator('[data-name="presence-layer"]')).toBeAttached({ timeout: 10_000 });
       await expect(ada.page.getByRole("button", { name: /Ask to edit/ })).toHaveCount(0);
 
-      // Ada types in B2; the server answers with a write; Lan hears its `edits` event and reads it.
+      // Ada types in B2; the server answers with a write; Lan hears its `edits` and `rev` events and reads it.
       await typeAt(ada.page, "B2", "from-ada");
       await expect.poll(() => server.cellsOf("s1").find(c => c.r === 1 && c.c === 1)?.i).toBe("from-ada");
       const post = server.requests.find(r => r.path === "/tabs/s1/cells")!;
@@ -203,7 +203,7 @@ test.describe("Sheets: two people typing together, mocked server and stream (T13
       expect(post.headers["If-Match"]).toBeUndefined();
       const adaEvent = server.events[server.events.length - 1]!;
       const lanReadsBefore = server.reads;
-      await pushEvents(lan.page, "__lanStream", sse("edits", adaEvent));
+      await pushEvents(lan.page, "__lanStream", server.frames(adaEvent.rev - 1));
       await expect.poll(() => server.reads).toBeGreaterThan(lanReadsBefore);
       await expectCell(lan.page, "B2", "from-ada");
 
@@ -212,7 +212,7 @@ test.describe("Sheets: two people typing together, mocked server and stream (T13
       await expect.poll(() => server.cellsOf("s1").find(c => c.r === 2 && c.c === 2)?.i).toBe("from-lan");
       const lanEvent = server.events[server.events.length - 1]!;
       const adaReadsBefore = server.reads;
-      await pushEvents(ada.page, "__adaStream", sse("edits", lanEvent));
+      await pushEvents(ada.page, "__adaStream", server.frames(lanEvent.rev - 1));
       await expect.poll(() => server.reads).toBeGreaterThan(adaReadsBefore);
       await expectCell(ada.page, "C3", "from-lan");
       await expectCell(ada.page, "B2", "from-ada");
@@ -223,8 +223,8 @@ test.describe("Sheets: two people typing together, mocked server and stream (T13
       await expect.poll(() => server.cellsOf("s1").find(c => c.r === 3 && c.c === 3)?.i).toBe("ada-two");
       await expect.poll(() => server.cellsOf("s1").find(c => c.r === 4 && c.c === 4)?.i).toBe("lan-two");
       const fresh = server.events.slice(-2);
-      await pushEvents(lan.page, "__lanStream", ...fresh.map(e => sse("edits", e)));
-      await pushEvents(ada.page, "__adaStream", ...fresh.map(e => sse("edits", e)));
+      await pushEvents(lan.page, "__lanStream", server.frames(fresh[0]!.rev - 1));
+      await pushEvents(ada.page, "__adaStream", server.frames(fresh[0]!.rev - 1));
       await expectCell(lan.page, "D4", "ada-two");
       await expectCell(ada.page, "E5", "lan-two");
 
@@ -232,7 +232,7 @@ test.describe("Sheets: two people typing together, mocked server and stream (T13
       const readsBeforeOverwrite = server.reads;
       await typeAt(lan.page, "B2", "lan-takes");
       await expect.poll(() => server.cellsOf("s1").find(c => c.r === 1 && c.c === 1)?.i).toBe("lan-takes");
-      await pushEvents(ada.page, "__adaStream", sse("edits", server.events[server.events.length - 1]!));
+      await pushEvents(ada.page, "__adaStream", server.frames(server.rev - 1));
       await expect(ada.page.locator('[data-name="coedit-status"]')).toContainText("Lan changed B2", { timeout: 10_000 });
       await expect.poll(() => server.reads).toBeGreaterThan(readsBeforeOverwrite);
       await expectCell(ada.page, "B2", "lan-takes");
