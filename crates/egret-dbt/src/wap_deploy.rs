@@ -669,6 +669,62 @@ impl<'a, 'b> Machine<'a, 'b> {
         tx.commit().await
     }
 
+    /// Creates the published schemas of `plan` that do not exist, before any view moves. One that
+    /// exists is only read, so it needs no right to create it. `Err` is the line for the reader.
+    async fn published_schemas(&self, plan: &[(String, String)]) -> Result<(), String> {
+        let j = &self.job;
+        let sql = self.deps.sql;
+        let target = j.target();
+        let bases: std::collections::BTreeSet<&str> = plan
+            .iter()
+            .filter_map(|(key, _)| key.split_once('.').map(|(base, _)| base))
+            .collect();
+        // A name egret would not put in a statement is refused by `publish`.
+        let Ok(catalog) = ident(&j.catalog) else {
+            return Ok(());
+        };
+        for base in bases.into_iter().filter(|b| ident(b).is_ok()) {
+            let find = format!(
+                "SELECT schema_name FROM \"{catalog}\".information_schema.schemata \
+                 WHERE schema_name = '{base}'"
+            );
+            let unknown = |e: String| {
+                format!(
+                    "Could not check that the schema {catalog}.{base} exists. No view was \
+                     switched. Engine: {e}"
+                )
+            };
+            if !sql
+                .query(&target, &find, 1)
+                .await
+                .map_err(unknown)?
+                .rows
+                .is_empty()
+            {
+                continue;
+            }
+            let create = format!("CREATE SCHEMA IF NOT EXISTS \"{catalog}\".\"{base}\"");
+            if let Err(e) = sql.execute(&target, &create).await {
+                // Another publisher may have made it in between.
+                if sql
+                    .query(&target, &find, 1)
+                    .await
+                    .map_err(unknown)?
+                    .rows
+                    .is_empty()
+                {
+                    return Err(format!(
+                        "The schema {catalog}.{base} is missing and could not be made: create it, \
+                         or let {} create schemas in catalog {catalog}. No view was switched. \
+                         Engine: {e}",
+                        j.run_as
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Moves every view of `plan`; when one cannot be moved, the ones already moved go back.
     async fn publish(&self, plan: &[(String, String)]) -> R<Result<(), Stop>> {
         let j = &self.job;
@@ -677,6 +733,17 @@ impl<'a, 'b> Machine<'a, 'b> {
         let repo = ReleaseRepo::new(egret_metastore::Db {
             pool: d.pool.clone(),
         });
+        self.alive().await?;
+        if let Err(e) = self.published_schemas(plan).await {
+            // A worker that stopped part-way through publishing may have moved some already.
+            if self.phase_at_start == "publishing" {
+                self.revert(plan).await?;
+            }
+            return Ok(Err(Stop {
+                kind: Some("schema_failed"),
+                ..Stop::new("publishing", "publish_failed", e)
+            }));
+        }
         for (i, (key, schema)) in plan.iter().enumerate() {
             let Some((Ok(base), Ok(name))) = key.split_once('.').map(|(b, n)| (ident(b), ident(n)))
             else {

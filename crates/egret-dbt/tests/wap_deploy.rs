@@ -40,7 +40,12 @@ struct Faults {
     hang_copy: bool,
     /// The build's manifest cannot be read.
     manifest_unreadable: bool,
+    /// The published schema does not exist, and creating it `works`, is `refused`, or loses to
+    /// another publisher (`raced`).
+    no_published_schema: Option<&'static str>,
 }
+
+const CREATE_PUBLISHED: &str = "CREATE SCHEMA IF NOT EXISTS \"analytics\".\"mart\"";
 
 /// How long the fake build may take.
 const BUILD_LIMIT: Duration = Duration::from_secs(3 * 3600);
@@ -70,6 +75,17 @@ struct Sql {
 impl WapSql for Sql {
     async fn execute(&self, _: &WapTarget, sql: &str) -> Result<(), String> {
         let view = sql.starts_with("CREATE OR REPLACE VIEW");
+        if sql == CREATE_PUBLISHED {
+            let refusal = match self.faults.no_published_schema {
+                Some("refused") => Some("Access Denied: Cannot create schema mart\nmore"),
+                Some("raced") => Some("Schema 'analytics.mart' already exists"),
+                _ => None,
+            };
+            if let Some(e) = refusal {
+                self.log.push(format!("refused:{sql}"));
+                return Err(e.into());
+            }
+        }
         if view
             && !self.faults.fail_view.is_empty()
             && self.faults.fail_view.iter().all(|p| sql.contains(p))
@@ -118,6 +134,24 @@ impl WapSql for Sql {
                 truncated: false,
             })
         };
+        if sql.contains("information_schema.schemata") {
+            let tried = |p: &str| {
+                self.log
+                    .all()
+                    .iter()
+                    .any(|l| *l == format!("{p}{CREATE_PUBLISHED}"))
+            };
+            let exists = match self.faults.no_published_schema {
+                None => true,
+                Some("raced") => tried("refused:"),
+                Some(_) => tried("sql:"),
+            };
+            return rows(if exists {
+                vec![vec![json!("mart")]]
+            } else {
+                vec![]
+            });
+        }
         if sql.contains("information_schema.tables") {
             return rows(vec![vec![json!("BASE TABLE")]]);
         }
@@ -2054,4 +2088,83 @@ async fn a_copy_stops_when_the_deployment_is_taken_from_the_worker() {
     assert!(log.iter().any(|l| l.starts_with("limit:")), "{log:?}");
     assert!(!log.iter().any(|l| l.starts_with("write:")), "{log:?}");
     assert_eq!(c.views(env).await, views);
+}
+
+fn without_published_schema(how: &'static str) -> Faults {
+    Faults {
+        no_published_schema: Some(how),
+        ..Faults::default()
+    }
+}
+
+#[tokio::test]
+async fn a_missing_published_schema_is_created_before_the_first_view() {
+    let c = setup().await;
+    let (_env, _rel, dep) = c.deployment(true).await;
+    c.drive_with(dep, &without_published_schema("works")).await;
+    assert_eq!(c.dep(dep).await["status"], "active");
+    let log = c.log.all();
+    let created: Vec<usize> = (0..log.len())
+        .filter(|i| log[*i] == format!("sql:{CREATE_PUBLISHED}"))
+        .collect();
+    let view = log
+        .iter()
+        .position(|l| l.contains("CREATE OR REPLACE VIEW"))
+        .unwrap();
+    assert!(created.len() == 1 && created[0] < view, "{log:?}");
+}
+
+#[tokio::test]
+async fn an_existing_published_schema_is_not_created() {
+    let c = setup().await;
+    let (_env, _rel, dep) = c.deployment(true).await;
+    c.run(dep, None, false, false, &[]).await;
+    assert_eq!(c.dep(dep).await["status"], "active");
+    let log = c.log.all();
+    assert!(
+        !log.iter().any(|l| l.ends_with(CREATE_PUBLISHED)),
+        "{log:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_published_schema_fails_and_switches_no_view() {
+    let c = setup().await;
+    let (env, _rel, dep) = c.deployment(true).await;
+    c.drive_with(dep, &without_published_schema("refused"))
+        .await;
+    let d = c.dep(dep).await;
+    assert_eq!(d["status"], "failed", "{d}");
+    assert_eq!(d["failed_phase"], "publishing");
+    assert_eq!(d["timeline"]["error"], "publish_failed");
+    let event = d["timeline"]["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "schema_failed")
+        .unwrap_or_else(|| panic!("{d}"));
+    let detail = event["detail"].as_str().unwrap();
+    for part in [
+        "analytics.mart",
+        "create schemas in catalog analytics",
+        "No view was switched",
+        "Access Denied",
+    ] {
+        assert!(detail.contains(part), "{part}: {detail}");
+    }
+    let log = c.log.all();
+    assert!(
+        !log.iter()
+            .any(|l| l.contains("CREATE OR REPLACE VIEW") || l.contains("DROP VIEW")),
+        "{log:?}"
+    );
+    assert_eq!(c.env_release(env).await, None);
+}
+
+#[tokio::test]
+async fn a_published_schema_made_by_another_publisher_is_no_failure() {
+    let c = setup().await;
+    let (_env, _rel, dep) = c.deployment(true).await;
+    c.drive_with(dep, &without_published_schema("raced")).await;
+    assert_eq!(c.dep(dep).await["status"], "active");
 }

@@ -251,6 +251,22 @@ describe("Safe publish steps on the deployment page", () => {
     expect(document.body.textContent).not.toContain("audit_failed");
   });
 
+  it.each([
+    ["writing", "copy_failed", "Build failed", "Could not copy mart.events"],
+    ["publishing", "schema_failed", "Publish failed: no view was switched.", "The schema analytics.mart is missing"],
+  ])("shows the server's line for a %s failure (%s)", async (failed_phase, kind, text, detail) => {
+    open(
+      `deploy/${PROJECT}/deployments/dep1`,
+      READ,
+      seed({ status: "failed", failed_phase, wap: wapInfo, timeline: { requested_at: "2026-12-06T07:00:00Z", approvals: [], phases: [{ kind: "publish_started", at: "2026-12-06T07:00:30Z" }, { kind, at: "2026-12-06T07:01:00Z", detail }] } }),
+    );
+    await screen.findByTestId("phase-stepper", undefined, LONG);
+    const alert = screen.getByTestId("phase-failed");
+    expect(alert.textContent).toContain(text);
+    expect(alert.textContent).toContain(detail);
+    expect(alert.textContent).not.toContain("may already show");
+  });
+
   it("shows no steps for a deployment without safe publish (guard: hasPhases)", async () => {
     open(`deploy/${PROJECT}/deployments/dep1`, READ, (s) => {
       s.environments.push(env({ release_id: "rel1" }));
