@@ -15,7 +15,7 @@ const WIDTHS = [140, 120, 120, 120, 120, 120, 120, 120];
 type Op = Record<string, unknown> & { op: string };
 
 /** The harness page (one sheet tab under the real menu bar and toolbar) at a zoom; returns the ops it posts. */
-async function openSheet(page: Page, zoom = 100): Promise<Op[]> {
+async function openSheet(page: Page, zoom = 100, query = ""): Promise<Op[]> {
   const posted: Op[] = [];
   let rev = 1;
   await page.route(u => u.pathname.startsWith("/api/"), async route => {
@@ -27,7 +27,7 @@ async function openSheet(page: Page, zoom = 100): Promise<Op[]> {
   });
   await page.addInitScript(z => localStorage.setItem("egret.sheets.zoom", String(z)), zoom);
   await page.setViewportSize({ width: 1600, height: 760 });
-  await page.goto(`${HARNESS}?full=1`);
+  await page.goto(`${HARNESS}?full=1${query}`);
   await expect(page.locator('[data-name="sheet-tab-grid"] canvas').first()).toBeVisible();
   await page.waitForTimeout(300);
   return posted;
@@ -166,6 +166,15 @@ test.describe("keys and presses in a real browser (mock)", () => {
     expect(width).toBeLessThan(135);
   });
 
+  test("a viewer dragging or double-clicking a column edge sends no request", async ({ page }) => {
+    const posted = await openSheet(page, 100, "&readonly=1");
+    const at = await edge(page, 0, 1);
+    await drag(page, at, 80);
+    await page.mouse.dblclick(at.x + 80, at.y);
+    await page.waitForTimeout(800);
+    expect(posted).toEqual([]);
+  });
+
   test("a data tab: a press on a column edge saves nothing; a drag and a double-click each save once", async ({ page }) => {
     const server = new FakeSheetsServer();
     server.workbook.doc.tabs![0]!.columns = [{ id: "order_id", width: 600 }, { id: "status", width: 200 }];
@@ -188,14 +197,12 @@ test.describe("keys and presses in a real browser (mock)", () => {
     await page.waitForTimeout(1500);
     expect(saved).toEqual([]);
     await drag(page, status, 60);
-    await expect.poll(() => width("status")).toBeGreaterThan(255);
-    expect(width("status")).toBeLessThan(263);
-    expect(width("order_id")).toBe(600);
     // Right after it, so Glide takes the two for a double-click: the second drag's own width is the one kept.
     await drag(page, { x: status.x + 60, y: status.y }, 40);
     await expect.poll(() => width("status")).toBeGreaterThan(294);
     await page.waitForTimeout(1500);
     expect(width("status")).toBeLessThan(304);
+    expect(width("order_id")).toBe(600);
     await page.mouse.dblclick(status.x + 100, status.y);
     await expect.poll(() => width("status")).toBeLessThan(140);
     expect(width("status")).toBeGreaterThanOrEqual(80);

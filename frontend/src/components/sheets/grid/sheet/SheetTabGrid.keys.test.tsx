@@ -797,3 +797,52 @@ describe("SheetTabGrid: Enter in the Name box before the cells are drawn", () =>
     await vi.waitFor(() => expect(canvas.contains(document.activeElement)).toBe(true));
   });
 });
+
+describe("SheetTabGrid: the grid's keys do nothing while an overlay is open", () => {
+  it("a dialog or menu stops typing and Delete from reaching the cells", async () => {
+    for (const role of ["dialog", "menu"] as const) {
+      const over = document.createElement("div");
+      over.setAttribute("role", role);
+      document.body.append(over);
+      try {
+        const { ops, canvas } = await mount();
+        fireEvent.keyDown(canvas, { key: "Delete", code: "Delete", keyCode: 46 });
+        await act(async () => void (await new Promise(resolve => setTimeout(resolve, 30))));
+        expect(ops.submit, role).not.toHaveBeenCalled();
+        // A grid shortcut with an id (F2 opens the editor) is blocked as well.
+        fireEvent.keyDown(canvas, { key: "F2", code: "F2", keyCode: 113 });
+        expect(screen.queryByRole("textbox", { name: "Formula" })).toBeNull();
+      } finally {
+        over.remove();
+      }
+    }
+  });
+
+  it("an open menu stops Undo from a table that has the focus", async () => {
+    const over = document.createElement("div");
+    over.setAttribute("role", "menu");
+    document.body.append(over);
+    try {
+      const source = new SheetCellSource(snapshot, { tab: "Sheet 1" });
+      const ops = fakeOps();
+      render(
+        <SheetTabGrid
+          ws="ws" workbookId="wb1" source={source} ops={ops} tab="Sheet 1" mode="light" canWrite
+          functions={FUNCTIONS} initialCell={{ row: 4, col: 2 }}
+          objectLayer={() => <button type="button" data-object-id="o1">in the table</button>}
+        />,
+      );
+      const inTable = await screen.findByRole("button", { name: "in the table" });
+      inTable.focus();
+      fireEvent.keyDown(inTable, { key: "z", code: "KeyZ", keyCode: 90, ctrlKey: true });
+      await act(async () => void (await new Promise(resolve => setTimeout(resolve, 20))));
+      expect(ops.undo).not.toHaveBeenCalled();
+      over.remove();
+      fireEvent.keyDown(inTable, { key: "z", code: "KeyZ", keyCode: 90, ctrlKey: true });
+      expect(ops.undo).toHaveBeenCalled();
+    } finally {
+      over.remove();
+    }
+  });
+});
+

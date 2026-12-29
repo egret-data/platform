@@ -1317,7 +1317,7 @@ function Workbench({
   // Alt+Down/Up and Ctrl+Shift+PgDn/PgUp in a grid switch tabs, as they do on the strip; a cell or formula editor keeps
   // its keys. Focus moves to the new tab's grid so the next press works too.
   const onGridAreaKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.defaultPrevented || isTextEntry(event.target)) return;
+    if (event.defaultPrevented || isTextEntry(event.target) || overlayOpen()) return;
     const step = tabStep(event.nativeEvent);
     if (step === 0) return;
     event.preventDefault();

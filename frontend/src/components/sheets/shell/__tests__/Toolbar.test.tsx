@@ -211,6 +211,37 @@ describe("Toolbar: font and size", () => {
     expect(within(bar()).getByRole("button", { name: "Increase font size" })).toHaveAttribute("aria-disabled", "true");
   });
 
+  it("Enter and Space on + and - keep the focus on the button; a pointer click gives it to the grid", async () => {
+    const grid = document.createElement("button");
+    document.body.append(grid);
+    try {
+      // A real format focuses the grid; model that so losing the button's focus is visible here.
+      const format = vi.fn(() => grid.focus());
+      const { ctx, u } = setup({ sheetGrid: makeGrid({ style: { ...PLAIN, size: 12 }, format }) });
+      const plus = within(bar()).getByRole("button", { name: "Increase font size" });
+      const minus = within(bar()).getByRole("button", { name: "Decrease font size" });
+      plus.focus();
+      await u.keyboard("{Enter}");
+      expect(ctx.sheetGrid!.format).toHaveBeenLastCalledWith({ size: 13 });
+      expect(plus).toHaveFocus();
+      await u.keyboard(" ");
+      expect(ctx.sheetGrid!.format).toHaveBeenCalledTimes(2);
+      expect(ctx.sheetGrid!.format).toHaveBeenLastCalledWith({ size: 13 });
+      expect(plus).toHaveFocus();
+      minus.focus();
+      await u.keyboard("{Enter}");
+      expect(ctx.sheetGrid!.format).toHaveBeenLastCalledWith({ size: 11 });
+      expect(minus).toHaveFocus();
+      await u.keyboard(" ");
+      expect(ctx.sheetGrid!.format).toHaveBeenCalledTimes(4);
+      expect(minus).toHaveFocus();
+      await u.click(plus);
+      expect(grid).toHaveFocus();
+    } finally {
+      grid.remove();
+    }
+  });
+
   it.each([
     ["data", "Select a cell on a sheet tab to format it"],
     ["pivot", "Select a cell on a sheet tab to format it"],

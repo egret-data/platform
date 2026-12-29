@@ -357,13 +357,24 @@ export function rowLabelCap(size: EChartsSize, hasAxisTitle: boolean): number | 
 }
 
 /** How much of a middle-cut label its start keeps, tried in turn until the labels differ. */
-const HEAD_SHARES = [0.5, 0.25, 0];
+const HEAD_SHARES = [0.5, 0.25, 0.75, 0.125, 0.375, 0.625, 0.875, 0];
+
+/** Grapheme clusters, so a cut never splits an emoji, a joined emoji or a combining mark. */
+const graphemeSegmenter = typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+  ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+  : null;
+const graphemesOf = (text: string): string[] =>
+  graphemeSegmenter === null ? Array.from(text) : Array.from(graphemeSegmenter.segment(text), (s) => s.segment);
+
+/** A date-like category label keeps the end of the date when cut at a very narrow width. */
+const DATE_LIKE = /^\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?(?:[T ]|$)/;
 
 /**
  * Labels wider than `cap`, cut to it, by their full text (#1356). A label is cut at its end; labels
  * that would then read the same are cut in the middle, because names with a long shared start differ
- * at their end, and a picture or a PDF has no tooltip to tell them apart. Cuts fall between code
- * points, so an emoji stays whole.
+ * at their end, and a picture or a PDF has no tooltip to tell them apart. Cuts fall between grapheme
+ * clusters, so an emoji, a joined emoji or a combining mark stays whole. When even the middle cut
+ * cannot tell two names apart (both ends shared), a window around the differing characters is kept.
  */
 export function cutRowLabels(labels: string[], cap: number, measure: TextMeasurer = measureText): Map<string, string> {
   const widthOf = (text: string) => measure(text, axisFont()).width;
@@ -378,28 +389,82 @@ export function cutRowLabels(labels: string[], cap: number, measure: TextMeasure
     }
     return lo;
   };
-  const cut = (chars: string[], headShare: number) => {
-    const join = (head: number, tail: number) =>
-      `${chars.slice(0, head).join("").trimEnd()}…${chars.slice(chars.length - tail).join("").trimStart()}`;
-    const kept = most(chars.length, (n) => join(n, 0));
-    const head = Math.floor(kept * headShare);
-    return join(head, headShare === 1 ? 0 : most(chars.length - head, (n) => join(head, n)));
+  const join = (chars: string[], head: number, tail: number) =>
+    `${chars.slice(0, head).join("").trimEnd()}…${chars.slice(chars.length - tail).join("").trimStart()}`;
+  const maxHead = (chars: string[]) => most(chars.length, (n) => join(chars, n, 0));
+  const cutAt = (chars: string[], head: number) => {
+    const keptHead = Math.max(0, Math.min(head, chars.length));
+    const tail = most(chars.length - keptHead, (n) => join(chars, keptHead, n));
+    return join(chars, keptHead, tail);
   };
 
-  const groups = new Map<string, string[]>();
+  type CutEntry = { label: string; chars: string[] };
+  const groups = new Map<string, CutEntry[]>();
   for (const label of new Set(labels)) {
     if (widthOf(label) <= cap) continue;
-    const end = cut(Array.from(label), 1);
-    groups.set(end, [...(groups.get(end) ?? []), label]);
+    const chars = graphemesOf(label);
+    const end = join(chars, maxHead(chars), 0);
+    groups.set(end, [...(groups.get(end) ?? []), { label, chars }]);
   }
+  const distinct = (texts: string[], count: number) => new Set(texts).size === count;
+  /** A contiguous slice that includes the first differing grapheme, with ellipses as they fit. */
+  const windowCuts = (same: CutEntry[]): string[] | null => {
+    const minLen = Math.min(...same.map((entry) => entry.chars.length));
+    if (minLen === 0) return null;
+    let prefix = 0;
+    while (prefix < minLen && same.every((entry) => entry.chars[prefix] === same[0]!.chars[prefix])) prefix++;
+    for (let size = minLen; size >= 1; size--) {
+      const start = prefix + size <= minLen ? prefix : Math.max(0, minLen - size);
+      const texts: string[] = [];
+      let fits = true;
+      for (const entry of same) {
+        const end = Math.min(entry.chars.length, start + size);
+        const body = entry.chars.slice(start, end).join("");
+        const left = start > 0;
+        const right = end < entry.chars.length;
+        const variants = [
+          ...(left && right ? [`…${body}…`] : []),
+          ...(left ? [`…${body}`] : []),
+          ...(right ? [`${body}…`] : []),
+          body,
+        ];
+        const fit = variants.find((variant) => widthOf(variant) <= cap);
+        if (fit === undefined) {
+          fits = false;
+          break;
+        }
+        texts.push(fit);
+      }
+      if (fits && distinct(texts, same.length)) return texts;
+    }
+    return null;
+  };
+
   const out = new Map<string, string>();
   for (const [end, same] of groups) {
-    let texts = same.map(() => end);
-    for (const share of same.length > 1 ? HEAD_SHARES : []) {
-      texts = same.map((label) => cut(Array.from(label), share));
-      if (new Set(texts).size === same.length) break;
+    if (same.length === 1) {
+      const entry = same[0]!;
+      // A single long date cut to the shared year (`202…`) reads as nothing; keep both its ends (#1356).
+      out.set(entry.label, DATE_LIKE.test(entry.label) ? cutAt(entry.chars, Math.floor(maxHead(entry.chars) / 2)) : end);
+      continue;
     }
-    same.forEach((label, i) => out.set(label, texts[i]));
+    const byShare = (share: number) => same.map((entry) => cutAt(entry.chars, Math.floor(maxHead(entry.chars) * share)));
+    let texts: string[] | null = null;
+    for (const share of HEAD_SHARES) {
+      const candidate = byShare(share);
+      if (distinct(candidate, same.length)) {
+        texts = candidate;
+        break;
+      }
+    }
+    const maxKept = Math.max(...same.map((entry) => maxHead(entry.chars)));
+    for (let head = 1; head < maxKept && texts === null; head++) {
+      const candidate = same.map((entry) => cutAt(entry.chars, head));
+      if (distinct(candidate, same.length)) texts = candidate;
+    }
+    if (texts === null) texts = windowCuts(same);
+    if (texts === null) texts = byShare(0);
+    same.forEach((entry, i) => out.set(entry.label, texts![i]!));
   }
   return out;
 }
