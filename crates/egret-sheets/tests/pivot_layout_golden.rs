@@ -767,6 +767,7 @@ fn pivot_layout_date_buckets_read_as_their_period() {
     for (unit, day, want) in [
         ("year", "2026-01-01", "2026"),
         ("quarter", "2026-07-01", "Q3 2026"),
+        ("quarter", "2026-03-31", "Q1 2026"),
         ("month", "2026-01-01", "January 2026"),
         ("week", "2026-01-05", "January 5, 2026"),
         ("day", "2026-03-09", "March 9, 2026"),
