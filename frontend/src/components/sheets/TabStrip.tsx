@@ -30,6 +30,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { alsoDeleteText } from "./viz/linking";
+import { presenceColorVar } from "./coedit/presenceStore";
 
 /** The drag payload type, so a drop of anything else (a file, text) is ignored. */
 const TAB_DRAG_TYPE = "text/x-egret-tab";
@@ -39,6 +40,16 @@ const NOT_SAVED_MS = 8000;
 
 const KIND_LABEL: Record<TabKindName, string> = { data: "Data tab", sheet: "Sheet tab", pivot: "Pivot tab", chart: "Chart tab" };
 const KIND_ICON: Record<TabKindName, LucideIcon> = { data: Table2, sheet: Grid3x3, pivot: TableProperties, chart: BarChart3 };
+
+/** Who else is on one sheet tab: the dot carries the first person's colour, the label names everyone as text. */
+export interface TabPresenceDot {
+  names: readonly string[];
+  color: number;
+}
+
+function presenceDotLabel(names: readonly string[]): string {
+  return `${names.join(", ")} ${names.length === 1 ? "is" : "are"} on this sheet`;
+}
 
 interface TabStripProps {
   /** `kind` is spec §7.2's "data" | "sheet" | "pivot" | "chart"; a tab without one is a data tab. */
@@ -64,6 +75,8 @@ interface TabStripProps {
   exportMaxRows?: number;
   /** Downloads tab `key` (S4 export); given only to a holder of `sheet:export`, who gets the tab menu even as a viewer. */
   onDownload?: (key: string, format: ExportFormat) => void;
+  /** Other people on each tab (edited together only): a dot and a text name, never colour alone. */
+  presenceDots?: ReadonlyMap<string, TabPresenceDot>;
 }
 
 /** The button that deletes: pivots and charts of a schema-2 workbook are not tabs but stand on sheets, which stay. */
@@ -131,6 +144,7 @@ export function TabStrip({
   maxTabs = DEFAULT_MAX_TABS,
   exportMaxRows = DEFAULT_EXPORT_MAX_ROWS,
   onDownload,
+  presenceDots,
 }: TabStripProps) {
   const hasMenu = writable || onDownload !== undefined;
   const atLimit = tabs.length >= maxTabs;
@@ -301,14 +315,19 @@ export function TabStrip({
             )}
           </span>
         ) : (
+          (() => {
+            const dot = presenceDots?.get(t.key);
+            const dotLabel = dot === undefined ? null : presenceDotLabel(dot.names);
+            const label = dotLabel === null ? t.name : `${t.name} — ${dotLabel}`;
+            return (
           <button
             key={t.key}
             type="button"
             role="tab"
             aria-selected={t.key === activeKey}
             data-tab-key={t.key}
-            aria-label={t.name}
-            title={t.name}
+            aria-label={label}
+            title={label}
             aria-describedby={`${idBase}-kind-${t.key}`}
             tabIndex={t.key === activeKey ? 0 : -1}
             draggable={writable}
@@ -339,7 +358,15 @@ export function TabStrip({
           >
             <KindIcon kind={tabKind(t)} id={`${idBase}-kind-${t.key}`} />
             <span className="truncate">{t.name}</span>
+            {dot !== undefined && dotLabel !== null && (
+              <span data-name="tab-presence" className="ml-1.5 inline-flex shrink-0 items-center">
+                <span aria-hidden="true" className="inline-block h-2 w-2 rounded-full border border-background" style={{ backgroundColor: presenceColorVar(dot.color) }} />
+                <span className="sr-only">{dotLabel}</span>
+              </span>
+            )}
           </button>
+            );
+          })()
         ),
       )}
       </div>

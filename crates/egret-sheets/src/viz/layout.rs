@@ -26,6 +26,8 @@ use icu_collator::options::{CollatorOptions, Strength};
 use icu_collator::{Collator, CollatorBorrowed};
 use serde_json::Value;
 
+use chrono::Datelike;
+
 use super::{SheetViz, TEMPORAL_UNITS};
 use crate::dto::{Cell, VizRunResponse};
 
@@ -124,7 +126,8 @@ struct Plan {
     dim_totals: Vec<bool>,
     share: Vec<Option<Share>>,
     titles: Vec<Option<String>>,
-    temporal: Vec<bool>,
+    /// The temporal unit of each row field, then of each column field.
+    units: Vec<Option<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +145,17 @@ fn names(v: Option<&Value>) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The title `viz` gives a field or a value, when it has one.
+fn column_title(viz: &SheetViz, name: &str) -> Option<String> {
+    let settings = viz.params.settings.get("column_settings");
+    settings
+        .and_then(|o| o.get(name))
+        .and_then(|o| o.get("column_title"))
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
 }
 
 impl Plan {
@@ -180,25 +194,15 @@ impl Plan {
                 },
             )
             .collect();
-        let titles = metrics
-            .iter()
-            .map(|mn| {
-                s.get("column_settings")
-                    .and_then(|o| o.get(mn))
-                    .and_then(|o| o.get("column_title"))
-                    .and_then(Value::as_str)
-                    .filter(|t| !t.is_empty())
-                    .map(str::to_string)
-            })
-            .collect();
+        let titles = metrics.iter().map(|mn| column_title(viz, mn)).collect();
         let units = &viz.params.spec.temporal_units;
-        let temporal = row_dims
+        let units = row_dims
             .iter()
             .chain(&col_dims)
             .map(|d| {
-                units
-                    .get(d)
-                    .is_some_and(|u| TEMPORAL_UNITS.contains(&u.as_str()))
+                let unit = units.get(d).map(String::as_str);
+                unit.filter(|u| TEMPORAL_UNITS.contains(u))
+                    .map(str::to_string)
             })
             .collect();
         Plan {
@@ -212,7 +216,7 @@ impl Plan {
             dim_totals,
             share,
             titles,
-            temporal,
+            units,
         }
     }
 }
@@ -535,8 +539,27 @@ fn is_iso_date(s: &str) -> bool {
         })
 }
 
+/// The period a date bucket (its first day) stands for under `unit`, worded as in Explore.
+fn period_name(unit: &str, day: &str) -> Option<String> {
+    let day = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()?;
+    let format = match unit {
+        "year" => "%Y",
+        "quarter" => return Some(format!("Q{} {}", day.month0() / 3 + 1, day.year())),
+        "month" => "%B %Y",
+        _ => "%B %-d, %Y",
+    };
+    Some(day.format(format).to_string())
+}
+
+/// The period of a label, when it is a date bucket.
+fn label_period(v: &Value, unit: Option<&str>) -> Option<String> {
+    let day = v.as_str().filter(|s| is_iso_date(s))?;
+    period_name(unit?, day)
+}
+
 /// A label as a cell: a date bucket under a temporal unit is a date.
-fn label_cell(v: &Value, temporal: bool) -> Cell {
+fn label_cell(v: &Value, unit: Option<&str>) -> Cell {
+    let temporal = unit.is_some();
     match v {
         Value::Null => Cell::Null,
         Value::Bool(b) => Cell::B { v: *b },
@@ -586,6 +609,7 @@ enum Kind {
 struct Label {
     depth: u32,
     v: Cell,
+    f: Option<String>,
     part: PivotPart,
     toggle: Option<(bool, Vec<Value>)>,
 }
@@ -631,7 +655,7 @@ impl Body<'_> {
 
     fn emit(&self, node: &Node, path: &mut Vec<Value>, depth: usize, out: &mut Vec<BodyRow>) {
         let m = self.plan.row_dims.len();
-        let temporal = self.plan.temporal.get(depth).copied().unwrap_or(false);
+        let unit = self.plan.units.get(depth).and_then(Option::as_deref);
         for ch in &node.children {
             path.push(ch.value.clone());
             let d = depth as u32;
@@ -641,7 +665,8 @@ impl Body<'_> {
                     kind: Kind::Leaf,
                     labels: vec![Label {
                         depth: d,
-                        v: label_cell(&ch.value, temporal),
+                        v: label_cell(&ch.value, unit),
+                        f: label_period(&ch.value, unit),
                         part: PivotPart::RowLabels,
                         toggle: None,
                     }],
@@ -656,7 +681,8 @@ impl Body<'_> {
                     kind: Kind::Subtotal,
                     labels: vec![Label {
                         depth: d,
-                        v: label_cell(&ch.value, temporal),
+                        v: label_cell(&ch.value, unit),
+                        f: label_period(&ch.value, unit),
                         part: PivotPart::Subtotal,
                         toggle: Some((true, path.clone())),
                     }],
@@ -668,7 +694,8 @@ impl Body<'_> {
             self.emit(ch, path, depth + 1, out);
             out[start].labels.push(Label {
                 depth: d,
-                v: label_cell(&ch.value, temporal),
+                v: label_cell(&ch.value, unit),
+                f: label_period(&ch.value, unit),
                 part: PivotPart::RowLabels,
                 toggle: sub.then(|| (false, path.clone())),
             });
@@ -679,8 +706,13 @@ impl Body<'_> {
                     labels: vec![Label {
                         depth: d,
                         v: Cell::S {
-                            v: format!("Totals for {}", label_text(&ch.value)),
+                            v: format!(
+                                "Totals for {}",
+                                label_period(&ch.value, unit)
+                                    .unwrap_or_else(|| label_text(&ch.value))
+                            ),
                         },
+                        f: None,
                         part: PivotPart::Subtotal,
                         toggle: None,
                     }],
@@ -821,7 +853,7 @@ pub fn layout(input: &LayoutInput<'_>, max_cells: u64) -> Result<PivotLayout, La
     };
 
     for d in 0..n {
-        let temporal = plan.temporal[m + d];
+        let unit = plan.units[m + d].as_deref();
         let mut g = 0;
         while g < paths.len() {
             let prefix = |p: &[Value]| keys(&p[..p.len().min(d + 1)]);
@@ -831,10 +863,12 @@ pub fn layout(input: &LayoutInput<'_>, max_cells: u64) -> Result<PivotLayout, La
                 .count();
             let c = l + to_u32((g * nm) as u64);
             // No column path at all (no rows): its one leaf has a blank head.
-            let v = paths[g]
-                .get(d)
-                .map_or(Cell::Null, |v| label_cell(v, temporal));
-            cells.push(header(d as u32, c, v, None));
+            let label = paths[g].get(d);
+            let v = label.map_or(Cell::Null, |v| label_cell(v, unit));
+            cells.push(LaidCell {
+                f: label.and_then(|v| label_period(v, unit)),
+                ..header(d as u32, c, v, None)
+            });
             g += span;
         }
         if d == 0 && with_total {
@@ -860,7 +894,10 @@ pub fn layout(input: &LayoutInput<'_>, max_cells: u64) -> Result<PivotLayout, La
         .row_dims
         .iter()
         .enumerate()
-        .map(|(i, dn)| header(h - 1, i as u32, Cell::S { v: dn.clone() }, None))
+        .map(|(i, dn)| {
+            let v = column_title(input.viz, dn).unwrap_or_else(|| dn.clone());
+            header(h - 1, i as u32, Cell::S { v }, None)
+        })
         .collect();
     // Row field names share the last header row with metric names to their right.
     let split = cells
@@ -880,6 +917,7 @@ pub fn layout(input: &LayoutInput<'_>, max_cells: u64) -> Result<PivotLayout, La
                 v: Cell::S {
                     v: "Grand totals".into(),
                 },
+                f: None,
                 part: PivotPart::GrandTotal,
                 toggle: None,
             }],
@@ -901,7 +939,7 @@ pub fn layout(input: &LayoutInput<'_>, max_cells: u64) -> Result<PivotLayout, La
                 r,
                 c: lab.depth,
                 v: lab.v,
-                f: None,
+                f: lab.f,
                 part: lab.part,
                 metric: None,
             });

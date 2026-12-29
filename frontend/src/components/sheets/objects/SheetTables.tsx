@@ -53,7 +53,7 @@ export interface SheetTablesProps {
   onGoToRow?: () => void;
   /** What the sheet's charts need of the screen (G5); without it none is drawn. */
   charts?: ChartHost;
-  /** They may be changed here: not on a phone, also for a writer. */
+  /** This viewer may change them. */
   canWriteCharts?: boolean;
   /** A chart with the changes of its editor, and which one that is. */
   shownChart?: (chart: ChartObjectDoc) => ChartObjectDoc;

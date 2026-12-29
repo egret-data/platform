@@ -4,7 +4,7 @@ import { address, openWorkbook } from "./sheetsG3Mock";
 
 /**
  * Plan G4 T10 on the workbook page, over a mock API: a pivot is inserted, edited in the side panel, formatted by its parts, opened to the
- * rows behind a value, and deleted with its table; the same on a phone, where it is only read. Opt-in: EGRET_E2E_SHEETS_G4_MOCK=1.
+ * rows behind a value, and deleted with its table; the same on a phone, where the editor is a sheet at the bottom. Opt-in: EGRET_E2E_SHEETS_G4_MOCK=1.
  * Screenshots go to EGRET_E2E_SHOTS.
  */
 const ENABLED = process.env.EGRET_E2E_SHEETS_G4_MOCK === "1";
@@ -137,7 +137,7 @@ test.describe("Sheets G4: pivots on sheets (mock API)", () => {
   });
 
   for (const dark of [false, true]) {
-    test(`390 px, ${dark ? "dark" : "light"}: read, scrolled and opened by touch; no editor and no insert, for a writer too`, async ({ browser }) => {
+    test(`390 px, ${dark ? "dark" : "light"}: a writer: read, scrolled and opened by touch; the editor is a sheet at the bottom and a pivot can be inserted`, async ({ browser }) => {
       const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true, baseURL: process.env.EGRET_E2E_BASE_URL });
       const page = await context.newPage();
       await theme(page, dark);
@@ -151,14 +151,7 @@ test.describe("Sheets G4: pivots on sheets (mock API)", () => {
       await page.waitForTimeout(300);
       await inView(page);
       await shot(page, `${name}-read`);
-      await page.touchscreen.tap(p.x - 120, p.y);
-      await page.waitForTimeout(500);
-      await expect(editor(page)).toBeHidden();
-      await page.getByRole("menuitem", { name: "Insert", exact: true }).tap();
-      await expect(page.getByRole("menuitem", { name: "Pivot table" })).toHaveAccessibleDescription("Open this workbook on a wider screen to do this");
-      await shot(page, `${name}-insert-off`);
-      await page.keyboard.press("Escape");
-      expect(server.drills).toHaveLength(0);
+      // Two taps open the rows, before anything covers the pivot.
       await page.touchscreen.tap(p.x - 120, p.y);
       await page.touchscreen.tap(p.x - 120, p.y);
       await expect.poll(() => server.drills.length).toBe(1);
@@ -166,6 +159,22 @@ test.describe("Sheets G4: pivots on sheets (mock API)", () => {
       await expect(page.locator('canvas [role="gridcell"]', { hasText: "status-1" }).first()).toBeAttached();
       await inView(page);
       await shot(page, `${name}-drilled`);
+      await page.getByRole("tab", { name: /Plan/ }).tap();
+      await expect.poll(() => shown(page, 10, 1)).toBe("done");
+      await scroller.evaluate((e) => e.scrollTo({ left: 120 }));
+      await page.waitForTimeout(300);
+      await page.touchscreen.tap(p.x - 120, p.y);
+      await expect(editor(page)).toBeVisible();
+      const panel = (await editor(page).boundingBox())!;
+      expect([panel.x, panel.width, panel.y + panel.height]).toEqual([0, 390, 844]);
+      await inView(page);
+      await shot(page, `${name}-editor`);
+      await editor(page).getByRole("button", { name: "Close panel" }).tap();
+      await expect(editor(page)).toBeHidden();
+      await page.getByRole("menuitem", { name: "Insert", exact: true }).tap();
+      await page.getByRole("menuitem", { name: "Pivot table" }).tap();
+      await expect(page.getByRole("dialog", { name: "Insert a pivot table" })).toBeInViewport({ ratio: 1 });
+      await shot(page, `${name}-insert`);
       await context.close();
     });
   }

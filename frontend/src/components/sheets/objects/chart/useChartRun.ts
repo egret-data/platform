@@ -10,6 +10,7 @@ import { sourceSessionKey, useSourceSession } from "../../viz/linking";
 import type { RunQueue } from "../../viz/runQueue";
 import { useSheetViz } from "../../viz/useSheetViz";
 import { chartEditorFields, hasNoFields, isSheetChartType, missingFieldText, rangeColumns } from "../../viz/vizTabs";
+import { inRowOrder } from "../../viz/rangeChart";
 import type { ChartObjectDoc } from "./chartOps";
 
 export const STOPPED_TEXT = "The calculation was stopped.";
@@ -42,7 +43,7 @@ const NONE: readonly string[] = [];
 export function useChartRun({ workbookId, chart, tabs, queue, visible, editing = false, savedRev }: { workbookId: string; chart: ChartObjectDoc; tabs: readonly SheetTab[]; queue: RunQueue | null; visible: boolean; /** Its editor is open: it goes before every other chart. */ editing?: boolean; savedRev: number | null }): ChartRun {
   const ws = useParams().workspace ?? "";
   const client = useQueryClient();
-  const { viz } = chart;
+  const viz = useMemo(() => inRowOrder(chart.viz), [chart.viz]);
   const source = useMemo(() => resolveChartSource(viz.source, tabs), [viz.source, tabs]);
   const supported = isSheetChartType(viz.viz_type);
   const [settled, setSettled] = useState(false);

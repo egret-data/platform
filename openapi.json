@@ -119114,6 +119114,10 @@
             ],
             "format": "uuid",
             "description": "The grant or rule on that name: the one changed, or left there."
+          },
+          "column_in_use": {
+            "type": "boolean",
+            "description": "Said on `kept`: a column of today's table has this name, so what stays\non it restricts that column. Absent when no column does."
           }
         }
       },
@@ -129466,7 +129470,7 @@
             "items": {
               "$ref": "#/components/schemas/OlderName"
             },
-            "description": "The names older versions of the table have for the column that still\ncarry this classification (`kept`), or `unknown`. Absent when none."
+            "description": "The names older versions of the table have for the column that still\ncarry this classification (`kept`, with `column_in_use` when a column has\nthe name today), or `unknown`. Absent when none."
           }
         }
       },

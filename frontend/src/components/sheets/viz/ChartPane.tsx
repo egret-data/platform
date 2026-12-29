@@ -16,6 +16,7 @@ import { useSourceSession } from "./linking";
 import { SaveToDashboard } from "./SaveToDashboard";
 import { useSheetViz } from "./useSheetViz";
 import { chartEditorFields, isSheetChartType, missingFieldText, rangeColumns, removeFieldsFromParams } from "./vizTabs";
+import { inRowOrder } from "./rangeChart";
 
 interface Props {
   workbookId: string;
@@ -57,7 +58,7 @@ export function ChartPane({ workbookId, tab, tabs, writable, onChange, persisted
     workbookId,
     tabKey: tab.key,
     session: open.data?.session ?? null,
-    draft: viz ?? null,
+    draft: viz === undefined ? null : inRowOrder(viz),
     enabled: resolved.ok && supported && viz !== undefined,
     persisted,
     savedRev,

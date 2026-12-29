@@ -10890,7 +10890,7 @@ fn older_of(v: &Value) -> Vec<(String, bool, Option<String>)> {
 /// `person(region, name, pin)`. Now `salary` is `pay`, `hours` was dropped and
 /// made again, `bonus` was dropped, and in `person` the names `region` and
 /// `name` were swapped and `pin` was dropped.
-async fn renamed_table(f: &Fixture) {
+async fn renamed_table(f: &Fixture) -> (Uuid, Uuid) {
     let (_, lk) = stub_catalog(f).await;
     let t = lakekeeper_stub::add_table(
         &f.db,
@@ -10928,6 +10928,7 @@ async fn renamed_table(f: &Fixture) {
                           person(json!([field(7, "name"), field(8, "region")]))]}),
     )
     .await;
+    (lk, t)
 }
 
 #[tokio::test]
@@ -11090,6 +11091,180 @@ async fn an_expression_names_columns_and_fields_that_were_others_in_older_versio
         let gone = done(&f, &token, "DELETE", &rule, None).await;
         assert_eq!(older_of(&gone["older_versions"]), vec![]);
     }
+}
+
+#[tokio::test]
+async fn a_whole_struct_reference_counts_a_field_changed_inside_it() {
+    let Some(f) = setup().await else { return };
+    let token = admin_session(&f).await;
+    renamed_table(&f).await;
+    let mut rule = mask_on(&f, &unique("ovwhole"), "staff", None);
+    rule["kind"] = json!({"type": "row_filter", "filter_expr": "person IS NOT NULL"});
+    let made = done(&f, &token, "POST", "/perm/rules", Some(rule)).await;
+    let older = &made["compile"]["older_versions"];
+    let names: Vec<String> = older_of(older).into_iter().map(|o| o.0).collect();
+    assert_eq!(names, vec!["person"]);
+    assert_eq!(older["columns"][0]["reason"], "named_in_expression");
+}
+
+#[tokio::test]
+async fn a_positional_reference_counts_a_reordered_struct() {
+    let Some(f) = setup().await else { return };
+    let token = admin_session(&f).await;
+    let (_, lk) = stub_catalog(&f).await;
+    let table = unique("reordered");
+    let t = lakekeeper_stub::add_table(&f.db, lk, &["sales"], &table, &["id"]).await;
+    let field =
+        |id: i64, name: &str| json!({"id": id, "name": name, "type": "int", "required": false});
+    let s = |fields: Value| {
+        json!({"id": 2, "name": "s", "required": false,
+                                   "type": {"type": "struct", "fields": fields}})
+    };
+    lakekeeper_stub::set_schema(
+        &f.db,
+        lk,
+        t,
+        1,
+        json!({"type": "struct", "schema-id": 1,
+               "fields": [field(1, "id"), s(json!([field(3, "a"), field(4, "b")]))]}),
+    )
+    .await;
+    lakekeeper_stub::add_snapshot(&f.db, lk, t, 1, 1).await;
+    lakekeeper_stub::set_schema(
+        &f.db,
+        lk,
+        t,
+        2,
+        json!({"type": "struct", "schema-id": 2,
+               "fields": [field(1, "id"), s(json!([field(4, "b"), field(3, "a")]))]}),
+    )
+    .await;
+
+    let mut by_position = mask_on(&f, &unique("ovpos"), &table, None);
+    by_position["kind"] = json!({"type": "row_filter", "filter_expr": "s[1] > 0"});
+    let made = done(&f, &token, "POST", "/perm/rules", Some(by_position)).await;
+    let older = &made["compile"]["older_versions"];
+    let names: Vec<String> = older_of(older).into_iter().map(|o| o.0).collect();
+    assert_eq!(names, vec!["s"]);
+    assert_eq!(older["columns"][0]["reason"], "named_in_expression");
+
+    // By name the same field is the same in every kept version: no finding.
+    let first = format!("/perm/rules/{}", made["id"].as_str().unwrap());
+    done(&f, &token, "DELETE", &first, None).await;
+    let mut by_name = mask_on(&f, &unique("ovposname"), &table, None);
+    by_name["kind"] = json!({"type": "row_filter", "filter_expr": "s.a > 0"});
+    let made = done(&f, &token, "POST", "/perm/rules", Some(by_name)).await;
+    assert_eq!(older_of(&made["compile"]["older_versions"]), vec![]);
+}
+
+#[tokio::test]
+async fn an_escaped_identifier_in_an_expression_counts_as_changed() {
+    let Some(f) = setup().await else { return };
+    let token = admin_session(&f).await;
+    renamed_table(&f).await;
+    let mut rule = mask_on(&f, &unique("ovesc"), "staff", None);
+    rule["kind"] = json!({"type": "row_filter", "filter_expr": r#"U&"s\0061lary" > 3"#});
+    let made = done(&f, &token, "POST", "/perm/rules", Some(rule)).await;
+    let older = &made["compile"]["older_versions"];
+    let names: Vec<String> = older_of(older).into_iter().map(|o| o.0).collect();
+    assert_eq!(names, vec!["salary"]);
+    assert_eq!(older["columns"][0]["reason"], "named_in_expression");
+}
+
+#[tokio::test]
+async fn a_tag_expression_rule_checks_its_tagged_tables_and_marks_an_unheld_one_not_checked() {
+    let Some(f) = setup().await else { return };
+    let token = admin_session(&f).await;
+    let _alone = exclusive(&f).await;
+    renamed_table(&f).await;
+    let warehouse: Uuid =
+        sqlx::query_scalar("SELECT warehouse_id FROM registry.catalogs WHERE id = $1")
+            .bind(f.catalog_id)
+            .fetch_one(&f.db.pool)
+            .await
+            .unwrap();
+    let key = unique("ovtag").replace('_', "-");
+    let tag: Uuid = sqlx::query_scalar("INSERT INTO tags (key, name) VALUES ($1, $1) RETURNING id")
+        .bind(&key)
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO catalog_tag_assignments \
+             (tag_id, warehouse_id, schema_name, table_name, column_name) \
+         VALUES ($1,$2,'sales','staff','')",
+    )
+    .bind(tag)
+    .bind(warehouse)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    let tag_rule = |name: &str| {
+        let mut rule = mask_on(&f, name, "staff", None);
+        rule["selector"] = json!({"type": "tag", "key": key});
+        rule["kind"] = json!({"type": "row_filter", "filter_expr": "person.region <> 'east'"});
+        rule
+    };
+    let made = done(
+        &f,
+        &token,
+        "POST",
+        "/perm/rules",
+        Some(tag_rule(&unique("ovtagr"))),
+    )
+    .await;
+    let names: Vec<String> = older_of(&made["compile"]["older_versions"])
+        .into_iter()
+        .map(|o| o.0)
+        .collect();
+    assert_eq!(names, vec!["person.region"]);
+
+    // A second warehouse the tag reaches that egret cannot read makes the answer
+    // "not checked" instead of silently checking only the held one.
+    let (ws, sc): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT workspace_id, storage_conn_id FROM catalog.warehouses WHERE id = $1",
+    )
+    .bind(warehouse)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    let external: Uuid = sqlx::query_scalar(
+        "INSERT INTO catalog.warehouses (name, workspace_id, storage_conn_id) \
+         VALUES ($1,$2,$3) RETURNING id",
+    )
+    .bind(unique("ov_ext_wh"))
+    .bind(ws)
+    .bind(sc)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO catalog_tag_assignments \
+             (tag_id, warehouse_id, schema_name, table_name, column_name) \
+         VALUES ($1,$2,'sales','remote','')",
+    )
+    .bind(tag)
+    .bind(external)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    let made = done(
+        &f,
+        &token,
+        "POST",
+        "/perm/rules",
+        Some(tag_rule(&unique("ovtagr"))),
+    )
+    .await;
+    let older = &made["compile"]["older_versions"];
+    assert_eq!(older["checked"], false);
+    let names: Vec<String> = older["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["column"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names, vec!["person.region"]);
 }
 
 /// A catalog egret does not hold cannot be asked: the write goes through and
@@ -11599,4 +11774,38 @@ async fn removing_a_restriction_lists_what_stays_on_the_older_name() {
     allow["effect"] = json!("allow");
     let out = done(&f, &token, "PATCH", &path, Some(allow)).await;
     assert_eq!(out["older_names"], kept(copy));
+}
+
+/// A column that has the older name today: what stays on it protects that
+/// column, and the answer says so.
+#[tokio::test]
+async fn what_stays_on_a_name_a_column_has_today_says_so() {
+    let Some(f) = setup().await else { return };
+    let token = admin_session(&f).await;
+    let (lk, t) = renamed_table(&f).await;
+    let a = known_user(&f, unique("older-today")).await;
+    let grant = made(&f, &token, "/perm/grants", deny_on(&f, "pay", &[&a])).await;
+    let deny = deny_id_on(&f, "salary").await;
+    let body = hash_on(&f, &unique("today"), "pay", &[]);
+    let rule = made(&f, &token, "/perm/rules", body).await;
+    let (mask, _) = masks_on(&f, "salary").await[0].clone();
+
+    // A new column takes the older name.
+    let field =
+        |id: i64, name: &str| json!({"id": id, "name": name, "type": "string", "required": false});
+    lakekeeper_stub::set_schema(
+        &f.db,
+        lk,
+        t,
+        4,
+        json!({"type": "struct", "schema-id": 4,
+               "fields": [field(1, "id"), field(2, "pay"), field(10, "Salary")]}),
+    )
+    .await;
+
+    let kept = |id: Uuid| json!([{"column": "salary", "outcome": "kept", "id": id, "column_in_use": true}]);
+    let gone = done(&f, &token, "DELETE", &grant, None).await;
+    assert_eq!(gone["older_names"], kept(deny));
+    let gone = done(&f, &token, "DELETE", &rule, None).await;
+    assert_eq!(gone["older_names"], kept(mask));
 }
