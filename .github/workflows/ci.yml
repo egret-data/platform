@@ -715,3 +715,14 @@ jobs:
       # The same for the Governance People area (the People & groups index and principal pages).
       - run: npm run test:bundle:governance-people
       - run: npm run test:bundle:governance-service-accounts
+      # The rest of the `scripts/assert-*.mjs` guards, each a sub-second read of the dist/ files the
+      # build step above just wrote. Same reason as the steps above: only a production build splits.
+      # The Sheets shell must stay out of the entry; co-editing is loaded only where `EditState.mode`
+      # is `coedit`; the dbt, Workflows and the remaining Governance areas must stay lazy chunks.
+      - run: npm run test:bundle:sheets
+      - run: npm run test:bundle:coedit
+      - run: npm run test:bundle:dbt
+      - run: npm run test:bundle:workflows
+      - run: npm run test:bundle:governance-overview
+      - run: npm run test:bundle:governance-engines
+      - run: npm run test:bundle:governance-classification

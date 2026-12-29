@@ -879,6 +879,49 @@ pub async fn fresh() -> Option<TestDatabase> {
     })
 }
 
+/// A delete of one `analytics.folders` row, held uncommitted on a connection of its own:
+/// the state a request meets when the folder is deleted while it runs.
+pub struct FolderBeingDeleted {
+    tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    pid: i32,
+}
+
+impl FolderBeingDeleted {
+    pub async fn start(pool: &sqlx::PgPool, folder: uuid::Uuid) -> Self {
+        let mut tx = pool.begin().await.expect("begin");
+        let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *tx)
+            .await
+            .expect("pid");
+        sqlx::query("DELETE FROM analytics.folders WHERE id = $1")
+            .bind(folder)
+            .execute(&mut *tx)
+            .await
+            .expect("delete folder");
+        Self { tx, pid }
+    }
+
+    /// Commit once Postgres says somebody waits for this delete. Join it with the
+    /// request under test. A request that never waits is committed after ten seconds,
+    /// and the test's assertion on its answer decides.
+    pub async fn commit_when_awaited(self, pool: &sqlx::PgPool) {
+        for _ in 0..1000 {
+            let awaited: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(self.pid)
+            .fetch_one(pool)
+            .await
+            .expect("pg_stat_activity");
+            if awaited {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        self.tx.commit().await.expect("commit");
+    }
+}
+
 /// A real `catalog.warehouses` row, with the workspace and storage connection it
 /// needs, and its id. `PUT …/resource-tags` refuses a warehouse id that names no
 /// warehouse, so a fixture that attaches a classification needs one.

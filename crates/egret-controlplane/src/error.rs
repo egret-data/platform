@@ -159,7 +159,9 @@ impl From<egret_core::Error> for CpError {
             egret_core::Error::FlowCheckBlocked(s) => {
                 CpError::BadRequest(format!("blocked by flow check: {s}"))
             }
-            egret_core::Error::Unauthorized | egret_core::Error::Forbidden => CpError::Forbidden,
+            egret_core::Error::Unauthorized
+            | egret_core::Error::Forbidden
+            | egret_core::Error::FolderWriteRequired => CpError::Forbidden,
             // Exhaustiveness only: this seam serves `/api/control-plane/*`
             // routes, none of which go through `WsContext`, so the gate that
             // produces `FeatureDisabled` can never actually reach here.

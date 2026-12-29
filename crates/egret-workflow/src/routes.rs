@@ -713,7 +713,7 @@ async fn list_flows(
         (status = 201, description = "Draft created, with its validation report", body = FlowDto),
         (status = 400, description = "The YAML does not parse, or holds a task only egret's own flow of a dbt job may hold (`io.egret.dbt.RunJob`, or a `Subflow` into the `egret.dbt` namespace): `flow_system_managed`", body = egret_core::http::ErrorBody),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
-        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace, or the flow calls secret() and the caller lacks workflow:use_secrets; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace, or the flow calls secret() and the caller lacks workflow:use_secrets; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`); a folder the caller may not write to: `code: folder_write_required`", body = egret_core::http::ErrorBody),
         (status = 409, description = "A flow with this namespace and id already exists in the workspace", body = egret_core::http::ErrorBody),
         (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
     ),
@@ -731,18 +731,7 @@ async fn create_flow(
     // constraint (whole-branch review, critical finding 1).
     if let Some(folder_id) = body.folder_id {
         scoped_folder(&st, ctx.workspace_id.0, folder_id).await?;
-        require_object(
-            &*st.pdp,
-            &ctx,
-            WF_MANAGE,
-            ObjectRef {
-                kind: "folder".into(),
-                id: folder_id,
-                folder_id: None,
-                workspace_id: ctx.workspace_id,
-            },
-        )
-        .await?;
+        egret_core::authz::require_folder_write(&*st.pdp, &ctx, WF_MANAGE, folder_id).await?;
     }
     let created = st
         .repo
@@ -824,7 +813,7 @@ async fn get_flow(
         (status = 200, description = "Draft updated, with its validation report", body = FlowDto),
         (status = 400, description = "The YAML does not parse, or holds a task only egret's own flow of a dbt job may hold (`io.egret.dbt.RunJob`, or a `Subflow` into the `egret.dbt` namespace): `flow_system_managed`", body = egret_core::http::ErrorBody),
         (status = 401, description = "Not authenticated", body = egret_core::http::ErrorBody),
-        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace, or the flow calls secret() and the caller lacks workflow:use_secrets; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)", body = egret_core::http::ErrorBody),
+        (status = 403, description = "Missing workflow:manage permission, or the workflows module is disabled for this workspace, or the flow calls secret() and the caller lacks workflow:use_secrets; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`); a folder the caller may not write to: `code: folder_write_required`", body = egret_core::http::ErrorBody),
         (status = 404, description = "No such flow in this workspace", body = egret_core::http::ErrorBody),
         (status = 409, description = "Another flow already claims this namespace and id in the workspace, or `if_updated_at` was sent and the draft was changed since (`code` is `draft_changed`; the other conflict carries no code); nothing was written; or the flow is managed by egret (`managed_by` is set, as the flow of a dbt job schedule is): `code: flow_system_managed`, nothing is written", body = egret_core::http::ErrorBody),
         (status = 500, description = "Internal error", body = egret_core::http::ErrorBody),
@@ -873,18 +862,7 @@ async fn update_flow(
     // be checked before the write, not after.
     if let Some(folder_id) = body.folder_id {
         scoped_folder(&st, ctx.workspace_id.0, folder_id).await?;
-        require_object(
-            &*st.pdp,
-            &ctx,
-            WF_MANAGE,
-            ObjectRef {
-                kind: "folder".into(),
-                id: folder_id,
-                folder_id: None,
-                workspace_id: ctx.workspace_id,
-            },
-        )
-        .await?;
+        egret_core::authz::require_folder_write(&*st.pdp, &ctx, WF_MANAGE, folder_id).await?;
     }
     let updated = st
         .repo

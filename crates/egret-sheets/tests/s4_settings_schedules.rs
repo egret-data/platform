@@ -10,9 +10,9 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use common::{fixture, fixture_with, Fixture};
+use egret_automation::sheet_refresh::SheetRefreshScheduler;
 use egret_core::Error;
 use egret_sheets::settings::{self, RefreshSchedules, SheetsSettings};
-use egret_workflow::managed::SheetFlows;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -196,10 +196,12 @@ fn daily(hour: u32) -> Value {
         "timezone": "Asia/Ho_Chi_Minh" } })
 }
 
-/// A fixture whose schedules are real hidden flows, so `next_run_at` is the scheduler's.
+/// A fixture whose schedules have real `automation.sheet_refreshes` rows, so `next_run_at` is
+/// the scheduler's.
 async fn sched_fixture() -> Fixture {
     fixture_with(|st| {
-        st.sheets.refresh_flow = Some(Arc::new(SheetFlows::new(st.db.clone())));
+        let db = st.db.clone();
+        st.sheets.refresh_flow = Some(Arc::new(SheetRefreshScheduler::new(db)));
     })
     .await
 }

@@ -35,5 +35,6 @@ pub mod sheet_refresh;
 pub use engine_token::{BrokerError, EngineToken, EngineTokenMinter};
 pub use sheet_chart::{SheetChartError, SheetChartPort, SheetChartRun};
 pub use sheet_refresh::{
-    RefreshFlowSpec, RefreshOutcome, RefreshVia, SheetRefreshFlowPort, SheetRefreshPort,
+    AfterRun, RefreshFlowSpec, RefreshOutcome, RefreshVia, ScheduledRun, SheetRefreshFlowPort,
+    SheetRefreshPort,
 };

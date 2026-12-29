@@ -5,4 +5,5 @@
 
 pub mod point;
 pub mod policy;
+pub mod reconcile;
 pub mod schedule;

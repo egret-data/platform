@@ -202,7 +202,12 @@ pub(crate) async fn put_refresh(
         .await?;
     }
     // The hidden flow follows the policy (B4 installs the real port; none is a no-op).
+    let mut retry_abandoned = false;
     if let Some(port) = st.sheets.refresh_flow.as_ref() {
+        let pending = port
+            .pending_retry(ctx.workspace_id.0, wb.id)
+            .await
+            .unwrap_or(false);
         let synced = match (&req.schedule, cron) {
             (Some(s), Some(cron)) => {
                 port.sync(RefreshFlowSpec {
@@ -220,8 +225,22 @@ pub(crate) async fn put_refresh(
             _ => port.remove(ctx.workspace_id.0, wb.id).await,
         };
         synced.map_err(|e| internal(anyhow::anyhow!("refresh flow: {e}")))?;
+        if pending {
+            retry_abandoned = !port
+                .pending_retry(ctx.workspace_id.0, wb.id)
+                .await
+                .unwrap_or(false);
+        }
     }
     tx.commit().await.map_err(internal)?;
+
+    if retry_abandoned {
+        if let Some(status) = stored.as_ref().and_then(|p| p.status.as_ref()) {
+            if schedule::is_retryable(status) {
+                schedule::notify_failure(&st, &ctx, &wb, status).await;
+            }
+        }
+    }
 
     audit::emit(
         &st.audit,

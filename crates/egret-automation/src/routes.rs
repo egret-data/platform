@@ -1058,7 +1058,7 @@ struct SetFolderBody {
     responses(
         (status = 200, description = "Moved", body = egret_core::Ack),
         (status = 401, body = egret_core::http::ErrorBody, description = "Not authenticated"),
-        (status = 403, body = egret_core::http::ErrorBody, description = "Needs alert:manage"),
+        (status = 403, body = egret_core::http::ErrorBody, description = "Needs alert:manage; a folder the caller may not write to: `code: folder_write_required`"),
         (status = 404, body = egret_core::http::ErrorBody, description = "No such schedule here"),
         (status = 500, body = egret_core::http::ErrorBody, description = "Internal error"),
     ),
@@ -1096,19 +1096,9 @@ async fn set_folder(
                 )))
             }
         }
-        egret_core::authz::require_object(
-            &*st.pdp,
-            &ctx,
-            MANAGE,
-            egret_core::authz::ObjectRef {
-                kind: "folder".into(),
-                id: folder_id,
-                folder_id: None,
-                workspace_id: ctx.workspace_id,
-            },
-        )
-        .await
-        .map_err(AutomationApiError::from)?;
+        egret_core::authz::require_folder_write(&*st.pdp, &ctx, MANAGE, folder_id)
+            .await
+            .map_err(AutomationApiError::from)?;
     }
     ack(st
         .schedules

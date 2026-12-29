@@ -1,10 +1,13 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { CellRange, WireStep } from "@/api/generated/model";
-import raw from "../../../../../crates/egret-sheets/tests/fixtures/coedit/positions.json";
 import { EDITOR_ROW_GONE_TEXT, remap, remapActive, remapEditor, remapRange, remapSelection, type CellPosition, type RangePosition } from "./positions";
 
 type FixtureCase = { pos: CellPosition; steps: WireStep[]; expected: CellPosition | null };
-const fixture = raw as unknown as { cases: FixtureCase[] };
+// Read from disk, not imported: the frontend image is built without `crates/`, and `tsc` checks tests too.
+const FIXTURE = resolve(__dirname, "../../../../../crates/egret-sheets/tests/fixtures/coedit/positions.json");
+const fixture = JSON.parse(readFileSync(FIXTURE, "utf8")) as { cases: FixtureCase[] };
 
 const range = (r0: number, c0: number, r1: number, c1: number): CellRange => ({ r0, c0, r1, c1 });
 const lines = (tab: string, axis: "rows" | "cols", at: number, count: number, insert: boolean): WireStep => ({ step: "lines", tab, axis, at, count, insert });

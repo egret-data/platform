@@ -358,15 +358,15 @@ async fn duplicate_copies_no_policy_and_restore_leaves_it_alone() {
 }
 
 #[tokio::test]
-async fn the_hidden_flow_value_is_accepted_by_the_flows_table() {
+async fn the_sheets_managed_by_value_is_refused_by_the_flows_table() {
     let f = fixture().await;
-    // 0306 widens `flows_managed_by_check`; a flow of the schedule says `sheets`.
+    // 0319 narrows `flows_managed_by_check` back to ('dbt', 'release') after S4.
     let ws: Uuid = sqlx::query_scalar("SELECT id FROM workspaces WHERE slug = $1")
         .bind(&f.slug)
         .fetch_one(&f.db.pool)
         .await
         .unwrap();
-    let ok = sqlx::query(
+    let refused = sqlx::query(
         "INSERT INTO workflow.flows (workspace_id, namespace, flow_id, source, plan, managed_by, created_by) \
          VALUES ($1, 'egret.sheets', $2, '', '{}'::jsonb, 'sheets', $3)",
     )
@@ -375,5 +375,8 @@ async fn the_hidden_flow_value_is_accepted_by_the_flows_table() {
     .bind(f.owner)
     .execute(&f.db.pool)
     .await;
-    assert!(ok.is_ok(), "{ok:?}");
+    assert!(
+        refused.is_err(),
+        "managed_by = 'sheets' must be refused: {refused:?}"
+    );
 }

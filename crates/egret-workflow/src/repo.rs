@@ -57,6 +57,9 @@ use uuid::Uuid;
 pub const DRAFT_CHANGED: &str = "the draft was changed since you opened it";
 
 fn db_err(e: sqlx::Error) -> Error {
+    if egret_metastore::folder_gone(&e) {
+        return Error::NotFound("folder".into());
+    }
     Error::Internal(anyhow::anyhow!("{e}"))
 }
 
