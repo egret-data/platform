@@ -366,6 +366,9 @@ const graphemeSegmenter = typeof Intl !== "undefined" && typeof Intl.Segmenter =
 const graphemesOf = (text: string): string[] =>
   graphemeSegmenter === null ? Array.from(text) : Array.from(graphemeSegmenter.segment(text), (s) => s.segment);
 
+/** A date-like category label keeps the end of the date when cut at a very narrow width. */
+const DATE_LIKE = /^\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?(?:[T ]|$)/;
+
 /**
  * Labels wider than `cap`, cut to it, by their full text (#1356). A label is cut at its end; labels
  * that would then read the same are cut in the middle, because names with a long shared start differ
@@ -440,7 +443,9 @@ export function cutRowLabels(labels: string[], cap: number, measure: TextMeasure
   const out = new Map<string, string>();
   for (const [end, same] of groups) {
     if (same.length === 1) {
-      out.set(same[0]!.label, end);
+      const entry = same[0]!;
+      // A single long date cut to the shared year (`202…`) reads as nothing; keep both its ends (#1356).
+      out.set(entry.label, DATE_LIKE.test(entry.label) ? cutAt(entry.chars, Math.floor(maxHead(entry.chars) / 2)) : end);
       continue;
     }
     const byShare = (share: number) => same.map((entry) => cutAt(entry.chars, Math.floor(maxHead(entry.chars) * share)));

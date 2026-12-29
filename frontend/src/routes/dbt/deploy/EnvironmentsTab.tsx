@@ -111,7 +111,7 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
               <TableHead className={WIDE}>Runs as</TableHead>
               <TableHead>Release</TableHead>
               <TableHead>Safe publish</TableHead>
-              <TableHead className={WIDE}>State</TableHead>
+              <TableHead className={`${WIDE} min-w-24`}>State</TableHead>
               {actions ? (
                 <TableHead className={`sticky right-0 z-10 border-l bg-background ${PINNED_HOVER_CELL}`}>
                   <span className="sr-only">Actions</span>
@@ -188,7 +188,7 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
                   <TableCell className="align-top">
                     <WapSwitch ws={ws} projectId={projectId} env={e} canChange={canPolicy} disabledReason={wapUnavailableReason} />
                   </TableCell>
-                  <TableCell className={`${WIDE} align-top whitespace-normal`}>{state}</TableCell>
+                  <TableCell className={`${WIDE} min-w-24 align-top whitespace-normal`}>{state}</TableCell>
                   {actions ? (
                     <TableCell className={`sticky right-0 z-10 border-l bg-background align-top ${PINNED_HOVER_CELL}`}>
                       <div className="flex w-20 flex-wrap justify-end gap-1 min-[1440px]:w-auto min-[1440px]:flex-nowrap">

@@ -2611,8 +2611,13 @@ function baseOption(
   // is the guess this builder does not make. It also keeps every unmeasured row chart's option
   // exactly as it was before this fit existed.
   // On a narrow row chart the names give way to the bars: cut to `cap`, full in the tooltip (#1350). A rotation
-  // the author chose is left alone.
-  const cap = horizontal && measurable && size && !explicitRotate ? rowLabelCap(size, Boolean(xTitle)) : undefined;
+  // the author chose is left alone. Too narrow for a readable label cut and the 26px title band at
+  // once, the category title is omitted (#1356): it cannot clear the labels there, and the labels
+  // take the band instead.
+  const rowTitleFits = !(horizontal && measurable && size && !explicitRotate && Boolean(xTitle) && rowLabelCap(size, true) == null);
+  const categoryTitleShown = !horizontal || rowTitleFits;
+  const titleBand = Boolean(xTitle) && categoryTitleShown;
+  const cap = horizontal && measurable && size && !explicitRotate ? rowLabelCap(size, titleBand) : undefined;
   const cutLabels = cap != null && measuredCategories > cap;
   const cutText = cutLabels ? cutRowLabels(drawnCategories, cap) : undefined;
   const categoryGutter = measuredCategories > 0 ? (cutLabels ? cap : measuredCategories) : undefined;
@@ -2699,7 +2704,7 @@ function baseOption(
     ? axisExtent(leftSeries) : undefined;
   const valueInterval = rowExtent && size
     ? intervalThatFits({
-        plotWidth: plotWidthLessGutter(size, categoryGutter!, Boolean(xTitle)),
+        plotWidth: plotWidthLessGutter(size, categoryGutter!, titleBand),
         span: rowExtent.hi - rowExtent.lo,
         // BOTH FROM THE SAME EXTENT, and not `widestOf`: a value axis draws round ticks, not data,
         // and on a stack the number it reaches is the pile's, not any one datum's. (`widestOf` is
@@ -2720,7 +2725,7 @@ function baseOption(
   // subtracts these two insets from the card to find its plot, and taking them from the object the
   // builder really emits is what stops that arithmetic drifting from the grid it describes.
   const bottomTitle = horizontal ? yTitle : xTitle;
-  const leftTitle = horizontal ? xTitle : yTitle;
+  const leftTitle = horizontal ? (categoryTitleShown ? xTitle : undefined) : yTitle;
 
   /**
    * SPLIT PANELS — Metabase's `graph.split_panels`, which its panel labels "Stack series".
@@ -2847,7 +2852,7 @@ function baseOption(
     containLabel: false,
   }));
   const plotWidth = horizontal
-    ? (measurable && size ? plotWidthLessGutter(size, categoryGutter ?? 0, Boolean(xTitle)) : undefined)
+    ? (measurable && size ? plotWidthLessGutter(size, categoryGutter ?? 0, titleBand) : undefined)
     : verticalPlotWidth;
   const plotHeight = size ? plotHeightLessLabels({ size, band: categoryBand, grid }) : undefined;
   const panelWidth = panels && panelGrids
@@ -2870,7 +2875,7 @@ function baseOption(
     : panels
       ? panelWidth
       : plotWidth != null ? Math.max(0, plotWidth - xLabelOverhang) : undefined;
-  const xTitleFit = fitAxisTitle(xTitle, categoryTitleExtent);
+  const xTitleFit = categoryTitleShown ? fitAxisTitle(xTitle, categoryTitleExtent) : undefined;
   const yTitleFit = fitAxisTitle(yTitle, horizontal ? plotWidth : valueTitleExtent);
   const axisTitleNote = axisTitleTooltip([
     { axis: horizontal ? "Y" : "X", fit: xTitleFit },
@@ -2968,7 +2973,7 @@ function baseOption(
     // not transfer. `Math.max` because a hidden axis reserves no band and its clearing gap comes out
     // under the flat 28, which is the gap an axis with nothing below it should keep.
     nameGap: horizontal
-      ? (categoryGutter != null && size ? nameGapClearOf(categoryGutter, size) : undefined) ?? 28
+      ? (!categoryTitleShown ? 0 : (categoryGutter != null && size ? nameGapClearOf(categoryGutter, size) : undefined) ?? 28)
       : Math.max(28, (categoryGutter != null && size
           ? bottomNameGapClearOf({ band: categoryBand, size, gridTop: grid.top })
           : undefined) ?? 28),

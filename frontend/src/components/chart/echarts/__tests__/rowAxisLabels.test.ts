@@ -359,6 +359,49 @@ describe("a row chart's axes fit what they draw", () => {
   });
 
   /**
+   * 90 to 110 px is narrower than any card the clearing gap was measured for: at these widths
+   * `rowLabelCap` cannot keep a readable piece of a label beside the title, and the flat 28px gap
+   * drew the rotated category title straight across the labels. The title is omitted there, and
+   * the width its 26px band occupied goes to cutting the labels, so every label stays on the card.
+   */
+  it.each([90, 100, 110])("draws no axis title over the labels on a %ipx row chart", (width) => {
+    const size = { width, height: 184 };
+    const option = buildCartesianOption(cols, rows, rowCfg, size) as {
+      yAxis: { name?: string; axisLabel: { formatter: (v: string) => string } };
+    };
+    const svg = render(option as Parameters<typeof render>[0], size);
+    const texts = parseTexts(svg);
+    expect(texts.find((t) => t.text === "category" && t.c !== 0), "the title is hidden where it cannot clear the labels").toBeUndefined();
+    const drawn = CATEGORIES.map((c) => option.yAxis.axisLabel.formatter(c));
+    const labels = texts.filter((t) => t.c === 0 && drawn.includes(t.text));
+    expect(labels).toHaveLength(CATEGORIES.length);
+    for (const l of labels) expect(inkX(l, familyOf(svg))[0]).toBeGreaterThanOrEqual(0);
+  });
+
+  /**
+   * Very narrow row charts used to cut date categories to the shared year (`202…`), so every date
+   * looked the same. Date-like labels keep a readable prefix and suffix instead; when both ends
+   * are shared (a month of the same day), a window around the differing digits still tells them
+   * apart — and a single date never loses its month and day to `202…`.
+   */
+  it("cuts date labels on a very narrow row chart to distinct labels, never just 202…", () => {
+    const dateCols = [{ name: "day", type: "date" }, { name: "revenue", type: "double" }];
+    const dateRows = [["2026-01-01", 300_000], ["2026-02-01", 200_000], ["2026-03-01", 100_000]];
+    const size = { width: 126, height: 184 };
+    const cfg = { kind: "row" as const, xAxis: "day", yMetrics: ["revenue"], xAxisType: "date" };
+    const option = buildCartesianOption(dateCols, dateRows, cfg, size) as {
+      yAxis: { axisLabel: { formatter: (v: string) => string } };
+    };
+    const drawn = dateRows.map((r) => option.yAxis.axisLabel.formatter(String(r[0])));
+    expect(new Set(drawn).size, `drawn: ${drawn.join(" | ")}`).toBe(3);
+    for (const l of drawn) expect(l).not.toBe("202…");
+    const single = buildCartesianOption(dateCols, [["2026-01-01", 10]], cfg, size) as {
+      yAxis: { axisLabel: { formatter: (v: string) => string } };
+    };
+    expect(single.yAxis.axisLabel.formatter("2026-01-01")).not.toBe("202…");
+  });
+
+  /**
    * NAMES THAT SHARE A LONG START (#1356). Cut at the end they all read `Northern R…`, and a picture
    * or a PDF has no tooltip to tell them apart. Those are cut in the middle; a name that reads as
    * itself when cut at the end keeps its start. The bounds are read from the render: every label
