@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkbookDoc } from "@/api/generated/model";
 import type { CellOp } from "../grid/sheet/types";
-import { UNSENT_MAX_BYTES, clearAllUnsent, clearUnsent, clearUnsentExcept, listCoeditUnsentTabs, loadUnsent, saveCoeditUnsent, saveUnsent, type Unsent } from "./unsentStore";
+import { UNSENT_MAX_BYTES, clearAllUnsent, clearUnsent, clearUnsentExcept, listCoeditUnsentTabs, loadCoeditUnsent, loadUnsent, saveCoeditUnsent, saveUnsent, type CoeditUnsentTab, type Unsent } from "./unsentStore";
 
 const U1 = "11111111-1111-4111-8111-111111111111";
 const U2 = "22222222-2222-4222-8222-222222222222";
@@ -197,5 +197,23 @@ describe("sign-out and a different user (S5 §5.1)", () => {
     expect(() => clearAllUnsent()).not.toThrow();
     expect(() => clearUnsentExcept("u1")).not.toThrow();
     vi.restoreAllMocks();
+  });
+});
+
+describe("saveCoeditUnsent over 1 MB", () => {
+  it("keeps the oldest writes that fit instead of dropping the copy", () => {
+    const big = "x".repeat(Math.floor(UNSENT_MAX_BYTES * 0.6));
+    const value: CoeditUnsentTab = {
+      writes: [
+        { ops: [{ op: "set", r: 0, c: 0, input: big }], baseRev: 1, writeId: "w1" },
+        { ops: [{ op: "set", r: 0, c: 1, input: big }], baseRev: 2, writeId: "w2" },
+      ],
+      kept: { ops: [{ op: "set", r: 0, c: 2, input: big }], why: null },
+    };
+    expect(saveCoeditUnsent(U1, WB, "s1", value)).toBe("trimmed");
+    const got = loadCoeditUnsent(U1, WB, "s1");
+    expect(got).not.toBeNull();
+    expect(got!.writes.map(w => w.writeId)).toEqual(["w1"]);
+    expect(got!.kept).toBeUndefined();
   });
 });

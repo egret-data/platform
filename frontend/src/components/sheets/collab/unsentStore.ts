@@ -70,6 +70,8 @@ export interface CoeditUnsentWrite {
 export interface CoeditUnsentTab {
   writes: CoeditUnsentWrite[];
   kept?: { ops: CellOp[]; why: string | null };
+  /** The sheet's name when it was last stored: a deleted sheet is still known by its name. */
+  name?: string;
 }
 
 const PREFIX = "egret:sheets:unsent:";
@@ -149,6 +151,7 @@ function isCoeditUnsentTab(v: unknown): v is CoeditUnsentTab {
     if (write.writeId !== null && typeof write.writeId !== "string") return false;
     if (write.tab !== undefined && write.tab !== null && typeof write.tab !== "string") return false;
   }
+  if (v.name !== undefined && typeof v.name !== "string") return false;
   if (v.kept === undefined) return true;
   return isObject(v.kept) && Array.isArray(v.kept.ops) && v.kept.ops.every(op => isObject(op) && typeof op.op === "string") && (v.kept.why === null || typeof v.kept.why === "string");
 }
@@ -187,23 +190,68 @@ export function loadCoeditUnsent(user: string, wb: string, tab: string): CoeditU
   }
 }
 
-/** Co-editing: keeps one tab's unsent state (replacing its earlier copy) or clears it when null. */
-export function saveCoeditUnsent(user: string, wb: string, tab: string, value: CoeditUnsentTab | null): "saved" | "too_large" {
+function byteSize(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+/** The oldest writes and kept ops (`oldest first`) that fit in 1 MB; null when not even one fits. */
+function fitCoeditUnsent(value: CoeditUnsentTab): CoeditUnsentTab | null {
+  const shell: CoeditUnsentTab = {
+    writes: [],
+    ...(value.name === undefined ? {} : { name: value.name }),
+    ...(value.kept === undefined ? {} : { kept: { ops: [], why: value.kept.why } }),
+  };
+  let used = byteSize(JSON.stringify(shell));
+  const writes: CoeditUnsentWrite[] = [];
+  for (const write of value.writes) {
+    const bytes = byteSize(JSON.stringify(write)) + (writes.length === 0 ? 0 : 1);
+    if (used + bytes > UNSENT_MAX_BYTES) break;
+    used += bytes;
+    writes.push(write);
+  }
+  let kept: CoeditUnsentTab["kept"] | undefined;
+  if (value.kept !== undefined) {
+    const ops: CellOp[] = [];
+    for (const op of value.kept.ops) {
+      const bytes = byteSize(JSON.stringify(op)) + (ops.length === 0 ? 0 : 1);
+      if (used + bytes > UNSENT_MAX_BYTES) break;
+      used += bytes;
+      ops.push(op);
+    }
+    if (ops.length > 0) kept = { ops, why: value.kept.why };
+  }
+  if (writes.length === 0 && kept === undefined) return null;
+  const out: CoeditUnsentTab = { writes, ...(value.name === undefined ? {} : { name: value.name }), ...(kept === undefined ? {} : { kept }) };
+  return byteSize(JSON.stringify(out)) <= UNSENT_MAX_BYTES ? out : null;
+}
+
+/**
+ * Co-editing: keeps one tab's unsent state (replacing its earlier copy) or clears it when null. Above 1 MB the oldest
+ * writes and kept ops that fit are stored (`trimmed`), so a reload still sends what it can; the rest is only in this tab.
+ */
+export function saveCoeditUnsent(user: string, wb: string, tab: string, value: CoeditUnsentTab | null): "saved" | "trimmed" | "too_large" {
   const key = coeditKeyOf(user, wb, tab);
   if (value === null || (value.writes.length === 0 && value.kept === undefined)) {
     remove(key);
     return "saved";
   }
-  const text = JSON.stringify(value);
-  if (new TextEncoder().encode(text).length > UNSENT_MAX_BYTES) {
-    remove(key);
-    return "too_large";
+  let stored = value;
+  let trimmed = false;
+  if (byteSize(JSON.stringify(value)) > UNSENT_MAX_BYTES) {
+    const fit = fitCoeditUnsent(value);
+    if (fit === null) {
+      remove(key);
+      return "too_large";
+    }
+    stored = fit;
+    trimmed = true;
   }
+  const text = JSON.stringify(stored);
   try {
     const s = storage();
     if (s === null) return "too_large";
     s.setItem(key, text);
-    return "saved";
+    return trimmed ? "trimmed" : "saved";
   } catch {
     remove(key);
     return "too_large";

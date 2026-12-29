@@ -1,9 +1,12 @@
 // Co-editing T16: what an edited-together sheet says above the grid — offline, 20 people editing, lost write access,
-// and the text kept for the person to copy. Loaded on demand only while the workbook is edited together.
+// and the text kept for the person to copy. Imported with the screens: offline it must already be there.
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { SheetOps } from "../grid/sheet/useSheetOps";
 import type { CoeditWorkbookSnapshot } from "./useCoedit";
+
+const KEEP_FAILED_TEXT =
+  "Some of your changes are only in this tab: they are not kept if this page reloads or closes, because this browser cannot store them all. Keep typing as usual; they are saved as they are sent.";
 
 /**
  * Kept text and waits of the workbook's sheet tabs whose pane is not on screen (deleted, closed, or never opened
@@ -22,14 +25,15 @@ export function CoeditWorkbookBanner({
 }) {
   const kept = state.kept.filter(item => item.tab !== excludeTab);
   const problems = state.problems.filter(item => item.tab !== excludeTab);
+  const trimmed = (state.trimmed ?? []).filter(item => item.tab !== excludeTab);
   const keptTabs = kept.map(item => item.tab);
-  const label = (tab: string) => tabNames[tab] ?? tab;
+  const label = (item: { tab: string; name?: string | null }) => tabNames[item.tab] ?? item.name ?? item.tab;
   const [copied, setCopied] = useState<"no" | "yes" | "failed">("no");
   const copyText =
     kept.length === 0
       ? null
       : kept
-          .map(item => item.kept.copyText.split("\n").map(line => `${label(item.tab)}!${line}`).join("\n"))
+          .map(item => item.kept.copyText.split("\n").map(line => `${label(item)}!${line}`).join("\n"))
           .join("\n");
   useEffect(() => setCopied("no"), [copyText]);
   const seen = new Set<string>();
@@ -39,14 +43,19 @@ export function CoeditWorkbookBanner({
     seen.add(key);
     return true;
   });
-  if (kept.length === 0 && alerts.length === 0) return null;
+  if (kept.length === 0 && alerts.length === 0 && trimmed.length === 0) return null;
   const total = kept.reduce((n, item) => n + item.kept.total, 0);
   return (
     <div data-name="coedit-workbook-banner" className="mt-2 flex flex-col gap-1">
       {alerts.map((item, i) => (
         <div key={i} role="alert" className="flex items-center gap-2 rounded-md border border-destructive/40 bg-background p-2 text-sm shadow">
-          <span className="flex-1">{label(item.tab)}: {item.message}</span>
+          <span className="flex-1">{label(item)}: {item.message}</span>
         </div>
+      ))}
+      {trimmed.map(item => (
+        <p key={`${item.tab}-trimmed`} role="status" className="rounded-md border bg-background p-2 text-sm shadow">
+          {label(item)}: {KEEP_FAILED_TEXT}
+        </p>
       ))}
       {kept.length > 0 && (
         <section aria-label="Unsaved changes" className="rounded-md border bg-background p-2 text-sm shadow">
@@ -57,7 +66,7 @@ export function CoeditWorkbookBanner({
             {kept.flatMap(item =>
               item.kept.rows.map((r, i) => (
                 <li key={`${item.tab}-${i}`}>
-                  {label(item.tab)}{r.tab === "" ? "" : `!${r.tab}`}!{r.cell}: {r.text}
+                  {label(item)}{r.tab === "" ? "" : `!${r.tab}`}!{r.cell}: {r.text}
                   {r.now !== "" && r.now !== r.text ? <span className="text-muted-foreground"> (now: {r.now})</span> : null}
                 </li>
               )),
@@ -66,7 +75,7 @@ export function CoeditWorkbookBanner({
           {kept.map(item =>
             item.kept.why === null ? null : (
               <p key={`${item.tab}-why`} className="mt-1 text-xs text-muted-foreground">
-                {label(item.tab)}: {item.kept.why}
+                {label(item)}: {item.kept.why}
               </p>
             ),
           )}
@@ -129,7 +138,7 @@ export function CoeditBanner({ ops }: { ops: SheetOps }) {
       )}
       {keepFailed && (
         <p role="status" className="rounded-md border bg-background p-2 text-sm shadow">
-          Your latest changes are not kept if this page reloads or closes, because this browser cannot store them. Keep typing as usual; they are saved as they are sent.
+          {KEEP_FAILED_TEXT}
         </p>
       )}
       {kept !== null && (
