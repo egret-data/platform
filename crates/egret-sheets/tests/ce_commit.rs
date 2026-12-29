@@ -223,21 +223,37 @@ async fn a_change_with_no_place_left_is_dropped_and_says_who() {
 }
 
 #[tokio::test]
-async fn what_the_transform_cannot_move_yet_is_501_and_writes_nothing() {
+async fn a_merge_on_an_old_rev_moves_with_the_rows() {
     let b = Bench::new().await;
     let (one, two) = (b.writer(), b.writer());
-    one.ok(1, json!([put(0, 0, "a")])).await;
+    one.ok(1, json!([{ "op": "insert_rows", "at": 0, "count": 2 }]))
+        .await;
     let merge =
         json!([{ "op": "merge", "range": { "r0": 3, "c0": 0, "r1": 3, "c1": 1 }, "mode": "all" }]);
-    let (s, v) = two.write(1, merge.clone()).await;
-    assert_eq!(
-        (s, v["code"].as_str()),
-        (501, Some("not_implemented")),
-        "{v}"
-    );
-    assert_eq!((b.rev().await, b.log().await.len()), (2, 1));
-    // On the newest rev there is nothing to move it past.
-    two.ok(2, merge).await;
+    let v = two.ok(1, merge).await;
+    assert_eq!(v["rebased"], true, "{v}");
+    let inverse = &v["inverse"][0];
+    assert_eq!(inverse["range"]["r0"], 5, "{v}");
+    assert_eq!(b.log().await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_formula_with_a_sheets_old_name_follows_the_rename() {
+    let b = Bench::new().await;
+    let (one, two) = (b.writer(), b.writer());
+    let (s, v) =
+        b.f.call("GET", &format!("/{}", b.wb), &b.f.owner_tok, None)
+            .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let old = v["doc"]["tabs"][0]["name"].as_str().unwrap().to_string();
+    one.ok(1, json!([put(0, 0, "7")])).await;
+    one.ok(
+        2,
+        json!([{ "op": "tab_rename", "key": "s1", "name": "Second" }]),
+    )
+    .await;
+    two.ok(2, json!([put(2, 0, &format!("='{old}'!A1"))])).await;
+    assert_eq!(b.cells().await[&(2, 0)], "=Second!A1");
 }
 
 #[tokio::test]

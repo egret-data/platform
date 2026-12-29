@@ -853,7 +853,7 @@ enum OpsOutcome {
         (status = 408, description = "`body_timeout`: a body over about 1 MB took more than 2 minutes to arrive", body = ErrorBody),
         (status = 428, description = "`precondition_required`: If-Match is missing, and so is `base_rev`", body = ErrorBody),
         (status = 429, description = "`too_many_large_edits`: a body over about 1 MB while the caller's last one is not finished, or while the server has 2 going. It is read only after the permission, the lease and the rev are checked", body = ErrorBody),
-        (status = 501, description = "`not_implemented`: where the workbook is edited together, an op that cannot yet be moved past what others changed since `base_rev`, or an `undo` on an old `base_rev`; nothing is written", body = ErrorBody,
+        (status = 501, description = "`not_implemented`: an `undo` on an old `base_rev` where the workbook is edited together: part of the contract, not built yet; nothing is written", body = ErrorBody,
          examples(("not_implemented" = (value = json!({ "error": "not implemented yet", "code": "not_implemented" }))))),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`); calculation took too long (`sheet_eval_timeout`)", body = ErrorBody),
     ),

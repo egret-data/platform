@@ -18,11 +18,15 @@ use uuid::Uuid;
 
 use crate::coedit::dto::Dropped;
 use crate::coedit::log;
+use crate::coedit::steps::{RenameKind, Step};
 use crate::coedit::transform::{self, Entry, Names, Rejected};
 use crate::collab::lease::WriteGuard;
 use crate::collab::routes_edit::write_guard;
-use crate::dto::{ApplyOpsRequest, ApplyOpsResponse, CellOp, ValidationError, Workbook};
+use crate::dto::{
+    ApplyOpsRequest, ApplyOpsResponse, CellOp, ValidationError, Workbook, WorkbookDoc,
+};
 use crate::routes_cells;
+use crate::routes_extract::ExtractRefused;
 use crate::routes_workbook::{domain, etag, find_tab, if_match, SheetsHttpError, SheetsResult};
 use crate::settings::SheetsSettings;
 use crate::sheet::content::{MAX_COLS, MAX_ROWS};
@@ -223,7 +227,10 @@ fn refused(r: Rejected) -> SheetsHttpError {
     match r {
         Rejected::OpRejected(why) => SheetsHttpError::OpRejected(why),
         Rejected::VersionTooOld { current_rev } => SheetsHttpError::VersionTooOld { current_rev },
-        Rejected::NotImplemented { .. } => SheetsHttpError::NotImplemented,
+        Rejected::ExtractReviewChanged { .. } => {
+            SheetsHttpError::Extract(ExtractRefused::ReviewChanged)
+        }
+        Rejected::ExtractSourceGone { .. } => SheetsHttpError::Extract(ExtractRefused::SourceGone),
     }
 }
 
@@ -312,8 +319,35 @@ async fn attempt(
     .await
 }
 
-/// Moves the ops past `tail`. Nothing to move past leaves every op as sent, also the ones the
-/// transform has no rule for yet.
+/// The sheet and table names at the writer's base: those of the head, with the renames of `tail`
+/// taken back. A formula sent with an old name is rewritten as the walk passes each rename.
+fn names_at(doc: &WorkbookDoc, tail: &[Entry]) -> Names {
+    let mut names = Names::from_doc(doc);
+    for step in tail.iter().rev().flat_map(|e| e.steps.iter().rev()) {
+        let Step::Renamed {
+            kind,
+            from,
+            tab,
+            object,
+            ..
+        } = step
+        else {
+            continue;
+        };
+        match (kind, tab, object) {
+            (RenameKind::Tab, Some(key), _) => {
+                names.tabs.insert(key.clone(), from.clone());
+            }
+            (RenameKind::Table, _, Some(id)) => {
+                names.tables.insert(id.clone(), from.clone());
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
+/// Moves the ops past `tail`. Nothing to move past leaves every op as sent.
 fn rebase(
     req: &mut ApplyOpsRequest,
     tab: &str,
@@ -329,7 +363,7 @@ fn rebase(
         return Err(domain(SheetsHttpError::NotImplemented));
     }
     let ops = std::mem::take(&mut req.ops);
-    let names = Names::from_doc(&head.doc);
+    let names = names_at(&head.doc, tail);
     let done =
         transform::rebase_in(ops.clone(), tab, tail, &names).map_err(|r| domain(refused(r)))?;
     together.rebased = done.ops != ops;
