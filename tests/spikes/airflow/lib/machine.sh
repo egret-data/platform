@@ -130,7 +130,8 @@ cap_node() { docker update --memory "$1g" --memory-swap "$1g" --cpus "$2" "$A0_N
 cleanup() {
   local ids vols
   if command -v kind >/dev/null && grep -qx "$A0_CLUSTER" <<<"$(kind get clusters 2>/dev/null)"; then
-    kind delete cluster --name "$A0_CLUSTER" --kubeconfig "$A0_STATE_DIR/kubeconfig"
+    kind delete cluster --name "$A0_CLUSTER" --kubeconfig "$A0_STATE_DIR/kubeconfig" ||
+      echo "kind delete failed: removing its containers directly" >&2
   fi
   ids=$(our_containers)
   # shellcheck disable=SC2086
