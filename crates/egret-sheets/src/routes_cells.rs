@@ -1431,7 +1431,7 @@ pub(crate) async fn write_cells(
     let headers = match refs {
         // A rename rewrote formulas, so what they point at is read again next time.
         Some(refs) => {
-            let sheets = pivot_engine::reaches(&refs, &tab);
+            let sheets = pivot_engine::reaches(&refs, tab);
             if !rewrote {
                 let memory = &st.sheets.viz.pivots;
                 memory.remember_refs(saved.id, saved.rev, refs);
@@ -1444,7 +1444,7 @@ pub(crate) async fn write_cells(
                 true => crate::refresh::point::open_at(st, id, false).await.ok(),
                 false => None,
             };
-            if let (Some(at), Ok(path_tab)) = (at, find_tab(&saved.doc, &tab)) {
+            if let (Some(at), Ok(path_tab)) = (at, find_tab(&saved.doc, tab)) {
                 let reads = crate::refresh::point::Reads::held(at, pins.clone());
                 let now = issued_at.unwrap_or_else(chrono::Utc::now);
                 object_headers(st, ctx, &saved, &path_tab, &reads, &placed, now).await
@@ -1455,7 +1455,7 @@ pub(crate) async fn write_cells(
         None => Vec::new(),
     };
     let (action, detail) = match &extract {
-        Some(x) => x.audit(&tab),
+        Some(x) => x.audit(tab),
         None => {
             let mut detail = json!({ "tab": tab, "ops": req.ops.len(), "cells_touched": touched });
             if objects_changed > 0 {
@@ -1471,7 +1471,7 @@ pub(crate) async fn write_cells(
     let from_pivots = pivot_pastes
         .iter()
         .map(|p| (p.tab.as_str(), p.pivot.as_str(), p.cells));
-    for (paste_tab, from, cells) in ops::data_pastes(&req.ops, &tab)
+    for (paste_tab, from, cells) in ops::data_pastes(&req.ops, tab)
         .into_iter()
         .chain(from_pivots)
     {
