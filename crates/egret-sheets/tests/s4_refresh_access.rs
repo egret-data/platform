@@ -597,9 +597,10 @@ async fn a_retry_skipped_as_late_sends_the_failure_mail() {
         1,
         "the deferred failure mail is sent when the retry is given up"
     );
-    let calls = x.notifier.calls.lock().unwrap();
-    assert_eq!(calls[0].4.tabs[0].code, "engine_timeout");
-    drop(calls);
+    assert_eq!(
+        x.notifier.calls.lock().unwrap()[0].4.tabs[0].code,
+        "engine_timeout"
+    );
     let (attempt, retry_at, next, enabled): (
         i16,
         Option<chrono::DateTime<Utc>>,
@@ -643,9 +644,10 @@ async fn an_edit_that_abandons_the_retry_sends_the_failure_mail() {
         1,
         "the deferred failure mail is sent when the edit cancels the retry"
     );
-    let calls = x.notifier.calls.lock().unwrap();
-    assert_eq!(calls[0].4.tabs[0].code, "engine_timeout");
-    drop(calls);
+    assert_eq!(
+        x.notifier.calls.lock().unwrap()[0].4.tabs[0].code,
+        "engine_timeout"
+    );
     let (cron, attempt, retry_at): (String, i16, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
         "SELECT cron, attempt, retry_at FROM automation.sheet_refreshes WHERE workbook_id = $1",
     )
