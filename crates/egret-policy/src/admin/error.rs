@@ -64,9 +64,9 @@ impl From<egret_core::Error> for PolicyHttpError {
             egret_core::Error::FlowCheckBlocked(s) => {
                 PolicyHttpError::BadRequest(format!("blocked by flow check: {s}"))
             }
-            egret_core::Error::Unauthorized | egret_core::Error::Forbidden => {
-                PolicyHttpError::Forbidden
-            }
+            egret_core::Error::Unauthorized
+            | egret_core::Error::Forbidden
+            | egret_core::Error::FolderWriteRequired => PolicyHttpError::Forbidden,
             // Exhaustiveness only: this seam serves `/api/admin/*` policy
             // routes, none of which go through `WsContext`, so the gate that
             // produces `FeatureDisabled` can never actually reach here.

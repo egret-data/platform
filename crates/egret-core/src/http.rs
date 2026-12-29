@@ -16,7 +16,7 @@ impl Error {
             Error::NotFound(_) => StatusCode::NOT_FOUND,
             Error::InvalidInput(_) | Error::FlowCheckBlocked(_) => StatusCode::BAD_REQUEST,
             Error::Unauthorized => StatusCode::UNAUTHORIZED,
-            Error::Forbidden => StatusCode::FORBIDDEN,
+            Error::Forbidden | Error::FolderWriteRequired => StatusCode::FORBIDDEN,
             Error::FeatureDisabled(_) => StatusCode::FORBIDDEN,
             Error::Conflict(_) => StatusCode::CONFLICT,
             Error::TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
@@ -121,6 +121,7 @@ impl IntoResponse for Error {
         };
         let code = match &self {
             Error::FeatureDisabled(_) => Some("feature_disabled".to_string()),
+            Error::FolderWriteRequired => Some("folder_write_required".to_string()),
             // A workflow flow egret owns (`workflow.flows.managed_by`); the message leads with
             // the code so the repository can refuse with a plain `Conflict`.
             Error::Conflict(m) if m.starts_with("flow_system_managed") => {

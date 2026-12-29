@@ -431,6 +431,10 @@ impl IntoResponse for BiError {
                     })).collect::<Vec<_>>(),
                 }),
             ),
+            // A move into a folder that was deleted while the request ran.
+            BiError::Db(e) if egret_metastore::folder_gone(&e) => {
+                (StatusCode::NOT_FOUND, error("not found: folder"))
+            }
             BiError::Db(_) => (StatusCode::INTERNAL_SERVER_ERROR, error("internal error")),
         };
         (status, Json(body)).into_response()

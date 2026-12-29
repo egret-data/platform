@@ -23,6 +23,11 @@ pub enum Error {
     #[error("forbidden")]
     Forbidden,
 
+    /// The caller may not put things into, rename or delete this folder. One code
+    /// and one sentence for every kind of folder.
+    #[error("You need write access to this folder.")]
+    FolderWriteRequired,
+
     /// The workspace this request targets does not have the module it belongs
     /// to switched on. Distinct from `Forbidden`, which is about the caller.
     #[error("feature disabled: {0}")]

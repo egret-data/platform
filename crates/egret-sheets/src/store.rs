@@ -189,6 +189,9 @@ struct WithDocRow {
 }
 
 fn row_err(e: sqlx::Error) -> Error {
+    if egret_metastore::folder_gone(&e) {
+        return Error::NotFound("folder".into());
+    }
     Error::Internal(e.into())
 }
 

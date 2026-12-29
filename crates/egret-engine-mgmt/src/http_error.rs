@@ -267,9 +267,9 @@ impl From<egret_core::Error> for EngineHttpError {
             egret_core::Error::FlowCheckBlocked(s) => {
                 EngineHttpError::BadRequest(format!("blocked by flow check: {s}"))
             }
-            egret_core::Error::Unauthorized | egret_core::Error::Forbidden => {
-                EngineHttpError::Forbidden
-            }
+            egret_core::Error::Unauthorized
+            | egret_core::Error::Forbidden
+            | egret_core::Error::FolderWriteRequired => EngineHttpError::Forbidden,
             // Exhaustiveness only: this seam serves `/api/control-plane/*`
             // engine routes, none of which go through `WsContext`, so the gate
             // that produces `FeatureDisabled` can never actually reach here.

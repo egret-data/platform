@@ -1,4 +1,5 @@
 import type { ScheduleType } from "@/api/alerts";
+import { ApiError } from "@/api/client";
 import { errorStatus } from "@/lib/httpStatus";
 import { errorText } from "@/lib/errorText";
 
@@ -15,8 +16,10 @@ export function scheduleForbiddenMessage(type: ScheduleType): string {
   return `You don't have permission to change this ${scheduleNoun(type)}.`;
 }
 
-/** Error text for a schedule mutation: a 403 gets the permission sentence. */
+/** Error text for a schedule mutation: a 403 gets the permission sentence, except a folder
+ *  refusal, where the server's sentence names what is missing. */
 export function scheduleErrorText(type: ScheduleType, err: unknown, fallback?: string): string {
-  if (errorStatus(err) === 403) return scheduleForbiddenMessage(type);
+  const folder = err instanceof ApiError && err.code === "folder_write_required";
+  if (errorStatus(err) === 403 && !folder) return scheduleForbiddenMessage(type);
   return errorText(err, fallback);
 }

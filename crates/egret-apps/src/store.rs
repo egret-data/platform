@@ -175,6 +175,9 @@ macro_rules! app_select {
 }
 
 fn db_err(e: sqlx::Error) -> Error {
+    if egret_metastore::folder_gone(&e) {
+        return Error::NotFound("folder".into());
+    }
     anyhow::Error::from(e).into()
 }
 

@@ -1353,7 +1353,7 @@ pub(crate) async fn list_workbooks(
         (status = 201, description = "Workbook created", body = Workbook),
         (status = 400, description = "Invalid name or workbook document", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing sheet:write; `source_forbidden` (the document names a source the caller may not read; nothing is stored and no column name or count is sent), or SQL without `query:run`", body = ErrorBody),
+        (status = 403, description = "Missing sheet:write; `source_forbidden` (the document names a source the caller may not read; nothing is stored and no column name or count is sent), or SQL without `query:run`; a folder the caller may not write to: `code: folder_write_required`", body = ErrorBody),
         (status = 404, description = "Folder not in this workspace", body = ErrorBody),
         (status = 409, description = "`doc_schema`: a schema-2 document while the server keeps documents at schema 1", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -1377,7 +1377,7 @@ pub(crate) async fn create_workbook(
     if let Some(fid) = folder_id {
         check_folder(&st, &ctx, fid).await?;
         if !may_write_folder(&st, &ctx, fid).await? {
-            return Err(Error::Forbidden.into());
+            return Err(Error::FolderWriteRequired.into());
         }
     }
     // A6: every source of a new document must be readable by its creator.
@@ -1682,7 +1682,7 @@ pub(crate) async fn duplicate_workbook(
         (status = 200, description = "Workbook moved to folder", body = Ack),
         (status = 400, description = "`invalid_input`: `folder_id` is not a UUID", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Not the owner, or missing sheet:manage", body = ErrorBody),
+        (status = 403, description = "Not the owner, or missing sheet:manage; a folder the caller may not write to: `code: folder_write_required`", body = ErrorBody),
         (status = 404, description = "No such workbook, or the folder is not a sheet folder of this workspace", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 503, description = "Sheets are not enabled for this workspace (`sheets_not_enabled`)", body = ErrorBody),
@@ -1702,7 +1702,7 @@ pub(crate) async fn set_folder(
     if let Some(fid) = folder_id {
         check_folder(&st, &ctx, fid).await?;
         if !may_write_folder(&st, &ctx, fid).await? {
-            return Err(Error::Forbidden.into());
+            return Err(Error::FolderWriteRequired.into());
         }
     }
     let old_folder_id = wb.folder_id;

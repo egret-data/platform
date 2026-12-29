@@ -436,6 +436,19 @@ async fn grant_put(
             .execute(&mut *tx)
             .await,
     )?;
+    // The folder cannot be deleted between this and the insert, and one already
+    // deleted takes no grant: a grant left on it would hold nothing.
+    if kind == "folder" {
+        let held: Option<Uuid> = db_try(
+            sqlx::query_scalar("SELECT id FROM analytics.folders WHERE id = $1 FOR SHARE")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await,
+        )?;
+        if held.is_none() {
+            return Err(Error::NotFound(kind).into());
+        }
+    }
     // Allow rows only: a Blocked (deny) row is lifted by removing it, never by an allow.
     let mut removed_roles: Vec<String> = Vec::new();
     if b.effect == "allow" {

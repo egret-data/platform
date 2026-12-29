@@ -55,6 +55,12 @@ impl AutomationError {
     /// 400 carrying the constraint name rather than being silently smoothed
     /// over.
     pub fn from_db(e: sqlx::Error) -> Self {
+        // The same answer as for any folder that is not there (`set_folder`).
+        if egret_metastore::folder_gone(&e) {
+            return AutomationError::BadRequest(
+                "folder_id: no such object in this workspace".into(),
+            );
+        }
         let Some(db_err) = e.as_database_error() else {
             return AutomationError::Db(e);
         };
