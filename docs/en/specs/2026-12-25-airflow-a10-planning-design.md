@@ -4,6 +4,8 @@
 - Date: 2026-12-25
 - Parent: [Airflow and Cosmos programme](2026-12-25-airflow-cosmos-programme-design.md), sections 2, 7, 9 and 13
 - Code read at: `333b2387b` (`origin/main`)
+- **Being widened:** [Planning module](2026-12-29-planning-module-design.md) (draft of 2026-12-29) moves planning out of the Pipelines area and
+  replaces parts of sections 4, 8, 9, 10 and 16 once the owner approves it.
 - Not started: implementation begins after Egret Sheets is finished. The plan with test-first steps is written before that.
 
 **Evidence marks.** [C] read in Egret code. [S5] taken from the Sheets S5 draft, not merged. [P] approved in the
