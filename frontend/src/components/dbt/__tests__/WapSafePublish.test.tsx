@@ -324,6 +324,8 @@ describe("Running the current release again through the audit", () => {
     await userEvent.click(await screen.findByRole("button", { name: /Run the current release again in prod/ }, LONG));
     const dialog = await screen.findByRole("dialog");
     expect(dialog.textContent).toContain("Run r1 again?");
+    expect(dialog.textContent).toContain("current tables of snapshots and incremental models are copied");
+    expect(dialog.textContent).toContain("cheaper than a full rebuild");
     await userEvent.click(within(dialog).getByRole("button", { name: "Run again" }));
     await waitFor(() => expect(sent("POST", "/environments/env1/redeploy")).toHaveLength(1), LONG);
     expect(sent("POST", "/environments/env1/redeploy")[0].body).toEqual({ note: null });
