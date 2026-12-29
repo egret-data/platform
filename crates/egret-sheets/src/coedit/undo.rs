@@ -9,6 +9,7 @@
 //! - cells that others changed since are left out (`changed_by_other`), text and style apart;
 //! - the writer's own later changes in the same browser tab do not stand in the way.
 
+mod blocks;
 mod carried;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,6 +22,7 @@ use crate::coedit::transform::{self, Entry, Names, Rejected};
 use crate::collab::dto::Person;
 use crate::dto::{CellAddr, CellOp, CellRange, ClearWhat, CopyMode};
 use crate::sheet::content::{MAX_COLS, MAX_ROWS};
+use blocks::Blocks;
 
 /// Who undoes: a browser tab of one person.
 #[derive(Debug, Clone, Copy)]
@@ -73,6 +75,8 @@ pub fn rebase(
         .collect();
     let head = log.last().map_or(base, |e| e.seq);
     let too_old = Rejected::VersionTooOld { current_rev: head };
+    // What the walk would refuse is refused before any of the work here.
+    transform::affordable(&ops, &log)?;
     let pairs = carried::pairs(&log[0], earlier, who).ok_or_else(|| too_old.clone())?;
     let written: Vec<(String, CellRange)> = parts.iter().flat_map(|&i| typed(&log[i])).collect();
     cancel(&mut log, &parts);
@@ -256,17 +260,28 @@ type Placed = (usize, Held);
 /// lines the undo put back, with all their cells.
 fn cancel_written(log: &mut [Entry], d: usize, undone_by: &[usize], gaps: Vec<Placed>) {
     let last = undone_by.last().copied().unwrap_or(d);
+    let places = |s: &&Step| {
+        matches!(
+            s,
+            Step::Insert { .. } | Step::Delete { .. } | Step::Move { .. }
+        )
+    };
     let steps: Vec<Step> = log[d..=last]
         .iter()
-        .flat_map(|e| e.steps.iter().cloned())
+        .flat_map(|e| e.steps.iter().filter(places).cloned())
         .collect();
-    // Where the steps of each entry start in `steps`.
-    let starts: Vec<usize> = log[d..=last]
+    // For each step of an entry, how many of `steps` are done once it is.
+    let mut done = 0;
+    let after: Vec<Vec<usize>> = log[d..=last]
         .iter()
-        .scan(0, |n, e| {
-            let at = *n;
-            *n += e.steps.len();
-            Some(at)
+        .map(|e| {
+            e.steps
+                .iter()
+                .map(|s| {
+                    done += usize::from(places(&s));
+                    done
+                })
+                .collect()
         })
         .collect();
     let blocks = |i: usize| -> Vec<Placed> {
@@ -280,7 +295,7 @@ fn cancel_written(log: &mut [Entry], d: usize, undone_by: &[usize], gaps: Vec<Pl
                             text,
                             ..Held::text(tab, range, None)
                         };
-                        (starts[i - d] + k + 1, held)
+                        (after[i - d][k], held)
                     }));
                 }
                 continue;
@@ -300,7 +315,7 @@ fn cancel_written(log: &mut [Entry], d: usize, undone_by: &[usize], gaps: Vec<Pl
                         text,
                         ..Held::text(tab, *r, None)
                     };
-                    (starts[i - d] + k + 1, held)
+                    (after[i - d][k], held)
                 }));
             }
         }
@@ -318,7 +333,7 @@ fn cancel_written(log: &mut [Entry], d: usize, undone_by: &[usize], gaps: Vec<Pl
             };
             let landing = landing(src, *dst);
             theirs.iter().any(|(at, h)| {
-                carry(h.clone(), &steps, *at, k + 1).iter().any(|h| {
+                carry(h.clone(), &steps, *at, after[0][k]).iter().any(|h| {
                     h.tab == *to && overlap(&h.range, &landing).is_some()
                         || h.tab == *from && overlap(&h.range, src).is_some()
                 })
@@ -332,11 +347,18 @@ fn cancel_written(log: &mut [Entry], d: usize, undone_by: &[usize], gaps: Vec<Pl
             if h.text != block.text || out.is_empty() {
                 continue;
             }
-            for h in carry(h.clone(), &steps, *from, at) {
-                if h.tab == block.tab {
-                    out = out.into_iter().flat_map(|r| without(r, &h.range)).collect();
+            let less = |out: Vec<CellRange>, h: &Held| {
+                if h.tab == block.tab && out.iter().any(|r| overlap(r, &h.range).is_some()) {
+                    out.into_iter().flat_map(|r| without(r, &h.range)).collect()
+                } else {
+                    out
                 }
-            }
+            };
+            out = if *from == at {
+                less(out, h)
+            } else {
+                carry(h.clone(), &steps, *from, at).iter().fold(out, less)
+            };
         }
         out
     };
@@ -351,7 +373,7 @@ fn cancel_written(log: &mut [Entry], d: usize, undone_by: &[usize], gaps: Vec<Pl
                     what,
                     cleared,
                 } if *what != Some(CellChange::Rewrite) => {
-                    let at = starts[i - d] + k + 1;
+                    let at = after[i - d][k];
                     let [text, style] = [true, false].map(|text| -> Vec<CellRange> {
                         if !changes(*what, text) {
                             return Vec::new();
@@ -405,10 +427,10 @@ fn cancel_written(log: &mut [Entry], d: usize, undone_by: &[usize], gaps: Vec<Pl
     };
     for &i in undone_by {
         let mut of = wrote.clone();
-        of.extend(
-            gaps.iter()
-                .flat_map(|(at, h)| [true, false].map(|text| (*at, Held { text, ..h.clone() }))),
-        );
+        of.extend(gaps.iter().flat_map(|(before, h)| {
+            let at = before.checked_sub(1).map_or(0, |k| after[0][k]);
+            [true, false].map(|text| (at, Held { text, ..h.clone() }))
+        }));
         told.push((i, tell(i, &of)));
     }
     told.push((d, tell(d, &theirs)));
@@ -890,6 +912,12 @@ fn orphaned(held: &[Held], back: &Step) -> Vec<Held> {
 
 /// Where `held` is after `step`.
 fn follow(held: Vec<Held>, step: &Step) -> Vec<Held> {
+    if !matches!(
+        step,
+        Step::Insert { .. } | Step::Delete { .. } | Step::Move { .. }
+    ) {
+        return held;
+    }
     held.into_iter()
         .flat_map(|h| {
             if let Some(only) = h.only {
@@ -985,32 +1013,36 @@ struct Protected {
 
 /// `None` when that is more than [`MOST_LOOKS`] of work.
 fn protected(log: &[Entry], who: Undoer) -> Option<Protected> {
-    let mut held: Vec<Held> = Vec::new();
+    let mut held = Blocks::default();
     let mut looks = 0usize;
     let mut cuts = 0usize;
     for entry in log {
         for step in &entry.steps {
             if let Step::Kept { tab, ranges, by } = step {
-                held.extend(ranges.iter().map(|r| Held::text(tab, *r, by.clone())));
+                for r in ranges {
+                    held.push(Held::text(tab, *r, by.clone()));
+                }
                 continue;
             }
             let Step::Cells {
                 tab, ranges, what, ..
             } = step
             else {
-                held = follow(held, step);
+                held.follow(step, &mut looks);
                 if let Step::Move { from, src, to, dst } = step {
                     if !who.wrote(entry) {
                         for range in pasted_over(from, src, to, *dst) {
-                            held.extend([true, false].map(|text| Held {
-                                tab: to.clone(),
-                                range,
-                                text,
-                                by: entry.author.clone(),
-                                pasted: Some(cuts),
-                                only: None,
-                                lines_only: false,
-                            }));
+                            for text in [true, false] {
+                                held.push(Held {
+                                    tab: to.clone(),
+                                    range,
+                                    text,
+                                    by: entry.author.clone(),
+                                    pasted: Some(cuts),
+                                    only: None,
+                                    lines_only: false,
+                                });
+                            }
                         }
                         held.push(Held {
                             tab: to.clone(),
@@ -1045,22 +1077,10 @@ fn protected(log: &[Entry], who: Undoer) -> Option<Protected> {
                     continue;
                 }
                 for cut in ranges {
-                    looks += held.len() + 1;
+                    held.cut(cut, |h| h.tab == *tab && h.text == text, &mut looks);
                     if looks > MOST_LOOKS {
                         return None;
                     }
-                    held = held
-                        .into_iter()
-                        .flat_map(|h| {
-                            if h.tab != *tab || h.text != text {
-                                return vec![h];
-                            }
-                            without(h.range, cut)
-                                .into_iter()
-                                .map(|range| Held { range, ..h.clone() })
-                                .collect()
-                        })
-                        .collect();
                     if !who.wrote(entry) {
                         held.push(Held {
                             tab: tab.clone(),
@@ -1076,6 +1096,7 @@ fn protected(log: &[Entry], who: Undoer) -> Option<Protected> {
             }
         }
     }
+    let held = held.into_vec();
     let written = held.iter().filter(|h| !h.lines_only).cloned().collect();
     Some(Protected {
         cells: to_base(log, written, Some(cuts), &mut looks)?,
@@ -1093,7 +1114,12 @@ fn to_base(
     looks: &mut usize,
 ) -> Option<Vec<Held>> {
     for step in log.iter().rev().flat_map(|e| e.steps.iter().rev()) {
-        *looks += held.len();
+        if matches!(
+            step,
+            Step::Insert { .. } | Step::Delete { .. } | Step::Move { .. }
+        ) {
+            *looks += held.len();
+        }
         if *looks > MOST_LOOKS {
             return None;
         }
@@ -1521,7 +1547,15 @@ mod tests {
             name: "Lan".into(),
         };
         let cells = |seq: i64| {
-            let ranges = (0..200).map(|i| one(seq as u32, i)).collect();
+            // Blocks of two cells are looked at one by one.
+            let ranges = (0..200)
+                .map(|i| CellRange {
+                    r0: seq as u32,
+                    c0: 2 * i,
+                    r1: seq as u32,
+                    c1: 2 * i + 1,
+                })
+                .collect();
             let step = Step::Cells {
                 tab: "s1".into(),
                 ranges,

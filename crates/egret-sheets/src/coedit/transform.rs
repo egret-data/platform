@@ -457,16 +457,26 @@ fn walkable(log: &[Entry]) -> Result<(), Rejected> {
     Ok(())
 }
 
-/// How much walking a write may ask of the lane: a log step passed once by one op, or by one row
-/// of a pasted grid, is one unit: 500 ops past 1,500 steps. Up to this the walk stays near 100 ms
-/// (release build, loaded machine).
+/// How much walking a write may ask of the lane: a line, move or sheet step passed once by one op,
+/// or by one row of a pasted grid, is one unit: 500 ops past 1,500 steps. Up to this the walk stays
+/// near 100 ms (release build, loaded machine).
 const MOST_WALK: u64 = 750_000;
 
+/// Blocks of written cells passed for one unit: there is nothing to move at them.
+const CELLS_A_UNIT: u64 = 20;
+
 /// `version_too_old` for a write whose walk would take too long, before it starts.
-fn affordable(batch: &[CellOp], log: &[Entry]) -> Result<(), Rejected> {
-    // Steps, those a formula is read again at, lines inserted or deleted, areas written or moved.
-    let (mut steps, mut rereads, mut lines, mut areas) = (0u64, 0u64, 0u64, 0u64);
+pub(crate) fn affordable(batch: &[CellOp], log: &[Entry]) -> Result<(), Rejected> {
+    // Steps but cell writes, blocks of those, steps a formula is read again at, lines inserted or
+    // deleted, areas written or moved.
+    let (mut steps, mut written) = (0u64, 0u64);
+    let (mut rereads, mut lines, mut areas) = (0u64, 0u64, 0u64);
     for step in log.iter().flat_map(|e| &e.steps) {
+        if let Step::Cells { ranges, .. } = step {
+            written += (ranges.len() as u64).max(1);
+            areas += ranges.len() as u64;
+            continue;
+        }
         steps += 1;
         match step {
             Step::Insert { .. } | Step::Delete { .. } => {
@@ -478,13 +488,10 @@ fn affordable(batch: &[CellOp], log: &[Entry]) -> Result<(), Rejected> {
                 rereads += 1;
             }
             Step::Renamed { .. } => rereads += 1,
-            Step::Cells { ranges, .. } => {
-                areas += ranges.len() as u64;
-                steps += (ranges.len() as u64).saturating_sub(1);
-            }
             _ => {}
         }
     }
+    let steps = steps + written / CELLS_A_UNIT;
     let formula = |input: &str| u64::from(input.starts_with('='));
     let mut cost = 0u64;
     for op in batch {

@@ -9,7 +9,7 @@ use crate::coedit::transform::{self, Entry, Names};
 use crate::collab::dto::Person;
 use crate::dto::{CellOp, CellRange};
 
-use super::{follow, keep_others, one, without, Held, Protected, Undoer, MOST_LOOKS};
+use super::{follow, keep_others, one, Blocks, Held, Protected, Undoer, MOST_LOOKS};
 
 type Cell = (String, u32, u32);
 
@@ -28,55 +28,32 @@ pub(super) struct Pair {
 
 /// Who typed the text of each cell, as far as the log says.
 #[derive(Default)]
-struct Typed(Vec<Held>);
+struct Typed(Blocks);
 
 impl Typed {
     fn read(&mut self, entry: &Entry, step: &Step, looks: &mut usize) -> Option<()> {
-        *looks += self.0.len() + 1;
-        if *looks > MOST_LOOKS {
-            return None;
-        }
-        let Step::Cells {
-            tab,
-            ranges,
-            what,
-            cleared,
-        } = step
-        else {
-            self.0 = follow(std::mem::take(&mut self.0), step);
-            return Some(());
-        };
-        if matches!(what, Some(CellChange::Style | CellChange::Rewrite)) {
-            return Some(());
-        }
-        for range in ranges {
-            *looks += self.0.len();
-            self.0 = std::mem::take(&mut self.0)
-                .into_iter()
-                .flat_map(|h| {
-                    if h.tab != *tab {
-                        return vec![h];
+        match step {
+            Step::Cells {
+                tab,
+                ranges,
+                what,
+                cleared,
+            } if !matches!(what, Some(CellChange::Style | CellChange::Rewrite)) => {
+                for range in ranges {
+                    self.0.cut(range, |h| h.tab == *tab, looks);
+                    // What an undo wrote was typed by someone else, maybe: it stays unknown.
+                    if !cleared && entry.undoes.is_empty() {
+                        self.0.push(Held::text(tab, *range, entry.author.clone()));
                     }
-                    without(h.range, range)
-                        .into_iter()
-                        .map(|range| Held { range, ..h.clone() })
-                        .collect()
-                })
-                .collect();
-            // What an undo wrote was typed by someone else, maybe: it stays unknown.
-            if !cleared && entry.undoes.is_empty() {
-                self.0.push(Held::text(tab, *range, entry.author.clone()));
+                }
             }
+            _ => self.0.follow(step, looks),
         }
-        Some(())
+        (*looks <= MOST_LOOKS).then_some(())
     }
 
-    fn at(&self, tab: &str, r: u32, c: u32) -> Option<&Held> {
-        self.0.iter().find(|h| {
-            h.tab == tab
-                && (h.range.r0..=h.range.r1).contains(&r)
-                && (h.range.c0..=h.range.c1).contains(&c)
-        })
+    fn at(&mut self, tab: &str, r: u32, c: u32) -> Option<&Held> {
+        self.0.find(r, c, |h| h.tab == tab)
     }
 }
 
@@ -117,6 +94,12 @@ pub(super) fn pairs(undone: &Entry, earlier: &[Entry], who: Undoer) -> Option<Ve
         .skip(at + 1)
         .chain((depth > 0).then_some(undone))
         .flat_map(|e| &e.steps)
+        .filter(|s| {
+            matches!(
+                s,
+                Step::Insert { .. } | Step::Delete { .. } | Step::Move { .. }
+            )
+        })
         .collect();
 
     let mut looks = 0usize;
@@ -134,7 +117,7 @@ pub(super) fn pairs(undone: &Entry, earlier: &[Entry], who: Undoer) -> Option<Ve
         };
         for r in src.r0..=src.r1 {
             for c in src.c0..=src.c1 {
-                looks += typed.0.len() + since.len() + 1;
+                looks += since.len() + 1;
                 if looks > MOST_LOOKS {
                     return None;
                 }
