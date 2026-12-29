@@ -5,6 +5,10 @@ import { MemoryRouter, Routes, Route } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { folderCollapseKey, UNCATEGORIZED_KEY } from "@/components/explore/folders";
+import { ApiError } from "@/api/client";
+import { toast } from "sonner";
+
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const removeMock = vi.fn().mockResolvedValue(undefined);
 const duplicateMock = vi.fn().mockResolvedValue({});
@@ -406,5 +410,19 @@ describe("Charts asks before trashing or deleting a folder (KI-281)", () => {
     expect(dialog.textContent).toContain("The chart in it moves to Uncategorized");
     await user.click(within(dialog).getByRole("button", { name: "Delete folder" }));
     await vi.waitFor(() => expect(folderRemoveMock).toHaveBeenCalledWith("f1"));
+  });
+
+  it("shows the server's sentence when a folder delete is refused", async () => {
+    const refusal = "You need write access to this folder.";
+    charts = [{ ...DEFAULT_CHARTS[0], folder_id: "f1" }, DEFAULT_CHARTS[1]];
+    folders = [{ id: "f1", name: "F1" }];
+    folderRemoveMock.mockRejectedValueOnce(new ApiError(403, refusal));
+    const user = userEvent.setup();
+    renderAt();
+    await user.click(screen.getByRole("button", { name: "Folder F1 actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    const dialog = await screen.findByRole("alertdialog");
+    await user.click(within(dialog).getByRole("button", { name: "Delete folder" }));
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith(refusal));
   });
 });

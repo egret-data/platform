@@ -18,6 +18,8 @@ vi.mock("@/api/client", () => ({
   UnauthorizedError: class UnauthorizedError extends Error {},
 }));
 vi.mock("react-router-dom", async (orig) => ({ ...(await orig() as object), useParams: () => ({ workspace: "eng" }) }));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+import { toast } from "sonner";
 const folderRemove = vi.fn().mockResolvedValue(undefined);
 vi.mock("@/api/folders", () => ({
   useFolders: () => ({ data: [{ id: "f1", name: "F1" }, { id: "f2", name: "F2" }] }),
@@ -111,5 +113,22 @@ describe("Dashboards trash", () => {
     expect(dialog.textContent).toContain("The 2 dashboards in it move to Uncategorized");
     await user.click(within(dialog).getByRole("button", { name: "Delete folder" }));
     await waitFor(() => expect(folderRemove).toHaveBeenCalledWith("f1"));
+  });
+
+  it("shows the server's sentence when a folder delete is refused", async () => {
+    const refusal = "You need write access to this folder.";
+    listData.current = [
+      { id: "d1", name: "One", description: "", created_by: null, card_count: 0, updated_at: new Date().toISOString(), folder_id: "f1" },
+    ];
+    folderRemove.mockRejectedValueOnce(Object.assign(new Error(refusal), { status: 403 }));
+    vi.mocked(toast.error).mockClear();
+    const user = userEvent.setup();
+    render(<Dashboards />, { wrapper: wrap });
+    await screen.findByText("One");
+    await user.click(screen.getByRole("button", { name: "Folder F1 actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    const dialog = await screen.findByRole("alertdialog");
+    await user.click(within(dialog).getByRole("button", { name: "Delete folder" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(refusal));
   });
 });

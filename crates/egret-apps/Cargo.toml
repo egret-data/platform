@@ -62,6 +62,12 @@ test-util = ["egret-storage/test-util"]
 egret-events.workspace = true
 tower.workspace = true
 egret-test-db.workspace = true
+# Folder-route tests mount egret-bi's generic folder router over the same test
+# database, the way egret-server mounts it beside the apps routes.
+egret-bi.workspace = true
+egret-query.workspace = true
+egret-secrets.workspace = true
+egret-analytics-api.workspace = true
 # Activates `test-util` (and transitively `egret-storage/test-util`) for every
 # test target of this crate, the pattern `egret-workflow`'s own Cargo.toml uses.
 egret-apps = { path = ".", features = ["test-util"] }

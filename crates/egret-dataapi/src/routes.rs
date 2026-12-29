@@ -1016,6 +1016,18 @@ async fn create_endpoint(
     scoped_database(&st, ctx.workspace_id.0, body.database_id).await?;
     if let Some(folder_id) = body.folder_id {
         scoped_folder(&st, ctx.workspace_id.0, folder_id).await?;
+        egret_core::authz::require_object(
+            &*st.pdp,
+            &ctx,
+            EP_MANAGE,
+            egret_core::authz::ObjectRef {
+                kind: "folder".into(),
+                id: folder_id,
+                folder_id: None,
+                workspace_id: ctx.workspace_id,
+            },
+        )
+        .await?;
     }
     let created = st
         .endpoints
@@ -1101,6 +1113,18 @@ async fn update_endpoint(
     }
     if let Some(Some(folder_id)) = body.folder_id {
         scoped_folder(&st, ctx.workspace_id.0, folder_id).await?;
+        egret_core::authz::require_object(
+            &*st.pdp,
+            &ctx,
+            EP_MANAGE,
+            egret_core::authz::ObjectRef {
+                kind: "folder".into(),
+                id: folder_id,
+                folder_id: None,
+                workspace_id: ctx.workspace_id,
+            },
+        )
+        .await?;
     }
     let updated = st.endpoints.update(ctx.workspace_id.0, id, &body).await?;
     // Records the URL as it now stands, not a field-by-field diff: `path` and

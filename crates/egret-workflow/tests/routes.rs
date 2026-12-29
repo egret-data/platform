@@ -657,6 +657,81 @@ async fn update_refuses_a_foreign_folder_id() {
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
 
+async fn deny_flow_folder(db: &egret_metastore::Db, user: egret_core::UserId, folder: Uuid) {
+    sqlx::query(
+        "INSERT INTO access_grants \
+           (principal_type, principal_id, role_id, scope_type, object_type, scope_id, \
+            effect, granted_by) \
+         SELECT 'user', $1, r.id, 'object', 'folder', $2, 'deny', $1 FROM roles r \
+          WHERE r.scope = 'workspace' AND r.name = 'ws_editor'",
+    )
+    .bind(user.0)
+    .bind(folder)
+    .execute(&db.pool)
+    .await
+    .expect("seed flow folder deny");
+}
+
+#[tokio::test]
+async fn a_blocked_user_cannot_create_or_move_a_flow_into_the_blocked_folder() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let folder = common::create_folder(&db, ws, user, "flow").await;
+    deny_flow_folder(&db, user, folder).await;
+    let app = common::app(&db).await;
+
+    let res = common::post(
+        &app,
+        &format!("/api/ws/{ws}/workflows/flows"),
+        user,
+        serde_json::json!({ "source": minimal_flow("folder.blocked"), "folder_id": folder }),
+    )
+    .await;
+    assert_eq!(
+        res.status(),
+        StatusCode::FORBIDDEN,
+        "a blocked user cannot create a flow in the blocked folder"
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM workflow.flows WHERE folder_id = $1")
+        .bind(folder)
+        .fetch_one(&db.pool)
+        .await
+        .expect("count flows");
+    assert_eq!(count, 0);
+
+    let created = common::json(
+        common::post(
+            &app,
+            &format!("/api/ws/{ws}/workflows/flows"),
+            user,
+            serde_json::json!({ "source": minimal_flow("folder.moveblocked"), "folder_id": null }),
+        )
+        .await,
+    )
+    .await;
+    let id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+    let res = common::put(
+        &app,
+        &format!("/api/ws/{ws}/workflows/flows/{id}"),
+        user,
+        serde_json::json!({ "source": minimal_flow("folder.moveblocked"), "folder_id": folder }),
+    )
+    .await;
+    assert_eq!(
+        res.status(),
+        StatusCode::FORBIDDEN,
+        "a blocked user cannot move a flow into the blocked folder"
+    );
+    let folder_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT folder_id FROM workflow.flows WHERE id = $1")
+            .bind(id)
+            .fetch_one(&db.pool)
+            .await
+            .expect("read flow folder");
+    assert_eq!(folder_id, None);
+}
+
 // ---------- `list()`'s filters (Task 5 flagged these as untested) ----------
 
 /// Folder, namespace, and state filters each narrow the list, and a filter

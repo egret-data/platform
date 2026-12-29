@@ -23,7 +23,7 @@ pub enum Refused {
 }
 
 /// What else the write does besides putting cells down.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct How {
     /// The table an explode removes.
     pub explode: Option<String>,

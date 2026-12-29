@@ -25,6 +25,8 @@ export interface ResourceTagAssignment {
   tag: Tag;
   /** Kept snapshots still have the column under this name: what removing the tag here would show to them. */
   older_version?: OlderVersionColumn | null;
+  /** `false`: egret could not tell what kept snapshots have, so no `older_version` proves nothing. */
+  checked?: boolean;
 }
 
 export interface ResourceTagInput {

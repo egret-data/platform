@@ -631,7 +631,9 @@ export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO
    * Optional-chained: `orderby` is required on `QuerySpec` but a spec is user data from the API, and
    * the pre-PR-#394 charts in the wild are exactly the ones that must fall through to sorting.
    */
-  const preserveCategoryOrder = (spec.orderby?.length ?? 0) > 0;
+    // A chart over typed cells (Sheets) keeps the order of its rows, numbers and dates too.
+  const keepRowOrder = (params as { settings?: Record<string, unknown> }).settings?.["sheet.keep_row_order"] === true;
+  const preserveCategoryOrder = keepRowOrder || (spec.orderby?.length ?? 0) > 0;
   /**
    * The same question for the BREAKOUT BANDS, and a strictly stronger test than the line above —
    * `preserveSeriesOrder` in `echarts/options/cartesian.ts` argues why at length. In one sentence:
@@ -644,7 +646,7 @@ export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO
    * (it is Metabase's `SortStep`, whose reorder arrows exist for exactly that), so a clause in
    * second place sorts within the first one's ties and does not decide which band appears first.
    */
-  const preserveSeriesOrder = !!cartesian.series && spec.orderby?.[0]?.field === cartesian.series;
+  const preserveSeriesOrder = keepRowOrder || (!!cartesian.series && spec.orderby?.[0]?.field === cartesian.series);
 
   if (vizType === "object") {
     return (
@@ -734,6 +736,7 @@ export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO
       kind: vizType,
       preserveCategoryOrder,
       preserveSeriesOrder,
+      keepRowOrder,
       columnSettings,
       metricTypes,
       xAxisUnit: spec.temporal_units?.[cartesian.xAxis ?? ""],
@@ -929,7 +932,7 @@ export function ChartRenderer({ vizType, params, columns, rows, metricTypes = NO
     // that stops matching `WaterfallBuildConfig` is caught here rather than silently widening the
     // prop.
     const waterfallCfg: WaterfallBuildConfig = {
-      ...waterfall, preserveCategoryOrder, columnSettings, metricTypes,
+      ...waterfall, preserveCategoryOrder, keepRowOrder, columnSettings, metricTypes,
       // The same line the cartesian branch above carries, from the same source, and it was missing
       // here: without it `buildWaterfallOption` cannot tell a month-bucketed step from a raw date,
       // so it drew "2026-01-01" for a step covering January and — after the axis became

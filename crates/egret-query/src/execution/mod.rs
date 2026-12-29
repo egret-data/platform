@@ -30,7 +30,8 @@ pub use limit::{strip_trailing_semicolons, unshift_error_lines};
 pub use routes::{engine_router, rows_to_csv, EngineState, QueryExecutionApi};
 pub use store::{Query, QueryStore};
 
-use egret_analytics_api::engine_token::BrokerError;
+use egret_analytics_api::engine_token::{BrokerError, EngineTokenMinter};
+use egret_auth::users::UserRepo;
 use egret_query_api::Database;
 use uuid::Uuid;
 
@@ -53,22 +54,77 @@ fn token_error(e: BrokerError) -> egret_core::Error {
     }
 }
 
+/// Who the statements on a connection run as, for one person.
+pub enum Delegation {
+    /// The connection does not delegate. What the caller sends instead is its own choice.
+    NotDelegated,
+    /// Impersonate mode: the connector signs in as the service user (basic auth) and runs as
+    /// `username`. There is no token.
+    Impersonate { username: String },
+    /// JWT mode: the person's own engine token, with the username it names.
+    Token {
+        username: String,
+        access_token: String,
+    },
+}
+
+/// Why nobody was chosen. A caller refuses: there is no other identity to run as.
+#[derive(Debug)]
+pub enum DelegationError {
+    Token(BrokerError),
+    Username(egret_core::Error),
+}
+
+/// Whether statements on `database` run as the person through impersonation, with no token.
+pub fn impersonates(database: &Database) -> bool {
+    database.delegated && database.options.impersonate == Some(true)
+}
+
+/// The one choice of identity on a delegated connection, for SQL Lab (and the Data API through
+/// it), BI and automation. It decides whose policy applies to a statement, so every path asks
+/// here rather than reading `delegated` itself.
+pub async fn delegation_identity(
+    database: &Database,
+    principal: egret_core::UserId,
+    users: &UserRepo,
+    minter: &dyn EngineTokenMinter,
+) -> Result<Delegation, DelegationError> {
+    if !database.delegated {
+        return Ok(Delegation::NotDelegated);
+    }
+    // JWT mode mints first: a person who can get no token is refused before anything else.
+    let token = if impersonates(database) {
+        None
+    } else {
+        Some(
+            minter
+                .mint(principal.0)
+                .await
+                .map_err(DelegationError::Token)?,
+        )
+    };
+    let username = users
+        .ensure_username(principal)
+        .await
+        .map_err(DelegationError::Username)?;
+    Ok(match token {
+        Some(token) => Delegation::Token {
+            username,
+            access_token: token.access_token,
+        },
+        None => Delegation::Impersonate { username },
+    })
+}
+
 /// Resolve the per-user delegation credentials for `database_id`.
 ///
-/// Returns `(database, session_user, bearer_token)`. For a delegated connection
-/// in impersonate mode this is the caller's username and no JWT; in jwt mode it
-/// is their username plus a freshly minted engine token; for a non-delegated
-/// connection it is the caller's email and no token. A non-OIDC caller on a
-/// delegated jwt connection is refused rather than silently falling back to
-/// service credentials.
+/// Returns `(database, session_user, bearer_token)`: [`delegation_identity`], and for a
+/// non-delegated connection the caller's email and no token.
 ///
-/// Extracted verbatim from the `submit` route so the route and
-/// `QueryExecPort::describe_as` cannot drift — this logic decides *whose*
-/// Ranger policy applies to a query. It returns `EngineApiError` rather than
-/// the bare `EngineError` precisely because the route's original error mapping
-/// went through `EngineApiError` (the mint's `NoRefreshToken` → 403, everything
-/// else → 500); routing those through `EngineError` instead would silently
-/// re-map both to 400.
+/// Shared by the `submit` route and `QueryExecPort::describe_as` so they cannot drift. It
+/// returns `EngineApiError` rather than the bare `EngineError` because the mint's
+/// `NoRefreshToken` is a 403 and everything else a 500; routing those through `EngineError`
+/// would silently re-map both to 400.
 pub(crate) async fn delegation_for(
     st: &EngineState,
     principal: egret_core::UserId,
@@ -80,32 +136,19 @@ pub(crate) async fn delegation_for(
         .get(database_id)
         .await
         .map_err(|e| EngineApiError::from(EngineError::from(e)))?;
-    let (session_user, bearer) = if db.delegated {
-        if db.options.impersonate == Some(true) {
-            // Impersonate mode: egret authenticates as the service user (basic-auth
-            // from db.secret_id) and runs AS the caller via X-Trino-User. No JWT.
-            let username = st
-                .users
-                .ensure_username(principal)
-                .await
-                .map_err(EngineApiError::from)?;
-            (Some(username), None)
-        } else {
-            // jwt mode: mint the caller's short-lived engine JWT (403 if non-OIDC).
-            let token = st
-                .engine_minter
-                .mint(principal.0)
-                .await
-                .map_err(|e| EngineApiError::from(token_error(e)))?;
-            let username = st
-                .users
-                .ensure_username(principal)
-                .await
-                .map_err(EngineApiError::from)?;
-            (Some(username), Some(token.access_token))
-        }
-    } else {
-        (Some(principal_email.to_string()), None)
+    let identity = delegation_identity(&db, principal, &st.users, &*st.engine_minter)
+        .await
+        .map_err(|e| match e {
+            DelegationError::Token(e) => EngineApiError::from(token_error(e)),
+            DelegationError::Username(e) => EngineApiError::from(e),
+        })?;
+    let (session_user, bearer) = match identity {
+        Delegation::NotDelegated => (Some(principal_email.to_string()), None),
+        Delegation::Impersonate { username } => (Some(username), None),
+        Delegation::Token {
+            username,
+            access_token,
+        } => (Some(username), Some(access_token)),
     };
     Ok((db, session_user, bearer))
 }

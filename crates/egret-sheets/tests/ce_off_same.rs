@@ -389,6 +389,11 @@ async fn with_the_setting_off_every_answer_is_as_before() {
         }
     }
     assert!(r.count > 75, "{} answers", r.count);
+    let logged: i64 = sqlx::query_scalar("SELECT count(*) FROM sheets.workbook_ops")
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(logged, 0, "nothing is logged while the setting is off");
 
     if std::env::var_os("EGRET_CE_RECORD").is_some() {
         std::fs::write(GOLDEN, &r.out).unwrap();

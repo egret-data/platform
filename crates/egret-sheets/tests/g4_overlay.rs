@@ -626,3 +626,24 @@ fn the_cell_limit_counts_the_sheets_placed_before_in_the_same_call() {
         assert_eq!((shown_on(&m, "s1"), shown_on(&m, "s2")), (3, 1));
     }
 }
+
+#[test]
+fn a_date_bucket_shows_its_period_until_a_format_says_otherwise() {
+    let rows = [(json!("2026-03-01"), json!("1"))];
+    let shown = |styles| {
+        let mut m = model(&[]);
+        let overlay = Overlay {
+            styles,
+            ..at("p1", 0, 0, pivot(&rows, Some("month")))
+        };
+        m.set_overlays("s1", vec![overlay]).unwrap();
+        cells(&m, 1, 0, 1, 0).pop().unwrap().f
+    };
+    assert_eq!(shown(Vec::new()).as_deref(), Some("March 2026"));
+    let style = egret_sheets::dto::PivotPartStyle {
+        part: egret_sheets::dto::PivotPart::RowLabels,
+        metric: None,
+        style: serde_json::from_value(json!({ "num_fmt": "dd/mm/yyyy" })).unwrap(),
+    };
+    assert_eq!(shown(vec![style]).as_deref(), Some("01/03/2026"));
+}

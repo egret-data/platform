@@ -556,6 +556,7 @@ async fn run_card(
     .map_err(bi_api_err)?;
 
     let identity = crate::evaluator::owner_identity(
+        &st.db,
         grant.owner_id,
         grant.workspace_id,
         database_id,

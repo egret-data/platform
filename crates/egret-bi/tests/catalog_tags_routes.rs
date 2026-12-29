@@ -1034,6 +1034,14 @@ async fn removing_a_classification_names_the_older_versions_it_protected() {
         .map(|r| r["column"].as_str().unwrap())
         .collect();
     assert_eq!(columns, ["", "mail"]);
+    // Classified as the notice says, then removed from `mail`: what stays on
+    // `email` protects today's column.
+    send("PUT", uri.clone(), Some(on("email"))).await;
+    let gone = send("DELETE", uri.clone(), Some(on("mail"))).await;
+    assert_eq!(
+        gone["older_names"],
+        serde_json::json!([{"column": "email", "outcome": "kept", "column_in_use": true}])
+    );
 
     // A warehouse egret keeps no versions of: the list says it cannot tell,
     // which an absent `older_version` alone does not.

@@ -18,4 +18,9 @@ export interface OlderName {
      * @nullable
      */
   id?: string | null;
+  /**
+     * Said on `kept`: a column of today's table has this name, so what stays
+     * on it restricts that column. Absent when no column does.
+     */
+  column_in_use?: boolean;
 }

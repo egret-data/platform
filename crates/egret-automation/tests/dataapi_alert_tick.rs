@@ -32,6 +32,23 @@ use uuid::Uuid;
 
 // ── fakes ────────────────────────────────────────────────────────────────
 
+/// A run needs an owner who is still a member of the schedule's workspace.
+async fn owners_join_the_workspace(pool: &sqlx::PgPool, schedule: uuid::Uuid) {
+    sqlx::query(
+        "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, scope_id) \
+         SELECT 'user', o.user_id, r.id, 'workspace', s.workspace_id \
+           FROM automation.schedule_owners o \
+           JOIN automation.schedules s ON s.id = o.schedule_id \
+           JOIN roles r ON r.scope = 'workspace' AND r.name = 'ws_viewer' \
+          WHERE o.schedule_id = $1 \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(schedule)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 /// A `dataapi_alert` must never reach the SQL engine — there is no
 /// `database_id`/`sql` on the row for it to run. A hard failure here turns
 /// "the dispatch fell into the SQL-alert branch by mistake" into a loud test
@@ -224,6 +241,7 @@ async fn setup(
         .execute(&db.pool)
         .await
         .unwrap();
+    owners_join_the_workspace(&db.pool, schedule).await;
 
     let engine = Arc::new(NeverEngine {
         seen: Mutex::new(vec![]),
@@ -351,6 +369,7 @@ async fn setup_endpoint_scoped(
         .execute(&db.pool)
         .await
         .unwrap();
+    owners_join_the_workspace(&db.pool, schedule).await;
 
     let engine = Arc::new(NeverEngine {
         seen: Mutex::new(vec![]),
@@ -1011,4 +1030,36 @@ async fn a_dataapi_alert_email_plain_text_carries_the_notes_around_the_summary(p
 #[test]
 fn database_url_is_exported_rather_than_read_from_dotenv() {
     egret_test_db::assert_database_url_is_exported();
+}
+
+/// The PDP would still answer for a disabled account, so the owner is refused before it.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_dataapi_alert_of_a_disabled_owner_measures_and_sends_nothing(pool: sqlx::PgPool) {
+    let fx = setup(
+        pool,
+        "call_count",
+        serde_json::json!({"op": ">", "threshold": 0}),
+        0,
+        true,
+    )
+    .await;
+    seed_call(&fx).await;
+    sqlx::query("UPDATE users SET status = 'disabled' WHERE id = $1")
+        .bind(fx.owner)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+
+    fx.runner.tick_once().await;
+
+    let log = run_log(&fx).await;
+    assert_eq!(
+        log[0],
+        (
+            "error".to_string(),
+            None,
+            Some("schedule has no owner to run as".to_string())
+        )
+    );
+    assert!(fx.pdp.calls.lock().unwrap().is_empty());
 }
