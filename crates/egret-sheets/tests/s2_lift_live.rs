@@ -159,15 +159,15 @@ fn grid(cells: &[(u32, u32, String)]) -> Grid {
 }
 
 fn env(exec: Arc<TrinoExec>, viewer: UserId, n: i64) -> LiftEnv {
-    LiftEnv {
-        tabs: vec![LiftTab {
+    LiftEnv::new(
+        vec![LiftTab {
             name: "Sales".into(),
             access: TabAccess::Open {
                 database: "demo".into(),
                 masked: BTreeSet::new(),
             },
         }],
-        lifter: Arc::new(EngineLifter {
+        Arc::new(EngineLifter {
             handle: tokio::runtime::Handle::current(),
             exec,
             ws: Uuid::nil(),
@@ -175,11 +175,7 @@ fn env(exec: Arc<TrinoExec>, viewer: UserId, n: i64) -> LiftEnv {
             tabs: vec![tab(n)],
             now: "2026-12-22 10:00:00".into(),
         }),
-        max_queries: egret_sheets::sheet::lift::MAX_LIFT_QUERIES,
-        deadline: None,
-        unsettled: false,
-        masked_calcs: Default::default(),
-    }
+    )
 }
 
 async fn model(cells: Vec<(u32, u32, String)>, env: LiftEnv) -> SheetModel {

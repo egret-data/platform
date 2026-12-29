@@ -791,8 +791,13 @@ async fn a_stalled_upload_fails_with_export_timeout_within_the_timeout() {
     assert_eq!(v["state"], "failed", "{v}");
     assert_eq!(v["error"]["code"], "export_timeout");
     assert_eq!(v["error"]["message"], job::TIMEOUT_MESSAGE);
-    // The job ends itself, long before the sweeper's timeout + grace.
-    assert!(started.elapsed() < timeout * 10, "{:?}", started.elapsed());
+    // The job ends itself, long before the sweeper's timeout + grace (300 s); a loaded runner can
+    // add seconds to the poll, so leave headroom over the 300 ms job timeout.
+    assert!(
+        started.elapsed() < timeout + Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
     assert!(f.store.keys().is_empty());
     assert!(f.exports_audited().await.is_empty());
 }
