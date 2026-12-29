@@ -3,7 +3,8 @@ import { apiFetch } from "@/api/client";
 import { later, planRefresh, type Shown } from "./liveRefresh";
 import { createLiveConnection, type LiveMode } from "./liveStream";
 import { createRefreshControl, type RefreshKind } from "./refreshControl";
-import type { EditState, LiveEvent, PresenceEvent } from "./types";
+import type { PresenceEvent } from "@/api/generated/model";
+import type { EditState, LiveEvent } from "./types";
 
 /** What a screen callback answers: the read is done, or the reader is busy (own unsaved work) and it will be asked again soon. */
 export type RefreshResult = "done" | "busy";

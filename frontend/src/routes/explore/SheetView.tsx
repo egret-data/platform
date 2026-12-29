@@ -137,6 +137,8 @@ import { useWorkbookEditor, type SaveStatus } from "@/components/sheets/doc/useW
 import { forgetWorkbook } from "@/components/sheets/collab/forgetWorkbook";
 import { useActiveTab } from "@/components/sheets/collab/useActiveTab";
 import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
+import { PresenceAvatars } from "@/components/sheets/coedit/PresenceAvatars";
+import { usePresenceRoster, usePresenceSender, usePresenceStore, type PresenceEntry } from "@/components/sheets/coedit/presenceStore";
 import { createCommentsClient, useComments } from "@/components/sheets/collab/comments/useComments";
 import { THREAD_GONE_TEXT, useLinkedThread } from "@/components/sheets/collab/comments/linkedThread";
 import { commentMarks, NO_MARKS } from "@/components/sheets/collab/comments/commentMarkers";
@@ -438,6 +440,9 @@ function Workbench({
   const [tabNotice, setTabNotice] = useState<string | null>(null);
   // The live view (spec §6): the stream only says that something moved; this reader re-reads through its own routes.
   const [clientId] = useState(newClientId);
+  // Presence of the other browser tabs: off until `useWorkbookLive` hears `EditState.mode = coedit`.
+  const presenceStore = usePresenceStore(clientId, me?.user_id ?? null);
+  const [editingNow, setEditingNow] = useState(false);
   const sheetSource = useRef<SheetCellSource | null>(null);
   const onSource = useCallback((source: SheetCellSource | null) => {
     sheetSource.current = source;
@@ -445,6 +450,7 @@ function Workbench({
   const cellDraft = useRef(false);
   const onEditing = useCallback((editing: boolean) => {
     cellDraft.current = editing;
+    setEditingNow(prev => (prev === editing ? prev : editing));
   }, []);
   const reloadAllRef = useRef(() => {});
   const editorStatusRef = useRef<SaveStatus>("saved");
@@ -636,7 +642,35 @@ function Workbench({
     clearTimeout(newsTimer.current);
     newsTimer.current = setTimeout(() => refreshRangeCharts(queryClient, ws, id, valueRef.current.doc), RANGE_REST_MS);
   }, [queryClient, ws, id]);
-  const live = useWorkbookLive(ws, id, clientId, { onNews, getShown, onCells: onCellsLive, onReopen: onReopenLive, onUnauthorized, onComments: onCommentsLive });
+  const live = useWorkbookLive(ws, id, clientId, {
+    onNews,
+    getShown,
+    onCells: onCellsLive,
+    onReopen: onReopenLive,
+    onUnauthorized,
+    onComments: onCommentsLive,
+    onPresenceMode: coedit => presenceStore.setEnabled(coedit),
+    onPresence: event => presenceStore.apply(event),
+  });
+  // Edited together (`EditState.mode` is coedit): only then do presence ui, cursors and sending exist.
+  const coedit = live.state?.mode === "coedit";
+  const presenceRoster = usePresenceRoster(coedit ? presenceStore : null);
+  const sendPresence = usePresenceSender(ws, id, clientId, coedit);
+  useEffect(() => {
+    if (!coedit) return;
+    sendPresence({ tab: activeKey, sel: sheetTab ? sheetRange : null, editing: sheetTab && editingNow });
+  }, [coedit, sendPresence, activeKey, sheetTab, sheetRange, editingNow]);
+  const presenceDots = useMemo(() => {
+    if (!coedit) return undefined;
+    const dots = new Map<string, { names: string[]; color: number }>();
+    for (const person of presenceRoster) {
+      if (person.tab === null) continue;
+      const at = dots.get(person.tab);
+      if (at === undefined) dots.set(person.tab, { names: [person.name], color: person.color });
+      else at.names.push(person.name);
+    }
+    return dots;
+  }, [coedit, presenceRoster]);
   const rowStore = useRowStore();
   const commentsClient = useMemo(() => (ws === "" || id === "" ? null : createCommentsClient(ws, id)), [ws, id]);
   // Read defensively: a proxy or an older server can answer the edit state with a body of another shape.
@@ -1018,6 +1052,30 @@ function Workbench({
       else landOn(j.c0, j.r0);
     },
     [dataKey, giveFocusToGrid, jumpToTab, landOn, hostTab?.name],
+  );
+  /** Clicking a person in the presence list goes to their sheet and their cell (or object). */
+  const goToPresence = useCallback(
+    (entry: PresenceEntry) => {
+      if (entry.tab === null) return;
+      const key = entry.tab;
+      const target = (value.doc.tabs ?? []).find(t => t.key === key);
+      if (target === undefined) return;
+      if (entry.object !== null) {
+        const object = target.objects?.find(o => o.id === entry.object);
+        if (object !== undefined) {
+          const { r, c } = object.anchor;
+          setPendingJump(p => ({ key, seq: (p?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c, object: object.id, reveal: footprintOf(object) ?? undefined }));
+          look(key);
+          return;
+        }
+      }
+      if (entry.sel !== null) {
+        const { r0, c0, r1, c1 } = entry.sel;
+        setPendingJump(p => ({ key, seq: (p?.seq ?? 0) + 1, r0, c0, r1, c1 }));
+      }
+      look(key);
+    },
+    [look, value.doc],
   );
   const lastEdge = useRef<{ col: number; row: number; dir: EdgeDir } | null>(null);
   const onEdgeKey = useCallback(
@@ -1878,7 +1936,15 @@ function Workbench({
         </div>
       </div>
       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 border-b pb-1" data-name="shell-bars">
-        <MenuBar actions={shellActions} ctx={shell} />
+        <MenuBar
+          actions={shellActions}
+          ctx={shell}
+          trailing={
+            coedit ? (
+              <PresenceAvatars store={presenceStore} roster={presenceRoster} tabs={tabsNow} activeTab={activeKey} onGoTo={goToPresence} />
+            ) : undefined
+          }
+        />
         <Toolbar actions={shellActions} ctx={shell} />
       </div>
       {trash.isError && (
@@ -2028,6 +2094,7 @@ function Workbench({
               onRange={onSheetRange}
               onSource={onSource}
               onEditing={onEditing}
+              presence={coedit ? { store: presenceStore, ownClient: clientId, tabKey: activeKey } : undefined}
               initialCell={placeByTab[activeKey]}
               onStats={onSheetStats}
               onApi={setSheetGrid}
@@ -2350,6 +2417,7 @@ function Workbench({
           maxTabs={maxTabs}
           exportMaxRows={exportMaxRows}
           onDownload={canExport ? (key, format) => startExport(key, format, "tab") : undefined}
+          presenceDots={presenceDots}
         />
         {statusTable !== null ? (
           <TableStatus live={liveTables} id={statusTable} onGoToRow={openGoToRow} />

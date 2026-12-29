@@ -1,5 +1,4 @@
 import { act, render } from "@testing-library/react";
-import { useEffect, useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CellRange, PresenceEvent } from "@/api/generated/model";
 import { PresenceStore, usePresenceRoster, type PresenceEntry, type PresencePlace } from "./presenceStore";
@@ -110,7 +109,7 @@ function part(layer: HTMLElement, client: string, quadrant: string): HTMLElement
   return el !== null && el.style.display !== "none" ? el : null;
 }
 
-function viewBox(layer: HTMLElement, el: HTMLElement): { left: number; top: number; width: number; height: number } {
+function viewBox(el: HTMLElement): { left: number; top: number; width: number; height: number } {
   const pane = el.closest<HTMLElement>("[data-presence-pane]")!;
   return {
     left: parseFloat(pane.style.left) + parseFloat(el.style.left),
@@ -143,7 +142,7 @@ describe("painting other people's selections", () => {
     store.apply(event());
     const [outline] = visibleOutlines(layer);
     expect(outline).toBeDefined();
-    expect(viewBox(layer, outline!)).toEqual({ left: 146, top: 45, width: 100, height: 21 });
+    expect(viewBox(outline!)).toEqual({ left: 146, top: 45, width: 100, height: 21 });
     expect(outline!.style.borderWidth).toBe("2px");
     expect(outline!.style.borderStyle).toBe("solid");
     expect(outline!.style.borderColor).toBe("var(--presence-3)");
@@ -185,8 +184,8 @@ describe("painting other people's selections", () => {
     const { layer, store } = setup();
     store.apply(event({ client: "c2", sel: { r0: 1, c0: 1, r1: 1, c1: 1 } }));
     store.apply(event({ client: "c3", user: { id: "u3", name: "Minh" }, color: 4, sel: { r0: 1, c0: 1, r1: 1, c1: 1 } }));
-    const a = viewBox(layer, visibleOutlines(layer, "c2")[0]!);
-    const b = viewBox(layer, visibleOutlines(layer, "c3")[0]!);
+    const a = viewBox(visibleOutlines(layer, "c2")[0]!);
+    const b = viewBox(visibleOutlines(layer, "c3")[0]!);
     expect(a).not.toEqual(b);
     expect(tagOf(layer, "c2")?.textContent).toBe("Lan");
     expect(tagOf(layer, "c3")?.textContent).toBe("Minh");
@@ -199,7 +198,7 @@ describe("painting other people's selections", () => {
     const outline = visibleOutlines(layer)[0]!;
     expect(outline.getAttribute("data-presence-kind")).toBe("object");
     expect(outline.getAttribute("data-presence-object")).toBe("o1");
-    expect(viewBox(layer, outline)).toEqual({ left: 146, top: 66, width: 300, height: 63 });
+    expect(viewBox(outline)).toEqual({ left: 146, top: 66, width: 300, height: 63 });
     expect(tagOf(layer)?.textContent).toBe("Lan");
     store.apply(event({ sel: null, object: "missing" }));
     expect(visibleOutlines(layer)).toEqual([]);
@@ -219,7 +218,7 @@ describe("painting other people's selections", () => {
     scroller.dispatchEvent(new Event("scroll"));
     const outline = visibleOutlines(layer)[0]!;
     expect(outline).toBeDefined();
-    expect(viewBox(layer, outline).top).toBe(34);
+    expect(viewBox(outline).top).toBe(34);
     expect(tagOf(layer)?.textContent).toBe("Lan");
 
     // This tab's own client never appears.
@@ -241,10 +240,10 @@ describe("positions with frozen panes and zoom", () => {
     const geometry = baseGeometry({ frozenRows: 2, frozenCols: 1 });
     const { layer, scroller, store } = setup({ geometry, clientWidth: 500, clientHeight: 300 });
     store.apply(event({ sel: { r0: 1, c0: 0, r1: 3, c1: 2 } }));
-    const ff = viewBox(layer, part(layer, "c2", "frozen-rows:frozen-cols")!);
-    const fs = viewBox(layer, part(layer, "c2", "frozen-rows:scroll-cols")!);
-    const sf = viewBox(layer, part(layer, "c2", "scroll-rows:frozen-cols")!);
-    const ss = viewBox(layer, part(layer, "c2", "scroll-rows:scroll-cols")!);
+    const ff = viewBox(part(layer, "c2", "frozen-rows:frozen-cols")!);
+    const fs = viewBox(part(layer, "c2", "frozen-rows:scroll-cols")!);
+    const sf = viewBox(part(layer, "c2", "scroll-rows:frozen-cols")!);
+    const ss = viewBox(part(layer, "c2", "scroll-rows:scroll-cols")!);
     expect(ff).toEqual({ left: 46, top: 45, width: 100, height: 21 });
     expect(fs).toEqual({ left: 146, top: 45, width: 200, height: 21 });
     expect(sf).toEqual({ left: 46, top: 66, width: 100, height: 42 });
@@ -253,10 +252,10 @@ describe("positions with frozen panes and zoom", () => {
     scroller.scrollLeft = 30;
     scroller.scrollTop = 10;
     scroller.dispatchEvent(new Event("scroll"));
-    expect(viewBox(layer, part(layer, "c2", "frozen-rows:frozen-cols")!)).toEqual({ left: 46, top: 45, width: 100, height: 21 });
-    expect(viewBox(layer, part(layer, "c2", "frozen-rows:scroll-cols")!)).toEqual({ left: 116, top: 45, width: 200, height: 21 });
-    expect(viewBox(layer, part(layer, "c2", "scroll-rows:frozen-cols")!)).toEqual({ left: 46, top: 56, width: 100, height: 42 });
-    expect(viewBox(layer, part(layer, "c2", "scroll-rows:scroll-cols")!)).toEqual({ left: 116, top: 56, width: 200, height: 42 });
+    expect(viewBox(part(layer, "c2", "frozen-rows:frozen-cols")!)).toEqual({ left: 46, top: 45, width: 100, height: 21 });
+    expect(viewBox(part(layer, "c2", "frozen-rows:scroll-cols")!)).toEqual({ left: 116, top: 45, width: 200, height: 21 });
+    expect(viewBox(part(layer, "c2", "scroll-rows:frozen-cols")!)).toEqual({ left: 46, top: 56, width: 100, height: 42 });
+    expect(viewBox(part(layer, "c2", "scroll-rows:scroll-cols")!)).toEqual({ left: 116, top: 56, width: 200, height: 42 });
   });
 
   it.each([
@@ -265,7 +264,7 @@ describe("positions with frozen panes and zoom", () => {
   ] as const)("sits on the cell at %s zoom", (zoom, expected) => {
     const { layer, store } = setup({ geometry: zoomedGeometry(zoom) });
     store.apply(event({ sel: { r0: 2, c0: 1, r1: 2, c1: 1 } }));
-    expect(viewBox(layer, visibleOutlines(layer)[0]!)).toEqual(expected);
+    expect(viewBox(visibleOutlines(layer)[0]!)).toEqual(expected);
   });
 
   it("takes the cursor's place through the one lookup T12 replaces (inserted rows move it)", () => {
@@ -275,7 +274,7 @@ describe("positions with frozen panes and zoom", () => {
     };
     const { layer, store } = setup({ place });
     store.apply(event({ sel: { r0: 1, c0: 1, r1: 1, c1: 1 } }));
-    expect(viewBox(layer, visibleOutlines(layer)[0]!)).toEqual({ left: 146, top: 87, width: 100, height: 21 });
+    expect(viewBox(visibleOutlines(layer)[0]!)).toEqual({ left: 146, top: 87, width: 100, height: 21 });
   });
 });
 
@@ -354,7 +353,7 @@ describe("drawing never renders React for somebody else's cursor move", () => {
     });
     expect(renders).toBe(afterJoin);
     expect(view.getByText("1")).toBeInTheDocument();
-    const last = viewBox(layer, visibleOutlines(layer)[0]!);
+    const last = viewBox(visibleOutlines(layer)[0]!);
     expect(last.top).toBe(24 + 19 * 21);
   });
 
