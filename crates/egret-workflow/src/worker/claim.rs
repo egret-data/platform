@@ -3023,7 +3023,34 @@ async fn input_for(
     script_default: std::time::Duration,
 ) -> Result<(TaskInput, Budget, Option<CachePlan>)> {
     let render = render_context(pool, c).await?;
-    c.input(render, reg.log_sink(), script_default)
+    let (input, budget, cache_plan) = c.input(render, reg.log_sink(), script_default)?;
+    Ok(match creator_refusal(pool, c).await? {
+        // A refused run is never answered from the task cache either.
+        Some(message) => (input, Budget::Refused(message), cache_plan),
+        None => (input, budget, cache_plan),
+    })
+}
+
+/// `egret.sql` runs as the flow's creator. One who is disabled, or no longer a
+/// member of the workspace, runs nothing; a platform admin needs no
+/// membership. A lookup that fails is egret's outage: the run is re-claimed.
+async fn creator_refusal(pool: &PgPool, c: &Claimed) -> Result<Option<String>> {
+    use egret_workspace::context::{for_user, ContextError};
+    let Some(creator) = c.principal_id else {
+        return Ok(None);
+    };
+    if c.type_id != super::sql_principal::SQL_TYPE {
+        return Ok(None);
+    }
+    let db = egret_metastore::Db { pool: pool.clone() };
+    match for_user(&db, c.workspace_id, creator).await {
+        Ok(_) => Ok(None),
+        Err(ContextError::Inactive | ContextError::NotMember) => Ok(Some(format!(
+            "{}: the flow's creator is disabled or is no longer a member of this workspace",
+            c.type_id
+        ))),
+        Err(ContextError::Lookup(e)) => Err(e),
+    }
 }
 
 /// The render context a claimed run's properties render with: the flow's
