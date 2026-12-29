@@ -5,11 +5,12 @@ import { tabOf } from "../grid/sheet/opTab";
 import type { CellOp } from "../grid/sheet/types";
 import { remap } from "./positions";
 
-/** One cell whose text I typed and the server has not answered yet. */
+/** One cell whose text I typed and the server has not answered yet. `tab` only when a cut moved it to another sheet. */
 export interface OverlayCell {
   r: number;
   c: number;
   input: string;
+  tab?: string;
 }
 
 /** The sentences of the plan's Global Constraints and the contract's error table. */
@@ -57,12 +58,16 @@ export function cellsOfOps(ops: readonly CellOp[], tab: string): OverlayCell[] {
   return ops.flatMap(op => cellsOfOp(op, tab));
 }
 
-/** Cells of `tab` after `steps`; those deleted or cut to another tab are left out. */
-export function remapCells<T extends { r: number; c: number }>(cells: readonly T[], tab: string, steps: readonly WireStep[]): T[] {
+/** Cells after `steps`; those deleted are left out, and one inside a cut block follows it to the new tab. */
+export function remapCells<T extends { r: number; c: number; tab?: string }>(cells: readonly T[], tab: string, steps: readonly WireStep[]): T[] {
   const out: T[] = [];
   for (const cell of cells) {
-    const at = remap({ tab, r: cell.r, c: cell.c }, steps);
-    if (at !== null && at.tab === tab) out.push({ ...cell, r: at.r, c: at.c });
+    const at = remap({ tab: cell.tab ?? tab, r: cell.r, c: cell.c }, steps);
+    if (at === null) continue;
+    if (at.tab === tab) {
+      const { tab: _tab, ...rest } = cell;
+      out.push({ ...(rest as T), r: at.r, c: at.c });
+    } else out.push({ ...cell, tab: at.tab, r: at.r, c: at.c });
   }
   return out;
 }

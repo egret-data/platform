@@ -99,6 +99,8 @@ export interface CoeditHost {
   read: () => Promise<number | void>;
   /** Sets the pending cells the source shows (the whole overlay). */
   setOverlay: (cells: OverlayCell[]) => void;
+  /** Pending cells that a cut moved to another sheet, by that sheet's tab. */
+  setOverlays?: (others: Record<string, OverlayCell[]>) => void;
   /** Moves the shown cells by the `lines` and `moved` steps of a write. */
   applySteps?: (steps: readonly WireStep[]) => void;
   /** The rows `read` is about to cover (inclusive). */
@@ -254,7 +256,7 @@ export class CoeditController {
   private dirty: Rows[] = [];
   /** Goes up each time the screen's layout changes: a read started before is for another layout. */
   private layoutSeq = 0;
-  private myCells: { r: number; c: number }[] = [];
+  private myCells: { r: number; c: number; tab?: string }[] = [];
   private readTimer: ReturnType<typeof setTimeout> | null = null;
   private readWanted: "answer" | "event" | "resync" | null = null;
   private readBusy = false;
@@ -1000,7 +1002,7 @@ export class CoeditController {
     // The write that made these steps already holds the places it asked for.
     const own = mine ? (this.answered.find(w => w.answerRev === rev) ?? this.queue.find(w => w.state === "inflight" || (w.requestId !== null && this.offline))) : undefined;
     for (const work of [...this.answered, ...this.queue]) if (work !== own) work.cells = remapCells(work.cells, tab, layout);
-    this.myCells = remapCells(this.myCells, tab, layout);
+    this.myCells = remapCells(this.myCells, tab, layout).filter(cell => (cell.tab ?? tab) === tab);
   }
 
   private applyShapes(): void {
@@ -1226,12 +1228,27 @@ export class CoeditController {
   }
 
   private recomputeOverlay(): void {
-    const map = new Map<string, OverlayCell>();
+    const own = new Map<string, OverlayCell>();
+    const others = new Map<string, Map<string, OverlayCell>>();
     // Oldest first: what was typed last is what shows.
     for (const work of [...this.answered, ...this.queue]) {
-      for (const cell of work.cells) map.set(`${cell.r}:${cell.c}`, cell);
+      for (const cell of work.cells) {
+        const target = cell.tab ?? this.host.tab;
+        const bare: OverlayCell = { r: cell.r, c: cell.c, input: cell.input };
+        if (target === this.host.tab) own.set(`${cell.r}:${cell.c}`, bare);
+        else {
+          let at = others.get(target);
+          if (at === undefined) others.set(target, (at = new Map()));
+          at.set(`${cell.r}:${cell.c}`, bare);
+        }
+      }
     }
-    this.host.setOverlay([...map.values()]);
+    this.host.setOverlay([...own.values()]);
+    if (others.size > 0) {
+      const record: Record<string, OverlayCell[]> = {};
+      for (const [tab, map] of others) record[tab] = [...map.values()];
+      this.host.setOverlays?.(record);
+    } else this.host.setOverlays?.({});
   }
 
   // --- what the screen asks ----------------------------------------------------------------------------------------------

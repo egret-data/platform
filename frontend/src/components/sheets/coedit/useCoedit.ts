@@ -12,6 +12,7 @@ import { listCoeditUnsentTabs, loadCoeditUnsent, saveCoeditUnsent } from "../col
 import { cellsOf } from "../grid/sheet/cellsOf";
 import type { ApplyOpsResponse, CellOp } from "../grid/sheet/types";
 import type { KeptView, SheetOps, UseSheetOpsOptions } from "../grid/sheet/useSheetOps";
+import type { OverlayCell } from "./overlay";
 import type { CoeditController, CoeditHost, CoeditSnapshot } from "./coeditQueue";
 
 export interface CoeditMode {
@@ -207,6 +208,8 @@ export class CoeditRegistry {
   private readonly user: string | null;
   private readonly workbookListeners = new Set<() => void>();
   private readonly tabNames = new Map<string, string>();
+  private readonly ownOverlays = new Map<string, OverlayCell[]>();
+  private readonly otherOverlays = new Map<string, Map<string, OverlayCell[]>>();
   private restored = false;
   private disposed = false;
   private warningAttached = false;
@@ -377,6 +380,19 @@ export class CoeditRegistry {
     }
   }
 
+  /** Paints what waits on `tab`: its own unanswered cells and those another tab's cut moved here. */
+  private flushTab(tab: string): void {
+    const map = new Map<string, OverlayCell>();
+    for (const [source, byTarget] of this.otherOverlays) {
+      if (source === tab) continue;
+      for (const cell of byTarget.get(tab) ?? []) map.set(`${cell.r}:${cell.c}`, cell);
+    }
+    for (const cell of this.ownOverlays.get(tab) ?? []) map.set(`${cell.r}:${cell.c}`, cell);
+    const entry = this.entries.get(tab);
+    const source = entry?.optionsRef?.current?.source;
+    if (entry?.mounted === true && source?.replacePending !== undefined) source.replacePending([...map.values()]);
+  }
+
   /** A pane mounted for `optionsRef`: reuse its tab's controller or make one, and show what waits on the new source. */
   attach(tab: string, optionsRef: { current: UseSheetOpsOptions }): TabCoeditEntry {
     const entry = this.entry(tab);
@@ -390,6 +406,7 @@ export class CoeditRegistry {
       this.showHeld(entry);
       if (!entry.creating && !entry.failed && !entry.disposed) this.start(entry);
     }
+    this.flushTab(tab);
     return entry;
   }
 
@@ -576,6 +593,7 @@ export class CoeditRegistry {
       });
       this.bus.attach(ctl.currentRev);
       entry.snap = ctl.getSnapshot();
+      this.flushTab(entry.tab);
       const held = entry.buffer;
       entry.buffer = emptyBuffer();
       entry.unstored = false;
@@ -666,8 +684,15 @@ export class CoeditRegistry {
         return undefined;
       },
       setOverlay: cells => {
-        const o = options();
-        if (entry.mounted && o !== null) o.source.replacePending(cells);
+        this.ownOverlays.set(entry.tab, cells);
+        this.flushTab(entry.tab);
+      },
+      setOverlays: others => {
+        const prev = this.otherOverlays.get(entry.tab);
+        const next = new Map(Object.entries(others));
+        this.otherOverlays.set(entry.tab, next);
+        const touched = new Set<string>([entry.tab, ...(prev?.keys() ?? []), ...next.keys()]);
+        for (const tab of touched) this.flushTab(tab);
       },
       applySteps: steps => {
         const o = options();
