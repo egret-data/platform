@@ -20,6 +20,7 @@ import type { ApplyOpsResponse, CellOp, ExtractOp } from "./types";
 import type { LinkedBlock } from "@/api/generated/model";
 import { EarlierChange, isUnanswered } from "../../extract/extractErrors";
 import { useCoedit, type CoeditMode } from "../../coedit/useCoedit";
+import { MODE_OFF_KEPT_TEXT, MODE_OFF_TEXT } from "../../coedit/modeText";
 import { writeIdFor } from "../../collab/writeId";
 
 /** `POST …/cells` takes at most 500 ops. */
@@ -300,7 +301,11 @@ function canHandOver(problem: SheetOpsProblem): boolean {
  * keeps the unsent ops. Undo and redo send the `inverse` the server returned, through the same queue.
  */
 export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
-  const coeditOps = useCoedit(options);
+  const handbackRef = useRef<(drained: { ops: CellOp[]; why: string | null }) => boolean>(() => false);
+  const coeditOps = useCoedit(options, handbackRef);
+  const alive = useRef(true);
+  const [modeOffNotice, setModeOffNotice] = useState<string | null>(null);
+  const dismissModeOffNotice = useCallback(() => setModeOffNotice(null), []);
   const optionsRef = useRef(options);
   useEffect(() => {
     optionsRef.current = options;
@@ -345,6 +350,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
 
   useEffect(
     () => () => {
+      alive.current = false;
       const waiters = idleWaiters.current;
       idleWaiters.current = [];
       for (const resolve of waiters) resolve();
@@ -573,6 +579,19 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     },
     [beforeMove, keep, list, waiting],
   );
+
+  // When co-editing is turned off, what its queue could not answer goes to the visible one-editor kept list.
+  handbackRef.current = ({ ops }) => {
+    if (!alive.current) return false;
+    if (ops.length > 0) list([ops], beforeMove(), false);
+    const hasKept = ops.length > 0 || keptRef.current !== null;
+    setModeOffNotice(hasKept ? MODE_OFF_KEPT_TEXT : MODE_OFF_TEXT);
+    return true;
+  };
+  const coeditOn = coeditOps !== null;
+  useEffect(() => {
+    if (coeditOn) setModeOffNotice(null);
+  }, [coeditOn]);
 
   const fail = useCallback((error: unknown) => {
     const { source } = optionsRef.current;
@@ -803,7 +822,7 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     if (busy.current) return;
     busy.current = true;
     try {
-      while (queue.current.length > 0 && problemRef.current === null) {
+      while (queue.current.length > 0 && problemRef.current === null && optionsRef.current.coedit?.enabled !== true) {
         const batch = queue.current[0]!;
         let ops: CellOp[];
         if (batch.kind === "edit") {
@@ -911,6 +930,8 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   // A refused paste (`paste_blocked`, an admin's rule) applied nothing and is not waiting to be sent: it has its own notice and
   // must not keep the sheet "unsent", or Done editing, a hand-over and the idle release would fail with nothing to say why.
   const settled = useCallback(() => !busy.current && queue.current.length === 0 && (problemRef.current === null || problemRef.current.code === "paste_blocked"), []);
+  const coeditSettled = coeditOps?.settled;
+  const bothSettled = useCallback(() => settled() && (coeditSettled?.() ?? true), [settled, coeditSettled]);
 
   const idle = useCallback(
     () =>
@@ -1129,17 +1150,36 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   useEffect(() => {
     redrawCoedit?.();
   }, [pending, problem, redrawCoedit]);
-  // What it could not send (no answer, or refused for a version or for another's control) is handed to the co-edit queue, which
-  // sends it now or when the connection returns. Under the same write id: a write that did land is not applied twice.
+  // What it could not send (no answer, or refused for a version or for another's control), and what still waits here when the
+  // workbook became edited together, is handed to the co-edit queue. Under the same write id: a write that did land is not applied twice.
   const handOver = coeditOps?.submit;
+  const coeditAsk = coeditOps?.ask;
   useEffect(() => {
+    if (coeditOps === null || busy.current) return;
     const failed = problemRef.current;
-    if (handOver === undefined || failed === null || busy.current || !canHandOver(failed)) return;
-    problemRef.current = null;
-    setProblem(null);
-    for (const ops of failed.unsent) void handOver(ops, writeIdFor(ops)).catch(() => undefined);
+    if (failed !== null) {
+      if (!canHandOver(failed)) return;
+      problemRef.current = null;
+      setProblem(null);
+      for (const ops of failed.unsent) void handOver?.(ops, writeIdFor(ops)).catch(() => undefined);
+      keep([], baseRef.current);
+      countPending();
+      return;
+    }
+    if (queue.current.length === 0) return;
+    const works = queue.current.splice(0);
+    optionsRef.current.source.clearPending();
+    for (const batch of works) {
+      if (batch.kind !== "edit") continue;
+      if (batch.ask !== undefined) {
+        const ask = batch.ask;
+        if (batch.ops.length > 0) void handOver?.(batch.ops, writeIdFor(batch.ops)).then(ask.resolve, ask.reject);
+        else if (coeditAsk !== undefined) void coeditAsk(ask.make).then(ask.resolve, ask.reject);
+      } else if (batch.ops.length > 0) void handOver?.(batch.ops, writeIdFor(batch.ops)).catch(() => undefined);
+    }
     keep([], baseRef.current);
-  }, [handOver, problem, keep]);
+    countPending();
+  }, [coeditOps, coeditAsk, handOver, problem, pending, keep, countPending]);
   if (coeditOps !== null && !early) return coeditOps;
 
   const own = {
@@ -1171,13 +1211,15 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     dismissProblem,
     refusal,
     dismissRefusal,
+    notice: modeOffNotice,
+    dismissNotice: dismissModeOffNotice,
   };
   if (coeditOps === null) return own;
   const fromEarlier = problem !== null || kept !== null;
   return {
     ...coeditOps,
     pending: coeditOps.pending + own.pending,
-    settled: () => settled() && coeditOps.settled(),
+    settled: bothSettled,
     ...(fromEarlier && coeditOps.problem === null && coeditOps.kept === null
       ? { problem: own.problem, kept: own.kept === null ? null : { ...own.kept, canReapply: false }, reload: own.reload, discardKept: own.discardKept, dismissProblem: own.dismissProblem }
       : {}),

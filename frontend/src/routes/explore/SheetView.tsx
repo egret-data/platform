@@ -718,10 +718,15 @@ function Workbench({
     () => (coedit ? new CoeditRegistry({ client: clientId, bus: coeditBus, ws, workbookId: id, user: me?.user_id ?? null }) : null),
     [coedit, clientId, coeditBus, ws, id, me?.user_id],
   );
+  const coeditNow = useRef(coedit);
+  coeditNow.current = coedit;
   useEffect(() => {
     if (coeditRegistry === null) return;
     coeditRegistry.restore();
-    return () => coeditRegistry.dispose();
+    return () => {
+      if (coeditNow.current) coeditRegistry.dispose();
+      else coeditRegistry.turnOff();
+    };
   }, [coeditRegistry]);
   const coeditWorkbook = useCoeditWorkbook(coeditRegistry);
   // Write access taken away while people type: the stream's state says so within 30 s, and every open sheet goes read-only.

@@ -273,6 +273,7 @@ export class CoeditController {
   private readOnly: { kind: "offline" | "full" | "lost"; sentence: string } | null = null;
   private persistQueued = false;
   private readonly unsubscribeSignOut: () => void;
+  private drained = false;
 
   constructor(host: CoeditHost) {
     this.host = host;
@@ -1156,8 +1157,35 @@ export class CoeditController {
     if (this.readWanted !== null) this.scheduleRead();
   }
 
+  /** Stops sending and returns every unanswered write and kept text, for the one-editor kept list. */
+  drain(): { ops: CellOp[]; why: string | null } {
+    if (this.drained) return { ops: [], why: null };
+    this.drained = true;
+    const ops: CellOp[] = [];
+    for (const work of this.queue) if (work.ops.length > 0) ops.push(...work.ops);
+    ops.push(...this.keptOps);
+    const why = this.keptWhy;
+    this.queue = [];
+    this.answered = [];
+    this.keptOps = [];
+    this.keptWhy = null;
+    for (const timer of [this.readTimer, this.retryTimer, this.noticeTimer, this.eventTimer, this.offlineTimer]) if (timer !== null) clearTimeout(timer);
+    this.readTimer = this.retryTimer = this.noticeTimer = this.eventTimer = this.offlineTimer = null;
+    for (const resolve of this.waiters.splice(0)) resolve();
+    this.host.setOverlay([]);
+    this.host.setOverlays?.({});
+    return { ops, why };
+  }
+
   /** A `resync` event: the steps in between are not to be had; read the workbook again. */
   applyResync(event: ResyncEvent): void {
+    if (event.reason === "mode") {
+      // The setting changed: the page asks for the edit state again and moves to the right mode. No message, no reload.
+      this.refusal = null;
+      this.history.clear();
+      this.notify();
+      return;
+    }
     this.refusal = null;
     this.history.clear();
     this.say(resyncSentence(event.reason));
@@ -1314,6 +1342,6 @@ export class CoeditController {
 }
 
 function resyncSentence(reason: ResyncReason): string {
-  if (reason === "mode") return COEDIT_SENTENCES.coeditOff;
+  if (reason === "mode") return COEDIT_SENTENCES.modeOff;
   return COEDIT_SENTENCES.versionTooOld;
 }

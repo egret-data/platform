@@ -3,6 +3,7 @@
 import type { OpRejected, Person, WireStep } from "@/api/generated/model";
 import { tabOf } from "../grid/sheet/opTab";
 import type { CellOp } from "../grid/sheet/types";
+import { MODE_OFF_KEPT_TEXT, MODE_OFF_TEXT } from "./modeText";
 import { remap } from "./positions";
 
 /** One cell whose text I typed and the server has not answered yet. `tab` only when a cut moved it to another sheet. */
@@ -19,6 +20,8 @@ export const COEDIT_SENTENCES = {
   coeditFull: "20 people are editing. You can read along; editing opens when someone stops.",
   coeditActive: "This workbook is edited together. Reload the page to continue.",
   coeditOff: "Editing together is off. Reload the page to continue.",
+  modeOff: MODE_OFF_TEXT,
+  modeOffKept: MODE_OFF_KEPT_TEXT,
   offline: "Offline. Your changes will be sent when you reconnect.",
   lostAccess: "You can no longer edit this workbook. Your last changes are kept for you to copy.",
   opRejected: (who: string) => `${who} changed this at the same time. Your change was not made.`,

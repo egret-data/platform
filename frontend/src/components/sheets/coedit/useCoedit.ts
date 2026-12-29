@@ -8,8 +8,9 @@ import { apiFetch } from "@/api/client";
 import type { EditsEvent, ResyncEvent } from "@/api/generated/model";
 import { describeOps } from "../collab/reapply";
 import { isSignedOut, onSignOut } from "../collab/signOutSync";
-import { listCoeditUnsentTabs, loadCoeditUnsent, saveCoeditUnsent } from "../collab/unsentStore";
+import { aboutOf, entriesOf, listCoeditUnsentTabs, loadCoeditUnsent, loadUnsent, saveCoeditUnsent, saveUnsent, unsentOf } from "../collab/unsentStore";
 import { cellsOf } from "../grid/sheet/cellsOf";
+import { readsTable, tabOf } from "../grid/sheet/opTab";
 import type { ApplyOpsResponse, CellOp } from "../grid/sheet/types";
 import type { KeptView, SheetOps, UseSheetOpsOptions } from "../grid/sheet/useSheetOps";
 import type { OverlayCell } from "./overlay";
@@ -188,6 +189,8 @@ export interface TabCoeditEntry {
   unstored: boolean;
   /** The tab's pane is on screen: calls that touch its source do nothing while it is not. */
   mounted: boolean;
+  /** The pane's one-editor kept list takes what the co-edit queue cannot finish; true when it is still alive. */
+  handback?: (drained: { ops: CellOp[]; why: string | null }) => boolean;
   snap: CoeditSnapshot | null;
   buffer: Buffered;
   listeners: Set<() => void>;
@@ -495,6 +498,62 @@ export class CoeditRegistry {
     else this.showHeld(entry);
   }
 
+  /** Registers a mounted pane's one-editor kept list for this tab when co-editing is turned off. */
+  setHandback(tab: string, fn: (drained: { ops: CellOp[]; why: string | null }) => boolean): void {
+    this.entry(tab).handback = fn;
+  }
+
+  private handbackToStore(tab: string, ops: CellOp[], why: string | null): void {
+    void why;
+    if (ops.length === 0) return;
+    const user = this.user;
+    const wb = this.workbookId;
+    if (user == null || user === "" || wb == null || wb === "") return;
+    const saved = loadUnsent(user, wb);
+    const tag = (op: CellOp): CellOp => tabOf(op) == null && !readsTable(op) ? ({ ...op, tab } as CellOp) : op;
+    const added = ops.map(op => ({ op: tag(op), sent: false, by: "" }));
+    const about = saved !== null ? aboutOf(saved) : { baseRev: 0 };
+    const next = unsentOf([...entriesOf(saved), ...added], about);
+    if (next !== null) saveUnsent(user, wb, next);
+  }
+
+  /** The setting went off while the sheet is open: every unanswered write goes to the visible kept list. */
+  turnOff(): void {
+    if (this.disposed) return;
+    const drained: { tab: string; ops: CellOp[]; why: string | null }[] = [];
+    for (const entry of this.entries.values()) {
+      let ops: CellOp[];
+      let why: string | null;
+      if (entry.controller !== null) {
+        const d = entry.controller.drain();
+        ops = d.ops;
+        why = d.why;
+      } else {
+        ops = [...entry.buffer.submit.flatMap(item => item.ops), ...entry.buffer.kept];
+        why = entry.snap?.kept?.why ?? null;
+        for (const item of entry.buffer.submit) item.resolve();
+        for (const item of entry.buffer.ask) item.reject(new Error(COEDIT_LOAD_FAILED_TEXT));
+        for (const item of entry.buffer.once) item.reject(new Error(COEDIT_LOAD_FAILED_TEXT));
+        entry.buffer = emptyBuffer();
+      }
+      drained.push({ tab: entry.tab, ops, why });
+    }
+    // Unmounted tabs first write into the workbook's one-editor list; mounted panes then compose their own list beside it.
+    for (const d of drained) {
+      const entry = this.entries.get(d.tab);
+      if (entry?.handback?.({ ops: d.ops, why: d.why }) !== true) this.handbackToStore(d.tab, d.ops, d.why);
+    }
+    for (const entry of this.entries.values()) {
+      const key = this.storeKey(entry);
+      if (key !== null) saveCoeditUnsent(key.user, key.wb, entry.tab, null);
+      const o = entry.optionsRef?.current;
+      if (entry.mounted && o?.source?.replacePending !== undefined) o.source.replacePending([]);
+    }
+    this.ownOverlays.clear();
+    this.otherOverlays.clear();
+    this.dispose();
+  }
+
   private holding(entry: TabCoeditEntry): void {
     this.storeHeld(entry, true);
     this.showHeld(entry);
@@ -760,9 +819,11 @@ export function useCoeditWorkbook(registry: CoeditRegistry | null): CoeditWorkbo
  * The co-edit `SheetOps` for this sheet tab, or null when the workbook is not edited together.
  * With the mode off this does nothing at all: no module is loaded, no timer, no request.
  */
-export function useCoedit(options: UseSheetOpsOptions): SheetOps | null {
+export function useCoedit(options: UseSheetOpsOptions, handback?: { current: (drained: { ops: CellOp[]; why: string | null }) => boolean }): SheetOps | null {
   const mode = options.coedit;
   const enabled = mode?.enabled === true;
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
   const client = mode?.client ?? "";
   const bus = mode?.bus ?? null;
   const optionsRef = useRef(options);
@@ -779,7 +840,8 @@ export function useCoedit(options: UseSheetOpsOptions): SheetOps | null {
     owned.restore();
     ownRef.current = owned;
     return () => {
-      owned.dispose();
+      if (enabledRef.current) owned.dispose();
+      else owned.turnOff();
       if (ownRef.current === owned) ownRef.current = null;
     };
   }, [enabled, client, bus, fallback]);
@@ -793,6 +855,10 @@ export function useCoedit(options: UseSheetOpsOptions): SheetOps | null {
     const registry = mode?.registry ?? ownRef.current;
     if (registry === null) return;
     const entry = registry.attach(tab, optionsRef);
+    if (handback !== undefined) {
+      const ref = handback;
+      registry.setHandback(tab, drained => ref.current(drained));
+    }
     entryRef.current = entry;
     registryRef.current = registry;
     const unsubscribe = registry.subscribe(tab, () => setSnap(entry.snap));

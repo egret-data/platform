@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { apiFetch } from "@/api/client";
 import { later, planRefresh, type Shown } from "./liveRefresh";
-import { createLiveConnection, type LiveMode } from "./liveStream";
+import { createLiveConnection, parseEditState, type LiveMode } from "./liveStream";
 import { createRefreshControl, type RefreshKind } from "./refreshControl";
 import type { EditsEvent as LiveEditsEvent, PresenceEvent, ResyncEvent as LiveResyncEvent } from "@/api/generated/model";
 import type { EditState, LiveEvent } from "./types";
@@ -79,6 +79,9 @@ export function useWorkbookLive(ws: string, id: string, client: string, options:
     let told: number | null = null;
     /** The last `EditState.mode` heard: presence events are used only while it is `coedit`. */
     let coedit = false;
+    const base = `/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}`;
+    let stateAsk = 0;
+    let askEditState: () => void = () => undefined;
     const control = createRefreshControl({
       minMs: () => minMs,
       run: async (kind: RefreshKind) => {
@@ -104,15 +107,20 @@ export function useWorkbookLive(ws: string, id: string, client: string, options:
 
     const handle = (event: LiveEvent) => {
       if (event.event === "hello" || event.event === "state") {
+        stateAsk += 1;
         setState(event.data);
         minMs = event.data.refresh_min_ms || minMs;
         coedit = event.data.mode === "coedit";
         optionsRef.current.onPresenceMode?.(coedit);
-        if (event.event === "hello") optionsRef.current.onHello?.();
+        if (event.event === "hello" && coedit) optionsRef.current.onHello?.();
       } else if (event.event === "edits") {
         optionsRef.current.onEdits?.(event.data);
         return;
       } else if (event.event === "resync") {
+        if (event.data.reason === "mode") {
+          askEditState();
+          return;
+        }
         optionsRef.current.onResync?.(event.data);
         return;
       } else if (event.event === "rev") {
@@ -148,8 +156,22 @@ export function useWorkbookLive(ws: string, id: string, client: string, options:
       if (plan !== "none") control.request(plan);
     };
 
+    askEditState = () => {
+      const seq = ++stateAsk;
+      void (async () => {
+        try {
+          const res = await fetcher(`${base}/edit?client=${encodeURIComponent(client)}`);
+          const next = parseEditState(await res.json());
+          if (gone || seq !== stateAsk || next === null) return;
+          handle({ event: "state", data: next });
+        } catch {
+          // The stream or the poll brings the state again when the connection returns.
+        }
+      })();
+    };
+
     const connection = createLiveConnection({
-      base: `/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}`,
+      base,
       client,
       from: () => optionsRef.current.from?.() ?? null,
       fetcher,
