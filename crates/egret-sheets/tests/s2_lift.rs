@@ -659,6 +659,176 @@ fn a_query_is_told_how_much_time_is_left() {
     assert!(left <= std::time::Duration::from_secs(10) && left > std::time::Duration::from_secs(5));
 }
 
+#[test]
+fn a_slow_table_leaves_time_for_the_table_after_it_on_every_open() {
+    struct SlowFirst(Mutex<Vec<String>>);
+    impl Lifter for SlowFirst {
+        fn run(&self, q: &LiftQuery) -> Result<Vec<LiftValue>, LiftFail> {
+            self.run_within(q, None)
+        }
+        fn run_within(
+            &self,
+            q: &LiftQuery,
+            remaining: Option<std::time::Duration>,
+        ) -> Result<Vec<LiftValue>, LiftFail> {
+            self.0.lock().unwrap().push(q.tab.clone());
+            if q.tab == "T1" {
+                if let Some(r) = remaining {
+                    std::thread::sleep(r);
+                }
+                return Err(LiftFail::OutOfTime);
+            }
+            Ok(q.exprs.iter().map(|_| LiftValue::Num(7.0)).collect())
+        }
+    }
+    let cells = [
+        (0u32, 0u32, "=SUM(T1[x])".to_string()),
+        (1, 0, "=SUM(T2[x])".to_string()),
+    ];
+    for round in 0..3 {
+        let lifter = Arc::new(SlowFirst(Mutex::new(Vec::new())));
+        let e = LiftEnv::new(
+            vec![
+                LiftTab {
+                    name: "T1".into(),
+                    access: open("db", &[]),
+                },
+                LiftTab {
+                    name: "T2".into(),
+                    access: open("db", &[]),
+                },
+            ],
+            lifter.clone(),
+        )
+        .with_deadline(std::time::Instant::now() + std::time::Duration::from_millis(1200));
+        let m = build_owned(&cells, e);
+        assert_eq!(
+            at(&m, 0, 0),
+            err("#VALUE!", Some(LIFT_OUT_OF_TIME_SENTENCE)),
+            "round {round}"
+        );
+        assert_eq!(at(&m, 1, 0), num("7"), "round {round}");
+        let asked = lifter.0.lock().unwrap().clone();
+        assert_eq!(
+            asked.iter().filter(|t| *t == "T2").count(),
+            1,
+            "round {round}: {asked:?}"
+        );
+    }
+}
+
+#[test]
+fn a_slow_formula_leaves_the_fast_formula_of_its_table_alone() {
+    struct SlowExpr(Mutex<Vec<Vec<String>>>);
+    impl Lifter for SlowExpr {
+        fn run(&self, q: &LiftQuery) -> Result<Vec<LiftValue>, LiftFail> {
+            self.run_within(q, None)
+        }
+        fn run_within(
+            &self,
+            q: &LiftQuery,
+            remaining: Option<std::time::Duration>,
+        ) -> Result<Vec<LiftValue>, LiftFail> {
+            self.0.lock().unwrap().push(q.exprs.clone());
+            if q.exprs.iter().any(|e| e.contains("[slow]")) {
+                if let Some(r) = remaining {
+                    std::thread::sleep(r);
+                }
+                return Err(LiftFail::OutOfTime);
+            }
+            Ok(q.exprs.iter().map(|_| LiftValue::Num(7.0)).collect())
+        }
+    }
+    for deadline in [Some(std::time::Duration::from_millis(1200)), None] {
+        let log = Arc::new(SlowExpr(Mutex::new(Vec::new())));
+        let mut e = LiftEnv::new(
+            vec![LiftTab {
+                name: "Sales".into(),
+                access: open("db", &[]),
+            }],
+            log.clone(),
+        );
+        if let Some(d) = deadline {
+            e = e.with_deadline(std::time::Instant::now() + d);
+        }
+        let cells = [(0, 0, "=SUM(Sales[slow])"), (1, 0, "=SUM(Sales[a])")];
+        let mut m = build(&cells, e);
+        assert_eq!(
+            at(&m, 0, 0),
+            err("#VALUE!", Some(LIFT_OUT_OF_TIME_SENTENCE)),
+            "{deadline:?}"
+        );
+        assert_eq!(at(&m, 1, 0), num("7"), "{deadline:?}");
+        if let Some(d) = deadline {
+            m.set_lift_deadline(std::time::Instant::now() + d);
+            m.grids_mut().get_mut("t1").unwrap().cells.insert(
+                (2, 0),
+                GridCell {
+                    input: "1".into(),
+                    style: StyleAttrs::default(),
+                },
+            );
+            let touched = [("t1".to_string(), BTreeSet::from([(2u32, 0u32)]))]
+                .into_iter()
+                .collect();
+            m.sync(&touched).unwrap();
+            assert_eq!(at(&m, 1, 0), num("7"), "the fast value healed away");
+            let asked = log.0.lock().unwrap().clone();
+            assert_eq!(
+                asked.last().map(Vec::as_slice),
+                Some(&["SUM(Sales[slow])".to_string()][..]),
+                "{asked:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_normal_sheet_sends_one_query_per_table() {
+    let f = Fake::new(|_, _| LiftValue::Num(1.0));
+    let e = many_tabs(f.clone(), 2)
+        .with_deadline(std::time::Instant::now() + std::time::Duration::from_secs(2));
+    let cells = [
+        (0u32, 0u32, "=SUM(T1[a])".to_string()),
+        (1, 0, "=SUM(T1[b])".to_string()),
+        (2, 0, "=SUM(T2[a])".to_string()),
+    ];
+    let m = build_owned(&cells, e);
+    assert_eq!(at(&m, 0, 0), num("1"));
+    assert_eq!(at(&m, 1, 0), num("1"));
+    assert_eq!(at(&m, 2, 0), num("1"));
+    let q = f.queries();
+    assert_eq!(q.len(), 2, "{q:?}");
+    assert_eq!((q[0].tab.as_str(), q[0].exprs.len()), ("T1", 2));
+    assert_eq!((q[1].tab.as_str(), q[1].exprs.len()), ("T2", 1));
+}
+
+#[test]
+fn split_retries_count_toward_the_query_cap() {
+    struct AllSlow;
+    impl Lifter for AllSlow {
+        fn run(&self, _: &LiftQuery) -> Result<Vec<LiftValue>, LiftFail> {
+            Err(LiftFail::OutOfTime)
+        }
+    }
+    let n = Arc::new(AllSlow);
+    let e = LiftEnv::new(
+        vec![LiftTab {
+            name: "Sales".into(),
+            access: open("db", &[]),
+        }],
+        n.clone(),
+    )
+    .with_max_queries(2);
+    let cells = [(0, 0, "=SUM(Sales[a])"), (1, 0, "=SUM(Sales[b])")];
+    let m = build(&cells, e);
+    assert_eq!(
+        at(&m, 0, 0),
+        err("#VALUE!", Some(LIFT_OUT_OF_TIME_SENTENCE))
+    );
+    assert_eq!(at(&m, 1, 0), err("#VALUE!", Some(LIFT_CAP_SENTENCE)));
+}
+
 // ---------------------------------------------------------------- cache TTL
 
 /// A cache whose clock runs ahead by the seconds in the counter, so a busy machine ages nothing.

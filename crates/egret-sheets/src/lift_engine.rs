@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use egret_core::{Error, WorkspaceContext};
-use egret_query_api::{Engine, Limits, QueryExecPort};
+use egret_query_api::{Engine, ExecFailure, ExecFailureKind, Limits, QueryExecPort};
 use egret_sheets_formula::errors::{encode, ErrorCode, Reason};
 use egret_sheets_formula::{
     compile_tab, CalcColumnDef, Column, ColumnSchema, Dialect, LookupTabInput, NowContext,
@@ -314,11 +314,7 @@ impl Lifter for EngineLifter {
         let res = match res {
             Ok(r) => r,
             Err(Error::Forbidden) => return Err(LiftFail::Forbidden(tab.object.clone())),
-            // Trino's limit has whole seconds, so it can end a query a little before `timeout`.
-            Err(e)
-                if began.elapsed() >= timeout
-                    || e.to_string().contains("exceeded maximum time limit") =>
-            {
+            Err(e) if began.elapsed() >= timeout || engine_limit_refusal(&e) => {
                 return Err(LiftFail::OutOfTime)
             }
             Err(e) => return Err(LiftFail::Failed(e.to_string())),
@@ -342,6 +338,35 @@ impl Lifter for EngineLifter {
         }
         Ok(out)
     }
+}
+
+fn engine_limit_refusal(e: &Error) -> bool {
+    if matches!(
+        ExecFailure::kind_of(e),
+        Some(ExecFailureKind::Timeout | ExecFailureKind::ResourceExhausted)
+    ) {
+        return true;
+    }
+    let m = e.to_string().to_ascii_lowercase();
+    m.contains("out of memory")
+        || m.contains("query timed out")
+        || (m.contains("exceeded")
+            && (m.contains("time limit")
+                || m.contains("memory limit")
+                || m.contains("cpu limit")
+                || m.contains("scan limit")
+                || m.contains("spill limit")))
+        || [
+            "exceeded_local_memory_limit",
+            "exceeded_global_memory_limit",
+            "cluster_out_of_memory",
+            "exceeded_spill_limit",
+            "exceeded_cpu_limit",
+            "exceeded_scan_limit",
+            "exceeded_time_limit",
+        ]
+        .iter()
+        .any(|c| m.contains(c))
 }
 
 /// The SQL type of an engine column type name; `None` for a type formulas cannot read.
@@ -1075,6 +1100,74 @@ mod tests {
             assert_eq!(got == Err(LiftFail::OutOfTime), late, "{said}: {got:?}");
             assert!(got.is_err(), "{said}");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn other_engine_limits_are_treated_like_the_time_limit() {
+        for said in [
+            "Query exceeded per-node memory limit of 307.20MB",
+            "Query exceeded cluster-wide memory limit of 10GB",
+            "Query killed because the cluster is out of memory",
+            "Query exceeded CPU limit of 2.00s",
+            "Query exceeded scan limit of 1.00kB",
+            "Query exceeded spill limit of 1.00GB",
+            "EXCEEDED_CPU_LIMIT: too heavy for the engine",
+            "query timed out",
+        ] {
+            let mut lifter =
+                lifter_over(tab_with(&["a"]), Arc::new(Capture(Mutex::new(Vec::new()))));
+            lifter.exec = Arc::new(Slow(said));
+            let q = LiftQuery {
+                tab: "Sales".into(),
+                exprs: vec!["COUNTA(Sales[a])".into()],
+            };
+            let left = Some(std::time::Duration::from_secs(4));
+            let got = tokio::task::spawn_blocking(move || lifter.run_within(&q, left))
+                .await
+                .unwrap();
+            assert_eq!(got, Err(LiftFail::OutOfTime), "{said}");
+        }
+    }
+
+    struct Refuse;
+
+    #[async_trait::async_trait]
+    impl QueryExecPort for Refuse {
+        async fn describe_as(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: UserId,
+            _: &str,
+        ) -> Result<Vec<ColumnMeta>, Error> {
+            Ok(Vec::new())
+        }
+        async fn execute_as(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: UserId,
+            _: &str,
+            _: Limits,
+        ) -> Result<TabularResult, Error> {
+            Err(Error::Forbidden)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn forbidden_wins_over_a_timeout() {
+        let mut lifter = lifter_over(tab_with(&["a"]), Arc::new(Capture(Mutex::new(Vec::new()))));
+        lifter.exec = Arc::new(Refuse);
+        let q = LiftQuery {
+            tab: "Sales".into(),
+            exprs: vec!["COUNTA(Sales[a])".into()],
+        };
+        let got = tokio::task::spawn_blocking(move || {
+            lifter.run_within(&q, Some(std::time::Duration::ZERO))
+        })
+        .await
+        .unwrap();
+        assert_eq!(got, Err(LiftFail::Forbidden("demo.sales".into())));
     }
 
     #[test]

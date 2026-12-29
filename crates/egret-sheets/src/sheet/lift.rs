@@ -13,7 +13,7 @@
 //!
 //! Everything here lives in the model, which is cached per viewer and rev; nothing is stored.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use egret_sheets_formula::errors::{decode, ErrorCode, Reason};
@@ -42,6 +42,8 @@ pub const LIFT_CAP_SENTENCE: &str =
 /// Shown for lifted cells left unanswered because the evaluation ran out of time.
 pub const LIFT_OUT_OF_TIME_SENTENCE: &str =
     "The calculation ran out of time before this value could be read; try again";
+/// Time kept back from lift queries so the reply can still be built before the request's cap.
+pub const LIFT_ANSWER_RESERVE: std::time::Duration = std::time::Duration::from_millis(500);
 /// Value of a result cell whose answer is not known yet; never shown to the viewer.
 const PENDING: &str = "#CALC!";
 const CIRCULAR_SENTENCE: &str = "This formula refers to itself";
@@ -1259,6 +1261,114 @@ impl SheetModel {
         }
     }
 
+    fn lift_mark(&mut self, t: usize, exprs: &[String], value: LiftValue, transient: bool) {
+        for e in exprs {
+            self.lift.memo.insert((t, e.clone()), value.clone());
+            if transient {
+                self.lift.transient.push((t, e.clone()));
+            }
+        }
+    }
+
+    fn run_lift_table(
+        &mut self,
+        env: &LiftEnv,
+        t: usize,
+        exprs: Vec<String>,
+        tables_left: usize,
+        ran: &mut usize,
+    ) -> Result<(), String> {
+        let now = std::time::Instant::now();
+        let table_deadline = lift_answer_cutoff(env).map(|cutoff| {
+            let left = cutoff.saturating_duration_since(now);
+            now + left / tables_left.max(1) as u32
+        });
+        let mut queue: VecDeque<Vec<String>> = exprs
+            .chunks(MAX_EXPRS_PER_QUERY)
+            .map(|c| c.to_vec())
+            .collect();
+        while let Some(chunk) = queue.pop_front() {
+            if *ran >= env.max_queries {
+                self.lift_mark(
+                    t,
+                    &chunk,
+                    LiftValue::err(ErrorCode::Value, Reason::Unsupported, LIFT_CAP_SENTENCE),
+                    true,
+                );
+                continue;
+            }
+            let now = std::time::Instant::now();
+            let query_time = match table_deadline {
+                Some(deadline) => {
+                    let left = deadline.saturating_duration_since(now);
+                    let units = queue.len() + 1;
+                    let fair = left / units as u32;
+                    let budget = if chunk.len() > 1 { fair / 2 } else { fair };
+                    if budget.is_zero() {
+                        self.lift_mark(
+                            t,
+                            &chunk,
+                            LiftValue::err(
+                                ErrorCode::Value,
+                                Reason::Unsupported,
+                                LIFT_OUT_OF_TIME_SENTENCE,
+                            ),
+                            true,
+                        );
+                        continue;
+                    }
+                    Some(budget)
+                }
+                None => None,
+            };
+            *ran += 1;
+            self.lift.lifted_since.get_or_insert(now);
+            let q = LiftQuery {
+                tab: env.tabs[t].name.clone(),
+                exprs: chunk.clone(),
+            };
+            match env.lifter.run_within(&q, query_time) {
+                Ok(values) if values.len() == chunk.len() => {
+                    for (e, v) in chunk.into_iter().zip(values) {
+                        self.lift.memo.insert((t, e), v);
+                    }
+                }
+                Ok(_) => return Err("sheet model: the engine answered a wrong count".into()),
+                Err(LiftFail::Forbidden(object)) => {
+                    let v = LiftValue::err(ErrorCode::Ref, Reason::UnknownTab, &object);
+                    self.lift_mark(t, &chunk, v, false);
+                }
+                Err(LiftFail::Unreadable(sentence)) => {
+                    let v = LiftValue::err(ErrorCode::Value, Reason::Unsupported, &sentence);
+                    self.lift_mark(t, &chunk, v, false);
+                }
+                Err(LiftFail::OutOfTime) => {
+                    let can_split = chunk.len() > 1
+                        && match table_deadline {
+                            Some(deadline) => std::time::Instant::now() < deadline,
+                            None => true,
+                        };
+                    if can_split {
+                        let mid = chunk.len() / 2;
+                        let right = chunk[mid..].to_vec();
+                        let left = chunk[..mid].to_vec();
+                        queue.push_back(left);
+                        queue.push_back(right);
+                    } else {
+                        let v = LiftValue::err(
+                            ErrorCode::Value,
+                            Reason::Unsupported,
+                            LIFT_OUT_OF_TIME_SENTENCE,
+                        );
+                        self.lift_mark(t, &chunk, v, true);
+                    }
+                }
+                Err(LiftFail::Failed(m)) => return Err(format!("sheet lift failed: {m}")),
+            }
+        }
+        Ok(())
+    }
+
     /// Evaluate the model, running the lift rounds the formulas need.
     pub(super) fn evaluate_lifted(&mut self) -> Result<(), String> {
         for k in std::mem::take(&mut self.lift.transient) {
@@ -1347,84 +1457,18 @@ impl SheetModel {
             }
             rounds += 1;
             let env = self.lift.env.clone().expect("checked above");
-            for (t, exprs) in queries {
+            let total = queries.len();
+            for (i, (t, exprs)) in queries.into_iter().enumerate() {
                 let exprs: Vec<String> = exprs.into_iter().collect();
-                for chunk in exprs.chunks(MAX_EXPRS_PER_QUERY) {
-                    let now = std::time::Instant::now();
-                    let refusal = if ran >= env.max_queries {
-                        Some(LIFT_CAP_SENTENCE)
-                    } else if env.deadline.is_some_and(|d| now >= d) {
-                        Some(LIFT_OUT_OF_TIME_SENTENCE)
-                    } else {
-                        None
-                    };
-                    if let Some(sentence) = refusal {
-                        for e in chunk {
-                            self.lift.memo.insert(
-                                (t, e.clone()),
-                                LiftValue::err(ErrorCode::Value, Reason::Unsupported, sentence),
-                            );
-                            self.lift.transient.push((t, e.clone()));
-                        }
-                        continue;
-                    }
-                    ran += 1;
-                    self.lift.lifted_since.get_or_insert(now);
-                    let remaining = env.deadline.map(|d| d.saturating_duration_since(now));
-                    let q = LiftQuery {
-                        tab: env.tabs[t].name.clone(),
-                        exprs: chunk.to_vec(),
-                    };
-                    match env.lifter.run_within(&q, remaining) {
-                        Ok(values) if values.len() == chunk.len() => {
-                            for (e, v) in chunk.iter().zip(values) {
-                                self.lift.memo.insert((t, e.clone()), v);
-                            }
-                        }
-                        Ok(_) => {
-                            return Err("sheet model: the engine answered a wrong count".into())
-                        }
-                        Err(LiftFail::Forbidden(object)) => {
-                            for e in chunk {
-                                self.lift.memo.insert(
-                                    (t, e.clone()),
-                                    LiftValue::err(ErrorCode::Ref, Reason::UnknownTab, &object),
-                                );
-                            }
-                        }
-                        Err(LiftFail::Unreadable(sentence)) => {
-                            for e in chunk {
-                                self.lift.memo.insert(
-                                    (t, e.clone()),
-                                    LiftValue::err(
-                                        ErrorCode::Value,
-                                        Reason::Unsupported,
-                                        &sentence,
-                                    ),
-                                );
-                            }
-                        }
-                        // As for a query there was no time left to start: the cells say so, and
-                        // the next calculation asks again.
-                        Err(LiftFail::OutOfTime) => {
-                            for e in chunk {
-                                self.lift.memo.insert(
-                                    (t, e.clone()),
-                                    LiftValue::err(
-                                        ErrorCode::Value,
-                                        Reason::Unsupported,
-                                        LIFT_OUT_OF_TIME_SENTENCE,
-                                    ),
-                                );
-                                self.lift.transient.push((t, e.clone()));
-                            }
-                        }
-                        Err(LiftFail::Failed(m)) => return Err(format!("sheet lift failed: {m}")),
-                    }
-                }
+                self.run_lift_table(&env, t, exprs, total - i, &mut ran)?;
             }
         }
     }
+}
+
+fn lift_answer_cutoff(env: &LiftEnv) -> Option<std::time::Instant> {
+    env.deadline
+        .map(|d| d.checked_sub(LIFT_ANSWER_RESERVE).unwrap_or(d))
 }
 
 #[cfg(test)]
