@@ -6,6 +6,7 @@
 //! text is kept in the grid), so dependents see the error and the refused function never runs.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use ironcalc_base::cell::CellValue;
 use ironcalc_base::types::{CellType, SheetState, Style};
@@ -72,6 +73,9 @@ pub struct SheetModel {
     pub(super) cond: CondMemo,
     /// Something was put into IronCalc that no evaluation has seen yet.
     pub(super) stale: bool,
+    /// Digest of the workbook's data sources (`doc::data_sources`) the model's lifts were built
+    /// from: a table that came, went or changed makes a new model, never an advance.
+    sources: String,
 }
 
 /// A fed formula's weighted calls ([`cost::Call`]) and the input IronCalc holds for it.
@@ -304,6 +308,7 @@ impl SheetModel {
             dirty: BTreeSet::new(),
             cond: CondMemo::default(),
             stale: true,
+            sources: String::new(),
         };
         for t in 0..me.tabs.len() {
             let sheet = me.tabs[t].sheet;
@@ -344,6 +349,75 @@ impl SheetModel {
 
     pub fn tabs(&self) -> &[ModelTab] {
         &self.tabs
+    }
+
+    /// Digest of the document's data sources this model was built from (a co-editing read
+    /// refuses to advance a model whose tables changed).
+    pub fn sources(&self) -> &str {
+        &self.sources
+    }
+
+    /// Record which data sources the model's lifts were built from.
+    pub fn set_sources(&mut self, sources: String) {
+        self.sources = sources;
+    }
+
+    /// Move the model to `next` (the stored content of a newer revision) in place: only cells
+    /// whose input or style changed go into IronCalc, then one evaluation. Answers `Err` when a
+    /// sheet came, went, was renamed or was reordered: the caller builds a new model instead.
+    /// The result equals a build from `next`; lifted values keep their read time, so the cache
+    /// TTL still expires the model [`crate::sheet::cache::DEFAULT_LIFT_TTL`] after they were read.
+    pub fn advance(&mut self, next: Vec<(String, String, Arc<Grid>)>) -> Result<(), String> {
+        if next.len() != self.tabs.len() {
+            return Err("sheet model: sheets were added or removed".into());
+        }
+        for ((key, name, _), tab) in next.iter().zip(&self.tabs) {
+            if tab.key != *key || tab.name != *name {
+                return Err("sheet model: sheets were renamed or reordered".into());
+            }
+        }
+        let mut any = self.stale;
+        for (i, (_, _, grid)) in next.into_iter().enumerate() {
+            if self.tabs[i].grid == *grid {
+                continue;
+            }
+            any = true;
+            let sheet = self.tabs[i].sheet;
+            let touched: Vec<(u32, u32)> = {
+                let old = &self.tabs[i].grid;
+                let mut touched = BTreeSet::new();
+                for (k, cell) in &old.cells {
+                    if grid.cells.get(k) != Some(cell) {
+                        touched.insert(*k);
+                    }
+                }
+                for k in grid.cells.keys() {
+                    if !old.cells.contains_key(k) {
+                        touched.insert(*k);
+                    }
+                }
+                touched.into_iter().collect()
+            };
+            for (r, c) in touched {
+                // Under a pivot the pivot stays, until the next `set_overlays` finds the cell.
+                if self.overlay_cell((sheet, r, c)).is_some() {
+                    continue;
+                }
+                let cell = grid.cells.get(&(r, c));
+                self.write_cell(sheet, r, c, cell)?;
+            }
+            let full = match Arc::try_unwrap(grid) {
+                Ok(g) => g,
+                Err(g) => (*g).clone(),
+            };
+            self.tabs[i].grid = full;
+        }
+        if any {
+            self.evaluate_lifted()?;
+            self.stale = false;
+            self.recompute();
+        }
+        Ok(())
     }
 
     pub fn tab(&self, key: &str) -> Option<&ModelTab> {

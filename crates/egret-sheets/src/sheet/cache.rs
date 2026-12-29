@@ -6,7 +6,7 @@
 //! A model out of the cache still counts toward the byte cap while a request holds it
 //! ([`ModelCache::hold`]), and saving or reading a rev drops every cached model of older revs.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use uuid::Uuid;
@@ -108,6 +108,8 @@ pub struct ModelCache {
     lift_ttl: std::time::Duration,
     now: crate::viz::cache::Clock,
     inner: Mutex<Inner>,
+    /// Workbooks edited together: a newer revision keeps other viewers' models to advance them.
+    keep_older: Mutex<HashSet<Uuid>>,
 }
 
 impl Default for ModelCache {
@@ -127,6 +129,7 @@ impl ModelCache {
             lift_ttl,
             now: Arc::new(std::time::Instant::now),
             inner: Mutex::new(Inner::default()),
+            keep_older: Mutex::new(HashSet::new()),
         }
     }
 
@@ -140,11 +143,74 @@ impl ModelCache {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Mark `workbook` as edited together: a newer revision keeps other viewers' models, so a
+    /// co-editing read can advance them instead of building again.
+    pub fn keep_older(&self, workbook: Uuid) {
+        self.keep_older
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(workbook);
+    }
+
+    /// Whether `workbook` is edited together (its older models are kept for advance).
+    pub fn keeps_older(&self, workbook: Uuid) -> bool {
+        self.keep_older
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&workbook)
+    }
+
     /// Remove and return the model for `key`. The caller read `key.rev` as current, so every
-    /// cached model of an older rev of the workbook goes too, for every viewer.
+    /// cached model of an older rev of the workbook goes too; in co-edit mode other viewers'
+    /// models stay so the read path can advance them.
     pub fn take(&self, key: &CacheKey) -> Option<SheetModel> {
         let mut g = self.lock();
-        Self::drop_older(&mut g, key);
+        if !self.keeps_older(key.workbook) {
+            Self::drop_older(&mut g, key);
+        }
+        self.take_entry(&mut g, key)
+    }
+
+    /// [`Self::take`] without dropping older revisions: a co-editing read takes the model of the
+    /// rev it has and, on a miss, advances an older one with [`Self::take_older`].
+    pub fn take_keeping_older(&self, key: &CacheKey) -> Option<SheetModel> {
+        let mut g = self.lock();
+        self.take_entry(&mut g, key)
+    }
+
+    /// Remove and return the newest model this viewer's `key` has at an older rev, with that rev
+    /// (`key` without its rev). Only the same viewer, session and pins match: one person's model
+    /// never serves another.
+    pub fn take_older(&self, key: &CacheKey) -> Option<(i64, SheetModel)> {
+        let mut g = self.lock();
+        let found = g
+            .map
+            .keys()
+            .filter(|k| {
+                k.workbook == key.workbook
+                    && k.viewer == key.viewer
+                    && k.session == key.session
+                    && k.pins == key.pins
+                    && k.rev < key.rev
+            })
+            .max_by_key(|k| k.rev)
+            .cloned()?;
+        let rev = found.rev;
+        let e = g.map.remove(&found)?;
+        g.bytes -= e.bytes;
+        // Lifted values were read as the viewer at one moment, and nothing in the key says
+        // whether their access has changed since: past the TTL the model is rebuilt, however
+        // often it advanced.
+        if e.model
+            .lifted_since()
+            .is_some_and(|t| (self.now)().saturating_duration_since(t) >= self.lift_ttl)
+        {
+            return None;
+        }
+        Some((rev, e.model))
+    }
+
+    fn take_entry(&self, g: &mut Inner, key: &CacheKey) -> Option<SheetModel> {
         let e = g.map.remove(key)?;
         g.bytes -= e.bytes;
         // Lifted values were read as the viewer at one moment, and nothing in the key says
@@ -208,7 +274,9 @@ impl ModelCache {
     pub fn put(&self, key: CacheKey, model: SheetModel) {
         let bytes = model.approx_bytes();
         let mut g = self.lock();
-        Self::drop_older(&mut g, &key);
+        if !self.keeps_older(key.workbook) {
+            Self::drop_older(&mut g, &key);
+        }
         if bytes > self.cap || model.unsettled() {
             return;
         }
@@ -335,6 +403,37 @@ mod tests {
     }
 
     #[test]
+    fn in_coedit_mode_a_newer_rev_keeps_other_viewers_models() {
+        let c = ModelCache::default();
+        let wb = Uuid::from_u128(1);
+        c.keep_older(wb);
+        assert!(c.keeps_older(wb));
+        c.put(key(1, 1), model());
+        c.put(key(2, 2), model());
+        let other = CacheKey {
+            workbook: Uuid::from_u128(99),
+            ..key(1, 1)
+        };
+        c.put(other.clone(), model());
+        c.put(key(1, 3), model());
+        assert!(c.contains(&key(1, 3)));
+        assert!(
+            c.contains(&key(1, 1)),
+            "co-editing keeps the same viewer's old rev too"
+        );
+        assert!(
+            c.contains(&key(2, 2)),
+            "another viewer's model is kept for advance"
+        );
+        assert!(c.contains(&other), "other workbooks keep theirs");
+        // A read of a newer rev does not drop them either.
+        assert!(c.take(&key(1, 4)).is_none());
+        assert!(c.contains(&key(1, 3)));
+        assert!(c.contains(&key(2, 2)));
+        assert_eq!(c.len(), 4);
+    }
+
+    #[test]
     fn models_held_by_requests_count_toward_the_cap() {
         let one = model().approx_bytes();
         let c = Arc::new(ModelCache::new(one * 2));
@@ -384,5 +483,39 @@ mod tests {
         c.put(key(2, 2), model());
         assert!(c.take(&key(1, 2)).is_some());
         assert!(c.contains(&key(2, 2)));
+    }
+
+    #[test]
+    fn take_older_matches_only_the_same_viewer_session_and_pins_at_an_older_rev() {
+        let c = ModelCache::default();
+        c.put(key(1, 1), model());
+        c.put(key(2, 1), model());
+        let other_session = CacheKey {
+            session: "t".into(),
+            ..key(1, 1)
+        };
+        let other_pins = CacheKey {
+            pins: "p".into(),
+            ..key(1, 1)
+        };
+        c.put(other_session.clone(), model());
+        c.put(other_pins.clone(), model());
+        assert!(c.take_older(&key(1, 1)).is_none(), "nothing older");
+        let (rev, m) = c.take_older(&key(1, 3)).expect("viewer 1 at rev 1");
+        assert_eq!(rev, 1);
+        assert!(c.contains(&other_session), "another session is not taken");
+        assert!(c.contains(&other_pins), "other pins are not taken");
+        let (rev, _) = c.take_older(&key(2, 3)).expect("viewer 2 has its own");
+        assert_eq!(rev, 1);
+        let newer = CacheKey {
+            rev: 5,
+            ..key(1, 1)
+        };
+        c.put(newer.clone(), m);
+        assert!(
+            c.take_older(&key(1, 4)).is_none(),
+            "a newer model is not older"
+        );
+        assert!(c.contains(&newer), "a newer model is never taken as older");
     }
 }

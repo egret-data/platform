@@ -29202,7 +29202,7 @@
         },
         "responses": {
           "200": {
-            "description": "Cells in the range, computed for the viewer",
+            "description": "Cells in the range, computed for the viewer; with `layout`, also `rev` and the sheet's layout",
             "content": {
               "application/json": {
                 "schema": {
@@ -29253,16 +29253,6 @@
           },
           "410": {
             "description": "Session expired (`session_expired`); open the tab again",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "`not_implemented`: `layout`: part of the contract, not built yet",
             "content": {
               "application/json": {
                 "schema": {
@@ -121963,7 +121953,7 @@
           },
           "layout": {
             "type": "boolean",
-            "description": "Also send `rev` and `layout`, to follow a change that moved or restyled more than cells.\n501 `not_implemented` on a server that cannot do it yet."
+            "description": "Also send `rev` and `layout`, to follow a change that moved or restyled more than cells."
           }
         }
       },

@@ -30,10 +30,13 @@ pub enum GateError {
     Join(tokio::task::JoinError),
 }
 
-/// A semaphore the gate keeps per key: one permit per workbook, a share of the pool per
-/// workspace.
+/// A semaphore the gate keeps per lane: one permit per reader, one per workbook, a share of the
+/// pool per workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Lane {
+    /// One reader of the workbook at a time may wait for its calculation permit, so a writer
+    /// waits for at most one reader (plan C5, T11).
+    Readers(Uuid),
     Workbook(Uuid),
     Workspace(Uuid),
 }
@@ -42,6 +45,16 @@ pub struct EvalGate {
     global: Arc<Semaphore>,
     cap: usize,
     lanes: Mutex<HashMap<Lane, Arc<Semaphore>>>,
+    /// How long the last evaluation of each workbook took, for `refresh_min_ms` (plan C6).
+    last_calc: Mutex<HashMap<Uuid, std::time::Duration>>,
+}
+
+/// `refresh_min_ms` of one co-edited workbook: twice the last calculation, per open stream,
+/// between 250 ms and 5 s (plan C6).
+pub fn coedit_refresh_min_ms(last_calc: std::time::Duration, streams: u32) -> u64 {
+    let ms = last_calc.as_millis() as u64;
+    let want = 2u64.saturating_mul(ms).saturating_mul(u64::from(streams));
+    want.clamp(250, 5_000)
 }
 
 impl Default for EvalGate {
@@ -54,6 +67,7 @@ impl Default for EvalGate {
 /// when the blocking thread ends.
 pub struct Permits {
     gate: Arc<EvalGate>,
+    workbook: Uuid,
     held: Vec<(Lane, OwnedSemaphorePermit)>,
     _global: OwnedSemaphorePermit,
 }
@@ -75,7 +89,30 @@ impl EvalGate {
             global: Arc::new(Semaphore::new(cap)),
             cap,
             lanes: Mutex::new(HashMap::new()),
+            last_calc: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Record a calculation of `workbook` for `refresh_min_ms`.
+    fn record_calc(&self, workbook: Uuid, took: std::time::Duration) {
+        self.last_calc
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(workbook, took);
+    }
+
+    /// How long the last calculation of `workbook` took, if one ran on this replica.
+    pub fn last_calc(&self, workbook: Uuid) -> Option<std::time::Duration> {
+        self.last_calc
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&workbook)
+            .copied()
+    }
+
+    /// `refresh_min_ms` of a co-edited workbook from its last measured calculation (plan C6).
+    pub fn refresh_min_ms(&self, workbook: Uuid, streams: u32) -> u64 {
+        coedit_refresh_min_ms(self.last_calc(workbook).unwrap_or_default(), streams)
     }
 
     pub fn cap(&self) -> usize {
@@ -101,7 +138,7 @@ impl EvalGate {
 
     fn lane(&self, lane: Lane) -> Arc<Semaphore> {
         let permits = match lane {
-            Lane::Workbook(_) => 1,
+            Lane::Readers(_) | Lane::Workbook(_) => 1,
             Lane::Workspace(_) => self.workspace_cap(),
         };
         self.lock()
@@ -129,27 +166,54 @@ impl EvalGate {
         deadline: Instant,
     ) -> Result<Permits, GateError> {
         let lanes = [Lane::Workbook(workbook), Lane::Workspace(workspace)];
-        let sems = lanes.map(|l| self.lane(l));
+        self.acquire_lanes(&lanes, workbook, deadline).await
+    }
+
+    /// A reader's permits: one reader of the workbook at a time queues before the workbook's
+    /// own permit, so a writer arriving after twenty readers waits for at most one of them.
+    pub async fn acquire_reader(
+        self: &Arc<Self>,
+        workspace: Uuid,
+        workbook: Uuid,
+        deadline: Instant,
+    ) -> Result<Permits, GateError> {
+        let lanes = [
+            Lane::Readers(workbook),
+            Lane::Workbook(workbook),
+            Lane::Workspace(workspace),
+        ];
+        self.acquire_lanes(&lanes, workbook, deadline).await
+    }
+
+    async fn acquire_lanes(
+        self: &Arc<Self>,
+        lanes: &[Lane],
+        workbook: Uuid,
+        deadline: Instant,
+    ) -> Result<Permits, GateError> {
+        let sems: Vec<Arc<Semaphore>> = lanes.iter().map(|l| self.lane(*l)).collect();
         let global = self.global.clone();
         let got = tokio::time::timeout_at(deadline, async move {
-            let [wb, ws] = sems;
-            let wb = wb.acquire_owned().await.ok()?;
-            let ws = ws.acquire_owned().await.ok()?;
+            let mut held = Vec::with_capacity(sems.len());
+            for sem in sems {
+                held.push(sem.acquire_owned().await.ok()?);
+            }
             let g = global.acquire_owned().await.ok()?;
-            Some((wb, ws, g))
+            Some((held, g))
         })
         .await;
         match got {
-            Ok(Some((wb, ws, g))) => Ok(Permits {
+            Ok(Some((held, g))) => Ok(Permits {
                 gate: self.clone(),
-                held: vec![(lanes[0], wb), (lanes[1], ws)],
+                workbook,
+                held: lanes.iter().copied().zip(held).collect(),
                 _global: g,
             }),
             _ => {
                 // Timed out waiting: drop our interest in the lanes' semaphores.
                 let mut map = self.lock();
                 for lane in lanes {
-                    Self::forget_if_idle(&mut map, lane);
+                    Self::forget_if_idle(&mut map, *lane);
                 }
                 Err(GateError::Timeout)
             }
@@ -168,8 +232,14 @@ impl EvalGate {
         F: FnOnce() -> T + Send + 'static,
     {
         let task = tokio::task::spawn_blocking(move || {
-            let _held = permits;
-            job()
+            let started = std::time::Instant::now();
+            let out = job();
+            let took = started.elapsed();
+            let gate = permits.gate.clone();
+            let workbook = permits.workbook;
+            drop(permits);
+            gate.record_calc(workbook, took);
+            out
         });
         match tokio::time::timeout_at(deadline, task).await {
             Err(_) => Err(GateError::Timeout),
@@ -192,6 +262,23 @@ impl EvalGate {
     {
         let deadline = Instant::now() + budget;
         let permits = self.acquire(workspace, workbook, deadline).await?;
+        Self::run_blocking(permits, deadline, job).await
+    }
+
+    /// [`Self::acquire_reader`] then [`Self::run_blocking`] within `budget`.
+    pub async fn run_reader<T, F>(
+        self: &Arc<Self>,
+        workspace: Uuid,
+        workbook: Uuid,
+        budget: std::time::Duration,
+        job: F,
+    ) -> Result<T, GateError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let deadline = Instant::now() + budget;
+        let permits = self.acquire_reader(workspace, workbook, deadline).await?;
         Self::run_blocking(permits, deadline, job).await
     }
 }

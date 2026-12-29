@@ -7178,11 +7178,6 @@ export type sheetsReadCellsResponse410 = {
   status: 410
 }
 
-export type sheetsReadCellsResponse501 = {
-  data: ErrorBody
-  status: 501
-}
-
 export type sheetsReadCellsResponse503 = {
   data: ErrorBody
   status: 503
@@ -7191,7 +7186,7 @@ export type sheetsReadCellsResponse503 = {
 export type sheetsReadCellsResponseSuccess = (sheetsReadCellsResponse200) & {
   headers: Headers;
 };
-export type sheetsReadCellsResponseError = (sheetsReadCellsResponse400 | sheetsReadCellsResponse401 | sheetsReadCellsResponse403 | sheetsReadCellsResponse404 | sheetsReadCellsResponse410 | sheetsReadCellsResponse501 | sheetsReadCellsResponse503) & {
+export type sheetsReadCellsResponseError = (sheetsReadCellsResponse400 | sheetsReadCellsResponse401 | sheetsReadCellsResponse403 | sheetsReadCellsResponse404 | sheetsReadCellsResponse410 | sheetsReadCellsResponse503) & {
   headers: Headers;
 };
 

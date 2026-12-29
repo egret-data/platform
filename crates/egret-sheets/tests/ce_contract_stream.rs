@@ -258,7 +258,7 @@ async fn from_is_for_co_editing_only() {
 // ── cells/read ──────────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn a_read_says_rev_and_layout_only_when_asked_and_cannot_yet() {
+async fn a_read_says_rev_and_layout_only_when_asked() {
     for together in [false, true] {
         let (f, wb) = bench(together).await;
         let path = format!("/{wb}/tabs/s1/cells/read");
@@ -276,8 +276,19 @@ async fn a_read_says_rev_and_layout_only_when_asked_and_cannot_yet() {
         let (s, v) = f
             .call("POST", &path, &f.viewer_tok, Some(body.clone()))
             .await;
-        assert_eq!(s, StatusCode::NOT_IMPLEMENTED);
-        assert_eq!(v["code"], "not_implemented");
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(v["cells"], json!([]));
+        assert_eq!(v["rev"], json!(1));
+        assert_eq!(v["layout"]["cells"], json!([]));
+        assert_eq!(v["layout"]["truncated"], json!(false));
+        let (s, open) = f
+            .call("POST", &format!("/{wb}/tabs/s1/open"), &f.viewer_tok, None)
+            .await;
+        assert_eq!(s, StatusCode::OK, "{open}");
+        let mut sheet = open["sheet"].clone();
+        sheet["cells"] = json!([]);
+        sheet["truncated"] = json!(false);
+        assert_eq!(v["layout"], sheet);
         body["layout"] = json!(1);
         let (s, v) = f.call("POST", &path, &f.viewer_tok, Some(body)).await;
         assert_eq!(
@@ -351,6 +362,8 @@ fn the_openapi_fragment_has_the_stream_presence_and_read() {
     ] {
         assert_eq!(examples[name]["value"], text, "{name}");
     }
+    let read = &api["paths"][format!("{base}/tabs/{{tab}}/cells/read")]["post"];
+    assert!(read["responses"]["501"].is_null(), "layout is built now");
     let presence = &api["paths"][format!("{base}/presence")]["post"];
     let sent = &presence["requestBody"]["content"]["application/json"]["example"];
     serde_json::from_value::<PresenceRequest>(sent.clone()).unwrap();
