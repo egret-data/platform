@@ -154,6 +154,27 @@ pub(super) fn as_input(v: Option<&Cell>, pivot: bool) -> String {
     }
 }
 
+/// Whether the formula text names a cell, range or structured (table) reference.
+fn formula_names_cells(input: &str) -> bool {
+    use ironcalc_base::expressions::lexer::{Lexer, LexerMode};
+    use ironcalc_base::expressions::token::TokenType;
+    let Some(body) = input.strip_prefix('=') else {
+        return false;
+    };
+    let (locale, language) = crate::sheet::shift::lexer_env();
+    let mut lexer = Lexer::new("", LexerMode::A1, locale, language);
+    lexer.set_formula(body);
+    loop {
+        match lexer.next_token() {
+            TokenType::EOF | TokenType::Illegal(_) => return false,
+            TokenType::Reference { .. }
+            | TokenType::Range { .. }
+            | TokenType::StructuredReference { .. } => return true,
+            _ => {}
+        }
+    }
+}
+
 /// Text as an input that keeps it text.
 fn value_text(v: &str) -> String {
     let looks_typed = v.starts_with(['=', '\'', '+', '-'])
@@ -362,12 +383,11 @@ impl SheetModel {
         self.sources = sources;
     }
 
-    /// Move the model to `next` (the stored content of a newer revision) in place: only cells
-    /// whose input or style changed go into IronCalc, then one evaluation. Answers `Err` when a
-    /// sheet came, went, was renamed or was reordered: the caller builds a new model instead.
-    /// The result equals a build from `next`; lifted values keep their read time, so the cache
-    /// TTL still expires the model [`crate::sheet::cache::DEFAULT_LIFT_TTL`] after they were read.
-    pub fn advance(&mut self, next: Vec<(String, String, Arc<Grid>)>) -> Result<(), String> {
+    /// Move the model's grids to `next` (the stored content of a newer revision) in place
+    /// without evaluating: only cells whose input or style changed go into IronCalc. Answers
+    /// `Err` when a sheet came, went, was renamed or was reordered: the caller builds a new
+    /// model instead. [`Self::settle`] or [`Self::sync`] must follow.
+    pub fn put_grids(&mut self, next: Vec<(String, String, Arc<Grid>)>) -> Result<(), String> {
         if next.len() != self.tabs.len() {
             return Err("sheet model: sheets were added or removed".into());
         }
@@ -399,10 +419,6 @@ impl SheetModel {
                 touched.into_iter().collect()
             };
             for (r, c) in touched {
-                // Under a pivot the pivot stays, until the next `set_overlays` finds the cell.
-                if self.overlay_cell((sheet, r, c)).is_some() {
-                    continue;
-                }
                 let cell = grid.cells.get(&(r, c));
                 self.write_cell(sheet, r, c, cell)?;
             }
@@ -413,6 +429,19 @@ impl SheetModel {
             self.tabs[i].grid = full;
         }
         if any {
+            self.stale = true;
+        }
+        Ok(())
+    }
+
+    /// Move the model to `next` (the stored content of a newer revision) in place: only cells
+    /// whose input or style changed go into IronCalc, then one evaluation. Answers `Err` when a
+    /// sheet came, went, was renamed or was reordered: the caller builds a new model instead.
+    /// The result equals a build from `next`; lifted values keep their read time, so the cache
+    /// TTL still expires the model [`crate::sheet::cache::DEFAULT_LIFT_TTL`] after they were read.
+    pub fn advance(&mut self, next: Vec<(String, String, Arc<Grid>)>) -> Result<(), String> {
+        self.put_grids(next)?;
+        if self.stale {
             self.evaluate_lifted()?;
             self.stale = false;
             self.recompute();
@@ -536,6 +565,7 @@ impl SheetModel {
                 verdict.substitute()
             }
         };
+        let accepted = refused.is_none();
         if refused.is_some() {
             calls.clear();
         }
@@ -579,6 +609,12 @@ impl SheetModel {
         if let Some(fmt) = cell.and_then(|x| x.style.num_fmt.as_ref()) {
             let mut style = self.model.get_style_for_cell(sheet, row, col).map_err(ic)?;
             style.num_fmt = fmt.clone();
+            self.model
+                .set_cell_style(sheet, row, col, &style)
+                .map_err(ic)?;
+        } else if accepted && input.starts_with('=') && formula_names_cells(input) {
+            let mut style = self.model.get_style_for_cell(sheet, row, col).map_err(ic)?;
+            style.num_fmt = "general".to_string();
             self.model
                 .set_cell_style(sheet, row, col, &style)
                 .map_err(ic)?;

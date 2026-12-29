@@ -685,7 +685,7 @@ fn a_model_with_lifted_values_is_not_served_past_the_ttl() {
 }
 
 #[test]
-fn a_model_without_lifted_values_is_kept_past_the_ttl() {
+fn a_model_with_an_env_is_not_served_past_the_ttl() {
     let m = build(
         &[(0, 0, "=1+1")],
         env(Fake::new(|_, _| LiftValue::Empty), vec![]),
@@ -700,5 +700,9 @@ fn a_model_without_lifted_values_is_kept_past_the_ttl() {
     );
     cache.put(key.clone(), m);
     std::thread::sleep(std::time::Duration::from_millis(90));
-    assert!(cache.take(&key).is_some());
+    assert!(
+        cache.take(&key).is_none(),
+        "the access decisions of an env are as old as the env"
+    );
+    assert!(cache.is_empty());
 }

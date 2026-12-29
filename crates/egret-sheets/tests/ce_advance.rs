@@ -8,10 +8,11 @@
 
 mod common;
 mod g4_common;
+mod mask_common;
 mod s5_common;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -228,6 +229,20 @@ fn tabs_of(grids: &BTreeMap<String, Grid>) -> Vec<(String, String, Arc<Grid>)> {
         .collect()
 }
 
+fn tabs_owned(grids: &BTreeMap<String, Grid>) -> Vec<(String, String, Grid)> {
+    grids
+        .iter()
+        .map(|(key, grid)| {
+            let name = match key.as_str() {
+                "s1" => "One",
+                "s2" => "Two",
+                other => other,
+            };
+            (key.clone(), name.to_string(), grid.clone())
+        })
+        .collect()
+}
+
 fn apply_ops(grids: &mut BTreeMap<String, Grid>, list: &Value) -> Result<(), ops::OpFailure> {
     let list: Vec<egret_sheets::dto::CellOp> =
         serde_json::from_value(list.clone()).expect("valid ops");
@@ -440,11 +455,10 @@ fn an_advanced_model_equals_a_new_one() {
             cleared += 1;
         }
         advanced
-            .advance(tabs_of(&grids))
+            .put_grids(tabs_of(&grids))
             .expect("same sheets advance");
         advanced.set_overlays("s1", vec![overlay()]).unwrap();
-        let fresh = model_from(&grids, Some(env.clone()));
-        let mut fresh = fresh;
+        let mut fresh = SheetModel::assemble(tabs_owned(&grids), Some(env.clone())).unwrap();
         fresh.set_overlays("s1", vec![overlay()]).unwrap();
         for tab in ["s1", "s2"] {
             assert_eq!(
@@ -669,6 +683,56 @@ fn an_advanced_model_still_expires() {
 }
 
 #[test]
+fn a_model_with_an_env_expires_at_its_env_build_time() {
+    let env = env_of(Fake::new(7.0), "Sales", &[]);
+    let grids = BTreeMap::from([("s1".to_string(), grid_with(&[(0, 0, "1")]))]);
+    let m = model_from(&grids, Some(env));
+    let since = m
+        .lifted_since()
+        .expect("a model with an env is timed from when it took the env");
+    let offset = Arc::new(AtomicU64::new(0));
+    let tick = offset.clone();
+    let cache = ModelCache::with_lift_ttl(usize::MAX, Duration::from_secs(60)).with_clock(
+        Arc::new(move || Instant::now() + Duration::from_secs(tick.load(Ordering::SeqCst))),
+    );
+    let key = CacheKey::new(
+        Uuid::from_u128(1),
+        1,
+        Uuid::from_u128(2),
+        None,
+        &Default::default(),
+    );
+    cache.put(key.clone(), m);
+    assert!(cache.contains(&key));
+    offset.store(61, Ordering::SeqCst);
+    assert!(
+        cache.take(&key).is_none(),
+        "no lift ran, yet the env is as old as its build ({since:?})"
+    );
+    assert!(cache.is_empty());
+}
+
+#[test]
+fn an_advanced_model_has_the_same_inherited_number_format_as_a_new_one() {
+    let mut g = grid_with(&[(0, 0, "1"), (1, 0, "5")]);
+    g.cells.get_mut(&(1, 0)).unwrap().style.num_fmt = Some("0.00".into());
+    let mut grids = BTreeMap::from([("s1".to_string(), g)]);
+    let mut advanced = model_from(&grids, None);
+    grids
+        .get_mut("s1")
+        .unwrap()
+        .cells
+        .insert((0, 0), cell("=A2+0"));
+    advanced.advance(tabs_of(&grids)).unwrap();
+    let fresh = model_from(&grids, None);
+    assert_eq!(
+        snapshot(&advanced, "s1"),
+        snapshot(&fresh, "s1"),
+        "the inherited number format f is the same"
+    );
+}
+
+#[test]
 fn an_advanced_model_over_the_cap_is_not_kept() {
     let grids = initial_grids();
     let mut m = model_from(&grids, None);
@@ -862,25 +926,27 @@ fn large_grid(filled: usize) -> Grid {
     g
 }
 
-fn build_10k(grid: &Grid) -> SheetModel {
-    SheetModel::build(vec![("s1".into(), "One".into(), grid.clone())]).unwrap()
-}
-
 #[test]
 fn a_read_after_one_edit_costs_less_than_half_a_build_at_10000_cells() {
-    let base = large_grid(10_000);
+    let env = env_of(Fake::new(3.0), "Orders", &[]);
+    let mut base = large_grid(10_000);
+    base.cells.insert((0, 9), cell("=SUM(Orders[amount])"));
     // Build: three runs, the fastest (a noisy machine only makes it slower).
     let mut builds = Vec::new();
     for _ in 0..3 {
         let tabs = vec![("s1".to_string(), "One".to_string(), base.clone())];
         let t = Instant::now();
-        let m = SheetModel::build(tabs).unwrap();
+        let m = SheetModel::build_with(tabs, Some(env.clone())).unwrap();
         builds.push(t.elapsed());
         std::hint::black_box(&m);
     }
     let build = builds.into_iter().min().unwrap();
-    // Advance: one edited cell, five times on the same growing model.
-    let mut model = build_10k(&base);
+    // Read after one edit, with the access decided again: five times on one growing model.
+    let mut model = SheetModel::build_with(
+        vec![("s1".into(), "One".into(), base.clone())],
+        Some(env.clone()),
+    )
+    .unwrap();
     let mut working = base.clone();
     let mut advances = Vec::new();
     for i in 0..5 {
@@ -891,16 +957,21 @@ fn a_read_after_one_edit_costs_less_than_half_a_build_at_10000_cells() {
             Arc::new(working.clone()),
         )];
         let t = Instant::now();
-        model.advance(wire).unwrap();
+        model.replace_env(Some(env.clone())).unwrap();
+        model.put_grids(wire).unwrap();
+        model.settle().unwrap();
         advances.push(t.elapsed());
     }
     let median = {
         advances.sort();
         advances[2]
     };
+    println!(
+        "10,000 cells with access decided again: build {build:?}, read after one edit {median:?}"
+    );
     assert!(
         median * 2 < build,
-        "advance {median:?} is not under half a build {build:?}"
+        "read after one edit {median:?} is not under half a build {build:?}"
     );
 }
 
@@ -1434,4 +1505,385 @@ async fn sheets_added_removed_or_renamed_through_routes_never_break_a_read() {
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["rev"], json!(rev3));
     assert_eq!(at(&v["cells"], 0, 1), json!("6"));
+}
+
+// ── co-editing reads decide access again on every advance ──────────────────
+
+struct Deny {
+    inner: Arc<dyn egret_core::authz::Pdp>,
+    on: Arc<AtomicBool>,
+}
+
+#[async_trait::async_trait]
+impl egret_core::authz::Pdp for Deny {
+    async fn authorize(
+        &self,
+        s: &egret_core::authz::Subject,
+        action: &str,
+        r: &egret_core::authz::Resource,
+    ) -> egret_core::Result<egret_core::authz::Decision> {
+        if self.on.load(Ordering::SeqCst) && action == "query:run" {
+            return Ok(egret_core::authz::Decision {
+                allow: false,
+                reasons: vec![],
+            });
+        }
+        self.inner.authorize(s, action, r).await
+    }
+}
+
+async fn coedit_setting_on(t: &g4_common::T) {
+    let (s, v) =
+        t.f.call(
+            "PUT",
+            "/settings",
+            &t.f.admin_tok,
+            Some(json!({ "coedit": "on" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+async fn owner_coedit_write(t: &g4_common::T, tab: &str, ops: Value) -> Value {
+    let base = t.rev().await;
+    let (s, v) = coedit_cells(&t.f, t.wb, tab, base, ops).await;
+    assert_eq!(s, 200, "{v}");
+    v
+}
+
+async fn editor_read(t: &g4_common::T) -> Value {
+    t.read(&t.f.editor_tok, "s1", None).await
+}
+
+async fn sql_orders(t: &g4_common::T) {
+    let source = json!({ "type": "sql", "database_id": t.f.database,
+                         "sql": "SELECT * FROM sales.orders" });
+    let ops = json!([{ "op": "object_update", "object": g4_common::table("t1", "Orders", 0, 0, source) }]);
+    t.ops(&t.f.owner_tok, "data", None, ops).await.ok();
+}
+
+#[tokio::test]
+async fn qa_revoke_then_advance() {
+    async fn run(coedit: bool, prior_read: bool) -> (Value, usize) {
+        let on = Arc::new(AtomicBool::new(false));
+        let on2 = on.clone();
+        let t = g4_common::T::with(vec![], vec![], move |st| {
+            st.sheets.coedit_ready = true;
+            st.pdp = Arc::new(Deny {
+                inner: st.pdp.clone(),
+                on: on2,
+            });
+        })
+        .await;
+        let tok = t.f.editor_tok.clone();
+        t.sees(t.f.editor, &[("secretville", 4321)]);
+        sql_orders(&t).await;
+        if coedit {
+            coedit_setting_on(&t).await;
+        }
+        if prior_read {
+            t.read(&tok, "s1", None).await;
+        }
+        let f = json!([{ "op": "set", "r": 0, "c": 0, "input": "=SUM(Orders[amount])" }]);
+        if coedit {
+            owner_coedit_write(&t, "s1", f).await;
+        } else {
+            t.ops(&t.f.owner_tok, "s1", None, f).await.ok();
+        }
+        on.store(true, Ordering::SeqCst);
+        t.pass(Duration::from_secs(600));
+        let first = t.read(&tok, "s1", None).await;
+        let n =
+            t.e.log
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(w, s)| *w == t.f.editor && s.contains("__one"))
+                .count();
+        (first["cells"].clone(), n)
+    }
+    let baseline = run(false, false).await;
+    assert_ne!(at(&baseline.0, 0, 0), json!("4321"), "{baseline:?}");
+    for (coedit, prior) in [(false, false), (false, true), (true, false), (true, true)] {
+        let got = run(coedit, prior).await;
+        assert_eq!(
+            got, baseline,
+            "coedit={coedit} prior_read={prior}: the answer matches a read with no earlier model"
+        );
+    }
+}
+
+#[tokio::test]
+async fn qa_cleared_blocker_on_read() {
+    for coedit in [false, true] {
+        let t = g4_common::T::with(vec![g4_common::pivot("p1", 0, 0)], vec![], |st| {
+            st.sheets.coedit_ready = true
+        })
+        .await;
+        let tok = t.f.editor_tok.clone();
+        t.sees(t.f.editor, &[("a", 1), ("b", 2)]);
+        t.ops_unseen(
+            "s1",
+            json!([{ "op": "set", "r": 3, "c": 1, "input": "mine" },
+                   { "op": "set", "r": 0, "c": 5, "input": "=B2" }]),
+        )
+        .await;
+        if coedit {
+            coedit_setting_on(&t).await;
+        }
+        let (_, s) = t.open(&tok, "s1").await;
+        t.run(&tok, "s1", &s, &[]).await.ok();
+        let before = t.read(&tok, "s1", Some(&s)).await;
+        let clear = json!([{ "op": "set", "r": 3, "c": 1, "input": "" }]);
+        if coedit {
+            owner_coedit_write(&t, "s1", clear).await;
+        } else {
+            t.ops(&t.f.owner_tok, "s1", None, clear).await.ok();
+        }
+        let first = t.read(&tok, "s1", Some(&s)).await;
+        let second = t.read(&tok, "s1", Some(&s)).await;
+        for (r, c) in [(0, 0), (1, 1), (0, 5)] {
+            assert_eq!(
+                at(&first["cells"], r, c),
+                at(&second["cells"], r, c),
+                "coedit={coedit} cell ({r},{c}) first read: {first}; second: {second}; before: {before}"
+            );
+        }
+        assert_ne!(
+            at(&first["cells"], 0, 0),
+            json!("#SPILL!"),
+            "coedit={coedit} the first read after clearing shows the pivot: {first}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn revoked_query_run_is_decided_again_on_read() {
+    let mut seen = Vec::new();
+    for prior in [false, true] {
+        let on = Arc::new(AtomicBool::new(false));
+        let on2 = on.clone();
+        let t = g4_common::T::with(vec![], vec![], move |st| {
+            st.sheets.coedit_ready = true;
+            st.pdp = Arc::new(Deny {
+                inner: st.pdp.clone(),
+                on: on2,
+            });
+        })
+        .await;
+        sql_orders(&t).await;
+        t.sees(t.f.editor, &[("secretville", 4321)]);
+        coedit_setting_on(&t).await;
+        owner_coedit_write(
+            &t,
+            "s1",
+            json!([{ "op": "set", "r": 0, "c": 0, "input": "=SUM(Orders[amount])" }]),
+        )
+        .await;
+        if prior {
+            let first = editor_read(&t).await;
+            assert_eq!(at(&first["cells"], 0, 0), json!("4321"), "{first}");
+        }
+        owner_coedit_write(
+            &t,
+            "s1",
+            json!([{ "op": "set", "r": 1, "c": 0, "input": "edit" }]),
+        )
+        .await;
+        on.store(true, Ordering::SeqCst);
+        let after = editor_read(&t).await;
+        seen.push(at(&after["cells"], 0, 0));
+    }
+    assert_eq!(
+        seen[0], seen[1],
+        "prior_read vs no earlier read, query:run taken away: {seen:?}"
+    );
+    assert_ne!(seen[1], json!("4321"), "{seen:?}");
+}
+
+#[tokio::test]
+async fn refused_source_is_decided_again_on_read() {
+    let mut seen = Vec::new();
+    for prior in [false, true] {
+        let t = g4_common::T::with(vec![], vec![], |st| st.sheets.coedit_ready = true).await;
+        t.sees(t.f.editor, &[("secretville", 4321)]);
+        coedit_setting_on(&t).await;
+        owner_coedit_write(
+            &t,
+            "s1",
+            json!([{ "op": "set", "r": 0, "c": 0, "input": "=SUM(Orders[amount])" }]),
+        )
+        .await;
+        if prior {
+            let first = editor_read(&t).await;
+            assert_eq!(at(&first["cells"], 0, 0), json!("4321"), "{first}");
+        }
+        owner_coedit_write(
+            &t,
+            "s1",
+            json!([{ "op": "set", "r": 1, "c": 0, "input": "edit" }]),
+        )
+        .await;
+        t.e.refused
+            .lock()
+            .unwrap()
+            .insert((t.f.editor, "orders".into()));
+        let after = editor_read(&t).await;
+        seen.push(at(&after["cells"], 0, 0));
+    }
+    assert_eq!(
+        seen[0], seen[1],
+        "prior_read vs no earlier read, source refused: {seen:?}"
+    );
+    assert_ne!(seen[1], json!("4321"), "{seen:?}");
+}
+
+#[tokio::test]
+async fn row_filter_added_is_decided_again_on_read() {
+    let mut seen = Vec::new();
+    for prior in [false, true] {
+        let t = g4_common::T::with(vec![], vec![], |st| st.sheets.coedit_ready = true).await;
+        t.sees(t.f.editor, &[("north", 3)]);
+        coedit_setting_on(&t).await;
+        owner_coedit_write(
+            &t,
+            "s1",
+            json!([{ "op": "set", "r": 0, "c": 0, "input": "=SUM(Orders[amount])" }]),
+        )
+        .await;
+        if prior {
+            let first = editor_read(&t).await;
+            assert_eq!(at(&first["cells"], 0, 0), json!("3"), "{first}");
+        }
+        owner_coedit_write(
+            &t,
+            "s1",
+            json!([{ "op": "set", "r": 1, "c": 0, "input": "edit" }]),
+        )
+        .await;
+        t.sees(t.f.editor, &[("north", 10)]);
+        let after = editor_read(&t).await;
+        seen.push(at(&after["cells"], 0, 0));
+    }
+    assert_eq!(
+        seen[0], seen[1],
+        "prior_read vs no earlier read, row filter added: {seen:?}"
+    );
+    assert_eq!(seen[1], json!("10"), "{seen:?}");
+}
+
+#[tokio::test]
+async fn mask_added_is_decided_again_on_read() {
+    let mut seen = Vec::new();
+    for prior in [false, true] {
+        let t = g4_common::T::with(vec![], vec![], |st| st.sheets.coedit_ready = true).await;
+        t.sees(t.f.editor, &[("north", 3)]);
+        let catalog = mask_common::mask_column(
+            &t.f.db,
+            &t.f.slug,
+            t.f.database,
+            "amount",
+            t.f.editor,
+            t.f.owner,
+        )
+        .await;
+        sqlx::query("UPDATE query.databases SET delegated = false WHERE id = $1")
+            .bind(t.f.database)
+            .execute(&t.f.db.pool)
+            .await
+            .unwrap();
+        let source = json!({ "type": "table", "database_id": t.f.database,
+                             "catalog": catalog, "schema": "sales", "table": "orders" });
+        t.ops(
+            &t.f.owner_tok,
+            "data",
+            None,
+            json!([{ "op": "object_update", "object": g4_common::table("t1", "Orders", 0, 0, source) }]),
+        )
+        .await
+        .ok();
+        coedit_setting_on(&t).await;
+        owner_coedit_write(
+            &t,
+            "s1",
+            json!([{ "op": "set", "r": 0, "c": 0, "input": "=SUM(Orders[amount])" }]),
+        )
+        .await;
+        if prior {
+            let first = editor_read(&t).await;
+            assert_eq!(at(&first["cells"], 0, 0), json!("3"), "{first}");
+        }
+        owner_coedit_write(
+            &t,
+            "s1",
+            json!([{ "op": "set", "r": 1, "c": 0, "input": "edit" }]),
+        )
+        .await;
+        sqlx::query("UPDATE query.databases SET delegated = true WHERE id = $1")
+            .bind(t.f.database)
+            .execute(&t.f.db.pool)
+            .await
+            .unwrap();
+        let after = editor_read(&t).await;
+        seen.push(at(&after["cells"], 0, 0));
+    }
+    assert_eq!(
+        seen[0], seen[1],
+        "prior_read vs no earlier read, mask added: {seen:?}"
+    );
+    assert_ne!(seen[1], json!("3"), "{seen:?}");
+}
+
+#[tokio::test]
+async fn removed_workspace_member_is_decided_again_on_read() {
+    let mut seen = Vec::new();
+    for prior in [false, true] {
+        let t = g4_common::T::with(vec![], vec![], |st| st.sheets.coedit_ready = true).await;
+        t.sees(t.f.editor, &[("secretville", 4321)]);
+        coedit_setting_on(&t).await;
+        owner_coedit_write(
+            &t,
+            "s1",
+            json!([{ "op": "set", "r": 0, "c": 0, "input": "=SUM(Orders[amount])" }]),
+        )
+        .await;
+        if prior {
+            let first = editor_read(&t).await;
+            assert_eq!(at(&first["cells"], 0, 0), json!("4321"), "{first}");
+        }
+        owner_coedit_write(
+            &t,
+            "s1",
+            json!([{ "op": "set", "r": 1, "c": 0, "input": "edit" }]),
+        )
+        .await;
+        let ws: Uuid = sqlx::query_scalar("SELECT id FROM workspaces WHERE slug = $1")
+            .bind(&t.f.slug)
+            .fetch_one(&t.f.db.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "DELETE FROM access_grants WHERE principal_type = 'user'              AND principal_id = $1 AND scope_type = 'workspace' AND scope_id = $2",
+        )
+        .bind(t.f.editor)
+        .bind(ws)
+        .execute(&t.f.db.pool)
+        .await
+        .unwrap();
+        let range = json!({ "r0": 0, "c0": 0, "r1": 199, "c1": 29 });
+        let (s, v) =
+            t.f.call(
+                "POST",
+                &format!("/{}/tabs/s1/cells/read", t.wb),
+                &t.f.editor_tok,
+                Some(json!({ "range": range })),
+            )
+            .await;
+        seen.push((s, v));
+    }
+    assert_eq!(
+        seen[0].0, seen[1].0,
+        "prior_read vs no earlier read, member removed: {seen:?}"
+    );
+    assert_ne!(seen[0].0, StatusCode::OK, "{seen:?}");
 }

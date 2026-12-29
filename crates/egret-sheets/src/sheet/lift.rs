@@ -953,12 +953,16 @@ pub(super) struct LiftState {
     transient: Vec<(usize, String)>,
     /// When the first lift query of this model ran; its values are as old as that.
     lifted_since: Option<std::time::Instant>,
+    /// When this model took its env: the access decisions are as old as that.
+    env_since: Option<std::time::Instant>,
 }
 
 impl LiftState {
     pub fn new(env: Option<LiftEnv>) -> Self {
+        let env_since = env.as_ref().map(|_| std::time::Instant::now());
         Self {
             env,
+            env_since,
             ..Self::default()
         }
     }
@@ -1010,7 +1014,11 @@ impl SheetModel {
     /// When the oldest engine values this model holds were read, lifted ones and pivot output
     /// alike, or `None` when it holds none.
     pub fn lifted_since(&self) -> Option<std::time::Instant> {
-        let all = [self.lift.lifted_since, self.overlaid_since()];
+        let all = [
+            self.lift.lifted_since,
+            self.lift.env_since,
+            self.overlaid_since(),
+        ];
         all.into_iter().flatten().min()
     }
 
@@ -1111,11 +1119,9 @@ impl SheetModel {
             }
         }
         for (sheet, r, c, cell) in cells {
-            if self.overlay_cell((sheet, r, c)).is_some() {
-                continue;
-            }
             self.write_cell(sheet, r, c, Some(&cell))?;
         }
+        self.stale = true;
         Ok(())
     }
 

@@ -1811,7 +1811,11 @@ fn tables_sig(doc: &crate::dto::WorkbookDoc) -> String {
 /// What the read job starts from: the cached model of this rev, an older model to advance, or
 /// a new model built from the stored grids.
 enum ReadPrep {
-    Advance(Box<SheetModel>, Vec<(String, String, Arc<Grid>)>),
+    Advance(
+        Box<SheetModel>,
+        Vec<(String, String, Arc<Grid>)>,
+        Option<crate::sheet::lift::LiftEnv>,
+    ),
     Fresh(
         Vec<(String, String, Grid)>,
         Option<crate::sheet::lift::LiftEnv>,
@@ -1871,18 +1875,18 @@ where
                         .all(|(t, (key, name, _))| t.key == *key && t.name == *name);
                 (same_tabs && model.sources() == sources).then_some(model)
             });
+            let env = crate::lift_engine::prepare(
+                st,
+                ctx,
+                wb,
+                pins,
+                deadline.into_std(),
+                session_issued_at,
+            )
+            .await?;
             Some(match older {
-                Some(model) => ReadPrep::Advance(Box::new(model), next),
+                Some(model) => ReadPrep::Advance(Box::new(model), next, env),
                 None => {
-                    let env = crate::lift_engine::prepare(
-                        st,
-                        ctx,
-                        wb,
-                        pins,
-                        deadline.into_std(),
-                        session_issued_at,
-                    )
-                    .await?;
                     let grids = next
                         .into_iter()
                         .map(|(key, name, grid)| (key, name, unwrap_grid(grid)))
@@ -1898,11 +1902,12 @@ where
                 model.set_lift_deadline(deadline.into_std());
                 (model, None)
             }
-            (None, Some(ReadPrep::Advance(model, next))) => {
+            (None, Some(ReadPrep::Advance(model, next, env))) => {
                 let mut model = *model;
                 model.set_lift_deadline(deadline.into_std());
+                model.replace_env(env)?;
+                model.put_grids(next)?;
                 let placed = pivots.place(&mut model, None)?;
-                model.advance(next)?;
                 (model, Some(placed))
             }
             (None, Some(ReadPrep::Fresh(grids, env))) => (SheetModel::assemble(grids, env)?, None),
