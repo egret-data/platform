@@ -45,6 +45,12 @@ pub const RETRY_AFTER: Duration = Duration::from_secs(300);
 const ENGINE_TIMEOUT: &str = "engine_timeout";
 /// The tab code of a paused schedule whose owner is gone.
 pub const OWNER_INACTIVE: &str = "owner_inactive";
+/// The tab code of a paused schedule whose owner lost `sheet:write` on the workbook.
+pub const OWNER_NO_ACCESS: &str = "owner_no_access";
+
+/// The banner text for both pause kinds.
+const PAUSE_MESSAGE: &str = "Paused: the owner can no longer update this workbook. Restore \
+their access, or duplicate the workbook and schedule the copy.";
 
 /// Only a timeout is worth a second try: a forbidden source or a missing table will not
 /// change in five minutes.
@@ -167,13 +173,13 @@ impl ScheduledRefresh {
         self
     }
 
-    /// The owner can no longer run it: pause the schedule and say why on the banner. No query,
-    /// no email (nobody to send it to).
-    async fn pause_for_gone_owner(
+    /// Pause the schedule and say why on the banner. No query, no email (nobody to send it to).
+    async fn pause(
         &self,
         workspace: Uuid,
         wb: &Workbook,
         row: &PolicyRow,
+        code: &'static str,
     ) -> Result<RefreshOutcome, String> {
         let status = RefreshStatus {
             state: RefreshState::Failed,
@@ -181,10 +187,8 @@ impl ScheduledRefresh {
             via: RefreshVia::Schedule,
             tabs: vec![RefreshTabStatus {
                 key: String::new(),
-                code: OWNER_INACTIVE.into(),
-                message: "Paused: the owner can no longer run it. Another editor can take over \
-                          the workbook and set the schedule again."
-                    .into(),
+                code: code.into(),
+                message: PAUSE_MESSAGE.into(),
             }],
         };
         let status_json = serde_json::to_value(&status).map_err(|e| e.to_string())?;
@@ -209,16 +213,16 @@ impl ScheduledRefresh {
             .map_err(|e| e.to_string())?;
         tx.commit().await.map_err(|e| e.to_string())?;
         sync_flow(&self.st, workspace, wb.id, row, false, wb.created_by).await?;
-        tracing::warn!(workbook = %wb.id, "sheets refresh paused: the owner can no longer run it");
+        tracing::warn!(workbook = %wb.id, code, "sheets refresh paused");
         Ok(RefreshOutcome {
             state: "failed".into(),
-            failed_tabs: vec![OWNER_INACTIVE.into()],
+            failed_tabs: vec![code.into()],
             after: AfterRun::Stop,
         })
     }
 }
 
-fn outcome(status: &RefreshStatus) -> RefreshOutcome {
+fn outcome(status: &RefreshStatus, after: AfterRun) -> RefreshOutcome {
     RefreshOutcome {
         state: match status.state {
             RefreshState::Ok => "ok",
@@ -227,7 +231,7 @@ fn outcome(status: &RefreshStatus) -> RefreshOutcome {
         }
         .into(),
         failed_tabs: status.tabs.iter().map(|t| t.key.clone()).collect(),
-        after: AfterRun::Next,
+        after,
     }
 }
 
@@ -239,46 +243,76 @@ impl SheetRefreshPort for ScheduledRefresh {
         workbook: Uuid,
         run: ScheduledRun,
     ) -> Result<RefreshOutcome, String> {
-        let skipped = || RefreshOutcome {
+        let skipped = |after: AfterRun| RefreshOutcome {
             state: "skipped".into(),
             failed_tabs: Vec::new(),
-            after: AfterRun::Next,
+            after,
         };
         let ws = egret_core::WorkspaceId(workspace);
         let Some(wb) = store::get(&self.st.db, ws, workbook)
             .await
             .map_err(|e| e.to_string())?
         else {
-            return Ok(skipped());
+            return Ok(skipped(AfterRun::Stop));
         };
         if wb.deleted_at.is_some() {
-            return Ok(skipped());
+            return Ok(skipped(AfterRun::Stop));
         }
         let row = policy::load_policy(&self.st.db.pool, workbook)
             .await
             .map_err(|e| format!("{e:?}"))?;
         let Some(row) = row.filter(|r| r.mode == RefreshMode::Scheduled && r.enabled) else {
-            return Ok(skipped());
+            return Ok(skipped(AfterRun::Stop));
         };
+        // `sheets` switched off: no query, schedule kept (D11).
+        let disabled = egret_workspace::workspaces::WorkspaceRepo::new(self.st.db.clone())
+            .disabled_features(ws)
+            .await
+            .map_err(|e| e.to_string())?;
+        if disabled.contains("sheets") {
+            return Ok(skipped(AfterRun::Next));
+        }
         // The owner, and only the owner. There is no fallback identity: when the principal
         // cannot be built, nothing is queried.
         let ctx =
             match egret_workspace::context::for_user(&self.st.db, workspace, wb.created_by).await {
                 Ok(ctx) => ctx,
                 Err(egret_workspace::context::ContextError::Lookup(e)) => return Err(e.to_string()),
-                Err(_) => return self.pause_for_gone_owner(workspace, &wb, &row).await,
+                Err(_) => return self.pause(workspace, &wb, &row, OWNER_INACTIVE).await,
             };
-        let mut status = point::run_point(&self.st, &ctx, workbook, RefreshVia::Schedule)
+        // The scheduled run does what "Update for everyone" does, so the owner needs `sheet:write`.
+        let obj = crate::routes_workbook::object_ref_for(&ctx, &wb);
+        match crate::routes_workbook::object_allowed(
+            &self.st,
+            &ctx,
+            crate::routes_workbook::PERM_WRITE,
+            obj,
+        )
+        .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                let outcome = self.pause(workspace, &wb, &row, OWNER_NO_ACCESS).await?;
+                audit::emit(
+                    &self.st.audit,
+                    &ctx,
+                    audit::REFRESH_PAUSED,
+                    wb.id,
+                    wb.version,
+                    json!({ "code": OWNER_NO_ACCESS }),
+                );
+                return Ok(outcome);
+            }
+            Err(e) => return Err(format!("{e:?}")),
+        }
+        let status = point::run_point(&self.st, &ctx, workbook, RefreshVia::Schedule)
             .await
             .map_err(|e| format!("{e:?}"))?;
-        if is_retryable(&status) && run.attempt <= 1 {
-            tokio::time::sleep(self.retry_after).await;
-            status = point::run_point(&self.st, &ctx, workbook, RefreshVia::Schedule)
-                .await
-                .map_err(|e| format!("{e:?}"))?;
+        if is_retryable(&status) && run.attempt == 1 {
+            return Ok(outcome(&status, AfterRun::RetryAfter(self.retry_after)));
         }
         notify_failure(&self.st, &ctx, &wb, &status).await;
-        Ok(outcome(&status))
+        Ok(outcome(&status, AfterRun::Next))
     }
 }
 
