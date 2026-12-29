@@ -41,21 +41,14 @@ const SEEDS: [u64; 3] = [
     0x00F0_0000_0000_0003,
 ];
 const ROUNDS: u32 = 2_000;
-const BASE_ROWS: u32 = 10;
-const BASE_COLS: u32 = 8;
+const BASE_ROWS: u32 = 18;
+const BASE_COLS: u32 = 16;
 
 fn rounds() -> u32 {
     std::env::var("SHEETS_FUZZ_ROUNDS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(ROUNDS)
-}
-
-fn lan() -> Person {
-    Person {
-        id: Uuid::from_u128(9),
-        name: "Lan".into(),
-    }
 }
 
 fn person(i: u8) -> Person {
@@ -329,7 +322,13 @@ impl Model {
                         columns: vec![],
                         at: chrono::DateTime::<chrono::Utc>::from_timestamp(0, 0).unwrap(),
                     });
-                    (x, How { link, ..How::default() })
+                    (
+                        x,
+                        How {
+                            link,
+                            ..How::default()
+                        },
+                    )
                 }
                 CellOp::ExtractUpdate { id, .. } => {
                     let old = grids
@@ -366,12 +365,11 @@ impl Model {
                     )
                 }
                 CellOp::Explode { object, .. } => {
-                    let (_, obj) = find_table(&objects, object).ok_or_else(|| {
-                        OpFailure::Invalid {
+                    let (_, obj) =
+                        find_table(&objects, object).ok_or_else(|| OpFailure::Invalid {
                             index: 0,
                             reason: "no such table".into(),
-                        }
-                    })?;
+                        })?;
                     let anchor = match &obj {
                         SheetObject::Table { anchor, .. } => *anchor,
                         _ => {
@@ -482,13 +480,6 @@ impl AxisTags {
         self.lines.iter().position(|l| *l == id).map(|p| p as u32)
     }
 
-    fn pos_base(&self, r: u32) -> Option<u32> {
-        if self.dead.contains(&r) {
-            return None;
-        }
-        self.pos_line(LineId::Base(r))
-    }
-
     fn gap(&self, g: u32) -> u32 {
         self.gaps.get(g as usize).copied().unwrap_or(g)
     }
@@ -543,10 +534,14 @@ struct TabTags {
     cols: AxisTags,
 }
 
+type RuleEvents = BTreeMap<(String, Option<String>), Vec<(RuleAction, u32)>>;
+
 #[derive(Clone, Debug, Default)]
 struct TagState {
     tabs: BTreeMap<String, TabTags>,
     cells: BTreeMap<(String, u32, u32), CellTag>,
+    extra_cells: BTreeMap<u64, CellTag>,
+    next_extra: u64,
     deleted_tabs: BTreeMap<String, bool>,
     touched: BTreeMap<String, bool>,
     moves: Vec<(String, CellRange, String, CellAddr)>,
@@ -557,7 +552,7 @@ struct TagState {
     added_objects: BTreeMap<String, String>,
     own_objects: BTreeMap<String, bool>,
     rule_lens: BTreeMap<(String, Option<String>), u32>,
-    rule_events: BTreeMap<(String, Option<String>), Vec<(RuleAction, u32)>>,
+    rule_events: RuleEvents,
     last_rule_action: BTreeMap<(String, Option<String>, String), RuleAction>,
     last_band_action: BTreeMap<(String, String), BandAction>,
     links: BTreeMap<String, (String, bool)>,
@@ -582,8 +577,8 @@ impl TagState {
                     cols: AxisTags::new(BASE_COLS),
                 },
             );
-            for r in 0..9u32 {
-                for c in 0..6u32 {
+            for r in 0..BASE_ROWS {
+                for c in 0..BASE_COLS {
                     cells.insert(
                         (t.key.clone(), r, c),
                         CellTag {
@@ -601,6 +596,8 @@ impl TagState {
         Self {
             tabs,
             cells,
+            extra_cells: BTreeMap::new(),
+            next_extra: 0,
             deleted_tabs: BTreeMap::new(),
             touched: BTreeMap::new(),
             moves: Vec::new(),
@@ -634,11 +631,11 @@ impl TagState {
     }
 
     fn move_cells_line(&mut self, tab: &str, axis: Axis, at: u32, count: u32, insert: bool) {
-        for tag in self.cells.values_mut() {
+        fn shift(tag: &mut CellTag, tab: &str, axis: Axis, at: u32, count: u32, insert: bool) {
             let mut kill = false;
             if let Some(p) = tag.place.as_mut() {
                 if p.tab != tab {
-                    continue;
+                    return;
                 }
                 let line = match axis {
                     Axis::Rows => &mut p.r,
@@ -657,6 +654,12 @@ impl TagState {
             if kill {
                 tag.place = None;
             }
+        }
+        for tag in self.cells.values_mut() {
+            shift(tag, tab, axis, at, count, insert);
+        }
+        for tag in self.extra_cells.values_mut() {
+            shift(tag, tab, axis, at, count, insert);
         }
     }
 
@@ -698,7 +701,7 @@ impl TagState {
             }
             Step::Move { from, src, to, dst } => {
                 self.moves.push((from.clone(), *src, to.clone(), *dst));
-                for tag in self.cells.values_mut() {
+                for tag in self.cells.values_mut().chain(self.extra_cells.values_mut()) {
                     if let Some(p) = &tag.place {
                         if p.tab == *from
                             && p.r >= src.r0
@@ -714,7 +717,7 @@ impl TagState {
                         }
                     }
                 }
-                for tag in self.cells.values_mut() {
+                for tag in self.cells.values_mut().chain(self.extra_cells.values_mut()) {
                     if let Some(p) = &tag.place {
                         if p.tab == *to
                             && p.r >= dst.r
@@ -736,14 +739,58 @@ impl TagState {
                 if *what == Some(CellChange::Style) {
                     return;
                 }
+                let in_ranges = |p: &CellPlace| {
+                    p.tab == *tab
+                        && ranges
+                            .iter()
+                            .any(|r| p.r >= r.r0 && p.r <= r.r1 && p.c >= r.c0 && p.c <= r.c1)
+                };
                 for tag in self.cells.values_mut() {
                     if let Some(p) = &tag.place {
-                        if p.tab == *tab
-                            && ranges.iter().any(|r| {
-                                p.r >= r.r0 && p.r <= r.r1 && p.c >= r.c0 && p.c <= r.c1
-                            })
-                        {
+                        if in_ranges(p) {
                             tag.text_new = !*cleared;
+                        }
+                    }
+                }
+                if *cleared {
+                    self.extra_cells
+                        .retain(|_, tag| tag.place.as_ref().is_none_or(|p| !in_ranges(p)));
+                } else {
+                    for tag in self.extra_cells.values_mut() {
+                        if let Some(p) = &tag.place {
+                            if in_ranges(p) {
+                                tag.text_new = true;
+                            }
+                        }
+                    }
+                    for r in ranges {
+                        for rr in r.r0..=r.r1 {
+                            for cc in r.c0..=r.c1 {
+                                let has_tag = self.cells.values().any(|tag| {
+                                    tag.place
+                                        .as_ref()
+                                        .is_some_and(|p| p.tab == *tab && p.r == rr && p.c == cc)
+                                }) || self.extra_cells.values().any(|tag| {
+                                    tag.place
+                                        .as_ref()
+                                        .is_some_and(|p| p.tab == *tab && p.r == rr && p.c == cc)
+                                });
+                                if !has_tag {
+                                    self.next_extra += 1;
+                                    let id = self.next_extra;
+                                    self.extra_cells.insert(
+                                        id,
+                                        CellTag {
+                                            place: Some(CellPlace {
+                                                tab: tab.clone(),
+                                                r: rr,
+                                                c: cc,
+                                            }),
+                                            text_new: true,
+                                        },
+                                    );
+                                }
+                            }
                         }
                     }
                 }
@@ -779,10 +826,8 @@ impl TagState {
                             self.toggled_keys.insert((id.clone(), k.clone()), true);
                         }
                     }
-                    ObjectAction::Moved => {
-                        if from_tab.is_some() {
-                            self.added_objects.insert(id.clone(), tab.clone());
-                        }
+                    ObjectAction::Moved if from_tab.is_some() => {
+                        self.added_objects.insert(id.clone(), tab.clone());
                     }
                     _ => {}
                 }
@@ -803,30 +848,27 @@ impl TagState {
                 self.last_rule_action
                     .insert((tab.clone(), object.clone(), id.clone()), *action);
             }
-            Step::Band { tab, id, action, .. } => {
+            Step::Band {
+                tab, id, action, ..
+            } => {
                 self.last_band_action
                     .insert((tab.clone(), id.clone()), *action);
             }
             Step::Link {
-                tab,
-                id,
-                action,
-                ..
-            } => {
-                match action {
-                    egret_sheets::coedit::steps::LinkAction::Removed => {
-                        let prev_tab = self
-                            .links
-                            .get(id)
-                            .map(|(t, _)| t.clone())
-                            .unwrap_or_else(|| tab.clone());
-                        self.links.insert(id.clone(), (prev_tab, false));
-                    }
-                    _ => {
-                        self.links.insert(id.clone(), (tab.clone(), true));
-                    }
+                tab, id, action, ..
+            } => match action {
+                egret_sheets::coedit::steps::LinkAction::Removed => {
+                    let prev_tab = self
+                        .links
+                        .get(id)
+                        .map(|(t, _)| t.clone())
+                        .unwrap_or_else(|| tab.clone());
+                    self.links.insert(id.clone(), (prev_tab, false));
                 }
-            }
+                _ => {
+                    self.links.insert(id.clone(), (tab.clone(), true));
+                }
+            },
             Step::Tab {
                 deleted,
                 restored,
@@ -1121,7 +1163,7 @@ impl Oracle {
                 && i64::from(*nr) == i64::from(*rp) + dr
                 && i64::from(*nc) == i64::from(*cp) + dc
         });
-        if all_same && !holes {
+        if all_same {
             let dest = CellRange {
                 r0: (i64::from(line_rect.r0) + dr).max(0) as u32,
                 c0: (i64::from(line_rect.c0) + dc).max(0) as u32,
@@ -1130,8 +1172,16 @@ impl Oracle {
             };
             return Ok(Some((dest_tab, dest)));
         }
-        let unique: BTreeSet<(String, u32, u32)> =
-            placed.iter().map(|(t, r, c, _, _)| (t.clone(), *r, *c)).collect();
+        let any_moved = placed
+            .iter()
+            .any(|(t, nr, nc, rp, cp)| *t != tab || *nr != *rp || *nc != *cp);
+        if any_moved {
+            return Err(());
+        }
+        let unique: BTreeSet<(String, u32, u32)> = placed
+            .iter()
+            .map(|(t, r, c, _, _)| (t.clone(), *r, *c))
+            .collect();
         let first_tab = placed[0].0.clone();
         let rs: Vec<u32> = unique
             .iter()
@@ -1161,14 +1211,124 @@ impl Oracle {
         Err(())
     }
 
+    fn mark_move_text(&mut self, st: &str, src: CellRange, dt: &str, dst: CellRange) {
+        let in_src = |p: &CellPlace| {
+            p.tab == st && p.r >= src.r0 && p.r <= src.r1 && p.c >= src.c0 && p.c <= src.c1
+        };
+        let mut moved: BTreeSet<(u32, u32)> = BTreeSet::new();
+        for tag in self.tags.cells.values_mut() {
+            if let Some(p) = &tag.place {
+                if in_src(p) && tag.text_new {
+                    moved.insert((p.r - src.r0, p.c - src.c0));
+                    tag.text_new = false;
+                }
+            }
+        }
+        let mut gone_extras = Vec::new();
+        for (id, tag) in &self.tags.extra_cells {
+            if let Some(p) = &tag.place {
+                if in_src(p) {
+                    if tag.text_new {
+                        moved.insert((p.r - src.r0, p.c - src.c0));
+                    }
+                    gone_extras.push(*id);
+                }
+            }
+        }
+        for id in gone_extras {
+            self.tags.extra_cells.remove(&id);
+        }
+        let in_dst = |p: &CellPlace| {
+            p.tab == dt && p.r >= dst.r0 && p.r <= dst.r1 && p.c >= dst.c0 && p.c <= dst.c1
+        };
+        for tag in self.tags.cells.values_mut() {
+            if tag.place.as_ref().is_some_and(in_dst) {
+                tag.text_new = false;
+            }
+        }
+        let gone_extras: Vec<u64> = self
+            .tags
+            .extra_cells
+            .iter()
+            .filter(|(_, tag)| tag.place.as_ref().is_some_and(in_dst))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in gone_extras {
+            self.tags.extra_cells.remove(&id);
+        }
+        for (dr, dc) in moved {
+            let (r, c) = (dst.r0 + dr, dst.c0 + dc);
+            let mut found = false;
+            for tag in self
+                .tags
+                .cells
+                .values_mut()
+                .chain(self.tags.extra_cells.values_mut())
+            {
+                if tag
+                    .place
+                    .as_ref()
+                    .is_some_and(|p| p.tab == dt && p.r == r && p.c == c)
+                {
+                    tag.text_new = true;
+                    found = true;
+                }
+            }
+            if !found {
+                self.tags.next_extra += 1;
+                let id = self.tags.next_extra;
+                self.tags.extra_cells.insert(
+                    id,
+                    CellTag {
+                        place: Some(CellPlace {
+                            tab: dt.to_string(),
+                            r,
+                            c,
+                        }),
+                        text_new: true,
+                    },
+                );
+            }
+        }
+    }
+
+    fn line_only_rect(&self, tab: &str, range: CellRange) -> Option<(String, CellRange)> {
+        let vt = self.view_tab(tab)?;
+        let tt = self.work_tab(tab)?;
+        let mut rows = Vec::new();
+        for r in range.r0..=range.r1 {
+            if let Some(id) = vt.rows.get(r as usize) {
+                if let Some(p) = tt.rows.pos_line(*id) {
+                    rows.push(p);
+                }
+            }
+        }
+        let mut cols = Vec::new();
+        for c in range.c0..=range.c1 {
+            if let Some(id) = vt.cols.get(c as usize) {
+                if let Some(p) = tt.cols.pos_line(*id) {
+                    cols.push(p);
+                }
+            }
+        }
+        if rows.is_empty() || cols.is_empty() {
+            return None;
+        }
+        Some((
+            tab.to_string(),
+            CellRange {
+                r0: *rows.iter().min().unwrap(),
+                r1: *rows.iter().max().unwrap(),
+                c0: *cols.iter().min().unwrap(),
+                c1: *cols.iter().max().unwrap(),
+            },
+        ))
+    }
+
     /// A paste range (`copy`/`fill`/`move` src or dst): every base cell stays together in one
     /// rectangle of the same size; an inserted or deleted line inside refuses, a whole block move
     /// follows.
-    fn map_paste_rect(
-        &self,
-        tab: &str,
-        range: CellRange,
-    ) -> Result<(String, CellRange), ()> {
+    fn map_paste_rect(&self, tab: &str, range: CellRange) -> Result<(String, CellRange), ()> {
         let vt = self.view_tab(tab).ok_or(())?;
         let h = range.r1 - range.r0 + 1;
         let w = range.c1 - range.c0 + 1;
@@ -1207,9 +1367,8 @@ impl Oracle {
             return Err(());
         }
         let dtab = dest_tab.expect("set above");
-        for (r, c) in (range.r0..=range.r1).flat_map(|r| {
-            (range.c0..=range.c1).map(move |c| (r, c))
-        }) {
+        for (r, c) in (range.r0..=range.r1).flat_map(|r| (range.c0..=range.c1).map(move |c| (r, c)))
+        {
             let Some((_, nr, nc)) = self.map_view_cell(tab, r, c) else {
                 return Err(());
             };
@@ -1413,11 +1572,7 @@ impl Oracle {
                 Ok(())
             }
             CellOp::SetRange {
-                tab,
-                r,
-                c,
-                inputs,
-                ..
+                tab, r, c, inputs, ..
             } => {
                 let tab = tab.clone().unwrap_or_else(|| "s1".into());
                 if self.dead_tab_or_dropped(&tab) {
@@ -1441,11 +1596,7 @@ impl Oracle {
                 }
                 Ok(())
             }
-            CellOp::SetAll {
-                tab,
-                range,
-                input,
-            } => {
+            CellOp::SetAll { tab, range, input } => {
                 let tab = tab.clone().unwrap_or_else(|| "s1".into());
                 if self.dead_tab_or_dropped(&tab) {
                     return Ok(());
@@ -1471,11 +1622,7 @@ impl Oracle {
                 }
                 Ok(())
             }
-            CellOp::Clear {
-                tab,
-                range,
-                what,
-            } => {
+            CellOp::Clear { tab, range, what } => {
                 let tab = tab.clone().unwrap_or_else(|| "s1".into());
                 if self.dead_tab_or_dropped(&tab) {
                     return Ok(());
@@ -1493,11 +1640,7 @@ impl Oracle {
                 }
                 Ok(())
             }
-            CellOp::Format {
-                tab,
-                range,
-                style,
-            } => {
+            CellOp::Format { tab, range, style } => {
                 let tab = tab.clone().unwrap_or_else(|| "s1".into());
                 if self.dead_tab_or_dropped(&tab) {
                     return Ok(());
@@ -1678,14 +1821,47 @@ impl Oracle {
                 if st != tab {
                     return Err(Refusal::Op(None));
                 }
-                let Ok((dt, drange)) = self.map_paste_rect(&tab, *dst) else {
+                let Some((_, line_src)) = self.line_only_rect(&tab, *src) else {
                     return Err(Refusal::Op(None));
                 };
-                if dt != tab {
+                let Some((_, line_dst)) = self.line_only_rect(&tab, *dst) else {
+                    return Err(Refusal::Op(None));
+                };
+                let (dr_off, dc_off) = (
+                    i64::from(srange.r0) - i64::from(line_src.r0),
+                    i64::from(srange.c0) - i64::from(line_src.c0),
+                );
+                let (h, w) = (dst.r1 - dst.r0 + 1, dst.c1 - dst.c0 + 1);
+                let lines_ok =
+                    line_dst.r1 - line_dst.r0 + 1 == h && line_dst.c1 - line_dst.c0 + 1 == w;
+                if !lines_ok {
                     return Err(Refusal::Op(None));
                 }
+                let drange = match self.map_paste_rect(&tab, *dst) {
+                    Ok((dt, dr)) if dt == tab => {
+                        if dr_off == 0 && dc_off == 0 {
+                            dr
+                        } else {
+                            let d_off = (
+                                i64::from(dr.r0) - i64::from(line_dst.r0),
+                                i64::from(dr.c0) - i64::from(line_dst.c0),
+                            );
+                            if d_off == (dr_off, dc_off) {
+                                dr
+                            } else {
+                                shift_rect(dr, dr_off, dc_off)
+                            }
+                        }
+                    }
+                    _ => {
+                        if dr_off == 0 && dc_off == 0 {
+                            return Err(Refusal::Op(None));
+                        }
+                        shift_rect(line_dst, dr_off, dc_off)
+                    }
+                };
                 self.ops.push(CellOp::Fill {
-                    tab: Some(dt),
+                    tab: Some(tab.clone()),
                     src: srange,
                     dst: drange,
                     series: *series,
@@ -1704,13 +1880,16 @@ impl Oracle {
                     return Err(Refusal::Op(None));
                 };
                 self.ops.push(CellOp::Move {
-                    tab: Some(dt),
+                    tab: Some(dt.clone()),
                     src: CellSource {
-                        tab: st,
+                        tab: st.clone(),
                         range: srange,
                     },
                     dst: CellAddr { r: nr, c: nc },
                 });
+                let h = srange.r1 - srange.r0 + 1;
+                let w = srange.c1 - srange.c0 + 1;
+                self.mark_move_text(&st, srange, &dt, rng(nr, nc, nr + h - 1, nc + w - 1));
                 Ok(())
             }
             CellOp::Resize { tab, rows, cols } => {
@@ -1778,11 +1957,7 @@ impl Oracle {
                 if areas.is_empty() {
                     return Ok(());
                 }
-                let known = self
-                    .work_merges
-                    .get(&new_tab)
-                    .cloned()
-                    .unwrap_or_default();
+                let known = self.work_merges.get(&new_tab).cloned().unwrap_or_default();
                 if areas.iter().all(|a| known.iter().any(|k| k == a)) {
                     return Ok(());
                 }
@@ -1811,15 +1986,20 @@ impl Oracle {
                         });
                     }
                 }
-                let text_hidden = self.tags.cells.values().any(|tag| {
-                    tag.text_new
-                        && tag.place.as_ref().is_some_and(|p| {
-                            p.tab == new_tab
-                                && hidden.iter().any(|h| {
-                                    p.r >= h.r0 && p.r <= h.r1 && p.c >= h.c0 && p.c <= h.c1
-                                })
-                        })
-                });
+                let text_hidden = self
+                    .tags
+                    .cells
+                    .values()
+                    .chain(self.tags.extra_cells.values())
+                    .any(|tag| {
+                        tag.text_new
+                            && tag.place.as_ref().is_some_and(|p| {
+                                p.tab == new_tab
+                                    && hidden.iter().any(|h| {
+                                        p.r >= h.r0 && p.r <= h.r1 && p.c >= h.c0 && p.c <= h.c1
+                                    })
+                            })
+                    });
                 if text_hidden {
                     return Err(Refusal::Op(Some(RejectReason::TextWouldBeHidden)));
                 }
@@ -1828,10 +2008,7 @@ impl Oracle {
                     range: new_range,
                     mode: *mode,
                 });
-                self.batch_merges
-                    .entry(new_tab)
-                    .or_default()
-                    .extend(areas);
+                self.batch_merges.entry(new_tab).or_default().extend(areas);
                 Ok(())
             }
             CellOp::Unmerge { tab, range } => {
@@ -1842,7 +2019,10 @@ impl Oracle {
                 let (new_tab, new_range) = match self.map_rect_follow(&tab, *range) {
                     Ok(Some(v)) => v,
                     Ok(None) => return Ok(()),
-                    Err(()) => return Err(Refusal::Op(None)),
+                    Err(()) => match self.line_only_rect(&tab, *range) {
+                        Some(v) => v,
+                        None => return Ok(()),
+                    },
                 };
                 self.ops.push(CellOp::Unmerge {
                     tab: Some(new_tab.clone()),
@@ -1866,13 +2046,18 @@ impl Oracle {
                         self.line_gap_or_pos(&tab, Axis::Rows, it.r)
                             .map(|r| (tab.clone(), r, 0))
                     };
-                    if let Some((t, r, c)) = mapped {
+                    if let Some((t, mut r, mut c)) = mapped {
+                        if let Some(ms) = self.work_merges.get(&t) {
+                            if let Some(owner) = merges::hidden_owner(ms, r, c) {
+                                r = owner.r0;
+                                c = owner.c0;
+                            }
+                        }
                         out.push(CommentAttachItem {
                             thread: it.thread,
                             r,
                             c: it.c.map(|_| c),
                         });
-                        let _ = t;
                     }
                 }
                 if !out.is_empty() {
@@ -1953,12 +2138,7 @@ impl Oracle {
                 });
                 Ok(())
             }
-            CellOp::ObjectResize {
-                tab,
-                id,
-                size,
-                px,
-            } => {
+            CellOp::ObjectResize { tab, id, size, px } => {
                 let tab = tab.clone().unwrap_or_else(|| "s1".into());
                 let cur_tab = self.object_tab(id).unwrap_or(tab);
                 if self.tags.deleted_objects.get(id).copied().unwrap_or(false)
@@ -2022,7 +2202,9 @@ impl Oracle {
                 if let Some(at) = self.object_anchor(&id) {
                     set_anchor(&mut new_object, at);
                 }
-                if let (SheetObject::Table { size, .. }, Some(s)) = (&mut new_object, self.object_size(&id)) {
+                if let (SheetObject::Table { size, .. }, Some(s)) =
+                    (&mut new_object, self.object_size(&id))
+                {
                     *size = s;
                 }
                 self.ops.push(CellOp::ObjectUpdate {
@@ -2071,7 +2253,7 @@ impl Oracle {
                 at,
             } => {
                 let tab = tab.clone().unwrap_or_else(|| "s1".into());
-                if self.dead_rule_target(&tab, &object) {
+                if self.dead_rule_target(&tab, object) {
                     return Ok(());
                 }
                 let Some((cur_tab, rule)) = self.map_rule(tab, object.clone(), rule)? else {
@@ -2082,7 +2264,7 @@ impl Oracle {
                     .rule_lens
                     .get(&(cur_tab.clone(), object.clone()))
                     .copied();
-                let place = self.rule_position(&cur_tab, &object, *at);
+                let place = self.rule_position(&cur_tab, object, *at);
                 let place = len.map_or(place, |l| place.min(l));
                 self.ops.push(CellOp::CondInsert {
                     tab: Some(cur_tab),
@@ -2094,16 +2276,20 @@ impl Oracle {
             }
             CellOp::CondUpdate { tab, object, rule } => {
                 let tab = tab.clone().unwrap_or_else(|| "s1".into());
-                if self.dead_rule_target(&tab, &object) {
+                if self.dead_rule_target(&tab, object) {
                     return Ok(());
                 }
-                if self.tags.last_rule_action
+                if self
+                    .tags
+                    .last_rule_action
                     .get(&(tab.clone(), object.clone(), rule.id.clone()))
                     .is_some_and(|a| *a == RuleAction::Deleted)
                 {
                     return Ok(());
                 }
-                if self.tags.last_rule_action
+                if self
+                    .tags
+                    .last_rule_action
                     .get(&(tab.clone(), object.clone(), rule.id.clone()))
                     .is_some_and(|a| *a == RuleAction::Updated)
                 {
@@ -2121,10 +2307,12 @@ impl Oracle {
             }
             CellOp::CondDelete { tab, object, id } => {
                 let tab = tab.clone().unwrap_or_else(|| "s1".into());
-                if self.dead_rule_target(&tab, &object) {
+                if self.dead_rule_target(&tab, object) {
                     return Ok(());
                 }
-                if self.tags.last_rule_action
+                if self
+                    .tags
+                    .last_rule_action
                     .get(&(tab.clone(), object.clone(), id.clone()))
                     .is_some_and(|a| *a == RuleAction::Deleted)
                 {
@@ -2138,12 +2326,19 @@ impl Oracle {
                 });
                 Ok(())
             }
-            CellOp::CondMove { tab, object, id, to } => {
+            CellOp::CondMove {
+                tab,
+                object,
+                id,
+                to,
+            } => {
                 let tab = tab.clone().unwrap_or_else(|| "s1".into());
-                if self.dead_rule_target(&tab, &object) {
+                if self.dead_rule_target(&tab, object) {
                     return Ok(());
                 }
-                if self.tags.last_rule_action
+                if self
+                    .tags
+                    .last_rule_action
                     .get(&(tab.clone(), object.clone(), id.clone()))
                     .is_some_and(|a| *a == RuleAction::Deleted)
                 {
@@ -2154,7 +2349,7 @@ impl Oracle {
                     .rule_lens
                     .get(&(tab.clone(), object.clone()))
                     .copied();
-                let place = self.rule_position(&tab, &object, *to);
+                let place = self.rule_position(&tab, object, *to);
                 let place = match len {
                     Some(0) => return Ok(()),
                     Some(l) => place.min(l.saturating_sub(1)),
@@ -2174,7 +2369,9 @@ impl Oracle {
                 if self.dead_tab_or_dropped(&tab) {
                     return Ok(());
                 }
-                if self.tags.last_band_action
+                if self
+                    .tags
+                    .last_band_action
                     .get(&(tab.clone(), band.id.clone()))
                     .is_some_and(|a| *a == BandAction::Set)
                 {
@@ -2196,7 +2393,9 @@ impl Oracle {
                 if self.dead_tab_or_dropped(&tab) {
                     return Ok(());
                 }
-                if self.tags.last_band_action
+                if self
+                    .tags
+                    .last_band_action
                     .get(&(tab.clone(), id.clone()))
                     .is_some_and(|a| *a == BandAction::Delete)
                 {
@@ -2212,7 +2411,13 @@ impl Oracle {
                 if self.tags.is_deleted_tab("s1") {
                     return Ok(());
                 }
-                if self.tags.deleted_objects.get(object).copied().unwrap_or(false) {
+                if self
+                    .tags
+                    .deleted_objects
+                    .get(object)
+                    .copied()
+                    .unwrap_or(false)
+                {
                     return Err(Refusal::ExtractSourceGone);
                 }
                 if self.object_tab(object).is_some_and(|t| t != "s1") {
@@ -2228,7 +2433,13 @@ impl Oracle {
                 if self.tags.is_deleted_tab("s1") {
                     return Ok(());
                 }
-                if self.tags.deleted_objects.get("t1").copied().unwrap_or(false) {
+                if self
+                    .tags
+                    .deleted_objects
+                    .get("t1")
+                    .copied()
+                    .unwrap_or(false)
+                {
                     return Err(Refusal::ExtractSourceGone);
                 }
                 if let Some((t, alive)) = self.tags.links.get(id) {
@@ -2244,9 +2455,6 @@ impl Oracle {
             }
             CellOp::ExtractUnlink { tab, id } => {
                 let input_tab = tab.clone().unwrap_or_else(|| "s1".into());
-                if self.dead_tab_or_dropped(&input_tab) {
-                    return Ok(());
-                }
                 let (cur_tab, alive) = match self.tags.links.get(id) {
                     Some((t, alive)) => (t.clone(), *alive),
                     None => (input_tab.clone(), !self.tags.is_deleted_tab(&input_tab)),
@@ -2267,7 +2475,13 @@ impl Oracle {
                 if self.tags.is_deleted_tab("s1") {
                     return Ok(());
                 }
-                if self.tags.deleted_objects.get(object).copied().unwrap_or(false) {
+                if self
+                    .tags
+                    .deleted_objects
+                    .get(object)
+                    .copied()
+                    .unwrap_or(false)
+                {
                     return Err(Refusal::ExtractSourceGone);
                 }
                 if self.object_tab(object).is_some_and(|t| t != "s1") {
@@ -2342,14 +2556,13 @@ impl Oracle {
                 if self.tags.is_deleted_tab(key) || !self.tags.live_tab(key) {
                     return Ok(());
                 }
-                let text_on_tab = self.tags.cells.values().any(|tag| {
-                    tag.text_new && tag.place.as_ref().is_some_and(|p| p.tab == *key)
-                });
-                let added_obj = self
+                let text_on_tab = self
                     .tags
-                    .added_objects
-                    .iter()
-                    .any(|(_, tab)| tab == key);
+                    .cells
+                    .values()
+                    .chain(self.tags.extra_cells.values())
+                    .any(|tag| tag.text_new && tag.place.as_ref().is_some_and(|p| p.tab == *key));
+                let added_obj = self.tags.added_objects.iter().any(|(_, tab)| tab == key);
                 if text_on_tab || added_obj {
                     return Err(Refusal::Op(Some(RejectReason::SheetInUse)));
                 }
@@ -2398,9 +2611,7 @@ impl Oracle {
                 if self.tags.deleted_objects.get(id).copied().unwrap_or(false) {
                     return Ok(());
                 }
-                if self.tags.own_objects.get(id).copied().unwrap_or(false) == false
-                    && self.tags.own_objects.contains_key(id)
-                {
+                if matches!(self.tags.own_objects.get(id), Some(false)) {
                     return Ok(());
                 }
                 if self.dead_tab_or_dropped(to_tab) {
@@ -2585,7 +2796,7 @@ impl Oracle {
     fn map_range_tagged(&self, tab: &str, range: CellRange) -> Option<(String, CellRange)> {
         match self.map_rect_follow(tab, range) {
             Ok(v) => v,
-            Err(()) => Some((tab.to_string(), range)),
+            Err(()) => self.line_only_rect(tab, range),
         }
     }
 }
@@ -2618,6 +2829,16 @@ fn set_anchor(o: &mut SheetObject, at: Anchor) {
         SheetObject::Table { anchor, .. }
         | SheetObject::Pivot { anchor, .. }
         | SheetObject::Chart { anchor, .. } => *anchor = at,
+    }
+}
+
+fn shift_rect(rect: CellRange, dr: i64, dc: i64) -> CellRange {
+    let s = |v: u32, d: i64| (i64::from(v) + d).max(0) as u32;
+    CellRange {
+        r0: s(rect.r0, dr),
+        c0: s(rect.c0, dc),
+        r1: s(rect.r1, dr),
+        c1: s(rect.c1, dc),
     }
 }
 
@@ -2791,9 +3012,11 @@ fn batch_carry_refusal(batch: &[CellOp], tags: &TagState) -> Option<Refusal> {
         }
         tabs.sort();
         tabs.dedup();
-        if tags.moves.iter().any(|(from, _, to, _)| {
-            tabs.iter().any(|t| t == from || t == to)
-        }) {
+        if tags
+            .moves
+            .iter()
+            .any(|(from, _, to, _)| tabs.iter().any(|t| t == from || t == to))
+        {
             return Some(Refusal::Op(None));
         }
     }
@@ -2824,29 +3047,24 @@ fn commit(
     for op in batch {
         *ctx.seen.entry(op_tag(op)).or_default() += 1;
     }
-    match oracle_res {
-        Err(r) => {
-            let matched = match (&r, &got) {
-                (Refusal::ExtractReviewChanged, Err(Rejected::ExtractReviewChanged { .. })) => {
-                    true
-                }
-                (Refusal::ExtractSourceGone, Err(Rejected::ExtractSourceGone { .. })) => true,
-                (Refusal::Op(pinned), Err(Rejected::OpRejected(rr))) => match pinned {
-                    Some(want) => rr.reason == *want,
-                    None => true,
-                },
-                _ => false,
-            };
-            if matched {
-                return Ok(None);
-            }
-            return Err(format!(
-                "oracle refused {r:?}; transform gave {got:?} batch {} log {}",
-                serde_json::to_string(batch).unwrap(),
-                log_json(log)
-            ));
+    if let Err(r) = oracle_res {
+        let matched = match (&r, &got) {
+            (Refusal::ExtractReviewChanged, Err(Rejected::ExtractReviewChanged { .. })) => true,
+            (Refusal::ExtractSourceGone, Err(Rejected::ExtractSourceGone { .. })) => true,
+            (Refusal::Op(pinned), Err(Rejected::OpRejected(rr))) => match pinned {
+                Some(want) => rr.reason == *want,
+                None => true,
+            },
+            _ => false,
+        };
+        if matched {
+            return Ok(None);
         }
-        Ok(()) => {}
+        return Err(format!(
+            "oracle refused {r:?}; transform gave {got:?} batch {} log {}",
+            serde_json::to_string(batch).unwrap(),
+            log_json(log)
+        ));
     }
     let oracle_ops = oracle.ops.clone();
     match got {
@@ -2986,6 +3204,121 @@ fn commit_and_push(
     Ok(())
 }
 
+fn row_identity_model() -> Model {
+    let doc = WorkbookDoc {
+        schema: 2,
+        tabs: vec![tab("s1", "Sheet1")],
+        active_tab: "s1".into(),
+    };
+    let mut grid = Grid::default();
+    for id in 0..12u32 {
+        grid.cells.insert(
+            (id, 0),
+            GridCell {
+                input: format!("id{id}"),
+                style: Default::default(),
+            },
+        );
+    }
+    let mut grids = BTreeMap::new();
+    grids.insert("s1".to_string(), grid);
+    let mut objects = ObjectMap::new();
+    objects.insert("s1".to_string(), Vec::new());
+    Model {
+        grids,
+        objects,
+        doc,
+        comments: BTreeMap::new(),
+        restores: BTreeMap::new(),
+    }
+}
+
+fn row_op(v: serde_json::Value) -> CellOp {
+    serde_json::from_value(v).expect("a valid op")
+}
+
+/// QA's S1 repro: a batch of two ops against two committed line steps. The carried log must
+/// move the set/delete through the batch's earlier insert, so id6 is written (or deleted)
+/// where it now stands, not dropped.
+#[test]
+fn multi_op_batches_carry_the_log_through_the_earlier_ops() {
+    for late in [
+        serde_json::json!([
+            {"op":"insert_rows","tab":"s1","at":8,"count":1},
+            {"op":"set","tab":"s1","r":6,"c":0,"input":"C"}
+        ]),
+        serde_json::json!([
+            {"op":"insert_rows","tab":"s1","at":8,"count":1},
+            {"op":"delete_rows","tab":"s1","at":6,"count":1}
+        ]),
+    ] {
+        let base = row_identity_model();
+        let mut model = base.clone();
+        let mut tags = TagState::new(&base);
+        let mut log = Vec::new();
+        let mut rev = 1i64;
+        let mut ctx = Ctx {
+            seen: BTreeMap::new(),
+        };
+        commit(
+            &mut model,
+            &mut tags,
+            &[row_op(serde_json::json!({
+                "op": "insert_rows", "tab": "s1", "at": 0, "count": 5
+            }))],
+            &mut log,
+            &mut rev,
+            &person(1),
+            &mut ctx,
+        )
+        .expect("insert rows");
+        commit(
+            &mut model,
+            &mut tags,
+            &[row_op(serde_json::json!({
+                "op": "delete_rows", "tab": "s1", "at": 10, "count": 1
+            }))],
+            &mut log,
+            &mut rev,
+            &person(2),
+            &mut ctx,
+        )
+        .expect("delete rows");
+        let late_batch: Vec<CellOp> = serde_json::from_value(late.clone()).expect("late batch");
+        commit(
+            &mut model,
+            &mut tags,
+            &late_batch,
+            &mut log,
+            &mut rev,
+            &person(3),
+            &mut ctx,
+        )
+        .expect("late multi-op batch");
+        let grid = model.grids.get("s1").expect("s1");
+        let vals: Vec<String> = (0..18)
+            .map(|r| {
+                grid.cells
+                    .get(&(r, 0))
+                    .map(|c| c.input.clone())
+                    .unwrap_or_default()
+            })
+            .collect();
+        if serde_json::to_string(&late).unwrap().contains("\"set\"") {
+            assert_eq!(vals[11], "C", "{vals:?}");
+            assert!(!vals.iter().any(|v| v == "id6"), "{vals:?}");
+            assert_eq!(vals[12], "id7", "{vals:?}");
+            assert_eq!(vals[13], "", "{vals:?}");
+            assert_eq!(vals[14], "id8", "{vals:?}");
+        } else {
+            assert_eq!(vals[11], "id7", "{vals:?}");
+            assert_eq!(vals[12], "", "{vals:?}");
+            assert_eq!(vals[13], "id8", "{vals:?}");
+            assert!(!vals.iter().any(|v| v == "id6"), "{vals:?}");
+        }
+    }
+}
+
 #[test]
 fn every_op_tag_is_reached_at_least_50_times() {
     let mut g = Rng::new(SEEDS[0]);
@@ -3026,8 +3359,7 @@ fn fuzz_replay_equals_sequential() {
             let mut rev = 1i64;
             let mut committed: Vec<Vec<CellOp>> = Vec::new();
             let clients = 1 + g.below(7) as usize; // 1..=7, logs of 0..=6 entries
-            let batches: Vec<Vec<CellOp>> =
-                (0..clients).map(|_| random_batch(&mut g)).collect();
+            let batches: Vec<Vec<CellOp>> = (0..clients).map(|_| random_batch(&mut g)).collect();
             let mut order: Vec<usize> = (0..clients).collect();
             for i in (1..clients).rev() {
                 let j = g.below((i + 1) as u64) as usize;
@@ -3048,6 +3380,7 @@ fn fuzz_replay_equals_sequential() {
                 }
             }
             let mut replay = base.clone();
+            replay.restores = model.restores.clone();
             for ops in &committed {
                 let Ok((next, _, _)) = replay.apply_ops(ops, 0) else {
                     fail(format!("replay failed for {ops:?}"));
@@ -3174,6 +3507,11 @@ fn independent(a: &CellOp, b: &CellOp) -> bool {
                 | CellOp::Freeze { .. }
         )
     };
+    if let (CellOp::BandSet { band: ba, .. }, CellOp::BandSet { band: bb, .. }) = (a, b) {
+        if ba.id == bb.id {
+            return false;
+        }
+    }
     match (a, b) {
         (
             CellOp::Resize {
@@ -3215,6 +3553,8 @@ fn independent(a: &CellOp, b: &CellOp) -> bool {
     }
     match (rect(a), rect(b)) {
         (Some(ra), Some(rb)) => !merges::intersects(&ra, &rb),
-        _ => true,
+        // Id-bearing ops (objects, rules, bands, comments, ...) can touch the same id even
+        // without sharing a rectangle; they are not claimed independent here.
+        _ => false,
     }
 }
