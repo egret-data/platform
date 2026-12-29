@@ -1163,14 +1163,14 @@ mod tests {
     ///
     /// The deadline counts from the last **progress** — the number of open task
     /// runs went down, or the block changed its state — and is 120 s without any;
-    /// a hard end at 10 minutes caps the wait even while progress continues.
+    /// a hard end at 8 minutes, below the 10 at which the test runner ends the test, caps the wait even while progress continues.
     async fn settle(pool: &PgPool, reg: &dyn Registry, ex: uuid::Uuid) {
         settle_within(
             pool,
             reg,
             ex,
             std::time::Duration::from_secs(120),
-            std::time::Duration::from_secs(600),
+            std::time::Duration::from_secs(480),
         )
         .await;
     }
