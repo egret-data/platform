@@ -1146,3 +1146,23 @@ fn header_of<'a>(v: &'a Value, id: &str) -> &'a Value {
     let list = v["headers"].as_array().unwrap();
     list.iter().find(|h| h["id"] == id).unwrap()
 }
+
+/// A row field is headed by the name the source's table gives the column, not by its id.
+#[tokio::test]
+async fn a_pivot_heads_its_row_field_with_the_columns_name() {
+    let t = T::new(vec![pivot("p1", 0, 0)], vec![]).await;
+    let tok = t.f.owner_tok.clone();
+    let mut doc = stored(&t).await;
+    doc["tabs"][2]["objects"][0]["columns"] =
+        json!([{ "id": "region", "label": "Sales region", "width": 120 }]);
+    let rev = t.rev().await.to_string();
+    let body = json!({ "name": "wb", "doc": doc });
+    let h = [("If-Match", rev.as_str())];
+    let (s, _, v) =
+        t.f.call_with("PUT", &format!("/{}", t.wb), &tok, &h, Some(body))
+            .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let session = run_all(&t, &tok, "s1").await;
+    let v = t.read(&tok, "s1", Some(&session)).await;
+    assert_eq!(at(&v["cells"], 0, 0), "Sales region", "{v}");
+}
