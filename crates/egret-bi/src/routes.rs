@@ -2685,41 +2685,46 @@ fn chart_run_limits() -> egret_query::execution::model::Limits {
 }
 
 /// For a target database, resolve the `(session_user, bearer_token)` to run a BI
-/// query with. Non-delegated connections keep the current behavior (caller email
-/// as session_user, no bearer). Delegated connections mint the caller's per-user
-/// engine JWT and use the caller's username (= the JWT `preferred_username`, which
-/// the engine matches against the bearer principal); a non-OIDC caller is denied.
+/// query with: the same choice SQL Lab makes ([`egret_query::delegation_identity`]).
+/// A non-delegated connection gets the caller email and no bearer. A delegated one
+/// gets the caller's username, with their engine JWT in jwt mode (a non-OIDC caller
+/// is denied) and with none in impersonate mode.
+///
+/// The connection is read by id alone: every caller has already bound it to the
+/// workspace, by a grant check or through a dataset of the workspace.
 pub async fn resolve_delegation(
     st: &BiState,
     ctx: &egret_core::WorkspaceContext,
     database_id: Uuid,
 ) -> Result<(Option<String>, Option<String>), BiApiError> {
+    use egret_analytics_api::engine_token::BrokerError;
+    use egret_query::{Delegation, DelegationError};
+
     let db = st
         .databases
         .get(database_id)
         .await
         .map_err(|e| BiApiError::from(crate::BiError::from(e)))?;
-    if !db.delegated {
-        return Ok((Some(ctx.principal.email.clone()), None));
-    }
-    let token = st
-        .engine_minter
-        .mint(ctx.principal.user_id.0)
-        .await
-        .map_err(|e| match e {
-            egret_analytics_api::engine_token::BrokerError::NoRefreshToken => {
-                BiApiError::from(egret_core::Error::Forbidden)
-            }
-            other => BiApiError::from(egret_core::Error::Internal(anyhow::anyhow!(
-                other.to_string()
-            ))),
-        })?;
-    let username = st
-        .users
-        .ensure_username(ctx.principal.user_id)
-        .await
-        .map_err(BiApiError::from)?;
-    Ok((Some(username), Some(token.access_token)))
+    let identity =
+        egret_query::delegation_identity(&db, ctx.principal.user_id, &st.users, &*st.engine_minter)
+            .await
+            .map_err(|e| match e {
+                DelegationError::Token(BrokerError::NoRefreshToken) => {
+                    BiApiError::from(egret_core::Error::Forbidden)
+                }
+                DelegationError::Token(other) => BiApiError::from(egret_core::Error::Internal(
+                    anyhow::anyhow!(other.to_string()),
+                )),
+                DelegationError::Username(e) => BiApiError::from(e),
+            })?;
+    Ok(match identity {
+        Delegation::NotDelegated => (Some(ctx.principal.email.clone()), None),
+        Delegation::Impersonate { username } => (Some(username), None),
+        Delegation::Token {
+            username,
+            access_token,
+        } => (Some(username), Some(access_token)),
+    })
 }
 
 #[utoipa::path(
