@@ -95,7 +95,7 @@ export interface SheetTabPaneProps {
   onDeleteTable?: (id: string) => void;
   /** Exports the rows of a table of this sheet to a file. */
   onDownloadTable?: (id: string, format: ExportFormat) => void;
-  /** Pivots and charts are only read here (`useViewOnly`). */
+  /** Pivots and charts are only read here: this viewer lacks `sheet:write`. */
   viewOnly?: boolean;
   /** Ctrl+G in a table. */
   onGoToRow?: () => void;

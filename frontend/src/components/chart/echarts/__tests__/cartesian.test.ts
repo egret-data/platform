@@ -1036,3 +1036,14 @@ describe("a nominal axis draws in a stable order", () => {
     expect(opt.series[0].data).toEqual([1, 2, 10]);
   });
 });
+
+describe("keepRowOrder: a chart over typed cells", () => {
+  const cols = [{ name: "year", type: "double" }, { name: "n", type: "double" }];
+  const data = [[2026, 1], [2024, 2], [2025, 3]];
+  const x = (cfg: object) => (buildCartesianOption(cols, data, { xAxis: "year", yMetrics: ["n"], ...cfg } as Parameters<typeof buildCartesianOption>[2]) as unknown as { xAxis: { data: unknown[] } }).xAxis.data.map(String);
+
+  it("keeps the rows' order, numbers too", () => {
+    expect(x({ keepRowOrder: true })).toEqual(["2026", "2024", "2025"]);
+    expect(x({ preserveCategoryOrder: true })).toEqual(["2024", "2025", "2026"]);
+  });
+});

@@ -745,3 +745,64 @@ fn the_part_of_every_cell_is_known() {
         }
     }
 }
+
+/// Two row fields, the outer one a date grouped by `unit`, and a date as the column field.
+fn periods(unit: &str, day: &str) -> PivotLayout {
+    let input = json!({
+        "columns": ["d", "region", "m", "sum:v", "__grp_0", "__grp_1", "__grp_2"],
+        "rows": [
+            [day, "North", day, 1, 0, 0, 0],
+            [day, null, day, 1, 0, 1, 0],
+            [null, null, day, 1, 1, 1, 0],
+        ],
+        "rowDims": ["d", "region"], "colDims": ["m"], "metrics": ["sum:v"],
+        "dimTotals": {"d": true}, "showRowTotals": false, "showColTotals": true,
+    });
+    run(&input, &[("d", unit), ("m", unit)], MAX_PIVOT_CELLS).unwrap()
+}
+
+/// A date bucket is a date in its cell, and reads as the period it stands for, as in Explore.
+#[test]
+fn pivot_layout_date_buckets_read_as_their_period() {
+    for (unit, day, want) in [
+        ("year", "2026-01-01", "2026"),
+        ("quarter", "2026-07-01", "Q3 2026"),
+        ("quarter", "2026-03-31", "Q1 2026"),
+        ("month", "2026-01-01", "January 2026"),
+        ("week", "2026-01-05", "January 5, 2026"),
+        ("day", "2026-03-09", "March 9, 2026"),
+    ] {
+        let got = periods(unit, day);
+        let at = |r: u32, c: u32| got.cells.iter().find(|x| (x.r, x.c) == (r, c)).unwrap();
+        for cell in [at(0, got.label_cols), at(got.header_rows, 0)] {
+            assert_eq!(cell.v, Cell::D { v: day.into() }, "{unit}");
+            assert_eq!(cell.f.as_deref(), Some(want), "{unit}");
+        }
+        let total = format!("Totals for {want}");
+        assert!(
+            got.cells
+                .iter()
+                .any(|x| x.v == Cell::S { v: total.clone() }),
+            "{unit}: {total}"
+        );
+    }
+}
+
+#[test]
+fn pivot_layout_a_field_with_a_title_is_headed_by_it() {
+    let input = json!({
+        "columns": ["c_1", "sum:v", "__grp_0"], "rows": [["North", 1, 0]],
+        "rowDims": ["c_1"], "colDims": [], "metrics": ["sum:v"],
+        "metricTitles": {"c_1": "Sales region"},
+    });
+    let got = run(&input, &[], MAX_PIVOT_CELLS).unwrap();
+    let head = got.cells.iter().find(|x| (x.r, x.c) == (0, 0)).unwrap();
+    assert_eq!(
+        head.v,
+        Cell::S {
+            v: "Sales region".into()
+        }
+    );
+    // A title of a row field does not make a metric row where there is none.
+    assert_eq!(got.header_rows, 1);
+}

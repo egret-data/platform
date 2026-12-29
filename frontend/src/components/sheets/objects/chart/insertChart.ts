@@ -1,4 +1,4 @@
-import type { Anchor, CellRange, ChartPx, VizSource, WorkbookDoc } from "@/api/generated/model";
+import type { Anchor, CellRange, ChartPx, SheetViz, VizSource, WorkbookDoc } from "@/api/generated/model";
 import { addTab, newTabKey, takenNames } from "../../doc/docOps";
 import { newObjectId } from "../../doc/objects";
 import { DEFAULT_CHART_TYPE, MAX_RANGE_CELLS, emptyVizParams, nextNumberedName } from "../../viz/vizTabs";
@@ -41,19 +41,19 @@ export function chartAnchor(beside: CellRange, sheet: { rows: number; cols: numb
   return { r: beside.r0, c: beside.c0 };
 }
 
-function emptyChart(doc: WorkbookDoc, source: VizSource, anchor: Anchor): ChartObjectDoc {
+function emptyChart(doc: WorkbookDoc, source: VizSource, anchor: Anchor, params = emptyVizParams(DEFAULT_CHART_TYPE)): ChartObjectDoc {
   const names = [...takenNames(doc), ...(doc.tabs ?? []).flatMap(t => t.objects ?? [])];
-  return { type: "chart", id: newObjectId(doc), name: nextNumberedName("Chart", names), anchor, px: NEW_CHART_PX, viz: { source, viz_type: DEFAULT_CHART_TYPE, params: emptyVizParams(DEFAULT_CHART_TYPE), filters: [] } };
+  return { type: "chart", id: newObjectId(doc), name: nextNumberedName("Chart", names), anchor, px: NEW_CHART_PX, viz: { source, viz_type: DEFAULT_CHART_TYPE, params, filters: [] } };
 }
 
 /** The op that puts a new chart on a sheet. */
-export function insertChartObject(doc: WorkbookDoc, tab: string, source: VizSource, anchor: Anchor): InsertOp {
-  return { op: "object_insert", tab, object: emptyChart(doc, source, anchor) };
+export function insertChartObject(doc: WorkbookDoc, tab: string, source: VizSource, anchor: Anchor, params?: SheetViz["params"]): InsertOp {
+  return { op: "object_insert", tab, object: emptyChart(doc, source, anchor, params) };
 }
 
 /** A new sheet with the chart on it, named after it and made active: one change of the document. For a source that fills its own sheet. */
-export function withChartSheet(doc: WorkbookDoc, source: VizSource): { doc: WorkbookDoc; key: string; chart: ChartObjectDoc } {
+export function withChartSheet(doc: WorkbookDoc, source: VizSource, params?: SheetViz["params"]): { doc: WorkbookDoc; key: string; chart: ChartObjectDoc } {
   const key = newTabKey(doc);
-  const chart = emptyChart(doc, source, { r: 1, c: 1 });
+  const chart = emptyChart(doc, source, { r: 1, c: 1 }, params);
   return { doc: addTab(doc, { key, name: chart.name, kind: "sheet", objects: [chart] }), key, chart };
 }
