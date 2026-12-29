@@ -14,6 +14,8 @@ use crate::{DBT_CR_READ, DBT_PLAN_READ, DBT_PLAN_WRITE};
 pub mod api;
 pub mod errors;
 pub mod rules;
+pub mod store;
+pub mod tree;
 
 /// `dbt:read` and `dbt:plan:read`. The `&st, &ctx` form is what `catalog_drift` scans for.
 #[allow(clippy::needless_borrow)]

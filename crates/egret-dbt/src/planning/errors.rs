@@ -159,3 +159,34 @@ impl From<PlanError> for DbtApiError {
         })
     }
 }
+
+/// Errors of the planning store and tree: a [`PlanError`], a missing live issue (the same 404
+/// for unknown, deleted and another workspace), or a database error.
+#[derive(Debug)]
+pub enum StoreError {
+    Plan(PlanError),
+    NotFound,
+    Db(sqlx::Error),
+}
+
+impl From<PlanError> for StoreError {
+    fn from(e: PlanError) -> Self {
+        StoreError::Plan(e)
+    }
+}
+
+impl From<sqlx::Error> for StoreError {
+    fn from(e: sqlx::Error) -> Self {
+        StoreError::Db(e)
+    }
+}
+
+impl From<StoreError> for DbtApiError {
+    fn from(e: StoreError) -> Self {
+        match e {
+            StoreError::Plan(p) => p.into(),
+            StoreError::NotFound => egret_core::Error::NotFound("planning issue".into()).into(),
+            StoreError::Db(err) => egret_core::Error::Internal(err.into()).into(),
+        }
+    }
+}
