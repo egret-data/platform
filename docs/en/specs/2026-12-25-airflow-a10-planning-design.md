@@ -756,14 +756,14 @@ Each task is one pull request, or a few as its plan says. Until T4 is complete t
 
 | Task | Content | Needs | Owner |
 |---|---|---|---|
-| **T1** Contract and tables | Migration, permissions, types, routes answering 501, `openapi.json`, client | Sheets co-editing finished, A1 merged | Egret Backend |
-| **T2** Issues | Store, tree, timeline, comments, people (a); search, list, board (b); labels, milestones (c) | T1 | a: Egret Backend; b, c: Backend DS bots |
-| **T3** Links and closing | Keyword parser (a); links, hook in `apply_pr` (b) | T1, T2a | a: Backend DS; b: Egret Backend |
-| **T4** Screens | List (a), issue (b), board and milestones (c), Development on both pages (d), "Pull request" everywhere (e), menu, real check, docs (f) | T1, then T2 and T3 | b, d: Egret Frontend; others: Frontend DS |
-| **T7** Create a branch | Host methods, endpoint, dialog, Studio hand-over | T3b, T4d | Egret Backend, Egret Frontend |
-| **T8** Pull request page | Contract and tables; workspace list, branches, commits, comments, reviewers; screens | T4 | contract, comments, reviewers: Egret Backend; rest: DS bots |
-| **T5** Delivery stage | `release_contents`, reverts, worker, stage function | T3b | Egret Backend |
-| **T6** Mentions | Shared parser and picker, notices, inbox, mail | T2a | Egret Backend, Frontend DS |
+| **T1** Contract and tables | Migration, permissions, types, routes answering 501, `openapi.json`, client | Sheets co-editing finished, A1 merged | Backend DS |
+| **T2** Issues | Store, tree, timeline, comments, people (a); search, list, board (b); labels, milestones (c) | T1 | a: Backend DS; b, c: Backend DS bots |
+| **T3** Links and closing | Keyword parser (a); links, hook in `apply_pr` (b) | T1, T2a | a: Backend DS; b: Backend DS |
+| **T4** Screens | List (a), issue (b), board and milestones (c), Development on both pages (d), "Pull request" everywhere (e), menu, real check, docs (f) | T1, then T2 and T3 | b, d: Frontend DS; others: Frontend DS |
+| **T7** Create a branch | Host methods, endpoint, dialog, Studio hand-over | T3b, T4d | Backend DS, Frontend DS |
+| **T8** Pull request page | Contract and tables; workspace list, branches, commits, comments, reviewers; screens | T4 | contract, comments, reviewers: Backend DS; rest: DS bots |
+| **T5** Delivery stage | `release_contents`, reverts, worker, stage function | T3b | Backend DS |
+| **T6** Mentions | Shared parser and picker, notices, inbox, mail | T2a | Backend DS, Frontend DS |
 | **T9** Finish | Deployment page, test data and measurements, full journey, docs | All | Lead assigns |
 
 Order after T4: **T7 and T8 first**, since the owner sees them in the mock, then T5 and T6 side by side, then T9. T1 to T4 have a detailed plan. T5 to T9 get theirs after T3 is merged.
