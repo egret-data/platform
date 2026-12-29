@@ -454,7 +454,7 @@ impl<'a, 'b> Machine<'a, 'b> {
             .bind(deployment)
             .fetch_one(deps.pool)
             .await?;
-        let job = DeployJob {
+        let mut job = DeployJob {
             workspace,
             project,
             environment,
@@ -470,6 +470,30 @@ impl<'a, 'b> Machine<'a, 'b> {
             build: dep_wap.get("build").and_then(Value::as_i64),
             full: kind == "redeploy",
         };
+        // `<schema>__r<n>` may be what readers see: adoption moves the live tables there, and a
+        // release promoted again was built there before. Such a build gets a schema of its own.
+        if job.build.is_none() && !job.rollback && phase.as_deref() != Some("publishing") {
+            let taken: bool = !job.adopted
+                || sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM dbt.release_schema_refs \
+                      WHERE environment_id = $1 AND release_id = $2)",
+                )
+                .bind(environment)
+                .bind(release)
+                .fetch_one(deps.pool)
+                .await?;
+            if taken {
+                job.build = sqlx::query_scalar(
+                    "UPDATE dbt.deployments SET wap = jsonb_set(wap, '{build}', \
+                       to_jsonb(nextval('dbt.wap_build_seq'))) \
+                     WHERE id = $1 AND wap->>'claim' = $2 RETURNING (wap->>'build')::bigint",
+                )
+                .bind(deployment)
+                .bind(&claim)
+                .fetch_one(deps.pool)
+                .await?;
+            }
+        }
         Ok(Self {
             deps,
             job,

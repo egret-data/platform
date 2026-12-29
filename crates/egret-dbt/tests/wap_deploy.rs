@@ -539,6 +539,8 @@ async fn the_first_deployment_adopts_the_existing_tables_before_writing() {
         .expect("renamed");
     let write = log.iter().position(|l| l.starts_with("write:")).unwrap();
     assert!(rename < write, "{log:?}");
+    // The adopted tables are what readers see, so the build goes elsewhere.
+    assert!(log[write].contains("mart__r1_"), "{log:?}");
     let adopted: Value = sqlx::query_scalar("SELECT wap FROM dbt.environments WHERE id = $1")
         .bind(env)
         .fetch_one(&c.fx.db.pool)
@@ -1680,6 +1682,21 @@ async fn a_rerun_is_taken_back_to_the_views_it_replaced() {
     // Only a rerun can be taken back: afterwards there is nothing left to take back.
     let (s, d) = c.deploy_kind(env, release, "rollback").await;
     assert_eq!(s, StatusCode::CONFLICT, "{d}");
+}
+
+#[tokio::test]
+async fn a_release_promoted_again_never_builds_into_the_schema_it_had() {
+    let (c, env, r1, _r2) = two_releases().await;
+    let (s, d) = c.deploy_kind(env, r1, "promote").await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    let before = c.log.all().len();
+    let dep: Uuid = d["id"].as_str().unwrap().parse().unwrap();
+    c.run(dep, None, false, false, &[]).await;
+    let log = c.log.all().split_off(before);
+    assert!(
+        log.iter().any(|l| l.starts_with("write:mart__r1_")),
+        "{log:?}"
+    );
 }
 
 #[tokio::test]
