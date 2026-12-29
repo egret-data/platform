@@ -431,7 +431,7 @@ async fn a_slow_reader_is_told_to_read_again_and_holds_nobody_up() {
 }
 
 #[tokio::test]
-async fn an_edits_author_with_a_blank_name_is_former_user_never_the_email() {
+async fn an_edits_author_with_a_blank_name_is_unnamed_user_never_the_email() {
     let (f, wb) = bench().await;
     sqlx::query("UPDATE users SET name = '', email = 'secret.person@example.com' WHERE id = $1")
         .bind(f.owner)
@@ -451,10 +451,64 @@ async fn an_edits_author_with_a_blank_name_is_former_user_never_the_email() {
     let edits = sse.until("edits").await.0.data;
     assert_eq!(
         edits["author"]["name"].as_str(),
-        Some("Former user"),
+        Some("Unnamed user"),
         "{edits}"
     );
     assert!(!edits.to_string().contains("secret"), "{edits}");
+}
+
+#[tokio::test]
+async fn an_edits_author_with_an_at_sign_is_unnamed_user_never_the_email() {
+    let (f, wb) = bench().await;
+    sqlx::query("UPDATE users SET name = 'Lan <secret.person@example.com>', email = 'other.person@example.com' WHERE id = $1")
+        .bind(f.owner)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let (mut sse, _) = open(&f, wb, &f.viewer_tok, Uuid::new_v4(), "").await;
+    write(
+        &f,
+        wb,
+        &f.owner_tok,
+        Uuid::new_v4(),
+        "s1",
+        json!([put(0, 0, "x")]),
+    )
+    .await;
+    let edits = sse.until("edits").await.0.data;
+    assert_eq!(
+        edits["author"]["name"].as_str(),
+        Some("Unnamed user"),
+        "{edits}"
+    );
+    assert!(!edits.to_string().contains("secret"), "{edits}");
+    assert!(!edits.to_string().contains("other"), "{edits}");
+}
+
+#[tokio::test]
+async fn an_edits_author_who_is_gone_stays_former_user() {
+    let (f, wb) = bench().await;
+    write(
+        &f,
+        wb,
+        &f.owner_tok,
+        Uuid::new_v4(),
+        "s1",
+        json!([put(0, 0, "x")]),
+    )
+    .await;
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(f.owner)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let (mut sse, _) = open(&f, wb, &f.viewer_tok, Uuid::new_v4(), "&from=1").await;
+    let edits = sse.until("edits").await.0.data;
+    assert_eq!(
+        edits["author"]["name"].as_str(),
+        Some("Former user"),
+        "{edits}"
+    );
 }
 
 #[tokio::test]

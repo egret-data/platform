@@ -12,6 +12,7 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 use crate::coedit::dto::PresenceEvent;
+use crate::collab::comments::{shown_name, UNNAMED_USER};
 use crate::collab::dto::Person;
 use crate::collab::lease::FORMER_USER;
 use crate::dto::{CellRange, SheetObject, TabKind, Workbook};
@@ -323,18 +324,17 @@ pub(crate) async fn event(
     req: crate::coedit::dto::PresenceRequest,
 ) -> egret_core::Result<PresenceEvent> {
     let user = ctx.principal.user_id.0;
-    let name: Option<String> =
-        sqlx::query_scalar("SELECT COALESCE(NULLIF(btrim(name), ''), $2) FROM users WHERE id = $1")
+    let row: Option<Option<String>> =
+        sqlx::query_scalar("SELECT btrim(name) FROM users WHERE id = $1")
             .bind(user)
-            .bind(FORMER_USER)
             .fetch_optional(&st.db.pool)
             .await
             .map_err(|e| Error::Internal(e.into()))?;
-    let name: String = name
-        .unwrap_or_else(|| FORMER_USER.into())
-        .chars()
-        .take(MAX_NAME_CHARS)
-        .collect();
+    let name: String = match row {
+        Some(name) => shown_name(name.as_deref()).unwrap_or(UNNAMED_USER).to_string(),
+        None => FORMER_USER.to_string(),
+    };
+    let name: String = name.chars().take(MAX_NAME_CHARS).collect();
     let (sel, object) = redact(wb, &req.tab, req.sel);
     Ok(PresenceEvent {
         client: req.client,

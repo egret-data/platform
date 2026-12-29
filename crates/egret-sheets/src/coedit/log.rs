@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::coedit::steps::Step;
 use crate::coedit::transform::Entry;
+use crate::collab::comments::{shown_name, UNNAMED_USER};
 use crate::collab::dto::Person;
 use crate::collab::lease::FORMER_USER;
 use crate::dto::CellOp;
@@ -74,12 +75,12 @@ pub async fn before(db: &Db, wb: Uuid, upto: i64, most: i64) -> Result<Vec<Entry
     Ok(out)
 }
 
-type Row = (i64, Uuid, Option<String>, Uuid, Value, Option<Vec<i64>>);
+type Row = (i64, Uuid, Option<String>, bool, Uuid, Value, Option<Vec<i64>>);
 
 async fn rows(db: &Db, wb: Uuid, after: i64, upto: i64) -> Result<Vec<Row>> {
     sqlx::query_as(
         "SELECT o.seq, o.author, \
-                NULLIF(btrim(u.name), ''), \
+                btrim(u.name), (u.id IS NOT NULL), \
                 o.client, o.steps, o.undoes \
            FROM sheets.workbook_ops o \
            LEFT JOIN users u ON u.id = o.author \
@@ -94,13 +95,17 @@ async fn rows(db: &Db, wb: Uuid, after: i64, upto: i64) -> Result<Vec<Row>> {
     .map_err(db_err)
 }
 
-fn entry((seq, author, name, client, steps, undoes): Row) -> Option<Entry> {
+fn entry((seq, author, name, present, client, steps, undoes): Row) -> Option<Entry> {
+    let name = if present {
+        shown_name(name.as_deref())
+            .unwrap_or(UNNAMED_USER)
+            .to_string()
+    } else {
+        FORMER_USER.to_string()
+    };
     Some(Entry {
         seq,
-        author: Some(Person {
-            id: author,
-            name: name.unwrap_or_else(|| FORMER_USER.into()),
-        }),
+        author: Some(Person { id: author, name }),
         client: Some(client),
         steps: serde_json::from_value(steps).ok()?,
         undoes: undoes.unwrap_or_default(),
