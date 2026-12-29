@@ -553,6 +553,9 @@ merge means deploying the branch to a staging environment, under that environmen
 
 ## 9. Epics, issues and tasks
 
+> **Changed on 2026-12-29.** The owner chose GitHub's model: issues and sub-issues, no epic and task levels. For the model, status, delivery stage and links,
+> [Slice A10](2026-12-25-airflow-a10-planning-design.md) is in force; its section 18 lists the differences. Section 9.2 on sync stays, read with section 15.1 there.
+
 ### 9.1 Model
 
 | Level | Purpose | In GitHub |
