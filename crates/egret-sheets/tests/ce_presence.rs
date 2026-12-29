@@ -117,7 +117,10 @@ async fn a_blank_name_shows_unnamed_user_never_the_email() {
 async fn a_name_with_an_at_sign_shows_unnamed_user_never_the_email() {
     let (f, wb) = bench().await;
     let (mut sse, _) = open(&f, wb, &f.viewer_tok, Uuid::new_v4(), "").await;
-    for name in ["secret.person@example.com", "Lan <secret.person@example.com>"] {
+    for name in [
+        "secret.person@example.com",
+        "Lan <secret.person@example.com>",
+    ] {
         sqlx::query("UPDATE users SET name = $2, email = 'other.person@example.com' WHERE id = $1")
             .bind(f.owner)
             .bind(name)

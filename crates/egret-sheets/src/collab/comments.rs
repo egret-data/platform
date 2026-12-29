@@ -310,12 +310,20 @@ pub(crate) async fn names_of(
     let mut names = HashMap::new();
     for (id, name, local) in rows {
         let shown = if email_fallback {
-            match name.as_deref().map(str::trim).filter(|name| !name.is_empty()) {
+            match name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+            {
                 Some(name) => Some(name.to_string()),
                 None => local,
             }
         } else {
-            Some(shown_name(name.as_deref()).unwrap_or(UNNAMED_USER).to_string())
+            Some(
+                shown_name(name.as_deref())
+                    .unwrap_or(UNNAMED_USER)
+                    .to_string(),
+            )
         };
         if let Some(shown) = shown {
             names.insert(id, shown);

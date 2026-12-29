@@ -331,7 +331,9 @@ pub(crate) async fn event(
             .await
             .map_err(|e| Error::Internal(e.into()))?;
     let name: String = match row {
-        Some(name) => shown_name(name.as_deref()).unwrap_or(UNNAMED_USER).to_string(),
+        Some(name) => shown_name(name.as_deref())
+            .unwrap_or(UNNAMED_USER)
+            .to_string(),
         None => FORMER_USER.to_string(),
     };
     let name: String = name.chars().take(MAX_NAME_CHARS).collect();

@@ -75,7 +75,15 @@ pub async fn before(db: &Db, wb: Uuid, upto: i64, most: i64) -> Result<Vec<Entry
     Ok(out)
 }
 
-type Row = (i64, Uuid, Option<String>, bool, Uuid, Value, Option<Vec<i64>>);
+type Row = (
+    i64,
+    Uuid,
+    Option<String>,
+    bool,
+    Uuid,
+    Value,
+    Option<Vec<i64>>,
+);
 
 async fn rows(db: &Db, wb: Uuid, after: i64, upto: i64) -> Result<Vec<Row>> {
     sqlx::query_as(
