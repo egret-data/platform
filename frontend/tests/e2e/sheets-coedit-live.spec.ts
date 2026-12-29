@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, test, type Browser, type Page, type Route } from "@playwright/test";
 import { ADMIN, Api, WS, type Json } from "./sheetsS2Real";
 import {
@@ -105,7 +106,8 @@ async function deleteTab(page: Page, name: string) {
 
 /** axe violations of the serious or critical kind inside `of`. */
 async function serious(page: Page, of: string) {
-  await page.addScriptTag({ path: AXE });
+  // The CSP of the served app refuses an added <script>; evaluate is not subject to it.
+  await page.evaluate(readFileSync(AXE, "utf8"));
   return page.evaluate(async where => {
     const axe = (window as unknown as { axe: { run: (c: unknown, o: object) => Promise<{ violations: { id: string; impact: string | null; nodes: { html: string }[] }[] }> } }).axe;
     const { violations } = await axe.run(where, { resultTypes: ["violations"] });
@@ -187,7 +189,6 @@ test.describe("Sheets: editing together on the real server (T17)", () => {
       await rowHeaderMenu(a.page, 0, /^Insert 1 row above/);
       await expectCell(a.page, "A2", "top");
       hold.release();
-      await hold.restore();
 
       // The waiting write is rebased past the insert: row 5 became row 6 on both screens.
       await expectCell(a.page, "A6", "below");
@@ -263,19 +264,19 @@ test.describe("Sheets: editing together on the real server (T17)", () => {
     try {
       await Promise.all([openBook(a.page, book), openBook(b.page, book)]);
       await Promise.all([presence(a.page, 1), presence(b.page, 1)]);
+      // Autosaves of everyone fold into one version row for ten minutes; version 1, the new workbook, never takes them.
       await typeAt(a.page, "A1", "v1");
       await expectCell(b.page, "A1", "v1");
-      const v1 = Number((await book.ok("GET", "")).version);
       await typeAt(a.page, "A1", "v2");
       await expectCell(b.page, "A1", "v2");
 
       await a.page.getByRole("menuitem", { name: "File", exact: true }).click();
       await a.page.getByRole("menuitem", { name: "Version history" }).click();
-      const restore = a.page.getByRole("button", { name: `Restore version ${v1}` });
+      const restore = a.page.getByRole("button", { name: "Restore version 1" });
       await expect(restore).toBeEnabled({ timeout: 30_000 });
       await restore.click();
-      await expectCell(b.page, "A1", "v1", 45_000);
-      await expectCell(a.page, "A1", "v1", 45_000);
+      await expectCell(b.page, "A1", "", 45_000);
+      await expectCell(a.page, "A1", "", 45_000);
     } finally {
       await Promise.all([a.context.close(), b.context.close()]);
       await owner.trash(book.id);
@@ -455,8 +456,16 @@ test.describe("Sheets: editing together on the real server (T17)", () => {
       await typeAt(all.page, "A3", "=XLOOKUP(5,Staff[id],Staff[email])");
       await Promise.all([openTab(masked.page, "Notes"), openTab(north.page, "Notes")]);
       await Promise.all([expectCell(masked.page, "A1", secret, 60_000), expectCell(north.page, "A1", secret, 60_000)]);
-      await expectCell(masked.page, "A2", "#VALUE!", 60_000);
-      expect(await cellValue(north.page, "A2")).not.toBe("");
+      // The formula bar shows the input, the same for all; the value is computed for the person who reads.
+      const sumAs = async (who: Person) => {
+        const api = await signIn(who);
+        const read = await book.as(api).ok("POST", "/tabs/s2/cells/read", { range: { r0: 1, c0: 0, r1: 1, c1: 0 } });
+        await api.dispose();
+        return JSON.stringify(read.cells[0]?.v);
+      };
+      await expect.poll(() => sumAs("masked"), { timeout: 60_000 }).toContain("#VALUE!");
+      expect(await sumAs("north")).not.toBe(await sumAs("all"));
+      expect(await sumAs("north")).not.toContain("#");
 
       for (const rec of [allRec, maskedRec, northRec, refusedRec]) {
         expect(rec.stream.join(""), "the stream carries places, never the typed value").not.toContain(secret);
