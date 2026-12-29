@@ -30,7 +30,10 @@ async fn bench_on(times: StreamTimes) -> (Fixture, Uuid) {
     let f = fixture_with(|st| {
         st.sheets.coedit_ready = true;
         st.sheets.doc_schema = 2;
-        st.hub = LiveHub::new(st.db.clone(), 1000, CancellationToken::new()).with_times(times);
+        let gate = st.sheets.gate.clone();
+        st.hub = LiveHub::new(st.db.clone(), 1000, CancellationToken::new())
+            .with_gate(gate)
+            .with_times(times);
     })
     .await;
     together(&f, "on").await;
@@ -489,6 +492,66 @@ async fn edits_and_the_edit_state_say_the_same_wait() {
     let edits = sse.until("edits").await.0;
     assert_eq!(edits.data["refresh_min_ms"], hello["refresh_min_ms"]);
     assert!(edits.data["refresh_min_ms"].as_u64().unwrap() >= 250);
+}
+
+/// C6: the wait follows the last calculation of the workbook, not a fixed 1 s.
+#[tokio::test]
+async fn a_slow_workbook_gets_a_longer_refresh_wait() {
+    let (f, slow) = bench().await;
+    let quick = sheet_workbook(&f).await;
+    let from = rev(&f, slow).await;
+    write(
+        &f,
+        slow,
+        &f.owner_tok,
+        Uuid::new_v4(),
+        "s1",
+        json!([put(0, 0, "x")]),
+    )
+    .await;
+    let ws = Uuid::new_v4();
+    f.state
+        .sheets
+        .gate
+        .run_reader(ws, slow, Duration::from_secs(5), || {
+            std::thread::sleep(Duration::from_millis(300));
+        })
+        .await
+        .unwrap();
+    f.state
+        .sheets
+        .gate
+        .run_reader(ws, quick, Duration::from_secs(5), || ())
+        .await
+        .unwrap();
+    let (mut slow_sse, slow_hello) = open(
+        &f,
+        slow,
+        &f.owner_tok,
+        Uuid::new_v4(),
+        &format!("&from={from}"),
+    )
+    .await;
+    let (_quick_sse, quick_hello) = open(&f, quick, &f.owner_tok, Uuid::new_v4(), "").await;
+    let slow_ms = slow_hello["refresh_min_ms"].as_u64().unwrap();
+    let quick_ms = quick_hello["refresh_min_ms"].as_u64().unwrap();
+    assert_eq!(quick_ms, 250, "a quick sheet: {quick_hello}");
+    assert!(
+        slow_ms > quick_ms,
+        "a slow sheet waits longer: slow {slow_ms} vs quick {quick_ms}"
+    );
+    // The replayed writes carry the same wait as the stream's hello.
+    let replay = slow_sse.until("edits").await.0;
+    assert_eq!(replay.data["refresh_min_ms"], json!(slow_ms), "{replay:?}");
+    let (_, edit) = f
+        .call(
+            "GET",
+            &format!("/{slow}/edit?client={}", Uuid::new_v4()),
+            &f.owner_tok,
+            None,
+        )
+        .await;
+    assert_eq!(edit["refresh_min_ms"], json!(slow_ms), "{edit}");
 }
 
 /// QA probe 1: the browser knows a rev before this replica does.

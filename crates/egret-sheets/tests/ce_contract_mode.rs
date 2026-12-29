@@ -200,7 +200,7 @@ async fn in_co_edit_mode_nobody_holds_the_workbook() {
             "can": { "edit": write, "take_over": false, "comment": true },
             "rev": before["rev"], "version": before["version"],
             "layout_rev": before["layout_rev"], "doc_rev": before["doc_rev"],
-            "refresh_point_at": null, "refresh_min_ms": before["refresh_min_ms"],
+            "refresh_point_at": null, "refresh_min_ms": 250,
         });
         assert_eq!(v, want);
     }

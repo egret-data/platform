@@ -213,7 +213,11 @@ pub(crate) async fn edit_state(
         counters: counters_of(wb),
         refresh_point_at,
         refresh_min_ms: match mode {
-            EditMode::Coedit => crate::collab::hub::coedit_refresh_min_ms(wb.id),
+            EditMode::Coedit => crate::collab::hub::coedit_refresh_min_ms(
+                &st.sheets.gate,
+                wb.id,
+                st.hub.streams(wb.id),
+            ),
             EditMode::Lease => st.hub.refresh_min_ms(wb.id),
         },
     };

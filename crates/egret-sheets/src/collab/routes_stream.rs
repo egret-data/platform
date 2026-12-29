@@ -134,7 +134,9 @@ pub(crate) async fn open_stream(
     let from = from.filter(|_| mode == EditMode::Coedit);
     let too_far = from.is_some_and(|from| from > head.saturating_add(hub::WINDOW as i64));
     let replay = match from {
-        Some(from) if from < head => Some(hub::frames(&st.db, id, from, head).await?),
+        Some(from) if from < head => {
+            Some(hub::frames(&st.db, &st.sheets.gate, id, st.hub.streams(id), from, head).await?)
+        }
         _ if too_far => Some(None),
         _ => None,
     };
@@ -329,7 +331,9 @@ impl Live {
     fn wait_ms(&self) -> u64 {
         let wb = self.watch.workbook();
         match self.mode {
-            EditMode::Coedit => hub::coedit_refresh_min_ms(wb),
+            EditMode::Coedit => {
+                hub::coedit_refresh_min_ms(&self.st.sheets.gate, wb, self.st.hub.streams(wb))
+            }
             EditMode::Lease => self.st.hub.refresh_min_ms(wb),
         }
     }

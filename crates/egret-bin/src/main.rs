@@ -3994,6 +3994,45 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         ticket_ttl: std::time::Duration::from_secs(config.apps.ticket_ttl_secs),
     });
 
+    // Sheet-tab model cache (per viewer, byte-capped by `sheets.model_cache_mb`) and the
+    // default cell limits (the workspace's `sheets.*` settings override them per request).
+    let sheets_service = {
+        let mut svc =
+            egret_sheets::sheet::SheetService::with_cache_bytes(config.sheets.model_cache_bytes());
+        // Pivot/chart result cache (per viewer, byte-capped by `sheets.viz_cache_mb`).
+        svc.viz =
+            egret_sheets::viz::run::VizService::with_cache_bytes(config.sheets.viz_cache_bytes());
+        // File imports (S4 B6) spool to the same `[storage]` bucket as Data Apps.
+        svc.imports = egret_sheets::import::store::ImportService::new(
+            apps_storage.clone(),
+            config.storage.bucket.clone(),
+        );
+        // A workbook's refresh schedule is a row of `automation.sheet_refreshes` (Airflow
+        // A1), and a failed scheduled run emails its owner through the workspace's SMTP
+        // settings.
+        svc.refresh_flow = Some(std::sync::Arc::new(
+            egret_automation::sheet_refresh::SheetRefreshScheduler::new(db.clone()),
+        ));
+        svc.notifier = Some(std::sync::Arc::new(
+            egret_bin::sheets_notify::SheetsNotifier {
+                db: db.clone(),
+                smtp: egret_automation::deliver::smtp_config::SmtpConfigRepo::new(
+                    db.clone(),
+                    secrets.clone(),
+                ),
+                transport: std::sync::Arc::new(egret_bin::dbt_notify::RealTransport),
+            },
+        ));
+        // CSV/XLSX export files: the platform object store, one-time download, 1 h.
+        svc.exports = egret_sheets::export::job::ExportService::new(
+            apps_storage.clone(),
+            config.storage.bucket.clone(),
+        );
+        // G2 rollout switch (`sheets.doc_schema`, default 2).
+        svc.doc_schema = config.sheets.doc_schema;
+        svc
+    };
+
     // Egret Sheets API (`/api/v1/ws/{ws}/sheets…`): the shared session service,
     // workspace repo, authorizer, PDP, audit sink and Db every other seam uses.
     let sheets_api = Some(egret_sheets::SheetsApiState {
@@ -4016,53 +4055,15 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             )),
             egret_sheets::cancel::CancelPolicy::default(),
         ),
-        // Sheet-tab model cache (per viewer, byte-capped by `sheets.model_cache_mb`) and the
-        // default cell limits (the workspace's `sheets.*` settings override them per request).
         // S5 live hub: one LISTEN connection outside the pool, at most `sheets.max_streams`
         // streams (0 turns them off); the shutdown signal ends every stream with `bye`.
         hub: egret_sheets::collab::hub::LiveHub::new(
             db.clone(),
             config.sheets.max_streams,
             reaper_cancel.child_token(),
-        ),
-        sheets: {
-            let mut svc = egret_sheets::sheet::SheetService::with_cache_bytes(
-                config.sheets.model_cache_bytes(),
-            );
-            // Pivot/chart result cache (per viewer, byte-capped by `sheets.viz_cache_mb`).
-            svc.viz = egret_sheets::viz::run::VizService::with_cache_bytes(
-                config.sheets.viz_cache_bytes(),
-            );
-            // File imports (S4 B6) spool to the same `[storage]` bucket as Data Apps.
-            svc.imports = egret_sheets::import::store::ImportService::new(
-                apps_storage.clone(),
-                config.storage.bucket.clone(),
-            );
-            // A workbook's refresh schedule is a row of `automation.sheet_refreshes` (Airflow
-            // A1), and a failed scheduled run emails its owner through the workspace's SMTP
-            // settings.
-            svc.refresh_flow = Some(std::sync::Arc::new(
-                egret_automation::sheet_refresh::SheetRefreshScheduler::new(db.clone()),
-            ));
-            svc.notifier = Some(std::sync::Arc::new(
-                egret_bin::sheets_notify::SheetsNotifier {
-                    db: db.clone(),
-                    smtp: egret_automation::deliver::smtp_config::SmtpConfigRepo::new(
-                        db.clone(),
-                        secrets.clone(),
-                    ),
-                    transport: std::sync::Arc::new(egret_bin::dbt_notify::RealTransport),
-                },
-            ));
-            // CSV/XLSX export files: the platform object store, one-time download, 1 h.
-            svc.exports = egret_sheets::export::job::ExportService::new(
-                apps_storage.clone(),
-                config.storage.bucket.clone(),
-            );
-            // G2 rollout switch (`sheets.doc_schema`, default 2).
-            svc.doc_schema = config.sheets.doc_schema;
-            svc
-        },
+        )
+        .with_gate(sheets_service.gate.clone()),
+        sheets: sheets_service,
     });
     // Expired import uploads: their objects and rows go every 5 minutes.
     if let Some(api) = &sheets_api {

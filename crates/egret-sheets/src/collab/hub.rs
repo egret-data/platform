@@ -28,6 +28,7 @@ use crate::coedit::log;
 use crate::coedit::presence::{self, Registry};
 use crate::coedit::steps::{self, Step};
 use crate::collab::lease::{self, LeaseRow};
+use crate::sheet::gate::EvalGate;
 use crate::store;
 
 /// The Postgres channel of every live event.
@@ -188,6 +189,8 @@ struct Inner {
     sweeping: AtomicBool,
     listening: AtomicBool,
     started: AtomicBool,
+    /// The server's calculation gate, for `refresh_min_ms` of a co-edited workbook (C6).
+    gate: Arc<EvalGate>,
     /// `application_name` of the listener connection, so a test can find (and end) it.
     name: String,
 }
@@ -223,16 +226,18 @@ pub(crate) struct Window {
 }
 
 /// The `refresh_min_ms` of a workbook that is edited together. Co-editing C6 makes it follow the
-/// time the last calculation took (T11): this is the one place that gives it.
-pub(crate) fn coedit_refresh_min_ms(_wb: Uuid) -> u64 {
-    1_000
+/// time the last calculation took and the open streams (T11): this is the one place that gives it.
+pub(crate) fn coedit_refresh_min_ms(gate: &EvalGate, wb: Uuid, streams: u32) -> u64 {
+    gate.refresh_min_ms(wb, streams)
 }
 
 /// The writes after rev `after` up to `upto` as frames. `None` when they cannot all be had: too
 /// many, or one is not in the log.
 pub(crate) async fn frames(
     db: &Db,
+    gate: &EvalGate,
     wb: Uuid,
+    streams: u32,
     after: i64,
     upto: i64,
 ) -> Result<Option<Vec<(i64, Frame)>>> {
@@ -256,7 +261,7 @@ pub(crate) async fn frames(
             author,
             client,
             steps: steps::wire(&e.steps),
-            refresh_min_ms: coedit_refresh_min_ms(wb),
+            refresh_min_ms: coedit_refresh_min_ms(gate, wb, streams),
         };
         let data = serde_json::to_string(&event).map_err(|e| Error::Internal(e.into()))?;
         out.push((e.seq, Frame::Edits(data.into())));
@@ -267,7 +272,9 @@ pub(crate) async fn frames(
 /// The window up to the rev of `snap`, from the one of `prev`.
 async fn follow(
     db: &Db,
+    gate: &EvalGate,
     wb: Uuid,
+    streams: u32,
     prev: &LiveSnapshot,
     snap: &LiveSnapshot,
     together: bool,
@@ -288,7 +295,7 @@ async fn follow(
     if rev <= last {
         return Ok(prev.edits.clone());
     }
-    let Some(new) = frames(db, wb, last, rev).await? else {
+    let Some(new) = frames(db, gate, wb, streams, last, rev).await? else {
         return Ok(empty());
     };
     let mut window = Window {
@@ -329,8 +336,19 @@ impl LiveHub {
                 sweeping: AtomicBool::new(false),
                 listening: AtomicBool::new(false),
                 started: AtomicBool::new(false),
+                gate: Arc::default(),
                 name: format!("egret-sheets-hub-{}", Uuid::new_v4().simple()),
             }),
+        }
+    }
+
+    /// The same hub with the server's calculation gate, for `refresh_min_ms` (C6). Call before
+    /// the first stream.
+    pub fn with_gate(self, gate: Arc<EvalGate>) -> Self {
+        let inner =
+            Arc::try_unwrap(self.inner).unwrap_or_else(|_| panic!("with_gate on a shared hub"));
+        LiveHub {
+            inner: Arc::new(Inner { gate, ..inner }),
         }
     }
 
@@ -611,7 +629,7 @@ fn mark(inner: &Arc<Inner>, wb: Option<Uuid>, kinds: &[LiveKind]) {
 /// Reads and publishes `wb` while it is dirty, then sleeps [`THROTTLE`] between reads.
 async fn read_loop(inner: Arc<Inner>, wb: Uuid, gen: u64) {
     loop {
-        let (kinds, prev, together) = {
+        let (kinds, prev, together, streams) = {
             let mut books = inner.books.lock().expect("hub lock");
             let Some(book) = books.map.get_mut(&wb).filter(|b| b.gen == gen) else {
                 return;
@@ -623,12 +641,12 @@ async fn read_loop(inner: Arc<Inner>, wb: Uuid, gen: u64) {
             book.dirty = false;
             let kinds = std::mem::take(&mut book.pending);
             let prev = book.tx.as_ref().map(|tx| tx.borrow().clone());
-            (kinds, prev, book.together)
+            (kinds, prev, book.together, book.streams)
         };
         let prev = prev.unwrap_or_default();
         inner.reads.fetch_add(1, Ordering::SeqCst);
         let read = match read_state(&inner.db, wb).await {
-            Ok(mut snap) => follow(&inner.db, wb, &prev, &snap, together)
+            Ok(mut snap) => follow(&inner.db, &inner.gate, wb, streams, &prev, &snap, together)
                 .await
                 .map(|edits| {
                     snap.edits = edits;

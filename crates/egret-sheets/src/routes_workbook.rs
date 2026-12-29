@@ -67,6 +67,8 @@ impl Default for SheetsApiState {
         let db = egret_metastore::Db::connect_lazy("postgres://postgres@localhost/postgres")
             .expect("valid lazy postgres url");
         let (audit, _rx) = egret_audit::AuditSink::new(16);
+        let sheets = crate::sheet::SheetService::default();
+        let gate = sheets.gate.clone();
         Self {
             sessions: egret_auth::session::SessionService::new(
                 db.clone(),
@@ -80,12 +82,13 @@ impl Default for SheetsApiState {
             exec: Arc::new(NoEngine),
             signer: SessionSigner::from_key(rand_key()),
             windows: crate::deep::WindowService::default(),
-            sheets: crate::sheet::SheetService::default(),
+            sheets,
             hub: crate::collab::hub::LiveHub::new(
                 db.clone(),
                 0,
                 tokio_util::sync::CancellationToken::new(),
-            ),
+            )
+            .with_gate(gate),
             db,
         }
     }
