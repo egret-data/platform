@@ -1882,6 +1882,7 @@ fn one_tab(
             set_input(grid, *r, *c, input);
             touch(applied, &key, (*r, *c));
             applied.cur.what = crate::coedit::steps::CellWhat::Text;
+            applied.cur.cleared = input.is_empty();
             if old == *input {
                 applied.cur.cells.remove(&key);
             }
@@ -1944,6 +1945,7 @@ fn one_tab(
                 }
             }
             applied.cur.what = crate::coedit::steps::CellWhat::Text;
+            applied.cur.cleared = inputs.iter().all(|row| row.iter().all(|v| v.is_empty()));
             if changed.is_empty() {
                 applied.cur.cells.remove(&key);
             } else {
@@ -1958,6 +1960,7 @@ fn one_tab(
                 ClearWhat::Formats => crate::coedit::steps::CellWhat::Style,
                 ClearWhat::All => crate::coedit::steps::CellWhat::Both,
             };
+            applied.cur.cleared = matches!(what, ClearWhat::Contents | ClearWhat::All);
             let mut inv = Vec::new();
             if matches!(what, ClearWhat::Contents | ClearWhat::All) {
                 let gone: Vec<crate::dto::ExtractLink> = grid
@@ -2127,6 +2130,7 @@ fn one_tab(
         CellOp::Merge { range, mode, .. } => {
             check_range(index, range)?;
             applied.cur.what = crate::coedit::steps::CellWhat::Text;
+            applied.cur.cleared = true;
             let new = merges::areas(range, *mode);
             if new.is_empty() {
                 return Err(invalid(index, "Select at least two cells to merge."));
@@ -2578,6 +2582,7 @@ fn shifting(
                 }
             }
             applied.cur.what = crate::coedit::steps::CellWhat::Text;
+            applied.cur.cleared = input.is_empty();
             if changed.is_empty() {
                 applied.cur.cells.remove(key);
             } else {
