@@ -159,14 +159,18 @@ pub async fn append(
 ) -> Result<()> {
     let internal = |e: serde_json::Error| Error::Internal(e.into());
     let steps = serde_json::to_value(&write.steps).map_err(internal)?;
-    let answer = FirstAnswer {
+    let mut answer = FirstAnswer {
         version,
         rows: write.rows,
         cols: write.cols,
         inverse: write.inverse.clone(),
     };
-    let answer = serde_json::to_string(&answer).map_err(internal)?;
-    let answer = (answer.len() <= INVERSE_MAX_BYTES).then_some(answer);
+    let mut stored = serde_json::to_string(&answer).map_err(internal)?;
+    if stored.len() > INVERSE_MAX_BYTES {
+        // The size still answers a retry; only the inverse does not fit.
+        answer.inverse = Vec::new();
+        stored = serde_json::to_string(&answer).map_err(internal)?;
+    }
     sqlx::query(
         "INSERT INTO sheets.workbook_ops \
          (workbook_id, seq, author, client, write_id, steps, inverse, undoes) \
@@ -178,7 +182,7 @@ pub async fn append(
     .bind(write.client)
     .bind(write.write_id)
     .bind(steps)
-    .bind(answer)
+    .bind(Some(stored))
     .bind((!write.undoes.is_empty()).then_some(&write.undoes))
     .execute(tx)
     .await

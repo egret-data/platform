@@ -461,7 +461,19 @@ async fn attempt(
         covers.as_deref(),
     )?);
     if req.ops.is_empty() {
-        let body = unchanged(head.rev, head.version, 0, 0, Vec::new(), together.dropped);
+        let (rows, cols) = routes_cells::load_grids(st, ctx, head)
+            .await?
+            .into_iter()
+            .find(|(key, _, _)| key == tab)
+            .map_or((0, 0), |(_, _, grid)| grid.extent());
+        let body = unchanged(
+            head.rev,
+            head.version,
+            rows,
+            cols,
+            Vec::new(),
+            together.dropped,
+        );
         return Ok(([(ETAG, etag(head.rev))], Json(body)).into_response());
     }
     routes_cells::write_cells(

@@ -242,6 +242,23 @@ async fn a_change_with_no_place_left_is_dropped_and_says_who() {
 }
 
 #[tokio::test]
+async fn a_write_with_nothing_left_to_apply_answers_the_sheet_size() {
+    let b = Bench::new().await;
+    let (one, two) = (b.writer(), b.writer());
+    one.ok(1, json!([put(0, 0, "a"), put(1500, 40, "far")]))
+        .await;
+    one.ok(2, json!([{ "op": "delete_rows", "at": 4, "count": 2 }]))
+        .await;
+    let v = two.ok(2, json!([put(4, 0, "gone")])).await;
+    assert_eq!(v["dropped"][0]["reason"], "deleted", "{v}");
+    assert_eq!(
+        (v["rows"].as_u64(), v["cols"].as_u64()),
+        (Some(1499), Some(41)),
+        "{v}"
+    );
+}
+
+#[tokio::test]
 async fn a_merge_on_an_old_rev_moves_with_the_rows() {
     let b = Bench::new().await;
     let (one, two) = (b.writer(), b.writer());
@@ -369,6 +386,49 @@ async fn a_retry_returns_the_first_answer() {
     assert_eq!(again["changed"], json!([]), "{again}");
     assert_eq!((b.rev().await, b.log().await.len()), (3, 2));
     assert_eq!(b.cells().await, texts(&[(0, 0, "b")]));
+}
+
+#[tokio::test]
+async fn a_retry_of_a_write_with_a_large_inverse_answers_the_sheet_size() {
+    let b = Bench::new().await;
+    let one = b.writer();
+    let old: Vec<Vec<String>> = (0..150)
+        .map(|r| {
+            (0..100)
+                .map(|c| format!("old-{r}-{c}-xxxxxxxxxxxx"))
+                .collect()
+        })
+        .collect();
+    one.ok(
+        1,
+        json!([{ "op": "set_range", "r": 1000, "c": 0, "inputs": old }]),
+    )
+    .await;
+    let id = Uuid::new_v4();
+    let new: Vec<Vec<String>> = (0..150)
+        .map(|r| (0..100).map(|c| format!("new-{r}-{c}")).collect())
+        .collect();
+    let ops = json!([{ "op": "set_range", "r": 1000, "c": 0, "inputs": new }]);
+    let (s, first) = one.write_as(id, 2, ops.clone()).await;
+    assert_eq!(s, 200, "{first}");
+    assert_eq!(
+        (first["rows"].as_u64(), first["cols"].as_u64()),
+        (Some(1150), Some(100)),
+        "{first}"
+    );
+    assert!(
+        serde_json::to_string(&first["inverse"]).unwrap().len() > 256 * 1024,
+        "the inverse is not large enough for this test"
+    );
+    let (s, again) = one.write_as(id, 2, ops).await;
+    assert_eq!(s, 200, "{again}");
+    assert_eq!(again["rev"], first["rev"], "{again}");
+    assert_eq!(again["inverse"], json!([]), "{again}");
+    assert_eq!(
+        (again["rows"].as_u64(), again["cols"].as_u64()),
+        (Some(1150), Some(100)),
+        "{again}"
+    );
 }
 
 #[tokio::test]

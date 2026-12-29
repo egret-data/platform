@@ -418,11 +418,15 @@ impl SheetModel {
                     .map(|(r, c)| (r, c, grid.cells.get(&(r, c)).cloned()))
                     .collect()
             };
+            let sheet = self.tabs[i].sheet;
             for (r, c, new) in &changes {
                 let old = self.tabs[i].grid.cells.get(&(*r, *c));
                 let old_formula = old.is_some_and(|x| is_formula_input(&x.input));
                 let new_formula = new.as_ref().is_some_and(|x| is_formula_input(&x.input));
-                if old_formula || new_formula {
+                // A pivot covers the cell's grid side: the formulas must be laid down again so
+                // what they inherit from it is what a new model gives them.
+                let under_pivot = self.overlays.get(&sheet).is_some_and(|o| o.covers(*r, *c));
+                if old_formula || new_formula || under_pivot {
                     format_sync = true;
                 }
             }
@@ -453,6 +457,33 @@ impl SheetModel {
             }
         }
         if format_sync {
+            // A formula takes the number format of a cell it reads when it is written into
+            // IronCalc. A new model has the grid's cells there while its formulas go in; here a
+            // shown pivot stands over its cells, so put the grid's side back until the formulas
+            // are laid down again, then restore the pivot in [`Self::restore_overlay_cells`].
+            let mut under: Vec<(u32, (u32, u32), Option<GridCell>)> = Vec::new();
+            for t in 0..self.tabs.len() {
+                let sheet = self.tabs[t].sheet;
+                let Some(o) = self.overlays.get(&sheet) else {
+                    continue;
+                };
+                let mut cells: BTreeSet<(u32, u32)> = o.cells().keys().copied().collect();
+                for (r, c) in self.tabs[t].grid.cells.keys() {
+                    if o.covers(*r, *c) {
+                        cells.insert((*r, *c));
+                    }
+                }
+                for (r, c) in cells {
+                    let cell = self.tabs[t].grid.cells.get(&(r, c)).cloned();
+                    if cell.is_some() || self.num_fmt_at(sheet, r, c)? != "general" {
+                        under.push((sheet, (r, c), cell));
+                    }
+                }
+            }
+            for (sheet, (r, c), cell) in under {
+                self.write_cell(sheet, r, c, cell.as_ref())?;
+                covered.entry(sheet).or_default().insert((r, c));
+            }
             for t in 0..self.tabs.len() {
                 let sheet = self.tabs[t].sheet;
                 let formulas: Vec<((u32, u32), GridCell)> = self.tabs[t]
