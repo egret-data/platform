@@ -4,6 +4,8 @@
 //! Who wrote a cell last is kept apart from the code under test: a cell-by-cell map built from the
 //! steps of each write. `SHEETS_FUZZ_SEED` replays one seed.
 
+// Only the generator of the shared helpers is used here.
+#[allow(dead_code)]
 mod ce_common;
 
 use std::collections::{BTreeMap, BTreeSet};

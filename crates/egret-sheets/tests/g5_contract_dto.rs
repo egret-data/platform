@@ -212,12 +212,8 @@ fn the_openapi_fragment_has_the_contract() {
         );
     }
     let post = &api["paths"]["/api/v1/ws/{ws}/sheets/{id}/tabs/{tab}/cells"]["post"]["responses"];
-    // The eight sheet ops are built; the only 501 left is an undo on an old `base_rev`, and no op schema names `not_implemented` any more.
-    assert_eq!(
-        post["501"]["description"],
-        "`not_implemented`: an `undo` on an old `base_rev` where the workbook is edited together: part of the contract, not built yet; nothing is written",
-        "the 501 names the undo only"
-    );
+    // The eight sheet ops and the undo are built: nothing answers 501 `not_implemented`.
+    assert!(post["501"].is_null(), "{}", post["501"]);
     let ops = schemas["CellOp"].to_string();
     assert!(!ops.contains("not_implemented"), "{ops}");
     let put = api["paths"]["/api/v1/ws/{ws}/sheets/{id}"]["put"]["responses"]["400"].to_string();
