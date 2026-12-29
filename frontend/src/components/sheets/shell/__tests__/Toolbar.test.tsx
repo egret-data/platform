@@ -56,7 +56,8 @@ describe("Toolbar", () => {
     setup({ zoom: 100 });
     const shown = within(bar()).getAllByRole("button").filter(b => b.textContent!.trim() !== "" && b.hasAttribute("aria-label"));
     expect(shown.length).toBeGreaterThanOrEqual(5);
-    expect(shown.filter(b => !b.getAttribute("aria-label")!.includes(b.textContent!.trim())).map(b => b.getAttribute("aria-label"))).toEqual([]);
+    // axe drops what stands in parentheses before it compares (WCAG 2.5.3).
+    expect(shown.filter(b => !b.getAttribute("aria-label")!.replace(/\([^()]*\)/g, "").includes(b.textContent!.trim())).map(b => b.getAttribute("aria-label"))).toEqual([]);
   });
 
   it("a viewer's write buttons are aria-disabled and explain why", () => {

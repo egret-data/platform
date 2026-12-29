@@ -186,7 +186,7 @@ function ActionButton({ action: a, ctx }: { action: ShellAction; ctx: ShellConte
     <button
       type="button"
       data-toolbar-item
-      aria-label={spec.text === undefined ? name : `${name} (${spec.text})`}
+      aria-label={spec.text === undefined ? name : `${name}: ${spec.text}`}
       aria-disabled={why !== null ? true : undefined}
       aria-pressed={spec.pressed === undefined ? undefined : spec.pressed(ctx)}
       title={why ?? (a.menu === "Format" && a.id !== "format.paint" ? formatTitle(ctx, keys === undefined ? name : `${name} (${keys.text})`) : keys === undefined ? name : `${name} (${keys.text})`)}
