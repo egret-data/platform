@@ -1539,4 +1539,42 @@ mod tests {
         let got = rebase(Vec::new(), "s1", log, &[], &names, who);
         assert_eq!(got, Err(Rejected::VersionTooOld { current_rev: 2_000 }));
     }
+
+    /// Undo keeps working, and is quick in the lane, however many cells others have typed.
+    #[test]
+    fn one_undo_past_five_thousand_scattered_writes_is_quick() {
+        let other = Person {
+            id: Uuid::new_v4(),
+            name: "Lan".into(),
+        };
+        let write = |seq: i64| {
+            let step = Step::Cells {
+                tab: "s1".into(),
+                ranges: vec![one((seq * 7 % 5_003) as u32, (seq % 26) as u32)],
+                what: None,
+                cleared: false,
+            };
+            Entry::new(seq, Some(other.clone()), vec![step])
+        };
+        let who = Undoer {
+            author: Uuid::new_v4(),
+            client: Uuid::new_v4(),
+        };
+        let log: Vec<Entry> = (1..=5_000).map(write).collect();
+        let op = CellOp::Set {
+            tab: None,
+            r: 9_000,
+            c: 0,
+            input: "x".into(),
+        };
+        let names = Names::default();
+        let started = std::time::Instant::now();
+        let got = rebase(vec![op], "s1", log, &[], &names, who).map(|u| u.ops.len());
+        let took = started.elapsed();
+        println!("one undo past 5,000 cell writes: {took:?}");
+        assert_eq!(got, Ok(1));
+        // 50 ms is the promise of a release build.
+        let most = if cfg!(debug_assertions) { 500 } else { 50 };
+        assert!(took.as_millis() < most, "{took:?}");
+    }
 }

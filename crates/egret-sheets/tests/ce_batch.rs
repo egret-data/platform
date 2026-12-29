@@ -377,3 +377,12 @@ fn a_walk_too_long_for_the_lane_is_version_too_old() {
     assert_eq!(moved(merges[..10].to_vec(), &walked(1000, both)), Ok(10));
     assert_eq!(moved(texts(500, "x"), &walked(1000, both)), Ok(500));
 }
+
+/// Ten minutes offline: hundreds of queued cells, past the thousands of cells others typed. Passing
+/// a cell write costs little; it is line, move and sheet steps that are walked at full price.
+#[test]
+fn a_writer_back_from_offline_is_not_refused_for_others_cells() {
+    let cells: fn(i64) -> bool = |_| false;
+    assert_eq!(moved(texts(300, "x"), &walked(4001, cells)), Ok(300));
+    assert_eq!(moved(texts(500, "x"), &walked(5000, cells)), Ok(500));
+}
