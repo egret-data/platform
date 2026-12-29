@@ -109,8 +109,10 @@ interface Work {
   id: number;
   kind: "edit" | "ask" | "once" | "change" | "undo" | "redo";
   ops: CellOp[];
-  /** The layout the ops were made on, sent as `base_rev`; never raised. */
+  /** The layout the ops were made on, sent as `base_rev`; raised only for the parts after a line op of the same batch. */
   baseRev: number;
+  /** The parts of one submit or ask: their later requests follow the answer of a part that moved lines. */
+  group: number;
   /** The sheet path for the request when it is not the open tab (a step from another sheet, being undone here). */
   tab?: string;
   /** The stack step an undo or redo takes back. */
@@ -244,6 +246,7 @@ export class CoeditController {
   private snap: CoeditSnapshot;
   private waiters: (() => void)[] = [];
   private readonly history: CoeditUndo;
+  private nextGroup = 0;
 
   constructor(host: CoeditHost) {
     this.host = host;
@@ -325,6 +328,7 @@ export class CoeditController {
       return Promise.resolve();
     }
     const chunks = splitOps(ops);
+    const group = ++this.nextGroup;
     let left = chunks.length;
     return new Promise<void>(resolve => {
       const settle = () => {
@@ -332,7 +336,7 @@ export class CoeditController {
         if (left === 0) resolve();
       };
       for (const chunk of chunks) {
-        this.queue.push(this.work("edit", chunk, settle, () => settle(), null));
+        this.queue.push(this.work("edit", chunk, settle, () => settle(), null, group));
       }
       this.recomputeOverlay();
       this.notify();
@@ -344,7 +348,7 @@ export class CoeditController {
   ask(make: () => CellOp[]): Promise<void> {
     if (this.fatal) return Promise.reject(this.stopped());
     return new Promise<void>((resolve, reject) => {
-      const work = this.work("ask", [], () => resolve(), reject, make);
+      const work = this.work("ask", [], () => resolve(), reject, make, ++this.nextGroup);
       this.queue.push(work);
       this.notify();
       void this.pump();
@@ -397,12 +401,13 @@ export class CoeditController {
     });
   }
 
-  private work(kind: Work["kind"], ops: CellOp[], done: (reply: ApplyOpsResponse | null) => void, fail: (error: unknown) => void, make: (() => CellOp[]) | null): Work {
+  private work(kind: Work["kind"], ops: CellOp[], done: (reply: ApplyOpsResponse | null) => void, fail: (error: unknown) => void, make: (() => CellOp[]) | null, group = 0): Work {
     return {
       id: ++nextId,
       kind,
       ops,
       baseRev: this.coordRev,
+      group,
       state: "queued",
       make,
       made: make === null,
@@ -426,7 +431,6 @@ export class CoeditController {
             const [first = [], ...rest] = splitOps(work.make());
             work.ops = first;
             work.made = true;
-            work.baseRev = this.coordRev;
             work.cells = cellsOfOps(first, this.host.tab);
             this.queueRest(work, rest);
           } catch (error) {
@@ -468,6 +472,11 @@ export class CoeditController {
         try {
           const reply = await this.host.send(body, { "Content-Type": "application/json", "X-Egret-Sheet-Write": work.requestId }, work.tab);
           this.queue.shift();
+          // The next parts of a split batch hold the layout after this part: once it moved lines they must not be
+          // rebased through it again, so they go on the revision its answer names.
+          if (work.group !== 0 && work.ops.some(movesCells)) {
+            for (const next of this.queue) if (next.group === work.group) next.baseRev = Math.max(next.baseRev, reply.rev);
+          }
           this.writeFailures = 0;
           if (this.queue.length === 0 && this.waiting === "write") this.clearProblem();
           if (work.kind === "undo" || work.kind === "redo") this.crossHistory(work, reply);
@@ -494,7 +503,7 @@ export class CoeditController {
     const { done, fail } = head;
     head.done = () => undefined;
     const more = rest.map((ops, i) => {
-      const work = this.work(head.kind, ops, i === rest.length - 1 ? done : () => undefined, fail, null);
+      const work = this.work(head.kind, ops, i === rest.length - 1 ? done : () => undefined, fail, null, head.group);
       work.baseRev = head.baseRev;
       return work;
     });

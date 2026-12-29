@@ -507,3 +507,50 @@ describe("request limits and the status line", () => {
     expect(h.controller.getSnapshot().notice).toContain("C6");
   });
 });
+
+describe("a write keeps the revision it was made on", () => {
+  it("an ask keeps its captured revision while rows are inserted above", async () => {
+    const h = new Harness({ holdSend: true });
+    const first = h.controller.submit([set(0, 0, "first")]);
+    await flush();
+    // A dialog asks for something at row 5, captured now.
+    const asking = h.controller.ask(() => [set(5, 0, "anchor")]);
+    await flush();
+    // Somebody inserts 3 rows above while it waits; the screen hears the event.
+    const insert = h.server.foreign("s1", "c-lan", [{ op: "insert_rows", at: 0, count: 3 }]);
+    h.controller.applyEdits(insert.event);
+    await flush();
+    await h.release();
+    expect(h.sends).toHaveLength(2);
+    expect(h.sends[1]!.body.base_rev).toBe(10);
+    expect(h.sends[1]!.body.ops).toEqual([set(5, 0, "anchor")]);
+    await h.release();
+    await asking;
+    await flush();
+    const visible = h.visible();
+    expect(visible.get("8:0")).toBe("anchor");
+    expect(visible.get("5:0")).toBeUndefined();
+    expect(visible.get("3:0")).toBe("first");
+    await first;
+  });
+
+  it("splits a submit after a line op with the answer's revision, never the old one", async () => {
+    const h = new Harness({ holdSend: true });
+    const ops: CellOp[] = [{ op: "insert_rows", at: 0, count: 2 }, ...Array.from({ length: 499 }, (_, i) => set(5, i, `a${i}`)), ...Array.from({ length: 21 }, (_, i) => set(10, i, `b${i}`))];
+    expect(ops).toHaveLength(521);
+    const submitting = h.controller.submit(ops);
+    await flush();
+    await h.release();
+    await flush();
+    expect(h.sends).toHaveLength(2);
+    const firstRev = 11;
+    expect(h.sends[1]!.body.base_rev).toBe(firstRev);
+    await h.release();
+    await submitting;
+    await flush();
+    const cells = h.server.cellsOf("s1");
+    expect(cells.find(cell => cell.r === 10 && cell.c === 0)?.i).toBe("b0");
+    expect(cells.find(cell => cell.r === 12 && cell.c === 0)).toBeUndefined();
+    expect(cells.find(cell => cell.r === 5 && cell.c === 0)?.i).toBe("a0");
+  });
+});
