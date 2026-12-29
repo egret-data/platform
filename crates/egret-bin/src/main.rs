@@ -4038,10 +4038,11 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                 apps_storage.clone(),
                 config.storage.bucket.clone(),
             );
-            // A workbook's refresh schedule is a hidden workflow flow (`egret.sheets`), and a
-            // failed scheduled run emails its owner through the workspace's SMTP settings.
+            // A workbook's refresh schedule is a row of `automation.sheet_refreshes` (Airflow
+            // A1), and a failed scheduled run emails its owner through the workspace's SMTP
+            // settings.
             svc.refresh_flow = Some(std::sync::Arc::new(
-                egret_workflow::managed::SheetFlows::new(db.clone()),
+                egret_automation::sheet_refresh::SheetRefreshScheduler::new(db.clone()),
             ));
             svc.notifier = Some(std::sync::Arc::new(
                 egret_bin::sheets_notify::SheetsNotifier {
@@ -4063,14 +4064,6 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             svc
         },
     });
-    // `io.egret.sheets.RefreshWorkbook` (the task of that flow) runs the refresh through this
-    // port, as the workbook's owner. The workflow worker was built before Sheets, so it is
-    // installed now.
-    if let Some(state) = &sheets_api {
-        egret_workflow::worker::handlers::sheets_refresh::install(std::sync::Arc::new(
-            egret_sheets::refresh::schedule::ScheduledRefresh::new(state.clone()),
-        ));
-    }
     // Expired import uploads: their objects and rows go every 5 minutes.
     if let Some(api) = &sheets_api {
         egret_sheets::import::store::spawn_sweeper(db.clone(), api.sheets.imports.clone());
@@ -4093,6 +4086,31 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             },
             reaper_cancel.child_token(),
         );
+        // Airflow A1: the schedule table follows the policies on every replica; the runs are
+        // governed by `[automation] enabled` (D12), not by the workflow settings.
+        egret_sheets::refresh::reconcile::spawn(
+            api.clone(),
+            std::time::Duration::from_secs(600),
+            reaper_cancel.child_token(),
+        );
+        if config.automation.enabled {
+            let port: std::sync::Arc<dyn egret_analytics_api::SheetRefreshPort> =
+                std::sync::Arc::new(egret_sheets::refresh::schedule::ScheduledRefresh::new(
+                    api.clone(),
+                ));
+            let opts = egret_automation::sheet_refresh::runner::RunnerOptions {
+                tick: std::time::Duration::from_secs(config.automation.tick_interval_secs),
+                ..Default::default()
+            };
+            egret_automation::sheet_refresh::runner::spawn(
+                db.clone(),
+                port,
+                opts,
+                reaper_cancel.child_token(),
+            );
+        } else {
+            tracing::info!("sheets refresh schedules do not run on this replica");
+        }
     }
 
     // Data Apps pod API (`/api/apps/pod/…`): what an app pod calls with its pod token.

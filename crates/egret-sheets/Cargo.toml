@@ -69,8 +69,6 @@ egret-test-db.workspace = true
 egret-policy.workspace = true
 egret-perm.workspace = true
 egret-events.workspace = true
-# `s4_schedule.rs` runs the real hidden flow and its task against the sheets fixture.
-egret-workflow.workspace = true
 # `s4_reconcile.rs` repairs schedules into the real sheet_refreshes table.
 egret-automation.workspace = true
 tower.workspace = true

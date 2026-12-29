@@ -259,3 +259,47 @@ async fn run_with_renewal(
         }
     }
 }
+
+/// Run one tick of the loop: claim up to `concurrency` due rows, skip late or crashed ones, and
+/// run the rest together. Returns how many runs were started. The loop itself does not wait on
+/// its runs; this helper exists for a caller that wants one pass (tests).
+pub async fn tick_once(db: &Db, port: Arc<dyn SheetRefreshPort>, o: RunnerOptions) -> usize {
+    let claims = match store::claim_due(db, o.concurrency as i64, o.lease).await {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!(error = %e, "sheets refresh: claim failed");
+            return 0;
+        }
+    };
+    let mut handles = Vec::new();
+    for claim in claims {
+        match decide(&claim, o.max_late) {
+            Decision::SkipLate => {
+                tracing::warn!(workbook = %claim.workbook, "sheets refresh skipped: more than {:?} late", o.max_late);
+                if let Err(e) = store::finish(db, &claim, Finish::Next).await {
+                    tracing::error!(error = %e, "sheets refresh: finish failed");
+                }
+            }
+            Decision::SkipCrashed => {
+                tracing::warn!(workbook = %claim.workbook, reclaims = claim.reclaims, "sheets refresh skipped: the previous replica died twice");
+                if let Err(e) = store::finish(db, &claim, Finish::Next).await {
+                    tracing::error!(error = %e, "sheets refresh: finish failed");
+                }
+            }
+            Decision::Run => {
+                let claim_for_task = claim;
+                handles.push(tokio::spawn(run_and_finish(
+                    db.clone(),
+                    port.clone(),
+                    claim_for_task,
+                    o,
+                )));
+            }
+        }
+    }
+    let n = handles.len();
+    for handle in handles {
+        let _ = handle.await;
+    }
+    n
+}
