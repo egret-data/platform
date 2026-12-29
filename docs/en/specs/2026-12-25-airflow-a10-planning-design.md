@@ -145,9 +145,10 @@ CREATE TABLE dbt.plan_issues (
 );
 
 CREATE TABLE dbt.plan_assignees (
-  issue_id uuid NOT NULL REFERENCES dbt.plan_issues(id) ON DELETE CASCADE,
+  issue_id uuid NOT NULL, workspace_id uuid NOT NULL,
   user_id  uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  PRIMARY KEY (issue_id, user_id)
+  PRIMARY KEY (issue_id, user_id),
+  FOREIGN KEY (issue_id, workspace_id) REFERENCES dbt.plan_issues (id, workspace_id) ON DELETE CASCADE
 );
 
 CREATE TABLE dbt.plan_labels (
@@ -192,14 +193,15 @@ CREATE TABLE dbt.plan_branches (                                           -- a 
 
 CREATE TABLE dbt.plan_timeline (                                           -- comments and events of an issue
   id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  issue_id   uuid NOT NULL REFERENCES dbt.plan_issues(id) ON DELETE CASCADE,
+  issue_id   uuid NOT NULL, workspace_id uuid NOT NULL,
   kind       text NOT NULL CHECK (kind IN ('comment','event')),
   actor      uuid REFERENCES users(id) ON DELETE SET NULL,
   event      text, data jsonb,
   body_md    text CHECK (char_length(body_md) <= 10000),
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   edited_at  timestamptz, deleted_at timestamptz,
-  CHECK ((kind = 'event') = (event IS NOT NULL))
+  CHECK ((kind = 'event') = (event IS NOT NULL)),
+  FOREIGN KEY (issue_id, workspace_id) REFERENCES dbt.plan_issues (id, workspace_id) ON DELETE CASCADE
 );
 ```
 
