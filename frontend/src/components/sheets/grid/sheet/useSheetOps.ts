@@ -289,7 +289,8 @@ function namesGoneTab(kept: Unsent, tabNamesNow: readonly string[], tabKeysNow: 
 
 /** Typing and clearing that never got a yes: the server would take it as new typing. Anything else stays listed for the person. */
 function canHandOver(problem: SheetOpsProblem): boolean {
-  const unanswered = problem.uncertain === true || problem.kind === "conflict" || problem.code === "edit_locked";
+  // Not an answer about the text itself: none at all, a version that moved, or another's control.
+  const unanswered = problem.uncertain === true || problem.code === "version_conflict" || problem.code === "edit_locked";
   return unanswered && problem.unsent.length > 0 && problem.unsent.every(ops => ops.every(op => holdsText(op) || op.op === "clear"));
 }
 
