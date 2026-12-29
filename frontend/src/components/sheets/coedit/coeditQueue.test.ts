@@ -206,7 +206,7 @@ describe("typing never waits", () => {
 describe("edits events and reads", () => {
   it("reads the visible rows once at most every refresh_min_ms for someone else's events, and never for my own", async () => {
     vi.useFakeTimers();
-    const h = new Harness({ refreshMinMs: 250 });
+    const h = new Harness({ refreshMinMs: 250, user: "u1" });
     await vi.advanceTimersByTimeAsync(0);
     const start = h.server.reads;
 
@@ -1007,4 +1007,15 @@ describe("a write is mine when its author is me and its client is this tab", () 
     expect(h.overlayAt(7, 2)).toBe("waiting");
     expect(h.overlayAt(5, 2)).toBeUndefined();
   });
+
+  it("takes no write for its own while my id is unknown and this tab waits for none", async () => {
+    const server = new CoeditMockServer();
+    const h = new Harness({ server });
+    await h.controller.submit([set(2, 1, "mine")]);
+    await flush();
+    server.foreign("s1", ME, [{ op: "set", r: 2, c: 1, input: "theirs" }], { id: "u2", name: "Lan" });
+    h.controller.applyEdits(server.events.at(-1)!);
+    expect(h.controller.getSnapshot().notice).toContain("Lan");
+  });
+
 });

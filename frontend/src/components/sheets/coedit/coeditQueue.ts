@@ -960,10 +960,15 @@ export class CoeditController {
     this.notify();
   }
 
-  /** Whether `event` is a write of this tab. Another person can send this tab's client id, so the author counts too. */
+  /**
+   * Whether `event` is a write of this tab. Another person can send this tab's client id, so the author counts too.
+   * Until my id is known, only a write this tab is waiting for can be mine.
+   */
   private wroteIt(event: EditsEvent): boolean {
+    if (event.client !== this.host.client) return false;
     const me = this.host.user;
-    return event.client === this.host.client && (me == null || me === "" || event.author.id === me);
+    if (me != null && me !== "") return event.author.id === me;
+    return this.answered.some(w => w.answerRev === event.rev) || this.queue.some(w => w.state === "inflight" || (w.requestId !== null && this.offline));
   }
 
   /** A write of mine right after the screen's rev that moved nothing: the screen's layout is its rev's too. */
