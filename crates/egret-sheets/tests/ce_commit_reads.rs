@@ -62,17 +62,29 @@ fn hold(f: &F) -> (Arc<Notify>, Arc<Notify>) {
 
 /// Sends `op` and, while its source read is held, types on `tab`; the typing must not wait.
 async fn typing_during(f: &F, c: &Case, op: Value, tab: &str) -> R {
+    during(f, c, op, tab, typed()).await
+}
+
+/// Sends `op` and, while its source read is held, makes the write `other` on `tab`.
+async fn during(f: &F, c: &Case, op: Value, tab: &str, other: Value) -> R {
     let base = f.rev(c.wb).await;
     let (entered, release) = hold(f);
     let (read, ()) = tokio::join!(write(f, c, "s1", base, op), async {
         entered.notified().await;
-        tokio::time::timeout(SOON, write(f, c, tab, base, typed()))
+        tokio::time::timeout(SOON, write(f, c, tab, base, other))
             .await
             .expect("a one-cell write waits for the source read")
             .ok();
         release.notify_one();
     });
     read
+}
+
+fn target(op: &Value) -> (u64, u64) {
+    (
+        op["at"]["r"].as_u64().unwrap(),
+        op["at"]["c"].as_u64().unwrap(),
+    )
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -114,14 +126,52 @@ async fn typing_does_not_wait_for_an_extract_update() {
     typing_during(&f, &c, update, "s7").await.ok();
 }
 
-/// What the typed cell changes on the extract's own sheet is found inside the lane.
+/// What changes at the target while the source is read is found inside the lane.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_extract_whose_sheet_changed_while_it_read_is_reviewed_again() {
+async fn an_extract_whose_target_was_typed_in_while_it_read_is_reviewed_again() {
     let (f, c) = bench().await;
     let op = extract_op(&f, &c).await;
-    let read = typing_during(&f, &c, op, "s1").await;
+    let (r, col) = target(&op);
+    let other = json!({ "op": "set", "r": r, "c": col, "input": "x" });
+    let read = during(&f, &c, op, "s1", other).await;
     assert_eq!((read.status, read.code()), (409, "extract_review_changed"));
-    assert_eq!(f.inputs(c.wb, "s1").await, [(40, 0, "x".to_string())]);
+    assert_eq!(f.inputs(c.wb, "s1").await, [(r, col, "x".to_string())]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn typing_away_from_the_target_does_not_refuse_an_extract() {
+    let (f, c) = bench().await;
+    let op = extract_op(&f, &c).await;
+    typing_during(&f, &c, op, "s1").await.ok();
+    assert_eq!(f.inputs(c.wb, "s1").await.len(), 3);
+}
+
+/// The same for what was typed before the request arrived, after the rev it was made on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn typing_away_from_the_target_before_the_extract_arrives_does_not_refuse_it() {
+    let (f, c) = bench().await;
+    let op = extract_op(&f, &c).await;
+    let base = f.rev(c.wb).await;
+    write(&f, &c, "s1", base, typed()).await.ok();
+    write(&f, &c, "s1", base, op).await.ok();
+    assert_eq!(f.inputs(c.wb, "s1").await.len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rows_inserted_below_the_target_do_not_refuse_an_extract() {
+    let (f, c) = bench().await;
+    let op = extract_op(&f, &c).await;
+    let below = json!({ "op": "insert_rows", "at": 40, "count": 1 });
+    during(&f, &c, op, "s1", below).await.ok();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rows_inserted_above_the_target_refuse_an_extract() {
+    let (f, c) = bench().await;
+    let op = extract_op(&f, &c).await;
+    let above = json!({ "op": "insert_rows", "at": 0, "count": 1 });
+    let read = during(&f, &c, op, "s1", above).await;
+    assert_eq!((read.status, read.code()), (409, "extract_review_changed"));
 }
 
 /// The test holds the lane itself: what answers now took no lane.

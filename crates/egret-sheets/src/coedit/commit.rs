@@ -21,10 +21,11 @@ use crate::coedit::dto::Dropped;
 use crate::coedit::log;
 use crate::coedit::steps::{RenameKind, Step};
 use crate::coedit::transform::{self, Entry, Names, Rejected};
+use crate::coedit::undo::{self, Undoer};
 use crate::collab::lease::WriteGuard;
 use crate::collab::routes_edit::write_guard;
 use crate::dto::{
-    ApplyOpsRequest, ApplyOpsResponse, CellOp, ValidationError, Workbook, WorkbookDoc,
+    ApplyOpsRequest, ApplyOpsResponse, CellOp, CellRange, ValidationError, Workbook, WorkbookDoc,
 };
 use crate::routes_cells;
 use crate::routes_extract::{self, ExtractRefused, Prepared};
@@ -46,6 +47,7 @@ const LONGEST_WALK: i64 = 5_000;
 
 /// What the save of a co-edited write needs beside what every write has.
 pub(crate) struct Together {
+    pub author: Uuid,
     pub client: Uuid,
     pub write_id: Uuid,
     /// Held from reading the head until the commit.
@@ -53,6 +55,35 @@ pub(crate) struct Together {
     pub dropped: Vec<Dropped>,
     /// The sent positions moved.
     pub rebased: bool,
+    /// The write this one takes back.
+    pub undoes: Vec<i64>,
+    /// Steps of the log beside those of the ops.
+    pub kept: Vec<Step>,
+}
+
+impl Together {
+    fn who(&self) -> Undoer {
+        Undoer {
+            author: self.author,
+            client: self.client,
+        }
+    }
+
+    fn moved(&mut self, m: Moved) {
+        self.dropped = m.dropped;
+        self.rebased = m.moved;
+        self.undoes = m.undoes;
+        self.kept = m.kept;
+    }
+}
+
+/// What moving a write past the log did to it.
+#[derive(Default)]
+struct Moved {
+    dropped: Vec<Dropped>,
+    moved: bool,
+    undoes: Vec<i64>,
+    kept: Vec<Step>,
 }
 
 /// The parts of a request that do not change between tries.
@@ -167,11 +198,27 @@ async fn read_early(
         return Ok(None);
     }
     let tail = based(st, &head, sent).await?;
+    let earlier = earlier(st, &head, sent, &tail).await?;
     let mut req = sent.req.clone();
     let mut forget = BTreeSet::new();
     let guard = &sent.guard;
     routes_cells::ready_ops(st, ctx, &head, tab, &mut req, &mut forget, head.rev, guard).await?;
-    rebase(&mut req, tab, &tail, &head)?;
+    let who = Undoer {
+        author: ctx.principal.user_id.0,
+        client: sent.req.client.unwrap_or(ctx.principal.user_id.0),
+    };
+    // The size of the write is not known before its read: only its first cell is checked here, and
+    // the whole of it inside the lane.
+    let first: Vec<CellRange> = match req.ops.first() {
+        Some(CellOp::Extract { at, .. }) => vec![CellRange {
+            r0: at.r,
+            c0: at.c,
+            r1: at.r,
+            c1: at.c,
+        }],
+        _ => Vec::new(),
+    };
+    rebase(&mut req, tab, (tail, earlier), &head, who, Some(&first))?;
     let Some(op) = req.ops.first() else {
         return Ok(None);
     };
@@ -194,7 +241,24 @@ async fn based(st: &SheetsApiState, head: &Workbook, sent: &Sent) -> SheetsResul
             applied: false,
         }));
     }
-    since(st, head, sent.base).await
+    // An undo reads the write it takes back too; that one must still be in the log.
+    let undo = sent.req.undo && sent.req.base_rev.is_some();
+    since(st, head, if undo { sent.base - 1 } else { sent.base }).await
+}
+
+/// The log before the write an undo takes back, when the undo has a use for it.
+async fn earlier(
+    st: &SheetsApiState,
+    head: &Workbook,
+    sent: &Sent,
+    tail: &[Entry],
+) -> SheetsResult<Vec<Entry>> {
+    let undo = sent.req.undo && sent.req.base_rev.is_some();
+    let Some(undone) = tail.first().filter(|e| undo && undo::wants_earlier(e)) else {
+        return Ok(Vec::new());
+    };
+    let most = LONGEST_WALK - i64::try_from(tail.len()).unwrap_or(LONGEST_WALK);
+    Ok(log::before(&st.db, head.id, undone.seq - 1, most.max(0)).await?)
 }
 
 /// The rev the ops were made on: `base_rev`, or `If-Match` for a page from before the upgrade.
@@ -338,15 +402,20 @@ async fn attempt(
     read: Option<Prepared>,
 ) -> SheetsResult<Response> {
     let tail = based(st, head, sent).await?;
+    let earlier = earlier(st, head, sent, &tail).await?;
     let Sent { req, guard, .. } = sent;
     let mut req = req.clone();
     let mut together = Together {
+        author: ctx.principal.user_id.0,
         client: req.client.unwrap_or(ctx.principal.user_id.0),
         write_id: guard.write_id.unwrap_or_else(Uuid::new_v4),
         lane,
         dropped: Vec::new(),
         rebased: false,
+        undoes: Vec::new(),
+        kept: Vec::new(),
     };
+    let who = together.who();
     let sheet_ops = req.ops.iter().any(CellOp::is_sheet_op);
     if sheet_ops {
         if let Some(index) = req.ops.iter().position(|op| !op.is_sheet_op()) {
@@ -356,7 +425,7 @@ async fn attempt(
             }));
         }
         find_tab(&head.doc, tab)?;
-        (together.dropped, together.rebased) = rebase(&mut req, tab, &tail, head)?;
+        together.moved(rebase(&mut req, tab, (tail, earlier), head, who, None)?);
         return routes_cells::apply_sheet_ops(
             st,
             ctx,
@@ -374,7 +443,19 @@ async fn attempt(
     let mut forget = BTreeSet::new();
     let ready =
         routes_cells::ready_ops(st, ctx, head, tab, &mut req, &mut forget, head.rev, guard).await?;
-    (together.dropped, together.rebased) = rebase(&mut req, tab, &tail, head)?;
+    // What the read rows cover, and the block they replace.
+    let covers: Option<Vec<CellRange>> = read.as_ref().map(|r| {
+        let replaced = r.how.replaces.as_ref().map(|link| link.range);
+        std::iter::once(r.cells.range).chain(replaced).collect()
+    });
+    together.moved(rebase(
+        &mut req,
+        tab,
+        (tail, earlier),
+        head,
+        who,
+        covers.as_deref(),
+    )?);
     if req.ops.is_empty() {
         let body = unchanged(head.rev, head.version, 0, 0, Vec::new(), together.dropped);
         return Ok(([(ETAG, etag(head.rev))], Json(body)).into_response());
@@ -425,26 +506,46 @@ fn names_at(doc: &WorkbookDoc, tail: &[Entry]) -> Names {
     names
 }
 
-/// Moves the ops past `tail`: what was dropped, and whether a position moved. Nothing to move
-/// past leaves every op as sent.
+/// Moves the ops past `tail`. Nothing to move past leaves every op as sent. An undo's `tail`
+/// starts with the write it takes back, and `earlier` is the log before that.
 fn rebase(
     req: &mut ApplyOpsRequest,
     tab: &str,
-    tail: &[Entry],
+    (tail, earlier): (Vec<Entry>, Vec<Entry>),
     head: &Workbook,
-) -> SheetsResult<(Vec<Dropped>, bool)> {
+    who: Undoer,
+    covers: Option<&[CellRange]>,
+) -> SheetsResult<Moved> {
     if tail.is_empty() {
-        return Ok((Vec::new(), false));
-    }
-    // T9: an undo leaves out what others changed since. Until then it is not written over them.
-    if req.undo {
-        return Err(domain(SheetsHttpError::NotImplemented));
+        return Ok(Moved::default());
     }
     let ops = std::mem::take(&mut req.ops);
-    let names = names_at(&head.doc, tail);
-    let done =
-        transform::rebase_in(ops.clone(), tab, tail, &names).map_err(|r| domain(refused(r)))?;
+    let mut undoes = Vec::new();
+    let mut kept = Vec::new();
+    let done = if req.undo && req.base_rev.is_some() {
+        undoes = vec![tail[0].seq];
+        let names = names_at(&head.doc, &tail[1..]);
+        undo::rebase(ops.clone(), tab, tail, &earlier, &names, who).map(|done| {
+            kept = done.kept;
+            transform::Rebased {
+                ops: done.ops,
+                dropped: done.dropped,
+            }
+        })
+    } else {
+        let names = names_at(&head.doc, &tail);
+        match covers.filter(|_| ops.first().is_some_and(CellOp::reads_source)) {
+            Some(covers) => transform::rebase_extract(ops.clone(), tab, &tail, &names, covers),
+            None => transform::rebase_in(ops.clone(), tab, &tail, &names),
+        }
+    }
+    .map_err(|r| domain(refused(r)))?;
     let moved = done.ops != ops;
     req.ops = done.ops;
-    Ok((done.dropped, moved))
+    Ok(Moved {
+        dropped: done.dropped,
+        moved,
+        undoes,
+        kept,
+    })
 }

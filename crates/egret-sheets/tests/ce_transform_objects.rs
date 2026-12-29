@@ -9,7 +9,8 @@ use egret_sheets::coedit::steps::{
     Step, TabInserted, TabMoved, TabPlace,
 };
 use egret_sheets::coedit::transform::{
-    rebase, rebase_in, rebase_with_pivots, Entry, Names, PivotGroups, Rebased, Rejected,
+    rebase, rebase_extract, rebase_in, rebase_with_pivots, Entry, Names, PivotGroups, Rebased,
+    Rejected,
 };
 use egret_sheets::collab::dto::Person;
 use egret_sheets::dto::*;
@@ -1784,4 +1785,31 @@ fn property_object_anchors_against_a_slow_oracle() {
             );
         }
     }
+}
+
+/// With what the write covers known, only that is minded.
+#[test]
+fn an_extract_minds_only_what_it_covers() {
+    let covers = [rng(3, 0, 5, 1)];
+    let check = |steps: Vec<Step>| {
+        let log = vec![entry(5, Some(lan()), steps)];
+        let op = extract_op("t1", (3, 0));
+        rebase_extract(vec![op], "s1", &log, &default_names(), &covers).map(|r| r.ops.len())
+    };
+    let typed = |r, c| vec![cells("s1", vec![rng(r, c, r, c)], Some(CellChange::Text))];
+    assert_eq!(check(typed(6, 0)), Ok(1));
+    assert_eq!(check(typed(3, 2)), Ok(1));
+    assert!(check(typed(5, 1)).is_err());
+    let styled = cells("s1", vec![rng(3, 0, 3, 0)], Some(CellChange::Style));
+    assert_eq!(check(vec![styled]), Ok(1));
+    assert_eq!(check(vec![ins("s1", LineAxis::Rows, 6, 1)]), Ok(1));
+    assert!(check(vec![ins("s1", LineAxis::Rows, 5, 1)]).is_err());
+    assert!(check(vec![ins("s1", LineAxis::Cols, 0, 1)]).is_err());
+    assert_eq!(check(vec![ins("s1", LineAxis::Cols, 2, 1)]), Ok(1));
+    let off = moved("s1", rng(3, 0, 3, 0), "s1", addr(9, 9));
+    assert!(check(vec![off]).is_err());
+    let on = moved("s2", rng(0, 0, 0, 0), "s1", addr(5, 1));
+    assert!(check(vec![on]).is_err());
+    let away = moved("s1", rng(9, 9, 9, 9), "s1", addr(10, 10));
+    assert_eq!(check(vec![away]), Ok(1));
 }

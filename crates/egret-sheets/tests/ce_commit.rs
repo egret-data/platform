@@ -279,22 +279,6 @@ async fn a_formula_with_a_sheets_old_name_follows_the_rename() {
 }
 
 #[tokio::test]
-async fn an_undo_on_an_old_rev_is_501_until_it_is_built() {
-    let b = Bench::new().await;
-    let one = b.writer();
-    one.ok(1, json!([put(0, 0, "a")])).await;
-    let body = json!({ "ops": [put(0, 0, "")], "base_rev": 1, "client": one.client, "undo": true });
-    let id = Uuid::new_v4().to_string();
-    let (s, v) = one.send(&[(WRITE, &id)], body).await;
-    assert_eq!(
-        (s, v["code"].as_str()),
-        (501, Some("not_implemented")),
-        "{v}"
-    );
-    assert_eq!(b.rev().await, 2);
-}
-
-#[tokio::test]
 async fn a_base_the_log_does_not_reach_is_version_too_old() {
     let b = Bench::new().await;
     let one = b.writer();

@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::coedit::dto::{LineAxis, WireStep};
+use crate::collab::dto::Person;
 use crate::dto::{Anchor, CellAddr, CellOp, CellRange, SheetObject, TabKind, WorkbookDoc};
 use crate::sheet::ops::Applied;
 use crate::sheet::tab_ops::DeletedTabRecord;
@@ -146,6 +147,15 @@ pub enum Step {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         object: Option<String>,
     },
+    /// Cells an undo left as they were, because what is there, `by`'s, could not be put back
+    /// where it came from. A later undo must not write over them either. Nothing changed, so
+    /// nothing is told to the other writers.
+    Kept {
+        tab: String,
+        ranges: Vec<CellRange>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<Person>,
+    },
     /// A version was restored: read the whole workbook again.
     Reset,
 }
@@ -155,6 +165,9 @@ pub enum Step {
 pub enum CellChange {
     Text,
     Style,
+    /// A formula followed lines or a block that moved: its text reads differently, but nobody
+    /// typed it, so an undo still takes back what its writer typed.
+    Rewrite,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,6 +292,7 @@ pub enum CellWhat {
     Both,
     Text,
     Style,
+    Rewrite,
 }
 
 impl OpChange {
@@ -351,6 +365,7 @@ fn push_change(out: &mut Vec<Step>, change: &OpChange) {
             CellWhat::Both => None,
             CellWhat::Text => Some(CellChange::Text),
             CellWhat::Style => Some(CellChange::Style),
+            CellWhat::Rewrite => Some(CellChange::Rewrite),
         };
         out.push(Step::Cells {
             tab: tab.clone(),
@@ -422,6 +437,7 @@ pub fn wire(steps: &[Step]) -> Vec<WireStep> {
             Step::Object { .. } | Step::Tab { .. } | Step::Renamed { .. } | Step::Reset => {
                 doc = true
             }
+            Step::Kept { .. } => {}
         }
     }
     out.extend(sheets.into_iter().map(|tab| WireStep::Sheet { tab }));
