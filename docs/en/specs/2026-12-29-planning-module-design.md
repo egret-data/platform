@@ -248,7 +248,7 @@ Designs, and its Home keeps the card with my first five items.
 - **Words.** Without the `dbt` feature the area never shows change request, stage, environment or branch.
 - **Empty workspace:** "Plan your first piece of work", one field, as in A10.
 
-A clickable mock of the board, the item page and "Create from an item" is shown to the owner before screens are coded, as for Egret Sheets.
+A clickable mock of the board, the item page and "Create from an item" was shown to the owner and **approved on 2026-12-29**. The screens follow it.
 
 ## 10. Performance and failure
 
@@ -272,7 +272,7 @@ A clickable mock of the board, the item page and "Create from an item" is shown 
 
 | Task | Content | Needs |
 |---|---|---|
-| **P0** | Clickable mock for the owner | This document |
+| **P0** | Clickable mock for the owner. **Done: approved on 2026-12-29** | This document |
 | **P1** | Schema, permissions, feature, crates, contract with routes answering 501 | Co-editing finished |
 | **P2** | Items, labels, people, board, my work (A10 T2) | P1 |
 | **P3** | Screens (A10 T4) in the new area | P1, P0 |
