@@ -203,7 +203,7 @@ test.describe("Sheets: editing together on the real server (T17)", () => {
     }
   });
 
-  test.fixme("undo takes back only my own change; a cell someone else overwrote is kept and said — waiting for T9", async ({ browser }) => {
+  test("undo takes back only my own change; a cell someone else overwrote is kept and said", async ({ browser }) => {
     const owner = await signIn("all");
     const book = await Book.make(owner, "coedit undo", plainSheet());
     const [a, b] = await Promise.all([browserOf(browser, "all"), browserOf(browser, "north")]);
