@@ -133,9 +133,7 @@ async fn run_loop(
                                 reclaims = claim.reclaims,
                                 "sheets refresh skipped: the previous replica died twice"
                             );
-                            if let Err(e) = store::finish(&db, &claim, Finish::Next).await {
-                                tracing::error!(error = %e, "sheets refresh: finish failed");
-                            }
+                            skip_claim(&db, port.as_ref(), &claim).await;
                         }
                         Decision::Run => {
                             let task_claim = claim.clone();
