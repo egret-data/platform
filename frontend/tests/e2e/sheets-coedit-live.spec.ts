@@ -415,6 +415,48 @@ test.describe("Sheets: editing together on the real server (T17)", () => {
     }
   });
 
+  for (const failure of ["offline", "lost answer"] as const) {
+    test(`typed before the screen knows the workbook is shared (${failure}): not dropped, and it lands once`, async ({ browser }) => {
+      const owner = await signIn("all");
+      const book = await Book.make(owner, `coedit early ${failure}`, plainSheet());
+      const [a, b] = await Promise.all([browserOf(browser, "all"), browserOf(browser, "north")]);
+      let release = () => {};
+      const held = new Promise<void>(resolve => (release = resolve));
+      // The stream's first message is what says the workbook is edited together.
+      await a.context.route(/\/stream(\?|$)/, async route => {
+        await held;
+        await route.continue();
+      });
+      const ids: string[] = [];
+      let drop = true;
+      await a.context.route(/\/tabs\/[^/]+\/cells$/, async route => {
+        if (route.request().method() !== "POST") return route.continue();
+        ids.push(route.request().headers()["x-egret-sheet-write"] ?? "");
+        if (!drop) return route.continue();
+        drop = false;
+        if (failure === "lost answer") await route.fetch(); // the server has it
+        return route.abort("internetdisconnected");
+      });
+      try {
+        await Promise.all([openBook(a.page, book), openBook(b.page, book)]);
+        await typeAt(a.page, "A1", "early");
+        await expect.poll(() => ids.length).toBeGreaterThan(0);
+        await expect(saveState(a.page)).not.toHaveText("Saved");
+        release();
+        await expectCell(b.page, "A1", "early", 45_000);
+        await expectCell(a.page, "A1", "early");
+        await expect(saveState(a.page)).toHaveText("Saved", { timeout: 30_000 });
+        expect(ids).toHaveLength(2);
+        expect(ids[1]).toBe(ids[0]);
+      } finally {
+        release();
+        await Promise.all([a.context.close(), b.context.close()]);
+        await owner.trash(book.id);
+        await owner.dispose();
+      }
+    });
+  }
+
   test("reload with unsent work sends it again with the same write id", async ({ browser }) => {
     const owner = await signIn("all");
     const book = await Book.make(owner, "coedit reload", plainSheet());
