@@ -154,7 +154,7 @@ function Rules({
   const deleteRule = usePermDeleteRule({
     mutation: {
       onSuccess: (answer, { id }) => {
-        reportOlderVersions(answer);
+        reportOlderVersions(answer, "rule");
         void queryClient.invalidateQueries({ queryKey: getPermListRulesQueryKey() });
         const name = rulesQ.data?.status === 200 ? rulesQ.data.data.find((r) => r.id === id)?.name : undefined;
         toast.success(name ? `${TERM.rule} ${name} deleted.` : `${TERM.rule} deleted.`);

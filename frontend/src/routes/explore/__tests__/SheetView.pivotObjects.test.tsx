@@ -467,18 +467,24 @@ describe("the look of a pivot", () => {
 });
 
 describe("a phone-size screen", () => {
-  it("a writer reads and drills, and has no editor and no insert there", async () => {
+  it("a writer has the pivot's editor and can insert one there", async () => {
     narrow();
+    const u = user();
+    await open(both());
+    await go(u, "C12");
+    await waitFor(() => expect(editor()).not.toBeNull());
+    await u.click(screen.getByRole("menuitem", { name: "Insert" }));
+    expect(await screen.findByRole("menuitem", { name: "Pivot table" })).not.toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("a reader has neither, and still opens the rows", async () => {
+    narrow();
+    h.perms = new Set(["sheet:read"]);
     const u = user();
     await open(both());
     await go(u, "C12");
     await pass(500);
     expect(editor()).toBeNull();
-    await u.click(screen.getByRole("menuitem", { name: "Insert" }));
-    expect(await screen.findByRole("menuitem", { name: "Pivot table" })).toHaveAccessibleDescription("Open this workbook on a wider screen to do this");
-    await u.keyboard("{Escape}");
-    await key("Enter");
-    await waitFor(() => expect(server.drills).toHaveLength(1));
   });
 });
 

@@ -8,6 +8,7 @@ import { PreviewPane } from "@/components/chart/PreviewPane";
 import { Button } from "@/components/ui/button";
 import { labelBlankDimensions } from "./blank";
 import { withMetricTitles } from "./fields";
+import { inRowOrder } from "./rangeChart";
 import { WAITING_FOR_SAVE_TEXT } from "./useSheetViz";
 
 /** Why the chart cannot draw its answer, if it cannot. Loading is the separate `running` flag. */
@@ -60,7 +61,7 @@ const noDrill = () => {};
  * answer and the status, so resizing a chart object only redraws it.
  */
 export function ChartView({ viz, answer, status, running, metrics, width, height, onRetry, onCancel, emptyHint = "" }: Props) {
-  const params = useMemo(() => (viz?.params ?? {}) as unknown as AnyChartParams, [viz?.params]);
+  const params = useMemo(() => ((viz === undefined ? {} : inRowOrder(viz).params) ?? {}) as unknown as AnyChartParams, [viz]);
   const titledParams = useMemo(() => withMetricTitles(params, answer?.columns ?? [], metrics), [params, answer, metrics]);
   const rows = useMemo(
     () => labelBlankDimensions(params, answer?.columns ?? [], (answer?.rows ?? []) as unknown[][]),

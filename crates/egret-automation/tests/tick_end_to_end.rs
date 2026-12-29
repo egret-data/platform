@@ -22,6 +22,23 @@ use chrono::SubsecRound as _;
 
 // ── fakes ────────────────────────────────────────────────────────────────
 
+/// A run needs an owner who is still a member of the schedule's workspace.
+async fn owners_join_the_workspace(pool: &sqlx::PgPool, schedule: uuid::Uuid) {
+    sqlx::query(
+        "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, scope_id) \
+         SELECT 'user', o.user_id, r.id, 'workspace', s.workspace_id \
+           FROM automation.schedule_owners o \
+           JOIN automation.schedules s ON s.id = o.schedule_id \
+           JOIN roles r ON r.scope = 'workspace' AND r.name = 'ws_viewer' \
+          WHERE o.schedule_id = $1 \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(schedule)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 /// An engine that returns one number, and remembers the identity it was given.
 struct FakeEngine {
     value: Mutex<serde_json::Value>,
@@ -223,6 +240,7 @@ async fn setup(pool: sqlx::PgPool, value: serde_json::Value, fail: bool, webhook
         .execute(&db.pool)
         .await
         .unwrap();
+    owners_join_the_workspace(&db.pool, schedule).await;
     if webhook {
         sqlx::query(
             "INSERT INTO automation.schedule_recipients (schedule_id, kind, config) \
@@ -619,6 +637,7 @@ async fn schedules_due_in_one_tick_run_side_by_side(pool: sqlx::PgPool) {
         .execute(&fx.db.pool)
         .await
         .unwrap();
+        owners_join_the_workspace(&fx.db.pool, copy).await;
     }
 
     assert_eq!(fx.runner.tick_once().await, 4);
@@ -749,6 +768,7 @@ async fn an_alert_with_a_foreign_chart_id_still_fires_and_notifies_by_webhook(po
         .execute(&db.pool)
         .await
         .unwrap();
+    owners_join_the_workspace(&db.pool, schedule).await;
 
     let (webhook_addr, received) = fake_webhook_receiver().await;
     let webhook_host = "survives-foreign-chart.test";

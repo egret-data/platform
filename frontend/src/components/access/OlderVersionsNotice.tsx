@@ -16,6 +16,21 @@ export function hasOlderVersions(older: OlderVersions | null | undefined): older
   return !!older && (!older.checked || older.total > 0 || older.columns.length > 0);
 }
 
+/**
+ * What removing a column's classification would open to older versions, as the
+ * warehouse's resource-tags list says it. `checked: false` is the server saying
+ * it could not tell; that list always sends the key, so nothing else is "not known".
+ */
+export function olderOfAssignment(a?: {
+  checked?: boolean;
+  older_version?: OlderVersionColumn | null;
+}): OlderVersions | undefined {
+  const columns = a?.older_version ? [a.older_version] : [];
+  const checked = a?.checked !== false;
+  if (checked && columns.length === 0) return undefined;
+  return { checked, total: columns.length, columns };
+}
+
 const opensToday = (c: OlderVersionColumn) => c.reason === "restricted" && c.same_column_now;
 
 function ColumnLine({ column: c }: { column: OlderVersionColumn }) {

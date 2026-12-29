@@ -349,6 +349,85 @@ async fn an_egret_sql_flow_starts_and_runs_against_the_port() {
     );
 }
 
+/// The creator is disabled, or removed from the workspace, after the start:
+/// the run fails and the engine is never asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_disabled_or_removed_creator_runs_no_sql() {
+    served_none();
+    let _serial = SERIAL.lock().await;
+    let Some(db) = common::db().await else { return };
+    for change in [
+        "UPDATE users SET status = 'disabled' WHERE id = $1",
+        "DELETE FROM access_grants WHERE principal_type = 'user' AND principal_id = $1",
+    ] {
+        let (ws, user) = common::seed_workspace(&db).await;
+        common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+        let database = register_database(&db, ws, user).await;
+        let flow = common::seed_flow(
+            &db,
+            ws,
+            user,
+            &sql_flow(&fresh_ns(), &database.to_string()),
+            "draft",
+        )
+        .await;
+        let app = common::app(&db).await;
+        let started = common::post_no_body(
+            &app,
+            &format!("/api/ws/{ws}/workflows/flows/{flow}/executions"),
+            user,
+        )
+        .await;
+        assert_eq!(started.status(), 201);
+        let ex: Uuid = common::json(started).await["id"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let done = sqlx::query(change)
+            .bind(user.0)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(done.rows_affected(), 1, "{change}");
+
+        let stub = Arc::new(Stub::default());
+        let (h, _) = egret_workflow::runtime::handlers_for(
+            &egret_config::Config::default().workflow,
+            db.pool.clone(),
+            Arc::new(NoSecrets),
+            stub.clone(),
+        )
+        .await
+        .unwrap();
+        for _ in 0..64 {
+            let n = egret_workflow::worker::tick(&db.pool, 16, &h)
+                .await
+                .expect("no worker error");
+            if n == 0 {
+                break;
+            }
+        }
+
+        assert!(stub.calls.lock().unwrap().is_empty(), "{change}");
+        let (state, message): (String, Option<String>) = sqlx::query_as(
+            "SELECT state, message FROM workflow.task_runs \
+              WHERE execution_id = $1 AND task_id = 'q'",
+        )
+        .bind(ex)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(state, "FAILED", "{change}: {message:?}");
+        assert!(
+            message
+                .as_deref()
+                .is_some_and(|m| m.contains("disabled or is no longer a member")),
+            "{change}: {message:?}"
+        );
+    }
+}
+
 /// A second member of `ws` with the flow permissions: the editor of final
 /// review I1, who is not the flow's creator.
 async fn editor(db: &Db, ws: Uuid) -> UserId {
@@ -518,6 +597,7 @@ async fn a_subflow_child_with_egret_sql_needs_the_same_creator() {
     let _serial = SERIAL.lock().await;
     let Some(db) = common::db().await else { return };
     let (ws, creator) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, creator, &["workflow:read", "workflow:manage"]).await;
     let other = editor(&db, ws).await;
     let database = register_database(&db, ws, creator).await;
     let refs = real_refs(&db);
@@ -620,6 +700,7 @@ async fn a_statement_the_engine_will_not_run_ends_the_flow_and_egrets_outage_doe
     ];
     for (fails, sentence) in cases {
         let (ws, user) = common::seed_workspace(&db).await;
+        common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
         let database = register_database(&db, ws, user).await;
         let ns = fresh_ns();
         let source = format!(

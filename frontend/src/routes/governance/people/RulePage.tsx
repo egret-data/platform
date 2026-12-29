@@ -124,7 +124,7 @@ function DeleteRuleDialog({ rule, open, onOpenChange, tags }: DeleteRuleProps & 
           { id: rule.id },
           {
             onSuccess: (answer) => {
-              reportOlderVersions(answer);
+              reportOlderVersions(answer, "rule");
               // The cached list drops the rule before the page it returns to
               // mounts, so that page never shows it while the list refetches;
               // replace, so Back does not lead to the deleted rule's page.

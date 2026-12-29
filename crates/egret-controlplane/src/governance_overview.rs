@@ -31,9 +31,11 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use egret_auth::principal::Auth;
 use egret_core::http::ErrorBody;
+use egret_perm::{Rule, RuleKind, Selector};
 use egret_perm_compile::follow::{CatalogRows, PermRow};
 use egret_perm_compile::older_versions::{
-    in_kept_snapshots_via, unclassified_older_names_via, unrestricted_older_names_via,
+    expression_columns_via, in_kept_snapshots_via, unclassified_older_names_via,
+    unrestricted_older_names_via, ExpressionCheckStatus, OlderVersionReason,
 };
 use egret_perm_compile::table_columns::{
     missing_columns_via, table_states_ns_via, table_states_via, NsTableKey, TableKey, TableState,
@@ -344,6 +346,18 @@ pub const SOURCES: &[Source] = &[
         what: "columns named by grants and rules",
         requires: POLICY,
         run: |c| Box::pin(older_names_without_permission(c)),
+    },
+    Source {
+        kind: "older_versions_expression_misread",
+        what: "rule expressions on older versions",
+        requires: POLICY,
+        run: |c| Box::pin(older_versions_expression_misread(c)),
+    },
+    Source {
+        kind: "older_versions_expression_not_checked",
+        what: "rule expressions on older versions",
+        requires: POLICY,
+        run: |c| Box::pin(older_versions_expression_not_checked(c)),
     },
     Source {
         kind: "permissions_on_missing_tables",
@@ -1788,6 +1802,132 @@ async fn older_names_without_permission(
         ("mask or deny grant", "masks or deny grants"),
         sample,
         Ref::Data,
+    ))
+}
+
+fn rule_expression_label(rule: &Rule) -> Option<&'static str> {
+    match &rule.kind {
+        RuleKind::RowFilter { .. } => Some("row filter"),
+        RuleKind::Mask {
+            value_expr: Some(_),
+            ..
+        } => Some("custom mask"),
+        RuleKind::Mask { .. } => None,
+    }
+}
+
+fn kept_have(n: i64) -> String {
+    if n == 1 {
+        "1 kept snapshot has".to_string()
+    } else {
+        format!("{n} kept snapshots have")
+    }
+}
+
+/// Row filters and custom masks whose expression names a field that a kept
+/// version of the table gives to another field. No row data is read: the
+/// sample names the rule, table, expression name and snapshot count only.
+async fn older_versions_expression_misread(
+    c: &mut PgConnection,
+) -> Result<Option<Finding>, SourceError> {
+    let rules = egret_perm::list_rules_via(c).await?;
+    let mut sample = Vec::new();
+    let mut count = 0usize;
+    for rule in rules {
+        let Some(kind) = rule_expression_label(&rule) else {
+            continue;
+        };
+        let check = expression_columns_via(c, &rule).await?;
+        for col in check.columns {
+            if col.reason != OlderVersionReason::NamedInExpression {
+                continue;
+            }
+            count += 1;
+            sample.push(Sample {
+                label: format!(
+                    "{}.{}.{}.{}",
+                    col.catalog, col.schema, col.table, col.column
+                ),
+                detail: Some(format!(
+                    "{kind} {}: {} another field under this name",
+                    rule.name,
+                    kept_have(col.snapshots)
+                )),
+                r#ref: Some(Ref::Rule { id: rule.id }),
+            });
+        }
+    }
+    sample.sort_by(|a, b| (&a.label, &a.detail).cmp(&(&b.label, &b.detail)));
+    let sentence = if count == 1 {
+        "1 row filter or custom mask reads a name that a kept version of its table gives to \
+         another field. Give the field a name no kept version has, or expire the older versions."
+            .to_string()
+    } else {
+        format!(
+            "{count} row filters or custom masks read names that kept versions of their tables \
+             give to other fields. Give each field a name no kept version has, or expire the older \
+             versions."
+        )
+    };
+    Ok(finding(
+        "older_versions_expression_misread",
+        Severity::Warning,
+        count,
+        sentence,
+        sample,
+        Some(Ref::Data),
+    ))
+}
+
+/// Rules whose older versions could not be checked: their catalog is not held
+/// by egret, or a read failed. Never silent.
+async fn older_versions_expression_not_checked(
+    c: &mut PgConnection,
+) -> Result<Option<Finding>, SourceError> {
+    let rules = egret_perm::list_rules_via(c).await?;
+    let mut sample = Vec::new();
+    let mut count = 0usize;
+    for rule in rules {
+        let Some(kind) = rule_expression_label(&rule) else {
+            continue;
+        };
+        let check = expression_columns_via(c, &rule).await?;
+        if check.status == ExpressionCheckStatus::Checked {
+            continue;
+        }
+        count += 1;
+        let why = match check.status {
+            ExpressionCheckStatus::CatalogNotHeld => match &rule.selector {
+                Selector::Tag { .. } => "a catalog the tag reaches is not held by egret",
+                Selector::Path(_) => "egret does not hold the catalog it names",
+            },
+            ExpressionCheckStatus::ReadFailed => "a read of its history failed",
+            ExpressionCheckStatus::Checked => unreachable!(),
+        };
+        sample.push(Sample {
+            label: rule.name.clone(),
+            detail: Some(format!("{kind} {}: not checked — {why}", rule.name)),
+            r#ref: Some(Ref::Rule { id: rule.id }),
+        });
+    }
+    sample.sort_by(|a, b| (&a.label, &a.detail).cmp(&(&b.label, &b.detail)));
+    let sentence = if count == 1 {
+        "1 row filter or custom mask is not checked for older versions: egret does not hold the \
+         catalog it names, or could not read its history."
+            .to_string()
+    } else {
+        format!(
+            "{count} row filters or custom masks are not checked for older versions: egret does \
+             not hold a catalog they name, or could not read its history."
+        )
+    };
+    Ok(finding(
+        "older_versions_expression_not_checked",
+        Severity::Warning,
+        count,
+        sentence,
+        sample,
+        Some(Ref::Data),
     ))
 }
 

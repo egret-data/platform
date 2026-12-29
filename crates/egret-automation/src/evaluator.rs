@@ -168,9 +168,9 @@ impl QueryRunner for EngineRunner {
 /// username too. Either way the identity is the owner's — there is no branch here
 /// that yields a service identity, which is the point.
 ///
-/// Impersonation needs nothing from the owner, so nothing in it fails for an owner
-/// who has been disabled or removed from the workspace. That is checked here
-/// ([`ensure_owner_is_member`]).
+/// Nothing on the way to the engine needs a sign-in from the owner, so an owner who
+/// has been disabled or removed from the workspace is refused here
+/// ([`ensure_owner_may_run`]), on every kind of connection.
 ///
 /// `workspace_id` is the caller's own schedule/render workspace, and it is
 /// the ONLY thing standing between this function and the `database_id`
@@ -201,9 +201,7 @@ pub async fn owner_identity(
         .get_in_workspace(workspace_id, database_id)
         .await
         .map_err(|e| EvalError::Query(e.to_string()))?;
-    if egret_query::impersonates(&database) {
-        ensure_owner_is_member(db, workspace_id, owner).await?;
-    }
+    ensure_owner_may_run(db, workspace_id, owner).await?;
     let refused = |e: DelegationError| {
         EvalError::OwnerCredentials(match e {
             DelegationError::Token(e) => e.to_string(),
@@ -214,11 +212,14 @@ pub async fn owner_identity(
         .await
         .map_err(refused)?;
     let (username, bearer_token) = match identity {
+        // What SQL Lab and BI send on such a connection.
         Delegation::NotDelegated => (
             users
-                .ensure_username(UserId(owner))
+                .find_by_id(UserId(owner))
                 .await
-                .map_err(|e| EvalError::OwnerCredentials(e.to_string()))?,
+                .map_err(|e| EvalError::OwnerCredentials(e.to_string()))?
+                .ok_or(EvalError::NoOwner)?
+                .email,
             None,
         ),
         Delegation::Impersonate { username } => (username, None),
@@ -233,16 +234,20 @@ pub async fn owner_identity(
     })
 }
 
-/// Refuse an owner who is disabled or deleted, or who holds no role in the workspace.
-pub(crate) async fn ensure_owner_is_member(
+/// Refuse an owner who is disabled or deleted, or who holds no role in the workspace (a
+/// platform admin needs none). The schedule has nobody to run as until the owner is back
+/// or changed, and the run log says so in those words.
+pub(crate) async fn ensure_owner_may_run(
     db: &Db,
     workspace_id: Uuid,
     owner: Uuid,
 ) -> Result<(), EvalError> {
-    egret_workspace::context::for_user(db, workspace_id, owner)
-        .await
-        .map(|_| ())
-        .map_err(|e| EvalError::OwnerCredentials(e.to_string()))
+    use egret_workspace::context::ContextError;
+    match egret_workspace::context::for_user(db, workspace_id, owner).await {
+        Ok(_) => Ok(()),
+        Err(ContextError::Inactive | ContextError::NotMember) => Err(EvalError::NoOwner),
+        Err(e @ ContextError::Lookup(_)) => Err(EvalError::OwnerCredentials(e.to_string())),
+    }
 }
 
 /// What a completed evaluation decided.
@@ -577,6 +582,16 @@ mod tests {
         .fetch_one(&db.pool)
         .await
         .unwrap();
+        egret_workspace::members::MemberRepo::new(db.clone())
+            .add(
+                egret_core::WorkspaceId(ws),
+                "user",
+                owner,
+                "ws_viewer",
+                UserId(other),
+            )
+            .await
+            .unwrap();
         (owner, other, ws, database)
     }
 
@@ -647,7 +662,7 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../../migrations")]
-    async fn a_non_delegated_engine_still_runs_under_the_owners_name(pool: sqlx::PgPool) {
+    async fn a_non_delegated_engine_is_given_the_owners_email_as_sql_lab_does(pool: sqlx::PgPool) {
         // No token to mint, but the identity must still be the owner's rather
         // than a shared connection user.
         let db = egret_metastore::Db { pool };
@@ -665,7 +680,12 @@ mod tests {
             minter.minted_for.lock().unwrap().is_empty(),
             "a non-delegated engine must not mint"
         );
-        assert!(identity.session_user.is_some());
+        let email: String = sqlx::query_scalar("SELECT email::text FROM users WHERE id = $1")
+            .bind(owner)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(identity.session_user, Some(email));
         assert_eq!(identity.bearer_token, None);
     }
 
@@ -673,20 +693,10 @@ mod tests {
 
     /// An impersonating connection whose workspace `owner` belongs to.
     async fn seed_impersonating(db: &egret_metastore::Db) -> (Uuid, Uuid, Uuid) {
-        let (owner, other, ws, database) = seed_db_and_users(db, true).await;
+        let (owner, _other, ws, database) = seed_db_and_users(db, true).await;
         sqlx::query("UPDATE query.databases SET options = '{\"impersonate\": true}' WHERE id = $1")
             .bind(database)
             .execute(&db.pool)
-            .await
-            .unwrap();
-        egret_workspace::members::MemberRepo::new(db.clone())
-            .add(
-                egret_core::WorkspaceId(ws),
-                "user",
-                owner,
-                "ws_viewer",
-                UserId(other),
-            )
             .await
             .unwrap();
         (owner, ws, database)
@@ -737,10 +747,7 @@ mod tests {
             .unwrap();
 
         let (identity, _) = impersonating_identity(&db, owner, ws, database).await;
-        assert!(
-            matches!(identity, Err(EvalError::OwnerCredentials(_))),
-            "{identity:?}"
-        );
+        assert!(matches!(identity, Err(EvalError::NoOwner)), "{identity:?}");
     }
 
     #[sqlx::test(migrations = "../../migrations")]
@@ -756,10 +763,63 @@ mod tests {
         .unwrap();
 
         let (identity, _) = impersonating_identity(&db, owner, ws, database).await;
-        assert!(
-            matches!(identity, Err(EvalError::OwnerCredentials(_))),
-            "{identity:?}"
-        );
+        assert!(matches!(identity, Err(EvalError::NoOwner)), "{identity:?}");
+    }
+
+    // ── who may still run at all ────────────────────────────────────────────
+
+    /// Make `owner` what `change` says, then ask for an identity on a connection of each kind.
+    async fn refused_on_every_kind_of_connection(pool: sqlx::PgPool, change: &'static str) {
+        let db = egret_metastore::Db { pool };
+        for (delegated, options) in [
+            (false, "{}"),
+            (false, "{\"impersonate\": true}"),
+            (true, "{}"),
+            (true, "{\"impersonate\": true}"),
+        ] {
+            let (owner, _other, ws, database) = seed_db_and_users(&db, delegated).await;
+            sqlx::query("UPDATE query.databases SET options = $2::jsonb WHERE id = $1")
+                .bind(database)
+                .bind(options)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            sqlx::query(change)
+                .bind(owner)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            let (databases, users) = repos(&db);
+            let minter = SpyMinter {
+                minted_for: Mutex::new(vec![]),
+                refuse: false,
+            };
+            let identity =
+                owner_identity(&db, owner, ws, database, &databases, &users, &minter).await;
+            assert!(
+                matches!(identity, Err(EvalError::NoOwner)),
+                "delegated={delegated} options={options}: {identity:?}"
+            );
+            assert!(minter.minted_for.lock().unwrap().is_empty());
+        }
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn a_disabled_owner_runs_nothing(pool: sqlx::PgPool) {
+        refused_on_every_kind_of_connection(
+            pool,
+            "UPDATE users SET status = 'disabled' WHERE id = $1",
+        )
+        .await;
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn an_owner_removed_from_the_workspace_runs_nothing(pool: sqlx::PgPool) {
+        refused_on_every_kind_of_connection(
+            pool,
+            "DELETE FROM access_grants WHERE principal_id = $1 AND scope_type = 'workspace'",
+        )
+        .await;
     }
 
     // ── the database_id sibling: F1 (round 4) — the run-time half ───────────

@@ -339,13 +339,23 @@ impl AutomationRunner {
         // satisfy that branch's requirements. An unrecognised type is now its
         // own error rather than silently taking the alert path, so a future
         // fourth type fails loudly here instead of repeating this bug.
+        // An owner who is disabled or out of the workspace runs nothing, whatever the type and
+        // the connection: refused before any query, render or delivery. `owner_identity` refuses
+        // the same owner, but an image report reads through the render routes, where a refused
+        // card is only an error on the page that would still be sent.
+        if matches!(
+            s.r#type.as_str(),
+            "report" | "alert" | "dataapi_alert" | "dbt_alert"
+        ) {
+            let owner = self.resolve_owner(s.id).await?;
+            crate::evaluator::ensure_owner_may_run(&self.db, s.workspace_id, owner).await?;
+        }
         // KI-389: a Blocked dataset stops what a schedule reads through its charts and dashboards,
         // before any query, render or delivery. `dataapi_alert` / `dbt_alert` read no dataset.
         // KI-394 (S4): a chart, dashboard or dataset in the trash stops it the same way.
         if matches!(s.r#type.as_str(), "report" | "alert") {
             self.ensure_targets_not_trashed(s).await?;
             self.ensure_dataset_not_blocked(s).await?;
-            self.ensure_owner_may_impersonate(s).await?;
         }
         match s.r#type.as_str() {
             "report" => {
@@ -707,65 +717,6 @@ impl AutomationRunner {
             Ok(Some(_)) => Err(EvalError::DatasetBlocked),
             Err(e) => Err(EvalError::Query(e)),
         }
-    }
-
-    /// A run on an impersonating connection needs nothing from its owner, so an owner who is
-    /// disabled or out of the workspace is refused here, before any query, render or delivery.
-    /// `owner_identity` refuses the same owner, but an image report reads through the render
-    /// routes, where a refused card is only an error on the page that would still be sent.
-    async fn ensure_owner_may_impersonate(&self, s: &Schedule) -> Result<(), EvalError> {
-        let mut objects: Vec<(&str, uuid::Uuid)> = Vec::new();
-        objects.extend(s.chart_id.map(|id| ("chart", id)));
-        objects.extend(s.dashboard_id.map(|id| ("dashboard", id)));
-        let stored = self
-            .schedules
-            .targets_for(s.id)
-            .await
-            .map_err(|e| EvalError::Query(e.to_string()))?;
-        objects.extend(stored.iter().map(|t| {
-            (
-                if t.kind == "chart" {
-                    "chart"
-                } else {
-                    "dashboard"
-                },
-                t.object_id,
-            )
-        }));
-        if objects.is_empty() {
-            return Ok(());
-        }
-        let datasets = crate::blocked::datasets_behind(
-            &self.charts,
-            &self.dashboards,
-            s.workspace_id,
-            &objects,
-        )
-        .await
-        .map_err(EvalError::Query)?;
-        for dataset_id in datasets {
-            let Some(dataset) = self
-                .datasets
-                .get(dataset_id)
-                .await
-                .map_err(|e| EvalError::Query(e.to_string()))?
-                // A dataset of another workspace is refused by the read itself.
-                .filter(|d| d.workspace_id == s.workspace_id)
-            else {
-                continue;
-            };
-            let database = self
-                .databases
-                .get_in_workspace(s.workspace_id, dataset.database_id)
-                .await
-                .map_err(|e| EvalError::Query(e.to_string()))?;
-            if egret_query::impersonates(&database) {
-                let owner = self.resolve_owner(s.id).await?;
-                return crate::evaluator::ensure_owner_is_member(&self.db, s.workspace_id, owner)
-                    .await;
-            }
-        }
-        Ok(())
     }
 
     /// KI-394 (S4): the schedule's chart, dashboard or the dataset behind them must not be in the
@@ -2082,6 +2033,23 @@ mod tests {
         }
     }
 
+    /// A run needs an owner who is still a member of the schedule's workspace.
+    async fn owners_join_the_workspace(pool: &sqlx::PgPool, schedule: uuid::Uuid) {
+        sqlx::query(
+            "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, scope_id) \
+             SELECT 'user', o.user_id, r.id, 'workspace', s.workspace_id \
+               FROM automation.schedule_owners o \
+               JOIN automation.schedules s ON s.id = o.schedule_id \
+               JOIN roles r ON r.scope = 'workspace' AND r.name = 'ws_viewer' \
+              WHERE o.schedule_id = $1 \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(schedule)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
     async fn mk_user(db: &Db, tag: &str) -> Uuid {
         sqlx::query_scalar("INSERT INTO users (email, provider) VALUES ($1,'local') RETURNING id")
             .bind(format!("{tag}_{}@t.local", Uuid::new_v4().simple()))
@@ -2235,6 +2203,7 @@ mod tests {
             .execute(&db.pool)
             .await
             .unwrap();
+        owners_join_the_workspace(&db.pool, id).await;
         ScheduleRepo::new(
             db.clone(),
             egret_secrets::SecretStore::new(db.clone(), None),
@@ -2433,6 +2402,7 @@ mod tests {
             .execute(&db.pool)
             .await
             .unwrap();
+        owners_join_the_workspace(&db.pool, schedule_id).await;
         sqlx::query(
             "INSERT INTO automation.schedule_recipients (schedule_id, kind, config) \
              VALUES ($1,'email',$2)",

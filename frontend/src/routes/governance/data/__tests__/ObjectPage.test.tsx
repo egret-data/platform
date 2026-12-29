@@ -13,7 +13,7 @@ import { scopeToDataLink } from "@/routes/governance/openInData";
 import { browseItems, browseNotListed, catalog, serveData, type FakeData } from "./fakeDataServer";
 import { handwrittenAnswer } from "./handwrittenFixture";
 
-const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
 
 const ICE = {
@@ -206,6 +206,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   toast.success.mockClear();
   toast.error.mockClear();
+  toast.warning.mockClear();
 });
 
 /** Answers `/me/workspaces` on top of the fake Data server, which does not serve it. */
@@ -217,6 +218,11 @@ function serveMyWorkspaces(list: unknown[]) {
       : inner(input, init),
   );
 }
+
+/** A delete's answer that leaves a copy on an older name. */
+const LEFT = { older_names: [{ column: "salary", outcome: "kept", id: "left" }] };
+/** What the older-names part of the last message was told was written. */
+const saidKind = (warning: ReturnType<typeof vi.fn>) => warning.mock.lastCall?.[1].description.props.children[1].props.kind;
 
 describe("ObjectHeader – Open in Sheets", () => {
   it("links a table to the Sheets list of a workspace the catalog is in and the viewer may write in", async () => {
@@ -1009,7 +1015,7 @@ describe("PermissionsTab", () => {
   });
 
   it("deletes an explicit grant after confirmation, then refetches the tab and confirms", async () => {
-    const { permCalls } = serveData(fixture({ grants: [ok([ON_TABLE]), ok([])] }));
+    const { permCalls } = serveData(fixture({ grants: [ok([ON_TABLE]), ok([])], grantWrite: ok(LEFT) }));
     const user = userEvent.setup();
     renderPage("/governance/data/ice/sales/orders?tab=permissions", EDITOR);
     await user.click(await within(panel()).findByRole("button", { name: "Delete user alice can read and write ice.sales.orders" }));
@@ -1021,6 +1027,7 @@ describe("PermissionsTab", () => {
     expect(await within(panel()).findByText("No egret grant reaches this table")).toBeInTheDocument();
     expect(permCalls.map((c) => c.call)).toEqual(["GET /perm/grants", "DELETE /perm/grants/g-table", "GET /perm/grants"]);
     expect(toast.success).toHaveBeenCalledWith("Grant deleted.");
+    await waitFor(() => expect(saidKind(toast.warning)).toBe("grant"));
   });
   it("links each grant to its page and labels Edit and Delete in words (KI-131)", async () => {
     serveData(fixture({ grants: ok([ON_TABLE]) }));
@@ -1407,7 +1414,7 @@ describe("MasksFiltersTab", () => {
   });
 
   it("deletes a rule after confirmation, then refetches the tab and confirms", async () => {
-    const { permCalls } = serveData(fixture({ rules: [ok([R.tableFilter]), ok([])] }));
+    const { permCalls } = serveData(fixture({ rules: [ok([R.tableFilter]), ok([])], ruleWrite: ok(LEFT) }));
     const user = userEvent.setup();
     renderPage("/governance/data/ice/sales/orders?tab=masks", EDITOR);
     await user.click(await within(panel()).findByRole("button", { name: "Delete us_only" }));
@@ -1426,6 +1433,7 @@ describe("MasksFiltersTab", () => {
       "GET /perm/rules",
     ]);
     expect(toast.success).toHaveBeenCalledWith("Rule us_only deleted.");
+    await waitFor(() => expect(saidKind(toast.warning)).toBe("rule"));
   });
 
   it("lists the older versions that lose the mask before it is deleted", async () => {

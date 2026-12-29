@@ -410,7 +410,7 @@ async fn kept_older_names(
         return Ok(vec![OlderName::new(column, OlderNameOutcome::Unknown)]);
     };
     let mut out = Vec::new();
-    for (older, _) in names {
+    for (older, in_use) in names {
         let there: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM catalog_tag_assignments \
               WHERE tag_id = $1 AND warehouse_id = $2 AND schema_name = $3 \
@@ -425,7 +425,10 @@ async fn kept_older_names(
         .await
         .map_err(egret_perm::CompileError::from_db)?;
         if there {
-            out.push(OlderName::new(older, OlderNameOutcome::Kept));
+            out.push(OlderName {
+                column_in_use: in_use,
+                ..OlderName::new(older, OlderNameOutcome::Kept)
+            });
         }
     }
     Ok(out)
@@ -856,7 +859,8 @@ pub struct UnassignResourceTagResponse {
     /// name: time travel to them is no longer protected by the classification.
     pub older_versions: OlderVersions,
     /// The names older versions of the table have for the column that still
-    /// carry this classification (`kept`), or `unknown`. Absent when none.
+    /// carry this classification (`kept`, with `column_in_use` when a column has
+    /// the name today), or `unknown`. Absent when none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub older_names: Vec<OlderName>,
 }

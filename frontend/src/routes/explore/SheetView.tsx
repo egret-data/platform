@@ -120,14 +120,13 @@ import { chartFrame } from "@/components/sheets/objects/chart/chartKeys";
 import type { ChartObjectDoc } from "@/components/sheets/objects/chart/chartOps";
 import type { ChartSelect } from "@/components/sheets/objects/chart/useChartHost";
 import { chartAnchor, chartFrom, insertChartObject, withChartSheet } from "@/components/sheets/objects/chart/insertChart";
+import { rangeStartParams } from "@/components/sheets/viz/rangeChart";
 import { BackToSheetDialog } from "@/components/sheets/objects/chart/BackToSheetDialog";
 import { RANGE_REST_MS, refreshRangeCharts } from "@/components/sheets/objects/chart/RangeCharts";
 import { ChartSheetPane } from "@/components/sheets/objects/chart/ChartSheetPane";
 import { backPlaces, homeOf, moveBack, moveToOwnSheet, ownSheetChart } from "@/components/sheets/objects/chart/ownSheet";
 import { chartSourceTabs, resolveChartSource } from "@/components/sheets/viz/chartSource";
 import { useInsertPivot } from "@/components/sheets/objects/pivot/useInsertPivot";
-import { NARROW_WHY } from "@/components/sheets/extract/extractActions";
-import { useViewOnly } from "@/components/sheets/shell/useViewOnly";
 import { withPivotSheet } from "@/components/sheets/objects/pivot/insertPivot";
 import { insertTableChoice } from "@/components/sheets/objects/insertChoice";
 import type { EnterRequest } from "@/components/sheets/objects/useEnterTable";
@@ -137,6 +136,8 @@ import { useWorkbookEditor, type SaveStatus } from "@/components/sheets/doc/useW
 import { forgetWorkbook } from "@/components/sheets/collab/forgetWorkbook";
 import { useActiveTab } from "@/components/sheets/collab/useActiveTab";
 import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
+import { PresenceAvatars } from "@/components/sheets/coedit/PresenceAvatars";
+import { usePresenceRoster, usePresenceSender, usePresenceStore, type PresenceEntry } from "@/components/sheets/coedit/presenceStore";
 import { createCommentsClient, useComments } from "@/components/sheets/collab/comments/useComments";
 import { THREAD_GONE_TEXT, useLinkedThread } from "@/components/sheets/collab/comments/linkedThread";
 import { commentMarks, NO_MARKS } from "@/components/sheets/collab/comments/commentMarkers";
@@ -438,6 +439,9 @@ function Workbench({
   const [tabNotice, setTabNotice] = useState<string | null>(null);
   // The live view (spec §6): the stream only says that something moved; this reader re-reads through its own routes.
   const [clientId] = useState(newClientId);
+  // Presence of the other browser tabs: off until `useWorkbookLive` hears `EditState.mode = coedit`.
+  const presenceStore = usePresenceStore(clientId, me?.user_id ?? null);
+  const [editingNow, setEditingNow] = useState(false);
   const sheetSource = useRef<SheetCellSource | null>(null);
   const onSource = useCallback((source: SheetCellSource | null) => {
     sheetSource.current = source;
@@ -445,6 +449,7 @@ function Workbench({
   const cellDraft = useRef(false);
   const onEditing = useCallback((editing: boolean) => {
     cellDraft.current = editing;
+    setEditingNow(prev => (prev === editing ? prev : editing));
   }, []);
   const reloadAllRef = useRef(() => {});
   const editorStatusRef = useRef<SaveStatus>("saved");
@@ -636,7 +641,35 @@ function Workbench({
     clearTimeout(newsTimer.current);
     newsTimer.current = setTimeout(() => refreshRangeCharts(queryClient, ws, id, valueRef.current.doc), RANGE_REST_MS);
   }, [queryClient, ws, id]);
-  const live = useWorkbookLive(ws, id, clientId, { onNews, getShown, onCells: onCellsLive, onReopen: onReopenLive, onUnauthorized, onComments: onCommentsLive });
+  const live = useWorkbookLive(ws, id, clientId, {
+    onNews,
+    getShown,
+    onCells: onCellsLive,
+    onReopen: onReopenLive,
+    onUnauthorized,
+    onComments: onCommentsLive,
+    onPresenceMode: coedit => presenceStore.setEnabled(coedit),
+    onPresence: event => presenceStore.apply(event),
+  });
+  // Edited together (`EditState.mode` is coedit): only then do presence ui, cursors and sending exist.
+  const coedit = live.state?.mode === "coedit";
+  const presenceRoster = usePresenceRoster(coedit ? presenceStore : null);
+  const sendPresence = usePresenceSender(ws, id, clientId, coedit);
+  useEffect(() => {
+    if (!coedit) return;
+    sendPresence({ tab: activeKey, sel: sheetTab ? sheetRange : null, editing: sheetTab && editingNow });
+  }, [coedit, sendPresence, activeKey, sheetTab, sheetRange, editingNow]);
+  const presenceDots = useMemo(() => {
+    if (!coedit) return undefined;
+    const dots = new Map<string, { names: string[]; color: number }>();
+    for (const person of presenceRoster) {
+      if (person.tab === null) continue;
+      const at = dots.get(person.tab);
+      if (at === undefined) dots.set(person.tab, { names: [person.name], color: person.color });
+      else at.names.push(person.name);
+    }
+    return dots;
+  }, [coedit, presenceRoster]);
   const rowStore = useRowStore();
   const commentsClient = useMemo(() => (ws === "" || id === "" ? null : createCommentsClient(ws, id)), [ws, id]);
   // Read defensively: a proxy or an older server can answer the edit state with a body of another shape.
@@ -1019,6 +1052,30 @@ function Workbench({
     },
     [dataKey, giveFocusToGrid, jumpToTab, landOn, hostTab?.name],
   );
+  /** Clicking a person in the presence list goes to their sheet and their cell (or object). */
+  const goToPresence = useCallback(
+    (entry: PresenceEntry) => {
+      if (entry.tab === null) return;
+      const key = entry.tab;
+      const target = (value.doc.tabs ?? []).find(t => t.key === key);
+      if (target === undefined) return;
+      if (entry.object !== null) {
+        const object = target.objects?.find(o => o.id === entry.object);
+        if (object !== undefined) {
+          const { r, c } = object.anchor;
+          setPendingJump(p => ({ key, seq: (p?.seq ?? 0) + 1, r0: r, c0: c, r1: r, c1: c, object: object.id, reveal: footprintOf(object) ?? undefined }));
+          look(key);
+          return;
+        }
+      }
+      if (entry.sel !== null) {
+        const { r0, c0, r1, c1 } = entry.sel;
+        setPendingJump(p => ({ key, seq: (p?.seq ?? 0) + 1, r0, c0, r1, c1 }));
+      }
+      look(key);
+    },
+    [look, value.doc],
+  );
   const lastEdge = useRef<{ col: number; row: number; dir: EdgeDir } | null>(null);
   const onEdgeKey = useCallback(
     (col: number, row: number, dir: EdgeDir) => {
@@ -1294,8 +1351,7 @@ function Workbench({
   };
   // Pivots on sheets (G4 T10). The editor comes and goes with the selection; closed by the person, it stays closed until another pivot is
   // selected, and another panel that is open is left alone.
-  const viewOnly = useViewOnly();
-  const editorsShut = viewOnly || !writable;
+  const editorsShut = !writable;
   const pivotId = sheetGrid?.pivot?.id ?? null;
   const chartId = ownChart?.id ?? (pivotId === null && sheetGrid?.object?.type === "chart" ? sheetGrid.object.id : null);
   const editedId = pivotId ?? chartId;
@@ -1353,17 +1409,19 @@ function Workbench({
   const placeChart = async () => {
     if (chartChoice.source === null) return;
     const { source: from, beside } = chartChoice;
+    // A range starts with its X and Y picked, in the same step as the chart, so one Undo takes both.
+    const start = rangeStartParams(from, (r, c) => sheetSource.current?.peek(r, c));
     if (filled !== null) {
-      const made = withChartSheet(editor.docNow(), from);
+      const made = withChartSheet(editor.docNow(), from, start);
       objectMade.current = made.chart.id;
       setChartMade(m => ({ id: made.chart.id, seq: (m?.seq ?? 0) + 1 }));
-      edit(c => ({ ...c, doc: withChartSheet(c.doc, from).doc }), { now: true });
+      edit(c => ({ ...c, doc: withChartSheet(c.doc, from, start).doc }), { now: true });
       return;
     }
     setTabNotice(null);
     const cells = sheetSource.current;
     const at = chartAnchor(beside, { rows: cells?.rowCount() ?? 1000, cols: cells?.colCount() ?? 26 });
-    const reply = await insertChart(activeKey, JSON.stringify([activeKey, from, at]), doc => insertChartObject(doc, activeKey, from, at));
+    const reply = await insertChart(activeKey, JSON.stringify([activeKey, from, at]), doc => insertChartObject(doc, activeKey, from, at, start));
     if ("refusal" in reply) return setTabNotice(reply.refusal);
     objectMade.current = reply.id;
     setChartMade(m => ({ id: reply.id, seq: (m?.seq ?? 0) + 1 }));
@@ -1452,7 +1510,7 @@ function Workbench({
   const tabLimitWhy = tabsNow.length >= maxTabs ? `This workbook already has the most tabs allowed (${maxTabs}).` : null;
   const filling = filled ?? ownChart;
   const pivotPlaces = { sheet: tabLimitWhy, cell: filling === null ? null : `“${filling.name}” fills this sheet.` };
-  const noPivotWhy = viewOnly && canWrite ? NARROW_WHY : tableNames.length === 0 ? "Insert a connected table first: a pivot reads one." : pivotPlaces.cell !== null ? pivotPlaces.sheet : null;
+  const noPivotWhy = tableNames.length === 0 ? "Insert a connected table first: a pivot reads one." : pivotPlaces.cell !== null ? pivotPlaces.sheet : null;
   const lockedWhy = writable && lease.blocked ? lease.gate.refusal() : null;
   const drill: PivotDrill = {
     rev: () => {
@@ -1484,9 +1542,7 @@ function Workbench({
     return own === undefined ? null : { type: "pivot", id: pivotId, at: pivotPlace(pivotId) ?? footprintOf(own)! };
   })();
   const chartChoice: ChartChoice =
-    viewOnly && canWrite
-      ? { why: NARROW_WHY, source: null }
-      : filled !== null && tabLimitWhy !== null
+    filled !== null && tabLimitWhy !== null
         ? { why: tabLimitWhy, source: null }
         : chartFrom(activeKey, filled === null ? (tab?.objects?.length ?? 0) : 0, { object: chartObject, range: sheetTab && sheetGrid?.object == null ? sheetRange : null });
   // Pivots and charts of a schema-2 workbook are objects on a sheet (G4, G5): the tabs made here would be refused by the server.
@@ -1670,7 +1726,7 @@ function Workbench({
     setZoom,
     insert: choices,
     tabLimitWhy,
-    pivotEditorWhy: !onSheets || !sheetTab ? undefined : !editorsShut ? null : viewOnly && canWrite ? NARROW_WHY : "You can view this workbook but not edit it",
+    pivotEditorWhy: !onSheets || !sheetTab ? undefined : !editorsShut ? null : "You can view this workbook but not edit it",
     insertPivot: () => (onSheets ? askPivot() : choices.pivot.sourceKey !== null && edit(c => ({ ...c, doc: insertPivotTab(c.doc, choices.pivot.sourceKey!) }))),
     insertChart: () => (onSheets ? void placeChart() : choices.chart.source !== null && edit(c => ({ ...c, doc: insertChartTab(c.doc, choices.chart.source!) }))),
     insertSheet: () => edit(c => ({ ...c, doc: addTab(c.doc, newSheetTab(c.doc)) })),
@@ -1878,7 +1934,15 @@ function Workbench({
         </div>
       </div>
       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 border-b pb-1" data-name="shell-bars">
-        <MenuBar actions={shellActions} ctx={shell} />
+        <MenuBar
+          actions={shellActions}
+          ctx={shell}
+          trailing={
+            coedit ? (
+              <PresenceAvatars store={presenceStore} roster={presenceRoster} tabs={tabsNow} activeTab={activeKey} onGoTo={goToPresence} />
+            ) : undefined
+          }
+        />
         <Toolbar actions={shellActions} ctx={shell} />
       </div>
       {trash.isError && (
@@ -2028,6 +2092,7 @@ function Workbench({
               onRange={onSheetRange}
               onSource={onSource}
               onEditing={onEditing}
+              presence={coedit ? { store: presenceStore, ownClient: clientId, tabKey: activeKey } : undefined}
               initialCell={placeByTab[activeKey]}
               onStats={onSheetStats}
               onApi={setSheetGrid}
@@ -2049,7 +2114,7 @@ function Workbench({
               onPivotTable={askPivot}
               onDeleteTable={key => setDeleteAsked({ kind: "table", id: key, name: tableOf(key)?.name ?? "" })}
               onDownloadTable={exportTable}
-              viewOnly={viewOnly}
+              viewOnly={!canWrite}
               liveTables={liveTables}
               onGoToRow={openGoToRow}
               readAgain={readAgain}
@@ -2350,6 +2415,7 @@ function Workbench({
           maxTabs={maxTabs}
           exportMaxRows={exportMaxRows}
           onDownload={canExport ? (key, format) => startExport(key, format, "tab") : undefined}
+          presenceDots={presenceDots}
         />
         {statusTable !== null ? (
           <TableStatus live={liveTables} id={statusTable} onGoToRow={openGoToRow} />

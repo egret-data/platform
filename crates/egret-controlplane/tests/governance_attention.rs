@@ -25,7 +25,7 @@ use egret_controlplane::{
 };
 use egret_metastore::Db;
 use egret_policy::PolicyStore;
-use futures_util::future::BoxFuture;
+use futures_util::future::{BoxFuture, FutureExt as _};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use sqlx::PgConnection;
@@ -2459,4 +2459,283 @@ async fn older_names_without_their_restriction_are_findings() {
         found["sample"][0]["ref"],
         json!({"type": "grant", "id": old})
     );
+}
+
+// ── Rule expressions that read another field in kept versions ──────────────
+
+async fn path_row_filter(f: &Fixture, catalog: Uuid, name: &str, table: &str, expr: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO perm.rules (name, kind, filter_expr, selector_kind, catalog_id, \
+                                 schema_name, table_name) \
+         VALUES ($1, 'row_filter', $3, 'path', $2, 'sales', $4) RETURNING id",
+    )
+    .bind(name)
+    .bind(catalog)
+    .bind(expr)
+    .bind(table)
+    .fetch_one(&f.db.pool)
+    .await
+    .expect("rule")
+}
+
+async fn path_custom_mask(f: &Fixture, catalog: Uuid, name: &str, table: &str, expr: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO perm.rules (name, kind, mask_type, value_expr, selector_kind, catalog_id, \
+                                 schema_name, table_name) \
+         VALUES ($1, 'mask', 'CUSTOM', $3, 'path', $2, 'sales', $4) RETURNING id",
+    )
+    .bind(name)
+    .bind(catalog)
+    .bind(expr)
+    .bind(table)
+    .fetch_one(&f.db.pool)
+    .await
+    .expect("rule")
+}
+
+#[tokio::test]
+async fn an_expression_that_reads_another_field_in_a_kept_version_comes_and_goes() {
+    let _serial = SERIAL.lock().await;
+    let Some(f) = setup().await else { return };
+    let (_, lk) = stub_warehouse(&f, "lake").await;
+    let table = unique("orders");
+    let t = lakekeeper_stub::add_table(&f.db, lk, &["sales"], &table, &["id"]).await;
+    let field =
+        |id: i64, name: &str| json!({"id": id, "name": name, "type": "int", "required": false});
+    let s = |fields: Value| {
+        json!({"id": 2, "name": "s", "required": false,
+               "type": {"type": "struct", "fields": fields}})
+    };
+    let before = json!({"type": "struct", "schema-id": 1,
+        "fields": [field(1, "id"), s(json!([field(3, "a"), field(4, "b")]))]});
+    lakekeeper_stub::set_schema(&f.db, lk, t, 1, before).await;
+    lakekeeper_stub::add_snapshot(&f.db, lk, t, 1, 1).await;
+    let cat = catalog_id(&f, "lake").await;
+    let filter_name = unique("odd");
+    let filter = path_row_filter(&f, cat, &filter_name, &table, "s.a < 10").await;
+    let mask_name = unique("odd-mask");
+    let mask = path_custom_mask(
+        &f,
+        cat,
+        &mask_name,
+        &table,
+        "CASE WHEN s.a < 10 THEN {col} END",
+    )
+    .await;
+    let policy_reader = session(&f, &["policy:read"]).await;
+    let st = state(&f).await;
+
+    // The names agree: no finding.
+    let (status, body) = attention(&st, &policy_reader).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        finding(&body, "older_versions_expression_misread").is_none(),
+        "{body}"
+    );
+    assert!(
+        finding(&body, "older_versions_expression_not_checked").is_none(),
+        "{body}"
+    );
+
+    // A schema commit swaps the names inside s: the kept version gives s.a to
+    // the other field, so both rules now read another field there.
+    lakekeeper_stub::set_schema(
+        &f.db,
+        lk,
+        t,
+        2,
+        json!({"type": "struct", "schema-id": 2,
+               "fields": [field(1, "id"), s(json!([field(3, "b"), field(4, "a")]))]}),
+    )
+    .await;
+    let (status, body) = attention(&st, &policy_reader).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let found = finding(&body, "older_versions_expression_misread").expect("misread warning");
+    assert_eq!(found["severity"], "warning");
+    assert_eq!(found["count"], 2, "{found}");
+    assert_eq!(
+        found["sentence"],
+        "2 row filters or custom masks read names that kept versions of their tables give to \
+         other fields. Give each field a name no kept version has, or expire the older versions."
+    );
+    assert_eq!(found["ref"], json!({"type": "data"}));
+    let mut expected = vec![
+        json!({
+            "label": format!("lake.sales.{table}.s.a"),
+            "detail": format!("row filter {filter_name}: 1 kept snapshot has another field under this name"),
+            "ref": {"type": "rule", "id": filter},
+        }),
+        json!({
+            "label": format!("lake.sales.{table}.s.a"),
+            "detail": format!("custom mask {mask_name}: 1 kept snapshot has another field under this name"),
+            "ref": {"type": "rule", "id": mask},
+        }),
+    ];
+    expected.sort_by(|a, b| {
+        (a["label"].as_str(), a["detail"].as_str())
+            .cmp(&(b["label"].as_str(), b["detail"].as_str()))
+    });
+    assert_eq!(found["sample"], Value::Array(expected));
+
+    // The kept snapshot expired: nothing to warn about.
+    sqlx::query("DELETE FROM lakekeeper.table_snapshot WHERE warehouse_id = $1 AND table_id = $2")
+        .bind(lk)
+        .bind(t)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let (_, body) = attention(&st, &policy_reader).await;
+    assert!(
+        finding(&body, "older_versions_expression_misread").is_none(),
+        "{body}"
+    );
+}
+
+async fn unheld_catalog(f: &Fixture, catalog: &str) -> Uuid {
+    let ws: Uuid =
+        sqlx::query_scalar("INSERT INTO workspaces (slug, name) VALUES ($1,'S') RETURNING id")
+            .bind(unique("unheld-ws"))
+            .fetch_one(&f.db.pool)
+            .await
+            .unwrap();
+    let sc: Uuid = sqlx::query_scalar(
+        "INSERT INTO storage.storage_connections (name, region, bucket, access_key) \
+         VALUES ($1,'us-east-1','b','AK') RETURNING id",
+    )
+    .bind(unique("unheld-sc"))
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    let warehouse: Uuid = sqlx::query_scalar(
+        "INSERT INTO catalog.warehouses (name, workspace_id, storage_conn_id) \
+         VALUES ($1,$2,$3) RETURNING id",
+    )
+    .bind(unique("unheld_wh"))
+    .bind(ws)
+    .bind(sc)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO registry.catalogs (name, kind, config, warehouse_id) \
+         VALUES ($1, 'iceberg', '{}'::jsonb, $2) RETURNING id",
+    )
+    .bind(catalog)
+    .bind(warehouse)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_rule_on_a_catalog_egret_does_not_hold_is_not_checked() {
+    let _serial = SERIAL.lock().await;
+    let Some(f) = setup().await else { return };
+    let cat = unheld_catalog(&f, &unique("lake")).await;
+    let name = unique("ghost-filter");
+    let rule = path_row_filter(&f, cat, &name, "ghost", "s.a < 10").await;
+    let policy_reader = session(&f, &["policy:read"]).await;
+    let tag_reader = session(&f, &["tag:read"]).await;
+    let st = state(&f).await;
+
+    let (status, body) = attention(&st, &policy_reader).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let found = finding(&body, "older_versions_expression_not_checked").expect("not checked");
+    assert_eq!(found["severity"], "warning");
+    assert_eq!(found["count"], 1, "{found}");
+    assert_eq!(
+        found["sentence"],
+        "1 row filter or custom mask is not checked for older versions: egret does not hold the \
+         catalog it names, or could not read its history."
+    );
+    assert_eq!(
+        found["sample"],
+        json!([{
+            "label": name,
+            "detail": format!("row filter {name}: not checked — egret does not hold the catalog it names"),
+            "ref": {"type": "rule", "id": rule},
+        }])
+    );
+    assert_eq!(found["ref"], json!({"type": "data"}));
+    assert!(
+        finding(&body, "older_versions_expression_misread").is_none(),
+        "{body}"
+    );
+
+    // Only a reader who may see rules runs these checks.
+    let (_, body) = attention(&st, &tag_reader).await;
+    assert!(
+        finding(&body, "older_versions_expression_misread").is_none(),
+        "{body}"
+    );
+    assert!(
+        finding(&body, "older_versions_expression_not_checked").is_none(),
+        "{body}"
+    );
+    let nc = not_checked(&body);
+    assert!(
+        nc.contains(&(
+            "older_versions_expression_misread".to_string(),
+            json!(["policy:read"])
+        )),
+        "{body}"
+    );
+    assert!(
+        nc.contains(&(
+            "older_versions_expression_not_checked".to_string(),
+            json!(["policy:read"])
+        )),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_read_of_a_held_table_history_is_not_checked() {
+    let _serial = SERIAL.lock().await;
+    let Some(f) = setup().await else { return };
+    let (_, lk) = stub_warehouse(&f, "lake").await;
+    let table = unique("hist-fail");
+    let t = lakekeeper_stub::add_table(&f.db, lk, &["sales"], &table, &["id"]).await;
+    let field =
+        |id: i64, name: &str| json!({"id": id, "name": name, "type": "int", "required": false});
+    lakekeeper_stub::set_schema(
+        &f.db,
+        lk,
+        t,
+        1,
+        json!({"type": "struct", "schema-id": 1,
+               "fields": [field(1, "id"), field(2, "s")]}),
+    )
+    .await;
+    lakekeeper_stub::add_snapshot(&f.db, lk, t, 1, 1).await;
+    let cat = catalog_id(&f, "lake").await;
+    let name = unique("fail-filter");
+    path_row_filter(&f, cat, &name, &table, "s.a < 10").await;
+    let policy_reader = session(&f, &["policy:read"]).await;
+    let st = state(&f).await;
+
+    sqlx::query("ALTER TABLE lakekeeper.table_schema RENAME TO table_schema_reading_fail")
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let checked = std::panic::AssertUnwindSafe(async {
+        let (status, body) = attention(&st, &policy_reader).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let found = finding(&body, "older_versions_expression_not_checked").expect("not checked");
+        assert_eq!(found["severity"], "warning");
+        assert_eq!(found["count"], 1, "{found}");
+        assert_eq!(
+            found["sample"][0]["detail"],
+            format!("row filter {name}: not checked — a read of its history failed")
+        );
+    })
+    .catch_unwind()
+    .await;
+    sqlx::query("ALTER TABLE lakekeeper.table_schema_reading_fail RENAME TO table_schema")
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    if let Err(panic) = checked {
+        std::panic::resume_unwind(panic);
+    }
 }
