@@ -140,7 +140,7 @@ test.describe("Sheets: editing together on the real server (T17)", () => {
     await admin?.dispose();
   });
 
-  test.fixme("two and three browsers: type and see each other; the same cell goes to the last writer, who is named — waiting for T10", async ({ browser }) => {
+  test("two and three browsers: type and see each other; the same cell goes to the last writer, who is named", async ({ browser }) => {
     const owner = await signIn("all");
     const book = await Book.make(owner, "coedit typing", plainSheet());
     const [a, b, c] = await Promise.all([browserOf(browser, "all"), browserOf(browser, "north"), browserOf(browser, "masked")]);
@@ -170,7 +170,7 @@ test.describe("Sheets: editing together on the real server (T17)", () => {
     }
   });
 
-  test.fixme("a row inserted above while the other types below moves their waiting write down — waiting for T10", async ({ browser }) => {
+  test("a row inserted above while the other types below moves their waiting write down", async ({ browser }) => {
     const owner = await signIn("all");
     const book = await Book.make(owner, "coedit insert", plainSheet());
     const [a, b] = await Promise.all([browserOf(browser, "all"), browserOf(browser, "north")]);
@@ -235,7 +235,7 @@ test.describe("Sheets: editing together on the real server (T17)", () => {
     }
   });
 
-  test.fixme("deleting a sheet someone is on opens the next sheet for them and says why — waiting for T10", async ({ browser }) => {
+  test("deleting a sheet someone is on opens the next sheet for them and says why", async ({ browser }) => {
     const owner = await signIn("all");
     const book = await Book.make(owner, "coedit delete tab", plainSheet());
     const [a, b] = await Promise.all([browserOf(browser, "all"), browserOf(browser, "north")]);
@@ -256,7 +256,7 @@ test.describe("Sheets: editing together on the real server (T17)", () => {
     }
   });
 
-  test.fixme("restoring an earlier version puts it back for everybody — waiting for T10", async ({ browser }) => {
+  test("restoring an earlier version puts it back for everybody", async ({ browser }) => {
     const owner = await signIn("all");
     const book = await Book.make(owner, "coedit restore version", plainSheet());
     const [a, b] = await Promise.all([browserOf(browser, "all"), browserOf(browser, "north")]);
@@ -283,7 +283,7 @@ test.describe("Sheets: editing together on the real server (T17)", () => {
     }
   });
 
-  test.fixme("offline: the banner says so, the text stays, and it lands once when the connection returns — waiting for T10", async ({ browser }) => {
+  test("offline: the banner says so, the text stays, and it lands once when the connection returns", async ({ browser }) => {
     const owner = await signIn("all");
     const book = await Book.make(owner, "coedit offline", plainSheet());
     const [a, b] = await Promise.all([browserOf(browser, "all"), browserOf(browser, "north")]);
@@ -308,7 +308,7 @@ test.describe("Sheets: editing together on the real server (T17)", () => {
     }
   });
 
-  test.fixme("reload with unsent work sends it again with the same write id — waiting for T10", async ({ browser }) => {
+  test("reload with unsent work sends it again with the same write id", async ({ browser }) => {
     const owner = await signIn("all");
     const book = await Book.make(owner, "coedit reload", plainSheet());
     const [a, b] = await Promise.all([browserOf(browser, "all"), browserOf(browser, "north")]);
@@ -400,7 +400,7 @@ test.describe("Sheets: editing together on the real server (T17)", () => {
     }
   });
 
-  test.fixme("axe: no serious finding on the edited-together sheet, its bars and the people list — waiting for T10", async ({ browser }) => {
+  test("axe: no serious finding on the edited-together sheet, its bars and the people list", async ({ browser }) => {
     const owner = await signIn("all");
     const book = await Book.make(owner, "coedit axe", plainSheet());
     const [a, b] = await Promise.all([browserOf(browser, "all"), browserOf(browser, "north")]);
@@ -420,7 +420,7 @@ test.describe("Sheets: editing together on the real server (T17)", () => {
     }
   });
 
-  test.fixme("leak check, three people and a refused source: answers, stream and page hold nothing another person may not see — waiting for T10", async ({ browser }) => {
+  test("leak check, three people and a refused source: answers, stream and page hold nothing another person may not see", async ({ browser }) => {
     const deniedEmail = `sheets_coedit_refused_${Date.now().toString(36)}@egret.local`;
     const deniedPassword = "Sheets-refused-1!";
     const users = await admin.call("GET", "/api/control-plane/users");
