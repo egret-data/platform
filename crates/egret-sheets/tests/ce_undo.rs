@@ -932,6 +932,47 @@ async fn a_cut_another_person_took_back_does_not_protect() {
     assert_eq!(b.cells().await, texts(&[]));
 }
 
+// ── a merge that is gone again ──────────────────────────────────────────────
+
+/// `theirs` is committed, one write each; then a write made on the sheet before any of it sets
+/// `keep` into the cell B2. Returns the answer and the cells.
+async fn late_b2(theirs: &[Value]) -> (Value, BTreeMap<(u64, u64), String>) {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let mut rev = 1;
+    for op in theirs {
+        rev = me.ok(rev, json!([op])).await["rev"].as_i64().unwrap();
+    }
+    let late = lan.ok(1, json!([put(1, 1, "keep")])).await;
+    (late, b.cells().await)
+}
+
+#[tokio::test]
+async fn a_late_write_into_a_cell_a_merge_hid_and_gave_back_is_written() {
+    let block = area(0, 1, 1, 2);
+    let merge = json!({ "op": "merge", "range": block, "mode": "all" });
+    let unmerge = json!({ "op": "unmerge", "range": block });
+    let kept = texts(&[(1, 1, "keep")]);
+    let (v, cells) = late_b2(&[merge.clone(), unmerge.clone()]).await;
+    assert_eq!((dropped(&v), cells), (Vec::new(), kept.clone()), "{v}");
+
+    // The merge grew by a row and was shrunk again before it was taken apart.
+    let grown = [
+        merge.clone(),
+        lines("insert_rows", 1, 1),
+        lines("delete_rows", 1, 1),
+        unmerge.clone(),
+    ];
+    let (v, cells) = late_b2(&grown).await;
+    assert_eq!((dropped(&v), cells), (Vec::new(), kept), "{v}");
+
+    // Merged once more: the cell is hidden.
+    let (v, cells) = late_b2(&[merge.clone(), unmerge, merge]).await;
+    assert_eq!(dropped(&v), [(1, "merged".to_string())], "{v}");
+    assert_eq!(cells, texts(&[]));
+}
+
 // ── at random ───────────────────────────────────────────────────────────────
 
 /// A merge of all of the block.

@@ -386,3 +386,29 @@ fn a_writer_back_from_offline_is_not_refused_for_others_cells() {
     assert_eq!(moved(texts(300, "x"), &walked(4001, cells)), Ok(300));
     assert_eq!(moved(texts(500, "x"), &walked(5000, cells)), Ok(500));
 }
+
+/// A table or a pivot that was placed and is gone again keeps no one from the cells it covered.
+#[test]
+fn a_late_write_where_an_object_was_placed_and_removed_is_written() {
+    use egret_sheets::coedit::steps::{ObjectAction, ObjectKind};
+    for kind in [ObjectKind::Table, ObjectKind::Pivot] {
+        let object = |action| Step::Object {
+            tab: "s1".into(),
+            id: "o1".into(),
+            kind,
+            action,
+            from: None,
+            to: None,
+            from_tab: None,
+            index: None,
+            key: None,
+            size: None,
+        };
+        let log = [ObjectAction::Inserted, ObjectAction::Deleted];
+        let log: Vec<Entry> = (1..)
+            .zip(log)
+            .map(|(seq, action)| Entry::new(seq, None, vec![object(action)]))
+            .collect();
+        assert_eq!(moved(texts(3, "keep"), &log), Ok(3), "{kind:?}");
+    }
+}
