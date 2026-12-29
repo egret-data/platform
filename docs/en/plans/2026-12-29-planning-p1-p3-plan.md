@@ -3,7 +3,8 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: superpowers:subagent-driven-development (recommended)
 > or superpowers:executing-plans, task by task. Steps use checkbox (`- [ ]`) syntax.
 
-**Status:** plan only. Work starts when co-editing of Egret Sheets is finished. Task 0 is a gate.
+**Status:** **withdrawn on 2026-12-29. Do not build from this plan.** The owner limited planning to dbt and Airflow work, so the design it follows is
+withdrawn. The plan in force is [A10 tasks T1 to T4](2026-12-25-airflow-a10-planning-t1-t4-plan.md).
 
 **Goal:** a team plans epics, issues and tasks in an area of its own, "Plan", on a board and in lists, in every workspace, with or without dbt.
 

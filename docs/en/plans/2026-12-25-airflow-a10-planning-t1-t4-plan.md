@@ -3,11 +3,10 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: superpowers:subagent-driven-development (recommended)
 > or superpowers:executing-plans, task by task. Steps use checkbox (`- [ ]`) syntax.
 
-> **Replaced on 2026-12-29 by [Planning module, tasks P1 to P3](2026-12-29-planning-p1-p3-plan.md). Do not build from this plan.**
-> Planning is now a module of its own, so places, names, tables, permissions, crate and API base changed. Task T3 below (links to change
-> requests, text parsing, the hook in `apply_pr`) stays here as the input for the plan of P6.
+> **In force again since 2026-12-29.** Planning covers dbt and Airflow work only; the wider module and its plan P1 to P3 are withdrawn.
+> **Before T1 starts, the Lead revises this plan** after the owner approves the new mock: the screens of T4, and in T1 what the mock changes in the data.
 
-**Status:** replaced. It was: plan only, start when Egret Sheets is finished and slice A1 is merged.
+**Status:** plan only, waits for that revision. Starts when Egret Sheets is finished and slice A1 is merged.
 
 **Goal:** a small team can plan in Egret: epics, issues and tasks on a board and in lists, linked to change
 requests, with a status that moves forward when a change is opened or merged.
