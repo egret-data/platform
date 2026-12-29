@@ -43,6 +43,8 @@ struct Faults {
     /// The published schema does not exist, and creating it `works`, is `refused`, or loses to
     /// another publisher (`raced`).
     no_published_schema: Option<&'static str>,
+    /// The published-schema lookup fails this many times first, with this error.
+    lookup_errors: Option<(&'static str, usize)>,
 }
 
 const CREATE_PUBLISHED: &str = "CREATE SCHEMA IF NOT EXISTS \"analytics\".\"mart\"";
@@ -70,6 +72,7 @@ struct Sql {
     log: Arc<Log>,
     existing: Vec<String>,
     fail_views: bool,
+    lookups: std::sync::atomic::AtomicUsize,
 }
 #[async_trait::async_trait]
 impl WapSql for Sql {
@@ -135,6 +138,13 @@ impl WapSql for Sql {
             })
         };
         if sql.contains("information_schema.schemata") {
+            let call = self.lookups.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            self.log.push(format!("lookup:{call}"));
+            if let Some((err, failures)) = self.faults.lookup_errors {
+                if call <= failures {
+                    return Err(err.into());
+                }
+            }
             let tried = |p: &str| {
                 self.log
                     .all()
@@ -414,6 +424,7 @@ impl Ctx {
             log: self.log.clone(),
             existing: existing.iter().map(|s| s.to_string()).collect(),
             fail_views,
+            lookups: std::sync::atomic::AtomicUsize::new(0),
         };
         let guard = Guard {
             faults: Faults::default(),
@@ -642,6 +653,7 @@ async fn drive_due_runs_waiting_deployments_and_fails_the_ones_whose_worker_died
         log: c.log.clone(),
         existing: vec![],
         fail_views: false,
+        lookups: std::sync::atomic::AtomicUsize::new(0),
     };
     let guard = Guard {
         faults: Faults::default(),
@@ -917,6 +929,7 @@ impl Ctx {
             log: self.log.clone(),
             existing: vec![],
             fail_views: false,
+            lookups: std::sync::atomic::AtomicUsize::new(0),
         };
         let guard = Guard {
             faults: Faults::default(),
@@ -1659,6 +1672,7 @@ impl Ctx {
                 log: self.log.clone(),
                 existing: vec![],
                 fail_views: false,
+                lookups: std::sync::atomic::AtomicUsize::new(0),
             },
             Guard {
                 faults: faults.clone(),
@@ -2167,4 +2181,64 @@ async fn a_published_schema_made_by_another_publisher_is_no_failure() {
     let (_env, _rel, dep) = c.deployment(true).await;
     c.drive_with(dep, &without_published_schema("raced")).await;
     assert_eq!(c.dep(dep).await["status"], "active");
+}
+
+#[tokio::test]
+async fn the_published_schema_lookup_is_retried_but_a_refusal_of_rights_is_not() {
+    let c = setup().await;
+    let (_env, _rel, dep) = c.deployment(true).await;
+    let before = c.log.all().len();
+    c.drive_with(
+        dep,
+        &Faults {
+            lookup_errors: Some(("connection reset", 1)),
+            ..Faults::default()
+        },
+    )
+    .await;
+    assert_eq!(c.dep(dep).await["status"], "active");
+    let lookups = c
+        .log
+        .all()
+        .split_off(before)
+        .into_iter()
+        .filter(|l| l.starts_with("lookup:"))
+        .count();
+    assert_eq!(lookups, 2, "one transient failure was retried");
+
+    let c = setup().await;
+    let (_env, _rel, dep) = c.deployment(true).await;
+    let before = c.log.all().len();
+    c.drive_with(
+        dep,
+        &Faults {
+            lookup_errors: Some((
+                "Access Denied: Cannot select from columns [schema_name] in catalog analytics",
+                5,
+            )),
+            ..Faults::default()
+        },
+    )
+    .await;
+    let d = c.dep(dep).await;
+    assert_eq!(d["status"], "failed", "{d}");
+    assert_eq!(d["failed_phase"], "publishing");
+    let event = d["timeline"]["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "schema_failed")
+        .unwrap_or_else(|| panic!("{d}"));
+    let detail = event["detail"].as_str().unwrap();
+    for part in ["Access Denied", "No view was switched"] {
+        assert!(detail.contains(part), "{part}: {detail}");
+    }
+    let lookups = c
+        .log
+        .all()
+        .split_off(before)
+        .into_iter()
+        .filter(|l| l.starts_with("lookup:"))
+        .count();
+    assert_eq!(lookups, 1, "a refusal of rights is not retried");
 }
