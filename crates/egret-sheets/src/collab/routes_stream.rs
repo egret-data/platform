@@ -86,6 +86,9 @@ pub(crate) async fn open_stream(
         .ok_or_else(|| ValidationError::new("client", "client is missing or not a UUID"))?;
     let (wb, write) = edit_target(&st, &ctx, id).await?;
     let mode = crate::coedit::mode_of(&st, ctx.workspace_id).await?;
+    if mode == EditMode::Coedit && client.is_nil() {
+        return Err(ValidationError::new("client", "client must not be the nil UUID").into());
+    }
     let from = match raw.get("from") {
         None => None,
         Some(text) => match text.parse::<i64>() {
@@ -106,6 +109,10 @@ pub(crate) async fn open_stream(
         .watch(id, ctx.principal.user_id)
         .await
         .map_err(|TooManyStreams| domain(SheetsHttpError::TooManyStreams))?;
+    // Only where people edit together does the hub keep the writes and the presence.
+    if mode == EditMode::Coedit {
+        watch.together();
+    }
     let times = st.hub.times();
     // A hub that cannot read (the database is slow or gone) must not hold the request, and the
     // place, for ever: on a timeout `watch` drops here and frees its place.
@@ -114,13 +121,26 @@ pub(crate) async fn open_stream(
         Ok(None) => return Err(Error::Internal(anyhow::anyhow!("sheets hub stopped")).into()),
         Err(_) => return Err(domain(SheetsHttpError::StreamNotReady)),
     };
-    let (presence, there) = watch.join(client);
-    let head = first.counters.map_or(0, |c| c.rev);
-    let from = from.filter(|from| mode == EditMode::Coedit && *from < head);
-    let replay = match from {
-        Some(from) => Some(hub::frames(&st.db, id, from, head).await?),
-        None => None,
+    let (presence, there) = match mode {
+        EditMode::Coedit => {
+            let (presence, there) = watch.join(client);
+            (Some(presence), there)
+        }
+        EditMode::Lease => (None, Vec::new()),
     };
+    let head = first.counters.map_or(0, |c| c.rev);
+    // The browser may know a rev (from its own write, or a read) before this replica does: what is
+    // at or below `from` is not sent again. Further ahead than the window is no rev of this log.
+    let from = from.filter(|_| mode == EditMode::Coedit);
+    let too_far = from.is_some_and(|from| from > head.saturating_add(hub::WINDOW as i64));
+    let replay = match from {
+        Some(from) if from < head => Some(hub::frames(&st.db, id, from, head).await?),
+        _ if too_far => Some(None),
+        _ => None,
+    };
+    let seen = from
+        .filter(|_| !too_far)
+        .map_or(head, |from| from.max(head));
     let mut live = Live {
         st,
         token,
@@ -138,7 +158,7 @@ pub(crate) async fn open_stream(
         recheck_every: times.recheck,
         queue: VecDeque::new(),
         done: false,
-        seen: head,
+        seen,
         presence,
     };
     if first.counters.is_none() || first.trashed {
@@ -152,11 +172,9 @@ pub(crate) async fn open_stream(
             Some(None) => live.resync(ResyncReason::TooOld),
             None => {}
         }
-        if mode == EditMode::Coedit {
-            there
-                .iter()
-                .for_each(|data| live.push_data("presence", data));
-        }
+        there
+            .iter()
+            .for_each(|data| live.push_data("presence", data));
     }
     let sse = Sse::new(live.into_stream()).keep_alive(
         KeepAlive::new()
@@ -202,7 +220,17 @@ struct Live {
     done: bool,
     /// The rev this stream has sent the `edits` up to.
     seen: i64,
-    presence: broadcast::Receiver<Arc<str>>,
+    /// `None` until this stream is one of a workbook that is edited together.
+    presence: Option<broadcast::Receiver<Arc<str>>>,
+}
+
+async fn next_presence(
+    rx: &mut Option<broadcast::Receiver<Arc<str>>>,
+) -> Result<Arc<str>, RecvError> {
+    match rx {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
 }
 
 /// An `EditState` without what moves by itself (times) or has its own event (counters), to
@@ -365,6 +393,16 @@ impl Live {
                     if switched {
                         self.resync(ResyncReason::Mode);
                         self.seen = snap.counters.map_or(self.seen, |c| c.rev);
+                        if mode == EditMode::Coedit {
+                            self.watch.together();
+                            if self.presence.is_none() {
+                                let (presence, there) = self.watch.join(self.client);
+                                self.presence = Some(presence);
+                                for data in there {
+                                    self.push_data("presence", &data);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -393,7 +431,7 @@ impl Live {
                 }
                 Err(_) => self.bye(),
             },
-            there = self.presence.recv() => match there {
+            there = next_presence(&mut self.presence) => match there {
                 Ok(data) if self.mode == EditMode::Coedit => self.push_data("presence", &data),
                 // With one editor at a time there is none; a reader that fell behind hears
                 // each tab again within seconds.

@@ -39,7 +39,7 @@ pub const MAX_PER_WORKBOOK: u32 = 100;
 /// Streams of one person on one workbook on this replica (§6.3).
 pub const MAX_PER_USER: u32 = 10;
 /// Writes kept for the streams of one workbook; a reader further behind reads it again.
-const WINDOW: usize = 256;
+pub(crate) const WINDOW: usize = 256;
 /// Wait before the listener tries again after a failed connection.
 const RETRY: Duration = Duration::from_millis(500);
 
@@ -162,6 +162,8 @@ struct Book {
     dirty: bool,
     /// A read task runs for this book.
     reading: bool,
+    /// A stream of it was opened where people edit together.
+    together: bool,
     /// Tells this entry from an earlier one of the same workbook, so a read task of a freed
     /// entry stops instead of reading for the new one too.
     gen: u64,
@@ -268,6 +270,7 @@ async fn follow(
     wb: Uuid,
     prev: &LiveSnapshot,
     snap: &LiveSnapshot,
+    together: bool,
 ) -> Result<Arc<Window>> {
     let Some(rev) = snap.counters.map(|c| c.rev) else {
         return Ok(prev.edits.clone());
@@ -278,8 +281,8 @@ async fn follow(
             frames: VecDeque::new(),
         })
     };
-    // The first read: nothing before it is kept.
-    let Some(last) = prev.counters.map(|c| c.rev) else {
+    // The first read, or nobody edits together: nothing before this one is kept.
+    let Some(last) = prev.counters.map(|c| c.rev).filter(|_| together) else {
         return Ok(empty());
     };
     if rev <= last {
@@ -523,6 +526,15 @@ impl LiveWatch {
         &mut self.rx
     }
 
+    /// This stream is of a workbook that is edited together: from the next read on, the book keeps
+    /// the writes.
+    pub(crate) fn together(&self) {
+        let mut books = self.hub.inner.books.lock().expect("hub lock");
+        if let Some(book) = books.map.get_mut(&self.wb) {
+            book.together = true;
+        }
+    }
+
     /// The first read of the workbook.
     pub async fn ready(&mut self) -> Option<Arc<LiveSnapshot>> {
         let snap = self.rx.wait_for(|s| s.ready).await.ok()?;
@@ -599,7 +611,7 @@ fn mark(inner: &Arc<Inner>, wb: Option<Uuid>, kinds: &[LiveKind]) {
 /// Reads and publishes `wb` while it is dirty, then sleeps [`THROTTLE`] between reads.
 async fn read_loop(inner: Arc<Inner>, wb: Uuid, gen: u64) {
     loop {
-        let (kinds, prev) = {
+        let (kinds, prev, together) = {
             let mut books = inner.books.lock().expect("hub lock");
             let Some(book) = books.map.get_mut(&wb).filter(|b| b.gen == gen) else {
                 return;
@@ -611,15 +623,17 @@ async fn read_loop(inner: Arc<Inner>, wb: Uuid, gen: u64) {
             book.dirty = false;
             let kinds = std::mem::take(&mut book.pending);
             let prev = book.tx.as_ref().map(|tx| tx.borrow().clone());
-            (kinds, prev)
+            (kinds, prev, book.together)
         };
         let prev = prev.unwrap_or_default();
         inner.reads.fetch_add(1, Ordering::SeqCst);
         let read = match read_state(&inner.db, wb).await {
-            Ok(mut snap) => follow(&inner.db, wb, &prev, &snap).await.map(|edits| {
-                snap.edits = edits;
-                snap
-            }),
+            Ok(mut snap) => follow(&inner.db, wb, &prev, &snap, together)
+                .await
+                .map(|edits| {
+                    snap.edits = edits;
+                    snap
+                }),
             Err(e) => Err(e),
         };
         match read {

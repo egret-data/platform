@@ -502,7 +502,7 @@ async fn one_person_with_many_tabs_counts_once() {
 }
 
 #[tokio::test]
-async fn a_client_is_its_first_users() {
+async fn a_write_keeps_the_client_it_was_sent_with() {
     let b = Bench::new().await;
     let owner = b.writer();
     owner.ok(1, json!([put(0, 0, "a")])).await;
@@ -510,11 +510,21 @@ async fn a_client_is_its_first_users() {
     let mut copied = b.writer_as(&tok);
     copied.client = owner.client;
     copied.ok(2, json!([put(1, 0, "b")])).await;
-    // The write is made, under the writer's own id: the owner's tab must not take it for its own.
+    // Author and client together name the tab: the owner's tab sees another author.
     let last = b.log().await.pop().unwrap();
-    assert_eq!((last.1, last.2), (other, other));
+    assert_eq!((last.1, last.2), (other, owner.client));
     owner.ok(3, json!([put(2, 0, "c")])).await;
     assert_eq!(b.log().await.pop().unwrap().2, owner.client);
+}
+
+#[tokio::test]
+async fn the_nil_client_is_refused() {
+    let b = Bench::new().await;
+    let mut nil = b.writer();
+    nil.client = Uuid::nil();
+    let (s, v) = nil.write(1, json!([put(0, 0, "a")])).await;
+    assert_eq!((s, v["code"].as_str()), (400, Some("invalid_input")), "{v}");
+    assert_eq!((b.rev().await, b.log().await.len()), (1, 0));
 }
 
 #[tokio::test]

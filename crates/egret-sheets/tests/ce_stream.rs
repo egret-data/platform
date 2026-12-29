@@ -490,3 +490,49 @@ async fn edits_and_the_edit_state_say_the_same_wait() {
     assert_eq!(edits.data["refresh_min_ms"], hello["refresh_min_ms"]);
     assert!(edits.data["refresh_min_ms"].as_u64().unwrap() >= 250);
 }
+
+/// QA probe 1: the browser knows a rev before this replica does.
+#[tokio::test]
+async fn from_ahead_of_the_replica_is_not_sent_again() {
+    let (f, wb) = bench().await;
+    let client = Uuid::new_v4();
+    let (mut sse, hello) = open(&f, wb, &f.viewer_tok, Uuid::new_v4(), "&from=3").await;
+    assert_eq!(hello["rev"], 1);
+    for i in 0..3 {
+        write(&f, wb, &f.owner_tok, client, "s1", json!([put(i, 0, "x")])).await;
+    }
+    let got = sse.drain(QUIET).await;
+    assert_eq!(edit_revs(&got), [4], "{got:?}");
+    // No rev of this log: read again, and hear what comes.
+    let (mut sse, _) = open(&f, wb, &f.viewer_tok, Uuid::new_v4(), "&from=900000").await;
+    assert_eq!(resync_of(&mut sse).await, json!({ "reason": "too_old" }));
+    write(&f, wb, &f.owner_tok, client, "s1", json!([put(8, 0, "x")])).await;
+    assert_eq!(sse.until("edits").await.0.data["rev"], 5);
+}
+
+/// QA probe 2: an editor writes under the client id of the owner's tab before the owner does.
+#[tokio::test]
+async fn a_copied_client_id_hides_nothing_from_its_tab() {
+    let (f, wb) = bench().await;
+    let tab = Uuid::new_v4();
+    let (mut sse, _) = open(&f, wb, &f.owner_tok, tab, "").await;
+    write(&f, wb, &f.editor_tok, tab, "s1", json!([put(0, 0, "x")])).await;
+    let theirs = sse.until("edits").await.0.data;
+    assert_eq!(theirs["author"]["id"], json!(f.editor));
+    write(&f, wb, &f.owner_tok, tab, "s1", json!([put(1, 0, "y")])).await;
+    let mine = sse.until("edits").await.0.data;
+    assert_eq!(
+        (&mine["author"]["id"], &mine["client"]),
+        (&json!(f.owner), &json!(tab))
+    );
+}
+
+#[tokio::test]
+async fn the_nil_client_opens_no_stream_and_says_no_presence() {
+    let (f, wb) = bench().await;
+    let path = format!("/{wb}/stream?client={}", Uuid::nil());
+    let (s, v) = f.call("GET", &path, &f.owner_tok, None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    let (s, v) = say(&f, wb, &f.owner_tok, at(Uuid::nil(), "s1", Value::Null)).await;
+    assert_eq!(s, 400, "{v}");
+}

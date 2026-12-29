@@ -340,6 +340,10 @@ async fn attempt(
     let tail = based(st, head, sent).await?;
     let Sent { req, guard, .. } = sent;
     let mut req = req.clone();
+    // The log keeps the nil id for a save of the whole document, which counts nobody as editing.
+    if req.client.is_some_and(|c| c.is_nil()) {
+        return Err(ValidationError::new("client", "client must not be the nil UUID").into());
+    }
     let mut together = Together {
         client: req.client.unwrap_or(ctx.principal.user_id.0),
         write_id: guard.write_id.unwrap_or_else(Uuid::new_v4),
