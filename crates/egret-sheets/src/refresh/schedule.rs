@@ -7,8 +7,10 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
-use egret_analytics_api::{RefreshFlowSpec, RefreshOutcome, SheetRefreshPort};
+use chrono::Utc;
+use egret_analytics_api::{
+    AfterRun, RefreshFlowSpec, RefreshOutcome, ScheduledRun, SheetRefreshPort,
+};
 use egret_core::WorkspaceContext;
 use serde_json::json;
 use uuid::Uuid;
@@ -211,6 +213,7 @@ impl ScheduledRefresh {
         Ok(RefreshOutcome {
             state: "failed".into(),
             failed_tabs: vec![OWNER_INACTIVE.into()],
+            after: AfterRun::Stop,
         })
     }
 }
@@ -224,6 +227,7 @@ fn outcome(status: &RefreshStatus) -> RefreshOutcome {
         }
         .into(),
         failed_tabs: status.tabs.iter().map(|t| t.key.clone()).collect(),
+        after: AfterRun::Next,
     }
 }
 
@@ -233,11 +237,12 @@ impl SheetRefreshPort for ScheduledRefresh {
         &self,
         workspace: Uuid,
         workbook: Uuid,
-        _fired_at: DateTime<Utc>,
+        run: ScheduledRun,
     ) -> Result<RefreshOutcome, String> {
         let skipped = || RefreshOutcome {
             state: "skipped".into(),
             failed_tabs: Vec::new(),
+            after: AfterRun::Next,
         };
         let ws = egret_core::WorkspaceId(workspace);
         let Some(wb) = store::get(&self.st.db, ws, workbook)
@@ -266,7 +271,7 @@ impl SheetRefreshPort for ScheduledRefresh {
         let mut status = point::run_point(&self.st, &ctx, workbook, RefreshVia::Schedule)
             .await
             .map_err(|e| format!("{e:?}"))?;
-        if is_retryable(&status) {
+        if is_retryable(&status) && run.attempt <= 1 {
             tokio::time::sleep(self.retry_after).await;
             status = point::run_point(&self.st, &ctx, workbook, RefreshVia::Schedule)
                 .await

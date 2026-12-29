@@ -77,8 +77,16 @@ impl TaskHandler for RefreshWorkbook {
         };
         // The scheduler's own date is not in the task's input; the claim time is the nearest
         // thing to "when it fired".
+        let attempt = if task.attempt <= 1 { 1 } else { 2 };
         match port
-            .run_scheduled(task.workspace_id, workbook, task.claimed_at)
+            .run_scheduled(
+                task.workspace_id,
+                workbook,
+                egret_analytics_api::ScheduledRun {
+                    fired_at: task.claimed_at,
+                    attempt,
+                },
+            )
             .await
         {
             Ok(o) if o.state == "failed" => Ok(Outcome::failed_with(format!(
@@ -110,8 +118,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use chrono::{DateTime, Utc};
-    use egret_analytics_api::RefreshOutcome;
+    use egret_analytics_api::{AfterRun, RefreshOutcome, ScheduledRun};
 
     use super::super::testing::input;
     use super::*;
@@ -141,7 +148,7 @@ mod tests {
             &self,
             _workspace: Uuid,
             _workbook: Uuid,
-            _fired_at: DateTime<Utc>,
+            _run: ScheduledRun,
         ) -> Result<RefreshOutcome, String> {
             self.attempts.fetch_add(1, Ordering::SeqCst);
             {
@@ -152,6 +159,7 @@ mod tests {
             Ok(RefreshOutcome {
                 state: "ok".into(),
                 failed_tabs: Vec::new(),
+                after: AfterRun::Next,
             })
         }
     }
