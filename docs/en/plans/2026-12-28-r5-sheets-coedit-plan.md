@@ -213,7 +213,7 @@ Groups: **write** = `set`, `set_range`, `set_all`, `clear`, `format`. **lines** 
 | `copy`, `fill` | write in `src` | takes the current cells, as the writer | `copy_reads_the_head` |
 | `copy`, `fill`, `move` | lines before `src` or `dst` | shifts | `a_paste_shifts_as_a_whole` |
 | `copy`, `fill`, `move` | lines inside `src` or `dst` | refused | `a_paste_across_changed_lines_is_refused` |
-| `copy`, `fill`, `move` | `move` of `src`: whole / part | follows / refused | `a_paste_follows_its_source` |
+| `copy`, `fill`, `move` | `move` of `src`: whole / part | follows / refused; a `fill` whose source moved to another sheet answers `source_gone` | `a_paste_follows_its_source` |
 | `move` | `move` of the same block | refused; the first one stands | `two_cuts_of_one_block_move_once` |
 | `copy`, `fill`, `move` | `merge`, table/pivot in `dst` | 400 `merged_cell` / 409 `object_overlap` | `a_paste_onto_a_new_merge_or_table` |
 | `copy` | another edit or refresh changed a pivot in `src` | the writer's own output now; 409 when they cannot see it | `copy_of_a_pivot_is_the_writers_view` |
@@ -826,6 +826,14 @@ recorded on the server before T1. T7 adds that no log row exists.
 | `tab_delete` only | All 8 sheet ops emit `Tab` steps (`deleted` keeps T8's exact stored JSON `{"step":"tab","deleted":{...}}`; optional `inserted`/`restored`/`moved`/`chart_own`/`chart_back` under the same tag) or `Renamed` for a tab rename; chart own/move back also emit `Object Moved` | T5 needs the tab list evolution; T8's `load_deleted_tabs` stays byte-compatible |
 | "an op that changes nothing gives no step" only named move-onto-itself | Also no step for: set/set_range/set_all with the same text, fill `src == dst`, unmerge of no merges, merge of the identical area, resize/freeze to the same value, `cond_update` same rule, `cond_move` to the same place, `band_set` same band, `object_order` no move, `object_move` same place, extract_relink with other cells | Same outcome, none observable |
 | T2 files: `coedit/steps.rs`, ops/cond_ops/write | Also added `Extracted::from_cells` in `extract/plan.rs` | Lets `tests/ce_steps.rs` exercise extract/update/explode without an engine |
+
+## Changed while building T3
+
+**Built 2026-12-29** on `feat/r5-sheets-coedit-t3`, PR CE-3.
+
+| Was | Is | Why |
+|---|---|---|
+| `copy`, `fill`, `move` against a `move` of `src`: "follows / refused" | A `fill` whose source was moved to another sheet answers 409 `op_rejected` `source_gone`; `copy` and `move` follow the whole block | A `fill` carries one `tab` only: its source is on the target tab, so a whole-block move of `src` to another sheet cannot be followed; refusing is honest about it |
 
 ## Not verified in this plan
 
