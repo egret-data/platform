@@ -162,7 +162,7 @@ impl JobRunner {
                 .repo
                 .environment_wap_enabled(plan.environment_id)
                 .await
-                .unwrap_or(false)
+                .unwrap_or(true)
         {
             return result("error", Some(crate::wap::build_refused_error()), json!({}));
         }

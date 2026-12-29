@@ -23,12 +23,13 @@ pub(crate) fn needs_adoption_confirmation(s: DbtWapState, confirm: Option<bool>)
     s.enabled && !s.adopted && confirm != Some(true)
 }
 
-/// Whether a dbt command (its first word) builds models, seeds or snapshots: the commands that
-/// write to the published schema and are refused while write-audit-publish is on.
+/// Whether a dbt command (its first word) builds models, seeds, snapshots or runs a macro:
+/// the commands that write to the published schema and are refused while
+/// write-audit-publish is on.
 pub(crate) fn command_builds_models(command: &str) -> bool {
     matches!(
         command.split_whitespace().next(),
-        Some("build" | "run" | "seed" | "snapshot")
+        Some("build" | "run" | "seed" | "snapshot" | "run-operation")
     )
 }
 
@@ -69,9 +70,9 @@ where
     sqlx::query_scalar(
         "SELECT COALESCE((e.wap->>'enabled')::boolean, false) \
                 AND EXISTS (SELECT 1 FROM dbt.job_run_steps s WHERE s.run_id = r.id \
-                           AND (s.step_type IN ('dbt.build','dbt.run','dbt.seed','dbt.snapshot') \
+                           AND (s.step_type IN ('dbt.build','dbt.run','dbt.seed','dbt.snapshot','dbt.run_operation') \
                                 OR lower(split_part(btrim(s.command), ' ', 1)) \
-                                   IN ('build','run','seed','snapshot'))) \
+                                   IN ('build','run','seed','snapshot','run-operation'))) \
            FROM dbt.job_runs r JOIN dbt.environments e ON e.id = r.environment_id \
           WHERE r.id = $1",
     )
@@ -118,30 +119,29 @@ mod tests {
 
     #[test]
     fn only_model_building_commands_are_refused() {
-        for c in ["build", "run --select x", "seed", "snapshot --select s"] {
+        for c in [
+            "build",
+            "run --select x",
+            "seed",
+            "snapshot --select s",
+            "run-operation grant_things",
+        ] {
             assert!(command_builds_models(c), "{c}");
         }
-        for c in [
-            "test",
-            "docs generate",
-            "source freshness",
-            "compile",
-            "run-operation x",
-            "",
-        ] {
+        for c in ["test", "docs generate", "source freshness", "compile", ""] {
             assert!(!command_builds_models(c), "{c}");
         }
         assert!(pipeline_step_builds_models(Some("dbt.build"), "build"));
         assert!(pipeline_step_builds_models(Some("dbt.seed"), "seed"));
         assert!(pipeline_step_builds_models(None, "run"));
+        assert!(pipeline_step_builds_models(
+            Some("dbt.run_operation"),
+            "run-operation x"
+        ));
         assert!(!pipeline_step_builds_models(Some("dbt.test"), "test"));
         assert!(!pipeline_step_builds_models(
             Some("dbt.source_freshness"),
             "source freshness"
-        ));
-        assert!(!pipeline_step_builds_models(
-            Some("dbt.run_operation"),
-            "run-operation x"
         ));
     }
 

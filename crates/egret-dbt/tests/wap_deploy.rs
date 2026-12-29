@@ -1200,6 +1200,198 @@ async fn a_rollback_after_a_redeploy_still_works() {
 }
 
 #[tokio::test]
+async fn a_rollback_after_a_redeploy_and_a_later_release_still_works() {
+    let (c, env, _r1, r2) = two_releases().await;
+    let (s, d) = c.redeploy(env).await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    let rerun: Uuid = d["id"].as_str().unwrap().parse().unwrap();
+    c.run(rerun, None, false, false, &[]).await;
+    assert_eq!(c.dep(rerun).await["status"], "active");
+    let suffix = c.dep(rerun).await["wap"]["schema_suffix"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // The rerun's GC collected the release's canonical schema: the views now point at the
+    // rerun schema, and that is the schema a rollback to r2 republishes.
+    let canonical: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT dropped_at FROM dbt.release_schema_refs \
+          WHERE release_id = $1 AND environment_id = $2 AND schema_name = 'mart__r2'",
+    )
+    .bind(r2)
+    .bind(env)
+    .fetch_optional(&c.fx.db.pool)
+    .await
+    .unwrap()
+    .flatten();
+    assert!(canonical.is_some(), "canonical schema was collected");
+    let r3 = c.release_of('c').await;
+    let (s, d) = c.deploy_kind(env, r3, "promote").await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    c.run(
+        d["id"].as_str().unwrap().parse().unwrap(),
+        None,
+        false,
+        false,
+        &[],
+    )
+    .await;
+    let before = c.log.all().len();
+    let (s, r) = c.deploy_kind(env, r2, "rollback").await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+    let dep: Uuid = r["id"].as_str().unwrap().parse().unwrap();
+    c.run(dep, None, false, false, &[]).await;
+    assert_eq!(c.dep(dep).await["status"], "active");
+    assert_eq!(c.env_release(env).await, Some(r2));
+    let log: Vec<String> = c.log.all().split_off(before);
+    assert!(
+        log.iter()
+            .filter(|l| l.contains("CREATE OR REPLACE VIEW"))
+            .all(|l| l.contains(&format!("\"analytics\".\"mart{suffix}\""))),
+        "{log:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_redeploy_does_not_promote_an_environment_that_follows_it() {
+    let (c, env, r1, r2) = two_releases().await;
+    let (s, prod) = c
+        .call(
+            "POST",
+            "/environments",
+            json!({"name": "prod", "deployment_type": "production",
+                   "target_catalog": "analytics", "target_schema": "mart"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{prod}");
+    let prod: Uuid = prod["id"].as_str().unwrap().parse().unwrap();
+    sqlx::query(
+        "UPDATE dbt.environments SET release_id = $2, \
+         promotion_policy = jsonb_build_object('mode','auto','source_env',$3::text, \
+           'required_approvals',0,'allow_self_approval',false,'wait_minutes',0, \
+           'freeze_windows','[]'::jsonb), \
+         wap = jsonb_set(jsonb_set(wap, '{enabled}', 'true'), '{adopted}', 'true') \
+         WHERE id = $1",
+    )
+    .bind(prod)
+    .bind(r1)
+    .bind(env.to_string())
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let (s, d) = c.redeploy(env).await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    c.run(
+        d["id"].as_str().unwrap().parse().unwrap(),
+        None,
+        false,
+        false,
+        &[],
+    )
+    .await;
+    assert_eq!(c.env_release(env).await, Some(r2));
+    assert_eq!(c.env_release(prod).await, Some(r1));
+    let prod_deps: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM dbt.deployments WHERE environment_id = $1")
+            .bind(prod)
+            .fetch_one(&c.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(prod_deps, 0, "a rerun releases nothing new for followers");
+}
+
+#[tokio::test]
+async fn a_redeploy_carries_incremental_and_snapshot_tables_into_the_fresh_schema() {
+    let (c, env, _r1, r2) = two_releases().await;
+    let manifest = json!({"nodes": {
+        "model.s.events": {"resource_type": "model", "name": "events", "alias": "events",
+            "schema": "mart__r2", "config": {"materialized": "incremental"}},
+        "snapshot.s.snap": {"resource_type": "snapshot", "name": "snap", "alias": "snap",
+            "schema": "mart__r2", "config": {"materialized": "snapshot"}},
+        "model.s.orders": {"resource_type": "model", "name": "orders", "alias": "orders",
+            "schema": "mart__r2", "config": {"materialized": "table"}}
+    }});
+    sqlx::query(
+        "INSERT INTO dbt.release_manifests (project_id, release_id, content) VALUES ($1,$2,$3)",
+    )
+    .bind(c.project)
+    .bind(r2)
+    .bind(manifest.to_string().into_bytes())
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE dbt.environments SET wap = jsonb_set(wap, '{views}', \
+         (wap->'views') || '{\"mart.events\":\"mart_live\",\"mart.snap\":\"mart_live\"}'::jsonb) \
+         WHERE id = $1",
+    )
+    .bind(env)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let (s, d) = c.redeploy(env).await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    c.run(
+        d["id"].as_str().unwrap().parse().unwrap(),
+        None,
+        false,
+        false,
+        &["events", "snap"],
+    )
+    .await;
+    let log = c.log.all();
+    let copy = |t: &str| {
+        log.iter().any(|l| {
+            l.starts_with("sql:CREATE TABLE analytics.mart__r2_")
+                && l.contains(&format!(".{t} AS SELECT * FROM analytics.mart_live.{t}"))
+        })
+    };
+    assert!(copy("events"), "incremental copied: {log:?}");
+    assert!(copy("snap"), "snapshot copied: {log:?}");
+    assert!(
+        !log.iter()
+            .any(|l| l.contains("CREATE TABLE") && l.contains(".orders ")),
+        "plain tables are rebuilt: {log:?}"
+    );
+}
+
+#[tokio::test]
+async fn switching_wap_off_cancels_a_redeploy_still_waiting_for_approval() {
+    let (c, env, _r1, _r2) = two_releases().await;
+    sqlx::query(
+        "UPDATE dbt.environments SET promotion_policy = jsonb_set(promotion_policy, \
+         '{required_approvals}', '1') WHERE id = $1",
+    )
+    .bind(env)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let (s, d) = c.redeploy(env).await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    assert_eq!(d["status"], "pending_approval");
+    let dep: Uuid = d["id"].as_str().unwrap().parse().unwrap();
+    let (s, _) = c
+        .call(
+            "PUT",
+            &format!("/environments/{env}/wap"),
+            json!({"enabled": false}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let dep = c.dep(dep).await;
+    assert_eq!(dep["status"], "cancelled", "{dep}");
+    let reason: Option<String> =
+        sqlx::query_scalar("SELECT cancel_reason FROM dbt.deployments WHERE id = $1")
+            .bind(dep["id"].as_str().unwrap().parse::<Uuid>().unwrap())
+            .fetch_one(&c.fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        reason.as_deref(),
+        Some("Cancelled: safe publish was switched off")
+    );
+}
+
+#[tokio::test]
 async fn a_redeploy_needs_wap_on_and_a_current_release() {
     let c = setup().await;
     c.attach("analytics").await;

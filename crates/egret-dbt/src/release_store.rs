@@ -168,6 +168,55 @@ fn note(action: &'static str, id: Uuid, detail: Value) -> AuditNote {
     }
 }
 
+/// Points `key` (a published view) at `schema` in `views` and keeps `release_schema_refs` in
+/// step with the change: the new schema gets a row and a count, the old one gives one back.
+async fn publish_view_in(
+    tx: &mut Tx<'_>,
+    release: Uuid,
+    env: Uuid,
+    views: &mut Value,
+    key: &str,
+    schema: &str,
+) -> DbtResult<()> {
+    let old = views.get(key).and_then(Value::as_str).map(str::to_string);
+    if old.as_deref() == Some(schema) {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO dbt.release_schema_refs (release_id, environment_id, schema_name) \
+         VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+    )
+    .bind(release)
+    .bind(env)
+    .bind(schema)
+    .execute(&mut **tx)
+    .await
+    .map_err(internal)?;
+    if let Some(old) = old {
+        sqlx::query(
+            "UPDATE dbt.release_schema_refs SET \
+             published_view_count = GREATEST(published_view_count - 1, 0) \
+             WHERE environment_id = $1 AND schema_name = $2 AND dropped_at IS NULL",
+        )
+        .bind(env)
+        .bind(old)
+        .execute(&mut **tx)
+        .await
+        .map_err(internal)?;
+    }
+    sqlx::query(
+        "UPDATE dbt.release_schema_refs SET published_view_count = published_view_count + 1 \
+         WHERE environment_id = $1 AND schema_name = $2 AND dropped_at IS NULL",
+    )
+    .bind(env)
+    .bind(schema)
+    .execute(&mut **tx)
+    .await
+    .map_err(internal)?;
+    views[key] = Value::String(schema.to_string());
+    Ok(())
+}
+
 pub const MAX_APPROVALS: i32 = 3;
 pub const MAX_WAIT_MINUTES: i32 = 7 * 24 * 60;
 pub const MAX_FREEZE_WINDOWS: usize = 10;
@@ -918,14 +967,47 @@ impl ReleaseRepo {
         } else {
             Vec::new()
         };
+        let mut notes = Vec::new();
+        if !enabled {
+            // A redeploy builds only through write-audit-publish: one that is still waiting
+            // (for approval or its delay) must not later activate as a plain pin.
+            let pending: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM dbt.deployments WHERE environment_id = $1 AND project_id = $2 \
+                   AND kind = 'redeploy' AND status IN ('pending_approval','approved') \
+                 FOR UPDATE",
+            )
+            .bind(env)
+            .bind(project)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(internal)?;
+            for dep in pending {
+                sqlx::query(
+                    "UPDATE dbt.deployments SET status = 'cancelled', finished_at = now(), \
+                     updated_at = now(), activate_at = NULL, \
+                     cancel_reason = 'Cancelled: safe publish was switched off' WHERE id = $1",
+                )
+                .bind(dep)
+                .execute(&mut *tx)
+                .await
+                .map_err(internal)?;
+                notes.push(note(
+                    "dbt_deployment:cancel",
+                    dep,
+                    json!({"project_id": project, "environment_id": env,
+                           "reason": "Cancelled: safe publish was switched off"}),
+                ));
+            }
+        }
         tx.commit().await.map_err(internal)?;
-        Ok(vec![note(
+        notes.push(note(
             "dbt_environment:wap",
             env,
             json!({"project_id": project, "environment": cur.name,
                    "from": before.enabled, "to": enabled, "adopted": before.adopted,
                    "stopped_jobs": stopped.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>()}),
-        )])
+        ));
+        Ok(notes)
     }
 
     pub async fn create_deployment(
@@ -958,10 +1040,21 @@ impl ReleaseRepo {
             return Err(domain(DbtHttpError::WapAdoptionRequired));
         }
         if req.kind == DbtDeploymentKind::Rollback && crate::wap::wap_state(&wap).enabled {
-            // The data of a release is only kept while the GC needs it for a published view.
+            // A rollback republishes the schemas the release's latest published state points
+            // at: only those having been collected makes the rollback impossible. Another
+            // build schema of the same release (a rerun's, later superseded) may be gone.
             let gone: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM dbt.release_schema_refs \
-                  WHERE release_id = $1 AND environment_id = $2 AND dropped_at IS NOT NULL)",
+                "WITH latest AS ( \
+                   SELECT wap->'views_after' AS v FROM dbt.deployments \
+                    WHERE environment_id = $2 AND release_id = $1 \
+                      AND status IN ('active','superseded') AND wap ? 'views_after' \
+                    ORDER BY requested_at DESC, id DESC LIMIT 1 \
+                 ) \
+                 SELECT EXISTS ( \
+                   SELECT 1 FROM latest, jsonb_each_text(latest.v) kv \
+                     JOIN dbt.release_schema_refs r \
+                       ON r.environment_id = $2 AND r.release_id = $1 \
+                      AND r.schema_name = kv.value AND r.dropped_at IS NOT NULL)",
             )
             .bind(req.release_id)
             .bind(env)
@@ -1070,8 +1163,9 @@ impl ReleaseRepo {
         published: &[(String, String)],
     ) -> DbtResult<(Uuid, Vec<AuditNote>)> {
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
-        let (ws, env, release): (Uuid, Uuid, Uuid) = sqlx::query_as(
-            "SELECT p.workspace_id, d.environment_id, d.release_id FROM dbt.deployments d \
+        let (ws, env, release, kind): (Uuid, Uuid, Uuid, String) = sqlx::query_as(
+            "SELECT p.workspace_id, d.environment_id, d.release_id, d.kind \
+             FROM dbt.deployments d \
              JOIN dbt.projects p ON p.id = d.project_id \
              WHERE d.id = $1 AND d.project_id = $2 AND d.status = 'deploying' FOR UPDATE OF d",
         )
@@ -1101,32 +1195,7 @@ impl ReleaseRepo {
             .map_err(internal)?;
         }
         for (key, schema) in published {
-            let old = views.get(key).and_then(Value::as_str).map(str::to_string);
-            if old.as_deref() == Some(schema.as_str()) {
-                continue;
-            }
-            if let Some(old) = old {
-                sqlx::query(
-                    "UPDATE dbt.release_schema_refs SET \
-                     published_view_count = GREATEST(published_view_count - 1, 0) \
-                     WHERE environment_id = $1 AND schema_name = $2 AND dropped_at IS NULL",
-                )
-                .bind(env)
-                .bind(old)
-                .execute(&mut *tx)
-                .await
-                .map_err(internal)?;
-            }
-            sqlx::query(
-                "UPDATE dbt.release_schema_refs SET published_view_count = published_view_count + 1 \
-                 WHERE environment_id = $1 AND schema_name = $2 AND dropped_at IS NULL",
-            )
-            .bind(env)
-            .bind(schema)
-            .execute(&mut *tx)
-            .await
-            .map_err(internal)?;
-            views[key] = Value::String(schema.clone());
+            publish_view_in(&mut tx, release, env, &mut views, key, schema).await?;
         }
         sqlx::query(
             "UPDATE dbt.environments SET wap = jsonb_set(wap, '{views}', $2) WHERE id = $1",
@@ -1153,9 +1222,54 @@ impl ReleaseRepo {
             json!({"project_id": project, "environment_id": env, "release_id": release,
                    "wap": true}),
         )];
-        drain(&mut tx, project, vec![env], &mut notes).await?;
+        // A rerun releases nothing new: environments that follow this one keep whatever
+        // release they were on (a rollback of a follower must not be undone by a rerun).
+        if kind != "redeploy" {
+            drain(&mut tx, project, vec![env], &mut notes).await?;
+        }
         tx.commit().await.map_err(internal)?;
         Ok((ws, notes))
+    }
+
+    /// Records one published view as soon as its view exists on the engine: the environment's
+    /// view map and the reference ledger (so a failed publish or the sweeper never drops the
+    /// schema a published view already points at).
+    pub async fn record_published_view(
+        &self,
+        deployment: Uuid,
+        key: &str,
+        schema: &str,
+    ) -> DbtResult<()> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        let row: Option<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT environment_id, release_id FROM dbt.deployments \
+              WHERE id = $1 AND status = 'deploying' FOR UPDATE",
+        )
+        .bind(deployment)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?;
+        let Some((env, release)) = row else {
+            return Ok(());
+        };
+        let mut views: Value = sqlx::query_scalar(
+            "SELECT COALESCE(wap->'views', '{}'::jsonb) FROM dbt.environments WHERE id = $1 FOR UPDATE",
+        )
+        .bind(env)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+        publish_view_in(&mut tx, release, env, &mut views, key, schema).await?;
+        sqlx::query(
+            "UPDATE dbt.environments SET wap = jsonb_set(wap, '{views}', $2) WHERE id = $1",
+        )
+        .bind(env)
+        .bind(&views)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+        tx.commit().await.map_err(internal)?;
+        Ok(())
     }
 
     pub async fn approve(
@@ -1953,10 +2067,10 @@ async fn activate(
     stack: &mut Vec<Uuid>,
     notes: &mut Vec<AuditNote>,
 ) -> DbtResult<()> {
-    let (env, release): (Uuid, Uuid) = sqlx::query_as(
+    let (env, release, kind): (Uuid, Uuid, String) = sqlx::query_as(
         "UPDATE dbt.deployments SET status = 'deploying', started_at = now(), updated_at = now() \
          WHERE id = $1 AND project_id = $2 AND status = 'approved' \
-         RETURNING environment_id, release_id",
+         RETURNING environment_id, release_id, kind",
     )
     .bind(r.deployment)
     .bind(project)
@@ -1968,6 +2082,23 @@ async fn activate(
         .fetch_one(&mut **tx)
         .await
         .map_err(internal)?;
+    if kind == "redeploy" && !crate::wap::wap_state(&wap).enabled {
+        sqlx::query(
+            "UPDATE dbt.deployments SET status = 'failed', error = 'wap_not_enabled', \
+             finished_at = now(), updated_at = now() WHERE id = $1",
+        )
+        .bind(r.deployment)
+        .execute(&mut **tx)
+        .await
+        .map_err(internal)?;
+        notes.push(note(
+            "dbt_deployment:phase",
+            r.deployment,
+            json!({"project_id": project, "environment_id": env, "release_id": release,
+                   "error": "wap_not_enabled"}),
+        ));
+        return Ok(());
+    }
     if crate::wap::wap_state(&wap).enabled {
         // Write-audit-publish: the deployment stays `deploying` and the phase machine
         // (`wap_deploy::drive`) pins the release only once the views are published.

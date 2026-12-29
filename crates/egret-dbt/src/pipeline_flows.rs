@@ -420,7 +420,10 @@ impl DbtPipelinePort for ScheduledPipelines {
         {
             Ok(c) => c,
             Err(e) if crate::error::is_wap_build_refused(&e) => {
-                return Ok(ScheduledStart::NotRunnable("wap_build_refused".into()))
+                return Err(egret_core::Error::Internal(anyhow::anyhow!(
+                    "{}",
+                    crate::wap::build_refused_error()
+                )))
             }
             Err(_) => {
                 return Err(egret_core::Error::Internal(anyhow::anyhow!(
@@ -539,10 +542,10 @@ impl DbtEngineRunPort for ScheduledPipelines {
         {
             Ok(c) => c,
             Err(e) if crate::error::is_wap_build_refused(&e) => {
-                return Ok(RunStart::Skipped {
-                    run: None,
-                    why: "wap_build_refused".into(),
-                })
+                return Err(egret_core::Error::Internal(anyhow::anyhow!(
+                    "{}",
+                    crate::wap::build_refused_error()
+                )))
             }
             Err(_) => {
                 return Err(egret_core::Error::Internal(anyhow::anyhow!(

@@ -215,7 +215,12 @@ pub async fn sweep_red_wap_schemas(
             let live: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM dbt.release_schema_refs r \
                    JOIN dbt.environments e ON e.id = r.environment_id \
-                  WHERE e.project_id = $1 AND r.schema_name = $2 AND r.dropped_at IS NULL)",
+                  WHERE e.project_id = $1 AND r.schema_name = $2 AND r.dropped_at IS NULL) \
+                   OR EXISTS (SELECT 1 FROM dbt.environments e \
+                  WHERE e.project_id = $1 \
+                    AND EXISTS (SELECT 1 FROM jsonb_each_text( \
+                          COALESCE(e.wap->'views', '{}'::jsonb)) v \
+                       WHERE v.value = $2))",
             )
             .bind(project)
             .bind(schema)

@@ -163,7 +163,10 @@ impl DbtJobPort for ScheduledJobs {
         {
             Ok(c) => c,
             Err(e) if crate::error::is_wap_build_refused(&e) => {
-                return Ok(ScheduledStart::NotRunnable("wap_build_refused".into()))
+                return Err(egret_core::Error::Internal(anyhow::anyhow!(
+                    "{}",
+                    crate::wap::build_refused_error()
+                )))
             }
             Err(_) => {
                 return Err(egret_core::Error::Internal(anyhow::anyhow!(

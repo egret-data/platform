@@ -294,6 +294,117 @@ fn line(s: &str) -> String {
     s.lines().next().unwrap_or("").chars().take(300).collect()
 }
 
+/// Runs `fut` while touching the deployment's heartbeat every minute: a build or audit that
+/// takes longer than `lost_after` is still alive, never declared `worker_lost`.
+async fn heartbeat_while<F, T>(pool: &PgPool, deployment: Uuid, fut: F) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    tokio::pin!(fut);
+    let mut ticker = tokio::time::interval_at(
+        tokio::time::Instant::now() + std::time::Duration::from_secs(60),
+        std::time::Duration::from_secs(60),
+    );
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            out = &mut fut => return out,
+            _ = ticker.tick() => {
+                let _ = sqlx::query(
+                    "UPDATE dbt.deployments SET updated_at = now(), \
+                     wap = jsonb_set(wap, '{heartbeat}', to_jsonb(now()::text)) \
+                     WHERE id = $1 AND status = 'deploying'",
+                )
+                .bind(deployment)
+                .execute(pool)
+                .await;
+            }
+        }
+    }
+}
+
+/// Carries the tables that build on their previous contents into a rerun's fresh build schema
+/// before the full build runs: incremental models (`is_incremental()` must start from their
+/// rows, not from nothing) and snapshots (their history must continue). The source is the
+/// release schema the published views point at now. Other models are rebuilt from scratch.
+async fn carry_history_tables(deps: &DeployDeps<'_>, j: &DeployJob) -> Result<(), String> {
+    let manifest: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT content FROM dbt.release_manifests WHERE project_id = $1 AND release_id = $2",
+    )
+    .bind(j.project)
+    .bind(j.release)
+    .fetch_optional(deps.pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(manifest) = manifest else {
+        return Ok(());
+    };
+    let v: Value = serde_json::from_slice(&manifest).map_err(|_| "manifest.json is not JSON")?;
+    let Some(nodes) = v.get("nodes").and_then(Value::as_object) else {
+        return Ok(());
+    };
+    let views: Value = sqlx::query_scalar(
+        "SELECT COALESCE(wap->'views', '{}'::jsonb) FROM dbt.environments WHERE id = $1",
+    )
+    .bind(j.environment)
+    .fetch_one(deps.pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let target_schema = j.release_schema(&j.schema);
+    let target = j.target();
+    let mut sources: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for n in nodes.values() {
+        let kind = n.get("resource_type").and_then(Value::as_str).unwrap_or("");
+        let incremental =
+            n.pointer("/config/materialized").and_then(Value::as_str) == Some("incremental");
+        if !(kind == "snapshot" || (kind == "model" && incremental)) {
+            continue;
+        }
+        let name = n
+            .get("alias")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| n.get("name").and_then(Value::as_str))
+            .unwrap_or("");
+        let Some(src) = views
+            .get(format!("{}.{name}", j.schema))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        if src == target_schema {
+            continue;
+        }
+        sources
+            .entry(src.to_string())
+            .or_default()
+            .push(name.to_string());
+    }
+    for (src, names) in sources {
+        let tables = deps.sql.tables_in(&target, &src).await?;
+        for name in names {
+            if !tables.iter().any(|t| t.eq_ignore_ascii_case(&name)) {
+                continue;
+            }
+            let (Ok(cat), Ok(old), Ok(new), Ok(tbl)) = (
+                ident(&j.catalog),
+                ident(&src),
+                ident(&target_schema),
+                ident(&name),
+            ) else {
+                return Err(format!("refusing to copy {src}.{name}"));
+            };
+            let sql = format!("CREATE TABLE {cat}.{new}.{tbl} AS SELECT * FROM {cat}.{old}.{tbl}");
+            deps.sql
+                .execute(&target, &sql)
+                .await
+                .map_err(|e| format!("could not carry {name} into the rerun: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
 impl Machine<'_, '_> {
     async fn run(&self) -> R<()> {
         match self.phases().await? {
@@ -426,7 +537,12 @@ impl Machine<'_, '_> {
             .await?;
         }
         self.event("write_started", None).await?;
-        let built = match d.builder.write(j).await {
+        if j.full {
+            if let Err(e) = carry_history_tables(d, j).await {
+                return Ok(Err(stop("writing", "build_failed", e)));
+            }
+        }
+        let built = match heartbeat_while(d.pool, j.deployment, d.builder.write(j)).await {
             Ok(b) => b,
             Err(e) => return Ok(Err(stop("writing", "build_failed", e))),
         };
@@ -444,7 +560,7 @@ impl Machine<'_, '_> {
 
         // ── auditing ────────────────────────────────────────────────────────
         self.phase("auditing").await?;
-        let audit = match d.builder.audit(j).await {
+        let audit = match heartbeat_while(d.pool, j.deployment, d.builder.audit(j)).await {
             Ok(a) => a,
             Err(e) => return Ok(Err(stop("auditing", "audit_error", e))),
         };
@@ -521,7 +637,20 @@ impl Machine<'_, '_> {
             {
                 return Ok(Err(stop("publishing", "publish_failed", e.to_string())));
             }
-            published.push((format!("{base}.{name}"), target_schema));
+            let key = format!("{base}.{name}");
+            if let Err(e) = ReleaseRepo::new(egret_metastore::Db {
+                pool: d.pool.clone(),
+            })
+            .record_published_view(j.deployment, &key, &target_schema)
+            .await
+            {
+                return Ok(Err(stop(
+                    "publishing",
+                    "publish_failed",
+                    format!("could not record the published view: {e:?}"),
+                )));
+            }
+            published.push((key, target_schema));
         }
         self.finish(&release_schemas, &published, started).await
     }
@@ -610,6 +739,18 @@ impl Machine<'_, '_> {
             {
                 return Ok(Err(stop("publishing", "publish_failed", e.to_string())));
             }
+            if let Err(e) = ReleaseRepo::new(egret_metastore::Db {
+                pool: d.pool.clone(),
+            })
+            .record_published_view(j.deployment, key, schema)
+            .await
+            {
+                return Ok(Err(stop(
+                    "publishing",
+                    "publish_failed",
+                    format!("could not record the published view: {e:?}"),
+                )));
+            }
             published.push((key.clone(), schema.to_string()));
         }
         self.finish(&schemas, &published, started).await
@@ -692,14 +833,19 @@ impl Machine<'_, '_> {
 
     /// Moves to `phase` (a heartbeat too) and audits the change.
     async fn phase(&self, phase: &'static str) -> R<()> {
-        sqlx::query(
+        let n = sqlx::query(
             "UPDATE dbt.deployments SET phase = $2, updated_at = now(), \
-             wap = jsonb_set(wap, '{heartbeat}', to_jsonb(now()::text)) WHERE id = $1",
+             wap = jsonb_set(wap, '{heartbeat}', to_jsonb(now()::text)) \
+             WHERE id = $1 AND status = 'deploying'",
         )
         .bind(self.job.deployment)
         .bind(phase)
         .execute(self.deps.pool)
-        .await?;
+        .await?
+        .rows_affected();
+        if n == 0 {
+            return Err(sqlx::Error::RowNotFound);
+        }
         self.emit(
             self.job.workspace,
             "dbt_deployment:phase",

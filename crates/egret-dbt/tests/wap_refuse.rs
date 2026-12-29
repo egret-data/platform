@@ -5,6 +5,7 @@ mod common;
 use axum::http::StatusCode;
 use common::{engine, set_pipelines, Fixture, User};
 use egret_dbt::{Bound, JobExecutor, LogLine, RunPlanRow, RunRepo, Started, StepEnd, Trigger};
+use egret_dbt_api::ports::DbtJobPort;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -442,4 +443,43 @@ async fn a_pipeline_build_run_queued_before_wap_ends_at_the_claim_and_engine_bin
         error.unwrap_or_default().starts_with("wap_build_refused: "),
         "engine run at bind"
     );
+}
+
+#[tokio::test]
+async fn a_scheduled_job_in_a_wap_environment_fails_with_the_sentence_not_success() {
+    let c = setup().await;
+    c.pinned_release().await;
+    let (s, j) = c.job("nightly_wap", json!(["build"]), true).await;
+    assert_eq!(s, StatusCode::CREATED, "{j}");
+    let job: Uuid = j["id"].as_str().unwrap().parse().unwrap();
+    let (s, _) = c.enable_wap().await;
+    assert_eq!(s, StatusCode::OK);
+    let flow: Uuid = sqlx::query_scalar(
+        "INSERT INTO workflow.flows (workspace_id, namespace, flow_id, source, plan, managed_by) \
+         VALUES ($1, 'egret.dbt', $2, 'x', '{}', 'dbt') RETURNING id",
+    )
+    .bind(c.fx.ws.0)
+    .bind(format!("job-{job}"))
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let execution: Uuid = sqlx::query_scalar(
+        "INSERT INTO workflow.executions (workspace_id, flow_id, namespace, flow_key, source, state, history) \
+         VALUES ($1, $2, 'egret.dbt', $3, 'x', 'CREATED', '[]') RETURNING id",
+    )
+    .bind(c.fx.ws.0)
+    .bind(flow)
+    .bind(format!("job-{job}"))
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let port = egret_dbt::ScheduledJobs::new(c.fx.state.jobs.clone());
+    let err = port
+        .start_scheduled(c.fx.ws.0, job, execution)
+        .await
+        .expect_err("a scheduled job that builds models in a WAP environment must not succeed");
+    let text = err.to_string();
+    assert!(text.contains("wap_build_refused"), "{text}");
+    assert!(text.contains("Run the current release again"), "{text}");
+    assert_eq!(c.runs().await, 0, "no run row was recorded");
 }
