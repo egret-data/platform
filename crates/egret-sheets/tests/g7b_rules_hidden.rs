@@ -8,6 +8,7 @@ mod g4_common;
 use axum::http::StatusCode;
 use g4_common::*;
 use serde_json::{json, Value};
+use uuid::Uuid;
 
 const SECRETS: [&str; 3] = ["cond_formats", "48151623", "cf_pay"];
 
@@ -345,4 +346,51 @@ async fn a_refused_editor_cannot_replace_rules_by_saving_the_document() {
     let (s, v) = put_table(&t, &id, &t.f.owner_tok, set).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(stored(&t).await, ["x"]);
+}
+
+/// Plan "Security": where people edit together too, a writer refused the source is told so before
+/// anything about what others changed since their base.
+#[tokio::test]
+async fn a_refused_source_answers_before_the_transform() {
+    let t = T::with(vec![], vec![], |st| st.sheets.coedit_ready = true).await;
+    let on = Some(json!({ "coedit": "on" }));
+    let (s, v) = t.f.call("PUT", "/settings", &t.f.admin_tok, on).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let path = format!("/{}/tabs/data/cells", t.wb);
+    let write = |tok: &str, base: i64, op: Value| {
+        let (f, path, tok) = (&t.f, path.clone(), tok.to_string());
+        async move {
+            let id = Uuid::new_v4().to_string();
+            let body = json!({ "ops": [op], "base_rev": base, "client": Uuid::new_v4() });
+            let headers = [("x-egret-sheet-write", id.as_str())];
+            let (s, _, v) = f.call_with("POST", &path, &tok, &headers, Some(body)).await;
+            (s, v)
+        }
+    };
+    let base = t.rev().await;
+    let add = cond(
+        "cond_insert",
+        json!({ "rule": on_amount("cf_pay", "48151623"), "at": 0 }),
+    );
+    let (s, v) = write(&t.f.owner_tok, base, add).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let change = |a: &str| cond("cond_update", json!({ "rule": on_amount("cf_pay", a) }));
+    let (s, v) = write(&t.f.owner_tok, base + 1, change("2")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    // On the old rev the rule was changed since: the owner is told that, a refused editor is not.
+    t.e.forbidden.lock().unwrap().insert(t.f.editor);
+    let (s, v) = write(&t.f.editor_tok, base + 1, change("3")).await;
+    assert_eq!(
+        (s, &v["code"]),
+        (StatusCode::FORBIDDEN, &json!("source_forbidden")),
+        "{v}"
+    );
+    clean("a refusal", &v);
+    let (s, v) = write(&t.f.owner_tok, base + 1, change("3")).await;
+    assert_eq!(
+        (s, &v["code"]),
+        (StatusCode::CONFLICT, &json!("op_rejected")),
+        "{v}"
+    );
 }

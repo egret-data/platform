@@ -9,12 +9,15 @@ use egret_metastore::Db;
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::coedit::{log, MAX_EDITORS};
 use crate::collab::lease::{self, LeaseCheck, LeaseRow, WriteGuard};
 use crate::collab::places;
 use crate::doc;
 use crate::dto::{
-    SheetTab, TabKind, ValidationError, VersionSummary, Workbook, WorkbookDoc, WorkbookSummary,
+    CoeditSetting, SheetTab, TabKind, ValidationError, VersionSummary, Workbook, WorkbookDoc,
+    WorkbookSummary,
 };
+use crate::settings;
 use crate::sheet::content::{self, Grid, SheetContent};
 use crate::sheet::shift;
 
@@ -52,6 +55,10 @@ pub enum UpdateOutcome {
         index: usize,
         message: String,
     },
+    /// Co-editing: the workspace setting was turned off while the write was on its way.
+    CoeditOff,
+    /// Co-editing: the workbook already has [`MAX_EDITORS`] others writing.
+    CoeditFull,
 }
 
 /// One sheet-tab content to store with a save (content-addressed per workbook).
@@ -1196,6 +1203,7 @@ pub async fn update_doc(
         save,
         &mut rewrote,
         &mut places::Job::default(),
+        None,
     )
     .await
 }
@@ -1233,6 +1241,7 @@ pub async fn update_contents(
         false,
         &[],
         "",
+        None,
     )
     .await?;
     Ok((out, rewrote))
@@ -1253,6 +1262,7 @@ pub async fn update_contents_placed(
     rules: bool,
     ops: &[crate::dto::CellOp],
     tab: &str,
+    together: Option<&log::Write>,
 ) -> Result<(UpdateOutcome, bool, Vec<crate::dto::CellOp>)> {
     let save = Save::Ops {
         contents,
@@ -1276,9 +1286,25 @@ pub async fn update_contents_placed(
         save,
         &mut rewrote,
         &mut job,
+        together,
     )
     .await?;
     Ok((out, rewrote, job.attach))
+}
+
+/// Why a co-edited write may not be stored, read under the workbook's row lock: the setting was
+/// turned off since the request began, or [`MAX_EDITORS`] others are editing.
+async fn together_refusal(
+    tx: &mut sqlx::PgConnection,
+    ws: WorkspaceId,
+    id: Uuid,
+    write: &log::Write,
+) -> Result<Option<UpdateOutcome>> {
+    if settings::load_in(tx, ws).await?.coedit != CoeditSetting::On {
+        return Ok(Some(UpdateOutcome::CoeditOff));
+    }
+    let others = log::other_editors(tx, id, write.client).await?;
+    Ok((others >= i64::from(MAX_EDITORS)).then_some(UpdateOutcome::CoeditFull))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1293,6 +1319,7 @@ async fn save_doc_flagged(
     save: Save<'_>,
     rewrote: &mut bool,
     job: &mut places::Job<'_>,
+    together: Option<&log::Write>,
 ) -> Result<UpdateOutcome> {
     let author = guard.user;
     let mut doc = doc.clone();
@@ -1315,7 +1342,16 @@ async fn save_doc_flagged(
         return Ok(UpdateOutcome::NotFound);
     }
     // S5 §4.5: the lease, right after the workbook lock (lock order: workbook, then lease).
-    let check = lease::check_write(&mut tx, id, guard).await?;
+    // Where people edit together there is no lease: the row stays as it is.
+    let check = match together {
+        Some(write) => {
+            if let Some(refused) = together_refusal(&mut tx, ws, id, write).await? {
+                return Ok(refused);
+            }
+            LeaseCheck::Free
+        }
+        None => lease::check_write(&mut tx, id, guard).await?,
+    };
     match check {
         LeaseCheck::Locked => {
             return Ok(UpdateOutcome::Locked(lease::state_in(&mut tx, id).await?))
@@ -1426,7 +1462,7 @@ async fn save_doc_flagged(
         .is_some_and(|(v, author_id, label, created_at)| {
             *v == current
                 && *v > 1
-                && *author_id == author.0
+                && (together.is_some() || *author_id == author.0)
                 && label.is_none()
                 && now.signed_duration_since(*created_at).num_seconds() < AUTOSAVE_WINDOW_SECS
         });
@@ -1453,12 +1489,19 @@ async fn save_doc_flagged(
         .execute(&mut *tx)
         .await
         .map_err(row_err)?;
+        // `$4`: who else wrote in this version; null where one person edits at a time.
         sqlx::query(
-            "UPDATE sheets.workbook_versions SET doc = $2 WHERE workbook_id = $1 AND version = $3",
+            "UPDATE sheets.workbook_versions \
+                SET doc = $2, \
+                    authors = CASE \
+                        WHEN $4::uuid IS NULL OR $4 = ANY(COALESCE(authors, ARRAY[author])) \
+                        THEN authors ELSE COALESCE(authors, ARRAY[author]) || $4 END \
+              WHERE workbook_id = $1 AND version = $3",
         )
         .bind(id)
         .bind(&doc_json)
         .bind(current)
+        .bind(together.map(|_| author.0))
         .execute(&mut *tx)
         .await
         .map_err(row_err)?;
@@ -1510,6 +1553,11 @@ async fn save_doc_flagged(
     let wb = load(&mut tx, ws, id)
         .await?
         .ok_or_else(|| Error::Internal(anyhow::anyhow!("workbook {id} vanished mid-update")))?;
+    if let Some(write) = together {
+        let mut write = write.clone();
+        write.inverse.extend(job.attach.iter().cloned());
+        log::append(&mut tx, id, wb.rev, author.0, wb.version, &write).await?;
+    }
     tx.commit().await.map_err(row_err)?;
     Ok(UpdateOutcome::Updated(wb))
 }
@@ -2137,6 +2185,7 @@ pub async fn save_tab_ops(
     max_sheet_rows: u32,
     deleted: &[crate::sheet::tab_ops::DeletedTabRecord],
     client: Option<Uuid>,
+    together: Option<&log::Write>,
 ) -> Result<UpdateOutcome> {
     let author = guard.user;
     let mut doc = doc.clone();
@@ -2156,7 +2205,15 @@ pub async fn save_tab_ops(
     if deleted_at.is_some() {
         return Ok(UpdateOutcome::NotFound);
     }
-    let check = lease::check_write(&mut tx, id, guard).await?;
+    let check = match together {
+        Some(write) => {
+            if let Some(refused) = together_refusal(&mut tx, ws, id, write).await? {
+                return Ok(refused);
+            }
+            LeaseCheck::Free
+        }
+        None => lease::check_write(&mut tx, id, guard).await?,
+    };
     match check {
         LeaseCheck::Locked => {
             return Ok(UpdateOutcome::Locked(lease::state_in(&mut tx, id).await?))
@@ -2320,7 +2377,8 @@ pub async fn save_tab_ops(
         .await
         .map_err(row_err)?;
     }
-    if !deleted.is_empty() {
+    // A co-edited write has one row, whose steps already hold what was deleted.
+    if together.is_none() && !deleted.is_empty() {
         let steps = Value::Array(
             deleted
                 .iter()
@@ -2356,6 +2414,17 @@ pub async fn save_tab_ops(
     let wb = load(&mut tx, ws, id)
         .await?
         .ok_or_else(|| Error::Internal(anyhow::anyhow!("workbook {id} vanished mid-update")))?;
+    if let Some(write) = together {
+        let mut write = write.clone();
+        for op in &mut write.inverse {
+            if let crate::dto::CellOp::TabRestore { seq, .. } = op {
+                if *seq == 0 {
+                    *seq = wb.rev;
+                }
+            }
+        }
+        log::append(&mut tx, id, wb.rev, author.0, wb.version, &write).await?;
+    }
     tx.commit().await.map_err(row_err)?;
     Ok(UpdateOutcome::Updated(wb))
 }
