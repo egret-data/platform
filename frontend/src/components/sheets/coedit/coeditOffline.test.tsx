@@ -251,4 +251,15 @@ describe("typed before the screen knew, and the one-editor write got no success"
     expect(posts).toHaveLength(2);
     expect(hook.result.current.problem).toBeNull();
   });
+
+  it("is not sent again when the server refused the text itself", async () => {
+    gates.push(() => Promise.reject(new ApiError(409, "someone changed this", "op_rejected")));
+    const { hook, bus } = start();
+    await act(async () => void (await hook.result.current.submit([set(0, 0, "refused")])));
+    hook.rerender({ on: true });
+    await waitFor(() => expect(bus.from()).not.toBeNull());
+    await sleep(20);
+    expect(posts).toHaveLength(1);
+    expect(hook.result.current.problem?.unsent).toHaveLength(1);
+  });
 });
