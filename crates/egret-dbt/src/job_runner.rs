@@ -727,6 +727,7 @@ impl JobRunner {
                     builder: &*w.builder,
                     audit: Some(&me.audit),
                     retry: w.retry,
+                    beat: crate::wap_deploy::HEARTBEAT,
                 };
                 if let Err(e) =
                     crate::wap_deploy::drive_due(&deps, me.only_workspace, w.lost_after).await

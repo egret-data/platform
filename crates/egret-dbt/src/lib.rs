@@ -148,6 +148,7 @@ mod validate;
 mod wap;
 mod wap_adopt;
 mod wap_build;
+mod wap_carry;
 pub mod wap_deploy;
 mod wap_gc;
 mod ws_runs;

@@ -4415,7 +4415,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             exec,
             dbt_tokens.clone(),
             egret_dbt::EngineDirectory::new(db.clone()),
-            std::time::Duration::from_secs(60 * 60),
+            // A large rerun builds for hours; the heartbeat, not this, finds a dead worker.
+            std::time::Duration::from_secs(6 * 60 * 60),
         )),
         retry: egret_dbt::Retry::default(),
         lost_after: std::time::Duration::from_secs(15 * 60),

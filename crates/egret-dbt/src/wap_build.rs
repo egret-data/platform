@@ -392,6 +392,33 @@ fn first_line(s: &str) -> String {
 
 #[async_trait::async_trait]
 impl WapBuilder for PodWapBuilder {
+    /// What `state:modified+` picks, from a compile with the same baseline as the build. `None`
+    /// (every model) without a baseline, or when the compile cannot say.
+    async fn selected(&self, j: &DeployJob) -> Result<Option<Vec<String>>, String> {
+        if j.full {
+            return Ok(None);
+        }
+        let mut pod = self.open(j).await?;
+        let out = async {
+            if pod.state.is_none() || !pod.step("compile --select state:modified+").await? {
+                return Ok(None);
+            }
+            Ok(pod.artifact("run_results.json").await.and_then(|r| {
+                let v: serde_json::Value = serde_json::from_slice(&r).ok()?;
+                Some(
+                    v.get("results")?
+                        .as_array()?
+                        .iter()
+                        .filter_map(|x| x.get("unique_id")?.as_str().map(str::to_string))
+                        .collect(),
+                )
+            }))
+        }
+        .await;
+        pod.close().await;
+        out
+    }
+
     async fn schemas(&self, j: &DeployJob) -> Result<Vec<String>, String> {
         // The release's compiled manifest, when there is one: a project that has its own
         // `generate_schema_name` cannot be built into one schema. One without a manifest is

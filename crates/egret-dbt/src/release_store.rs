@@ -1039,16 +1039,22 @@ impl ReleaseRepo {
         if crate::wap::needs_adoption_confirmation(crate::wap::wap_state(&wap), req.confirm_adopt) {
             return Err(domain(DbtHttpError::WapAdoptionRequired));
         }
+        // Rolling back to the current release takes a rerun back: the views it replaced.
         if req.kind == DbtDeploymentKind::Rollback && crate::wap::wap_state(&wap).enabled {
             // A rollback republishes the schemas the release's latest published state points
             // at: only those having been collected makes the rollback impossible. Another
             // build schema of the same release (a rerun's, later superseded) may be gone.
             let gone: bool = sqlx::query_scalar(
                 "WITH latest AS ( \
-                   SELECT wap->'views_after' AS v FROM dbt.deployments \
-                    WHERE environment_id = $2 AND release_id = $1 \
-                      AND status IN ('active','superseded') AND wap ? 'views_after' \
-                    ORDER BY requested_at DESC, id DESC LIMIT 1 \
+                   SELECT CASE WHEN e.release_id = $1 THEN \
+                     (SELECT wap->'views_before' FROM dbt.deployments \
+                       WHERE environment_id = $2 AND status = 'active' AND kind = 'redeploy') \
+                   ELSE \
+                     (SELECT wap->'views_after' FROM dbt.deployments \
+                       WHERE environment_id = $2 AND release_id = $1 \
+                         AND status IN ('active','superseded') AND wap ? 'views_after' \
+                       ORDER BY requested_at DESC, id DESC LIMIT 1) \
+                   END AS v FROM dbt.environments e WHERE e.id = $2 \
                  ) \
                  SELECT EXISTS ( \
                    SELECT 1 FROM latest, jsonb_each_text(latest.v) kv \
@@ -1163,17 +1169,18 @@ impl ReleaseRepo {
         published: &[(String, String)],
     ) -> DbtResult<(Uuid, Vec<AuditNote>)> {
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
-        let (ws, env, release, kind): (Uuid, Uuid, Uuid, String) = sqlx::query_as(
-            "SELECT p.workspace_id, d.environment_id, d.release_id, d.kind \
+        let (ws, env, release, kind, from): (Uuid, Uuid, Uuid, String, Option<Uuid>) =
+            sqlx::query_as(
+                "SELECT p.workspace_id, d.environment_id, d.release_id, d.kind, d.from_release_id \
              FROM dbt.deployments d \
              JOIN dbt.projects p ON p.id = d.project_id \
              WHERE d.id = $1 AND d.project_id = $2 AND d.status = 'deploying' FOR UPDATE OF d",
-        )
-        .bind(deployment)
-        .bind(project)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(internal)?;
+            )
+            .bind(deployment)
+            .bind(project)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(internal)?;
         lock_project(&mut tx, ws, project).await?;
         let mut views: Value = sqlx::query_scalar(
             "SELECT COALESCE(wap->'views', '{}'::jsonb) FROM dbt.environments WHERE id = $1 FOR UPDATE",
@@ -1224,7 +1231,8 @@ impl ReleaseRepo {
         )];
         // A rerun releases nothing new: environments that follow this one keep whatever
         // release they were on (a rollback of a follower must not be undone by a rerun).
-        if kind != "redeploy" {
+        // Taking a rerun back (same release before and after) releases nothing new either.
+        if kind != "redeploy" && from != Some(release) {
             drain(&mut tx, project, vec![env], &mut notes).await?;
         }
         tx.commit().await.map_err(internal)?;
@@ -1268,6 +1276,42 @@ impl ReleaseRepo {
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
+        tx.commit().await.map_err(internal)?;
+        Ok(())
+    }
+
+    /// Takes a view this deployment created, and put away again, out of the environment's map.
+    pub async fn forget_published_view(&self, deployment: Uuid, key: &str) -> DbtResult<()> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        let env: Option<Uuid> = sqlx::query_scalar(
+            "SELECT environment_id FROM dbt.deployments \
+              WHERE id = $1 AND status = 'deploying' FOR UPDATE",
+        )
+        .bind(deployment)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?;
+        let Some(env) = env else {
+            return Ok(());
+        };
+        sqlx::query(
+            "UPDATE dbt.release_schema_refs r SET \
+               published_view_count = GREATEST(published_view_count - 1, 0) \
+              FROM dbt.environments e \
+             WHERE e.id = $1 AND r.environment_id = e.id AND r.dropped_at IS NULL \
+               AND r.schema_name = e.wap->'views'->>$2",
+        )
+        .bind(env)
+        .bind(key)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+        sqlx::query("UPDATE dbt.environments SET wap = wap #- ARRAY['views', $2] WHERE id = $1")
+            .bind(env)
+            .bind(key)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
         tx.commit().await.map_err(internal)?;
         Ok(())
     }
@@ -1915,7 +1959,21 @@ async fn insert_request(
             }));
         }
     }
-    if kind == DbtDeploymentKind::Promote && env.release_id == Some(release) {
+    // A rollback to the release already running is allowed for one thing: taking back a rerun,
+    // while the rerun is the active deployment and there were views before it.
+    let takes_back = kind == DbtDeploymentKind::Rollback
+        && env.release_id == Some(release)
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM dbt.deployments d \
+               JOIN dbt.environments e ON e.id = d.environment_id \
+              WHERE d.environment_id = $1 AND d.status = 'active' AND d.kind = 'redeploy' \
+                AND e.wap->>'enabled' = 'true' AND d.wap->'views_before' <> '{}'::jsonb)",
+        )
+        .bind(env.id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(internal)?;
+    if kind != DbtDeploymentKind::Redeploy && env.release_id == Some(release) && !takes_back {
         return Err(core(Error::Conflict(
             "the environment already runs this release".into(),
         )));

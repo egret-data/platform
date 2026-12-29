@@ -84,6 +84,9 @@ pub struct DeployFacts {
     pub out_of_process: bool,
     pub partitions: Option<u32>,
     pub viewer: Uuid,
+    /// Under write-audit-publish: incremental models whose own `full_refresh` setting makes this
+    /// deployment rebuild them from empty. Every other table that holds history is carried over.
+    pub starts_again: Vec<String>,
 }
 
 pub fn evaluate_deploy_gate(f: &DeployFacts) -> DbtDeployGate {
@@ -243,6 +246,18 @@ pub fn evaluate_deploy_gate(f: &DeployFacts) -> DbtDeployGate {
     }
     rs.push(r);
 
+    if promote && !f.starts_again.is_empty() {
+        rs.push(req(
+            "history_kept",
+            "History of incremental models",
+            Met,
+            format!(
+                "Warning: these start again from empty because full_refresh is set: {}.",
+                f.starts_again.join(", ")
+            ),
+        ));
+    }
+
     let (requirements, ok, next_step) = settle_requirements(rs);
     let why_not = if ok {
         None
@@ -314,6 +329,23 @@ pub async fn gather(
     let standing = crate::env_access::EnvAccessRepo::new(db.clone())
         .standing(ws, env, viewer)
         .await?;
+    let manifest: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT m.content FROM dbt.release_manifests m \
+           JOIN dbt.environments e ON e.id = $2 AND e.wap->>'enabled' = 'true' \
+          WHERE m.release_id = $1",
+    )
+    .bind(release)
+    .bind(env)
+    .fetch_optional(&db.pool)
+    .await
+    .map_err(internal)?;
+    let starts_again = manifest
+        .and_then(|m| crate::wap_carry::history_nodes(&m).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|n| n.full_refresh)
+        .map(|n| n.name)
+        .collect();
     let now = Utc::now();
     Ok(DeployFacts {
         release_id: release,
@@ -334,6 +366,7 @@ pub async fn gather(
         out_of_process,
         partitions,
         viewer,
+        starts_again,
     })
 }
 
@@ -358,6 +391,7 @@ mod tests {
             out_of_process: false,
             partitions: None,
             viewer: Uuid::from_u128(9),
+            starts_again: Vec::new(),
         }
     }
     fn st(g: &DbtDeployGate, id: &str) -> DbtRequirementStatus {
@@ -552,6 +586,24 @@ mod tests {
                 .need,
             Some(2)
         );
+    }
+
+    #[test]
+    fn models_that_start_again_are_named_before_approval() {
+        let mut f = facts();
+        let named = |f: &DeployFacts| {
+            evaluate_deploy_gate(f)
+                .requirements
+                .into_iter()
+                .find(|r| r.id == "history_kept")
+        };
+        assert!(named(&f).is_none());
+        f.starts_again = vec!["events".into(), "orders".into()];
+        let r = named(&f).unwrap();
+        assert!(r.summary.ends_with("events, orders."), "{}", r.summary);
+        assert!(evaluate_deploy_gate(&f).can_deploy, "information only");
+        f.kind = DbtDeployGateKind::Rollback;
+        assert!(named(&f).is_none(), "a rollback builds nothing");
     }
 
     #[test]
