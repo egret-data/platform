@@ -2833,6 +2833,7 @@ async fn a_blocked_creator_cannot_create_or_move_an_app_into_the_folder() {
         "create in blocked folder: {}",
         r.body
     );
+    assert_folder_write_required(&r.body.to_string());
     let planted: i64 =
         sqlx::query_scalar("SELECT count(*) FROM analytics.apps WHERE folder_id = $1")
             .bind(folder)
@@ -2856,6 +2857,39 @@ async fn a_blocked_creator_cannot_create_or_move_an_app_into_the_folder() {
         "move into blocked folder: {}",
         r.body
     );
+    assert_folder_write_required(&r.body.to_string());
+    assert_eq!(
+        app_folder_of(&fx.db, Uuid::parse_str(&id).unwrap()).await,
+        None
+    );
+}
+
+/// The one refusal every kind of folder answers.
+fn assert_folder_write_required(body: &str) {
+    assert!(
+        body.contains("folder_write_required")
+            && body.contains("You need write access to this folder."),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn a_move_into_a_folder_being_deleted_is_404() {
+    let fx = Fixture::new().await;
+    let folder = fx.insert_folder(fx.ws, "app").await;
+    let id = fx.create_app("Uncategorized").await;
+    let path = fx.path(&format!("/{id}/folder"));
+    let held = egret_test_db::FolderBeingDeleted::start(&fx.db.pool, folder).await;
+    let (r, ()) = tokio::join!(
+        fx.call(
+            "PATCH",
+            &path,
+            &fx.editor,
+            Some(json!({ "folder_id": folder })),
+        ),
+        held.commit_when_awaited(&fx.db.pool)
+    );
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
     assert_eq!(
         app_folder_of(&fx.db, Uuid::parse_str(&id).unwrap()).await,
         None

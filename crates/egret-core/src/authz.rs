@@ -157,6 +157,27 @@ pub async fn require_object(
     }
 }
 
+/// Enforce the write `action` of a folder's kind on the folder itself, so a folder
+/// share or Block applies as it does to an object. A refusal is
+/// [`crate::Error::FolderWriteRequired`].
+pub async fn require_folder_write(
+    pdp: &dyn Pdp,
+    ctx: &crate::WorkspaceContext,
+    action: &str,
+    folder_id: uuid::Uuid,
+) -> crate::Result<()> {
+    let folder = ObjectRef {
+        kind: "folder".into(),
+        id: folder_id,
+        folder_id: None,
+        workspace_id: ctx.workspace_id,
+    };
+    match require_object(pdp, ctx, action, folder).await {
+        Err(crate::Error::Forbidden) => Err(crate::Error::FolderWriteRequired),
+        other => other,
+    }
+}
+
 /// Enforce `action` for `target`: `Ok(())` if the PDP allows, `Error::Forbidden` otherwise.
 pub async fn require(pdp: &dyn Pdp, target: &impl AuthTarget, action: &str) -> crate::Result<()> {
     if pdp

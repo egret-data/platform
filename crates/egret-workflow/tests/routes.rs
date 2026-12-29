@@ -693,6 +693,9 @@ async fn a_blocked_user_cannot_create_or_move_a_flow_into_the_blocked_folder() {
         StatusCode::FORBIDDEN,
         "a blocked user cannot create a flow in the blocked folder"
     );
+    let refusal = common::json(res).await;
+    assert_eq!(refusal["code"], "folder_write_required", "{refusal}");
+    assert_eq!(refusal["error"], "You need write access to this folder.");
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM workflow.flows WHERE folder_id = $1")
         .bind(folder)
         .fetch_one(&db.pool)
@@ -723,6 +726,9 @@ async fn a_blocked_user_cannot_create_or_move_a_flow_into_the_blocked_folder() {
         StatusCode::FORBIDDEN,
         "a blocked user cannot move a flow into the blocked folder"
     );
+    let refusal = common::json(res).await;
+    assert_eq!(refusal["code"], "folder_write_required", "{refusal}");
+    assert_eq!(refusal["error"], "You need write access to this folder.");
     let folder_id: Option<Uuid> =
         sqlx::query_scalar("SELECT folder_id FROM workflow.flows WHERE id = $1")
             .bind(id)
@@ -3807,4 +3813,26 @@ async fn a_managed_flow_is_hidden_and_refuses_every_change() {
             .unwrap();
     assert_eq!(row.0, "a.managed");
     assert!(row.1.is_none(), "a refused delete wrote deleted_at");
+}
+
+#[tokio::test]
+async fn a_create_into_a_flow_folder_being_deleted_is_404() {
+    let Some(db) = common::db().await else { return };
+    let (ws, user) = common::seed_workspace(&db).await;
+    common::grant(&db, ws, user, &["workflow:read", "workflow:manage"]).await;
+    let folder = common::create_folder(&db, ws, user, "flow").await;
+    let app = common::app(&db).await;
+    let path = format!("/api/ws/{ws}/workflows/flows");
+
+    let held = egret_test_db::FolderBeingDeleted::start(&db.pool, folder).await;
+    let (res, ()) = tokio::join!(
+        common::post(
+            &app,
+            &path,
+            user,
+            serde_json::json!({ "source": minimal_flow("folder.gone"), "folder_id": folder }),
+        ),
+        held.commit_when_awaited(&db.pool)
+    );
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }

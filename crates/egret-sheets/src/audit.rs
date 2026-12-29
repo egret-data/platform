@@ -24,6 +24,8 @@ pub const REFRESH: &str = "sheet.refresh";
 pub const REFRESH_SETTINGS: &str = "sheet.refresh_settings";
 /// The owner could not be told that a refresh failed; `detail.kind` says why, never an address.
 pub const REFRESH_NOTIFY_FAILED: &str = "sheet.refresh_notify_failed";
+/// A scheduled refresh paused because the owner lost access (`detail.code`: `owner_no_access`).
+pub const REFRESH_PAUSED: &str = "sheet.refresh_paused";
 /// Data-tab values pasted into a sheet tab (S2 spec §7.3, decision O2): `detail` carries the
 /// target `tab`, `from_data_tab` and the `cells` count, never a value.
 pub const PASTE: &str = "sheet.paste";

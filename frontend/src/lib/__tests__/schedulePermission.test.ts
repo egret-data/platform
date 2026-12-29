@@ -66,3 +66,8 @@ describe("scheduleErrorText", () => {
     expect(scheduleErrorText("report", undefined)).toBe("Something went wrong. Try again.");
   });
 });
+
+it("keeps the server's sentence when the refusal is about the folder, not the schedule", () => {
+  const refusal = new ApiError(403, "You need write access to this folder.", "folder_write_required");
+  expect(scheduleErrorText("alert", refusal)).toBe("You need write access to this folder.");
+});

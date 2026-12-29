@@ -5327,5 +5327,29 @@ async fn blocked_editor_cannot_move_an_alert_into_a_blocked_folder() {
     )
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN, "move into blocked folder: {v}");
+    assert_eq!(v["code"], "folder_write_required", "{v}");
+    assert_eq!(v["error"], "You need write access to this folder.", "{v}");
+    assert_eq!(schedule_folder(&fx, sid).await, None);
+}
+
+/// The same 400 as for a folder that was never there.
+#[tokio::test]
+async fn a_move_into_an_alert_folder_being_deleted_is_400() {
+    let fx = fixture!();
+    let folder = insert_alert_folder(&fx, "Going").await;
+    let (id, sid) = create_alert_in(&fx, "Uncategorized alert").await;
+    let path = format!("/ws/{}/alerts/{id}/folder", fx.slug);
+    let held = egret_test_db::FolderBeingDeleted::start(&fx.db.pool, folder).await;
+    let ((s, v), ()) = tokio::join!(
+        req(
+            &fx,
+            &fx.editor_tok,
+            "PATCH",
+            &path,
+            Some(serde_json::json!({ "folder_id": folder }).to_string()),
+        ),
+        held.commit_when_awaited(&fx.db.pool)
+    );
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
     assert_eq!(schedule_folder(&fx, sid).await, None);
 }

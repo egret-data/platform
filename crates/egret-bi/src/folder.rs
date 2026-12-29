@@ -144,19 +144,17 @@ impl FolderRepo {
             .map_err(map_conflict_err)
     }
 
+    /// Delete a folder, unless it carries an active Blocked (deny) grant: its objects
+    /// would move out and the block would be lifted. The folder row stays locked from
+    /// the check to the delete, so a Block being added at the same time is either seen
+    /// here or finds no folder.
     pub async fn delete(&self, id: Uuid) -> Result<(), BiError> {
-        sqlx::query("DELETE FROM analytics.folders WHERE id=$1")
+        let mut tx = self.db.pool.begin().await?;
+        sqlx::query("SELECT 1 FROM analytics.folders WHERE id=$1 FOR UPDATE")
             .bind(id)
-            .execute(&self.db.pool)
+            .execute(&mut *tx)
             .await?;
-        Ok(())
-    }
-
-    /// Whether the folder carries an active Blocked (deny) grant. Deleting the
-    /// folder would move its objects out and lift that block, so the delete is
-    /// refused while one is in force.
-    pub async fn has_active_deny(&self, id: Uuid) -> Result<bool, BiError> {
-        Ok(sqlx::query_scalar(
+        let blocked: bool = sqlx::query_scalar(
             "SELECT EXISTS ( \
                SELECT 1 FROM access_grants \
                 WHERE scope_type = 'object' AND object_type = 'folder' AND scope_id = $1 \
@@ -164,8 +162,22 @@ impl FolderRepo {
              )",
         )
         .bind(id)
-        .fetch_one(&self.db.pool)
-        .await?)
+        .fetch_one(&mut *tx)
+        .await?;
+        if blocked {
+            return Err(BiError::coded(
+                StatusCode::CONFLICT,
+                "folder_has_blocks",
+                "This folder has Blocked grants; remove them before deleting it.",
+                serde_json::json!({}),
+            ));
+        }
+        sqlx::query("DELETE FROM analytics.folders WHERE id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     /// (workspace_id, entity_type) of a folder, for the ownership/type guard. None if absent.

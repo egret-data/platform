@@ -102,6 +102,8 @@ export interface LiveConnectionOptions {
   /** `/v1/ws/{ws}/sheets/{id}`, without the `/api` prefix `apiFetch` adds. */
   base: string;
   client: string;
+  /** Edited together: the rev to replay `edits` events after, when a connection opens. */
+  from?: () => number | null;
   fetcher: (path: string, init?: RequestInit) => Promise<Response>;
   onEvent: (event: LiveEvent) => void;
   onMode: (mode: LiveMode) => void;
@@ -139,8 +141,12 @@ function statusOf(error: unknown): number | null {
  * `hello` when shown; polling also stops after 30 minutes without input (a poll extends the session, a stream does not).
  * A 403, 404 or 501 turns it off for good with no retry and nothing shown: the server of B1 only answers 501.
  */
-export function createLiveConnection({ base, client, fetcher, onEvent, onMode, isHidden = () => false, onUnauthorized }: LiveConnectionOptions): LiveConnection {
+export function createLiveConnection({ base, client, from, fetcher, onEvent, onMode, isHidden = () => false, onUnauthorized }: LiveConnectionOptions): LiveConnection {
   const query = `?client=${encodeURIComponent(client)}`;
+  const streamQuery = () => {
+    const at = from?.();
+    return at !== null && at !== undefined ? `${query}&from=${encodeURIComponent(String(at))}` : query;
+  };
   let mode: LiveMode = "off";
   let running = false;
   let dead = false;
@@ -255,7 +261,7 @@ export function createLiveConnection({ base, client, fetcher, onEvent, onMode, i
     let outcome: "ended" | "error" = "ended";
     let status: number | null = null;
     try {
-      const res = await fetcher(`${base}/stream${query}`, { headers: { Accept: "text/event-stream" }, signal: mine.ctl.signal });
+      const res = await fetcher(`${base}/stream${streamQuery()}`, { headers: { Accept: "text/event-stream" }, signal: mine.ctl.signal });
       const parser = createSseParser();
       const decoder = new TextDecoder();
       const take = (chunk: string) => {

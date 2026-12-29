@@ -154,9 +154,9 @@ impl From<egret_core::Error> for PermHttpError {
             egret_core::Error::FlowCheckBlocked(s) => {
                 PermHttpError::BadRequest(format!("blocked by flow check: {s}"))
             }
-            egret_core::Error::Unauthorized | egret_core::Error::Forbidden => {
-                PermHttpError::Forbidden
-            }
+            egret_core::Error::Unauthorized
+            | egret_core::Error::Forbidden
+            | egret_core::Error::FolderWriteRequired => PermHttpError::Forbidden,
             egret_core::Error::FeatureDisabled(_) => PermHttpError::Forbidden,
             egret_core::Error::TooManyRequests => {
                 PermHttpError::BadRequest("too many requests".to_string())

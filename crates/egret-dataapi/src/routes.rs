@@ -980,7 +980,7 @@ async fn get_endpoint(
         (status = 201, description = "Draft created", body = DataApiEndpointDto),
         (status = 400, description = "Empty name or path, or an unsupported method", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing data_api_endpoint:manage permission — :read does not imply authoring", body = ErrorBody),
+        (status = 403, description = "Missing data_api_endpoint:manage permission — :read does not imply authoring; a folder the caller may not write to: `code: folder_write_required`", body = ErrorBody),
         (status = 404, description = "No such database in this workspace", body = ErrorBody),
         (status = 409, description = "Another endpoint's draft already sits at that method and path", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -1016,18 +1016,7 @@ async fn create_endpoint(
     scoped_database(&st, ctx.workspace_id.0, body.database_id).await?;
     if let Some(folder_id) = body.folder_id {
         scoped_folder(&st, ctx.workspace_id.0, folder_id).await?;
-        egret_core::authz::require_object(
-            &*st.pdp,
-            &ctx,
-            EP_MANAGE,
-            egret_core::authz::ObjectRef {
-                kind: "folder".into(),
-                id: folder_id,
-                folder_id: None,
-                workspace_id: ctx.workspace_id,
-            },
-        )
-        .await?;
+        egret_core::authz::require_folder_write(&*st.pdp, &ctx, EP_MANAGE, folder_id).await?;
     }
     let created = st
         .endpoints
@@ -1069,7 +1058,7 @@ async fn create_endpoint(
         (status = 200, description = "Draft updated", body = DataApiEndpointDto),
         (status = 400, description = "Empty name or path, or an unsupported method", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing data_api_endpoint:manage permission", body = ErrorBody),
+        (status = 403, description = "Missing data_api_endpoint:manage permission; a folder the caller may not write to: `code: folder_write_required`", body = ErrorBody),
         (status = 404, description = "No such endpoint, or no such database, in this workspace", body = ErrorBody),
         (status = 409, description = "Another endpoint's draft already sits at that method and path, another endpoint is serving it live (the same refusal publish gives), or the endpoint is in the trash — restore it before editing it. A new path or method on a live endpoint's draft is saved but not served: it goes live at the next publish", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -1113,18 +1102,7 @@ async fn update_endpoint(
     }
     if let Some(Some(folder_id)) = body.folder_id {
         scoped_folder(&st, ctx.workspace_id.0, folder_id).await?;
-        egret_core::authz::require_object(
-            &*st.pdp,
-            &ctx,
-            EP_MANAGE,
-            egret_core::authz::ObjectRef {
-                kind: "folder".into(),
-                id: folder_id,
-                folder_id: None,
-                workspace_id: ctx.workspace_id,
-            },
-        )
-        .await?;
+        egret_core::authz::require_folder_write(&*st.pdp, &ctx, EP_MANAGE, folder_id).await?;
     }
     let updated = st.endpoints.update(ctx.workspace_id.0, id, &body).await?;
     // Records the URL as it now stands, not a field-by-field diff: `path` and

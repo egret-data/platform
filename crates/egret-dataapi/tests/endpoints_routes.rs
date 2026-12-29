@@ -314,6 +314,19 @@ impl Fixture {
         Caller { app, tok }
     }
 
+    /// `c` again with the policies as the database now holds them.
+    async fn rebuilt(&self, c: Caller) -> Caller {
+        let pdp: Arc<dyn egret_core::authz::Pdp> = Arc::new(
+            egret_auth::pdp::CedarPdp::build(self.db.clone(), &egret_events::EventBus::new())
+                .await
+                .expect("build CedarPdp"),
+        );
+        let app = axum::Router::new()
+            .nest("/api", management_router())
+            .with_state(build_state(self.db.clone(), pdp));
+        Caller { app, tok: c.tok }
+    }
+
     async fn send(
         &self,
         c: &Caller,
@@ -1560,4 +1573,71 @@ async fn a_statement_list_that_breaks_the_rules_is_a_400_naming_the_rule() {
         still,
         serde_json::json!([{ "name": "main", "sql": "SELECT 1" }])
     );
+}
+
+#[tokio::test]
+async fn a_folder_the_caller_may_not_write_answers_folder_write_required() {
+    let f = skip_without_db!();
+    let folder = f.create_folder_in(f.ws_id, "data_api_endpoint").await;
+    let id = f
+        .create_endpoint("rev", "/reports/revenue", "SELECT 1")
+        .await;
+    let mgr = f.principal_with(Fixture::MANAGER).await;
+    // A Block on the folder for whoever holds the manager's role.
+    sqlx::query(
+        "INSERT INTO access_grants \
+           (principal_type, principal_id, role_id, scope_type, object_type, scope_id, effect, granted_by) \
+         SELECT ag.principal_type, ag.principal_id, ag.role_id, 'object', 'folder', $1, 'deny', $2 \
+           FROM access_grants ag JOIN roles r ON r.id = ag.role_id \
+          WHERE r.name LIKE 'test_dataapi_ep_%' AND ag.scope_type = 'workspace' AND ag.scope_id = $3",
+    )
+    .bind(folder)
+    .bind(f.admin)
+    .bind(f.ws_id)
+    .execute(&f.db.pool)
+    .await
+    .expect("block the folder");
+    let mgr = f.rebuilt(mgr).await;
+
+    let (status, body) = f
+        .post_as(
+            &mgr,
+            &f.collection(),
+            serde_json::json!({
+                "name": "planted", "path": "/reports/planted",
+                "database_id": f.database_id, "statements": [{ "name": "main", "sql": "SELECT 1" }],
+                "folder_id": folder
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "create: {body}");
+    assert_eq!(body["code"], "folder_write_required", "create: {body}");
+    assert_eq!(body["error"], "You need write access to this folder.");
+
+    let (status, body) = f
+        .patch_as(
+            &mgr,
+            &format!("{}/{id}", f.collection()),
+            serde_json::json!({ "folder_id": folder }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "move: {body}");
+    assert_eq!(body["code"], "folder_write_required", "move: {body}");
+}
+
+#[tokio::test]
+async fn a_move_into_an_endpoint_folder_being_deleted_is_404() {
+    let f = skip_without_db!();
+    let folder = f.create_folder_in(f.ws_id, "data_api_endpoint").await;
+    let id = f
+        .create_endpoint("rev", "/reports/revenue", "SELECT 1")
+        .await;
+    let mgr = f.principal_with(Fixture::MANAGER).await;
+    let path = format!("{}/{id}", f.collection());
+    let held = egret_test_db::FolderBeingDeleted::start(&f.db.pool, folder).await;
+    let ((status, body), ()) = tokio::join!(
+        f.patch_as(&mgr, &path, serde_json::json!({ "folder_id": folder })),
+        held.commit_when_awaited(&f.db.pool)
+    );
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }

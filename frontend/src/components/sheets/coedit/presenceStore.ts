@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { sheetsSendPresence } from "@/api/generated/sheets/sheets";
 import type { CellRange, Person, PresenceEvent, PresenceRequest } from "@/api/generated/model";
 
@@ -8,6 +8,10 @@ export const PRESENCE_GONE_MS = 30_000;
 export const PRESENCE_TAG_MS = 3_000;
 /** At most five requests a second. */
 export const PRESENCE_SEND_INTERVAL_MS = 200;
+/** The latest place is sent again this often, so a tab that does not move stays here (the limit is 10–15 s). */
+export const PRESENCE_KEEPALIVE_MS = 12_000;
+/** A tab that timed out quietly and comes back within this long is not announced as joining again. */
+export const PRESENCE_QUIET_REJOIN_MS = 60_000;
 /** A screen reader hears who joined or left at most once in this long. */
 export const PRESENCE_ANNOUNCE_COOLDOWN_MS = 10_000;
 export const PRESENCE_COLOR_COUNT = 8;
@@ -113,6 +117,7 @@ export class PresenceStore {
   private readonly byClient = new Map<string, Stored>();
   private readonly userTabs = new Map<string, Set<string>>();
   private readonly userColors = new Map<string, number>();
+  private readonly quietRejoins = new Map<string, { userKey: string; until: number }>();
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;
   private announceTimer: ReturnType<typeof setTimeout> | null = null;
   private announceQueue: string[] = [];
@@ -143,6 +148,7 @@ export class PresenceStore {
     if (!enabled) {
       this.clearTimers();
       this.announceQueue = [];
+      this.quietRejoins.clear();
       if (this.byClient.size > 0) {
         this.byClient.clear();
         this.userTabs.clear();
@@ -173,12 +179,16 @@ export class PresenceStore {
     if (event.client === this.ownClient) return;
     const now = this.now();
     if (event.left) {
+      this.quietRejoins.delete(event.client);
       this.removeClient(event.client, now);
       return;
     }
     const userKey = event.user?.id ?? `client:${event.client}`;
     const myOtherTab = this.ownUserId !== null && event.user !== null && event.user.id === this.ownUserId;
     const name = myOtherTab ? "You, another tab" : (event.user?.name ?? "Someone");
+    const previouslyQuiet = this.quietRejoins.get(event.client);
+    const quiet = previouslyQuiet !== undefined && previouslyQuiet.userKey === userKey && previouslyQuiet.until > now;
+    if (previouslyQuiet !== undefined) this.quietRejoins.delete(event.client);
     const previous = this.byClient.get(event.client);
     if (previous !== undefined && previous.userKey !== userKey) this.detachUser(event.client, previous.userKey);
     const wasNewUser = !this.userTabs.has(userKey);
@@ -210,7 +220,7 @@ export class PresenceStore {
     this.notifyCursor();
     if (rosterChanged) this.notifyRoster();
     this.armExpiry();
-    if (wasNewUser) this.queueAnnouncement(`${name} joined`);
+    if (wasNewUser && !quiet) this.queueAnnouncement(`${name} joined`);
   }
 
   current(client: string): PresenceEntry | null {
@@ -310,9 +320,13 @@ export class PresenceStore {
   private prune(now: number): void {
     let changed = false;
     const gone: string[] = [];
+    for (const [client, quiet] of [...this.quietRejoins]) {
+      if (quiet.until <= now) this.quietRejoins.delete(client);
+    }
     for (const [client, entry] of [...this.byClient]) {
       if (entry.updatedAt + this.goneMs <= now) {
         this.byClient.delete(client);
+        this.quietRejoins.set(client, { userKey: entry.userKey, until: now + PRESENCE_QUIET_REJOIN_MS });
         if (this.detachUser(client, entry.userKey)) gone.push(entry.name);
         changed = true;
       }
@@ -406,12 +420,24 @@ export function usePresenceAnnouncement(store: PresenceStore | null): PresenceAn
 }
 
 /** One store per open workbook. Its enabled state is set from `useWorkbookLive`'s `onPresenceMode` as the mode arrives. */
-export function usePresenceStore(ownClient: string, ownUserId: string | null): PresenceStore {
-  const ref = useRef<PresenceStore | null>(null);
-  if (ref.current === null) ref.current = new PresenceStore({ ownClient, ownUserId });
-  const store = ref.current;
-  store.setOwnUserId(ownUserId);
-  useEffect(() => () => store.dispose(), [store]);
+export function usePresenceStore(ownClient: string, ownUserId: string | null): PresenceStore | null {
+  const userIdRef = useRef(ownUserId);
+  useEffect(() => {
+    userIdRef.current = ownUserId;
+  }, [ownUserId]);
+  const [store, setStore] = useState<PresenceStore | null>(null);
+  useEffect(() => {
+    // Created in the effect: React's StrictMode dev mount disposes the first store, and the second is a fresh one.
+    const made = new PresenceStore({ ownClient, ownUserId: userIdRef.current });
+    setStore(made);
+    return () => {
+      made.dispose();
+      setStore(prev => (prev === made ? null : prev));
+    };
+  }, [ownClient]);
+  useEffect(() => {
+    store?.setOwnUserId(ownUserId);
+  }, [store, ownUserId]);
   return store;
 }
 
@@ -440,8 +466,10 @@ export interface PresenceSender {
 const placeKey = (place: PresenceSenderPlace): string => `${place.tab}\u0001${place.sel === null ? "" : `${place.sel.r0},${place.sel.c0},${place.sel.r1},${place.sel.c1}`}\u0001${place.editing ? "1" : "0"}`;
 
 /**
- * Sends this tab's place at most five times a second, always ending with the latest place. While the page is hidden
- * nothing goes out and no timer runs; a failed request is never retried (the next place replaces it).
+ * Sends this tab's place at most five times a second, always ending with the latest place. While the page is visible
+ * the latest place goes again every 10–15 s so an idle tab stays here; a hidden page sends no moved selection but
+ * keeps itself here with one quiet message per interval (the same place it last showed). A failed request is never
+ * retried (the next place or keep-alive replaces it).
  */
 export function createPresenceSender(options: PresenceSenderOptions): PresenceSender {
   const intervalMs = options.intervalMs ?? PRESENCE_SEND_INTERVAL_MS;
@@ -451,20 +479,71 @@ export function createPresenceSender(options: PresenceSenderOptions): PresenceSe
   let disposed = false;
   let latest: PresenceSenderPlace | null = null;
   let lastSentKey: string | null = null;
+  let lastSentPlace: PresenceSenderPlace | null = null;
   let lastSentAt = -Infinity;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let keepaliveTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const clearTimer = () => {
+  const clearMoveTimer = () => {
     if (timer !== null) clearTimeout(timer);
     timer = null;
   };
+  const clearKeepalive = () => {
+    if (keepaliveTimer !== null) clearTimeout(keepaliveTimer);
+    keepaliveTimer = null;
+  };
+  const clearTimers = () => {
+    clearMoveTimer();
+    clearKeepalive();
+  };
+
+  const armKeepalive = () => {
+    clearKeepalive();
+    if (!enabled || disposed || lastSentPlace === null) return;
+    const delay = Math.max(0, lastSentAt + PRESENCE_KEEPALIVE_MS - now());
+    keepaliveTimer = setTimeout(() => {
+      keepaliveTimer = null;
+      if (!enabled || disposed || lastSentPlace === null) return;
+      // Hidden: the same quiet place goes out, never a selection moved behind the tab. Visible: the latest place.
+      const place = isHidden() ? lastSentPlace : (latest ?? lastSentPlace);
+      const wait = Math.max(0, intervalMs - (now() - lastSentAt));
+      if (wait > 0) {
+        timer = setTimeout(() => {
+          timer = null;
+          if (enabled && !disposed && lastSentPlace !== null) send(isHidden() ? lastSentPlace : (latest ?? lastSentPlace));
+        }, wait);
+        return;
+      }
+      send(place);
+    }, delay);
+  };
+
+  const send = (place: PresenceSenderPlace) => {
+    const at = now();
+    lastSentKey = placeKey(place);
+    lastSentPlace = { ...place };
+    lastSentAt = at;
+    const body: PresenceRequest = { client: options.client, tab: place.tab, sel: place.sel, editing: place.editing };
+    try {
+      void Promise.resolve(options.post(body)).catch(() => undefined);
+    } catch {
+      /* dropped: the next place or keep-alive replaces it; presence is never retried */
+    }
+    armKeepalive();
+  };
 
   const kick = () => {
-    clearTimer();
+    clearMoveTimer();
     if (!enabled || disposed || latest === null) return;
-    if (isHidden()) return;
+    if (isHidden()) {
+      if (lastSentPlace !== null) armKeepalive();
+      return;
+    }
     const key = placeKey(latest);
-    if (key === lastSentKey) return;
+    if (key === lastSentKey) {
+      if (lastSentPlace !== null && keepaliveTimer === null) armKeepalive();
+      return;
+    }
     const at = now();
     const wait = Math.max(0, intervalMs - (at - lastSentAt));
     if (wait > 0) {
@@ -474,37 +553,34 @@ export function createPresenceSender(options: PresenceSenderOptions): PresenceSe
       }, wait);
       return;
     }
-    const place = latest;
-    const sentKey = key;
-    lastSentKey = sentKey;
-    lastSentAt = at;
-    const body: PresenceRequest = { client: options.client, tab: place.tab, sel: place.sel, editing: place.editing };
-    try {
-      void Promise.resolve(options.post(body)).catch(() => undefined);
-    } catch {
-      /* dropped: the next place replaces this one; presence is never retried */
-    }
+    send(latest);
   };
 
   return {
     update(place) {
       latest = { ...place };
-      if (enabled && !disposed) kick();
+      if (!enabled || disposed) return;
+      if (isHidden()) {
+        if (lastSentPlace !== null) armKeepalive();
+        return;
+      }
+      kick();
     },
     setEnabled(next) {
       if (disposed || enabled === next) return;
       enabled = next;
       if (!enabled) {
-        clearTimer();
+        clearTimers();
         return;
       }
       lastSentKey = null;
-      kick();
+      if (latest !== null) kick();
     },
     visibilityChanged() {
       if (disposed) return;
       if (isHidden()) {
-        clearTimer();
+        clearMoveTimer();
+        if (enabled && lastSentPlace !== null) armKeepalive();
         return;
       }
       if (enabled) kick();
@@ -512,18 +588,25 @@ export function createPresenceSender(options: PresenceSenderOptions): PresenceSe
     dispose() {
       disposed = true;
       enabled = false;
-      clearTimer();
+      clearTimers();
       latest = null;
+      lastSentPlace = null;
+      lastSentKey = null;
     },
   };
 }
 
-/** The live presence sender for one open workbook: generated client, 5/s throttle, nothing while hidden or off. */
+/** The live presence sender for one open workbook: generated client, 5/s throttle, keep-alive, nothing moved while hidden. */
 export function usePresenceSender(ws: string, id: string, client: string, enabled: boolean): (place: PresenceSenderPlace) => void {
   const ref = useRef<PresenceSender | null>(null);
-  if (ref.current === null) {
-    ref.current = createPresenceSender({
-      enabled: false,
+  const enabledRef = useRef(enabled);
+  useEffect(() => {
+    enabledRef.current = enabled;
+  }, [enabled]);
+  useEffect(() => {
+    // Created in the effect: React's StrictMode dev mount disposes the first object, and the second is a fresh one.
+    const sender = createPresenceSender({
+      enabled: enabledRef.current,
       client,
       // The generated fetcher directly (FE-DATA-2 exception): a throttled fire-and-forget POST from an effect, with no
       // query cache to invalidate or retry.
@@ -531,23 +614,22 @@ export function usePresenceSender(ws: string, id: string, client: string, enable
         await sheetsSendPresence(ws, id, body);
       },
     });
-  }
-  const sender = ref.current;
-  useEffect(() => {
-    sender.setEnabled(enabled);
-  }, [sender, enabled]);
-  useEffect(() => {
-    if (!enabled) return;
+    ref.current = sender;
     const onVisibility = () => sender.visibilityChanged();
     document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, [sender, enabled]);
-  useEffect(() => () => sender.dispose(), [sender]);
-  const update = useCallback(
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      sender.dispose();
+      if (ref.current === sender) ref.current = null;
+    };
+  }, [ws, id, client]);
+  useEffect(() => {
+    ref.current?.setEnabled(enabled);
+  }, [enabled]);
+  return useCallback(
     (place: PresenceSenderPlace) => {
-      sender.update(place);
+      ref.current?.update(place);
     },
-    [sender],
+    [],
   );
-  return update;
 }

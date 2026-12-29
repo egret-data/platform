@@ -74,6 +74,17 @@ pub async fn load_policy_locked(
     }
 }
 
+/// [`load_policy_locked`] with `SKIP LOCKED`; `None` when another save holds the row.
+pub(crate) async fn load_policy_locked_skip(
+    conn: &mut sqlx::PgConnection,
+    workbook: Uuid,
+) -> Result<Option<PolicyRow>, ApiError<SheetsHttpError>> {
+    match store::policy_get_locked_skip(conn, workbook).await? {
+        Some(rec) => Ok(Some(decode_record(rec)?)),
+        None => Ok(None),
+    }
+}
+
 fn decode_record(rec: store::PolicyRecord) -> Result<PolicyRow, Error> {
     let point = match (rec.point, rec.point_at) {
         (Some(v), Some(at)) => Some(RefreshPoint::from_stored(v, at)?),

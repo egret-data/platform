@@ -89,7 +89,7 @@ pub struct TaskTypeSpec {
 /// those counts were already stale; counted then, the table is 34 rows, the
 /// last added being `io.kestra.plugin.core.execution.Exit`, a row with no
 /// handler on purpose -- see [`EXECUTOR_LEVEL`].)* *(2026-10-28, package #4
-/// Task C6: 40 rows -- 30 served on every deployment, the 4 script types a
+/// Task C6: 39 rows -- 29 served on every deployment, the 4 script types a
 /// runner serves, the 4 [`EXECUTOR_LEVEL`] rows, and the 2 deferred
 /// `egret.*` types. `runtime`'s
 /// `every_row_is_served_executor_level_a_script_or_deferred` holds that
@@ -102,12 +102,6 @@ pub const TASK_TYPES: &[TaskTypeSpec] = &[
     // name an author resolves, so no `RefField`.
     TaskTypeSpec {
         r#type: "io.egret.dbt.RunJob",
-        aliases: &[],
-        references: &[],
-    },
-    // R5 S4 B4: the task of the hidden flow of a workbook refresh schedule. `workbook` is an id.
-    TaskTypeSpec {
-        r#type: "io.egret.sheets.RefreshWorkbook",
         aliases: &[],
         references: &[],
     },

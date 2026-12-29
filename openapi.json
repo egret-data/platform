@@ -22518,7 +22518,7 @@
             }
           },
           "403": {
-            "description": "Missing sheet:write; `source_forbidden` (the document names a source the caller may not read; nothing is stored and no column name or count is sent), or SQL without `query:run`",
+            "description": "Missing sheet:write; `source_forbidden` (the document names a source the caller may not read; nothing is stored and no column name or count is sent), or SQL without `query:run`; a folder the caller may not write to: `code: folder_write_required`",
             "content": {
               "application/json": {
                 "schema": {
@@ -26611,7 +26611,7 @@
             }
           },
           "403": {
-            "description": "Not the owner, or missing sheet:manage",
+            "description": "Not the owner, or missing sheet:manage; a folder the caller may not write to: `code: folder_write_required`",
             "content": {
               "application/json": {
                 "schema": {
@@ -32455,7 +32455,7 @@
             }
           },
           "403": {
-            "description": "Needs alert:manage",
+            "description": "Needs alert:manage; a folder the caller may not write to: `code: folder_write_required`",
             "content": {
               "application/json": {
                 "schema": {
@@ -32961,7 +32961,7 @@
             }
           },
           "403": {
-            "description": "Missing app:write, or the apps feature is disabled",
+            "description": "Missing app:write, or the apps feature is disabled; a folder the caller may not write to: `code: folder_write_required`",
             "content": {
               "application/json": {
                 "schema": {
@@ -34026,7 +34026,7 @@
             }
           },
           "403": {
-            "description": "Missing app:write on this app",
+            "description": "Missing app:write on this app; a folder the caller may not write to: `code: folder_write_required`",
             "content": {
               "application/json": {
                 "schema": {
@@ -38585,7 +38585,7 @@
             }
           },
           "403": {
-            "description": "Missing data_api_endpoint:manage permission — :read does not imply authoring",
+            "description": "Missing data_api_endpoint:manage permission — :read does not imply authoring; a folder the caller may not write to: `code: folder_write_required`",
             "content": {
               "application/json": {
                 "schema": {
@@ -38909,7 +38909,7 @@
             }
           },
           "403": {
-            "description": "Missing data_api_endpoint:manage permission",
+            "description": "Missing data_api_endpoint:manage permission; a folder the caller may not write to: `code: folder_write_required`",
             "content": {
               "application/json": {
                 "schema": {
@@ -78266,7 +78266,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace, or the flow calls secret() and the caller lacks workflow:use_secrets; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace, or the flow calls secret() and the caller lacks workflow:use_secrets; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`); a folder the caller may not write to: `code: folder_write_required`",
             "content": {
               "application/json": {
                 "schema": {
@@ -80238,7 +80238,7 @@
             }
           },
           "403": {
-            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace, or the flow calls secret() and the caller lacks workflow:use_secrets; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`)",
+            "description": "Missing workflow:manage permission, or the workflows module is disabled for this workspace, or the flow calls secret() and the caller lacks workflow:use_secrets; the legacy workflow API is read-only (403 with code `legacy_workflows_read_only`); a folder the caller may not write to: `code: folder_write_required`",
             "content": {
               "application/json": {
                 "schema": {

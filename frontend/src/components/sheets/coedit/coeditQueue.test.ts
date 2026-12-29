@@ -1,0 +1,509 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/api/client";
+import type { ApplyOpsRequest } from "@/api/generated/model";
+import type { ApplyOpsResponse, CellOp } from "../grid/sheet/types";
+import { COEDIT_NOTICE_MS, CoeditController, splitOps } from "./coeditQueue";
+import { COEDIT_SENTENCES, type OverlayCell } from "./overlay";
+import { hashPresenceColor } from "./presenceStore";
+import { CoeditMockServer, type MockCell } from "./__tests__/coeditServer";
+
+const ME = "0b6f4f3e-7d1a-4c55-9b0e-2a4f6c1d8e90";
+
+const flush = async (rounds = 8) => {
+  for (let i = 0; i < rounds; i++) await Promise.resolve();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  for (let i = 0; i < rounds; i++) await Promise.resolve();
+};
+
+const set = (r: number, c: number, input: string): CellOp => ({ op: "set", r, c, input });
+
+interface HeldSend {
+  body: ApplyOpsRequest;
+  headers: Record<string, string>;
+  resolve: (reply: ApplyOpsResponse) => void;
+  reject: (error: unknown) => void;
+}
+
+interface Options {
+  server?: CoeditMockServer;
+  tab?: string;
+  client?: string;
+  refreshMinMs?: number;
+  holdSend?: boolean;
+  holdRead?: boolean;
+}
+
+class Harness {
+  readonly server: CoeditMockServer;
+  readonly tab: string;
+  readonly client: string;
+  overlay: OverlayCell[] = [];
+  shown = new Map<string, MockCell>();
+  shownRev: number;
+  controller: CoeditController;
+  held: HeldSend[] = [];
+  heldReads: (() => void)[] = [];
+  sends: { body: ApplyOpsRequest; headers: Record<string, string> }[] = [];
+  holdSend: boolean;
+  holdRead: boolean;
+  reloads = 0;
+  /** Replaces the next answer with one of these (an Error throws it, a reply returns it). */
+  answers: ((req: { body: ApplyOpsRequest; headers: Record<string, string> }) => ApplyOpsResponse | Error | null)[] = [];
+
+  constructor(options: Options = {}) {
+    this.server = options.server ?? new CoeditMockServer();
+    this.server.refreshMinMs = options.refreshMinMs ?? 0;
+    this.tab = options.tab ?? "s1";
+    this.client = options.client ?? ME;
+    this.holdSend = options.holdSend === true;
+    this.holdRead = options.holdRead === true;
+    this.shownRev = this.server.rev;
+    this.copyShown();
+    this.controller = new CoeditController({
+      tab: this.tab,
+      client: this.client,
+      session: "sess",
+      initialRev: this.server.rev,
+      refreshMinMs: options.refreshMinMs ?? 0,
+      send: async (body, headers) => {
+        this.sends.push({ body, headers });
+        const override = this.answers.shift();
+        if (override !== undefined) {
+          const answer = override({ body, headers });
+          if (answer instanceof Error) throw answer;
+          if (answer !== null) return answer;
+        }
+        if (this.holdSend) {
+          return new Promise<ApplyOpsResponse>((resolve, reject) => this.held.push({ body, headers, resolve, reject }));
+        }
+        return this.applyNow(body, headers);
+      },
+      read: async () => {
+        if (this.holdRead) await new Promise<void>(resolve => this.heldReads.push(resolve));
+        const tab = this.server.tab(this.tab);
+        const read = this.server.readCells(this.tab, { r0: 0, c0: 0, r1: tab.rows - 1, c1: tab.cols - 1 });
+        this.shown = new Map(read.cells.map(cell => [`${cell.r}:${cell.c}`, cell]));
+        return this.server.rev;
+      },
+      setOverlay: cells => {
+        this.overlay = cells;
+      },
+      onRev: rev => {
+        this.shownRev = Math.max(this.shownRev, rev);
+      },
+      onReload: () => {
+        this.reloads += 1;
+      },
+    });
+  }
+
+  private copyShown(): void {
+    this.shown = new Map(this.server.cellsOf(this.tab).map(cell => [`${cell.r}:${cell.c}`, cell]));
+  }
+
+  private applyNow(body: ApplyOpsRequest, headers: Record<string, string>): ApplyOpsResponse {
+    const reply = this.server.write({ tab: this.tab, body: body as unknown as { ops: Record<string, unknown>[] }, headers });
+    if (reply.status !== 200) {
+      const err = reply.body as { error?: string; code?: string };
+      throw new ApiError(reply.status, err.error ?? "the write failed", err.code, reply.body);
+    }
+    return reply.body as ApplyOpsResponse;
+  }
+
+  async release(index = 0): Promise<void> {
+    const held = this.held.splice(index, 1)[0]!;
+    try {
+      held.resolve(this.applyNow(held.body, held.headers));
+    } catch (error) {
+      held.reject(error);
+    }
+    await flush();
+  }
+
+  async releaseRead(): Promise<void> {
+    for (const done of this.heldReads.splice(0)) done();
+    await flush();
+  }
+
+  /** What the person sees: the cells read at rev R, overlaid with my unanswered edits. */
+  visible(): Map<string, string> {
+    const map = new Map<string, string>();
+    for (const [k, cell] of this.shown) map.set(k, cell.i ?? "");
+    for (const cell of this.overlay) map.set(`${cell.r}:${cell.c}`, cell.input);
+    return map;
+  }
+
+  countText(text: string): number {
+    let n = 0;
+    for (const value of this.visible().values()) if (value === text) n += 1;
+    return n;
+  }
+
+  overlayAt(r: number, c: number): string | undefined {
+    return this.overlay.find(cell => cell.r === r && cell.c === c)?.input;
+  }
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("typing never waits", () => {
+  it("shows 10 quick entries at once, sends one request at a time, and lands each at its place while others write", async () => {
+    const h = new Harness({ holdSend: true });
+    const ops = Array.from({ length: 10 }, (_, i) => set(i, 1, `v${i}`));
+    const submitting = Promise.all(ops.map(op => h.controller.submit([op])));
+    await flush();
+    expect(h.sends).toHaveLength(1);
+    expect(h.overlay).toHaveLength(10);
+    for (let i = 0; i < 10; i++) expect(h.overlayAt(i, 1)).toBe(`v${i}`);
+
+    // Somebody inserts 2 rows at the top while the first write waits for its answer.
+    const foreign = h.server.foreign("s1", "c-lan", [{ op: "insert_rows", at: 0, count: 2 }]);
+    h.controller.applyEdits(foreign.event);
+    for (let i = 0; i < 10; i++) expect(h.overlayAt(i + 2, 1)).toBe(`v${i}`);
+    expect(h.overlayAt(0, 1)).toBeUndefined();
+
+    // The first answer rebases its cell, then the second request goes out, still one at a time.
+    await h.release();
+    expect(h.sends).toHaveLength(2);
+    expect(h.overlayAt(3, 1)).toBe("v1");
+    while (h.held.length > 0) {
+      const before = h.sends.length;
+      await h.release();
+      expect(h.sends.length).toBe(Math.min(10, before + 1));
+      expect(h.held.length).toBeLessThanOrEqual(1);
+    }
+    await submitting;
+    await flush();
+    expect(h.overlay).toEqual([]);
+    const visible = h.visible();
+    for (let i = 0; i < 10; i++) {
+      expect(visible.get(`${i + 2}:1`)).toBe(`v${i}`);
+      expect(h.countText(`v${i}`)).toBe(1);
+    }
+  });
+});
+
+describe("edits events and reads", () => {
+  it("reads the visible rows once at most every refresh_min_ms for someone else's events, and never for my own", async () => {
+    vi.useFakeTimers();
+    const h = new Harness({ refreshMinMs: 250 });
+    await vi.advanceTimersByTimeAsync(0);
+    const start = h.server.reads;
+
+    // My own event reads nothing.
+    h.controller.applyEdits({
+      rev: h.server.rev + 1,
+      author: { id: "u1", name: "Me" },
+      client: ME,
+      steps: [{ step: "cells", tab: "s1", ranges: [{ r0: 0, c0: 0, r1: 0, c1: 0 }] }],
+      refresh_min_ms: 250,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.server.reads).toBe(start);
+
+    // Five foreign events inside one refresh window: one read, then one more after the window.
+    for (let i = 0; i < 5; i++) {
+      const foreign = h.server.foreign("s1", "c-lan", [{ op: "set", r: 0, c: i, input: `x${i}` }]);
+      h.controller.applyEdits(foreign.event);
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(h.server.reads).toBe(start + 1);
+    const foreign = h.server.foreign("s1", "c-lan", [{ op: "set", r: 0, c: 9, input: "late" }]);
+    h.controller.applyEdits(foreign.event);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(h.server.reads).toBe(start + 1);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(h.server.reads).toBe(start + 2);
+  });
+
+  it("shows the same screen whichever of the answer, my event or the read comes first", async () => {
+    const screens: string[] = [];
+    const ownEvent = (rev: number) => ({
+      rev,
+      author: { id: "u-me", name: "Me" },
+      client: ME,
+      steps: [{ step: "cells" as const, tab: "s1", ranges: [{ r0: 2, c0: 1, r1: 2, c1: 1 }] }],
+      refresh_min_ms: 0,
+    });
+    for (const order of ["answer-only", "answer-then-event", "event-then-answer", "answer-without-event-read"] as const) {
+      const h = new Harness({ holdSend: true, holdRead: order === "answer-without-event-read" });
+      const submitting = h.controller.submit([set(2, 1, "mine")]);
+      await flush();
+      const held = h.held[0]!;
+      const reply = h.server.write({ tab: "s1", body: held.body as never, headers: held.headers });
+      const landed = reply.body as ApplyOpsResponse;
+      if (order === "answer-then-event") {
+        held.resolve(landed);
+        await flush();
+        h.controller.applyEdits(ownEvent(landed.rev));
+      } else if (order === "event-then-answer") {
+        h.controller.applyEdits(ownEvent(landed.rev));
+        held.resolve(landed);
+      } else {
+        held.resolve(landed);
+      }
+      await flush();
+      if (order === "answer-without-event-read") await h.releaseRead();
+      await submitting;
+      await flush();
+      screens.push(
+        [...h.visible()]
+          .filter(([, v]) => v !== "")
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, v]) => `${k}=${v}`)
+          .join("|"),
+      );
+      expect(h.countText("mine")).toBe(1);
+    }
+    expect(new Set(screens).size).toBe(1);
+    expect(screens[0]).toBe("2:1=mine");
+  });
+});
+
+describe("answers and their screen", () => {
+  it("puts a rebased write's pending cells at their new place before the read clears them", async () => {
+    const h = new Harness({ holdRead: true });
+    // A foreign write lands after my base and before my request reaches the server.
+    h.server.foreign("s1", "c-lan", [{ op: "insert_rows", at: 0, count: 1 }]);
+    const reply = h.server.write({ tab: "s1", body: { base_rev: h.server.rev, client: h.client, ops: [set(4, 0, "mine")] } as never, headers: { "X-Egret-Sheet-Write": "w-pre" } });
+    expect(reply.status).toBe(200);
+    // Fresh controller at the old base: the server rebases the set from row 4 to row 5.
+    const oldRev = 10;
+    const reply2 = h.server.write({ tab: "s1", body: { base_rev: oldRev, client: h.client, ops: [set(4, 0, "second")] } as never, headers: { "X-Egret-Sheet-Write": "w-rebased" } });
+    expect((reply2.body as { rebased?: boolean }).rebased).toBe(true);
+    // Through the controller, on a server whose foreign insert is not yet in my event stream.
+    const h2 = new Harness({ holdRead: true, holdSend: true });
+    const insert = h2.server.foreign("s1", "c-lan", [{ op: "insert_rows", at: 0, count: 1 }]);
+    const submitting = h2.controller.submit([set(4, 0, "mine")]);
+    await flush();
+    const held = h2.held[0]!;
+    // Move the server's fork point: send this write against the older base.
+    const real = h2.server.write({ tab: "s1", body: { base_rev: 10, client: h2.client, ops: [set(4, 0, "mine")] } as never, headers: held.headers });
+    held.resolve(real.body as ApplyOpsResponse);
+    await flush();
+    // The insert's event is still on its way: the screen has the old layout, and so has what is pending on it.
+    expect(h2.overlayAt(4, 0)).toBe("mine");
+    expect(h2.heldReads).toHaveLength(0);
+    h2.controller.applyEdits(insert.event);
+    await flush();
+    expect(h2.overlayAt(5, 0)).toBe("mine");
+    expect(h2.overlayAt(4, 0)).toBeUndefined();
+    await h2.releaseRead();
+    await submitting;
+    await flush();
+    expect(h2.overlay).toEqual([]);
+    expect(h2.countText("mine")).toBe(1);
+  });
+
+  it("shows the dropped sentence with the person's name", async () => {
+    const h2 = new Harness();
+    h2.answers.push(() => ({
+      rev: h2.server.rev + 1,
+      version: 1,
+      changed: [],
+      styles: [],
+      inverse: [],
+      rows: 40,
+      cols: 26,
+      reload: false,
+      dropped: [{ index: 0, cells: 3, reason: "deleted", by: { id: "u2", name: "Lan" } }],
+    }));
+    await h2.controller.submit([set(1, 1, "gone")]);
+    await flush();
+    expect(h2.controller.getSnapshot().notice).toBe("Lan deleted those rows, so 3 of your changes had no place.");
+    const h3 = new Harness();
+    h3.answers.push(() => ({
+      rev: h3.server.rev + 1,
+      version: 1,
+      changed: [],
+      styles: [],
+      inverse: [],
+      rows: 40,
+      cols: 26,
+      reload: false,
+      dropped: [{ index: 0, cells: 2, reason: "merged" }],
+    }));
+    await h3.controller.submit([set(1, 1, "gone")]);
+    await flush();
+    expect(h3.controller.getSnapshot().notice).toBe("Someone merged those cells, so 2 of your changes had no place.");
+  });
+
+  it("an op_rejected keeps the typed text to copy and goes on with what waits", async () => {
+    const h = new Harness({ holdSend: true });
+    const first = h.controller.submit([set(0, 0, "first")]);
+    const second = h.controller.submit([set(1, 0, "second")]);
+    await flush();
+    h.held.shift()!.reject(new ApiError(409, "op rejected", "op_rejected", { error: "op rejected", code: "op_rejected", details: { index: 0, reason: "changed", by: { id: "u2", name: "Lan" } } }));
+    await flush();
+    expect(h.controller.getSnapshot().refusal).toBe("Lan changed this at the same time. Your change was not made.");
+    expect(h.controller.getSnapshot().kept?.rows.map(r => r.text)).toContain("first");
+    expect(h.controller.getSnapshot().kept?.copyText).toContain("first");
+    // The second write still goes out and lands.
+    expect(h.held).toHaveLength(1);
+    expect(h.sends).toHaveLength(2);
+    await h.release();
+    await Promise.all([first, second]);
+    await flush();
+    expect(h.countText("first")).toBe(0);
+    expect(h.countText("second")).toBe(1);
+  });
+
+  it("names each fatal code with the sentence the plan names", async () => {
+    // version_too_old
+    const v = new Harness();
+    v.answers.push(() => new ApiError(409, "old", "version_too_old", { error: "old", code: "version_too_old", details: { current_rev: 90 } }));
+    await v.controller.submit([set(0, 0, "x")]);
+    expect(v.controller.getSnapshot().problem?.message).toBe(COEDIT_SENTENCES.versionTooOld);
+    expect(v.controller.getSnapshot().kept?.rows.map(r => r.text)).toContain("x");
+    // coedit_full
+    const full = new Harness();
+    full.answers.push(() => new ApiError(409, "full", "coedit_full", { error: "full", code: "coedit_full", details: { limit: 20 } }));
+    await full.controller.submit([set(0, 0, "x")]);
+    expect(full.controller.getSnapshot().problem?.message).toBe(COEDIT_SENTENCES.coeditFull);
+    // coedit_off
+    const off = new Harness();
+    off.answers.push(() => new ApiError(409, "off", "coedit_off", { error: "off", code: "coedit_off", details: {} }));
+    await off.controller.submit([set(0, 0, "x")]);
+    expect(off.controller.getSnapshot().problem?.message).toBe(COEDIT_SENTENCES.coeditOff);
+    // 501 as today
+    const notBuilt = new Harness();
+    notBuilt.answers.push(() => new ApiError(501, "base_rev is not implemented yet", "not_implemented", { error: "base_rev is not implemented yet", code: "not_implemented" }));
+    await notBuilt.controller.submit([set(0, 0, "x")]);
+    expect(notBuilt.controller.getSnapshot().problem?.message).toMatch(/Something went wrong on the server/);
+    // resync
+    const resync = new Harness();
+    resync.controller.applyResync({ reason: "too_old" });
+    expect(resync.controller.getSnapshot().notice).toBe(COEDIT_SENTENCES.versionTooOld);
+    expect(resync.reloads).toBe(1);
+  });
+});
+
+describe("someone else changes my cell", () => {
+  it("flashes in their colour and says who changed which cell in the status bar", async () => {
+    const h = new Harness();
+    await h.controller.submit([set(3, 2, "mine")]);
+    await flush();
+    const foreign = h.server.foreign("s1", "c-lan", [{ op: "set", r: 3, c: 2, input: "theirs" }]);
+    h.controller.applyEdits(foreign.event);
+    await flush();
+    const snap = h.controller.getSnapshot();
+    expect(snap.notice).toBe("Lan changed C4");
+    expect(snap.flash).toEqual({ tab: "s1", r: 3, c: 2, color: hashPresenceColor("u2"), who: "Lan" });
+  });
+
+  it("keeps my text while I type in that cell, and Enter wins", async () => {
+    const h = new Harness({ holdSend: true });
+    const submitting = h.controller.submit([set(2, 1, "typing")]);
+    await flush();
+    const held = h.held[0]!;
+    // Somebody changes the same cell before my write reaches the server.
+    const foreign = h.server.foreign("s1", "c-minh", [{ op: "set", r: 2, c: 1, input: "theirs" }]);
+    h.controller.applyEdits(foreign.event);
+    await flush();
+    expect(h.overlayAt(2, 1)).toBe("typing");
+    expect(h.visible().get("2:1")).toBe("typing");
+    expect(h.controller.getSnapshot().notice).toBe("Minh changed B3");
+    held.resolve(h.server.write({ tab: "s1", body: held.body as never, headers: held.headers }).body as ApplyOpsResponse);
+    await submitting;
+    await flush();
+    expect(h.countText("typing")).toBe(1);
+    expect(h.countText("theirs")).toBe(0);
+    expect(h.visible().get("2:1")).toBe("typing");
+  });
+});
+
+describe("edge cases", () => {
+  it("sends 1,200 ops in three requests with another person's write between them", async () => {
+    const server = new CoeditMockServer([{ key: "s1", rows: 60, cols: 40 }]);
+    server.refreshMinMs = 0;
+    const h = new Harness({ server, holdSend: true });
+    const ops = Array.from({ length: 1200 }, (_, i) => set(Math.floor(i / 40), i % 40, `n${i}`));
+    const submitting = h.controller.submit(ops);
+    await flush();
+    expect(h.held).toHaveLength(1);
+    await h.release();
+    const foreign = server.foreign("s1", "c-lan", [{ op: "insert_rows", at: 0, count: 1 }]);
+    h.controller.applyEdits(foreign.event);
+    while (h.held.length > 0) await h.release();
+    await submitting;
+    await flush();
+    expect(h.sends.map(s => s.body.ops.length)).toEqual([500, 500, 200]);
+    expect(h.overlay).toEqual([]);
+    const cells = server.cellsOf("s1");
+    expect(cells).toHaveLength(1200);
+    for (const cell of cells) expect(cell.r).toBeGreaterThanOrEqual(1);
+    const inputs = new Set(cells.map(c => c.i));
+    expect(inputs.has("n0")).toBe(true);
+    expect(inputs.has("n1199")).toBe(true);
+  });
+
+  it("resync while a dialog's write waits reloads and says so; the queue can go on after", async () => {
+    const h = new Harness({ holdSend: true });
+    const change = h.controller.change([set(0, 0, "dialog")]);
+    await flush();
+    h.controller.applyResync({ reason: "restored" });
+    await flush();
+    expect(h.reloads).toBe(1);
+    expect(h.controller.getSnapshot().notice).toBe(COEDIT_SENTENCES.versionTooOld);
+    // The held write still answers and the dialog's caller gets its reply.
+    await h.release();
+    await expect(change).resolves.toMatchObject({ rev: expect.any(Number) });
+    h.holdSend = false;
+    await h.controller.submit([set(1, 1, "after")]);
+    await flush();
+    expect(h.countText("after")).toBe(1);
+  });
+
+  it("two sheets opened one after the other keep their own cells and overlay", async () => {
+    const server = new CoeditMockServer();
+    const s1 = new Harness({ server, tab: "s1", client: "aaaaaaaa-0000-4000-8000-000000000001" });
+    await s1.controller.submit([set(0, 0, "one")]);
+    await flush();
+    s1.controller.dispose();
+    const s2 = new Harness({ server, tab: "s2", client: "bbbbbbbb-0000-4000-8000-000000000002" });
+    await s2.controller.submit([set(0, 0, "two")]);
+    await flush();
+    expect(server.cellsOf("s1").map(c => c.i)).toContain("one");
+    expect(server.cellsOf("s2").map(c => c.i)).toContain("two");
+  });
+});
+
+describe("request limits and the status line", () => {
+  it("splits at 500 ops and cuts a big set_range by rows at 100,000 cells", () => {
+    const many = Array.from({ length: 1_001 }, (_, i) => set(i, 0, "x"));
+    expect(splitOps(many).map(part => part.length)).toEqual([500, 500, 1]);
+    const row = Array.from({ length: 100 }, () => "v");
+    const parts = splitOps([{ op: "set_range", r: 3, c: 0, inputs: Array.from({ length: 1_500 }, () => row) }]);
+    const shape = parts.map(part => part.map(op => (op.op === "set_range" ? [op.r, op.inputs.length] : null)));
+    expect(shape).toEqual([[[3, 1_000]], [[1_003, 500]]]);
+  });
+
+  it("a notice goes away by itself", async () => {
+    vi.useFakeTimers();
+    try {
+      const h = new Harness();
+      h.controller.applyResync({ reason: "restored" });
+      expect(h.controller.getSnapshot().notice).toBe(COEDIT_SENTENCES.versionTooOld);
+      await vi.advanceTimersByTimeAsync(COEDIT_NOTICE_MS);
+      expect(h.controller.getSnapshot().notice).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("names the cell where my text is now, after lines were inserted above it", async () => {
+    const h = new Harness();
+    await h.controller.submit([set(3, 2, "mine")]);
+    await flush();
+    h.controller.applyEdits(h.server.foreign("s1", "bbbbbbbb-0000-4000-8000-000000000002", [{ op: "insert_rows", at: 0, count: 2 }]).event);
+    await flush();
+    h.controller.applyEdits(h.server.foreign("s1", "bbbbbbbb-0000-4000-8000-000000000002", [set(5, 2, "theirs")]).event);
+    await flush();
+    expect(h.controller.getSnapshot().notice).toContain("C6");
+  });
+});

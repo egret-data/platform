@@ -11,6 +11,18 @@ use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 
+/// A write named a folder that no longer exists: the `folder_id` foreign key of
+/// any table that files things into `analytics.folders` refused it. A folder is
+/// checked before such a write, so this is the folder being deleted in between.
+pub fn folder_gone(e: &sqlx::Error) -> bool {
+    e.as_database_error().is_some_and(|d| {
+        d.is_foreign_key_violation()
+            // `apps_folder_fk` (0163) is the one named by hand.
+            && d.constraint()
+                .is_some_and(|c| c.ends_with("_folder_id_fkey") || c == "apps_folder_fk")
+    })
+}
+
 // migration 0023: per-workspace normalized catalog
 // migration 0024: catalog perms
 // migration 0025: workspace_warehouse mapping

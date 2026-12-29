@@ -554,18 +554,7 @@ async fn require_folder_write(
     ctx: &WorkspaceContext,
     fid: Uuid,
 ) -> AppsResult<()> {
-    require_object(
-        &*st.pdp,
-        ctx,
-        APP_WRITE,
-        ObjectRef {
-            kind: "folder".into(),
-            id: fid,
-            folder_id: None,
-            workspace_id: ctx.workspace_id,
-        },
-    )
-    .await?;
+    egret_core::authz::require_folder_write(&*st.pdp, ctx, APP_WRITE, fid).await?;
     Ok(())
 }
 
@@ -745,7 +734,7 @@ async fn list(
         (status = 201, description = "App created with a revision-1 draft from the template", body = AppDetail),
         (status = 400, description = "Empty name", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing app:write, or the apps feature is disabled", body = ErrorBody),
+        (status = 403, description = "Missing app:write, or the apps feature is disabled; a folder the caller may not write to: `code: folder_write_required`", body = ErrorBody),
         (status = 404, description = "The folder or database is not in this workspace", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -993,7 +982,7 @@ async fn duplicate(
     responses(
         (status = 204, description = "App moved to the folder (or back to Uncategorized)"),
         (status = 401, description = "Not authenticated", body = ErrorBody),
-        (status = 403, description = "Missing app:write on this app", body = ErrorBody),
+        (status = 403, description = "Missing app:write on this app; a folder the caller may not write to: `code: folder_write_required`", body = ErrorBody),
         (status = 404, description = "No such app, or the folder is not an app folder of this workspace", body = ErrorBody),
         (status = 409, description = "The app is in the trash", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),

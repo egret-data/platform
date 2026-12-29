@@ -4419,55 +4419,19 @@ async fn folders_delete(
         .map_err(BiApiError::from)?;
     require_folder(&st, &ctx, id, etype).await?;
     require_folder_write(&st, &ctx, id, manage).await?;
-    if st
-        .folders
-        .has_active_deny(id)
-        .await
-        .map_err(BiApiError::from)?
-    {
-        return Err(crate::error::BiError::coded(
-            axum::http::StatusCode::CONFLICT,
-            "folder_has_blocks",
-            "This folder has Blocked grants; remove them before deleting it.",
-            serde_json::json!({}),
-        )
-        .into());
-    }
     st.folders.delete(id).await.map_err(BiApiError::from)?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
-/// The write action on a folder checks the folder object itself, through the
-/// PDP, so a folder share or deny applies as it does to an object.
 async fn require_folder_write(
     st: &BiState,
     ctx: &egret_core::WorkspaceContext,
     id: Uuid,
     action: &str,
 ) -> Result<(), BiApiError> {
-    match egret_core::authz::require_object(
-        &*st.pdp,
-        ctx,
-        action,
-        egret_core::authz::ObjectRef {
-            kind: "folder".into(),
-            id,
-            folder_id: None,
-            workspace_id: ctx.workspace_id,
-        },
-    )
-    .await
-    {
-        Ok(()) => Ok(()),
-        Err(Error::Forbidden) => Err(crate::error::BiError::coded(
-            axum::http::StatusCode::FORBIDDEN,
-            "folder_write_required",
-            "You need write access to this folder.",
-            serde_json::json!({}),
-        )
-        .into()),
-        Err(e) => Err(BiApiError::from(e)),
-    }
+    egret_core::authz::require_folder_write(&*st.pdp, ctx, action, id)
+        .await
+        .map_err(BiApiError::from)
 }
 
 /// Guard: folder exists, in this workspace, and matches the URL kind's entity_type.

@@ -896,3 +896,44 @@ async fn a_blocked_creator_cannot_move_a_workbook_into_the_folder() {
         "workbook stays Uncategorized"
     );
 }
+
+#[tokio::test]
+async fn a_folder_the_caller_may_not_write_answers_folder_write_required() {
+    let mut f = fixture().await;
+    let wb = f.workbook(&[("t1", "orders")]).await;
+    let folder = insert_folder(&f, "sheet", "Closed").await;
+    deny_folder(&f, f.owner, folder).await;
+    rebuild(&mut f).await;
+
+    let doc = json!({ "schema": 1, "active_tab": "t1", "tabs": [f.tab("t1", "orders")] });
+    let (s, v) = f
+        .call(
+            "POST",
+            "",
+            &f.owner_tok,
+            Some(json!({ "name": "Planted", "folder_id": folder, "doc": doc })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "create: {v}");
+    assert_eq!(v["code"], "folder_write_required", "create: {v}");
+    assert_eq!(v["error"], "You need write access to this folder.");
+
+    let (s, v) = set_folder(&f, wb, &f.owner_tok, Some(folder)).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "move: {v}");
+    assert_eq!(v["code"], "folder_write_required", "move: {v}");
+    assert_eq!(folder_of(&f, wb).await, None);
+}
+
+#[tokio::test]
+async fn a_move_into_a_folder_being_deleted_is_404() {
+    let f = fixture().await;
+    let wb = f.workbook(&[("t1", "orders")]).await;
+    let folder = insert_folder(&f, "sheet", "Going").await;
+    let held = egret_test_db::FolderBeingDeleted::start(&f.db.pool, folder).await;
+    let ((s, v), ()) = tokio::join!(
+        set_folder(&f, wb, &f.owner_tok, Some(folder)),
+        held.commit_when_awaited(&f.db.pool)
+    );
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+    assert_eq!(folder_of(&f, wb).await, None);
+}

@@ -657,3 +657,177 @@ async fn an_expired_or_allow_grant_does_not_block_folder_delete() {
         assert_eq!(folder_row(&fx.db, folder).await, None, "{label}");
     }
 }
+
+// ── races ────────────────────────────────────────────────────────────────────
+// Connection A holds what the other request would hold, uncommitted. The request
+// under test runs on a second connection; the test goes on only when Postgres
+// says that request waits for A, or when the request has already answered.
+
+async fn hold(db: &Db) -> (sqlx::Transaction<'static, sqlx::Postgres>, i32) {
+    let mut tx = db.pool.begin().await.expect("begin");
+    let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx)
+        .await
+        .expect("pid");
+    (tx, pid)
+}
+
+async fn waits_or_answers(
+    db: &Db,
+    holder: i32,
+    request: &tokio::task::JoinHandle<(StatusCode, Value)>,
+) {
+    for _ in 0..3000 {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(holder)
+        .fetch_one(&db.pool)
+        .await
+        .expect("pg_stat_activity");
+        if waiting || request.is_finished() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the request neither waited for the held row nor answered");
+}
+
+fn send(
+    app: &axum::Router,
+    method: &'static str,
+    uri: String,
+    tok: &str,
+    body: Option<Value>,
+) -> tokio::task::JoinHandle<(StatusCode, Value)> {
+    let (app, tok) = (app.clone(), tok.to_string());
+    tokio::spawn(async move { call(&app, method, &uri, &tok, body).await })
+}
+
+async fn folder_delete_holds(tx: &mut sqlx::Transaction<'static, sqlx::Postgres>, folder: Uuid) {
+    sqlx::query("SELECT 1 FROM analytics.folders WHERE id = $1 FOR UPDATE")
+        .bind(folder)
+        .execute(&mut **tx)
+        .await
+        .expect("lock folder");
+    sqlx::query("DELETE FROM analytics.folders WHERE id = $1")
+        .bind(folder)
+        .execute(&mut **tx)
+        .await
+        .expect("delete folder");
+}
+
+#[tokio::test]
+async fn a_delete_waits_for_a_block_being_added_and_is_refused() {
+    let fx = fixture().await.expect("DATABASE_URL");
+    let folder = insert_folder(&fx.db, fx.ws, "chart", "Racing", fx.admin).await;
+    let (mut tx, pid) = hold(&fx.db).await;
+    sqlx::query("SELECT 1 FROM analytics.folders WHERE id = $1 FOR SHARE")
+        .bind(folder)
+        .execute(&mut *tx)
+        .await
+        .expect("share lock");
+    sqlx::query(
+        "INSERT INTO access_grants \
+           (principal_type, principal_id, role_id, scope_type, object_type, scope_id, granted_by, effect) \
+         SELECT 'user', $1, r.id, 'object', 'folder', $2, $3, 'deny' FROM roles r \
+          WHERE r.scope = 'workspace' AND r.name = 'ws_editor'",
+    )
+    .bind(fx.editor)
+    .bind(folder)
+    .bind(fx.admin)
+    .execute(&mut *tx)
+    .await
+    .expect("insert deny");
+
+    let delete = send(
+        &fx.app,
+        "DELETE",
+        folder_uri(&fx, "charts", folder),
+        &fx.admin_tok,
+        None,
+    );
+    waits_or_answers(&fx.db, pid, &delete).await;
+    tx.commit().await.expect("commit");
+    let (s, body) = delete.await.expect("join");
+    assert_eq!(s, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "folder_has_blocks", "{body}");
+    assert!(folder_row(&fx.db, folder).await.is_some());
+}
+
+#[tokio::test]
+async fn a_block_added_while_the_folder_is_deleted_is_404_and_leaves_no_grant() {
+    let fx = fixture().await.expect("DATABASE_URL");
+    let folder = insert_folder(&fx.db, fx.ws, "chart", "Racing", fx.admin).await;
+    let app = egret_bi::shares_router().with_state(fx.st.clone());
+    let (mut tx, pid) = hold(&fx.db).await;
+    folder_delete_holds(&mut tx, folder).await;
+
+    let put = send(
+        &app,
+        "PUT",
+        format!("/ws/{}/objects/folder/{folder}/grants", fx.slug),
+        &fx.admin_tok,
+        Some(json!({
+            "principal_type": "user",
+            "principal_id": fx.editor.to_string(),
+            "role": "ws_editor",
+            "effect": "deny",
+        })),
+    );
+    waits_or_answers(&fx.db, pid, &put).await;
+    tx.commit().await.expect("commit");
+    let (s, body) = put.await.expect("join");
+    assert_eq!(s, StatusCode::NOT_FOUND, "{body}");
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM access_grants WHERE scope_id = $1")
+        .bind(folder)
+        .fetch_one(&fx.db.pool)
+        .await
+        .expect("count grants");
+    assert_eq!(left, 0, "a grant was left on a folder that is gone");
+}
+
+#[tokio::test]
+async fn a_move_into_a_folder_being_deleted_is_404_and_moves_nothing() {
+    let fx = fixture().await.expect("DATABASE_URL");
+    for kind in ["chart", "dashboard", "dataset", "saved_query"] {
+        let folder = insert_folder(&fx.db, fx.ws, kind, "Going", fx.admin).await;
+        let object = make_object(&fx, kind, None).await;
+        let (mut tx, pid) = hold(&fx.db).await;
+        folder_delete_holds(&mut tx, folder).await;
+
+        let moving = send(
+            &fx.app,
+            "PATCH",
+            set_folder_path(&fx, kind, object),
+            &fx.admin_tok,
+            Some(json!({ "folder_id": folder })),
+        );
+        waits_or_answers(&fx.db, pid, &moving).await;
+        tx.commit().await.expect("commit");
+        let (s, body) = moving.await.expect("join");
+        assert_eq!(s, StatusCode::NOT_FOUND, "{kind}: {body}");
+        assert_eq!(object_folder(&fx.db, kind, object).await, None, "{kind}");
+    }
+}
+
+/// `egret_metastore::folder_gone` knows a folder deleted under a write by the
+/// name of the constraint, so every foreign key into folders must carry it.
+#[tokio::test]
+async fn every_foreign_key_into_folders_is_named_for_folder_gone() {
+    let fx = fixture().await.expect("DATABASE_URL");
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT conname::text FROM pg_constraint \
+          WHERE contype = 'f' AND confrelid = 'analytics.folders'::regclass",
+    )
+    .fetch_all(&fx.db.pool)
+    .await
+    .expect("pg_constraint");
+    assert!(names.len() >= 9, "{names:?}");
+    assert!(
+        names
+            .iter()
+            .all(|n| n.ends_with("_folder_id_fkey") || n == "apps_folder_fk"),
+        "{names:?}"
+    );
+}
