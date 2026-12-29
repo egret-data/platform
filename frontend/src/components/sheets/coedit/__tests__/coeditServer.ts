@@ -94,6 +94,8 @@ export interface MockWriteRequest {
     ops: Record<string, unknown>[];
   };
   headers: Record<string, string>;
+  /** The signed-in person; without one, the person `client` was registered for. */
+  author?: MockPerson;
 }
 
 /**
@@ -233,7 +235,7 @@ export class CoeditMockServer {
       this.nextError = null;
       if (over !== null) return over;
     }
-    const reply = this.applyInternal(req.tab, client, req.body.ops, baseRev, undefined, req.body.undo === true);
+    const reply = this.applyInternal(req.tab, client, req.body.ops, baseRev, req.author, req.body.undo === true);
     this.answers.set(answerKey, reply);
     if (this.loseNextAnswer !== null) {
       const lose = this.loseNextAnswer;
@@ -433,8 +435,10 @@ export class CoeditMockServer {
       changed.push(cell === undefined ? { r: Number(k.split(":")[0]), c: Number(k.split(":")[1]), i: null, v: { t: "null" }, f: null, s: 0 } : { ...cell });
     }
     this.rev += 1;
-    this.log.push({ seq: this.rev, client, author: who, steps });
-    const event = { rev: this.rev, author: who, client, steps, refresh_min_ms: this.refreshMinMs } as unknown as EditsEvent;
+    // A client id belongs to the first person who wrote under it: anyone else's write is kept under their own id.
+    const kept = this.log.some(e => e.client === client && e.author.id !== who.id) ? who.id : client;
+    this.log.push({ seq: this.rev, client: kept, author: who, steps });
+    const event = { rev: this.rev, author: who, client: kept, steps, refresh_min_ms: this.refreshMinMs } as unknown as EditsEvent;
     this.events.push(event);
     return {
       rev: this.rev,

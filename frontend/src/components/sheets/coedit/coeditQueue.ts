@@ -939,7 +939,7 @@ export class CoeditController {
     if (event.refresh_min_ms > 0) this.refreshMinMs = event.refresh_min_ms;
     this.latestRev = Math.max(this.latestRev, event.rev);
     if (event.rev <= this.coordRev) return;
-    const mine = event.client === this.host.client;
+    const mine = this.wroteIt(event);
     if (!mine) this.detectOverwrite(event.author, event.steps);
     this.moveScreen(event.rev, event.steps, mine);
     this.coordRev = event.rev;
@@ -958,6 +958,16 @@ export class CoeditController {
       this.requestRead("event");
     }
     this.notify();
+  }
+
+  /**
+   * Whether `event` is a write of this tab. The server keeps a write under the writer's own id when the tab's client id
+   * was first another person's, so the answered rev counts too, and that id covers an event that beats its answer.
+   */
+  private wroteIt(event: EditsEvent): boolean {
+    if (event.client === this.host.client || this.answered.some(w => w.answerRev === event.rev)) return true;
+    const me = this.host.user;
+    return me != null && me !== "" && event.client === me && event.author.id === me;
   }
 
   /** A write of mine right after the screen's rev that moved nothing: the screen's layout is its rev's too. */

@@ -54,6 +54,7 @@ class Harness {
   holdRead: boolean;
   offline: boolean;
   tabName?: string;
+  readonly user?: string;
   reloads = 0;
   /** Replaces the next answer with one of these (an Error throws it, a reply returns it). */
   answers: ((req: { body: ApplyOpsRequest; headers: Record<string, string> }) => ApplyOpsResponse | Error | null)[] = [];
@@ -67,6 +68,7 @@ class Harness {
     this.holdRead = options.holdRead === true;
     this.offline = options.offline === true;
     this.tabName = options.tabName;
+    this.user = options.user;
     this.shownRev = this.server.rev;
     this.copyShown();
     this.controller = new CoeditController({
@@ -116,7 +118,8 @@ class Harness {
   }
 
   private applyNow(body: ApplyOpsRequest, headers: Record<string, string>): ApplyOpsResponse {
-    const reply = this.server.write({ tab: this.tab, body: body as unknown as { ops: Record<string, unknown>[] }, headers });
+    const author = this.user === undefined ? undefined : { id: this.user, name: "Me" };
+    const reply = this.server.write({ tab: this.tab, body: body as unknown as { ops: Record<string, unknown>[] }, headers, author });
     if (reply.status !== 200) {
       const err = reply.body as { error?: string; code?: string };
       throw new ApiError(reply.status, err.error ?? "the write failed", err.code, reply.body);
@@ -949,4 +952,57 @@ describe("the four S4 findings (T16FIX)", () => {
     await flush();
     expect(loadCoeditUnsent(USER, WB, "s1")?.name).toBe("Plan");
   });
+});
+
+describe("my write kept under my own id, because the tab's client id was first another person's", () => {
+  const MY_ID = "5c1d9f30-1111-4222-8333-944455556666";
+  for (const order of ["answer first", "event first"] as const) {
+    it(`is still mine when the ${order}`, async () => {
+      const server = new CoeditMockServer();
+      server.foreign("s1", ME, [set(9, 0, "earlier")], { id: "u2", name: "Lan" });
+      const h = new Harness({ server, holdSend: true, holdRead: true, user: MY_ID });
+      const submitting = h.controller.submit([set(2, 1, "mine")]);
+      await flush();
+      const held = h.held.shift()!;
+      const reply = server.write({ tab: "s1", body: held.body as never, headers: held.headers, author: { id: MY_ID, name: "Me" } }).body as ApplyOpsResponse;
+      const event = server.events.at(-1)!;
+      expect(event.client).toBe(MY_ID);
+      if (order === "answer first") {
+        held.resolve(reply);
+        await flush();
+        h.controller.applyEdits(event);
+      } else {
+        h.controller.applyEdits(event);
+        held.resolve(reply);
+      }
+      await submitting;
+      await flush();
+      const snap = h.controller.getSnapshot();
+      expect(snap.notice).toBeNull();
+      expect(snap.flash).toBeNull();
+    });
+  }
+
+  for (const order of ["answer first", "event first"] as const) {
+    it(`does not move the cells of my own inserted rows a second time when the ${order}`, async () => {
+      const server = new CoeditMockServer();
+      server.foreign("s1", ME, [set(9, 0, "earlier")], { id: "u2", name: "Lan" });
+      const h = new Harness({ server, holdSend: true, holdRead: true, user: MY_ID });
+      void h.controller.submit([{ op: "insert_rows", at: 0, count: 2 }, set(5, 2, "in the same write")]);
+      await flush();
+      const held = h.held.shift()!;
+      const reply = server.write({ tab: "s1", body: held.body as never, headers: held.headers, author: { id: MY_ID, name: "Me" } }).body as ApplyOpsResponse;
+      if (order === "answer first") {
+        held.resolve(reply);
+        await flush();
+        h.controller.applyEdits(server.events.at(-1)!);
+      } else {
+        h.controller.applyEdits(server.events.at(-1)!);
+        held.resolve(reply);
+        await flush();
+      }
+      expect(h.overlayAt(5, 2)).toBe("in the same write");
+      expect(h.overlayAt(7, 2)).toBeUndefined();
+    });
+  }
 });
