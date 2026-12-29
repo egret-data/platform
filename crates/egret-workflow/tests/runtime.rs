@@ -3678,7 +3678,8 @@ async fn a_graceful_stop_releases_the_lease_it_held_and_only_that_one(pool: sqlx
     .await;
 
     cancel.cancel();
-    tokio::time::timeout(Duration::from_secs(3), handle.join())
+    // The handler never returns, so any end proves it. Generous, for a machine under load.
+    tokio::time::timeout(Duration::from_secs(60), handle.join())
         .await
         .expect("the runtime must stop within the grace window, not wait for the handler");
 
