@@ -115,6 +115,8 @@ interface Work {
   tab?: string;
   /** The stack step an undo or redo takes back. */
   historyStep?: CoeditStep;
+  /** Set on the writes of a change that was split: their steps are one for undo. */
+  group?: number;
   state: "queued" | "inflight" | "answered";
   make: (() => CellOp[]) | null;
   made: boolean;
@@ -130,6 +132,7 @@ interface Work {
 }
 
 let nextId = 0;
+let nextGroup = 0;
 function newWriteId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
   const hex = () => Math.floor(Math.random() * 0x10000).toString(16).padStart(4, "0");
@@ -325,6 +328,7 @@ export class CoeditController {
       return Promise.resolve();
     }
     const chunks = splitOps(ops);
+    const group = chunks.length > 1 ? ++nextGroup : undefined;
     let left = chunks.length;
     return new Promise<void>(resolve => {
       const settle = () => {
@@ -332,7 +336,7 @@ export class CoeditController {
         if (left === 0) resolve();
       };
       for (const chunk of chunks) {
-        this.queue.push(this.work("edit", chunk, settle, () => settle(), null));
+        this.queue.push({ ...this.work("edit", chunk, settle, () => settle(), null), group });
       }
       this.recomputeOverlay();
       this.notify();
@@ -471,7 +475,7 @@ export class CoeditController {
           this.writeFailures = 0;
           if (this.queue.length === 0 && this.waiting === "write") this.clearProblem();
           if (work.kind === "undo" || work.kind === "redo") this.crossHistory(work, reply);
-          else this.history.push(work.ops, reply, work.tab ?? this.host.tab);
+          else this.history.push(work.ops, reply, work.tab ?? this.host.tab, work.group);
           this.onAnswered(work, reply);
           work.done(reply);
         } catch (error) {
@@ -491,11 +495,13 @@ export class CoeditController {
   /** The further requests of one `ask`: its caller hears when the last one is answered. */
   private queueRest(head: Work, rest: CellOp[][]): void {
     if (rest.length === 0) return;
+    head.group = ++nextGroup;
     const { done, fail } = head;
     head.done = () => undefined;
     const more = rest.map((ops, i) => {
       const work = this.work(head.kind, ops, i === rest.length - 1 ? done : () => undefined, fail, null);
       work.baseRev = head.baseRev;
+      work.group = head.group;
       return work;
     });
     this.queue.splice(1, 0, ...more);
@@ -503,8 +509,25 @@ export class CoeditController {
 
   private crossHistory(work: Work, reply: ApplyOpsResponse): void {
     if (work.historyStep === undefined || (work.kind !== "undo" && work.kind !== "redo")) return;
+    const { group } = work.historyStep;
     this.history.cross(work.kind, work.ops, reply, work.tab ?? this.host.tab);
     work.historyStep = undefined;
+    // The rest of a split change goes next, before anything queued after this.
+    if (group !== undefined && this.history.peek(work.kind)?.group === group) {
+      this.queue.unshift(this.work(work.kind, [], () => undefined, () => undefined, null));
+    }
+  }
+
+  /**
+   * A write the server did not take is no step. An undo pressed while it was on its way was meant for it, so it goes too
+   * (and the redo that followed): it must not take back the step before.
+   */
+  private dropUndoOfRefused(work: Work): void {
+    if (work.kind === "undo" || work.kind === "redo") return;
+    for (const side of ["undo", "redo"] as const) {
+      if (this.queue[0]?.kind !== side) return;
+      this.queue.shift()?.done(null);
+    }
   }
 
   private dropHistory(work: Work): void {
@@ -530,6 +553,7 @@ export class CoeditController {
       } else {
         work.fail(new ApiError(error.status, said, error.code, error.body, error.requestId));
       }
+      this.dropUndoOfRefused(work);
       this.afterRefusal();
       return "continue";
     }
@@ -548,6 +572,7 @@ export class CoeditController {
       } else {
         work.fail(error);
       }
+      this.dropUndoOfRefused(work);
       this.afterRefusal();
       return "continue";
     }
@@ -589,6 +614,7 @@ export class CoeditController {
         work.fail(error);
         this.afterRefusal();
       }
+      if (!this.fatal) this.dropUndoOfRefused(work);
       return this.fatal ? "stop" : "continue";
     }
     // Network or a 5xx: the server may have applied it. Keep it at the head with its write id, so a

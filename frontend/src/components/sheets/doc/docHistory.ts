@@ -58,6 +58,8 @@ export type Step<D, O> = ({ kind: "doc"; before: D; after: D } | { kind: "cells"
   rev?: number;
   /** Edited together: the sheet tab the step was made on (the path of its undo, when it names none). */
   tab?: string;
+  /** Edited together: the steps of one change that was sent as several writes share it, and are undone together. */
+  group?: number;
 };
 
 export interface StepHistory<D, O> {

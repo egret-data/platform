@@ -507,3 +507,40 @@ describe("request limits and the status line", () => {
     expect(h.controller.getSnapshot().notice).toContain("C6");
   });
 });
+
+describe("undo and redo around refused and split writes", () => {
+  const refusal = () => new ApiError(409, "rejected", "op_rejected", { code: "op_rejected" });
+  const inputs = (h: Harness) => h.server.cellsOf("s1").map(cell => cell.i);
+
+  it("an undo pressed before a write is refused does not take back the write before it", async () => {
+    const h = new Harness();
+    await h.controller.submit([set(0, 0, "kept")]);
+    h.holdSend = true;
+    const second = h.controller.submit([set(1, 0, "refused")]);
+    const undone = h.controller.undo();
+    await flush();
+    h.held.shift()!.reject(refusal());
+    await Promise.all([second, undone]);
+    await flush();
+    expect(h.sends).toHaveLength(2);
+    expect(inputs(h)).toEqual(["kept"]);
+    // Pressed again, after the answer, it takes back the write that is there.
+    h.holdSend = false;
+    await h.controller.undo();
+    expect(inputs(h)).toEqual([]);
+  });
+
+  it("a change sent as several writes is undone, and redone, in one step", async () => {
+    const h = new Harness();
+    await h.controller.submit([set(0, 0, "before")]);
+    const many = Array.from({ length: 2500 }, (_, i) => set(i + 1, 0, `v${i}`));
+    expect(splitOps(many).length).toBeGreaterThan(1);
+    await h.controller.submit(many);
+    await h.controller.undo();
+    await flush(40);
+    expect(inputs(h)).toEqual(["before"]);
+    await h.controller.redo();
+    await flush(40);
+    expect(inputs(h)).toHaveLength(2501);
+  });
+});
