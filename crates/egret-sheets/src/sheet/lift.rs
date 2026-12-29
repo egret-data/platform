@@ -44,6 +44,196 @@ pub const LIFT_OUT_OF_TIME_SENTENCE: &str =
     "The calculation ran out of time before this value could be read; try again";
 /// Time kept back from lift queries so the reply can still be built before the request's cap.
 pub const LIFT_ANSWER_RESERVE: std::time::Duration = std::time::Duration::from_millis(500);
+/// Data tabs whose lift queries run side by side in one evaluation.
+pub const MAX_LIFT_TABLES_AT_ONCE: usize = 4;
+/// Shown when the engine refuses a query for its memory, CPU, scan or spill limit.
+pub const LIFT_TOO_LARGE_SENTENCE: &str =
+    "The query engine refused this for its size. Use fewer rows or columns.";
+/// How long a slow chunk of formulas is remembered across opens.
+pub const LIFT_SLOW_MEMORY_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// Slow chunks remembered at most (the oldest goes first).
+pub const LIFT_SLOW_MEMORY_CAP: usize = 1000;
+/// Where lift time is read; tests swap in a clock they move by hand.
+pub type LiftClock = Arc<dyn Fn() -> std::time::Instant + Send + Sync>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct SlowKey {
+    workspace: String,
+    source: String,
+    policy: String,
+    formulas: Vec<String>,
+}
+
+#[derive(Default)]
+struct SlowInner {
+    map: HashMap<SlowKey, (std::time::Instant, u64)>,
+    queue: VecDeque<(SlowKey, u64)>,
+    seq: u64,
+}
+
+/// Chunks of formulas that ran out of time, remembered across opens so the next open splits
+/// them. Keyed by workspace, source, the formulas and the reader's policy; holds no values.
+pub struct SlowMemory {
+    clock: LiftClock,
+    inner: std::sync::Mutex<SlowInner>,
+}
+
+impl Default for SlowMemory {
+    fn default() -> Self {
+        Self::new(Arc::new(std::time::Instant::now))
+    }
+}
+
+impl std::fmt::Debug for SlowMemory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SlowMemory")
+            .field("entries", &self.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl SlowMemory {
+    pub fn new(clock: LiftClock) -> Self {
+        Self {
+            clock,
+            inner: std::sync::Mutex::new(SlowInner::default()),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, SlowInner> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Drops expired entries from the front (oldest first) and stale queue tags.
+    fn purge(&self, g: &mut SlowInner, now: std::time::Instant) {
+        while let Some((key, seq)) = g.queue.front().cloned() {
+            match g.map.get(&key) {
+                Some((at, s)) if *s == seq => {
+                    if now.saturating_duration_since(*at) > LIFT_SLOW_MEMORY_TTL {
+                        g.map.remove(&key);
+                        g.queue.pop_front();
+                    } else {
+                        break;
+                    }
+                }
+                _ => {
+                    g.queue.pop_front();
+                }
+            }
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        let now = (self.clock)();
+        let mut g = self.lock();
+        self.purge(&mut g, now);
+        g.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Remembers that `formulas` ran out of time for this reader.
+    pub fn remember(&self, workspace: &str, source: &str, policy: &str, formulas: &[String]) {
+        if formulas.len() < 2 {
+            return;
+        }
+        let now = (self.clock)();
+        let key = SlowKey {
+            workspace: workspace.to_string(),
+            source: source.to_string(),
+            policy: policy.to_string(),
+            formulas: formulas.to_vec(),
+        };
+        let mut g = self.lock();
+        self.purge(&mut g, now);
+        if g.map.contains_key(&key) {
+            g.seq += 1;
+            let seq_new = g.seq;
+            if let Some((at, seq)) = g.map.get_mut(&key) {
+                *at = now;
+                *seq = seq_new;
+            }
+            g.queue.push_back((key, seq_new));
+            return;
+        }
+        if g.map.len() >= LIFT_SLOW_MEMORY_CAP {
+            while let Some((old, seq)) = g.queue.pop_front() {
+                if g.map.get(&old).is_some_and(|(_, s)| *s == seq) {
+                    g.map.remove(&old);
+                    break;
+                }
+            }
+        }
+        g.seq += 1;
+        let seq = g.seq;
+        g.map.insert(key.clone(), (now, seq));
+        g.queue.push_back((key, seq));
+    }
+
+    /// The remembered chunks for this scope (workspace, source, reader policy).
+    pub fn sets_for(&self, workspace: &str, source: &str, policy: &str) -> Vec<Vec<String>> {
+        let now = (self.clock)();
+        let mut g = self.lock();
+        self.purge(&mut g, now);
+        g.map
+            .keys()
+            .filter(|k| k.workspace == workspace && k.source == source && k.policy == policy)
+            .map(|k| k.formulas.clone())
+            .collect()
+    }
+
+    /// Forgets `formulas` and every remembered chunk that contains it: it answered in time.
+    pub fn forget_containing(
+        &self,
+        workspace: &str,
+        source: &str,
+        policy: &str,
+        formulas: &[String],
+    ) {
+        let now = (self.clock)();
+        let mut g = self.lock();
+        self.purge(&mut g, now);
+        g.map.retain(|k, _| {
+            !(k.workspace == workspace
+                && k.source == source
+                && k.policy == policy
+                && is_sorted_subset(formulas, &k.formulas))
+        });
+    }
+
+    /// Whether any remembered chunk for this scope is contained in `formulas`.
+    fn has_chunk_within(
+        &self,
+        workspace: &str,
+        source: &str,
+        policy: &str,
+        formulas: &[String],
+    ) -> bool {
+        let now = (self.clock)();
+        let mut g = self.lock();
+        self.purge(&mut g, now);
+        g.map.keys().any(|k| {
+            k.workspace == workspace
+                && k.source == source
+                && k.policy == policy
+                && k.formulas.len() >= 2
+                && is_sorted_subset(&k.formulas, formulas)
+        })
+    }
+}
+
+/// Whether sorted `small` is contained in sorted `big`.
+fn is_sorted_subset(small: &[String], big: &[String]) -> bool {
+    let mut i = 0;
+    for x in big {
+        if i < small.len() && small[i] == *x {
+            i += 1;
+        }
+    }
+    i == small.len()
+}
 /// Value of a result cell whose answer is not known yet; never shown to the viewer.
 const PENDING: &str = "#CALC!";
 const CIRCULAR_SENTENCE: &str = "This formula refers to itself";
@@ -116,6 +306,8 @@ pub enum LiftFail {
     Unreadable(String),
     /// The engine did not answer within the time it was given.
     OutOfTime,
+    /// The engine refused the query for memory, CPU, scan or spill limits.
+    ResourceLimit,
     /// Anything else; the request fails.
     Failed(String),
 }
@@ -175,6 +367,16 @@ pub struct LiftEnv {
     /// Calculated columns over a column masked for the viewer, by lower-case tab name: lower-case
     /// names. The engine masks what they read, so formulas still get a value; colours do not run.
     pub masked_calcs: BTreeMap<String, BTreeSet<String>>,
+    /// Workspace of the request, part of the slow-chunk memory key.
+    pub workspace: String,
+    /// The reader's policy fingerprint, part of the slow-chunk memory key.
+    pub policy: String,
+    /// Source identity per lower-case tab name, part of the slow-chunk memory key.
+    pub sources: BTreeMap<String, String>,
+    /// Where lift time is read; tests pass a clock they move by hand.
+    pub clock: LiftClock,
+    /// Slow chunks remembered across opens.
+    pub slow: Arc<SlowMemory>,
 }
 
 impl LiftEnv {
@@ -186,6 +388,11 @@ impl LiftEnv {
             deadline: None,
             unsettled: false,
             masked_calcs: BTreeMap::new(),
+            workspace: String::new(),
+            policy: String::new(),
+            sources: BTreeMap::new(),
+            clock: Arc::new(std::time::Instant::now),
+            slow: Arc::new(SlowMemory::default()),
         }
     }
 
@@ -196,6 +403,28 @@ impl LiftEnv {
 
     pub fn with_deadline(mut self, d: std::time::Instant) -> Self {
         self.deadline = Some(d);
+        self
+    }
+
+    pub fn with_clock(mut self, clock: LiftClock) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    pub fn with_slow(mut self, slow: Arc<SlowMemory>) -> Self {
+        self.slow = slow;
+        self
+    }
+
+    pub fn with_reader(mut self, workspace: impl Into<String>, policy: impl Into<String>) -> Self {
+        self.workspace = workspace.into();
+        self.policy = policy.into();
+        self
+    }
+
+    pub fn with_source(mut self, tab: &str, source: impl Into<String>) -> Self {
+        self.sources
+            .insert(tab.trim().to_lowercase(), source.into());
         self
     }
 
@@ -1270,101 +1499,142 @@ impl SheetModel {
         }
     }
 
-    fn run_lift_table(
+    /// Runs one round's table queries side by side (at most [`MAX_LIFT_TABLES_AT_ONCE`]),
+    /// remembers timed-out chunks, splits chunks remembered from earlier opens, and keeps one
+    /// query for every table still waiting under [`LiftEnv::max_queries`].
+    fn run_lift_round(
         &mut self,
         env: &LiftEnv,
-        t: usize,
-        exprs: Vec<String>,
-        tables_left: usize,
+        queries: BTreeMap<usize, BTreeSet<String>>,
         ran: &mut usize,
     ) -> Result<(), String> {
-        let now = std::time::Instant::now();
-        let table_deadline = lift_answer_cutoff(env).map(|cutoff| {
-            let left = cutoff.saturating_duration_since(now);
-            now + left / tables_left.max(1) as u32
-        });
-        let mut queue: VecDeque<Vec<String>> = exprs
-            .chunks(MAX_EXPRS_PER_QUERY)
-            .map(|c| c.to_vec())
+        let tab_plans: Vec<TablePlan> = queries
+            .into_iter()
+            .map(|(t, exprs)| {
+                let list: Vec<String> = exprs.into_iter().collect();
+                TablePlan {
+                    tab: t,
+                    chunks: plan_table_chunks(env, t, &list),
+                    scope: tab_scope(env, t),
+                }
+            })
             .collect();
-        while let Some(chunk) = queue.pop_front() {
-            if *ran >= env.max_queries {
-                self.lift_mark(
-                    t,
-                    &chunk,
-                    LiftValue::err(ErrorCode::Value, Reason::Unsupported, LIFT_CAP_SENTENCE),
-                    true,
-                );
-                continue;
+        let mut budget = env.max_queries.saturating_sub(*ran);
+        enum Item {
+            Run(usize),
+            Cap(usize, Vec<String>),
+        }
+        let mut items = Vec::new();
+        let mut jobs: Vec<QueryJob> = Vec::new();
+        let mut job_scopes: Vec<Scope> = Vec::new();
+        let n_tables = tab_plans.len();
+        for (i, plan) in tab_plans.into_iter().enumerate() {
+            let TablePlan {
+                tab: t,
+                chunks,
+                scope,
+            } = plan;
+            let tables_after = n_tables - i - 1;
+            for (j, chunk) in chunks.into_iter().enumerate() {
+                let allowed = if j == 0 {
+                    budget >= 1
+                } else {
+                    budget > tables_after
+                };
+                if allowed {
+                    budget -= 1;
+                    let idx = jobs.len();
+                    jobs.push(QueryJob {
+                        tab: t,
+                        exprs: chunk.clone(),
+                    });
+                    job_scopes.push(scope.clone());
+                    items.push(Item::Run(idx));
+                } else {
+                    items.push(Item::Cap(t, chunk));
+                }
             }
-            let now = std::time::Instant::now();
-            let query_time = match table_deadline {
-                Some(deadline) => {
-                    let left = deadline.saturating_duration_since(now);
-                    let units = queue.len() + 1;
-                    let fair = left / units as u32;
-                    let budget = if chunk.len() > 1 { fair / 2 } else { fair };
-                    if budget.is_zero() {
-                        self.lift_mark(
-                            t,
-                            &chunk,
-                            LiftValue::err(
+        }
+        let results = execute_jobs(env, &jobs);
+        let mut error = None;
+        let mut ran_now = 0usize;
+        let mut started_min: Option<std::time::Instant> = None;
+        for it in items {
+            match it {
+                Item::Cap(t, exprs) => {
+                    let v =
+                        LiftValue::err(ErrorCode::Value, Reason::Unsupported, LIFT_CAP_SENTENCE);
+                    self.lift_mark(t, &exprs, v, true);
+                }
+                Item::Run(idx) => {
+                    let job = &jobs[idx];
+                    let scope = &job_scopes[idx];
+                    let res = &results[idx];
+                    if res.ran {
+                        ran_now += 1;
+                        if let Some(s) = res.started {
+                            started_min = Some(started_min.map_or(s, |m| m.min(s)));
+                        }
+                    }
+                    match &res.outcome {
+                        Outcome::Values(values) => {
+                            for (e, v) in job.exprs.iter().cloned().zip(values.iter().cloned()) {
+                                self.lift.memo.insert((job.tab, e), v);
+                            }
+                            env.slow
+                                .forget_containing(&scope.0, &scope.1, &scope.2, &job.exprs);
+                        }
+                        Outcome::Forbidden(object) => {
+                            let v = LiftValue::err(ErrorCode::Ref, Reason::UnknownTab, object);
+                            self.lift_mark(job.tab, &job.exprs, v, false);
+                        }
+                        Outcome::Unreadable(sentence) => {
+                            let v = LiftValue::err(ErrorCode::Value, Reason::Unsupported, sentence);
+                            self.lift_mark(job.tab, &job.exprs, v, false);
+                        }
+                        Outcome::OutOfTime => {
+                            if res.ran && job.exprs.len() >= 2 {
+                                env.slow.remember(&scope.0, &scope.1, &scope.2, &job.exprs);
+                            }
+                            let v = LiftValue::err(
                                 ErrorCode::Value,
                                 Reason::Unsupported,
                                 LIFT_OUT_OF_TIME_SENTENCE,
-                            ),
-                            true,
-                        );
-                        continue;
-                    }
-                    Some(budget)
-                }
-                None => None,
-            };
-            *ran += 1;
-            self.lift.lifted_since.get_or_insert(now);
-            let q = LiftQuery {
-                tab: env.tabs[t].name.clone(),
-                exprs: chunk.clone(),
-            };
-            match env.lifter.run_within(&q, query_time) {
-                Ok(values) if values.len() == chunk.len() => {
-                    for (e, v) in chunk.into_iter().zip(values) {
-                        self.lift.memo.insert((t, e), v);
-                    }
-                }
-                Ok(_) => return Err("sheet model: the engine answered a wrong count".into()),
-                Err(LiftFail::Forbidden(object)) => {
-                    let v = LiftValue::err(ErrorCode::Ref, Reason::UnknownTab, &object);
-                    self.lift_mark(t, &chunk, v, false);
-                }
-                Err(LiftFail::Unreadable(sentence)) => {
-                    let v = LiftValue::err(ErrorCode::Value, Reason::Unsupported, &sentence);
-                    self.lift_mark(t, &chunk, v, false);
-                }
-                Err(LiftFail::OutOfTime) => {
-                    let can_split = chunk.len() > 1
-                        && match table_deadline {
-                            Some(deadline) => std::time::Instant::now() < deadline,
-                            None => true,
-                        };
-                    if can_split {
-                        let mid = chunk.len() / 2;
-                        let right = chunk[mid..].to_vec();
-                        let left = chunk[..mid].to_vec();
-                        queue.push_back(left);
-                        queue.push_back(right);
-                    } else {
-                        let v = LiftValue::err(
-                            ErrorCode::Value,
-                            Reason::Unsupported,
-                            LIFT_OUT_OF_TIME_SENTENCE,
-                        );
-                        self.lift_mark(t, &chunk, v, true);
+                            );
+                            self.lift_mark(job.tab, &job.exprs, v, true);
+                        }
+                        Outcome::ResourceLimit => {
+                            env.slow
+                                .forget_containing(&scope.0, &scope.1, &scope.2, &job.exprs);
+                            let v = LiftValue::err(
+                                ErrorCode::Value,
+                                Reason::Unsupported,
+                                LIFT_TOO_LARGE_SENTENCE,
+                            );
+                            self.lift_mark(job.tab, &job.exprs, v, true);
+                        }
+                        Outcome::WrongCount => {
+                            if error.is_none() {
+                                error = Some(
+                                    "sheet model: the engine answered a wrong count".to_string(),
+                                );
+                            }
+                        }
+                        Outcome::Failed(m) => {
+                            if error.is_none() {
+                                error = Some(format!("sheet lift failed: {m}"));
+                            }
+                        }
                     }
                 }
-                Err(LiftFail::Failed(m)) => return Err(format!("sheet lift failed: {m}")),
             }
+        }
+        *ran += ran_now;
+        if let Some(s) = started_min {
+            self.lift.lifted_since.get_or_insert(s);
+        }
+        if let Some(e) = error {
+            return Err(e);
         }
         Ok(())
     }
@@ -1457,13 +1727,158 @@ impl SheetModel {
             }
             rounds += 1;
             let env = self.lift.env.clone().expect("checked above");
-            let total = queries.len();
-            for (i, (t, exprs)) in queries.into_iter().enumerate() {
-                let exprs: Vec<String> = exprs.into_iter().collect();
-                self.run_lift_table(&env, t, exprs, total - i, &mut ran)?;
-            }
+            self.run_lift_round(&env, queries, &mut ran)?;
         }
     }
+}
+
+/// One table query of a lift round.
+struct QueryJob {
+    tab: usize,
+    exprs: Vec<String>,
+}
+
+enum Outcome {
+    Values(Vec<LiftValue>),
+    Forbidden(String),
+    Unreadable(String),
+    OutOfTime,
+    ResourceLimit,
+    WrongCount,
+    Failed(String),
+}
+
+struct JobResult {
+    outcome: Outcome,
+    ran: bool,
+    started: Option<std::time::Instant>,
+}
+
+/// Workspace, source and reader policy of a data tab: the scope of its slow-chunk memory.
+type Scope = (String, String, String);
+
+struct TablePlan {
+    tab: usize,
+    chunks: Vec<Vec<String>>,
+    scope: Scope,
+}
+
+/// Workspace, source and reader policy of the tab, the scope of its slow-chunk memory.
+fn tab_scope(env: &LiftEnv, t: usize) -> Scope {
+    let tab = &env.tabs[t];
+    let key = tab.name.trim().to_lowercase();
+    let source = env
+        .sources
+        .get(&key)
+        .cloned()
+        .unwrap_or_else(|| match &tab.access {
+            TabAccess::Open { database, .. } => format!("{database}:{}", tab.name),
+            _ => tab.name.clone(),
+        });
+    let policy = match &tab.access {
+        TabAccess::Open { masked, .. } => format!("{}|mask:{masked:?}", env.policy),
+        _ => env.policy.clone(),
+    };
+    (env.workspace.clone(), source, policy)
+}
+
+/// Splits a chunk that the memory holds as slow into halves, recursively; an unremembered
+/// chunk is sent whole.
+fn split_remembered(slow: &SlowMemory, scope: &Scope, set: Vec<String>) -> Vec<Vec<String>> {
+    if set.len() < 2 {
+        return vec![set];
+    }
+    if !slow.has_chunk_within(&scope.0, &scope.1, &scope.2, &set) {
+        return vec![set];
+    }
+    let mid = set.len() / 2;
+    let mut out = split_remembered(slow, scope, set[..mid].to_vec());
+    out.extend(split_remembered(slow, scope, set[mid..].to_vec()));
+    out
+}
+
+/// The chunks one table sends this round: at most [`MAX_EXPRS_PER_QUERY`] expressions each,
+/// split further only where earlier opens remembered a slow chunk.
+fn plan_table_chunks(env: &LiftEnv, t: usize, exprs: &[String]) -> Vec<Vec<String>> {
+    let scope = tab_scope(env, t);
+    let mut out = Vec::new();
+    for chunk in exprs.chunks(MAX_EXPRS_PER_QUERY) {
+        out.extend(split_remembered(&env.slow, &scope, chunk.to_vec()));
+    }
+    out
+}
+
+/// All the time left of the request minus the reply reserve.
+fn lift_remaining(env: &LiftEnv) -> Option<std::time::Duration> {
+    let cutoff = lift_answer_cutoff(env)?;
+    let now = (env.clock)();
+    Some(cutoff.saturating_duration_since(now))
+}
+
+/// Runs `jobs` side by side, at most [`MAX_LIFT_TABLES_AT_ONCE`] at a time, in job order of
+/// starting. The next job starts as soon as one ends.
+fn execute_jobs(env: &LiftEnv, jobs: &[QueryJob]) -> Vec<JobResult> {
+    if jobs.is_empty() {
+        return Vec::new();
+    }
+    let next_job = std::sync::Mutex::new(0usize);
+    let results: std::sync::Mutex<Vec<Option<JobResult>>> =
+        std::sync::Mutex::new((0..jobs.len()).map(|_| None).collect());
+    let workers = jobs.len().min(MAX_LIFT_TABLES_AT_ONCE);
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| loop {
+                let idx = {
+                    let mut g = next_job.lock().unwrap();
+                    if *g >= jobs.len() {
+                        break;
+                    }
+                    let i = *g;
+                    *g += 1;
+                    i
+                };
+                let job = &jobs[idx];
+                let remaining = lift_remaining(env);
+                let started = std::time::Instant::now();
+                let result = match remaining {
+                    Some(r) if r.is_zero() => JobResult {
+                        outcome: Outcome::OutOfTime,
+                        ran: false,
+                        started: None,
+                    },
+                    remaining => {
+                        let q = LiftQuery {
+                            tab: env.tabs[job.tab].name.clone(),
+                            exprs: job.exprs.clone(),
+                        };
+                        let outcome = match env.lifter.run_within(&q, remaining) {
+                            Ok(values) if values.len() == job.exprs.len() => {
+                                Outcome::Values(values)
+                            }
+                            Ok(_) => Outcome::WrongCount,
+                            Err(LiftFail::Forbidden(object)) => Outcome::Forbidden(object),
+                            Err(LiftFail::Unreadable(sentence)) => Outcome::Unreadable(sentence),
+                            Err(LiftFail::OutOfTime) => Outcome::OutOfTime,
+                            Err(LiftFail::ResourceLimit) => Outcome::ResourceLimit,
+                            Err(LiftFail::Failed(m)) => Outcome::Failed(m),
+                        };
+                        JobResult {
+                            outcome,
+                            ran: true,
+                            started: Some(started),
+                        }
+                    }
+                };
+                results.lock().unwrap()[idx] = Some(result);
+            });
+        }
+    });
+    results
+        .into_inner()
+        .unwrap_or_else(|p| p.into_inner())
+        .into_iter()
+        .map(|r| r.expect("every job ran"))
+        .collect()
 }
 
 fn lift_answer_cutoff(env: &LiftEnv) -> Option<std::time::Instant> {
@@ -1482,8 +1897,8 @@ mod tests {
                 Ok(vec![])
             }
         }
-        LiftEnv {
-            tabs: vec![
+        LiftEnv::new(
+            vec![
                 LiftTab {
                     name: "Orders".into(),
                     access: TabAccess::Open {
@@ -1499,12 +1914,8 @@ mod tests {
                     },
                 },
             ],
-            lifter: Arc::new(Nop),
-            max_queries: MAX_LIFT_QUERIES,
-            deadline: None,
-            unsettled: false,
-            masked_calcs: BTreeMap::new(),
-        }
+            Arc::new(Nop),
+        )
     }
 
     #[test]
@@ -1587,5 +1998,21 @@ mod tests {
     fn literals_render_with_doubled_quotes() {
         assert_eq!(literal(&LiftValue::Text("a\"b".into())), "\"a\"\"b\"");
         assert_eq!(literal(&LiftValue::Num(2.5)), "2.5");
+    }
+
+    #[test]
+    fn slow_memory_keeps_a_thousand_and_evicts_the_oldest_first() {
+        let slow = SlowMemory::default();
+        for i in 0..=LIFT_SLOW_MEMORY_CAP {
+            slow.remember("ws", "src", "reader", &[format!("f{i}a"), format!("f{i}b")]);
+        }
+        assert_eq!(slow.len(), LIFT_SLOW_MEMORY_CAP);
+        let sets = slow.sets_for("ws", "src", "reader");
+        assert_eq!(sets.len(), LIFT_SLOW_MEMORY_CAP);
+        assert!(
+            !sets.iter().any(|s| s[0] == "f0a"),
+            "the oldest entry must go first"
+        );
+        assert!(sets.iter().any(|s| s[0] == "f1000a"), "the newest stays");
     }
 }

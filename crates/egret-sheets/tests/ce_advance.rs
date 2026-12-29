@@ -24,7 +24,7 @@ use egret_sheets::sheet::cache::{CacheKey, ModelCache};
 use egret_sheets::sheet::content::{Grid, GridCell, StyleAttrs, MAX_ROWS};
 use egret_sheets::sheet::gate::{coedit_refresh_min_ms, EvalGate};
 use egret_sheets::sheet::lift::{
-    LiftEnv, LiftFail, LiftQuery, LiftTab, LiftValue, Lifter, TabAccess, MAX_LIFT_QUERIES,
+    LiftEnv, LiftFail, LiftQuery, LiftTab, LiftValue, Lifter, TabAccess,
 };
 use egret_sheets::sheet::model::{SheetModel, SNAPSHOT_MAX_CELLS};
 use egret_sheets::sheet::ops::{self, Env};
@@ -107,17 +107,13 @@ fn open(db: &str, masked: &[&str]) -> TabAccess {
 }
 
 fn env_of(lifter: Arc<Fake>, tab: &str, masked: &[&str]) -> LiftEnv {
-    LiftEnv {
-        tabs: vec![LiftTab {
+    LiftEnv::new(
+        vec![LiftTab {
             name: tab.into(),
             access: open("db", masked),
         }],
         lifter,
-        max_queries: MAX_LIFT_QUERIES,
-        deadline: None,
-        unsettled: false,
-        masked_calcs: Default::default(),
-    }
+    )
 }
 
 fn pivot_layout() -> PivotLayout {
