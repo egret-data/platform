@@ -1049,8 +1049,13 @@ fn del_run(c: u32, inputs: Vec<String>, at: u32, count: u32) -> (Option<(u32, Ve
 
 /// The areas of `Merged` steps, by entry, step and place in it, that a later step takes apart.
 fn merges_taken_apart(log: &[Entry]) -> BTreeSet<(usize, usize, usize)> {
+    type Area<'a> = (&'a str, u32, u32, u32, u32);
+    fn area<'a>(tab: &'a str, m: &CellRange) -> Area<'a> {
+        (tab, m.r0, m.c0, m.r1, m.c1)
+    }
     let mut gone = BTreeSet::new();
-    let mut merged: Vec<((usize, usize, usize), &str, CellRange)> = Vec::new();
+    // The merges there are, by where each one is: a log can hold thousands.
+    let mut merged: BTreeMap<Area<'_>, Vec<(usize, usize, usize)>> = BTreeMap::new();
     for (e, entry) in log.iter().enumerate() {
         for (s, step) in entry.steps.iter().enumerate() {
             match step {
@@ -1059,27 +1064,18 @@ fn merges_taken_apart(log: &[Entry]) -> BTreeSet<(usize, usize, usize)> {
                     added,
                     removed,
                 } => {
-                    merged.retain(|(id, t, m)| {
-                        let apart = t == tab && removed.contains(m);
-                        if apart {
-                            gone.insert(*id);
-                        }
-                        !apart
-                    });
-                    merged.extend(
-                        added
-                            .iter()
-                            .enumerate()
-                            .map(|(i, m)| ((e, s, i), tab.as_str(), *m)),
-                    );
-                }
-                Step::Unmerged { tab, ranges } => merged.retain(|(id, t, m)| {
-                    let apart = t == tab && ranges.contains(m);
-                    if apart {
-                        gone.insert(*id);
+                    for m in removed {
+                        gone.extend(merged.remove(&area(tab, m)).into_iter().flatten());
                     }
-                    !apart
-                }),
+                    for (i, m) in added.iter().enumerate() {
+                        merged.entry(area(tab, m)).or_default().push((e, s, i));
+                    }
+                }
+                Step::Unmerged { tab, ranges } => {
+                    for m in ranges {
+                        gone.extend(merged.remove(&area(tab, m)).into_iter().flatten());
+                    }
+                }
                 // Lines move a merge and can leave one cell of it, which is no merge.
                 Step::Insert {
                     tab,
@@ -1094,24 +1090,21 @@ fn merges_taken_apart(log: &[Entry]) -> BTreeSet<(usize, usize, usize)> {
                     count,
                 } => {
                     let insert = matches!(step, Step::Insert { .. });
-                    merged.retain_mut(|(id, t, m)| {
-                        if t != tab {
-                            return true;
-                        }
-                        let axis = axis_of(*axis);
-                        let now = if insert {
-                            Some(grow_rect_insert(*m, axis, *at, *count))
+                    let axis = axis_of(*axis);
+                    for ((t, r0, c0, r1, c1), ids) in std::mem::take(&mut merged) {
+                        let m = CellRange { r0, c0, r1, c1 };
+                        let now = if t != tab {
+                            Some(m)
+                        } else if insert {
+                            Some(grow_rect_insert(m, axis, *at, *count))
                         } else {
-                            del_rect(*m, axis, *at, *count).0.filter(|n| area_of(n) > 1)
+                            del_rect(m, axis, *at, *count).0.filter(|n| area_of(n) > 1)
                         };
                         match now {
-                            Some(now) => *m = now,
-                            None => {
-                                gone.insert(*id);
-                            }
+                            Some(now) => merged.entry(area(t, &now)).or_default().extend(ids),
+                            None => gone.extend(ids),
                         }
-                        now.is_some()
-                    });
+                    }
                 }
                 _ => {}
             }
