@@ -12,8 +12,9 @@
 export interface VersionAuthor {
   id: string;
   /**
-     * The person's display name; `"Deleted user"` when they are gone, of another workspace, or
-     * have no name. Never an email or a part of one.
+     * The person's display name; `"Unnamed user"` when they are a live member (or platform
+     * admin) with no usable name, and `"Deleted user"` when they are gone or of another
+     * workspace. Never an email or a part of one.
      */
   display_name: string;
 }

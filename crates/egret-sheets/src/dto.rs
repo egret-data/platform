@@ -292,16 +292,17 @@ pub struct WorkbookSetFolder {
     pub folder_id: Option<Uuid>,
 }
 
-/// The name a version author is shown with when they are gone, outside this workspace, or have no
-/// name. Never an email, a part of one, or an id.
+/// The name a version author is shown with when they are gone or outside this workspace. Never an
+/// email, a part of one, or an id.
 pub const DELETED_USER: &str = "Deleted user";
 
 /// One person who wrote in a version (GET `…/versions`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct VersionAuthor {
     pub id: Uuid,
-    /// The person's display name; `"Deleted user"` when they are gone, of another workspace, or
-    /// have no name. Never an email or a part of one.
+    /// The person's display name; `"Unnamed user"` when they are a live member (or platform
+    /// admin) with no usable name, and `"Deleted user"` when they are gone or of another
+    /// workspace. Never an email or a part of one.
     pub display_name: String,
 }
 
