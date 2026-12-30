@@ -467,6 +467,9 @@ impl WapSql for Sql {
     }
     async fn drop_wap_schema(&self, _: &WapTarget, s: &str) -> Result<(), String> {
         self.log.push(format!("drop:{s}"));
+        if s.starts_with("stuck__") {
+            return Err("engine says no".into());
+        }
         Ok(())
     }
 }
@@ -1322,6 +1325,34 @@ async fn a_red_runs_release_schema_is_dropped_and_revoked_only_after_24_hours() 
             .await
             .unwrap();
     assert!(swept.is_some());
+}
+
+#[tokio::test]
+async fn fifty_red_runs_that_always_fail_do_not_block_a_newer_one() {
+    let c = setup().await;
+    let (_env, _rel, dep) = c.deployment(true).await;
+    c.run(dep, None, true, false, &[]).await;
+    c.age(dep, 25).await;
+    // Fifty older red runs whose schema the engine refuses to drop.
+    sqlx::query(
+        "INSERT INTO dbt.deployments \
+         SELECT (jsonb_populate_record(d, jsonb_build_object( \
+                    'id', gen_random_uuid(), \
+                    'finished_at', now() - interval '48 hours', \
+                    'wap', jsonb_set(d.wap, '{schemas}', jsonb_build_array('stuck__r' || n))))).* \
+           FROM dbt.deployments d, generate_series(1, 50) n WHERE d.id = $1",
+    )
+    .bind(dep)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(c.sweep().await, 0, "the fifty oldest all fail");
+    assert_eq!(
+        c.sweep().await,
+        1,
+        "the newer one is tried before they are retried"
+    );
+    assert_eq!(c.sweep().await, 0);
 }
 
 #[tokio::test]
