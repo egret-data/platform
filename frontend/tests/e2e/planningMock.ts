@@ -7,6 +7,7 @@ import type {
   DbtPlanningPerson,
 } from "../../src/api/generated/model";
 import {
+  BOARD,
   CLOSED_ISSUES,
   ISSUES,
   LABELS,
@@ -41,6 +42,10 @@ export interface PlanningAnswer {
   issues?: (req: PlanningRequest) => Reply;
   /** The canned answer for `POST …/issues`. */
   create?: (req: PlanningRequest) => Reply;
+  /** The canned answer for `GET …/issues/{n}`. */
+  issue?: (req: PlanningRequest) => Reply;
+  /** The canned answer for `PATCH …/issues/{n}`. */
+  patch?: (req: PlanningRequest) => Reply;
 }
 
 /**
@@ -71,6 +76,22 @@ export class PlanningMock implements PlanningAnswer {
       }),
     };
   };
+  issue: (req: PlanningRequest) => Reply = (req) => {
+    const number = Number(/\/issues\/(\d+)$/.exec(req.path)?.[1]);
+    const found = ISSUES.find((i) => i.number === number);
+    if (!found) return { status: 404, body: { error: "No such issue", code: "not_found" } };
+    return {
+      body: issueDetail({
+        ...found,
+        description: found.number === 3 ? "Refunds are booked on the day they are paid. See EG-9 and #9." : "",
+        children: ISSUES.filter((i) => i.number !== found.number).slice(0, 2),
+      }),
+    };
+  };
+  patch: (req: PlanningRequest) => Reply = () => ({
+    status: 404,
+    body: { error: "not mocked", code: "not_found" },
+  });
 
   handle(method: string, url: URL, body: unknown): Reply {
     const path = url.pathname.replace(/^\/api(?=\/)/, "");
@@ -81,16 +102,26 @@ export class PlanningMock implements PlanningAnswer {
     if (path === `/ws/${WS}/dbt/plan/issues`) {
       return method === "POST" ? this.create(req) : this.issues(req);
     }
+    const one = new RegExp(`^/ws/${WS}/dbt/plan/issues/(\\d+)$`).exec(path);
+    if (one) {
+      if (method === "GET") return this.issue(req);
+      if (method === "PATCH") return this.patch(req);
+    }
     if (method === "GET" && path === `/ws/${WS}/dbt/plan/labels`) return { body: { items: this.labels } };
     if (method === "GET" && path === `/ws/${WS}/dbt/plan/milestones`) {
       return { body: milestoneList(this.milestones, this.milestones.filter((m) => !m.closed).length, 0) };
     }
     if (method === "GET" && path === `/ws/${WS}/dbt/plan/people`) return { body: { people: this.people } };
+    if (method === "GET" && path === `/ws/${WS}/dbt/plan/board`) return { body: BOARD };
     return { status: 404, body: { error: "not mocked", code: "not_found" } };
   }
 
   issueRequests(): PlanningRequest[] {
     return this.requests.filter((r) => r.path === `/ws/${WS}/dbt/plan/issues`);
+  }
+
+  issueDetailRequests(): PlanningRequest[] {
+    return this.requests.filter((r) => /^\/ws\/[^/]+\/dbt\/plan\/issues\/\d+$/.test(r.path));
   }
 }
 
@@ -102,7 +133,12 @@ export async function mockPlanning(page: Page, mock = new PlanningMock()): Promi
     const json = (body: unknown, status = 200) =>
       route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     if (url.pathname === "/api/auth/me") {
-      return json({ user_id: "u1", email: "alice@example.com", platform_roles: [], permissions: [] });
+      return json({
+        user_id: PERSON.lan.id,
+        email: "lan@example.com",
+        platform_roles: [],
+        permissions: [],
+      });
     }
     if (url.pathname === "/api/auth/config") return json({ local_login: true, oidc: false });
     if (url.pathname === "/api/me/workspaces") {

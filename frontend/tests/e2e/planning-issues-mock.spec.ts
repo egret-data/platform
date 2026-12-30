@@ -4,6 +4,7 @@ import {
   OPEN_ISSUES,
   ago,
   issue,
+  issueDetail,
   issuePage,
 } from "../../src/routes/pipelines/planning/__tests__/planData";
 import { assertNoAxeViolations } from "./axe";
@@ -159,7 +160,11 @@ test.describe("Issues list on the canned planning API", () => {
   });
 
   test("New issue: empty title refused, type picked, created and opens the issue", async ({ page }) => {
-    const { server } = await open(page);
+    const mock = new PlanningMock();
+    mock.issue = () => ({
+      body: issueDetail({ number: 11, key: "EG-11", title: "A new issue", description: "Details", type: "bug" }),
+    });
+    const { server } = await open(page, { mock });
     await page.getByRole("button", { name: "New issue" }).click();
     const dialog = page.getByRole("dialog", { name: "Create new issue" });
     await expect(dialog).toBeVisible();
@@ -174,7 +179,7 @@ test.describe("Issues list on the canned planning API", () => {
     await page.getByRole("option", { name: "Bug" }).click();
     await dialog.getByLabel("Add a title").press("Enter");
     await expect(page).toHaveURL(new RegExp(`/pipelines/${WS}/issues/EG-11$`));
-    await expect(page.getByRole("heading", { level: 1, name: "EG-11" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: /A new issue.*EG-11/ })).toBeVisible();
     const post = server.issueRequests().find((r) => r.method === "POST");
     expect(post?.body).toMatchObject({ title: "A new issue", description: "Details", type: "bug" });
   });

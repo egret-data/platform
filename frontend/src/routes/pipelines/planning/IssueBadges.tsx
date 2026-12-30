@@ -1,8 +1,9 @@
 import type { DbtPlanningIssue, DbtPlanningIssueType, DbtPlanningLabel, DbtPlanningLabelColor, DbtPlanningPerson, DbtPlanningPullState, DbtPlanningSubIssueCounts } from "@/api/generated/model";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { StatusBadge } from "@/components/ui/status-badge";
 import { cn } from "@/lib/utils";
 import { CircleCheck, CircleDot, CircleSlash, GitMerge, GitPullRequest } from "lucide-react";
-import { REASON_LABEL, TYPE_LABEL } from "./planUi";
+import { REASON_LABEL, TYPE_LABEL, labelName, personName } from "./planUi";
 
 /** "Open", "Closed", "Closed as not planned" or "Closed as duplicate" (FE-A11Y-4). */
 export function issueStateText(issue: Pick<DbtPlanningIssue, "state" | "close_reason">): string {
@@ -25,6 +26,29 @@ export function StateIcon({ issue, size = 16 }: { issue: Pick<DbtPlanningIssue, 
         className={!closed ? "text-success" : completed ? "text-primary" : "text-muted-foreground"}
       />
     </span>
+  );
+}
+
+/** The issue's state as a `StatusBadge` (FE-VISUAL-8): green open, purple/primary closed as completed. */
+export function IssueStateBadge({
+  issue,
+  className,
+}: {
+  issue: Pick<DbtPlanningIssue, "state" | "close_reason">;
+  className?: string;
+}) {
+  const closed = issue.state === "closed";
+  const completed = closed && (!issue.close_reason || issue.close_reason === "completed");
+  const Icon = !closed ? CircleDot : completed ? CircleCheck : CircleSlash;
+  return (
+    <StatusBadge
+      data-name="state"
+      tone={!closed ? "success" : completed ? "primary" : "inactive"}
+      icon={Icon}
+      className={cn("px-3 py-0.5 text-sm font-semibold", className)}
+    >
+      {issueStateText(issue)}
+    </StatusBadge>
   );
 }
 
@@ -69,7 +93,7 @@ export function LabelChip({ label, className }: { label: Pick<DbtPlanningLabel, 
         className,
       )}
     >
-      {label.name}
+      {labelName(label)}
     </span>
   );
 }
@@ -131,7 +155,7 @@ export function PersonAvatar({
   decorative?: boolean;
   className?: string;
 }) {
-  const name = person.display_name.trim() || "Unknown";
+  const name = personName(person);
   const initial = name.charAt(0).toUpperCase();
   const index = presenceIndex(person.id);
   const style = { backgroundColor: `var(--presence-${index})`, color: "var(--presence-ink)" };

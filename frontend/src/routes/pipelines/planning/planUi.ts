@@ -3,6 +3,7 @@ import type {
   DbtPlanningIssueType,
   DbtPlanningStatus,
 } from "@/api/generated/model";
+import { errorText } from "@/lib/errorText";
 import { pipelinesPath } from "@/lib/pipelinesRoutes";
 
 export const STATUS_LABEL: Record<DbtPlanningStatus, string> = {
@@ -44,3 +45,74 @@ export const milestonesPath = (ws: string): string => pipelinesPath(ws, "milesto
 
 /** The refusal sentence naming the permission a reader lacks (spec 8, FE-STATE-5). */
 export const PLAN_READ_REASON = "You need the dbt:plan:read permission to read issues in this workspace.";
+
+export interface StaleCurrent {
+  title: string;
+  description: string;
+  version: number;
+}
+
+function errorCodeOf(error: unknown): string | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" ? code : undefined;
+}
+
+/** `details.current` of a 409 `plan_issue_stale`, when the server sent it. */
+export function staleCurrent(error: unknown): StaleCurrent | null {
+  if (errorCodeOf(error) !== "plan_issue_stale") return null;
+  const body = (error as { body?: unknown }).body;
+  if (!body || typeof body !== "object") return null;
+  const details = (body as { details?: unknown }).details;
+  if (!details || typeof details !== "object") return null;
+  const current = (details as { current?: unknown }).current;
+  if (!current || typeof current !== "object") return null;
+  const c = current as Record<string, unknown>;
+  const version = typeof c.version === "number" ? c.version : typeof c.text_version === "number" ? c.text_version : null;
+  if (typeof c.title !== "string" || typeof c.description !== "string" || version === null) return null;
+  return { title: c.title, description: c.description, version };
+}
+
+const PLAN_ERROR_TEXT: Record<string, string> = {
+  plan_parent_cycle: "That parent would make a cycle: this issue is already above it.",
+  plan_depth_limit: "Sub-issues can be at most 8 levels deep.",
+  plan_children_limit: "An issue can have at most 100 sub-issues.",
+  plan_parent_not_found: "That parent issue no longer exists.",
+  plan_label_not_found: "That label no longer exists.",
+  plan_milestone_not_found: "That milestone no longer exists.",
+  plan_label_exists: "A label with that name already exists.",
+  plan_milestone_exists: "A milestone with that title already exists.",
+  plan_person_not_allowed: "That person cannot be assigned to issues in this workspace.",
+  plan_limit_reached: "The workspace has reached a limit. Remove something before trying again.",
+  plan_too_many: "Too many items were sent. Try again with fewer.",
+};
+
+/** A refused planning write in plain words; the server's message when it has one. */
+export function planErrorMessage(error: unknown, fallback = "Could not save the change. Try again."): string {
+  const server = errorText(error, "");
+  if (server) return server;
+  const code = errorCodeOf(error);
+  if (code && PLAN_ERROR_TEXT[code]) return PLAN_ERROR_TEXT[code];
+  if (code === "plan_text_too_long") {
+    const body = (error as { body?: unknown }).body;
+    const details = (body as { details?: { field?: unknown; max?: unknown } } | undefined)?.details;
+    if (details && typeof details.max === "number") {
+      const field = typeof details.field === "string" ? details.field : "text";
+      return `That ${field} is too long (at most ${details.max} characters).`;
+    }
+  }
+  return fallback;
+}
+
+/** A person's name, or the server's plain word for a deleted account. */
+export function personName(person: { display_name?: string } | null | undefined): string {
+  return person?.display_name?.trim() || "Deleted user";
+}
+
+export function labelName(label: { name?: string } | null | undefined): string {
+  return label?.name?.trim() || "Deleted label";
+}
+
+export function milestoneTitle(milestone: { title?: string } | null | undefined): string {
+  return milestone?.title?.trim() || "Deleted milestone";
+}

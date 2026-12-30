@@ -2,14 +2,20 @@ import { keepPreviousData, useInfiniteQuery, useQueryClient } from "@tanstack/re
 import {
   dbtListIssues,
   useDbtCreateIssue,
+  useDbtCreateLabel,
+  useDbtGetBoard,
+  useDbtGetIssue,
   useDbtListIssues,
   useDbtListLabels,
   useDbtListMilestones,
   useDbtListPeople,
+  useDbtUpdateIssue,
 } from "@/api/generated/dbt/dbt";
 import type {
+  DbtPlanningBoard,
   DbtPlanningIssueDetail,
   DbtPlanningIssuePage,
+  DbtPlanningLabel,
   DbtPlanningLabelList,
   DbtPlanningMilestoneList,
   DbtPlanningMilestoneState,
@@ -117,4 +123,57 @@ export function useCreatePlanningIssue(ws: string) {
   });
 }
 
+/** One issue's detail, description, parent, children and viewer flags. */
+export function usePlanningIssue(ws: string, n: number, enabled = true) {
+  return useDbtGetIssue(ws, n, {
+    query: {
+      ...keep,
+      enabled,
+      queryKey: planningKeys.issue(ws, n) as never,
+      select: unwrap<DbtPlanningIssueDetail>,
+    },
+  });
+}
+
+/** The workspace board: its name and four columns; the issue page reads the name. */
+export function usePlanningBoard(ws: string, enabled = true) {
+  return useDbtGetBoard(ws, undefined, {
+    query: {
+      ...keep,
+      enabled,
+      queryKey: planningKeys.board(ws, "") as never,
+      select: unwrap<DbtPlanningBoard>,
+    },
+  });
+}
+
+/** Update an issue; the cached detail takes the server's answer and the workspace queries refresh. */
+export function useUpdatePlanningIssue(ws: string) {
+  const qc = useQueryClient();
+  return useDbtUpdateIssue({
+    mutation: {
+      onSuccess: (response) => {
+        const updated = (response as { data?: DbtPlanningIssueDetail }).data;
+        if (updated && typeof updated === "object" && "number" in updated) {
+          qc.setQueryData(planningKeys.issue(ws, updated.number), { status: 200, data: updated });
+        }
+        void qc.invalidateQueries({ queryKey: planningKeys.all(ws) });
+      },
+    },
+  });
+}
+
+/** Create a label from the issue's label picker. */
+export function useCreatePlanningLabel(ws: string) {
+  const qc = useQueryClient();
+  return useDbtCreateLabel({
+    mutation: {
+      onSuccess: () => {
+        void qc.invalidateQueries({ queryKey: planningKeys.all(ws) });
+      },
+    },
+  });
+}
+
 export type CreatedIssue = DbtPlanningIssueDetail;
+export type CreatedLabel = DbtPlanningLabel;
