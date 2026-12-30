@@ -139,7 +139,9 @@ pub async fn connected_projects(
         .collect())
 }
 
-/// The branches made for an issue that no pull request has been opened from.
+/// The branches made for an issue that no pull request has been opened from. A reservation is
+/// listed only once its creation is confirmed: the `branch_created` entry written after it is
+/// the proof, and an older entry belongs to an earlier branch of the same name.
 pub async fn of_issue(
     db: &Db,
     ws: Uuid,
@@ -149,6 +151,10 @@ pub async fn of_issue(
         "SELECT p.id, p.name, b.name FROM dbt.plan_branches b \
          JOIN dbt.projects p ON p.id = b.project_id AND p.workspace_id = b.workspace_id \
          WHERE b.workspace_id = $1 AND b.issue_id = $2 \
+           AND EXISTS (SELECT 1 FROM dbt.plan_timeline t \
+             WHERE t.workspace_id = b.workspace_id AND t.issue_id = b.issue_id \
+               AND t.event = 'branch_created' AND t.created_at >= b.created_at \
+               AND t.data->>'project_id' = b.project_id::text AND t.data->>'name' = b.name) \
          ORDER BY b.created_at, b.name",
     )
     .bind(ws)

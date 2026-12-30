@@ -195,6 +195,66 @@ async fn a_client_that_goes_away_still_gets_its_branch_recorded() {
     assert_eq!(rows(&c).await, vec!["left".to_string()]);
 }
 
+async fn listed(c: &LinkCtx, who: &User, n: i32) -> Vec<String> {
+    let (s, detail) = c.issue_detail(who, n).await;
+    assert_eq!(s, StatusCode::OK, "{detail}");
+    detail["branches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_branch_is_listed_only_once_its_creation_is_confirmed() {
+    let (c, who, n) = setup("x").await;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    refs(&c.repo, |r| r.hold = Some(gate.clone()));
+    let gone = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        create(&c, &who, n, json!({"name": "slow"})),
+    )
+    .await;
+    assert!(gone.is_err(), "the host has not answered yet");
+    assert_eq!(rows(&c).await, vec!["slow".to_string()]);
+    assert!(listed(&c, &who, n).await.is_empty(), "during the host call");
+    gate.add_permits(10);
+    for _ in 0..200 {
+        if !events(&c, n).await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(listed(&c, &who, n).await, ["slow"]);
+
+    // What a request that died after its insert leaves behind.
+    c.add_branch("crashed", n).await;
+    assert_eq!(listed(&c, &who, n).await, ["slow"]);
+}
+
+#[tokio::test]
+async fn an_earlier_creation_of_the_name_does_not_confirm_a_later_one() {
+    let (c, who, n) = setup("x").await;
+    let (s, b) = create(&c, &who, n, json!({"name": "again"})).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let pr = c.open_pr("again", None, DEFAULT_BRANCH, false);
+    assert_eq!(c.opened("d1", pr).await.0, StatusCode::OK);
+    assert!(rows(&c).await.is_empty());
+
+    c.add_branch("again", n).await;
+    assert!(listed(&c, &who, n).await.is_empty());
+    // Another issue's creation of the name is no proof either.
+    let other = c.issue(&who, "other").await;
+    sqlx::query("DELETE FROM dbt.plan_branches WHERE project_id = $1")
+        .bind(c.pid)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    c.add_branch("again", other).await;
+    assert!(listed(&c, &who, other).await.is_empty());
+}
+
 #[tokio::test]
 async fn each_host_refusal_is_a_sentence_and_leaves_no_row() {
     let cases: [(GitHostError, &str, &str); 6] = [
