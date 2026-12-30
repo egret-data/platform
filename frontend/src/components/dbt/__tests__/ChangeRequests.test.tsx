@@ -96,6 +96,15 @@ describe("Pull requests page", () => {
     expect(await screen.findByText("Try incremental orders")).toBeTruthy();
   });
 
+  it("keeps the other terms when switching between Open and Closed", async () => {
+    setup("changes?q=is:open orders");
+    await screen.findByText("Add orders_daily model", undefined, LONG);
+    await userEvent.click(screen.getByRole("button", { name: /^Closed/ }));
+    expect(await screen.findByText("Try incremental orders")).toBeTruthy();
+    expect(where()).toContain("q=is:closed orders");
+    expect(screen.queryByText("Drop unused staging models")).toBeNull();
+  });
+
   it("filters my requests with Mine", async () => {
     setup("changes");
     await screen.findByText("Add orders_daily model", undefined, LONG);
