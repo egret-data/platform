@@ -22,6 +22,7 @@ pub mod errors;
 pub mod people;
 pub mod read;
 pub mod rules;
+pub mod search;
 pub mod store;
 pub mod tree;
 
