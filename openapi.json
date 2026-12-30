@@ -109679,7 +109679,8 @@
         ],
         "properties": {
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "1 to 50 characters after trimming; no control or bidirectional override characters;\n`,` and `\"` are refused (they would break the search terms)."
           },
           "color": {
             "oneOf": [
@@ -109701,7 +109702,8 @@
         ],
         "properties": {
           "title": {
-            "type": "string"
+            "type": "string",
+            "description": "1 to 100 characters after trimming; no control or bidirectional override characters;\n`,` and `\"` are refused (they would break the search terms)."
           },
           "description": {
             "type": [
@@ -110188,7 +110190,8 @@
             "format": "uuid"
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "Trimmed, 1 to 50 characters, no control or bidirectional override characters. A label\nname refuses `,` and `\"` because they would break the search terms (`label:\"a,b\"`)."
           },
           "color": {
             "$ref": "#/components/schemas/DbtPlanningLabelColor"
@@ -110291,7 +110294,8 @@
             "format": "uuid"
           },
           "title": {
-            "type": "string"
+            "type": "string",
+            "description": "Trimmed, 1 to 100 characters, no control or bidirectional override characters. A\nmilestone title refuses `,` and `\"` because they would break the search terms."
           },
           "due_date": {
             "type": [
@@ -110761,7 +110765,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "1 to 50 characters after trimming; no control or bidirectional override characters;\n`,` and `\"` are refused (they would break the search terms)."
           },
           "color": {
             "oneOf": [
@@ -110784,7 +110789,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "1 to 100 characters after trimming; no control or bidirectional override characters;\n`,` and `\"` are refused (they would break the search terms)."
           },
           "description": {
             "type": [

@@ -9,6 +9,10 @@ import type { DbtPlanningLabelColor } from './dbtPlanningLabelColor';
 
 export interface DbtPlanningLabel {
   id: string;
+  /**
+     * Trimmed, 1 to 50 characters, no control or bidirectional override characters. A label
+     * name refuses `,` and `"` because they would break the search terms (`label:"a,b"`).
+     */
   name: string;
   color: DbtPlanningLabelColor;
 }

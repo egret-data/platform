@@ -141,6 +141,8 @@ pub struct DbtPlanningPerson {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct DbtPlanningLabel {
     pub id: Uuid,
+    /// Trimmed, 1 to 50 characters, no control or bidirectional override characters. A label
+    /// name refuses `,` and `"` because they would break the search terms (`label:"a,b"`).
     pub name: String,
     pub color: DbtPlanningLabelColor,
 }
@@ -170,6 +172,8 @@ pub struct DbtPlanningSubIssueCounts {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct DbtPlanningMilestoneRef {
     pub id: Uuid,
+    /// Trimmed, 1 to 100 characters, no control or bidirectional override characters. A
+    /// milestone title refuses `,` and `"` because they would break the search terms.
     pub title: String,
     #[schema(required = true)]
     pub due_date: Option<NaiveDate>,
@@ -507,6 +511,8 @@ pub struct DbtPlanningUpdateBoard {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DbtPlanningCreateLabel {
+    /// 1 to 50 characters after trimming; no control or bidirectional override characters;
+    /// `,` and `"` are refused (they would break the search terms).
     pub name: String,
     pub color: Option<DbtPlanningLabelColor>,
 }
@@ -514,6 +520,8 @@ pub struct DbtPlanningCreateLabel {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DbtPlanningUpdateLabel {
+    /// 1 to 50 characters after trimming; no control or bidirectional override characters;
+    /// `,` and `"` are refused (they would break the search terms).
     pub name: Option<String>,
     pub color: Option<DbtPlanningLabelColor>,
 }
@@ -521,6 +529,8 @@ pub struct DbtPlanningUpdateLabel {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DbtPlanningCreateMilestone {
+    /// 1 to 100 characters after trimming; no control or bidirectional override characters;
+    /// `,` and `"` are refused (they would break the search terms).
     pub title: String,
     pub description: Option<String>,
     pub due_date: Option<NaiveDate>,
@@ -530,6 +540,8 @@ pub struct DbtPlanningCreateMilestone {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DbtPlanningUpdateMilestone {
+    /// 1 to 100 characters after trimming; no control or bidirectional override characters;
+    /// `,` and `"` are refused (they would break the search terms).
     pub title: Option<String>,
     pub description: Option<String>,
     #[serde(default, deserialize_with = "present")]
