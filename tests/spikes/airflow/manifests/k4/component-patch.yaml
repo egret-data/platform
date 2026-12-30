@@ -12,5 +12,7 @@ spec:
               - serviceAccountToken: {audience: egret-broker, expirationSeconds: 600, path: token}
       containers:
         - name: __CONTAINER__
+          env:
+            - {name: EGRET_PARSE_PROBE, value: "__PARSE_PROBE__"}
           volumeMounts:
             - {name: egret-identity, mountPath: /etc/egret/identity, readOnly: true}

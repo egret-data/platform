@@ -36,7 +36,10 @@ from jwt.algorithms import RSAAlgorithm  # noqa: E402
 
 import fake_egret  # noqa: E402
 import identity  # noqa: E402
+from airflow.sdk.exceptions import AirflowSecretsBackendAccessDenied  # noqa: E402
+
 from egret_spike.bundle import BundleError, EgretReleaseBundle  # noqa: E402
+from egret_spike.secrets import EgretSecretsBackend  # noqa: E402
 
 ISSUER = "https://kubernetes.default.svc.cluster.local"
 AUDIENCE = "egret-broker"
@@ -88,6 +91,11 @@ class Egret:
             namespaces={"af-a": "shop-prod", "af-b": "shop-staging"},
             running=lambda namespace: self.instances[namespace],
             engine_key=ENGINE_KEY, engine_lifetime=120, audit=self.audit.append,
+            connections={
+                "shop-prod": {"egret_engine": {"conn_type": "trino", "host": "trino.shop-prod", "port": 8443}},
+                "shop-staging": {"egret_engine": {"conn_type": "trino", "host": "trino.shop-staging", "port": 8443},
+                                 "staging_only": {"conn_type": "trino", "host": "trino.shop-staging", "port": 8443}},
+            },
         )
         self.server = fake_egret.server(self.root, None, port=0, gate=self.gate)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -197,58 +205,95 @@ class BundleRuleTest(Base):
         name = "current" if release == "current" else f"{release}.{suffix}"
         return self.egret.call(f"/bundles/{env}/{name}", token)[0]
 
-    def test_a_worker_gets_only_the_release_of_its_running_task(self):
-        self.egret.instances["af-a"] = [instance("task-a1", "r-0001"),
-                                        instance("task-a2", "r-0002")]
-        token = pod_token()
-        for suffix in ("tar.gz", "json"):
-            self.assertEqual(self.get(token, "r-0001", suffix=suffix), 200)
-            self.assertEqual(self.get(token, "r-0002", suffix=suffix), 403)
-        self.assertEqual(self.get(pod_token(pod="task-a2"), "r-0002"), 200)
+    def test_every_identity_reads_any_release_of_its_environment_only(self):
+        for sa in ("airflow-worker", "airflow-dag-processor", "airflow-triggerer"):
+            token = pod_token(sa=sa)
+            for release in ("current", "r-0001", "r-0002"):
+                with self.subTest(sa=sa, release=release):
+                    self.assertEqual(self.get(token, release, env="shop-staging"), 403)
+                    self.assertEqual(self.get(token, release), 200)
 
-    def test_a_worker_gets_nothing_of_another_environment_or_the_pointer(self):
-        self.egret.instances["af-a"] = [instance("task-a1", "r-0001")]
-        self.egret.instances["af-b"] = [instance("task-a1", "r-0001")]
-        token = pod_token()
-        self.assertEqual(self.get(token, env="shop-staging"), 403)
-        self.assertEqual(self.get(token, "current"), 403)
-        self.assertEqual(self.get(token), 200)
+    def test_an_unknown_service_account_reads_nothing(self):
+        self.assertEqual(self.get(pod_token(sa="default")), 401)
+        self.assertEqual(self.get(pod_token()), 200)
 
-    def test_an_unknown_run_is_refused(self):
-        token = pod_token()
+    def test_a_download_needs_a_token(self):
+        self.assertEqual(self.get(None), 401)
+        self.assertEqual(self.egret.audit[-1]["reason"], "no_token")
+        self.assertEqual(self.get(pod_token()), 200)
+
+
+class MeasurementTest(Base):
+    def fetch(self, instances, release="r-0001"):
+        self.egret.instances["af-a"] = instances
+        code = self.egret.call(f"/bundles/shop-prod/{release}.tar.gz", pod_token())[0]
+        entry = self.egret.audit[-1]
+        self.assertEqual((code, entry["result"]), (200, 200))  # measured, never decided
+        return entry
+
+    def test_records_whether_the_run_names_the_release(self):
+        entry = self.fetch([instance("task-a1.af-a.svc", "r-0001")])
+        self.assertEqual((entry["run_lookup"], entry["run_release"], entry["matches_fetch"]),
+                         ("ok", "r-0001", True))
+        entry = self.fetch([instance("task-a1", "r-0002")])
+        self.assertEqual((entry["run_lookup"], entry["matches_fetch"]), ("ok", False))
+
+    def test_records_why_the_run_is_unknown(self):
         cases = {
-            "no task of that name": [instance("task-a9", "r-0001")],
-            "the task has finished": [instance("task-a1", "r-0001", "success")],
-            "two running tasks claim the pod": [instance("task-a1", "r-0001"),
-                                                instance("task-a1", "r-0002")],
-            "the run has no version": [instance("task-a1", None)],
+            "no_match": [instance("task-a9", "r-0001"), instance("task-a1", "r-0001", "success")],
+            "many": [instance("task-a1", "r-0001"), instance("task-a1", "r-0002")],
+            "no_version": [instance("task-a1", None)],
         }
-        for name, instances in cases.items():
-            with self.subTest(name):
-                self.egret.instances["af-a"] = instances
-                self.assertEqual(self.get(token), 403)
-        self.egret.instances["af-a"] = [instance("task-a1.af-a.svc", "r-0001")]
-        self.assertEqual(self.get(token), 200)
+        for expected, instances in cases.items():
+            with self.subTest(expected):
+                self.assertEqual(self.fetch(instances)["run_lookup"], expected)
+        self.assertEqual(self.fetch(cases["no_match"])["running_hostnames"], ["task-a9"])
 
-    def test_airflow_unreachable_is_503_not_a_grant(self):
+    def test_airflow_unreachable_is_recorded_and_the_fetch_works(self):
         def down(namespace):
             raise OSError("connection refused")
 
-        self.egret.instances["af-a"] = [instance("task-a1", "r-0001")]
-        working, self.egret.gate.running = self.egret.gate.running, down
-        self.assertEqual(self.get(pod_token()), 503)
-        self.egret.gate.running = working
-        self.assertEqual(self.get(pod_token()), 200)
+        self.egret.gate.running = down
+        self.assertEqual(self.fetch([])["run_lookup"], "unavailable")
 
-    def test_processor_and_triggerer_read_their_environment_only(self):
-        for sa in ("airflow-dag-processor", "airflow-triggerer"):
-            token = pod_token(sa=sa, pod="component")
-            with self.subTest(sa):
-                self.assertEqual(self.get(token, "current"), 200)
-                self.assertEqual(self.get(token, "r-0001"), 200)
-                self.assertEqual(self.get(token, "current", env="shop-staging"), 403)
-                self.assertEqual(self.get(token, "r-0001", env="shop-staging"), 403)
-        self.assertEqual(self.get(pod_token(sa="default")), 401)
+
+class ConnectionTest(Base):
+    def connect(self, token, environment="shop-prod", name="egret_engine"):
+        return self.egret.call("/broker/connection", token,
+                               {"environment": environment, "name": name})
+
+    def test_a_worker_gets_a_connection_of_its_environment_by_name(self):
+        code, body = self.connect(pod_token())
+        self.assertEqual((code, body["login"], body["host"]),
+                         (200, "svc_dbt_shop_prod", "trino.shop-prod"))
+        claims = jwt.decode(body["password"], ENGINE_KEY.public_key(), algorithms=["RS256"],
+                            audience="trino")
+        self.assertEqual(claims["sub"], "svc_dbt_shop_prod")
+        self.assertNotIn(body["password"], json.dumps(self.egret.audit))
+
+    def test_refusals(self):
+        token = pod_token()
+        self.assertEqual(self.connect(token, "shop-staging"), (403, {"error": "environment_not_mapped"}))
+        self.assertEqual(self.connect(token, name="staging_only"), (404, {"error": "unknown_connection"}))
+        self.assertEqual(self.connect(pod_token(sa="airflow-dag-processor"))[0], 401)
+        self.assertEqual(self.connect(None)[0], 401)
+        self.assertEqual(self.egret.call("/broker/connection", token, {"environment": "shop-prod"})[0], 400)
+        self.assertEqual(self.connect(token)[0], 200)
+        self.assertEqual(self.connect(pod_token("af-b"), "shop-staging", "staging_only")[0], 200)
+
+
+class PathTest(Base):
+    def test_only_the_broker_paths_take_a_post(self):
+        body = {"environment": "shop-prod"}
+        self.assertEqual(self.egret.call("/broker/other", pod_token(), body)[0], 404)
+        self.assertEqual(self.egret.call("/broker/token", pod_token(), body)[0], 200)
+
+    def test_a_subject_that_disagrees_with_the_bound_claims_is_401(self):
+        claims = jwt.decode(pod_token(), options={"verify_signature": False})
+        claims["sub"] = "system:serviceaccount:af-b:airflow-worker"
+        forged = jwt.encode(claims, CLUSTER_KEY, algorithm="RS256", headers={"kid": "cluster-1"})
+        self.assertEqual(self.egret.ask(forged)[0], 401)
+        self.assertEqual(self.egret.ask(pod_token())[0], 200)
 
 
 class RenewalTest(Base):
@@ -290,6 +335,57 @@ class ConfigTest(unittest.TestCase):
         namespace, account, _ = gate.pod(f"Bearer {pod_token()}")
         self.assertEqual(gate.engine_token(namespace, account, "shop-prod")["user"],
                          "svc_dbt_shop_prod")
+
+
+class SecretsBackendTest(Base):
+    def backend(self, environment="shop-prod", **token):
+        folder = Path(tempfile.mkdtemp(prefix="secrets-"))
+        (folder / "token").write_text(pod_token(**token))
+        return EgretSecretsBackend(broker_url=self.egret.url, environment=environment,
+                                   token_file=str(folder / "token"))
+
+    def test_a_connection_by_name(self):
+        conn = self.backend().get_connection("egret_engine")
+        self.assertEqual((conn.conn_type, conn.host, conn.login),
+                         ("trino", "trino.shop-prod", "svc_dbt_shop_prod"))
+        self.assertTrue(conn.password.startswith("eyJ"))
+
+    def test_an_unknown_name_is_left_to_other_backends(self):
+        self.assertIsNone(self.backend().get_connection("staging_only"))
+
+    def test_a_refusal_is_final_and_names_no_token(self):
+        for case in ({"environment": "shop-staging"}, {"sa": "airflow-triggerer"}):
+            with self.subTest(case), self.assertLogs("egret_spike.secrets") as logs:
+                with self.assertRaises(AirflowSecretsBackendAccessDenied) as refused:
+                    self.backend(**case).get_connection("egret_engine")
+            self.assertNotIn("eyJ", str(refused.exception) + "".join(logs.output))
+        self.assertIsNotNone(self.backend().get_connection("egret_engine"))
+
+    def test_the_renewed_pod_token_is_used(self):
+        backend = self.backend(lifetime=-30)
+        with self.assertRaises(AirflowSecretsBackendAccessDenied):
+            backend.get_connection("egret_engine")
+        Path(backend.token_file).write_text(pod_token())
+        self.assertIsNotNone(backend.get_connection("egret_engine"))
+
+    def test_airflow_loads_it_for_workers_and_masks_the_password(self):
+        from airflow.sdk._shared.secrets_masker import redact
+        from airflow.sdk.configuration import ensure_secrets_loaded
+        from airflow.sdk.execution_time.context import _mask_connection_secrets
+        from airflow.sdk.execution_time.secrets import DEFAULT_SECRETS_SEARCH_PATH_WORKERS
+
+        backend = self.backend()
+        os.environ["AIRFLOW__WORKERS__SECRETS_BACKEND"] = "egret_spike.secrets.EgretSecretsBackend"
+        os.environ["AIRFLOW__WORKERS__SECRETS_BACKEND_KWARGS"] = json.dumps({
+            "broker_url": backend.broker_url, "environment": "shop-prod",
+            "token_file": backend.token_file})
+        first = ensure_secrets_loaded(default_backends=DEFAULT_SECRETS_SEARCH_PATH_WORKERS)[0]
+        self.assertEqual(type(first).__name__, "EgretSecretsBackend")
+        conn = first.get_connection("egret_engine")
+        rendered = {"env": {"P": f"x {conn.password}"}}
+        self.assertIn(conn.password, str(redact(rendered, "env")))  # control: unmasked before
+        _mask_connection_secrets(conn)
+        self.assertNotIn(conn.password, str(redact(rendered, "env")))
 
 
 class AirflowReaderTest(unittest.TestCase):

@@ -2,7 +2,7 @@
 """Builds a K-3 release archive.  releases.py <release> <variant> <out.tar.gz>; prints SHA-256.
 
 Variants: ok, broken (syntax error in the main DAG), slow (the other DAG outlives the parse
-timeout), path_escape, link, large (1,000 models and 50 MB of packages).
+timeout), path_escape, link, large (1,000 models and 50 MB of packages), k4 (the probe Dag only).
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import sys
 import tarfile
 from pathlib import Path
 
-VARIANTS = ("ok", "broken", "slow", "path_escape", "link", "large")
+VARIANTS = ("ok", "broken", "slow", "path_escape", "link", "large", "k4")
 HERE = Path(__file__).resolve().parent
 TEMPLATES = next(p for p in (HERE.parent / "releases", Path("/releases")) if p.is_dir())
 
@@ -31,6 +31,9 @@ def build(release: str, variant: str = "ok") -> bytes:
         "k3_other.py": other.encode(),
         "egret_release_helper.py": f'MARKER = "{release}"\n'.encode(),
     }
+    if variant == "k4":
+        probe = (TEMPLATES / "k4_probe.py").read_text().replace("__RELEASE__", release)
+        files = {"k4_probe.py": probe.encode()}
     if variant == "large":
         for i in range(1000):
             sql = f"select {i} as id from {{{{ ref('model_{max(i - 1, 0)}') }}}}\n"

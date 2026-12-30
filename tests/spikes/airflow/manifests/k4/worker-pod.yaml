@@ -19,6 +19,12 @@ data:
           image: egret-spike-airflow:3.4.1-cosmos1.16.1
           imagePullPolicy: Never
           envFrom: [{configMapRef: {name: airflow-env}}]
+          # Task code gets its connections from Egret. Only worker pods have this backend.
+          env:
+            - {name: EGRET_ENVIRONMENT, value: shop-prod}
+            - {name: AIRFLOW__WORKERS__SECRETS_BACKEND, value: egret_spike.secrets.EgretSecretsBackend}
+            - name: AIRFLOW__WORKERS__SECRETS_BACKEND_KWARGS
+              value: '{"broker_url": "http://fake-egret.egret-fake.svc:8000", "environment": "shop-prod", "token_file": "/etc/egret/identity/token"}'
           # K-4: the pod's own token for Egret, and nothing else.
           volumeMounts:
             - {name: egret-identity, mountPath: /etc/egret/identity, readOnly: true}

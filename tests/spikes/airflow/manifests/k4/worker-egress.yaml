@@ -1,0 +1,20 @@
+# K-4: a task pod reaches DNS, its own API server and Egret, nothing else. The labels it
+# selects can be changed by a Dag's pod_override; what keeps instances apart is the ingress
+# rules of the other namespaces, which select by namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: worker-egress, namespace: af-a}
+spec:
+  podSelector: {matchLabels: {app: airflow-worker}}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to: [{podSelector: {matchLabels: {app: airflow-api-server}}}]
+      ports: [{port: 8080}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: egret-fake}}
+          podSelector: {matchLabels: {app: fake-egret}}
+      ports: [{port: 8000}]

@@ -56,16 +56,19 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(401, b"unauthorized")
         match = ROUTE.fullmatch(self.path)
         if gate:
-            seen = {"path": self.path}
+            seen, measured = {"path": self.path}, {}
             try:
                 namespace, account, pod = gate.pod(given)
                 seen.update(namespace=namespace, service_account=account, pod=pod)
                 if not match:
                     return self._send(404, b"not found")
-                gate.bundle(namespace, account, pod, *match.groups())
+                env, item = match.groups()
+                gate.bundle(namespace, account, env)
             except identity.Refused as refused:
                 return self._refuse(gate, seen, refused)
-            gate.audit({**seen, "result": 200})
+            if account == identity.WORKER and item != "current":
+                measured = gate.measure_pin(namespace, pod, item.split(".", 1)[0])
+            gate.audit({**seen, **measured, "result": 200})
         if not match:
             return self._send(404, b"not found")
         env, item = match.groups()
@@ -86,7 +89,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         gate = self.server.gate
-        if not gate or self.path != "/broker/token":
+        if not gate or self.path not in ("/broker/token", "/broker/connection"):
             return self._send(404, b"not found")
         seen = {"path": self.path}
         try:
@@ -94,13 +97,19 @@ class Handler(BaseHTTPRequestHandler):
             seen.update(namespace=namespace, service_account=account, pod=pod)
             length = int(self.headers.get("Content-Length") or 0)
             try:
-                environment = json.loads(self.rfile.read(min(length, 4096)))["environment"]
-                if not isinstance(environment, str):
+                asked = json.loads(self.rfile.read(min(length, 4096)))
+                environment = asked["environment"]
+                name = asked["name"] if self.path == "/broker/connection" else ""
+                if not isinstance(environment, str) or not isinstance(name, str):
                     raise ValueError
             except (ValueError, KeyError, TypeError):
                 raise identity.Refused(400, "bad_request") from None
             seen["environment"] = environment
-            answer = gate.engine_token(namespace, account, environment)
+            if self.path == "/broker/connection":
+                seen["name"] = name
+                answer = gate.connection(namespace, account, environment, name)
+            else:
+                answer = gate.engine_token(namespace, account, environment)
         except identity.Refused as refused:
             return self._refuse(gate, seen, refused)
         gate.audit({**seen, "result": 200})
@@ -133,7 +142,8 @@ def gate_from(path: Path):
     """The identity gate of a cluster run. Keys named here are generated at run time.
 
     {"jwks_file", "issuer", "audience", "engine_key_file", "engine_lifetime",
-     "airflow_key_file", "instances": {"af-a": {"environment", "api_url", "audience",
+     "airflow_key_file", "connections": {"shop-prod": {"egret_engine": {...}}},
+     "instances": {"af-a": {"environment", "api_url", "audience",
                                                "issuer", "workspace"}}}
     """
     import time
@@ -162,6 +172,7 @@ def gate_from(path: Path):
         engine_key=Path(config["engine_key_file"]).read_text(),
         engine_lifetime=config["engine_lifetime"],
         audit=lambda entry: print("audit " + json.dumps(entry), flush=True),
+        connections=config.get("connections"),
     )
 
 

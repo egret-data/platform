@@ -4,11 +4,13 @@ A pod presents its projected service account token (Egret's audience). The signa
 checked against the cluster's published keys, so no cluster-wide right is needed; a deleted
 pod is not noticed until its token expires.
 
-The namespace names the instance, and so the environment. A worker's release is the one of
-the running task instance whose hostname is the pod named in the signed token. Pod labels
-and annotations are not used: in 3.4.1 a Dag's `pod_override` is applied after the
-executor's own values and can replace them. The answer is only as good as Airflow's
-database, which the Dag processor and triggerer can write (see the K-4 findings).
+The namespace names the instance, and so the environment, and that is the whole rule: a pod
+gets the engine token, the connections and the releases of its environment. No narrower rule
+holds against a Dag author, who can replace a pod's labels and service account
+(`pod_override`), and whose parse code can write Airflow's database.
+
+For a worker's download the gate also records, without deciding anything by it, whether the
+running task instance whose hostname is the pod names the release the pod asked for.
 """
 from __future__ import annotations
 
@@ -33,7 +35,8 @@ class Refused(Exception):
 class Gate:
     def __init__(self, *, jwks: dict, issuer: str, audience: str, namespaces: dict[str, str],
                  running: Callable[[str], list[dict]], engine_key, engine_lifetime: int,
-                 audit: Callable[[dict], None], engine_audience: str = "trino"):
+                 audit: Callable[[dict], None], engine_audience: str = "trino",
+                 connections: dict[str, dict[str, dict]] | None = None):
         self.keys = {key["kid"]: jwt.PyJWK(key) for key in jwks["keys"]}
         self.issuer, self.audience = issuer, audience
         self.namespaces = namespaces
@@ -41,6 +44,7 @@ class Gate:
         self.engine_key, self.engine_lifetime = engine_key, engine_lifetime
         self.engine_audience = engine_audience
         self.audit = audit
+        self.connections = connections or {}
 
     # ------------------------------------------------------------------ who is asking
     def pod(self, authorization: str) -> tuple[str, str, str]:
@@ -83,36 +87,36 @@ class Gate:
             self.engine_key, algorithm="RS256", headers={"kid": "egret-engine-1"})
         return {"token": token, "user": user, "expires_in": self.engine_lifetime}
 
+    def connection(self, namespace: str, account: str, environment: str, name: str) -> dict:
+        """The environment's connection of that name, with a fresh engine token as password."""
+        grant = self.engine_token(namespace, account, environment)
+        known = self.connections.get(environment, {}).get(name)
+        if known is None:
+            raise Refused(404, "unknown_connection")
+        return {**known, "login": grant["user"], "password": grant["token"]}
+
     # ------------------------------------------------------------------ releases
-    def bundle(self, namespace: str, account: str, pod: str, environment: str, item: str) -> None:
-        """Raise unless this pod may read `item` (current, r-N.json, r-N.tar.gz)."""
+    def bundle(self, namespace: str, account: str, environment: str) -> None:
+        """Raise unless this pod may read the releases of `environment`."""
         if account != WORKER and account not in READERS:
             raise Refused(401, "unknown_service_account")
         if environment != self._environment_of(namespace):
             raise Refused(403, "environment_not_mapped")
-        if account in READERS:
-            # They load user code of this environment anyway, and callbacks of an old run
-            # need its release.
-            return
-        release = self._release_of(namespace, pod)
-        if item.split(".", 1)[0] != release:
-            raise Refused(403, "release_not_pinned")
 
-    def _release_of(self, namespace: str, pod: str) -> str:
+    def measure_pin(self, namespace: str, pod: str, release: str) -> dict:
+        """What Airflow says about this pod's run while it fetches `release`. Never raises."""
         try:
-            instances = self.running(namespace)
-        except (OSError, ValueError, KeyError) as exc:
-            raise Refused(503, "airflow_unavailable") from exc
-        mine = [
-            ti for ti in instances
-            if ti.get("state") == "running" and (ti.get("hostname") or "").split(".", 1)[0] == pod
-        ]
+            running = [ti for ti in self.running(namespace) if ti.get("state") == "running"]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return {"run_lookup": "unavailable", "lookup_error": type(exc).__name__}
+        mine = [ti for ti in running if (ti.get("hostname") or "").split(".", 1)[0] == pod]
         if len(mine) != 1:
-            raise Refused(403, "run_unknown")
-        release = (mine[0].get("dag_version") or {}).get("bundle_version")
-        if not release:
-            raise Refused(403, "run_unknown")
-        return release
+            return {"run_lookup": "many" if mine else "no_match",
+                    "running_hostnames": sorted(str(ti.get("hostname")) for ti in running)}
+        pinned = (mine[0].get("dag_version") or {}).get("bundle_version")
+        if not pinned:
+            return {"run_lookup": "no_version"}
+        return {"run_lookup": "ok", "run_release": pinned, "matches_fetch": pinned == release}
 
 
 def http_json(url: str, token: str) -> dict:
