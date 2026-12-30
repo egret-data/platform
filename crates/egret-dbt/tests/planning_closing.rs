@@ -795,3 +795,49 @@ async fn default_branch_renamed_and_retargeted_before_merge_still_closes_and_lin
     );
     assert_eq!(closed_events(&c, i).await.len(), 1);
 }
+
+#[tokio::test]
+async fn two_first_sights_at_once_close_the_issue() {
+    let c = ctx().await;
+    let i = c.issue(&c.writer, "one").await;
+    // The repository was just connected and the opening message was lost: these are two
+    // first sights of an already merged pull request, arriving at the same moment.
+    let n = c.open_pr("f", Some("Closes EG-1"), DEFAULT_BRANCH, true);
+
+    // Hold both inserts briefly so both transactions read "no row" before either inserts.
+    let name = Uuid::new_v4().simple().to_string();
+    let func = format!("dbt_test_slow_{name}");
+    let trig = format!("dbt_test_slow_trig_{name}");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE OR REPLACE FUNCTION {func}() RETURNS trigger AS $$ \
+         BEGIN PERFORM pg_sleep(0.5); RETURN NEW; END $$ LANGUAGE plpgsql"
+    )))
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE TRIGGER {trig} BEFORE INSERT ON dbt.change_requests FOR EACH ROW \
+         WHEN (NEW.project_id = '{}'::uuid AND NEW.number = {n}) \
+         EXECUTE FUNCTION {func}()",
+        c.pid
+    )))
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+
+    let (sync, merge) = tokio::join!(c.synchronize("d-sync", n), c.merged_delivery("d-merge", n));
+    assert_eq!(
+        (sync.0, sync.1["outcome"].as_str()),
+        (StatusCode::OK, Some("accepted")),
+        "synchronize: {sync:?}"
+    );
+    assert_eq!(
+        (merge.0, merge.1["outcome"].as_str()),
+        (StatusCode::OK, Some("accepted")),
+        "merge delivery: {merge:?}"
+    );
+    assert_eq!(c.issue_row(i).await.status, "done");
+    assert_eq!(closed_events(&c, i).await.len(), 1);
+    assert_eq!(c.links().await, vec![(i, n, "description".into())]);
+    assert!(!c.pending(n).await, "the pending mark is cleared");
+}

@@ -386,6 +386,31 @@ impl ChangeRepo {
         heard: Heard,
         merged_by: Option<Uuid>,
     ) -> Result<Applied> {
+        match self
+            .apply_pr_once(ws, project, pr, author_user, actor, heard, merged_by)
+            .await
+        {
+            Err(Error::Conflict(msg)) if msg == "an open pull request exists for this branch" => {
+                // Two first sights at once: the other transaction inserted the row. Run once
+                // more against it so a merge delivery still closes the linked issues.
+                self.apply_pr_once(ws, project, pr, author_user, actor, heard, merged_by)
+                    .await
+            }
+            other => other,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn apply_pr_once(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        pr: &PrInfo,
+        author_user: Option<Uuid>,
+        actor: Option<Uuid>,
+        heard: Heard,
+        merged_by: Option<Uuid>,
+    ) -> Result<Applied> {
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
         let default_branch: Option<String> = sqlx::query_scalar(
             "SELECT default_branch FROM dbt.projects WHERE id = $1 AND workspace_id = $2 FOR SHARE",
