@@ -46093,7 +46093,7 @@
           "dbt"
         ],
         "summary": "Get an issue",
-        "description": "The issue, its description, parent, children and viewer flags. Unknown, deleted and in another workspace are the same 404. `pull_requests` is `null` for a reader without `dbt:cr:read` (`pull_requests_count` stays); `branches` is empty and pull request events are left out.",
+        "description": "The issue, its description, parent, children and viewer flags. Unknown, deleted and in another workspace are the same 404. `pull_requests` is `null` for a reader without `dbt:cr:read` (`pull_requests_count` stays); `branches` lists the branches created here that no pull request has been opened from and pull request events are left out.",
         "operationId": "get_issue",
         "parameters": [
           {
@@ -46426,6 +46426,177 @@
           },
           "500": {
             "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/plan/issues/{n}/branches": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Create a branch for an issue",
+        "description": "Creates a branch at the head of the project's default branch on GitHub and ties it to the issue: the first pull request opened from it is linked to the issue. `project_id` may be left out when exactly one dbt project has a GitHub connection; a name left out is `<number>-<title>` in lower-case ASCII. Needs `dbt:plan:write`, `dbt:develop` and `dbt:cr:read`.",
+        "operationId": "create_branch",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Issue number (shown as EG-<n>)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtPlanningCreateBranch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPlanningBranch"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body or name, or several projects and no `project_id` (`invalid_input`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, dbt:plan:write, dbt:develop or dbt:cr:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such issue or project in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`plan_branch_exists`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`plan_no_git_host`, `git_host_not_connected` or `git_host_unauthorized`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "More than 60 issue writes a minute by this person",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`git_host_error` or `git_host_unreachable`; no branch was created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`git_host_unreachable`: GitHub did not say whether the branch was created",
             "content": {
               "application/json": {
                 "schema": {
@@ -109573,7 +109744,7 @@
       },
       "DbtPlanningBranch": {
         "type": "object",
-        "description": "A branch made for an issue. `branches` is empty before T7 and for a reader without\n`dbt:cr:read` (no branch name or dbt project is sent).",
+        "description": "A branch made for an issue. `branches` is empty for a reader without\n`dbt:cr:read` (no branch name or dbt project is sent).",
         "required": [
           "project",
           "name",
@@ -109605,6 +109776,28 @@
           "not_planned",
           "duplicate"
         ]
+      },
+      "DbtPlanningCreateBranch": {
+        "type": "object",
+        "description": "`POST …/plan/issues/{n}/branches`.",
+        "properties": {
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "May be left out when exactly one dbt project has a GitHub connection."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Left out: `<number>-<title>` in lower-case ASCII, at most 60 characters."
+          }
+        },
+        "additionalProperties": false
       },
       "DbtPlanningCreateComment": {
         "type": "object",
@@ -110061,7 +110254,7 @@
                 "items": {
                   "$ref": "#/components/schemas/DbtPlanningBranch"
                 },
-                "description": "Empty before T7 and for a reader without `dbt:cr:read`."
+                "description": "The branches no pull request has been opened from yet; empty for a reader without\n`dbt:cr:read`."
               },
               "mentions": {
                 "type": "array",
@@ -110841,7 +111034,9 @@
           "can_edit",
           "can_delete",
           "can_link",
-          "can_create_branch"
+          "can_create_branch",
+          "branch_projects",
+          "branch_name"
         ],
         "properties": {
           "can_edit": {
@@ -110855,7 +111050,24 @@
           },
           "can_create_branch": {
             "type": "boolean",
-            "description": "`false` before T7."
+            "description": "The caller may create a branch now: the rights and at least one dbt project with a\nGitHub connection."
+          },
+          "branch_projects": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/DbtPlanningProjectRef"
+            },
+            "description": "The dbt projects a branch can be created in, by name; `null` for a caller without the\nrights to create one, empty when no project has a GitHub connection."
+          },
+          "branch_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name a new branch gets when none is given; `null` as `branch_projects`."
           }
         }
       },

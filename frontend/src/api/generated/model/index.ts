@@ -667,6 +667,7 @@ export * from './dbtPlanningBoardColumn';
 export * from './dbtPlanningBoardName';
 export * from './dbtPlanningBranch';
 export * from './dbtPlanningCloseReason';
+export * from './dbtPlanningCreateBranch';
 export * from './dbtPlanningCreateComment';
 export * from './dbtPlanningCreateIssue';
 export * from './dbtPlanningCreateLabel';

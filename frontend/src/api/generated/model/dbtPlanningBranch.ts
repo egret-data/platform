@@ -8,7 +8,7 @@
 import type { DbtPlanningProjectRef } from './dbtPlanningProjectRef';
 
 /**
- * A branch made for an issue. `branches` is empty before T7 and for a reader without
+ * A branch made for an issue. `branches` is empty for a reader without
  * `dbt:cr:read` (no branch name or dbt project is sent).
  */
 export interface DbtPlanningBranch {

@@ -19,7 +19,10 @@ export type DbtPlanningIssueDetail = DbtPlanningIssueBase & ({
   parent: null | DbtPlanningParentRef;
   /** By number, at most 100. */
   children: DbtPlanningIssue[];
-  /** Empty before T7 and for a reader without `dbt:cr:read`. */
+  /**
+     * The branches no pull request has been opened from yet; empty for a reader without
+     * `dbt:cr:read`.
+     */
   branches: DbtPlanningBranch[];
   /** People named in the description; empty before T6. */
   mentions: DbtPlanningPerson[];
