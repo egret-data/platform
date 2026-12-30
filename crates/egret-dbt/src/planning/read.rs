@@ -154,7 +154,7 @@ fn person(id: Uuid, name: &str) -> DbtPlanningPerson {
     }
 }
 
-fn pull_state(status: &str, draft: bool) -> DbtPlanningPullState {
+pub(crate) fn pull_state(status: &str, draft: bool) -> DbtPlanningPullState {
     match status {
         "merged" => DbtPlanningPullState::Merged,
         "closed" => DbtPlanningPullState::Closed,

@@ -126,7 +126,29 @@ pub(crate) async fn mark_stale(
     Ok(ids.len())
 }
 
+/// A review with the change request it belongs to, for reading many change requests at once.
+#[derive(Debug, FromRow)]
+pub struct CrReviewRow {
+    pub cr_id: Uuid,
+    #[sqlx(flatten)]
+    pub row: ReviewRow,
+}
+
 impl ChangeRepo {
+    /// The reviews of many change requests in one statement, newest first.
+    pub async fn list_reviews_many(&self, ws: Uuid, crs: &[Uuid]) -> Result<Vec<CrReviewRow>> {
+        let q = REVIEW_SELECT
+            .replacen("SELECT ", "SELECT r.cr_id, ", 1)
+            .replacen("r.cr_id = $2", "r.cr_id = ANY($2)", 1);
+        let q = format!("{q} ORDER BY r.submitted_at DESC, r.id DESC");
+        sqlx::query_as(sqlx::AssertSqlSafe(q))
+            .bind(ws)
+            .bind(crs)
+            .fetch_all(&self.db.pool)
+            .await
+            .map_err(internal)
+    }
+
     pub async fn list_reviews(&self, ws: Uuid, cr: Uuid) -> Result<Vec<ReviewRow>> {
         let q = format!("{REVIEW_SELECT} ORDER BY r.submitted_at DESC, r.id DESC");
         sqlx::query_as(sqlx::AssertSqlSafe(q))

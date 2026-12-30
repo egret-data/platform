@@ -266,6 +266,9 @@ pub trait GitHost: Send + Sync {
     /// The commit a branch stands at; `None` when there is no branch of exactly this name (or
     /// the token cannot see the repository).
     async fn branch_sha(&self, repo: &str, branch: &str) -> GitHostResult<Option<String>>;
+    /// Branch names that start with `prefix`, and whether the host has more than these. With
+    /// an empty prefix at most 3 pages of 100 are read.
+    async fn list_branches(&self, repo: &str, prefix: &str) -> GitHostResult<(Vec<String>, bool)>;
     /// Creates the branch `name` at `sha`.
     async fn create_branch(&self, repo: &str, name: &str, sha: &str) -> GitHostResult<()>;
 }

@@ -103,9 +103,9 @@ fn user_ref(id: Option<Uuid>, name: Option<String>) -> Option<DbtUserRef> {
     })
 }
 
-fn to_dto(r: CrRow, v: &Viewer, with_description: bool) -> DbtChangeRequestDto {
-    let open = r.status == "open";
-    let ci_state = match r.ci_status.as_deref() {
+/// The stored status of a CI run; no run is `none`.
+pub(crate) fn ci_state(status: Option<&str>) -> DbtCiState {
+    match status {
         Some("queued") => DbtCiState::Queued,
         Some("running") => DbtCiState::Running,
         Some("passed") => DbtCiState::Passed,
@@ -113,7 +113,12 @@ fn to_dto(r: CrRow, v: &Viewer, with_description: bool) -> DbtChangeRequestDto {
         Some("errored") => DbtCiState::Errored,
         Some("cancelled") => DbtCiState::Cancelled,
         _ => DbtCiState::None,
-    };
+    }
+}
+
+fn to_dto(r: CrRow, v: &Viewer, with_description: bool) -> DbtChangeRequestDto {
+    let open = r.status == "open";
+    let ci_state = ci_state(r.ci_status.as_deref());
     let can = DbtCrViewerCan {
         edit: open && can_act(v, &r),
         close: open && can_act(v, &r),

@@ -115,7 +115,7 @@ fn parse_key(s: &str) -> Option<i32> {
     (n > 0).then_some(n)
 }
 
-fn who_of(value: &str) -> Who {
+pub(crate) fn who_of(value: &str) -> Who {
     if value.eq_ignore_ascii_case("@me") {
         Who::Me
     } else if let Ok(id) = Uuid::parse_str(value) {
@@ -125,13 +125,13 @@ fn who_of(value: &str) -> Who {
     }
 }
 
-fn invalid(term: &str) -> PlanError {
+pub(crate) fn invalid(term: &str) -> PlanError {
     PlanError::Search {
         term: term.to_string(),
     }
 }
 
-fn push_word(words: &mut Vec<String>, word: &str) {
+pub(crate) fn push_word(words: &mut Vec<String>, word: &str) {
     let lower = word.to_lowercase();
     if !words.iter().any(|w| w.to_lowercase() == lower) {
         words.push(word.to_string());
@@ -191,16 +191,26 @@ fn check_term_count(out: &Search) -> Result<(), PlanError> {
     Ok(())
 }
 
-/// Parses a search text (spec 9.3) in one pass over characters. `Err` carries the bad term as
-/// written; the whole text is the term when it is longer than 500 characters.
-pub fn parse(q: &str) -> Result<Search, PlanError> {
+/// One term of a search text: as written (`raw`), without its quotes (`whole`), and split at
+/// the first `:` outside quotes when something follows it.
+pub(crate) struct Term {
+    pub(crate) raw: String,
+    pub(crate) whole: String,
+    pub(crate) qualifier: Option<String>,
+    pub(crate) value: String,
+    pub(crate) quoted: bool,
+}
+
+/// Splits a search text (spec 9.3) in one pass over characters. `Err` for a NUL or a text longer
+/// than 500 characters, with the whole text as the term.
+pub(crate) fn terms(q: &str) -> Result<Vec<Term>, PlanError> {
     if q.contains('\0') {
         return Err(invalid(q));
     }
     if q.chars().count() > MAX_QUERY_CHARS {
         return Err(invalid(q));
     }
-    let mut out = Search::default();
+    let mut out = Vec::new();
     let chars: Vec<char> = q.chars().collect();
     let mut i = 0;
     while i < chars.len() {
@@ -244,6 +254,29 @@ pub fn parse(q: &str) -> Result<Search, PlanError> {
             ),
             _ => (None, whole.clone()),
         };
+        out.push(Term {
+            raw,
+            whole,
+            qualifier,
+            value,
+            quoted,
+        });
+    }
+    Ok(out)
+}
+
+/// Parses a search text (spec 9.3). `Err` carries the bad term as written; the whole text is the
+/// term when it is longer than 500 characters.
+pub fn parse(q: &str) -> Result<Search, PlanError> {
+    let mut out = Search::default();
+    for term in terms(q)? {
+        let Term {
+            raw,
+            whole,
+            qualifier,
+            value,
+            quoted,
+        } = term;
         let Some(qualifier) = qualifier else {
             if !quoted {
                 if let Some(n) = parse_key(&whole) {
@@ -377,7 +410,7 @@ fn reason_str(r: DbtPlanningCloseReason) -> &'static str {
 }
 
 /// Escapes `\`, `%` and `_` so a word is matched as written.
-fn escape_like(s: &str) -> String {
+pub(crate) fn escape_like(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         if matches!(c, '\\' | '%' | '_') {
@@ -597,7 +630,7 @@ fn with_reader(s: &Search, who: &Reader) -> Search {
     out
 }
 
-fn fingerprint(ws: Uuid, search: &Search) -> String {
+pub(crate) fn fingerprint<S: Serialize>(ws: Uuid, search: &S) -> String {
     let mut h = Sha256::new();
     h.update(ws.as_bytes());
     h.update(b"|");
@@ -605,7 +638,12 @@ fn fingerprint(ws: Uuid, search: &Search) -> String {
     hex::encode(&h.finalize()[..8])
 }
 
-fn encode_cursor(ws: Uuid, search: &Search, at: DateTime<Utc>, id: Uuid) -> String {
+pub(crate) fn encode_cursor<S: Serialize>(
+    ws: Uuid,
+    search: &S,
+    at: DateTime<Utc>,
+    id: Uuid,
+) -> String {
     format!(
         "{}.{}.{}",
         fingerprint(ws, search),
@@ -616,9 +654,9 @@ fn encode_cursor(ws: Uuid, search: &Search, at: DateTime<Utc>, id: Uuid) -> Stri
 
 /// A cursor belongs to this workspace, this search and this sort; anything else is
 /// `invalid_cursor`, as is a malformed one.
-pub fn decode_cursor(
+pub fn decode_cursor<S: Serialize>(
     ws: Uuid,
-    search: &Search,
+    search: &S,
     raw: &str,
 ) -> Result<(DateTime<Utc>, Uuid), DbtApiError> {
     let bad = || DbtApiError::Domain(DbtHttpError::InvalidCursor);
@@ -635,11 +673,11 @@ pub fn decode_cursor(
     Ok((at, Uuid::parse_str(id).map_err(|_| bad())?))
 }
 
-fn is_statement_timeout(e: &sqlx::Error) -> bool {
+pub(crate) fn is_statement_timeout(e: &sqlx::Error) -> bool {
     matches!(e, sqlx::Error::Database(db) if db.code().as_deref() == Some("57014"))
 }
 
-fn sql_error(e: sqlx::Error) -> DbtApiError {
+pub(crate) fn sql_error(e: sqlx::Error) -> DbtApiError {
     if is_statement_timeout(&e) {
         PlanError::SearchTimeout.into()
     } else {
@@ -648,7 +686,9 @@ fn sql_error(e: sqlx::Error) -> DbtApiError {
 }
 
 /// Begins a transaction for one search query, with the 5 s statement timeout.
-async fn begin_search(db: &Db) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, DbtApiError> {
+pub(crate) async fn begin_search(
+    db: &Db,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, DbtApiError> {
     let mut tx = db.pool.begin().await.map_err(sql_error)?;
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "SET LOCAL statement_timeout = '{SEARCH_TIMEOUT_MS}ms'"

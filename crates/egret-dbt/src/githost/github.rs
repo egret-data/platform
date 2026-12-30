@@ -497,6 +497,38 @@ impl GitHost for GitHubHost {
         }
     }
 
+    async fn list_branches(&self, repo: &str, prefix: &str) -> GitHostResult<(Vec<String>, bool)> {
+        let shape = || GitHostError::Host("unexpected branch list shape".into());
+        // GitHub's branch list has no search: a prefix is asked of `matching-refs`, which
+        // answers every ref that starts with it.
+        if !prefix.is_empty() {
+            let path = format!(
+                "/repos/{repo}/git/matching-refs/heads/{}",
+                encode_path(prefix)
+            );
+            let (_, _, v) = self.call(Method::GET, &path, None).await?;
+            let names = v
+                .as_array()
+                .ok_or_else(shape)?
+                .iter()
+                .filter_map(|r| s(r, "ref"))
+                .filter_map(|r| r.strip_prefix("refs/heads/").map(str::to_string))
+                .collect();
+            return Ok((names, false));
+        }
+        let mut names = Vec::new();
+        for page in 1..=3 {
+            let path = format!("/repos/{repo}/branches?per_page=100&page={page}");
+            let (_, _, v) = self.call(Method::GET, &path, None).await?;
+            let list = v.as_array().ok_or_else(shape)?;
+            names.extend(list.iter().filter_map(|b| s(b, "name")));
+            if list.len() < 100 {
+                return Ok((names, false));
+            }
+        }
+        Ok((names, true))
+    }
+
     async fn create_branch(&self, repo: &str, name: &str, sha: &str) -> GitHostResult<()> {
         let wanted = format!("refs/heads/{name}");
         let (status, _, v) = self
