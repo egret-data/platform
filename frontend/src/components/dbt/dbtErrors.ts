@@ -343,7 +343,7 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
     case "preview_failed":
       return "The engine could not run the preview.";
     case "git_host_not_connected":
-      return "This project is not connected to a Git host yet, so change requests are not available. Connect it in the project's Git connection settings.";
+      return "This project is not connected to a Git host yet, so pull requests are not available. Connect it in the project's Git connection settings.";
     case "git_host_unauthorized":
       return "The Git host refused the token. Check that the secret holds a valid token with access to this repository (contents, pull requests and commit statuses), then save again.";
     case "git_host_unreachable":
@@ -351,15 +351,15 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
     case "git_host_error":
       return "The Git host answered with an error. Try again in a moment; if it keeps failing, check the host's status page.";
     case "branch_not_on_remote":
-      return "This branch is not on the remote repository yet. Push it first, then create the change request.";
+      return "This branch is not on the remote repository yet. Push it first, then create the pull request.";
     case "base_equals_head":
       return "The branch and the base branch are the same, so there is nothing to merge. Choose a different base branch.";
     case "change_request_exists":
-      return "This branch already has an open change request. Open that one instead of creating another.";
+      return "This branch already has an open pull request. Open that one instead of creating another.";
     case "change_request_not_found":
-      return "This change request does not exist, or it was removed on the Git host.";
+      return "This pull request does not exist, or it was removed on the Git host.";
     case "change_request_merged":
-      return "This change request is already merged, so it cannot be edited or reopened. Start a new one from a new branch.";
+      return "This pull request is already merged, so it cannot be edited or reopened. Start a new one from a new branch.";
     case "ci_not_configured":
       return "CI has no environment to run in yet. A project manager needs to choose one in the CI settings, then run the checks again.";
     case "ci_in_progress":
@@ -379,9 +379,9 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
     case "merge_method_not_allowed":
       return "This merge method is not allowed here. Choose one of the methods in the list.";
     case "merge_in_progress":
-      return "A merge of this change request is already running. Wait a moment and reload.";
+      return "A merge of this pull request is already running. Wait a moment and reload.";
     case "change_request_not_open":
-      return "This change request is merged or closed, so it cannot be reviewed or merged.";
+      return "This pull request is merged or closed, so it cannot be reviewed or merged.";
     case "review_head_changed":
       return "The branch has new commits since you opened the page. Reload, look at the new changes, then review again.";
     case "self_review":
@@ -389,11 +389,11 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
     case "override_disabled":
       return "This workspace does not allow merging past unmet rules, or you do not have the dbt:gate:override permission. Meet the rules, or ask an admin.";
     case "self_override":
-      return "You cannot override the rules on your own change request. Ask another admin.";
+      return "You cannot override the rules on your own pull request. Ask another admin.";
     case "override_reason_required":
       return "Write a reason of at least 10 characters. It is saved in the audit log.";
     case "file_not_in_diff":
-      return "This file is not part of the change request any more. Reload the file list.";
+      return "This file is not part of the pull request any more. Reload the file list.";
     case "deploy_not_allowed_in_env":
       return "You do not have deploy access to this environment. Ask someone who manages its access list.";
     case "policy_invalid":

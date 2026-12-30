@@ -92,7 +92,7 @@ export function ChecksPanel({ ws, projectId, cr, run, onPreviewRows }: { ws: str
         </Alert>
       ) : null}
       {!run ? (
-        <p className="text-sm text-muted-foreground">CI has not run on this change request yet.{can.rerun ? " Re-run the checks to start it." : ""}</p>
+        <p className="text-sm text-muted-foreground">CI has not run on this pull request yet.{can.rerun ? " Re-run the checks to start it." : ""}</p>
       ) : (
         <>
           {run.error ? (
