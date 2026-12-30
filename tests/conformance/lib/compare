@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 from collections import Counter
 from pathlib import Path
@@ -125,7 +126,34 @@ def table_checksum(rows: list, ignored_columns: list[str]) -> str:
     return digest.hexdigest()
 
 
+def check_provenance(golden_dir: Path) -> None:
+    """A golden is what plain Airflow recorded; refuse anything else before comparing."""
+    path = golden_dir / "provenance.json"
+    if not path.is_file():
+        raise ValueError(
+            f"golden has no provenance.json ({path}): a golden must be recorded from plain Airflow"
+        )
+    data = load_json(path, "golden provenance")
+    if not isinstance(data, dict):
+        raise ValueError("golden provenance.json must be a JSON object")
+    recorder = data.get("recorder")
+    if recorder != "airflow":
+        raise ValueError(
+            f"golden provenance recorder is {recorder!r}: only 'airflow' is accepted, "
+            "a golden from Egret's own run is not"
+        )
+    image_id = data.get("image_id")
+    if not isinstance(image_id, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+        raise ValueError(f"golden provenance has no sha256 image_id ({image_id!r})")
+    dag_runs = data.get("dag_runs")
+    if not isinstance(dag_runs, list) or not dag_runs or not all(
+        isinstance(run, str) and run for run in dag_runs
+    ):
+        raise ValueError("golden provenance has no dag_runs (the Airflow run ids are required)")
+
+
 def compare(actual_dir: Path, golden_dir: Path, scenario_path: Path) -> dict:
+    check_provenance(golden_dir)
     scenario = parse_scenario(scenario_path)
     ignored_by_table = scenario["ignored_columns"]
     actual_tables = load_json(actual_dir / "tables.json", "actual tables")

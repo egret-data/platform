@@ -1,0 +1,10 @@
+{
+  "airflow": "3.4.1",
+  "cosmos": "1.16.1",
+  "dag_runs": [
+    "proj_dag:conformance_golden_fixture"
+  ],
+  "image_id": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "recorded_at": "2026-12-16T00:00:00Z",
+  "recorder": "airflow"
+}

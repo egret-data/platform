@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Mutation check of the harness tests: every mutation breaks a copy of the harness in one place,
-# and run-tests.sh + run-harness-tests.sh + run-stack-drive-tests.sh must go red. A mutation that
+# and run-tests.sh + run-harness-tests.sh + run-stack-drive-tests.sh + run-golden-tests.sh must go red. A mutation that
 # stays green is a gap in the tests, and this script exits non-zero.
 #   mutate.sh [--batch N/M] [id ...]   (default: every mutation; --batch 1/4 picks one quarter,
 #   so each invocation fits a 300 s cap)
@@ -58,7 +58,7 @@ MUTATIONS=(
   'M11 step timeout reported as a plain failure|lib/scenario|if (( rc == 124 )); then=>if (( rc == 999 )); then'
   'M12 leaked stack stays green|run.sh|(( rc == 0 )) \&\& rc="$CONFORMANCE_EXIT_TEARDOWN"=>true'
   'M13 failing step does not stop the scenario|lib/scenario|return "$CONFORMANCE_EXIT_STEP_FAILED"\n    elif=>true\n    elif'
-  'M14 Airflow guard result ignored|run.sh|record_step "$steps_file" "no-airflow" "$rc" "assert no Airflow container/process/pod"\nif (( rc != 0 )); then=>rc=0\nif (( rc != 0 )); then'
+  'M14 Airflow guard result ignored|run.sh|record_step "$steps_file" "airflow-mode" "$rc" "assert Airflow absent (or as CONFORMANCE_AIRFLOW_MODE says)"\nif (( rc != 0 )); then=>record_step "$steps_file" "airflow-mode" "$rc" "assert Airflow absent (or as CONFORMANCE_AIRFLOW_MODE says)"\nrc=0\nif (( rc != 0 )); then'
   'M15 empty golden is accepted|lib/compare|if empty:=>if False:'
   'M17 drive ignores a terminal failure|lib/drive|if status in TERMINAL_FAILED:=>if False:'
   'M18 teardown does not remove volumes|lib/stack|compose down -v --remove-orphans=>compose down --remove-orphans'
@@ -72,11 +72,11 @@ MUTATIONS=(
   'G2 any replaced by all in the consumer condition|projects/g2_dataset_conditions/egret/pipelines/consumer.yml|      any:\n=>      all:\n'
   'G3 consumer step ignores a run when none is expected|lib/drive|    ok = observed == expect=>    ok = True'
   'G4 checksum includes ignored columns|lib/compare|filtered = {k: v for k, v in row.items() if k not in ignored}=>filtered = {k: v for k, v in row.items()}'
-  'G5 recorder writes golden on a failed DAG run|lib/golden|if state in TERMINAL_FAILED:\n                if stderr.strip():\n                    note(stderr.strip()[-4000:])\n                note(f"DAG run {run_id} ended {state}")\n                return EXIT_FAILED=>if state in TERMINAL_FAILED:\n                break'
-  'G6 Airflow guard skipped in nightly|run.sh|set +e\nassert_no_airflow\nrc=$?\nset -e=>set +e\nrc=0\nset -e'
-  'G7 poll deadline ignored|lib/golden|if remaining <= 0:=>if remaining < -999:'
+  'G5 recorder writes golden on a failed DAG run|lib/golden|                if state in TERMINAL_FAILED:\n                    if stderr.strip():\n                        note(stderr.strip()[-4000:])\n                    note(f"DAG run {run_id} ended {state}")\n                    return EXIT_FAILED=>                if state in TERMINAL_FAILED:\n                    break'
+  'G6 Airflow guard skipped in nightly|run.sh|set +e\nassert_airflow_mode "${CONFORMANCE_AIRFLOW_MODE:-absent}"\nrc=$?\nset -e=>set +e\nrc=0\nset -e'
+  'G7 poll deadline ignored|lib/golden|                    return EXIT_FAILED\n                remaining = deadline - time.monotonic()\n                if remaining <= 0:=>                    return EXIT_FAILED\n                remaining = deadline - time.monotonic()\n                if remaining < -999:'
   'G8 empty assets accepted without expect_assets|lib/compare|if not golden_assets and scenario["expect_assets"]:=>if False:'
-  'G9 partial tables written before publish|lib/golden|            tables = collect_tables(trino_url, golden_schema, ignored, compare)\n\n        rc, stdout, stderr = airflow("nodes")=>            tables = collect_tables(trino_url, golden_schema, ignored, compare)\n        (golden_dir / "tables.json").write_text(json.dumps(tables))\n        rc, stdout, stderr = airflow("nodes")'
+  'G9 partial tables written before publish|lib/golden|            rc, stdout, stderr = airflow("nodes")=>            (golden_dir / "tables.json").write_text("{}")\n            rc, stdout, stderr = airflow("nodes")'
   'G10 record mode does not arm teardown|run.sh|export CONFORMANCE_GOLDEN_DIR="$golden_dir"\n  provisioned=1=>export CONFORMANCE_GOLDEN_DIR="$golden_dir"'
   'G11 assets skipped even when expect_assets true|lib/compare|if scenario["expect_assets"]:=>if False:'
   'G12 tables diff ignored when assets skipped|lib/compare|        ok = tables_ok and nodes_ok\n    return {=>        ok = True\n    return {'
@@ -118,6 +118,16 @@ MUTATIONS=(
   'G16 seed select step not run|lib/golden|        if selects["seed"]:\n            rc, stdout, stderr = airflow("seed")=>        if False:\n            rc, stdout, stderr = airflow("seed")'
   'G17 run select not exported|lib/golden|    if selects["run"]:\n        env["CONFORMANCE_RECORD_SELECT"] = json.dumps(selects["run"])=>    if False:\n        env["CONFORMANCE_RECORD_SELECT"] = json.dumps(selects["run"])'
   'G18 trino golden reads one schema only|lib/golden|"WHERE table_schema <> '\''information_schema'\'' ORDER BY table_schema, table_name"=>"WHERE table_schema = '\''conf_main'\'' ORDER BY table_schema, table_name"'
+  'P5 compare accepts an egret recorder|lib/compare|if recorder != "airflow":=>if False:'
+  'P6 compare accepts a bad image digest|lib/compare|if not isinstance(image_id, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):=>if False:'
+  'P7 compare accepts empty dag_runs|lib/compare|if not isinstance(dag_runs, list) or not dag_runs or not all(\n        isinstance(run, str) and run for run in dag_runs\n    ):=>if False:'
+  'P8 recorder writes no dag_runs|lib/golden|            "dag_runs": dag_runs,=>            "dag_runs": [],'
+  'P9 recorder claims an egret golden|lib/golden|            "recorder": "airflow",=>            "recorder": "egret",'
+  'P10 guard expected passes without Airflow|lib/guard|  if (( ! found )); then=>  if false; then'
+  'P11 overlay drops the 6 GB cap|lib/airflow|    image: {self.image}\n    mem_limit: 6g\n=>    image: {self.image}\n'
+  'P12 asset flow records the expected consumer step|lib/golden|            nodes[f"consumer_step.{sid}"] = "success" if observed == expect else "fail"=>            nodes[f"consumer_step.{sid}"] = "success"'
+  'P13 run-operation macro node not mapped|lib/airflow|                outcome[f"macro.{task_id}"] = status_map.get(state, state)=>                pass'
+  'P14 recorder accepts a golden from Egret in the harness|run.sh|    if (( guard_rc != 0 )); then=>    if false; then'
 )
 
 run_one() {

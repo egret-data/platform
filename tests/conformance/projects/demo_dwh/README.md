@@ -41,10 +41,11 @@ the unvendored `packages.yml` / `package-lock.yml` are removed because the demo 
 
 ## Golden
 
-Golden was recorded from Airflow 3.4.1 + Cosmos 1.16.0 on 2026-12-20 for the
-`seed_market_holidays` + `dim_date` subset (see `golden/README.md`). The recorder reads the
-pinned checkout under `out/demo_dwh/source/` (the `dag` field in `source.lock` names the DAG),
-narrows the DAG's `render_config` to `dim_date` and runs `seed_market_holidays` first.
+Golden was recorded from Airflow 3.4.1 + Cosmos 1.16.1 on 2026-12-30 (re-recorded from 1.16.0
+with the private clone credential present; results unchanged) for the `seed_market_holidays` +
+`dim_date` subset (see `golden/README.md`). The recorder reads the pinned checkout under
+`out/demo_dwh/source/` (the `dag` field in `source.lock` names the DAG), narrows the DAG's
+`render_config` to `dim_date` and runs `seed_market_holidays` first.
 `scenario.yaml` sets `expect_assets: false` because Cosmos emits an Airflow Asset event for the
 model while the Egret pipeline publishes no assets; compare skips assets on both sides.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Airflow 3.4.1 + Cosmos 1.16.0 driver for golden recording (Python stdlib only).
+"""Airflow 3.4.1 + Cosmos 1.16.1 driver for golden recording (Python stdlib only).
 
 Runs in the SAME Docker Compose project as the stack from lib/stack, so the Cosmos DAG runs
 against the same Trino engine. Subcommands:
@@ -30,7 +30,7 @@ from pathlib import Path
 
 LIB = Path(__file__).resolve().parent
 
-AIRFLOW_IMAGE_DEFAULT = "egret-conformance-airflow:3.4.1-cosmos1.16.0-dbt1.10"
+AIRFLOW_IMAGE_DEFAULT = "egret-conformance-airflow:3.4.1-cosmos1.16.1-dbt1.10"
 EXIT_FAILED = 5
 
 
@@ -62,6 +62,9 @@ class ConformanceAirflow:
         self.base_compose = self.out_dir / "stack" / "docker-compose.yml"
         self.overlay = self.out_dir / "stack" / "airflow-compose.yml"
         self.dag_id = env_required("CONFORMANCE_DAG_ID")
+        self.dag_ids = [d for d in os.environ.get("CONFORMANCE_DAG_IDS", "").split(",") if d]
+        if not self.dag_ids:
+            self.dag_ids = [self.dag_id]
         self.run_id = os.environ.get("CONFORMANCE_RUN_ID", "")
         self.golden_schema = os.environ.get("CONFORMANCE_GOLDEN_SCHEMA", "")
         self.image = os.environ.get("CONFORMANCE_AIRFLOW_IMAGE", AIRFLOW_IMAGE_DEFAULT)
@@ -146,12 +149,14 @@ class ConformanceAirflow:
             detail = (build.stderr or build.stdout or "").strip()[-1200:]
             raise RuntimeError(f"image build failed: {detail}")
 
-    def _adapt_dag(self, source: str, profiles_path: str, select: list[str] | None = None) -> str:
+    def _adapt_dag(self, source: str, profiles_path: str, select: list[str] | None = None,
+                   dbt_path: str | None = None) -> str:
         """Point the Cosmos ProfileConfig at profiles.yml instead of the source's Postgres mapping.
 
-        When the scenario pins a `select`, narrow a Cosmos `render_config(...)` /
-        `RenderConfig(select=...)` list to that subset so a lock-only DAG can record only the
-        scenario's models.
+        Point `ProjectConfig` at the dbt project copied into the recording work dir (DAGs that
+        build their project path from `__file__` would otherwise miss it). When the scenario
+        pins a `select`, narrow a Cosmos `render_config(...)` / `RenderConfig(select=...)` list to
+        that subset so a lock-only DAG can record only the scenario's models.
         """
         try:
             tree = ast.parse(source)
@@ -180,13 +185,29 @@ class ConformanceAirflow:
                         start = offset(kw.lineno, kw.col_offset)
                         end = offset(kw.end_lineno, kw.end_col_offset)
                         replacements.append((start, end, f'profiles_yml_filepath="{profiles_path}"'))
+            elif dbt_path and func_name == "ProjectConfig":
+                if node.args:
+                    arg = node.args[0]
+                    replacements.append((offset(arg.lineno, arg.col_offset),
+                                         offset(arg.end_lineno, arg.end_col_offset),
+                                         json.dumps(dbt_path)))
+                for kw in node.keywords:
+                    if kw.arg == "project_dir":
+                        value = kw.value
+                        replacements.append((offset(value.lineno, value.col_offset),
+                                             offset(value.end_lineno, value.end_col_offset),
+                                             json.dumps(dbt_path)))
             elif func_name in {"DbtDag", "DAG"}:
                 for kw in node.keywords:
                     if kw.arg in {"schedule", "schedule_interval"}:
                         value = kw.value
-                        start = offset(value.lineno, value.col_offset)
-                        end = offset(value.end_lineno, value.end_col_offset)
-                        replacements.append((start, end, "None"))
+                        # A string schedule (@daily, None) is neutralised so the scheduler does
+                        # not race the manual trigger; an asset condition expression is kept so
+                        # asset-triggered DAG runs still happen in the recording.
+                        if isinstance(value, ast.Constant):
+                            start = offset(value.lineno, value.col_offset)
+                            end = offset(value.end_lineno, value.end_col_offset)
+                            replacements.append((start, end, "None"))
             if select and func_name == "render_config":
                 if node.args and literal_list(node.args[0]):
                     arg = node.args[0]
@@ -327,10 +348,11 @@ class ConformanceAirflow:
         self.profiles_dir.mkdir(parents=True, exist_ok=True)
 
         self._copy_source()
+        dbt_path = f"/opt/airflow/dbt/{self.dbt_name}"
         for dag_file in self.dags_dir.rglob("*.py"):
             dag_file.write_text(
                 self._adapt_dag(dag_file.read_text(encoding="utf-8"), profiles_path,
-                                self.record_select),
+                                self.record_select, dbt_path),
                 encoding="utf-8",
             )
         self.needs_manifest = any(
@@ -386,6 +408,7 @@ name: {self.stack}
 services:
   airflow:
     image: {self.image}
+    mem_limit: 6g
     labels:
       egret.io/conformance: "1"
       egret.io/conformance-project: "{self.project}"
@@ -478,14 +501,19 @@ services:
 
         timeout = float(os.environ.get("CONFORMANCE_AIRFLOW_START_TIMEOUT", "300"))
         deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            probe = self.compose("exec", "-T", "airflow", "airflow", "dags", "show", self.dag_id)
-            if probe.returncode == 0:
-                note(f"DAG {self.dag_id} is loaded")
-                return 0
-            time.sleep(2)
+        pending = list(self.dag_ids)
+        while time.monotonic() < deadline and pending:
+            for dag_id in list(pending):
+                probe = self.compose("exec", "-T", "airflow", "airflow", "dags", "show", dag_id)
+                if probe.returncode == 0:
+                    note(f"DAG {dag_id} is loaded")
+                    pending.remove(dag_id)
+            if pending:
+                time.sleep(2)
+        if not pending:
+            return 0
         logs = self.compose("logs", "--no-color", "--tail=80", "airflow")
-        note("airflow did not load the DAG before the start deadline; recent logs:")
+        note(f"airflow did not load DAG(s) {', '.join(pending)} before the start deadline; recent logs:")
         print((logs.stdout or "")[-4000:], file=sys.stderr)
         return EXIT_FAILED
 
@@ -505,36 +533,52 @@ services:
             raise RuntimeError(f"seeding the subset failed: {detail}")
         return 0
 
-    def trigger(self) -> int:
-        if not self.run_id:
-            raise RuntimeError("CONFORMANCE_RUN_ID is not set")
-        unpause = self.compose("exec", "-T", "airflow", "airflow", "dags", "unpause", self.dag_id)
+    def _trigger(self, dag_id: str, run_id: str, logical_date: str | None = None) -> int:
+        unpause = self.compose("exec", "-T", "airflow", "airflow", "dags", "unpause", dag_id)
         if unpause.returncode != 0:
             detail = (unpause.stderr or unpause.stdout or "").strip()[-600:]
             raise RuntimeError(f"unpausing the DAG failed: {detail}")
         trigger_args = ["exec", "-T", "airflow", "airflow", "dags", "trigger",
-                        "-r", self.run_id, "-o", "json"]
+                        "-r", run_id, "-o", "json"]
+        if logical_date:
+            trigger_args += ["-l", logical_date]
+        trigger_args.append(dag_id)
+        result = self.compose(*trigger_args)
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()[-600:]
+            raise RuntimeError(f"triggering the DAG failed: {detail}")
+        print(f"triggered {dag_id} run {run_id}")
+        return 0
+
+    def trigger(self) -> int:
+        if not self.run_id:
+            raise RuntimeError("CONFORMANCE_RUN_ID is not set")
+        logical_date = None
         if self.record_select:
             logical_date = (
                 os.environ.get("CONFORMANCE_RECORD_LOGICAL_DATE")
                 or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             )
-            trigger_args += ["-l", logical_date]
-        trigger_args.append(self.dag_id)
-        result = self.compose(*trigger_args)
-        if result.returncode != 0:
-            detail = (result.stderr or result.stdout or "").strip()[-600:]
-            raise RuntimeError(f"triggering the DAG failed: {detail}")
-        print(f"triggered {self.dag_id} run {self.run_id}")
+        return self._trigger(self.dag_id, self.run_id, logical_date)
+
+    def trigger_dag(self, dag_id: str, run_id: str, logical_date: str | None = None) -> int:
+        return self._trigger(dag_id, run_id, logical_date)
+
+    def unpause_dag(self, dag_id: str) -> int:
+        unpause = self.compose("exec", "-T", "airflow", "airflow", "dags", "unpause", dag_id)
+        if unpause.returncode != 0:
+            detail = (unpause.stderr or unpause.stdout or "").strip()[-600:]
+            raise RuntimeError(f"unpausing the DAG failed: {detail}")
         return 0
 
-    def _diagnose_failure(self) -> None:
-        dag = self.dag_id.replace("'", "''")
+    def _diagnose_failure(self, dag_id: str | None = None, run_id: str | None = None) -> None:
+        dag = (dag_id or self.dag_id).replace("'", "''")
+        run = (run_id or self.run_id).replace("'", "''")
         states = self.compose(
             "exec", "-T", "postgres", "psql", "-U", "egret", "-d", "airflow", "-tA",
             "-c",
             "SELECT task_id || ' ' || COALESCE(state, 'none') FROM task_instance "
-            f"WHERE dag_id = '{dag}' AND run_id = '{self.run_id.replace(chr(39), chr(39) * 2)}' "
+            f"WHERE dag_id = '{dag}' AND run_id = '{run}' "
             "ORDER BY task_id",
         )
         if states.stdout.strip():
@@ -550,10 +594,8 @@ services:
         if task_logs.stdout.strip():
             note("task logs:\n" + task_logs.stdout.strip()[-6000:])
 
-    def state(self) -> int:
-        if not self.run_id:
-            raise RuntimeError("CONFORMANCE_RUN_ID is not set")
-        result = self.compose("exec", "-T", "airflow", "airflow", "dags", "state", self.dag_id, self.run_id)
+    def state_of(self, dag_id: str, run_id: str) -> int:
+        result = self.compose("exec", "-T", "airflow", "airflow", "dags", "state", dag_id, run_id)
         if result.returncode != 0:
             detail = (result.stderr or result.stdout or "").strip()[-600:]
             note(f"dags state failed: {detail}")
@@ -563,9 +605,57 @@ services:
             if value:
                 lowered = value.lower()
                 if lowered in {"failed", "error", "cancelled", "upstream_failed"}:
-                    self._diagnose_failure()
+                    self._diagnose_failure(dag_id, run_id)
                 print(lowered)
                 return 0
+        return 0
+
+    def state(self) -> int:
+        if not self.run_id:
+            raise RuntimeError("CONFORMANCE_RUN_ID is not set")
+        return self.state_of(self.dag_id, self.run_id)
+
+    def runs_of(self, dag_id: str) -> int:
+        dag = dag_id.replace("'", "''")
+        raw = self._psql(
+            "airflow",
+            "SELECT COALESCE(json_agg(json_build_object('run_id', run_id, 'state', state, "
+            "'run_type', run_type, 'logical_date', logical_date, 'queued_at', queued_at, "
+            "'start_date', start_date, 'end_date', end_date) ORDER BY queued_at, id), '[]'::json) "
+            f"FROM dag_run WHERE dag_id = '{dag}'",
+        )
+        print(json.dumps(json.loads(raw), indent=2, sort_keys=True))
+        return 0
+
+    def assets_all(self) -> int:
+        raw = self._psql(
+            "airflow",
+            "SELECT COALESCE(json_agg(json_build_object('asset', COALESCE(a.name, a.uri), "
+            "'source_dag_id', e.source_dag_id, 'source_run_id', e.source_run_id, "
+            "'partition_key', e.partition_key, 'timestamp', e.timestamp) ORDER BY e.id), "
+            "'[]'::json) FROM asset_event e JOIN asset a ON a.id = e.asset_id",
+        )
+        print(json.dumps(json.loads(raw), indent=2, sort_keys=True))
+        return 0
+
+    def versions(self) -> int:
+        inspect = run(["docker", "image", "inspect", "-f", "{{.Id}}", self.image])
+        if inspect.returncode != 0:
+            raise RuntimeError(f"cannot inspect image {self.image}: {inspect.stderr.strip()[-400:]}")
+        image_id = inspect.stdout.strip()
+        probed = self.compose(
+            "exec", "-T", "airflow", "bash", "-lc",
+            "airflow version 2>/dev/null; pip show astronomer-cosmos 2>/dev/null | "
+            "awk '/^Version:/{print $2}'",
+        )
+        if probed.returncode != 0:
+            detail = (probed.stderr or probed.stdout or "").strip()[-600:]
+            raise RuntimeError(f"cannot read the Airflow and Cosmos versions: {detail}")
+        lines = [line.strip() for line in probed.stdout.splitlines() if line.strip()]
+        found = [line for line in lines if re.fullmatch(r"\d+\.\d+\.\d+(?:[.\-+][A-Za-z0-9.+-]+)?", line)]
+        if len(found) < 2:
+            raise RuntimeError(f"cannot parse the versions from {probed.stdout.strip()!r}")
+        print(json.dumps({"airflow": found[0], "cosmos": found[-1], "image_id": image_id}))
         return 0
 
     def _psql(self, database: str, sql: str) -> str:
@@ -578,7 +668,7 @@ services:
             raise RuntimeError(f"metadata query failed: {detail}")
         return result.stdout.strip()
 
-    def _manifest_nodes(self) -> dict[str, dict]:
+    def _manifest_nodes(self) -> tuple[dict[str, dict], dict[str, str]]:
         cmd = (
             f"cd /opt/airflow/dbt/{shlex.quote(self.dbt_name)} && "
             "dbt ls --output json --output-keys unique_id "
@@ -609,7 +699,12 @@ services:
                 "attached_node": entry.get("attached_node"),
                 "depends_on": (entry.get("depends_on") or {}).get("nodes") or [],
             }
-        return nodes
+        macros = {
+            entry.get("name", ""): unique_id
+            for unique_id, entry in (data.get("macros") or {}).items()
+            if entry.get("name")
+        }
+        return nodes, macros
 
     def nodes(self) -> int:
         if not self.run_id:
@@ -623,7 +718,7 @@ services:
             f"WHERE dag_id = '{dag}' AND run_id = '{run}'",
         )
         tasks = json.loads(raw)
-        manifest = self._manifest_nodes()
+        manifest, macros = self._manifest_nodes()
 
         by_task: dict[str, list[str]] = {}
         for unique_id, entry in manifest.items():
@@ -661,12 +756,19 @@ services:
             "skipped": "skip",
         }
         outcome: dict[str, str] = {}
+        macro_tasks = 0
         for task in tasks:
             task_id = task.get("task_id", "")
             state = task.get("state") or ""
-            for unique_id in by_task.get(task_id, []):
+            mapped = by_task.get(task_id, [])
+            if not mapped and task_id in macros:
+                # A `dbt.run-operation` DAG: the task runs a project macro, not a dbt node.
+                outcome[f"macro.{task_id}"] = status_map.get(state, state)
+                macro_tasks += 1
+                continue
+            for unique_id in mapped:
                 outcome[unique_id] = status_map.get(state, state)
-        if not self.record_select:
+        if not self.record_select and not macro_tasks:
             missing = sorted(set(manifest) - set(outcome))
             if missing:
                 raise RuntimeError(f"nodes: no Airflow task mapped for {', '.join(missing[:5])}")
@@ -693,13 +795,46 @@ services:
         return 0
 
 
+USAGE = (
+    "usage: lib/airflow up|trigger|seed|state|nodes|assets|versions|assets-all "
+    "| trigger-dag <dag_id> <run_id> [logical_date] | unpause-dag <dag_id> "
+    "| state-of <dag_id> <run_id> | runs-of <dag_id>"
+)
+NO_ARG_COMMANDS = {"up", "trigger", "seed", "state", "nodes", "assets", "versions", "assets-all"}
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) != 2 or argv[1] not in {"up", "trigger", "state", "nodes", "assets", "seed"}:
-        print("usage: lib/airflow up|trigger|seed|state|nodes|assets", file=sys.stderr)
+    if len(argv) < 2:
+        print(USAGE, file=sys.stderr)
+        return 2
+    command, rest = argv[1], argv[2:]
+    if command in NO_ARG_COMMANDS:
+        if rest:
+            print(USAGE, file=sys.stderr)
+            return 2
+    elif command == "trigger-dag":
+        if len(rest) not in (2, 3):
+            print(USAGE, file=sys.stderr)
+            return 2
+    elif command in {"state-of", "runs-of", "unpause-dag"}:
+        if len(rest) != (2 if command == "state-of" else 1):
+            print(USAGE, file=sys.stderr)
+            return 2
+    else:
+        print(USAGE, file=sys.stderr)
         return 2
     driver = ConformanceAirflow()
-    command = argv[1]
     try:
+        if command == "trigger-dag":
+            return driver.trigger_dag(rest[0], rest[1], rest[2] if len(rest) == 3 else None)
+        if command == "unpause-dag":
+            return driver.unpause_dag(rest[0])
+        if command == "state-of":
+            return driver.state_of(rest[0], rest[1])
+        if command == "runs-of":
+            return driver.runs_of(rest[0])
+        if command == "assets-all":
+            return driver.assets_all()
         return getattr(driver, command)()
     except RuntimeError as exc:
         note(str(exc))

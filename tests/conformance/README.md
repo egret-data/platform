@@ -1,8 +1,10 @@
 # Migration conformance suite
 
 Harness for the R1.5 Airflow → Egret migration (plan section 7). It compares an Egret run with
-golden results recorded from Airflow 3.4.1 + Cosmos 1.16.0 on the same engine and data. Nightly
+golden results recorded from Airflow 3.4.1 + Cosmos 1.16.1 on the same engine and data. Nightly
 runs never start Airflow; the harness guards that no Airflow container, process or pod exists.
+Every golden carries `golden/provenance.json` (recorder, versions, image digest, DAG runs, time)
+and `lib/compare` refuses a golden whose recorder is not `airflow` (for example Egret's own run).
 
 `run.sh` provisions a fresh stack, applies the project's `egret/pipeline.yaml`, runs the scenario,
 collects nodes, assets and tables into `out/<project>/actual/`, compares them with `golden/` and
@@ -37,8 +39,11 @@ Steps (each lives in `lib/`):
    an empty `assets.json` is allowed only when `scenario.yaml` declares `expect_assets: false`.
    A sentinel golden (`__sentinel__` keys meaning "not recorded yet") is refused before any stack
    starts with exit 7 and `golden not recorded yet` — distinct from exit 1 for a real mismatch.
-2. `guard` — asserts no Airflow container (`docker ps -a`), process (`ps`), or pod (`kubectl get pods -A`)
-   has `airflow` in its name. Failure exits 4.
+2. `guard` — `assert_airflow_mode <absent|expected>` checks Airflow containers (`docker ps -a`),
+   processes (`ps`) and pods (`kubectl get pods -A`). The Egret-engine run uses `absent` (the
+   default until A9; `CONFORMANCE_AIRFLOW_MODE` overrides it): no Airflow may exist, else exit 4.
+   The golden recorder passes `expected` after recording: Airflow must have really run, else
+   exit 4. Both directions are covered in `run-harness-tests.sh`.
 3. `provision` — `lib/stack up` starts a throw-away Docker Compose project (Postgres, Trino and its
    TLS front, the git host stub, Egret with `job_executor=process` and dbt 1.10) and waits for
    every health check. A project may carry its `dbt/` tree (a permissively licensed source copied
@@ -95,7 +100,7 @@ tests/conformance/
     egret/             pipelines written by hand following the G0 guide
                        (pipeline.yaml, or pipelines/*.yml for several pipelines)
     scenario.yaml      scenario description + ignored columns
-    golden/            tables.json, nodes.json, assets.json
+    golden/            tables.json, nodes.json, assets.json, provenance.json
   out/<project>/       actual/ + compare.json + steps.tsv + report.md (git-ignored)
   out/<project>/stack/ docker-compose.yml, seed/, stack.env, stack.log (git-ignored)
 ```
@@ -134,6 +139,23 @@ followed by `\n`. Actual `tables.json` has the same table keys but maps each tab
 ```json
 { "model.jaffle_shop.stg_customers": "success" }
 ```
+
+`golden/provenance.json` — how the golden was recorded. `lib/compare` requires it, refuses a
+`recorder` other than `airflow`, and requires a `sha256:` image digest and at least one DAG run:
+
+```json
+{
+  "recorder": "airflow",
+  "airflow": "3.4.1",
+  "cosmos": "1.16.1",
+  "image_id": "sha256:<64 hex>",
+  "dag_runs": ["<dag_id>:<run_id>"],
+  "recorded_at": "2026-12-30T00:00:00Z"
+}
+```
+
+`lib/golden` writes it beside the three result files; `lib/tests/test_golden_provenance.py` checks
+every project's provenance and the compare refusals.
 
 `golden/assets.json` (and actual `assets.json`) — array of emitted asset event objects (compared
 as an order-independent multiset; missing or unexpected events fail):
@@ -186,8 +208,8 @@ that appears becomes a failed `consumer_step.<id>` node so `compare` reports it 
 positive expectation that times out fails the step (exit 5, named `scenario:<id>`).
 
 `g2_dataset_conditions` uses `produce`/`consumer` for Airflow Dataset `&`/`|` vs Egret asset
-conditions. Its `golden/` holds a sentinel golden validated against the Egret run, not an Airflow
-recording (see its `golden/README.md`).
+conditions. Its `golden/` was recorded from plain Airflow with the multi-DAG recorder (see its
+`golden/README.md`); the recorded result matches the earlier sentinel golden.
 
 Golden must not be empty: `golden/tables.json`, `golden/nodes.json` and `golden/assets.json` must
 each have at least one entry/event (`{ }`, `{ }`, `[]` fail with `compare: error: empty golden`),
@@ -232,11 +254,21 @@ tests run under `timeout 60`, and fake clients stop after 1000 polls so a missin
 fast instead of looping.
 
 `lib/tests/run-golden-tests.sh` covers `lib/golden` with fake stack, Airflow and Trino (no Docker):
-a matching recording in golden format with ignored columns dropped, a failed or timed-out DAG run
-leaving existing golden untouched, a collect failure partway leaving no half-written golden, and no
-staging leftovers.
+a matching recording in golden format with ignored columns dropped, provenance.json written (and
+left untouched on failure), a failed or timed-out DAG run leaving existing golden untouched, a
+collect failure partway leaving no half-written golden, and no staging leftovers. It also runs
+`test_golden_flow.py` (asset-flow recording: producers triggered in scenario order, consumer runs
+observed as Airflow actually schedules them, and a no-reset Airflow result recorded instead of the
+expected one) and `test_airflow_driver.py` (DAG adaptation, the 6 GB `mem_limit`, the Cosmos
+1.16.1 image, `macro.<task_id>` nodes for run-operation DAGs, subcommand arguments).
 
-`lib/tests/mutate.sh` breaks a copy of the harness in 74 places (including three G2 mutations:
+`lib/tests/run-stack-drive-tests.sh` also runs `test_golden_provenance.py`: every project names
+Airflow as recorder with Airflow 3.4.1, Cosmos 1.16.1, a sha256 image id, run ids and a timestamp;
+`g2_dataset_conditions` lists producers a, b, c and exactly two consumer runs; compare refuses a
+golden recorded by Egret, one without provenance, one without a sha256 image id and one with no
+DAG runs.
+
+`lib/tests/mutate.sh` breaks a copy of the harness in 84 places (including three G2 mutations:
 collect dropping the consumer-step observation, `any` replaced by `all` in the consumer condition,
 and the consumer step ignoring a run when none is expected, three L follow-up mutations:
 system schemas listed on StarRocks, the keep-stack path skipping the final report, and StarRocks
@@ -274,7 +306,7 @@ are exit 2 before any stack starts; a scenario without the key is Trino.
 
 ## Recording golden
 
-Golden is recorded once per pin by running the project on **Airflow 3.4.1 + Cosmos 1.16.0** and
+Golden is recorded once per pin by running the project on **Airflow 3.4.1 + Cosmos 1.16.1** and
 dbt-core 1.10.23 with dbt-trino 1.10.6 or dbt-starrocks 1.12.3 against the same engine and data,
 in a reviewed PR:
 
@@ -285,30 +317,45 @@ tests/conformance/run.sh --record-golden <project>
 
 `lib/golden` (started only by `--record-golden`; normal runs and the nightly guard never start
 Airflow) provisions the stack through `lib/stack`, then `lib/airflow` builds the pinned image
-from `lib/airflow.Dockerfile` if missing (override with `CONFORMANCE_AIRFLOW_IMAGE`) and adds an
-Airflow service in the same Docker Compose project (`out/<project>/stack/airflow-compose.yml`), so
-Cosmos runs against the same engine service (Trino or StarRocks; the overlay depends on the
-project's engine). The project's `airflow/` DAG is copied and adapted for recording: its Cosmos
-`ProfileConfig(profile_mapping=...)` uses `profiles.yml` targeting the stack's engine (Trino,
-or StarRocks with the FE certificate pinned), and the DAG's schedule is set to `None` so the
-scheduler does not race the single manual trigger. A lock-only project (no committed `dbt/` or
-`airflow/`) is copied from the pinned checkout under `out/<project>/source/`: `source.lock`'s
-`dag` path names the DAG, helper packages are copied alongside it, the dbt 1.10 compatibility
-overlay is applied to the clone copy, and the dbt manifest is built before Airflow starts when
-the DAG uses one. Scenario step `select` values narrow the recording to the same subset as the
-Egret run: seed selections run `dbt seed --select ...` first, run selections replace the DAG's
-Cosmos `render_config`/`RenderConfig` select list. It triggers once (with a logical date when a
-subset is pinned), polls until success with `CONFORMANCE_DAG_TIMEOUT` (900 s), then collects:
+from `lib/airflow.Dockerfile` if missing (override with `CONFORMANCE_AIRFLOW_IMAGE`; the Airflow
+service has a 6 GB `mem_limit`) and adds an Airflow service in the same Docker Compose project
+(`out/<project>/stack/airflow-compose.yml`), so Cosmos runs against the same engine service
+(Trino or StarRocks; the overlay depends on the project's engine). The project's `airflow/` DAGs
+are copied and adapted for recording: every Cosmos `ProfileConfig(profile_mapping=...)` uses
+`profiles.yml` targeting the stack's engine (Trino, or StarRocks with the FE certificate pinned),
+every `ProjectConfig(...)` points at the dbt project in the container, and each DAG's schedule is
+set to `None` so the scheduler does not race the manual triggers. A lock-only project (no
+committed `dbt/` or `airflow/`) is copied from the pinned checkout under `out/<project>/source/`:
+`source.lock`'s `dag` path names the DAG, helper packages are copied alongside it, the dbt 1.10
+compatibility overlay is applied to the clone copy, and the dbt manifest is built before Airflow
+starts when the DAG uses one. Scenario step `select` values narrow the recording to the same
+subset as the Egret run: seed selections run `dbt seed --select ...` first, run selections replace
+the DAG's Cosmos `render_config`/`RenderConfig` select list.
+
+For a project whose scenario uses `produce`/`consumer` steps (`g2_dataset_conditions`), the
+recorder loads all of its DAGs, triggers the producer DAGs in scenario order with the step's
+partition as the logical date, and after each consumer step records how many new consumer DAG
+runs Airflow actually created (Airflow's Dataset events are not partitioned, so each new run is
+attributed to the partition of the consumer step that observed it). A mismatching expectation is
+recorded as a `fail` node: the golden is what plain Airflow did. For a run-operation DAG
+(`example_cosmos_cleanup_dag`) the task maps to a `macro.<task_id>` node. For a single-DAG
+project it triggers once (with a logical date when a subset is pinned), polls until success with
+`CONFORMANCE_DAG_TIMEOUT` (900 s), then collects:
 
 - `tables.json` in a fixed recording schema `conf_<slug>_golden` (ignored columns from
   `scenario.yaml` dropped), so checksums and asset URIs are deterministic across recordings:
   from Trino across every non-system schema (including custom schemas), or from StarRocks through
   the stack's mysql port with typed rows;
 - `nodes.json` by mapping Airflow task states onto dbt unique ids from the project manifest;
-- `assets.json` from Airflow `asset_event` rows for the run (sorted; no timestamps or run ids).
+- `assets.json` from Airflow `asset_event` rows for the run (sorted; no timestamps or run ids);
+- `provenance.json`: `recorder: airflow`, the Airflow and Cosmos versions read from the running
+  container, the image digest (`docker image inspect`), the DAG runs (`<dag_id>:<run_id>`) and
+  `recorded_at` (UTC).
 
-All three files are staged in `out/` first and moved into `golden/` only after collect succeeds; a
+All four files are staged in `out/` first and moved into `golden/` only after collect succeeds; a
 failed or timed-out DAG run or collect error exits non-zero and leaves existing golden untouched.
+After a successful recording `run.sh` asserts `assert_airflow_mode expected`: a recorder that
+claims success without an Airflow container/process/pod exits 4.
 `CONFORMANCE_KEEP_STACK=1` leaves the stack up on exit for debugging; the final report is still
 written (recording the skipped teardown). Teardown always runs otherwise, including the Airflow
 overlay (`down -v`). Normal conformance runs never invoke Airflow.
@@ -346,12 +393,12 @@ it without a deploy key/token fails at the `source` step with exit 5. Its golden
 
 ## Re-recording `basic_cosmos_dag`
 
-Golden is pinned to Airflow 3.4.1 + Cosmos 1.16.0 + dbt-core 1.10.23 + dbt-trino 1.10.6; re-record
+Golden is pinned to Airflow 3.4.1 + Cosmos 1.16.1 + dbt-core 1.10.23 + dbt-trino 1.10.6; re-record
 in a reviewed PR only when the pin or the dbt project changes:
 
 ```sh
 # remove the cached pinned image first to also exercise the on-demand build
-docker image rm egret-conformance-airflow:3.4.1-cosmos1.16.0-dbt1.10
+docker image rm egret-conformance-airflow:3.4.1-cosmos1.16.1-dbt1.10
 make -C tests/conformance golden PROJECT=basic_cosmos_dag
 git diff --stat tests/conformance/projects/basic_cosmos_dag/golden/
 git diff --exit-code tests/conformance/projects/basic_cosmos_dag/golden/  # determinism check

@@ -1,11 +1,19 @@
-# Scenario for example_cosmos_cleanup_dag. The harness is a skeleton (exit 3, not provisioned):
-# no golden Airflow result is recorded for this project yet.
+# Scenario for example_cosmos_cleanup_dag: seed the 5 events, then run the cleanup DAG's
+# purge_old_rows macro with retention_days=7 relative to the fixed date 2026-01-15.
+# Expected golden: 2 of 5 rows left in events, one node `macro.purge_old_rows` with success,
+# no asset event.
 name: example_cosmos_cleanup_dag
 engine: trino
 dbt_version: "1.10"
 steps:
+  - id: seed_events
+    action: seed
+    select: events
   - id: run_once
     action: run
     target: cleanup_dag
     runs: 1
 ignored_columns: {}
+# The DAG emits no dbt outlets and Cosmos emits no model asset events for a run-operation, so
+# assets.json is empty; keep the recorded golden empty and skip assets in compare.
+expect_assets: false

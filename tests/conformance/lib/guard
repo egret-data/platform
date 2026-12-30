@@ -1,7 +1,21 @@
 #!/usr/bin/env bash
-# Guard for the conformance suite: no Airflow container, process or pod may exist.
+# Guard for the conformance suite: Airflow must be absent or present, as the mode says.
+#
+#   assert_airflow_mode [absent|expected]
+#     absent   (default) no Airflow container, process or pod may exist: the Egret-engine suite
+#     expected           an Airflow container, process or pod must exist: the golden recorder
+#                        and the spikes (proves Airflow really ran)
+# Can also be run as a command: lib/guard <absent|expected>.
 
-assert_no_airflow() {
+assert_airflow_mode() {
+  local mode="${1:-absent}"
+  case "$mode" in
+    absent | expected) ;;
+    *)
+      printf 'airflow-mode: unknown mode %s (expected absent or expected)\n' "$mode" >&2
+      return "${CONFORMANCE_EXIT_USAGE:-2}"
+      ;;
+  esac
   local found=0 detail
   if command -v docker >/dev/null 2>&1; then
     detail="$(docker ps -a --format '{{.Names}} {{.Image}}' 2>/dev/null | grep -i '[a]irflow' || true)"
@@ -12,7 +26,7 @@ assert_no_airflow() {
   fi
 
   # Check the process name (`comm`), not the full command line: the harness itself has
-  # `no_airflow` in function names/arguments and must not match its own shell.
+  # `airflow` in function names/arguments and must not match its own shell.
   detail="$(ps -eo pid=,comm= 2>/dev/null | grep -i '[a]irflow' || true)"
   if [[ -n "$detail" ]]; then
     printf 'no-airflow: process found:\n%s\n' "$detail" >&2
@@ -27,9 +41,21 @@ assert_no_airflow() {
     fi
   fi
 
-  if (( found )); then
-    return "$CONFORMANCE_EXIT_NO_AIRFLOW"
+  if [[ "$mode" == absent ]]; then
+    if (( found )); then
+      return "${CONFORMANCE_EXIT_NO_AIRFLOW:-4}"
+    fi
+    printf 'no-airflow: PASS (no Airflow container, process or pod found)\n'
+    return 0
   fi
-  printf 'no-airflow: PASS (no Airflow container, process or pod found)\n'
+  if (( ! found )); then
+    printf 'airflow-expected: no Airflow container, process or pod found\n' >&2
+    return "${CONFORMANCE_EXIT_NO_AIRFLOW:-4}"
+  fi
+  printf 'airflow-expected: PASS (Airflow container, process or pod found)\n'
   return 0
 }
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  assert_airflow_mode "${1:-absent}"
+fi

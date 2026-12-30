@@ -2,7 +2,7 @@
 # Adapted from astronomer/astronomer-cosmos dev/dags/basic_cosmos_dag.py
 # (astronomer-cosmos-v1.16.0, commit af5c1b52a36455c2e886a99c8ff41557014942aa,
 # Apache-2.0), with a StarRocks profile mapping instead of Postgres.
-# Recorded golden results come from this DAG on Airflow 3.4.1 + Cosmos 1.16.0.
+# Recorded golden results come from this DAG on Airflow 3.4.1 + Cosmos 1.16.1.
 
 """
 An example DAG that uses Cosmos to render the jaffle_shop dbt project on StarRocks.

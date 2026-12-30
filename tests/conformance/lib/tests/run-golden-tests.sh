@@ -152,6 +152,9 @@ case "$cmd" in
   up)
     printf 'select=%s\nseed=%s\n' "${CONFORMANCE_RECORD_SELECT:-}" "${CONFORMANCE_RECORD_SEED_SELECT:-}" >>"$LOG/airflow-env.log"
     exit "${FAKE_AIRFLOW_UP_RC:-0}" ;;
+  versions)
+    printf '{"airflow":"3.4.1","cosmos":"1.16.1","image_id":"sha256:%064d"}\n' 0
+    exit 0 ;;
   seed) exit "${FAKE_AIRFLOW_SEED_RC:-0}" ;;
   trigger) exit "${FAKE_AIRFLOW_TRIGGER_RC:-0}" ;;
   state) printf '%s\n' "${FAKE_AIRFLOW_STATE:-success}"; exit 0 ;;
@@ -219,12 +222,14 @@ write_old_golden() {
   printf 'OLD tables\n' >"$C/proj/golden/tables.json"
   printf 'OLD nodes\n' >"$C/proj/golden/nodes.json"
   printf 'OLD assets\n' >"$C/proj/golden/assets.json"
+  printf 'OLD provenance\n' >"$C/proj/golden/provenance.json"
 }
 
 assert_old_golden() {
   eq "$1: tables.json untouched" "$(cat "$C/proj/golden/tables.json")" "OLD tables"
   eq "$1: nodes.json untouched" "$(cat "$C/proj/golden/nodes.json")" "OLD nodes"
   eq "$1: assets.json untouched" "$(cat "$C/proj/golden/assets.json")" "OLD assets"
+  eq "$1: provenance.json untouched" "$(cat "$C/proj/golden/provenance.json")" "OLD provenance"
 }
 
 has_stage_leftovers() {
@@ -241,7 +246,7 @@ printf 'keep me\n' >"$C/proj/golden/README.md"
 OUT="$(python3 "$GOLDEN" 2>&1)"; RC=$?
 eq "happy path: exit 0" "$RC" 0
 eq "happy path: stack up ran once" "$(wc -l <"$C/log/stack.log" | tr -d ' ')" 1
-eq "happy path: airflow commands" "$(tr '\n' ' ' <"$C/log/airflow.log")" "up trigger state nodes assets "
+eq "happy path: airflow commands" "$(tr '\n' ' ' <"$C/log/airflow.log")" "up versions trigger state nodes assets "
 python3 - "$C/proj/golden" <<'PY'
 import hashlib
 import json
@@ -290,6 +295,19 @@ PY
 eq "happy path: golden content matches checksums/nodes/assets" "$?" 0
 eq "happy path: README kept" "$(cat "$C/proj/golden/README.md")" "keep me"
 if has_stage_leftovers; then bad "happy path: no staging leftovers"; else ok "happy path: no staging leftovers"; fi
+python3 - "$C/proj/golden/provenance.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+p = json.loads(Path(sys.argv[1]).read_text())
+assert p["recorder"] == "airflow", p
+assert p["airflow"] == "3.4.1", p
+assert p["cosmos"] == "1.16.1", p
+assert p["image_id"] == "sha256:" + "0" * 64, p
+assert len(p["dag_runs"]) == 1 and p["dag_runs"][0].startswith("proj_dag:conformance_golden_"), p
+assert p["recorded_at"].endswith("Z"), p
+PY
+eq "happy path: provenance.json written" "$?" 0
 
 # 2. a failed DAG run refuses to write golden and leaves existing golden untouched.
 setup_case dag-failed
@@ -418,6 +436,17 @@ eq "selects: exit 0" "$RC" 0
 grep -qx 'seed' "$C/log/airflow.log"; if [[ $? == 0 ]]; then ok "selects: seed step ran"; else bad "selects: seed step ran"; fi
 has "$C/log/airflow-env.log" 'select=\["dim_date"\]'
 has "$C/log/airflow-env.log" 'seed=seed_market_holidays'
+
+if ! timeout 60 python3 "$HERE/test_golden_flow.py" "$SRC"; then
+  bad "golden flow unit tests"
+else
+  ok "golden flow unit tests"
+fi
+if ! timeout 60 python3 "$HERE/test_airflow_driver.py" "$SRC"; then
+  bad "airflow driver unit tests"
+else
+  ok "airflow driver unit tests"
+fi
 
 printf '\ngolden tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

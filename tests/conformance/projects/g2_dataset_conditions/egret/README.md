@@ -39,6 +39,5 @@ run). Steps use two actions added to `lib/drive`:
   "partition": "..."}`) and consumer run events (`{"asset": "consumer", "event": "run",
   "partition": "...", "occurrence": 1}`).
 
-`golden/` currently holds a **sentinel** golden validated against the Egret run; it was not
-recorded from Airflow (the Airflow golden recorder is owned by a separate task). See
-`golden/README.md`.
+`golden/` was recorded from plain Airflow 3.4.1 + Cosmos 1.16.1 on 2026-12-30 (multi-DAG asset
+flow): it matches the earlier sentinel golden exactly. See `golden/README.md`.

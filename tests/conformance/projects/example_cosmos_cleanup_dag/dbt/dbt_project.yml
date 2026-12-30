@@ -1,0 +1,20 @@
+name: cleanup_example
+version: "1.0.0"
+config-version: 2
+profile: default
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+
+target-path: "target"
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+seeds:
+  cleanup_example:
+    events:
+      +column_types:
+        id: integer
+        event_date: date

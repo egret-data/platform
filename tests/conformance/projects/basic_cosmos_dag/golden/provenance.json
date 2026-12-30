@@ -1,0 +1,10 @@
+{
+  "airflow": "3.4.1",
+  "cosmos": "1.16.1",
+  "dag_runs": [
+    "basic_cosmos_dag:conformance_golden_1798636270_1523120"
+  ],
+  "image_id": "sha256:0e1778807e092802859c4b8a96ff22630fc9251be443a8d7a5d5d8faa05a4867",
+  "recorded_at": "2026-12-30T13:12:33Z",
+  "recorder": "airflow"
+}

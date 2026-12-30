@@ -1,0 +1,15 @@
+{
+  "airflow": "3.4.1",
+  "cosmos": "1.16.1",
+  "dag_runs": [
+    "produce_a:conformance_golden_1798637556_1723732_produce_a_2026_01_01",
+    "produce_b:conformance_golden_1798637556_1723732_produce_b_2026_01_01",
+    "consumer:asset_triggered__2026-12-30T13:33:38.608245+00:00_2pZ8fH2M",
+    "produce_a:conformance_golden_1798637556_1723732_republish_a_2026_01_01",
+    "produce_c:conformance_golden_1798637556_1723732_produce_c_2026_01_02",
+    "consumer:asset_triggered__2026-12-30T13:34:02.705533+00:00_vib5yPEF"
+  ],
+  "image_id": "sha256:0e1778807e092802859c4b8a96ff22630fc9251be443a8d7a5d5d8faa05a4867",
+  "recorded_at": "2026-12-30T13:34:11Z",
+  "recorder": "airflow"
+}

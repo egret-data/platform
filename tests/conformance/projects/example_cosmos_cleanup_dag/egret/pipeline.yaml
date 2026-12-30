@@ -16,3 +16,4 @@ steps:
       macro: purge_old_rows
       args:
         retention_days: 7
+        today: "2026-01-15"

@@ -3,7 +3,7 @@
 
 Only `run.sh --record-golden` invokes this script. It starts a throw-away stack through
 lib/stack (same Trino engine and data as the Egret run), asks lib/airflow to run the project's
-DAG on Airflow 3.4.1 + Cosmos 1.16.0 in the same compose project, waits for the DAG run to
+DAG on Airflow 3.4.1 + Cosmos 1.16.1 in the same compose project, waits for the DAG run to
 finish, collects golden/{tables,nodes,assets}.json and publishes them only after all three
 files were staged. Any failure (DAG failed, timed out, collect failed) leaves the golden
 directory untouched and exits non-zero.
@@ -11,7 +11,7 @@ directory untouched and exits non-zero.
 Environment (set by run.sh):
   CONFORMANCE_PROJECT, _PROJECT_DIR, _OUT_DIR, _STACK, _SCHEMA_PREFIX, _GOLDEN_DIR
   CONFORMANCE_STACK_UP_CMD    default: lib/stack up
-  CONFORMANCE_AIRFLOW_CMD     default: lib/airflow   (up | trigger | state | nodes | assets)
+  CONFORMANCE_AIRFLOW_CMD     default: lib/airflow   (up | trigger | state | nodes | assets | ...)
   CONFORMANCE_DAG_TIMEOUT     seconds to wait for the DAG run (default 900)
   CONFORMANCE_DAG_POLL        seconds between state polls (default 5)
 """
@@ -31,6 +31,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 LIB = Path(__file__).resolve().parent
@@ -40,6 +41,13 @@ EXIT_USAGE = 2
 EXIT_FAILED = 5
 TERMINAL_OK = {"success"}
 TERMINAL_FAILED = {"failed", "error", "cancelled", "upstream_failed"}
+RUN_STATUS = {
+    "success": "success",
+    "failed": "fail",
+    "error": "fail",
+    "cancelled": "fail",
+    "upstream_failed": "fail",
+}
 
 
 def note(message: str) -> None:
@@ -62,15 +70,14 @@ def load_drive():
     return module
 
 
-def scenario_selects(path: Path) -> dict[str, list[str]]:
-    """The per-action `select` values of scenario.yaml steps (seed and run)."""
-    selects: dict[str, list[str]] = {"seed": [], "run": []}
+def scenario_steps(path: Path) -> list[dict[str, str]]:
+    """The steps of scenario.yaml with their scalar keys (id, action, target, partition, ...)."""
     if not path.is_file():
-        return selects
-    steps: list[dict] = []
+        return []
+    steps: list[dict[str, str]] = []
     in_steps = False
     step_indent: int | None = None
-    current: dict | None = None
+    current: dict[str, str] | None = None
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.split("#", 1)[0].rstrip()
         if not line.strip() or line.strip() == "---":
@@ -98,7 +105,13 @@ def scenario_selects(path: Path) -> dict[str, list[str]]:
         value = value.strip()
         if value and not value.startswith(("[", "{")):
             current[key.strip()] = value.strip("\"'")
-    for step in steps:
+    return steps
+
+
+def scenario_selects(path: Path) -> dict[str, list[str]]:
+    """The per-action `select` values of scenario.yaml steps (seed and run)."""
+    selects: dict[str, list[str]] = {"seed": [], "run": []}
+    for step in scenario_steps(path):
         action = step.get("action", "")
         select = step.get("select", "")
         if select and action in selects:
@@ -139,27 +152,33 @@ def lock_field(path: Path, key: str) -> str:
     return ""
 
 
-def detect_dag_id(project: str, project_dir: Path, out_dir: Path | None = None) -> str:
-    override = os.environ.get("CONFORMANCE_DAG_ID")
+def detect_dag_ids(project: str, project_dir: Path, out_dir: Path | None = None) -> list[str]:
+    """Every DAG id the project's Airflow files declare, in sorted file order."""
+    override = os.environ.get("CONFORMANCE_DAG_IDS") or os.environ.get("CONFORMANCE_DAG_ID")
     if override:
-        return override
+        return [dag for dag in override.split(",") if dag]
     airflow_dir = project_dir / "airflow"
-    if not airflow_dir.is_dir():
+    files: list[Path] = []
+    if airflow_dir.is_dir():
+        files = sorted(airflow_dir.rglob("*.py"))
+    else:
         lock = project_dir / "source.lock"
         dag_rel = lock_field(lock, "dag")
         if dag_rel and out_dir is not None:
             dag_file = out_dir / "source" / dag_rel
             if dag_file.is_file():
-                match = re.search(r'\bdag_id\s*=\s*["\']([^"\']+)["\']',
-                                  dag_file.read_text(encoding="utf-8"))
-                if match:
-                    return match.group(1)
-        return project
-    for path in sorted(airflow_dir.glob("*.py")):
-        match = re.search(r'\bdag_id\s*=\s*["\']([^"\']+)["\']', path.read_text(encoding="utf-8"))
-        if match:
-            return match.group(1)
-    return project
+                files = [dag_file]
+    found: list[str] = []
+    for path in files:
+        for match in re.finditer(r'\bdag_id\s*=\s*["\']([^"\']+)["\']',
+                                 path.read_text(encoding="utf-8")):
+            if match.group(1) not in found:
+                found.append(match.group(1))
+    return found or [project]
+
+
+def detect_dag_id(project: str, project_dir: Path, out_dir: Path | None = None) -> str:
+    return detect_dag_ids(project, project_dir, out_dir)[0]
 
 
 def run_command(cmd: str, env: dict[str, str], timeout: float | None) -> tuple[int, str, str]:
@@ -185,7 +204,7 @@ def run_command(cmd: str, env: dict[str, str], timeout: float | None) -> tuple[i
 
 
 def airflow_cmd(base: str, subcommand: str, env: dict[str, str]) -> tuple[int, str, str]:
-    return run_command(f"{base} {shlex.quote(subcommand)}", env, None)
+    return run_command(f"{base} {subcommand}", env, None)
 
 
 def read_stack_env(out_dir: Path) -> dict[str, str]:
@@ -282,6 +301,166 @@ def parse_json_output(stdout: str, label: str):
         raise RuntimeError(f"{label}: invalid JSON: {exc}") from None
 
 
+def airflow_json(airflow, subcommand: str, label: str):
+    rc, stdout, stderr = airflow(subcommand)
+    if rc != 0:
+        note(f"{label} failed (exit {rc})" + (f": {stderr.strip()[-400:]}" if stderr else ""))
+        raise RuntimeError(f"{label} failed (exit {rc})")
+    return parse_json_output(stdout, label)
+
+
+def wait_for_state(airflow, dag_id: str, run_id: str, timeout: float, poll: float) -> str:
+    deadline = time.monotonic() + timeout
+    while True:
+        rc, stdout, stderr = airflow(
+            f"state-of {shlex.quote(dag_id)} {shlex.quote(run_id)}"
+        )
+        if rc != 0:
+            note(f"reading the DAG run state failed (exit {rc})"
+                 + (f": {stderr.strip()[-400:]}" if stderr else ""))
+            raise RuntimeError(f"reading the state of {dag_id}/{run_id} failed")
+        lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+        state = (lines[-1] if lines else "").lower()
+        if state in TERMINAL_OK:
+            return state
+        if state in TERMINAL_FAILED:
+            if stderr.strip():
+                note(stderr.strip()[-4000:])
+            raise RuntimeError(f"DAG run {dag_id}/{run_id} ended {state}")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(
+                f"DAG run {dag_id}/{run_id} still {state or 'unknown'} after {timeout:.0f}s"
+            )
+        time.sleep(min(poll if poll > 0 else 0, remaining))
+
+
+def record_asset_flow(airflow, steps: list[dict[str, str]], run_prefix: str):
+    """Drive the asset-flow scenario (produce/consumer) against plain Airflow.
+
+    The producer DAGs are triggered in scenario order with the step's partition as the logical
+    date; the consumer DAG is observed by how many new runs it has after each step. Airflow's
+    Dataset events are not partitioned, so each new consumer run is attributed to the partition
+    of the consumer step that observed it (the golden records what Airflow actually did).
+    """
+    nodes: dict[str, str] = {}
+    assets: list[dict] = []
+    dag_runs: list[str] = []
+    seen_consumer: set[str] = set()
+    producer_counts: dict[tuple[str, str], int] = {}
+    partition_counts: dict[str, int] = {}
+    poll = float(os.environ.get("CONFORMANCE_DAG_POLL", "2"))
+    dag_timeout = float(os.environ.get("CONFORMANCE_DAG_TIMEOUT", "900"))
+    terminal = TERMINAL_OK | TERMINAL_FAILED
+
+    # Asset-triggered DAG runs need the consumer DAG active, so unpause every DAG the scenario uses.
+    for target in sorted({s.get("target", "") for s in steps if s.get("target")}):
+        rc, _, stderr = airflow(f"unpause-dag {shlex.quote(target)}")
+        if rc != 0:
+            raise RuntimeError(
+                f"unpausing {target} failed (exit {rc})"
+                + (f": {stderr.strip()[-400:]}" if stderr else "")
+            )
+
+    for step in steps:
+        action = step.get("action", "")
+        sid = step.get("id", "")
+        if action == "produce":
+            target = step.get("target", "")
+            partition = step.get("partition", "")
+            if not target or not partition:
+                raise RuntimeError(f"scenario step {sid}: produce needs target and partition")
+            run_id = f"{run_prefix}_{sid}"
+            key = (target, partition)
+            occurrence = producer_counts.get(key, 0) + 1
+            # Airflow's dag_run is unique on (dag_id, logical_date): a republish of the same
+            # partition gets its own second within the day.
+            logical_date = f"{partition}T00:00:{occurrence:02d}Z"
+            rc, _, stderr = airflow(
+                f"trigger-dag {shlex.quote(target)} {shlex.quote(run_id)} "
+                f"{shlex.quote(logical_date)}"
+            )
+            if rc != 0:
+                raise RuntimeError(
+                    f"triggering {target} failed (exit {rc})"
+                    + (f": {stderr.strip()[-400:]}" if stderr else "")
+                )
+            wait_for_state(airflow, target, run_id, dag_timeout, poll)
+            producer_counts[key] = occurrence
+            nodes[f"{target}@{partition}#{occurrence}"] = "success"
+            wanted = step.get("asset", "")
+            events = airflow_json(airflow, "assets-all", "assets-all")
+            for event in events:
+                if (event.get("source_dag_id") == target
+                        and event.get("source_run_id") == run_id
+                        and (not wanted or event.get("asset") == wanted)):
+                    # Cosmos also emits model-level URI asset events (GUIDE_GAPS gap 7); the
+                    # scenario's declared outlet asset is the one Egret publishes.
+                    assets.append({
+                        "asset": event.get("asset"), "event": "published",
+                        "partition": partition,
+                    })
+            dag_runs.append(f"{target}:{run_id}")
+        elif action == "consumer":
+            target = step.get("target", "")
+            partition = step.get("partition", "")
+            if not target or not partition:
+                raise RuntimeError(f"scenario step {sid}: consumer needs target and partition")
+            expect = int(step.get("expect_runs", "0"))
+            settle = float(step.get("settle_s", "2"))
+            timeout = float(step.get("timeout_s", "300"))
+
+            def unseen_runs() -> list[dict]:
+                runs = airflow_json(airflow, f"runs-of {shlex.quote(target)}", "runs-of")
+                found = [r for r in runs if r.get("run_id") not in seen_consumer]
+                found.sort(key=lambda r: (r.get("queued_at") or "", r.get("run_id") or ""))
+                return found
+
+            deadline = time.monotonic() + timeout
+            if expect > 0:
+                while True:
+                    new = unseen_runs()
+                    total = partition_counts.get(partition, 0) + len(new)
+                    if total >= expect and all((r.get("state") or "") in terminal for r in new):
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise RuntimeError(
+                            f"consumer step {sid}: expected {expect} run(s) of {target} for "
+                            f"{partition}, saw {total} after {timeout:.0f}s"
+                        )
+                    time.sleep(min(poll if poll > 0 else 0, remaining))
+            time.sleep(max(0.0, settle))
+            new = unseen_runs()
+            deadline = time.monotonic() + max(timeout, 30.0)
+            while not all((r.get("state") or "") in terminal for r in new):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError(f"consumer step {sid}: run(s) of {target} still not terminal")
+                time.sleep(min(poll if poll > 0 else 0, remaining))
+                new = unseen_runs()
+            for run in new:
+                run_id = run["run_id"]
+                seen_consumer.add(run_id)
+                occurrence = partition_counts.get(partition, 0) + 1
+                partition_counts[partition] = occurrence
+                state = run.get("state") or ""
+                nodes[f"{target}@{partition}#{occurrence}"] = RUN_STATUS.get(state, state)
+                assets.append({
+                    "asset": target, "event": "run", "partition": partition,
+                    "occurrence": occurrence,
+                })
+                dag_runs.append(f"{target}:{run_id}")
+            observed = partition_counts.get(partition, 0)
+            nodes[f"consumer_step.{sid}"] = "success" if observed == expect else "fail"
+            note(f"consumer step {sid}: {observed} run(s) of {target} for {partition} "
+                 f"(expected {expect})")
+        else:
+            raise RuntimeError(f"scenario step {sid}: unsupported asset-flow action {action!r}")
+    assets.sort(key=lambda event: json.dumps(event, sort_keys=True))
+    return nodes, assets, dag_runs
+
+
 def main() -> int:
     project = require_env("CONFORMANCE_PROJECT")
     project_dir = Path(require_env("CONFORMANCE_PROJECT_DIR"))
@@ -328,9 +507,11 @@ def main() -> int:
             return EXIT_FAILED
 
         stack_env = read_stack_env(out_dir)
-        dag_id = detect_dag_id(project, project_dir, out_dir)
+        dag_ids = detect_dag_ids(project, project_dir, out_dir)
+        dag_id = dag_ids[0]
         env["CONFORMANCE_DAG_ID"] = dag_id
-        note(f"running DAG {dag_id} on Airflow")
+        env["CONFORMANCE_DAG_IDS"] = ",".join(dag_ids)
+        note(f"running DAG(s) {', '.join(dag_ids)} on Airflow")
         engine = stack_env.get("CONFORMANCE_ENGINE") or os.environ.get("CONFORMANCE_ENGINE") or "trino"
         if engine not in ("trino", "starrocks"):
             note(f"unknown engine '{engine}' in the stack (expected trino or starrocks)")
@@ -345,69 +526,94 @@ def main() -> int:
             note(f"Airflow up failed (exit {rc})" + (f": {stderr.strip()[-400:]}" if stderr else ""))
             return EXIT_FAILED
 
+        versions = airflow_json(airflow, "versions", "versions")
+        if not all(versions.get(key) for key in ("airflow", "cosmos", "image_id")):
+            note(f"versions: missing airflow, cosmos or image_id in {versions!r}")
+            return EXIT_FAILED
+
         if selects["seed"]:
             rc, stdout, stderr = airflow("seed")
             if rc != 0:
                 note(f"seeding the subset failed (exit {rc})" + (f": {stderr.strip()[-400:]}" if stderr else ""))
                 return EXIT_FAILED
 
-        rc, stdout, stderr = airflow("trigger")
-        if rc != 0:
-            note(f"triggering the DAG failed (exit {rc})" + (f": {stderr.strip()[-400:]}" if stderr else ""))
-            return EXIT_FAILED
-        if stdout.strip():
-            note(stdout.strip())
-
-        dag_timeout = float(os.environ.get("CONFORMANCE_DAG_TIMEOUT", "900"))
-        poll = float(os.environ.get("CONFORMANCE_DAG_POLL", "5"))
-        deadline = time.monotonic() + dag_timeout
-        state = ""
-        while True:
-            rc, stdout, stderr = airflow("state")
+        steps = scenario_steps(scenario_path)
+        asset_flow = any(step.get("action") in {"produce", "consumer"} for step in steps)
+        if asset_flow:
+            nodes, assets, dag_runs = record_asset_flow(airflow, steps, run_id)
+        else:
+            rc, stdout, stderr = airflow("trigger")
             if rc != 0:
-                note(f"reading the DAG run state failed (exit {rc})" + (f": {stderr.strip()[-400:]}" if stderr else ""))
+                note(f"triggering the DAG failed (exit {rc})" + (f": {stderr.strip()[-400:]}" if stderr else ""))
                 return EXIT_FAILED
-            lines = [line.strip() for line in stdout.splitlines() if line.strip()]
-            state = (lines[-1] if lines else "").lower()
-            if state in TERMINAL_OK:
-                break
-            if state in TERMINAL_FAILED:
-                if stderr.strip():
-                    note(stderr.strip()[-4000:])
-                note(f"DAG run {run_id} ended {state}")
+            if stdout.strip():
+                note(stdout.strip())
+
+            dag_timeout = float(os.environ.get("CONFORMANCE_DAG_TIMEOUT", "900"))
+            poll = float(os.environ.get("CONFORMANCE_DAG_POLL", "5"))
+            deadline = time.monotonic() + dag_timeout
+            state = ""
+            while True:
+                rc, stdout, stderr = airflow("state")
+                if rc != 0:
+                    note(f"reading the DAG run state failed (exit {rc})" + (f": {stderr.strip()[-400:]}" if stderr else ""))
+                    return EXIT_FAILED
+                lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+                state = (lines[-1] if lines else "").lower()
+                if state in TERMINAL_OK:
+                    break
+                if state in TERMINAL_FAILED:
+                    if stderr.strip():
+                        note(stderr.strip()[-4000:])
+                    note(f"DAG run {run_id} ended {state}")
+                    return EXIT_FAILED
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    note(f"DAG run {run_id} still {state or 'unknown'} after {dag_timeout:.0f}s")
+                    return EXIT_FAILED
+                time.sleep(min(poll if poll > 0 else 0, remaining))
+
+            rc, stdout, stderr = airflow("nodes")
+            if rc != 0:
+                note(f"collecting nodes failed (exit {rc})" + (f": {stderr.strip()[-400:]}" if stderr else ""))
                 return EXIT_FAILED
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                note(f"DAG run {run_id} still {state or 'unknown'} after {dag_timeout:.0f}s")
+            nodes = parse_json_output(stdout, "nodes")
+            if not isinstance(nodes, dict):
+                note("nodes: expected a JSON object")
                 return EXIT_FAILED
-            time.sleep(min(poll if poll > 0 else 0, remaining))
+
+            rc, stdout, stderr = airflow("assets")
+            if rc != 0:
+                note(f"collecting assets failed (exit {rc})" + (f": {stderr.strip()[-400:]}" if stderr else ""))
+                return EXIT_FAILED
+            assets = parse_json_output(stdout, "assets")
+            if not isinstance(assets, list):
+                note("assets: expected a JSON array")
+                return EXIT_FAILED
+            dag_runs = [f"{dag_id}:{run_id}"]
 
         if engine == "starrocks":
             tables = collect_starrocks_tables(stack_env, ignored, compare, load_drive())
         else:
             tables = collect_tables(trino_url, golden_schema, ignored, compare)
 
-        rc, stdout, stderr = airflow("nodes")
-        if rc != 0:
-            note(f"collecting nodes failed (exit {rc})" + (f": {stderr.strip()[-400:]}" if stderr else ""))
-            return EXIT_FAILED
-        nodes = parse_json_output(stdout, "nodes")
-        if not isinstance(nodes, dict):
-            note("nodes: expected a JSON object")
-            return EXIT_FAILED
+        provenance = {
+            "recorder": "airflow",
+            "airflow": versions["airflow"],
+            "cosmos": versions["cosmos"],
+            "image_id": versions["image_id"],
+            "dag_runs": dag_runs,
+            "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
 
-        rc, stdout, stderr = airflow("assets")
-        if rc != 0:
-            note(f"collecting assets failed (exit {rc})" + (f": {stderr.strip()[-400:]}" if stderr else ""))
-            return EXIT_FAILED
-        assets = parse_json_output(stdout, "assets")
-        if not isinstance(assets, list):
-            note("assets: expected a JSON array")
-            return EXIT_FAILED
-
-        # Stage all three files first; the golden directory is only touched after collect passed.
+        # Stage all files first; the golden directory is only touched after collect passed.
         stage_dir = Path(tempfile.mkdtemp(prefix="golden-stage-", dir=out_dir))
-        payload = {"tables.json": tables, "nodes.json": nodes, "assets.json": assets}
+        payload = {
+            "tables.json": tables,
+            "nodes.json": nodes,
+            "assets.json": assets,
+            "provenance.json": provenance,
+        }
         for name, value in payload.items():
             (stage_dir / name).write_text(
                 json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8"

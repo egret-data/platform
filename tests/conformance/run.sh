@@ -150,6 +150,17 @@ if (( record_golden )); then
   rc=$?
   set -e
   record_step "$steps_file" "record-golden" "$rc" "Airflow + Cosmos in containers"
+  if (( rc == 0 )); then
+    # The recorder must have run real Airflow: prove it before the golden counts.
+    set +e
+    assert_airflow_mode expected
+    guard_rc=$?
+    set -e
+    record_step "$steps_file" "airflow-mode" "$guard_rc" "assert Airflow container/process/pod exists"
+    if (( guard_rc != 0 )); then
+      rc="$CONFORMANCE_EXIT_NO_AIRFLOW"
+    fi
+  fi
   exit "$rc"
 fi
 
@@ -190,12 +201,12 @@ if golden_is_sentinel "$golden_dir"; then
   exit "$CONFORMANCE_EXIT_GOLDEN_PENDING"
 fi
 
-# 2. no Airflow allowed
+# 2. Airflow state: the Egret-engine suite expects none (the default stays absent until A9)
 set +e
-assert_no_airflow
+assert_airflow_mode "${CONFORMANCE_AIRFLOW_MODE:-absent}"
 rc=$?
 set -e
-record_step "$steps_file" "no-airflow" "$rc" "assert no Airflow container/process/pod"
+record_step "$steps_file" "airflow-mode" "$rc" "assert Airflow absent (or as CONFORMANCE_AIRFLOW_MODE says)"
 if (( rc != 0 )); then
   finish_report
   exit "$rc"

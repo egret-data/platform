@@ -445,5 +445,12 @@ else
   ok "g2 project tests"
 fi
 
+# 9. golden provenance: every golden was recorded from plain Airflow, compare refuses others
+if ! timeout 60 python3 "$HERE/test_golden_provenance.py" "$SRC"; then
+  bad "golden provenance tests"
+else
+  ok "golden provenance tests"
+fi
+
 printf '\nstack/drive tests: %d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

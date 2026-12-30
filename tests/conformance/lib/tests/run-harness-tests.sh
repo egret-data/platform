@@ -265,6 +265,16 @@ printf '#!/bin/sh\necho "airflow-scheduler apache/airflow:3.4.1"\n' >"$C/bin/doc
 PATH="$C/bin:$PATH" run proj
 eq "an Airflow container: exit 4" "$RC" 4
 eq "an Airflow container: no stack started" "$(lines "$LOG/prov.log")" 0
+grep -q $'airflow-mode\t4\t' "$C/tests/conformance/out/proj/steps.tsv"; expect "airflow guard: recorded as the airflow-mode step" $?
+
+# The other direction: the recorder must have run real Airflow. A recorder that claims success
+# with no Airflow container, process or pod is refused (exit 4).
+new_case record-golden-no-airflow
+export CONFORMANCE_GOLDEN_CMD='echo recorded >"$LOG/golden.log"'
+run --record-golden proj
+eq "record-golden without Airflow: exit 4" "$RC" 4
+grep -q $'airflow-mode\t4\t' "$C/tests/conformance/out/proj/steps.tsv"; expect "record-golden without Airflow: recorded as the airflow-mode step" $?
+eq "record-golden without Airflow: teardown ran once" "$(lines "$LOG/tear.log")" 1
 
 new_case no-steps
 printf 'name: x\nengine: trino\nignored_columns: {}\n' >"$C/tests/conformance/projects/proj/scenario.yaml"
