@@ -366,6 +366,55 @@ fn cost_arithmetic_saturates_instead_of_overflowing() {
 }
 
 #[test]
+fn inverse_gamma_and_chisq_inverses_are_guarded() {
+    // Measured 2026-12-30, release build, one evaluation at the shape cap: GAMMA.INV(0.5,1E8,1)
+    // 4.4 ms and CHISQ.INV(0.5,2E8) 4.5 ms; a lower tail took 2.2 ms. The search brackets within a
+    // factor of two, calls the incomplete gamma once there and bisects at most 200 times, each
+    // call costing about sqrt(shape) turns; the bracket walk is the fixed 5,000.
+    let w = cost::worst_case_steps;
+    let gamma = w(
+        "GAMMA.INV",
+        &[Arg::Number(0.5), Arg::Number(1e8), Arg::Number(1.0)],
+    );
+    let chi = w("CHISQ.INV", &[Arg::Number(0.5), Arg::Number(2e8)]);
+    assert!(gamma > 500_000 && gamma < 700_000, "{gamma}");
+    assert!(chi > 500_000 && chi < 700_000, "{chi}");
+    for (name, f) in [
+        ("GAMMAINV", "=GAMMAINV(0.5,1E8,1)"),
+        ("CHISQ.INV.RT", "=CHISQ.INV.RT(0.5,2E8)"),
+        ("CHIINV", "=CHIINV(0.5,2E8)"),
+    ] {
+        let p = parsed(f, 0);
+        assert_eq!(p.calls.len(), 1, "{name}");
+        assert_eq!(p.calls[0].name, name);
+        assert!(w(name, &p.calls[0].args) > 500_000, "{name}");
+    }
+    // Fewer copies fit than the roughly 1,000 cells issue #1335 saw pass the 2 s ceiling.
+    let copies = |n: u32| (0..n).map(|r| parsed("=GAMMA.INV(0.5,1E8,1)", r));
+    let fits = (MAX_LOOP_STEPS / gamma) as u32;
+    assert!(fits < 1_000, "{fits}");
+    assert!(cost::check_workbook(copies(fits)).is_ok());
+    assert!(cost::check_workbook(copies(fits + 1)).is_err());
+    // The two ends, an invalid shape and a shape over the cap do no loop.
+    assert_eq!(w("CHISQ.INV", &[Arg::Number(0.0), Arg::Number(1e10)]), 0);
+    assert_eq!(w("CHISQ.INV", &[Arg::Number(1.0), Arg::Number(1e10)]), 0);
+    assert_eq!(
+        w(
+            "GAMMA.INV",
+            &[Arg::Number(0.5), Arg::Number(1e8 + 1.0), Arg::Number(1.0)]
+        ),
+        0
+    );
+    // A computed shape counts as the cap and never as nothing.
+    assert!(
+        w(
+            "GAMMA.INV",
+            &[Arg::Number(0.5), Arg::Computed(1), Arg::Number(1.0)]
+        ) > 500_000
+    );
+}
+
+#[test]
 fn depreciation_loops_are_guarded_by_their_period() {
     // G6 T3c: DB walks every period before the one asked, AMORDEGRC and AMORLINC every period up
     // to it; a period of 1E308 would loop until the worker is abandoned.
@@ -783,6 +832,30 @@ fn measure_loop_costs() {
             xflows.clone(),
         ),
         ("RATE", "=RATE(1E6,-1,100)", 50.0, vec![]),
+        (
+            "GAMMA.INV cap",
+            "=GAMMA.INV(0.5,1E8,1)",
+            60.0 * (1e8f64).sqrt() + 5000.0,
+            vec![],
+        ),
+        (
+            "CHISQ.INV cap",
+            "=CHISQ.INV(0.5,2E8)",
+            60.0 * (1e8f64).sqrt() + 5000.0,
+            vec![],
+        ),
+        (
+            "CHISQ.INV.RT cap",
+            "=CHISQ.INV.RT(0.5,2E8)",
+            60.0 * (1e8f64).sqrt() + 5000.0,
+            vec![],
+        ),
+        (
+            "CHISQ.INV low p",
+            "=CHISQ.INV(1E-12,2E8)",
+            60.0 * (1e8f64).sqrt() + 5000.0,
+            vec![],
+        ),
         ("COUPNUM", "=COUPNUM(1,2958000,4)", 8100.0 * 12.0, vec![]),
         (
             "COUPDAYS",

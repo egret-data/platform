@@ -117,6 +117,9 @@ enum Shape {
     /// `D*(database, field, criteria)`: rows × (criteria columns × database columns + criteria
     /// cells), as `db_row_matches_criteria` re-reads the headers for every row.
     Database,
+    /// `GAMMA.INV` / `CHISQ.INV` and their aliases: the search brackets within a factor of two
+    /// and bisects at most 200 times, each incomplete-gamma call costing about sqrt(shape).
+    InverseGamma { shape: usize, half: bool },
 }
 
 /// A function's loop shape and the steps one of its turns costs. One step is up to 10 ns of
@@ -157,6 +160,22 @@ fn weight_of(name: &str) -> Option<(Shape, u64)> {
         "MIRR" => (PerCell(1), 1),
         // RATE(1E6,-1,100): 8.3 µs = 166 ns per counted turn.
         "RATE" => (Fixed(50), 17),
+        // GAMMA.INV(0.5,1E8,1) 4.4 ms and CHISQ.INV(0.5,2E8) 4.5 ms: 60 * sqrt(shape) + 5,000
+        // turns of 10 ns (shape is alpha for GAMMA.INV, df / 2 for the CHISQ.INV family).
+        "GAMMA.INV" | "GAMMAINV" => (
+            InverseGamma {
+                shape: 1,
+                half: false,
+            },
+            1,
+        ),
+        "CHISQ.INV" | "CHISQ.INV.RT" | "CHIINV" => (
+            InverseGamma {
+                shape: 1,
+                half: true,
+            },
+            1,
+        ),
         // VDB(1,0,1E7,0,1E7): 5.93 ns.
         "VDB" => (Vdb, 1),
         // G6 T3c: a turn per period. DB(1,0,1E7,1E7) 1.53 ns; AMORDEGRC(1E9,39679,39813,0,1E7,1E-9,1)
@@ -317,6 +336,29 @@ pub fn worst_case_steps(name: &str, args: &[Arg]) -> u64 {
                 .saturating_mul(cols)
                 .saturating_add(crows.saturating_mul(ccols));
             rows.saturating_mul(per_row.max(1))
+        }
+        Shape::InverseGamma { shape, half } => {
+            // The two ends and an invalid probability leave the search at once; so do a shape
+            // that is not positive and one above the cap that gamma_inverse refuses.
+            let p = match args.first() {
+                Some(Arg::Number(p)) => Some(*p),
+                Some(Arg::Missing) | None => Some(0.0),
+                _ => None,
+            };
+            if p.is_some_and(|p| p.is_nan() || p <= 0.0 || p >= 1.0) {
+                return 0;
+            }
+            let shape = match num(args, shape) {
+                Some(v) => {
+                    let s = if half { v.trunc() / 2.0 } else { v };
+                    if s <= 0.0 || s.is_nan() || s > 1e8 {
+                        return 0;
+                    }
+                    s
+                }
+                None => 1e8,
+            };
+            (60.0 * shape.sqrt() + 5000.0).floor() as u64
         }
     };
     turns.saturating_mul(weight)
