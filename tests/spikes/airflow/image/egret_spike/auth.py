@@ -25,8 +25,8 @@ refused for every operation class. Cookies are not a credential (decision 7).
 The operate allowlist (decision 6) is a method and resource pair:
   allowed  PUT DAG (pause/unpause), POST and PUT RUN (trigger; clear/patch runs and notes;
            backfills create, dry run, pause, unpause, cancel), PUT TASK_INSTANCE (clear and
-           mark tasks), PUT HITL_DETAIL (answer a required action)
-  refused  pools, DAG delete, run delete, task delete, XCom writes, variables, connections,
+           mark tasks)
+  refused  required-action (HITL) answers, pools, DAG delete, run delete, task delete, XCom writes, variables, connections,
            asset writes, configuration writes, everything else.
 
 The read class allows GET only, without XCom values, task instances (rendered fields) and
@@ -80,6 +80,14 @@ TOKEN_ISSUING_PATHS = frozenset(
     {"/auth/token", "/auth/token/cli", "/auth/token/login", "/ui/auth/token"}
 )
 
+# Dag sub-resources a read token sees without a claim. An entity not named here or below is
+# refused, so a new one in a later Airflow fails closed.
+READABLE_DAG_ENTITIES = frozenset(
+    {None, "AUDIT_LOG", "DEPENDENCIES", "HITL_DETAIL", "RUN", "TASK", "TASK_LOGS",
+     "VERSION", "WARNING"}
+)
+CLAIMED_DAG_ENTITIES = {"XCOM": "xcom", "CODE": "source", "TASK_INSTANCE": "rendered"}
+
 # Operate writes allowed on a Dag: (access entity or None, method).
 OPERATE_DAG_WRITES = frozenset(
     {
@@ -87,7 +95,6 @@ OPERATE_DAG_WRITES = frozenset(
         ("RUN", "POST"),  # trigger; backfill create and dry run
         ("RUN", "PUT"),  # clear/patch runs and notes; backfill pause/unpause/cancel
         ("TASK_INSTANCE", "PUT"),  # clear and mark task instances
-        ("HITL_DETAIL", "PUT"),  # answer a required action (marks the task)
     }
 )
 
@@ -334,13 +341,9 @@ class EgretAuthManager(BaseAuthManager[EgretUser]):
         if not _is_egret_user(user):
             return False
         entity = _entity_name(access_entity)
-        if entity == "XCOM":
-            return user.allows("xcom")
-        if entity == "CODE":
-            return user.allows("source")
-        if entity == "TASK_INSTANCE":
-            return user.allows("rendered")
-        return True
+        if entity in CLAIMED_DAG_ENTITIES:
+            return user.allows(CLAIMED_DAG_ENTITIES[entity])
+        return entity in READABLE_DAG_ENTITIES
 
     @staticmethod
     def _get_only(user: EgretUser, method: Any) -> bool:

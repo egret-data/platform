@@ -486,12 +486,22 @@ class AuthManagerTest(unittest.TestCase):
             (ResourceMethod.POST, DagAccessEntity.RUN),      # trigger; backfill create / dry run
             (ResourceMethod.PUT, DagAccessEntity.RUN),       # clear/patch runs; backfill pause
             (ResourceMethod.PUT, DagAccessEntity.TASK_INSTANCE),  # clear/mark tasks
-            (ResourceMethod.PUT, DagAccessEntity.HITL_DETAIL),    # answer a required action
         ]
         for method, entity in allowed:
             self.assertTrue(
                 manager.is_authorized_dag(method=method, access_entity=entity, user=user),
                 f"{method} {entity}",
+            )
+
+    def test_unknown_access_entity_is_refused(self) -> None:
+        manager = self.manager()
+        for op in ("read", "operate"):
+            user = EgretUser("u-1", "ada@example.com", op)
+            self.assertFalse(
+                manager.is_authorized_dag(
+                    method=ResourceMethod.GET, access_entity="SOMETHING_NEW", user=user
+                ),
+                op,
             )
 
     def test_operate_refusals(self) -> None:
@@ -510,6 +520,7 @@ class AuthManagerTest(unittest.TestCase):
             (ResourceMethod.DELETE, DagAccessEntity.XCOM),
             (ResourceMethod.PUT, DagAccessEntity.CODE),
             (ResourceMethod.PUT, DagAccessEntity.TASK_LOGS),
+            (ResourceMethod.PUT, DagAccessEntity.HITL_DETAIL),  # not in the operate list
         ]
         for method, entity in refused:
             self.assertFalse(
