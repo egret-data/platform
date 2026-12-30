@@ -2,6 +2,7 @@
 //! machine. No database, no HTTP.
 
 use egret_dbt_api::{DbtPlanningCloseReason, DbtPlanningStatus};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::planning::errors::PlanError;
 
@@ -37,10 +38,11 @@ fn is_hidden_format(c: char) -> bool {
             | '\u{1160}'
             | '\u{17B4}'
             | '\u{17B5}'
-            | '\u{180E}'
+            | '\u{180B}'..='\u{180F}'
             | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
+            | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
+            | '\u{2800}'
             | '\u{3164}'
             | '\u{FEFF}'
             | '\u{FFA0}'
@@ -52,6 +54,7 @@ fn is_hidden_format(c: char) -> bool {
             | '\u{1D173}'..='\u{1D17A}'
             | '\u{E0001}'
             | '\u{E0020}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
     )
 }
 
@@ -78,6 +81,63 @@ pub fn clean_text(s: &str, field: &'static str, max: u32) -> Result<String, Plan
     Ok(trimmed.to_string())
 }
 
+/// A label or milestone name: NFC, whitespace runs collapsed to one space, trimmed, 1 to `max`
+/// characters, no control or hidden characters, at least one visible character, and U+FE0F
+/// only after a visible one. `field` names it in errors.
+fn clean_name(s: &str, field: &'static str, max: u32) -> Result<String, PlanError> {
+    if s.chars().any(is_forbidden) {
+        return Err(PlanError::Invalid(format!(
+            "{field} must not contain control characters or hidden characters"
+        )));
+    }
+    let nfc: String = s.nfc().collect();
+    let mut out = String::with_capacity(nfc.len());
+    let mut pending_space = false;
+    for c in nfc.chars() {
+        if c.is_whitespace() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+        } else {
+            if pending_space {
+                out.push(' ');
+                pending_space = false;
+            }
+            out.push(c);
+        }
+    }
+    if out.is_empty() {
+        return Err(PlanError::Invalid(format!("{field} must not be empty")));
+    }
+    let count = out.chars().count() as u32;
+    if count > max {
+        return Err(PlanError::TextTooLong { field, max });
+    }
+    let mut has_visible = false;
+    let mut prev_visible = false;
+    for c in out.chars() {
+        if c == '\u{FE0F}' {
+            if !prev_visible {
+                return Err(PlanError::Invalid(format!(
+                    "{field} must not contain a variation selector without a visible character before it"
+                )));
+            }
+            prev_visible = false;
+        } else if c.is_whitespace() {
+            prev_visible = false;
+        } else {
+            has_visible = true;
+            prev_visible = true;
+        }
+    }
+    if !has_visible {
+        return Err(PlanError::Invalid(format!(
+            "{field} must contain at least one visible character"
+        )));
+    }
+    Ok(out)
+}
+
 /// An issue title: trimmed, 1 to 200 characters.
 pub fn clean_title(s: &str) -> Result<String, PlanError> {
     clean_text(s, "title", TITLE_MAX)
@@ -96,14 +156,14 @@ fn check_search_safe(s: &str, what: &str) -> Result<(), PlanError> {
 
 /// A label name: trimmed, 1 to 50 characters, no invisible characters, no comma or quote.
 pub fn clean_label_name(s: &str) -> Result<String, PlanError> {
-    let name = clean_text(s, "name", LABEL_NAME_MAX)?;
+    let name = clean_name(s, "name", LABEL_NAME_MAX)?;
     check_search_safe(&name, "a label name")?;
     Ok(name)
 }
 
 /// A milestone title: trimmed, 1 to 100 characters, no invisible characters, no comma or quote.
 pub fn clean_milestone_title(s: &str) -> Result<String, PlanError> {
-    let title = clean_text(s, "title", MILESTONE_TITLE_MAX)?;
+    let title = clean_name(s, "title", MILESTONE_TITLE_MAX)?;
     check_search_safe(&title, "a milestone title")?;
     Ok(title)
 }

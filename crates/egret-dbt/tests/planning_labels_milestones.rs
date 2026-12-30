@@ -1307,3 +1307,83 @@ async fn can_link_needs_write_cr_read_and_a_github_connection() {
         "a connection in another workspace does not count"
     );
 }
+
+#[tokio::test]
+async fn names_normalise_unicode_and_refuse_blank_or_misplaced_characters() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+    let nfd = "lo\u{0302}\u{0303}i";
+    let nfc = "lỗi";
+
+    // Unicode spaces collapse to one plain space; NFC and NFD are the same name.
+    let (s, name) = create_label(&fx, &writer, json!({"name": "a\u{00A0}b"})).await;
+    assert_eq!(s, StatusCode::CREATED, "{name}");
+    assert_eq!(name["name"], "a b");
+    let (s, dup) = create_label(&fx, &writer, json!({"name": "a b"})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{dup}");
+    assert_eq!(dup["code"], "plan_label_exists");
+    let (s, dup) = create_label(&fx, &writer, json!({"name": "a\u{2002}\u{2003}b"})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{dup}");
+    assert_eq!(dup["code"], "plan_label_exists");
+    let (s, name) = create_label(&fx, &writer, json!({"name": nfd})).await;
+    assert_eq!(s, StatusCode::CREATED, "{name}");
+    assert_eq!(name["name"], nfc, "stored as NFC");
+    let (s, dup) = create_label(&fx, &writer, json!({"name": nfc})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{dup}");
+    assert_eq!(dup["code"], "plan_label_exists");
+
+    // U+FE0F needs a visible character before it; emoji keep it.
+    for bad in ["\u{FE0F}", "\u{FE0F}bug"] {
+        let (s, b) = create_label(&fx, &writer, json!({"name": bad})).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad:?}: {b}");
+        assert_eq!(b["code"], "invalid_input");
+    }
+    let (s, emoji) = create_label(&fx, &writer, json!({"name": "⚠️"})).await;
+    assert_eq!(s, StatusCode::CREATED, "{emoji}");
+    assert_eq!(emoji["name"], "⚠️");
+
+    // The newly refused invisible characters, anywhere in a label name.
+    for bad in [
+        "a\u{2028}b",
+        "a\u{2029}b",
+        "a\u{2800}b",
+        "\u{2800}",
+        "a\u{180B}b",
+        "a\u{180C}b",
+        "a\u{180D}b",
+        "a\u{180F}b",
+        "a\u{E0100}b",
+        "a\u{E01EF}b",
+    ] {
+        let (s, b) = create_label(&fx, &writer, json!({"name": bad})).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad:?}: {b}");
+        assert_eq!(b["code"], "invalid_input", "{bad:?}: {b}");
+    }
+
+    // Milestone titles follow the same rules.
+    let (s, ms) = create_milestone(&fx, &writer, json!({"title": "a\u{00A0}b"})).await;
+    assert_eq!(s, StatusCode::CREATED, "{ms}");
+    assert_eq!(ms["title"], "a b");
+    let (s, dup) = create_milestone(&fx, &writer, json!({"title": "a b"})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{dup}");
+    assert_eq!(dup["code"], "plan_milestone_exists");
+    let (s, ms) = create_milestone(&fx, &writer, json!({"title": nfd})).await;
+    assert_eq!(s, StatusCode::CREATED, "{ms}");
+    assert_eq!(ms["title"], nfc);
+    let (s, dup) = create_milestone(&fx, &writer, json!({"title": nfc})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{dup}");
+    assert_eq!(dup["code"], "plan_milestone_exists");
+    for bad in [
+        "\u{FE0F}",
+        "\u{FE0F}title",
+        "a\u{2028}b",
+        "a\u{2029}b",
+        "\u{2800}",
+        "a\u{180B}b",
+        "a\u{E0100}b",
+    ] {
+        let (s, b) = create_milestone(&fx, &writer, json!({"title": bad})).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad:?}: {b}");
+        assert_eq!(b["code"], "invalid_input", "{bad:?}: {b}");
+    }
+}
