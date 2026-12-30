@@ -663,6 +663,13 @@ impl Fixture {
         Self::with_studio(None).await
     }
 
+    /// A fixture on `url` instead of the database this test binary shares: for a test whose
+    /// work locks a table the binary's other tests also read (`egret_test_db::fresh` gives one).
+    #[allow(dead_code)]
+    pub async fn new_on(url: &str) -> Self {
+        Self::build_on(url, None, None, None, None).await
+    }
+
     pub async fn with_studio(studio: Option<Studio>) -> Self {
         Self::build(studio, None, None, None).await
     }
@@ -735,7 +742,17 @@ impl Fixture {
         let url = egret_test_db::url()
             .await
             .expect("test database (DATABASE_URL)");
-        let db = Db::connect(&url, 5).await.expect("connect");
+        Self::build_on(&url, studio, exec, flows, pipeline_flows).await
+    }
+
+    async fn build_on(
+        url: &str,
+        studio: Option<Studio>,
+        exec: Option<Arc<dyn egret_dbt::JobExecutor>>,
+        flows: Option<Arc<dyn egret_dbt_api::ports::JobFlowPort>>,
+        pipeline_flows: Option<Arc<dyn egret_dbt_api::ports::PipelineFlowPort>>,
+    ) -> Self {
+        let db = Db::connect(url, 5).await.expect("connect");
         let tag = Uuid::new_v4().simple().to_string();
         let owner = UserRepo::new(db.clone())
             .insert_local(&format!("dbt-owner-{tag}@egret.test"), "Owner", "x")
