@@ -13,7 +13,7 @@ import { MenuBar } from "@/components/sheets/shell/MenuBar";
 import { Toolbar } from "@/components/sheets/shell/Toolbar";
 import { CustomFormatDialog, MergeConfirmDialog, ShortcutsDialog } from "@/components/sheets/shell/ShellDialogs";
 import type { SheetGridApi } from "@/components/sheets/shell/gridApi";
-import type { MergeMode } from "@/components/sheets/grid/sheet/types";
+import type { MergeMode, CellOp } from "@/components/sheets/grid/sheet/types";
 import { buildActions, type ShellContext } from "@/components/sheets/shell/menuModel";
 import { overlayOpen } from "@/components/sheets/shell/overlay";
 import { readZoom, writeZoom } from "@/components/sheets/shell/zoom";
@@ -42,7 +42,7 @@ import { DashboardWarnings, workbookDashboards } from "@/components/sheets/viz/D
 import { PivotTabPane } from "@/components/sheets/viz/PivotTabPane";
 import { useRunQueue } from "@/components/sheets/viz/useRunQueue";
 import { insertChartTab, insertPivotTab } from "@/components/sheets/viz/vizTabs";
-import type { SheetOps, UseSheetOpsOptions } from "@/components/sheets/grid/sheet/useSheetOps";
+import type { KeptRow, SheetOps, UseSheetOpsOptions } from "@/components/sheets/grid/sheet/useSheetOps";
 import { ContentReadError, latestContent } from "@/components/sheets/doc/duplicateSheetTab";
 import { TabStrip } from "@/components/sheets/TabStrip";
 import { useFocusAfterMenu } from "@/components/sheets/useFocusAfterMenu";
@@ -134,14 +134,14 @@ import { FORMAT_CHOICES } from "@/components/sheets/doc/formatCell";
 import { hostKey } from "@/components/sheets/doc/viewedTab";
 import { useWorkbookEditor, type SaveStatus, type WorkbookEditorCoedit } from "@/components/sheets/doc/useWorkbookEditor";
 import { forgetWorkbook } from "@/components/sheets/collab/forgetWorkbook";
-import { clearUnsent, loadUnsent, onUnsentChange } from "@/components/sheets/collab/unsentStore";
+import { clearUnsent, clearUnsentWorkbook, loadUnsent, onUnsentChange, saveUnsent, splitByTab, entriesOf, type Unsent } from "@/components/sheets/collab/unsentStore";
 import { useActiveTab } from "@/components/sheets/collab/useActiveTab";
 import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
 import { PresenceAvatars } from "@/components/sheets/coedit/PresenceAvatars";
 import { usePresenceRoster, usePresenceSender, usePresenceStore, type PresenceEntry } from "@/components/sheets/coedit/presenceStore";
 import { CoeditWorkbookBanner } from "@/components/sheets/coedit/CoeditBanner";
 import { headerStatus, type CellsState } from "@/components/sheets/grid/sheet/cellsState";
-import { createCoeditBus, CoeditRegistry, useCoeditWorkbook } from "@/components/sheets/coedit/useCoedit";
+import { createCoeditBus, CoeditRegistry, useCoeditWorkbook, type CoeditWorkbookKept, type CoeditWorkbookSnapshot } from "@/components/sheets/coedit/useCoedit";
 import { splitOpsByKind } from "@/components/sheets/coedit/docOps";
 import { COEDIT_GATE } from "@/components/sheets/collab/gate";
 import { createCommentsClient, useComments } from "@/components/sheets/collab/comments/useComments";
@@ -170,6 +170,8 @@ import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { errorText } from "@/lib/errorText";
 import { cn } from "@/lib/utils";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
+import { copyTextOf, describeOps } from "@/components/sheets/collab/reapply";
+import { tabOf } from "@/components/sheets/grid/sheet/opTab";
 
 // The comments pane loads on demand (spec §10): nobody who never opens it downloads it.
 const CommentsPane = lazy(() => import("@/components/sheets/collab/comments/CommentsPane"));
@@ -184,6 +186,54 @@ const STATUS_TEXT: Record<Exclude<SaveStatus, "conflict">, string> = {
   readonly: "View only",
   locked: "Someone else is editing, so this change was not saved.",
 };
+
+/** The one-editor kept text of a workbook whose sheet panes are not on screen, one list per sheet tab. */
+function oneEditorKept(stored: Unsent | null, activeTab: string, tabNames: Record<string, string>): CoeditWorkbookKept[] {
+  if (stored === null) return [];
+  const byTab = new Map<string, CellOp[]>();
+  for (const entry of entriesOf(stored)) {
+    const tab = tabOf(entry.op) ?? activeTab;
+    const ops = byTab.get(tab);
+    if (ops === undefined) byTab.set(tab, [entry.op]);
+    else ops.push(entry.op);
+  }
+  return [...byTab].map(([tab, ops]) => ({
+    tab,
+    name: tabNames[tab] ?? tab,
+    kept: {
+      rows: describeOps(ops).map((row): KeptRow => ({ ...row, tab: "", now: "" })),
+      total: ops.reduce((n, op) => n + (op.op === "set_range" ? op.inputs.reduce((m, row) => m + row.length, 0) : 1), 0),
+      copyText: copyTextOf(ops),
+      canReapply: false,
+      why: null,
+    },
+  }));
+}
+
+function withOneEditorKept(base: CoeditWorkbookSnapshot, extra: CoeditWorkbookKept[]): CoeditWorkbookSnapshot {
+  if (extra.length === 0) return base;
+  const kept = [...base.kept];
+  for (const item of extra) {
+    const at = kept.findIndex(entry => entry.tab === item.tab);
+    if (at < 0) {
+      kept.push(item);
+      continue;
+    }
+    const first = kept[at]!;
+    kept[at] = {
+      ...first,
+      name: first.name ?? item.name,
+      kept: {
+        rows: [...first.kept.rows, ...item.kept.rows],
+        total: first.kept.total + item.kept.total,
+        copyText: [first.kept.copyText, item.kept.copyText].filter(text => text !== "").join("\n"),
+        canReapply: false,
+        why: first.kept.why ?? item.kept.why,
+      },
+    };
+  }
+  return { ...base, kept, unsent: base.unsent === true || kept.length > 0 };
+}
 
 /** The source dialog when it adds a table to a sheet; `filledBy` is the table the open sheet is full of. */
 function tableWords(filledBy: { name: string } | null): PickWords {
@@ -462,7 +512,7 @@ function Workbench({
   const applyingDocStep = useRef(false);
   const dataOpen = useRef(false);
   const [paneCells, setPaneCells] = useState<CellsState>(null);
-  const [unsentCells, setUnsentCells] = useState(false);
+  const [oneEditorUnsent, setOneEditorUnsent] = useState<Unsent | null>(null);
   const onOps = useCallback((ops: SheetOps | null) => {
     sheetOps.current = ops;
     setSheetUndo({ canUndo: ops?.canUndo === true, canRedo: ops?.canRedo === true });
@@ -732,16 +782,16 @@ function Workbench({
   const coeditWorkbook = useCoeditWorkbook(coeditRegistry);
   const userId = me?.user_id ?? null;
   useEffect(() => {
-    if (coedit || userId === null) return;
+    if (userId === null) return;
     const read = () => {
       const saved = loadUnsent(userId, id);
-      setUnsentCells(saved !== null && saved.ops.length > 0);
+      setOneEditorUnsent(saved !== null && saved.ops.length > 0 ? saved : null);
     };
     read();
     return onUnsentChange((user, wb) => {
       if (user === userId && (wb === null || wb === id)) read();
     });
-  }, [coedit, userId, id]);
+  }, [userId, id]);
   // Write access taken away while people type: the stream's state says so within 30 s, and every open sheet goes read-only.
   useEffect(() => {
     if (coedit && live.state?.can?.edit === false) coeditRegistry?.loseWriteAccess();
@@ -1336,8 +1386,13 @@ function Workbench({
     edit(c => ({ ...c, doc: removeTabWithDependents(c.doc, key) }));
   };
 
-  // The document's own state says nothing about the cells: "Saved" needs both, here and in every other sheet tab.
-  const status = headerStatus(editor.status, paneCells, coedit ? coeditWorkbook : { unsent: userId !== null && unsentCells });
+  const tabsNow = value.doc.tabs ?? [];
+  const tabNamesNow = Object.fromEntries(tabsNow.map(t => [t.key, t.name]));
+  const unsentCells = userId !== null && oneEditorUnsent !== null;
+  // The document's own state says nothing about the cells: "Saved" needs both, here and in every other sheet tab, also
+  // when one-editor text waits in this browser after the workbook became edited together.
+  const coeditKeptNow = coedit ? withOneEditorKept(coeditWorkbook, oneEditorKept(oneEditorUnsent, activeKey, tabNamesNow)) : coeditWorkbook;
+  const status = headerStatus(editor.status, paneCells, coedit ? coeditKeptNow : { unsent: unsentCells });
   const writable = canWrite && status !== "readonly" && opsReadOnly === null && (!coedit || live.state?.can?.edit !== false);
   const maxTabs = useSheetsMaxTabs(ws);
   const exportMaxRows = useSheetsExportMaxRows(ws);
@@ -1412,7 +1467,6 @@ function Workbench({
     const read = ownChart === null ? null : resolveChartSource(ownChart.viz.source, chartSourceTabs(valueRef.current.doc));
     if (read?.ok === true) void refreshSources(queryClient, ws, id, [read.openKey]);
   };
-  const tabsNow = value.doc.tabs ?? [];
   useEffect(() => {
     if (coeditRegistry === null) return;
     coeditRegistry.noteTabNames(tabsNow.map(t => t.key), tabsNow.map(t => t.name));
@@ -2078,10 +2132,21 @@ function Workbench({
       <MergeNotice lines={editor.mergeNotice} dismiss={editor.dismissMergeNotice} />
       {coedit && (
         <CoeditWorkbookBanner
-          state={coeditWorkbook}
+          state={coeditKeptNow}
           excludeTab={sheetTab ? activeKey : null}
-          tabNames={Object.fromEntries(tabsNow.map(t => [t.key, t.name]))}
-          onDiscard={tabs => coeditRegistry?.discardKept(tabs)}
+          tabNames={tabNamesNow}
+          onDiscard={tabs => {
+            coeditRegistry?.discardKept(tabs);
+            if (userId === null) return;
+            let stored = loadUnsent(userId, id);
+            if (stored === null) return;
+            for (const tab of tabs) {
+              if (stored === null) break;
+              stored = splitByTab(stored, tab).rest;
+            }
+            if (stored === null) clearUnsentWorkbook(userId, id);
+            else saveUnsent(userId, id, stored);
+          }}
         />
       )}
       {!writable && <p className="mt-1 text-xs text-muted-foreground">View only: you can read this workbook but not change it.</p>}

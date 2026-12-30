@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -310,6 +310,29 @@ describe("co-editing switched on or off while a sheet is open", () => {
     expect(screen.getByText(/twice/)).toBeInTheDocument();
     release();
     await wait(100);
+  });
+
+  it("not Saved and still listed with Copy all when co-editing is turned on with text a one-editor sheet kept", async () => {
+    mode = "lease";
+    await open();
+    cellHandler = () => json(409, { error: "This would overlap a table.", code: "object_overlap", details: { index: 0, object: "t1", reason: "This would overlap a table." } });
+    await typeCell("refused");
+    await waitFor(() => expect(cellPosts).toHaveLength(1));
+    expect(await screen.findByRole("button", { name: "Copy all" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: /Budget/ }));
+    await waitFor(() => expect(screen.getByRole("tab", { name: /Budget/ })).toHaveAttribute("aria-selected", "true"));
+    mode = "coedit";
+    act(() => push("resync", { reason: "mode" }));
+    await waitFor(() => expect(document.querySelector("[data-name='presence-layer']")).not.toBeNull());
+    expect(await screen.findByText("Unsaved changes")).toBeInTheDocument();
+    expect(screen.queryByText("Saved")).toBeNull();
+    const list = screen.getByRole("region", { name: "Unsaved changes" });
+    expect(list).toHaveTextContent("Plan!A1: refused");
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    fireEvent.click(within(list).getByRole("button", { name: "Copy all" }));
+    await wait(0);
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("refused"));
   });
 
   it("does not say Saved while another sheet tab has text waiting in one-editor mode", async () => {
