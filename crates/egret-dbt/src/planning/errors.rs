@@ -170,6 +170,8 @@ pub enum StoreError {
     Plan(PlanError),
     NotFound,
     Db(sqlx::Error),
+    /// A lookup that failed while checking a person: an error, never "not allowed".
+    Core(egret_core::Error),
 }
 
 impl From<PlanError> for StoreError {
@@ -190,6 +192,7 @@ impl From<StoreError> for DbtApiError {
             StoreError::Plan(p) => p.into(),
             StoreError::NotFound => egret_core::Error::NotFound("planning issue".into()).into(),
             StoreError::Db(err) => egret_core::Error::Internal(err.into()).into(),
+            StoreError::Core(err) => err.into(),
         }
     }
 }

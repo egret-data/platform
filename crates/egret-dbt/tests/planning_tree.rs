@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use egret_dbt::planning::errors::{PlanError, StoreError};
-use egret_dbt::planning::store::{self, Actor, IssuePatch, NewIssue, PersonGate, Written};
+use egret_dbt::planning::store::{self, Actor, IssuePatch, NewIssue, Written};
 use egret_dbt::planning::tree;
 use egret_dbt::DbtApiError;
 use egret_dbt_api::{DbtPlanningCloseReason, DbtPlanningIssueType, DbtPlanningStatus};
@@ -19,17 +19,6 @@ use uuid::Uuid;
 /// Nextest runs each test in its own process and database; `cargo test` shares one database
 /// between the tests of this binary, so the forced races take turns.
 static FORCED: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
-
-/// These tests are not about who may be assigned; assignee permission is tested on the
-/// HTTP routes (planning_people / planning_issues).
-struct AllowAll;
-
-#[async_trait::async_trait]
-impl PersonGate for AllowAll {
-    async fn may_assign(&self, _user: Uuid) -> Result<bool, StoreError> {
-        Ok(true)
-    }
-}
 
 async fn connect() -> Option<Db> {
     let url = egret_test_db::url().await?;
@@ -106,7 +95,8 @@ fn set_parent(number: Option<i32>) -> IssuePatch {
 
 async fn create_in(db: &Db, ws: Uuid, by: Uuid, new: NewIssue) -> Written {
     let mut tx = db.pool.begin().await.unwrap();
-    let w = store::create(&mut tx, ws, by, new, &AllowAll)
+    let checked = new.assignees.clone();
+    let w = store::create(&mut tx, ws, by, new, &checked)
         .await
         .expect("create issue");
     tx.commit().await.unwrap();
@@ -115,7 +105,8 @@ async fn create_in(db: &Db, ws: Uuid, by: Uuid, new: NewIssue) -> Written {
 
 async fn create_err(db: &Db, ws: Uuid, by: Uuid, new: NewIssue) -> StoreError {
     let mut tx = db.pool.begin().await.unwrap();
-    let err = store::create(&mut tx, ws, by, new, &AllowAll)
+    let checked = new.assignees.clone();
+    let err = store::create(&mut tx, ws, by, new, &checked)
         .await
         .expect_err("create must be refused");
     tx.rollback().await.ok();
@@ -130,7 +121,8 @@ async fn update_in(
     patch: IssuePatch,
 ) -> Result<Written, StoreError> {
     let mut tx = db.pool.begin().await.unwrap();
-    match store::update(&mut tx, ws, by, number, patch, &AllowAll).await {
+    let checked = patch.assignees.clone().unwrap_or_default();
+    match store::update(&mut tx, ws, by, number, patch, &checked).await {
         Ok(w) => {
             tx.commit().await.unwrap();
             Ok(w)
@@ -266,7 +258,8 @@ fn spawn_update(
 ) -> tokio::task::JoinHandle<Result<Written, StoreError>> {
     tokio::spawn(async move {
         let mut tx = pool.begin().await.unwrap();
-        match store::update(&mut tx, ws, by, number, patch, &AllowAll).await {
+        let checked = patch.assignees.clone().unwrap_or_default();
+        match store::update(&mut tx, ws, by, number, patch, &checked).await {
             Ok(w) => {
                 tx.commit().await.unwrap();
                 Ok(w)
@@ -287,7 +280,8 @@ fn spawn_create(
 ) -> tokio::task::JoinHandle<Result<Written, StoreError>> {
     tokio::spawn(async move {
         let mut tx = pool.begin().await.unwrap();
-        match store::create(&mut tx, ws, by, new, &AllowAll).await {
+        let checked = new.assignees.clone();
+        match store::create(&mut tx, ws, by, new, &checked).await {
             Ok(w) => {
                 tx.commit().await.unwrap();
                 Ok(w)
@@ -662,7 +656,7 @@ async fn limits_hold_with_two_writers() {
                     parent: Some(parent.number),
                     ..new_issue(&format!("Child {i}"))
                 },
-                &AllowAll,
+                &[],
             )
             .await
             .unwrap();

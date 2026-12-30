@@ -134,6 +134,34 @@ async fn wait_for_issue_waiters(db: &Db, n: i64) {
     panic!("timed out waiting for {n} waiter(s) on dbt.plan_issues");
 }
 
+/// A POST sent on its own task, for a burst of writers at once.
+fn spawn_create_issue(
+    router: axum::Router,
+    slug: String,
+    token: String,
+    body: Value,
+) -> tokio::task::JoinHandle<(axum::http::StatusCode, Value)> {
+    tokio::spawn(async move {
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("/api/ws/{slug}/dbt/plan/issues"))
+            .header("Cookie", format!("egret_session={token}; egret_csrf=c1"))
+            .header("x-egret-csrf", "c1")
+            .header("Content-Type", "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        let resp = tower::ServiceExt::oneshot(router, req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    })
+}
+
 /// A PATCH sent on its own task so two writers can wait on the same lock together.
 fn spawn_patch(
     router: axum::Router,
@@ -2027,6 +2055,38 @@ async fn comment_audit_holds_numbers_only() {
             "audit holds no text ({text}): {audit}"
         );
     }
+}
+
+/// The assignee check runs on the pool before the transaction takes a connection, so sixteen
+/// writers with an assignee all finish on a pool of five instead of waiting on each other.
+#[tokio::test]
+async fn sixteen_concurrent_creates_with_an_assignee_finish_on_a_pool_of_five() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+    let reader = fx.member("dbt_plan_reader").await;
+    let started = std::time::Instant::now();
+    let handles: Vec<_> = (0..16)
+        .map(|i| {
+            spawn_create_issue(
+                fx.router.clone(),
+                fx.slug.clone(),
+                writer.token.clone(),
+                json!({"title": format!("Concurrent {i}"), "assignees": [reader.id]}),
+            )
+        })
+        .collect();
+    let mut results = Vec::new();
+    for handle in handles {
+        results.push(handle.await.expect("writer task"));
+    }
+    let took = started.elapsed();
+    for (i, (status, body)) in results.iter().enumerate() {
+        assert_eq!(*status, 201, "writer {i}: {body}");
+    }
+    assert!(
+        took < std::time::Duration::from_secs(5),
+        "16 writes with an assignee took {took:?}"
+    );
 }
 
 /// Runs `fut` and counts the statements its thread emitted.
