@@ -262,8 +262,9 @@ struct CommentRow {
 /// another workspace therefore never turns into a name here.
 ///
 /// With `email_fallback`, a person whose `users.name` is blank is named by their email's local
-/// part (comments and presence). Without it, they are left out, so no email or part of one is
-/// ever returned (version history).
+/// part (comments and presence). Without it (version history), a live member or a platform admin
+/// whose `users.name` is blank or contains `@` is named `Unnamed user`, and everyone else who is
+/// gone or outside the workspace is left out, so no email or part of one is ever returned.
 pub(crate) async fn names_of(
     conn: &mut PgConnection,
     workspace: Uuid,
@@ -272,18 +273,30 @@ pub(crate) async fn names_of(
 ) -> Result<HashMap<Uuid, String>, sqlx::Error> {
     let rows: Vec<(Uuid, Option<String>)> = sqlx::query_as(concat!(
         "SELECT u.id, \
-                CASE WHEN NULLIF(btrim(u.name), '') IS NOT NULL THEN btrim(u.name) \
-                     WHEN $3 THEN split_part(u.email::text, '@', 1) \
-                     ELSE NULL END \
+                CASE WHEN $3 THEN \
+                       CASE WHEN NULLIF(btrim(u.name), '') IS NOT NULL THEN btrim(u.name) \
+                            ELSE split_part(u.email::text, '@', 1) END \
+                     WHEN NULLIF(btrim(u.name), '') IS NULL \
+                       OR strpos(btrim(u.name), '@') > 0 THEN 'Unnamed user' \
+                     ELSE btrim(u.name) END \
            FROM users u \
           WHERE u.id = ANY($1) \
-            AND EXISTS ( \
+            AND ( EXISTS ( \
                 SELECT 1 FROM access_grants ag \
                  WHERE ag.scope_type = 'workspace' AND ag.scope_id = $2 AND ",
         egret_auth::live_allow_grant!("ag"),
         " AND ( (ag.principal_type = 'user' AND ag.principal_id = u.id) \
                 OR (ag.principal_type = 'group' AND ag.principal_id IN \
-                      (SELECT group_id FROM user_groups WHERE user_id = u.id)) ) )"
+                      (SELECT group_id FROM user_groups WHERE user_id = u.id)) ) ) \
+              OR ( NOT $3 AND EXISTS ( \
+                SELECT 1 FROM access_grants pa \
+                  JOIN roles pr ON pr.id = pa.role_id \
+                 WHERE pr.scope = 'platform' AND pr.name = 'platform_admin' \
+                   AND pa.scope_type = 'platform' AND ",
+        egret_auth::live_allow_grant!("pa"),
+        " AND ( (pa.principal_type = 'user' AND pa.principal_id = u.id) \
+                    OR (pa.principal_type = 'group' AND pa.principal_id IN \
+                          (SELECT group_id FROM user_groups WHERE user_id = u.id)) ) ) ) )"
     ))
     .bind(&ids)
     .bind(workspace)

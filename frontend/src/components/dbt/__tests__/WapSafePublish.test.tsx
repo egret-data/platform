@@ -267,6 +267,36 @@ describe("Safe publish steps on the deployment page", () => {
     expect(alert.textContent).not.toContain("may already show");
   });
 
+  it("says a taken-over publish may already show the new release when putting the views back failed", async () => {
+    open(
+      `deploy/${PROJECT}/deployments/dep1`,
+      READ,
+      seed({
+        status: "failed",
+        failed_phase: "publishing",
+        wap: wapInfo,
+        timeline: {
+          requested_at: "2026-12-06T07:00:00Z",
+          approvals: [],
+          phases: [
+            { kind: "publish_started", at: "2026-12-06T07:00:30Z" },
+            { kind: "revert_failed", at: "2026-12-06T07:00:40Z", detail: "mart.orders" },
+            {
+              kind: "publish_failed",
+              at: "2026-12-06T07:01:00Z",
+              detail: "Could not check that the schema analytics.mart exists. A few views may already show the new release. Deploy again, or roll back.",
+            },
+          ],
+        },
+      }),
+    );
+    await screen.findByTestId("phase-stepper", undefined, LONG);
+    const alert = screen.getByTestId("phase-failed");
+    expect(alert.textContent).toContain("Publish failed: switching the views stopped part-way, so a few views may already show the new release. Deploy again, or roll back.");
+    expect(alert.textContent).toContain("Could not check that the schema analytics.mart exists.");
+    expect(alert.textContent).not.toContain("no view was switched");
+  });
+
   it("shows no steps for a deployment without safe publish (guard: hasPhases)", async () => {
     open(`deploy/${PROJECT}/deployments/dep1`, READ, (s) => {
       s.environments.push(env({ release_id: "rel1" }));

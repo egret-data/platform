@@ -257,7 +257,7 @@ data: {"status":"free","holder":null,"remaining_ms":null,"idle_ms":null,"handove
 
 ### versions
 200 etag -
-{"items":[{"version":3,"author":"<id 2>","created_at":"<time>","label":null},{"version":2,"author":"<id 4>","created_at":"<time>","label":null},{"version":1,"author":"<id 2>","created_at":"<time>","label":null}]}
+{"items":[{"version":3,"author":"<id 2>","authors":[{"id":"<id 2>","display_name":"Lan"}],"created_at":"<time>","label":null},{"version":2,"author":"<id 4>","authors":[{"id":"<id 4>","display_name":"Minh"}],"created_at":"<time>","label":null},{"version":1,"author":"<id 2>","authors":[{"id":"<id 2>","display_name":"Lan"}],"created_at":"<time>","label":null}]}
 
 ### restore
 200 etag "32"

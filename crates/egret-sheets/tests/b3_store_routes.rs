@@ -75,6 +75,18 @@ async fn add_member(db: &Db, ws: Uuid, uid: Uuid, role: &str) {
     .expect("add member");
 }
 
+async fn add_platform_admin(db: &Db, uid: Uuid) {
+    sqlx::query(
+        "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type) \
+         SELECT 'user', $1, r.id, 'platform' FROM roles r \
+         WHERE r.scope = 'platform' AND r.name = 'platform_admin' ON CONFLICT DO NOTHING",
+    )
+    .bind(uid)
+    .execute(&db.pool)
+    .await
+    .expect("add platform admin");
+}
+
 async fn grant_object(db: &Db, workbook: Uuid, principal: Uuid, role: &str) {
     sqlx::query(
         "INSERT INTO access_grants \
@@ -1877,32 +1889,77 @@ async fn version_authors_with_equal_names_are_both_kept() {
 #[tokio::test]
 async fn version_authors_never_include_an_email_or_a_part_of_one() {
     let f = fixture().await;
-    let local = format!("CANARY_LOCAL_{}", uuid::Uuid::new_v4().simple());
-    let email = format!("{local}@egret.local");
-    let unnamed: Uuid = sqlx::query_scalar(
+    set_display_name(&f, f.owner, "Lan").await;
+    let mut canaries: Vec<String> = Vec::new();
+    let with_canary = |name: &str| {
+        let local = format!("CANARY_LOCAL_{}", uuid::Uuid::new_v4().simple());
+        let email = format!("{local}@egret.local");
+        (name.replace("EMAIL", &email), local, email)
+    };
+    let mut members: Vec<(Uuid, String)> = Vec::new();
+    for kind in 0..5 {
+        let (name, local, email) = match kind {
+            0 => with_canary(""),
+            1 => with_canary("EMAIL"),
+            2 => with_canary("Lan <EMAIL>"),
+            3 => with_canary("  EMAIL  "),
+            _ => with_canary("   "),
+        };
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (provider, email, name) VALUES ('local', $1, $2) RETURNING id",
+        )
+        .bind(&email)
+        .bind(&name)
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
+        add_member(&f.db, f.ws, id, "ws_editor").await;
+        canaries.push(local);
+        canaries.push(email);
+        members.push((id, "Unnamed user".into()));
+    }
+    // A platform admin has no workspace grant; they are named (or Unnamed user without a
+    // usable name), never Deleted user.
+    let (admin_email, admin_local) = {
+        let local = format!("CANARY_LOCAL_{}", uuid::Uuid::new_v4().simple());
+        (format!("{local}@egret.local"), local)
+    };
+    let admin: Uuid = sqlx::query_scalar(
         "INSERT INTO users (provider, email, name) VALUES ('local', $1, '') RETURNING id",
     )
-    .bind(&email)
+    .bind(&admin_email)
     .fetch_one(&f.db.pool)
     .await
     .unwrap();
-    add_member(&f.db, f.ws, unnamed, "ws_editor").await;
-    set_display_name(&f, f.owner, "Lan").await;
+    add_platform_admin(&f.db, admin).await;
+    canaries.push(admin_local);
+    canaries.push(admin_email);
+    members.push((admin, "Unnamed user".into()));
+    let named_admin = seed_user(&f.db).await;
+    set_display_name(&f, named_admin, "Ana").await;
+    add_platform_admin(&f.db, named_admin).await;
+    members.push((named_admin, "Ana".into()));
+
     let (_, created) = create_workbook(&f, &f.owner_tok, "Orders", minimal_doc()).await;
     let id = wb_id(&created);
-    seed_version(&f, id, 2, f.owner, Some(vec![f.owner, unnamed])).await;
+    let mut authors = vec![f.owner];
+    authors.extend(members.iter().map(|(id, _)| *id));
+    seed_version(&f, id, 2, f.owner, Some(authors)).await;
 
     let body = versions_of(&f, id).await;
     let raw = body.to_string();
-    assert!(!raw.contains(&email), "never an email: {raw}");
-    assert!(
-        !raw.contains(&local),
-        "never a part of an email either: {raw}"
-    );
-    assert_eq!(
-        body["items"][0]["authors"][1]["display_name"], "Deleted user",
-        "{body}"
-    );
+    for canary in &canaries {
+        assert!(
+            !raw.contains(canary),
+            "never an email or part of one: {raw}"
+        );
+    }
+    let got = body["items"][0]["authors"].as_array().unwrap();
+    assert_eq!(got.len(), 1 + members.len(), "{body}");
+    assert_eq!(got[0]["display_name"], "Lan", "{body}");
+    for (i, (_, want)) in members.iter().enumerate() {
+        assert_eq!(got[i + 1]["display_name"], *want, "{body}");
+    }
 }
 
 #[derive(Clone, Default)]

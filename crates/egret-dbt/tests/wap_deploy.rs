@@ -43,6 +43,8 @@ struct Faults {
     /// The published schema does not exist, and creating it `works`, is `refused`, or loses to
     /// another publisher (`raced`).
     no_published_schema: Option<&'static str>,
+    /// The published-schema lookup fails this many times first, with this error.
+    lookup_errors: Option<(&'static str, usize)>,
 }
 
 const CREATE_PUBLISHED: &str = "CREATE SCHEMA IF NOT EXISTS \"analytics\".\"mart\"";
@@ -70,6 +72,7 @@ struct Sql {
     log: Arc<Log>,
     existing: Vec<String>,
     fail_views: bool,
+    lookups: std::sync::atomic::AtomicUsize,
 }
 #[async_trait::async_trait]
 impl WapSql for Sql {
@@ -135,6 +138,16 @@ impl WapSql for Sql {
             })
         };
         if sql.contains("information_schema.schemata") {
+            let call = self
+                .lookups
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                + 1;
+            self.log.push(format!("lookup:{call}"));
+            if let Some((err, failures)) = self.faults.lookup_errors {
+                if call <= failures {
+                    return Err(err.into());
+                }
+            }
             let tried = |p: &str| {
                 self.log
                     .all()
@@ -414,6 +427,7 @@ impl Ctx {
             log: self.log.clone(),
             existing: existing.iter().map(|s| s.to_string()).collect(),
             fail_views,
+            lookups: std::sync::atomic::AtomicUsize::new(0),
         };
         let guard = Guard {
             faults: Faults::default(),
@@ -642,6 +656,7 @@ async fn drive_due_runs_waiting_deployments_and_fails_the_ones_whose_worker_died
         log: c.log.clone(),
         existing: vec![],
         fail_views: false,
+        lookups: std::sync::atomic::AtomicUsize::new(0),
     };
     let guard = Guard {
         faults: Faults::default(),
@@ -917,6 +932,7 @@ impl Ctx {
             log: self.log.clone(),
             existing: vec![],
             fail_views: false,
+            lookups: std::sync::atomic::AtomicUsize::new(0),
         };
         let guard = Guard {
             faults: Faults::default(),
@@ -1659,6 +1675,7 @@ impl Ctx {
                 log: self.log.clone(),
                 existing: vec![],
                 fail_views: false,
+                lookups: std::sync::atomic::AtomicUsize::new(0),
             },
             Guard {
                 faults: faults.clone(),
@@ -1822,6 +1839,89 @@ async fn qa_probe_2_a_publish_that_fails_half_way_puts_the_views_back() {
     c.sweep_with(&Faults::default()).await;
     let d = drops(&c);
     assert!(d.len() == 1 && d[0].starts_with("drop:mart__r1_"), "{d:?}");
+}
+
+#[tokio::test]
+async fn a_half_done_publish_taken_over_that_cannot_restore_views_warns_views_may_show_the_new_release(
+) {
+    let c = setup().await;
+    let (_env, dep) = c.rerun().await;
+    let before = c.log.all().len();
+    // The first worker moves one view, hangs on the next, and is taken off the deployment.
+    let hung = tokio::time::timeout(
+        Duration::from_millis(300),
+        c.drive_with(
+            dep,
+            &Faults {
+                hang: Some("view"),
+                ..Faults::default()
+            },
+        ),
+    )
+    .await;
+    assert!(
+        hung.is_err(),
+        "the first worker did not hang on the second view"
+    );
+    let moved: Vec<String> = c
+        .log
+        .all()
+        .split_off(before)
+        .into_iter()
+        .filter(|l| l.starts_with("sql:CREATE OR REPLACE VIEW"))
+        .collect();
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    let mid = c.dep(dep).await;
+    assert_eq!(mid["phase"], "publishing", "{mid}");
+    sqlx::query("UPDATE dbt.deployments SET wap = wap - 'heartbeat' - 'claim' WHERE id = $1")
+        .bind(dep)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    // The next worker finds the lookup down and cannot put the first view back either.
+    c.drive_with(
+        dep,
+        &Faults {
+            lookup_errors: Some(("engine down", 5)),
+            fail_view: vec!["VIEW"],
+            ..Faults::default()
+        },
+    )
+    .await;
+    let d = c.dep(dep).await;
+    assert_eq!(d["status"], "failed", "{d}");
+    assert_eq!(d["failed_phase"], "publishing", "{d}");
+    let phases = d["timeline"]["phases"].as_array().unwrap();
+    let kinds: Vec<&str> = phases.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert!(kinds.contains(&"revert_failed"), "{d}");
+    assert!(
+        !kinds.contains(&"schema_failed"),
+        "they must not claim that no view was switched: {d}"
+    );
+    let ev = phases
+        .iter()
+        .rev()
+        .find(|e| e["kind"] == "publish_failed")
+        .unwrap_or_else(|| panic!("{d}"));
+    let detail = ev["detail"].as_str().unwrap();
+    for part in [
+        "A few views may already show the new release.",
+        "Deploy again, or roll back.",
+        "Could not check that the schema analytics.mart exists",
+    ] {
+        assert!(detail.contains(part), "{part}: {detail}");
+    }
+    assert!(!detail.contains("No view was switched"), "{detail}");
+    let log = c.log.all();
+    let last = log
+        .iter()
+        .rev()
+        .find(|l| l.starts_with("sql:CREATE OR REPLACE VIEW"))
+        .unwrap();
+    assert_eq!(
+        last, &moved[0],
+        "the moved view still points at the new release"
+    );
 }
 
 #[tokio::test]
@@ -2167,4 +2267,64 @@ async fn a_published_schema_made_by_another_publisher_is_no_failure() {
     let (_env, _rel, dep) = c.deployment(true).await;
     c.drive_with(dep, &without_published_schema("raced")).await;
     assert_eq!(c.dep(dep).await["status"], "active");
+}
+
+#[tokio::test]
+async fn the_published_schema_lookup_is_retried_but_a_refusal_of_rights_is_not() {
+    let c = setup().await;
+    let (_env, _rel, dep) = c.deployment(true).await;
+    let before = c.log.all().len();
+    c.drive_with(
+        dep,
+        &Faults {
+            lookup_errors: Some(("connection reset", 1)),
+            ..Faults::default()
+        },
+    )
+    .await;
+    assert_eq!(c.dep(dep).await["status"], "active");
+    let lookups = c
+        .log
+        .all()
+        .split_off(before)
+        .into_iter()
+        .filter(|l| l.starts_with("lookup:"))
+        .count();
+    assert_eq!(lookups, 2, "one transient failure was retried");
+
+    let c = setup().await;
+    let (_env, _rel, dep) = c.deployment(true).await;
+    let before = c.log.all().len();
+    c.drive_with(
+        dep,
+        &Faults {
+            lookup_errors: Some((
+                "Access Denied: Cannot select from columns [schema_name] in catalog analytics",
+                5,
+            )),
+            ..Faults::default()
+        },
+    )
+    .await;
+    let d = c.dep(dep).await;
+    assert_eq!(d["status"], "failed", "{d}");
+    assert_eq!(d["failed_phase"], "publishing");
+    let event = d["timeline"]["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "schema_failed")
+        .unwrap_or_else(|| panic!("{d}"));
+    let detail = event["detail"].as_str().unwrap();
+    for part in ["Access Denied", "No view was switched"] {
+        assert!(detail.contains(part), "{part}: {detail}");
+    }
+    let lookups = c
+        .log
+        .all()
+        .split_off(before)
+        .into_iter()
+        .filter(|l| l.starts_with("lookup:"))
+        .count();
+    assert_eq!(lookups, 1, "a refusal of rights is not retried");
 }
