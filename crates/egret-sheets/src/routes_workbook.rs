@@ -2166,8 +2166,8 @@ pub(crate) async fn restore_version(
         .await?
         .ok_or_else(|| Error::NotFound("version".into()))?;
     source::require_sql_authoring(&*st.pdp, &ctx, &version, Some(&wb.doc)).await?;
-    let reset = crate::coedit::mode_of(&st, ctx.workspace_id).await?
-        == crate::collab::dto::EditMode::Coedit;
+    let can_coedit =
+        st.sheets.coedit_ready && st.sheets.objects_enabled() && st.sheets.doc_schema >= 2;
     match store::restore_version_logged(
         &st.db,
         ctx.workspace_id,
@@ -2177,7 +2177,7 @@ pub(crate) async fn restore_version(
         v,
         &caps,
         wb.rev,
-        reset,
+        can_coedit,
     )
     .await?
     {

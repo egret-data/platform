@@ -1217,6 +1217,190 @@ async fn in_co_edit_mode_put_refuses_a_document_change_but_not_the_name() {
 }
 
 #[tokio::test]
+async fn a_version_restore_in_co_edit_mode_does_not_ask_for_the_lease() {
+    let t = together().await;
+    let wb = create_wb(&t.f, base(vec![tab("s1", "One")], "s1")).await;
+    let r = rev(&t.f, wb).await;
+    ok_ops(
+        &t.f,
+        wb,
+        &t.f.owner_tok,
+        r,
+        json!([{ "op": "set", "r": 0, "c": 0, "input": "1" }]),
+    )
+    .await;
+    // A one-editor lock left in the table before co-editing was turned on.
+    let (s, v) =
+        t.f.call(
+            "PUT",
+            "/settings",
+            &t.f.admin_tok,
+            Some(json!({ "coedit": "off" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) =
+        t.f.call(
+            "POST",
+            &format!("/{wb}/edit/start"),
+            &t.f.editor_tok,
+            Some(json!({ "client": Uuid::new_v4() })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["lease_id"].is_string(), "{v}");
+    let (s, v) =
+        t.f.call(
+            "PUT",
+            "/settings",
+            &t.f.admin_tok,
+            Some(json!({ "coedit": "on" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    // The permission check stays.
+    let (s, v) =
+        t.f.call(
+            "POST",
+            &format!("/{wb}/versions/1/restore"),
+            &t.f.viewer_tok,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    // The left-over lock is not asked for in co-edit mode.
+    let (s, v) =
+        t.f.call(
+            "POST",
+            &format!("/{wb}/versions/1/restore"),
+            &t.f.owner_tok,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+async fn log_rows(f: &Fixture, wb: Uuid) -> Vec<i64> {
+    sqlx::query_scalar("SELECT seq FROM sheets.workbook_ops WHERE workbook_id = $1 ORDER BY seq")
+        .bind(wb)
+        .fetch_all(&f.db.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn two_restores_at_once_have_one_order_and_no_lost_log_entry() {
+    let t = together().await;
+    let wb = create_wb(&t.f, base(vec![tab("s1", "One")], "s1")).await;
+    let r = rev(&t.f, wb).await;
+    ok_ops(
+        &t.f,
+        wb,
+        &t.f.owner_tok,
+        r,
+        json!([{ "op": "set", "r": 0, "c": 0, "input": "1" }]),
+    )
+    .await;
+    let before_rev = rev(&t.f, wb).await;
+    let before_rows = log_rows(&t.f, wb).await;
+    let path = format!("/{wb}/versions/1/restore");
+    let tag = before_rev.to_string();
+    let headers = [("if-match", tag.as_str())];
+    let (a, b) = tokio::join!(
+        t.f.call_with("POST", &path, &t.f.owner_tok, &headers, None),
+        t.f.call_with("POST", &path, &t.f.editor_tok, &headers, None),
+    );
+    let (a, b) = ((a.0, a.2), (b.0, b.2));
+    let mut statuses = [a.0, b.0];
+    statuses.sort();
+    assert_eq!(
+        statuses,
+        [StatusCode::OK, StatusCode::CONFLICT],
+        "{a:?} {b:?}"
+    );
+    let conflict = if a.0 == StatusCode::CONFLICT {
+        &a.1
+    } else {
+        &b.1
+    };
+    assert_eq!(conflict["code"], "version_conflict", "{conflict}");
+    assert_eq!(rev(&t.f, wb).await, before_rev + 1);
+    let after_rows = log_rows(&t.f, wb).await;
+    assert_eq!(after_rows.len(), before_rows.len() + 1, "{after_rows:?}");
+    assert_eq!(after_rows.last(), Some(&(before_rev + 1)), "{after_rows:?}");
+    // Both readers end at the same document.
+    let (s1, one) =
+        t.f.call("GET", &format!("/{wb}"), &t.f.owner_tok, None)
+            .await;
+    let (s2, two) =
+        t.f.call("GET", &format!("/{wb}"), &t.f.viewer_tok, None)
+            .await;
+    assert_eq!((s1, s2), (StatusCode::OK, StatusCode::OK));
+    assert_eq!(one["doc"], two["doc"]);
+    assert_eq!(one["rev"], two["rev"]);
+}
+
+#[tokio::test]
+async fn a_restore_racing_a_cell_write_has_one_order_and_no_lost_log_entry() {
+    let t = together().await;
+    let wb = create_wb(&t.f, base(vec![tab("s1", "One")], "s1")).await;
+    let r = rev(&t.f, wb).await;
+    ok_ops(
+        &t.f,
+        wb,
+        &t.f.owner_tok,
+        r,
+        json!([{ "op": "set", "r": 0, "c": 0, "input": "1" }]),
+    )
+    .await;
+    let base = rev(&t.f, wb).await;
+    let before_rows = log_rows(&t.f, wb).await;
+    let wid = Uuid::new_v4().to_string();
+    let write_path = format!("/{wb}/tabs/s1/cells");
+    let restore_path = format!("/{wb}/versions/1/restore");
+    let write_headers = [("x-egret-sheet-write", wid.as_str())];
+    let write = t.f.call_with(
+        "POST",
+        &write_path,
+        &t.f.owner_tok,
+        &write_headers,
+        Some(json!({
+            "ops": [{ "op": "set", "r": 1, "c": 0, "input": "2" }],
+            "base_rev": base,
+            "client": Uuid::new_v4(),
+        })),
+    );
+    let tag = base.to_string();
+    let restore_headers = [("if-match", tag.as_str())];
+    let restore = t.f.call_with(
+        "POST",
+        &restore_path,
+        &t.f.editor_tok,
+        &restore_headers,
+        None,
+    );
+    let (w, r) = tokio::join!(write, restore);
+    let (w, r) = ((w.0, w.2), (r.0, r.2));
+    let (ws, rstatus) = (w.0, r.0);
+    let ok = [(ws == StatusCode::OK), (rstatus == StatusCode::OK)];
+    assert_eq!(ok.iter().filter(|ok| **ok).count(), 1, "{w:?} {r:?}");
+    assert_eq!(rev(&t.f, wb).await, base + 1);
+    let after_rows = log_rows(&t.f, wb).await;
+    assert_eq!(after_rows.len(), before_rows.len() + 1, "{after_rows:?}");
+    assert_eq!(after_rows.last(), Some(&(base + 1)), "{after_rows:?}");
+    let (s1, one) =
+        t.f.call("GET", &format!("/{wb}"), &t.f.owner_tok, None)
+            .await;
+    let (s2, two) =
+        t.f.call("GET", &format!("/{wb}"), &t.f.viewer_tok, None)
+            .await;
+    assert_eq!((s1, s2), (StatusCode::OK, StatusCode::OK));
+    assert_eq!(one["doc"], two["doc"]);
+    assert_eq!(one["rev"], two["rev"]);
+}
+
+#[tokio::test]
 async fn a_version_restore_writes_reset_in_co_edit_mode_only() {
     let t = together().await;
     let wb = create_wb(&t.f, base(vec![tab("s1", "One")], "s1")).await;

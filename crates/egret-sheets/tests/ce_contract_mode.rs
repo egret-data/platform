@@ -55,9 +55,9 @@ async fn stored(f: &Fixture) -> Option<Value> {
 // ── the setting ─────────────────────────────────────────────────────────────
 
 #[test]
-fn this_build_cannot_co_edit_and_the_default_is_off() {
+fn this_build_can_co_edit_and_the_default_is_off() {
     let built = egret_sheets::sheet::SheetService::with_cache_bytes(1);
-    assert!(!built.coedit_ready);
+    assert!(built.coedit_ready);
     assert_eq!(coedit::MAX_EDITORS, 20);
     assert_eq!(SheetsSettings::default().coedit, CoeditSetting::Off);
     let read = |v: Value| SheetsSettings::from_stored(Some(&v)).coedit;

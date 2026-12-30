@@ -143,6 +143,37 @@ describe("workbook screen: live view (S5 F1)", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("a scheduled refresh reads the active sheet tab again quietly, keeps an open editor, and opens no other tab", async () => {
+    withPlanTab();
+    const live = install("open");
+    renderScreen();
+    await screen.findByRole("textbox", { name: "Workbook name" });
+    await waitFor(() => expect(grid()).not.toBeNull());
+    await waitFor(() => expect(live.streams).toBe(1));
+    live.push("hello", editState({ rev: server.rev, refresh_point_at: null }));
+    await wait(100);
+    const canvas = await waitFor(() => {
+      const el = grid();
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    fireEvent.keyDown(canvas, { key: "d", keyCode: 68 });
+    const box = (await screen.findByRole("textbox", {
+      name: "Formula",
+    })) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "draft" } });
+    const before = server.openedTabs.length;
+    server.dataAsOf = "2026-12-28T02:00:00Z";
+    live.push("refresh", { refresh_point_at: "2026-12-28T02:00:00Z" });
+    await wait(500);
+    expect(server.openedTabs.slice(before)).toEqual([PLAN]);
+    const after = screen.queryByRole("textbox", {
+      name: "Formula",
+    }) as HTMLTextAreaElement | null;
+    expect(after).not.toBeNull();
+    expect(after!.value).toBe("draft");
+  });
+
   it("a rev event on a sheet tab reads the rows on screen again, once, through this reader's own route", async () => {
     withPlanTab();
     const live = install("open");

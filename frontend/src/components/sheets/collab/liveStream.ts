@@ -52,7 +52,7 @@ export function createSseParser(): { push: (chunk: string) => RawEvent[] } {
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
-function stateOf(v: unknown): EditState | null {
+export function parseEditState(v: unknown): EditState | null {
   return isObject(v) && typeof v.status === "string" && num(v.rev) && num(v.layout_rev) && num(v.doc_rev) ? (v as unknown as EditState) : null;
 }
 
@@ -70,7 +70,7 @@ export function parseLiveEvent(raw: RawEvent): LiveEvent | null {
   switch (raw.event) {
     case "hello":
     case "state": {
-      const state = stateOf(data);
+      const state = parseEditState(data);
       return state === null ? null : { event: raw.event, data: state };
     }
     case "rev":
@@ -214,7 +214,7 @@ export function createLiveConnection({ base, client, from, fetcher, onEvent, onM
     try {
       const res = await fetcher(`${base}/edit${query}`);
       if (!running || dead || !polling) return;
-      const state = stateOf(await res.json());
+      const state = parseEditState(await res.json());
       if (state !== null) onEvent({ event: "state", data: state });
     } catch (error) {
       if (!running || dead || !polling) return;

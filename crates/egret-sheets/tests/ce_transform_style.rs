@@ -203,6 +203,7 @@ fn rule_step(
         action,
         at,
         len,
+        ranges: Vec::new(),
     }
 }
 

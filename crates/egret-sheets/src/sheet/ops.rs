@@ -1245,6 +1245,7 @@ fn push_rule_diff(
         action,
         at: at as u32,
         len: new.len() as u32,
+        ranges: Vec::new(),
     };
     if old.len() == new.len() && old.iter().zip(new.iter()).all(|(a, b)| a.id == b.id) {
         for (at, (a, b)) in old.iter().zip(new.iter()).enumerate() {

@@ -207,6 +207,11 @@ async fn read_early(
         author: ctx.principal.user_id.0,
         client: sent.req.client.unwrap_or(ctx.principal.user_id.0),
     };
+    let notes = if req.undo && req.base_rev.is_some() {
+        load_notes(st, head.id, who.author).await?
+    } else {
+        Vec::new()
+    };
     // The size of the write is not known before its read: only its first cell is checked here, and
     // the whole of it inside the lane.
     let first: Vec<CellRange> = match req.ops.first() {
@@ -218,7 +223,15 @@ async fn read_early(
         }],
         _ => Vec::new(),
     };
-    rebase(&mut req, tab, (tail, earlier), &head, who, Some(&first))?;
+    rebase(
+        &mut req,
+        tab,
+        (tail, earlier),
+        &head,
+        who,
+        Some(&first),
+        &notes,
+    )?;
     let Some(op) = req.ops.first() else {
         return Ok(None);
     };
@@ -226,6 +239,42 @@ async fn read_early(
     routes_extract::prepare(st, ctx, &head, &target, op, guard, ws_settings)
         .await
         .map(Some)
+}
+
+/// Other people's comment threads ("notes") on cells, with their authors' shown names.
+async fn load_notes(st: &SheetsApiState, wb: Uuid, me: Uuid) -> SheetsResult<Vec<undo::Note>> {
+    let rows: Vec<(String, i32, i32, Uuid, Option<String>, bool)> = sqlx::query_as(
+        "SELECT t.tab, t.r, t.c, t.created_by, btrim(u.name), (u.id IS NOT NULL) \
+           FROM sheets.comment_threads t \
+           LEFT JOIN users u ON u.id = t.created_by \
+          WHERE t.workbook_id = $1 AND t.detached IS NULL \
+            AND t.r IS NOT NULL AND t.c IS NOT NULL",
+    )
+    .bind(wb)
+    .fetch_all(&st.db.pool)
+    .await
+    .map_err(|e| Error::Internal(e.into()))?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(tab, r, c, by, name, present)| {
+            if by == me {
+                return None;
+            }
+            let name = if present {
+                crate::collab::comments::shown_name(name.as_deref())
+                    .unwrap_or(crate::collab::comments::UNNAMED_USER)
+                    .to_string()
+            } else {
+                crate::collab::lease::FORMER_USER.to_string()
+            };
+            Some(undo::Note {
+                tab,
+                r: u32::try_from(r).ok()?,
+                c: u32::try_from(c).ok()?,
+                by: Some(crate::collab::dto::Person { id: by, name }),
+            })
+        })
+        .collect())
 }
 
 /// The log between the write's base and `head`, after checking the base against it.
@@ -420,6 +469,11 @@ async fn attempt(
         kept: Vec::new(),
     };
     let who = together.who();
+    let notes = if req.undo && req.base_rev.is_some() {
+        load_notes(st, head.id, who.author).await?
+    } else {
+        Vec::new()
+    };
     let sheet_ops = req.ops.iter().any(CellOp::is_sheet_op);
     if sheet_ops {
         if let Some(index) = req.ops.iter().position(|op| !op.is_sheet_op()) {
@@ -429,7 +483,15 @@ async fn attempt(
             }));
         }
         find_tab(&head.doc, tab)?;
-        together.moved(rebase(&mut req, tab, (tail, earlier), head, who, None)?);
+        together.moved(rebase(
+            &mut req,
+            tab,
+            (tail, earlier),
+            head,
+            who,
+            None,
+            &notes,
+        )?);
         return routes_cells::apply_sheet_ops(
             st,
             ctx,
@@ -459,6 +521,7 @@ async fn attempt(
         head,
         who,
         covers.as_deref(),
+        &notes,
     )?);
     if req.ops.is_empty() {
         let (rows, cols) = routes_cells::load_grids(st, ctx, head)
@@ -531,6 +594,7 @@ fn rebase(
     head: &Workbook,
     who: Undoer,
     covers: Option<&[CellRange]>,
+    notes: &[undo::Note],
 ) -> SheetsResult<Moved> {
     if tail.is_empty() {
         return Ok(Moved::default());
@@ -541,7 +605,7 @@ fn rebase(
     let done = if req.undo && req.base_rev.is_some() {
         undoes = vec![tail[0].seq];
         let names = names_at(&head.doc, &tail[1..]);
-        undo::rebase(ops.clone(), tab, tail, &earlier, &names, who).map(|done| {
+        undo::rebase_with_notes(ops.clone(), tab, tail, &earlier, &names, who, notes).map(|done| {
             kept = done.kept;
             transform::Rebased {
                 ops: done.ops,

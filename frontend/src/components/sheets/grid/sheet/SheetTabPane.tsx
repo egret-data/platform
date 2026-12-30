@@ -309,8 +309,8 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ask, canUndo, canRedo, undo, redo, idle, settled, recordDocStep, readOnly, onOps]);
   useEffect(() => {
-    onCoeditNotice?.(ops.notice ?? null);
-  }, [ops.notice, onCoeditNotice]);
+    onCoeditNotice?.(ops.coedit === true ? (ops.notice ?? null) : null);
+  }, [ops.coedit, ops.notice, onCoeditNotice]);
   useEffect(() => () => onCoeditNotice?.(null), [onCoeditNotice]);
   useEffect(() => () => onOps?.(null), [onOps]);
   const cellsState = cellsStateOf(ops);

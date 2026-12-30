@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::coedit::steps::{BandAction, RuleAction, Step};
 use crate::dto::{CellOp, CellSource, SheetObject, TabBanding, TabCondFormats};
-use crate::sheet::cond::{Banding, CondRule};
+use crate::sheet::cond::{Banding, CondRule, CondTarget};
 use crate::sheet::cond_rules::{self, Issue, Moved, Place};
 use crate::sheet::content::Grid;
 use crate::sheet::merges;
@@ -169,7 +169,12 @@ fn edit_rules(
     object: Option<&str>,
     applied: &mut Applied,
 ) -> Result<CellOp, OpFailure> {
-    let record = |applied: &mut Applied, id: &str, action: RuleAction, at: usize, len: usize| {
+    let record = |applied: &mut Applied,
+                  id: &str,
+                  action: RuleAction,
+                  at: usize,
+                  len: usize,
+                  ranges: Vec<crate::dto::CellRange>| {
         applied.cur.tail.push(Step::Rule {
             tab: key.to_string(),
             object: object.map(str::to_string),
@@ -177,7 +182,12 @@ fn edit_rules(
             action,
             at: at as u32,
             len: len as u32,
+            ranges,
         });
+    };
+    let ranges_of = |rule: &CondRule| match &rule.target {
+        CondTarget::Cells { ranges } => ranges.clone(),
+        CondTarget::Columns { .. } => Vec::new(),
     };
     let find = |rules: &[CondRule], id: &str| {
         let at = rules.iter().position(|r| r.id == id);
@@ -208,9 +218,18 @@ fn edit_rules(
             if at > rules.len() {
                 return Err(past(rules.len()));
             }
-            rules.insert(at, cond_rules::stored_rule(rule));
+            let stored = cond_rules::stored_rule(rule);
+            let ranges = ranges_of(&stored);
+            rules.insert(at, stored);
             counts(rules)?;
-            record(applied, &rule.id, RuleAction::Inserted, at, rules.len());
+            record(
+                applied,
+                &rule.id,
+                RuleAction::Inserted,
+                at,
+                rules.len(),
+                ranges,
+            );
             Ok(CellOp::CondDelete {
                 tab,
                 object: object.clone(),
@@ -221,10 +240,18 @@ fn edit_rules(
             let at = find(rules, &rule.id)?;
             cond_rules::check_rule(rule, place).map_err(|e| input(index, "rule", e))?;
             let new = cond_rules::stored_rule(rule);
+            let ranges = ranges_of(&new);
             let old = std::mem::replace(&mut rules[at], new.clone());
             counts(rules)?;
             if old != new {
-                record(applied, &rule.id, RuleAction::Updated, at, rules.len());
+                record(
+                    applied,
+                    &rule.id,
+                    RuleAction::Updated,
+                    at,
+                    rules.len(),
+                    ranges,
+                );
             }
             Ok(CellOp::CondUpdate {
                 tab,
@@ -235,7 +262,8 @@ fn edit_rules(
         CellOp::CondDelete { object, id, .. } => {
             let at = find(rules, id)?;
             let removed = rules.remove(at);
-            record(applied, id, RuleAction::Deleted, at, rules.len());
+            let ranges = ranges_of(&removed);
+            record(applied, id, RuleAction::Deleted, at, rules.len(), ranges);
             Ok(CellOp::CondInsert {
                 tab,
                 object: object.clone(),
@@ -249,9 +277,17 @@ fn edit_rules(
                 return Err(past(rules.len()));
             }
             let rule = rules.remove(at);
+            let ranges = ranges_of(&rule);
             rules.insert(*to as usize, rule);
             if *to as usize != at {
-                record(applied, id, RuleAction::Moved, *to as usize, rules.len());
+                record(
+                    applied,
+                    id,
+                    RuleAction::Moved,
+                    *to as usize,
+                    rules.len(),
+                    ranges,
+                );
             }
             Ok(CellOp::CondMove {
                 tab,
