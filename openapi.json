@@ -44501,6 +44501,125 @@
         ]
       }
     },
+    "/api/ws/{workspace}/dbt/change-requests": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "List the pull requests of the workspace",
+        "description": "All dbt projects of the workspace, newest first. `q` takes `is:open`, `is:closed` (includes merged), `is:merged`, `is:draft`, `author:`, `review:required|approved|changes-requested`, `project:`, `head:` and words; `#50` finds that pull request. `open` and `closed` count the search without its `is:` terms. Needs `dbt:cr:read`; `issues` is `null` without `dbt:plan:read`.",
+        "operationId": "list_pull_requests",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Search text",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` of the page before",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 100, default 25",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPullRequestPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`plan_search_invalid` (`details.term`), `invalid_cursor` or `invalid_input`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`plan_search_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/ws/{workspace}/dbt/designs": {
       "get": {
         "tags": [
@@ -50626,6 +50745,144 @@
           },
           {
             "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/branches": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "List branches of the repository",
+        "description": "At most 100 branch names from the git host, the default branch first. `q` is a prefix, matched as written; without it at most 300 branches are read. Needs `dbt:cr:read` and `dbt:cr:create`. 60 requests a minute per person.",
+        "operationId": "list_branches",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Start of the branch name",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtBranchList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, dbt:cr:read or dbt:cr:create, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`git_host_not_connected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`git_host_unauthorized`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`git_host_error` or `git_host_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
             "session_cookie_host": []
           }
         ]
@@ -101084,6 +101341,26 @@
           "rejected"
         ]
       },
+      "DbtBranchList": {
+        "type": "object",
+        "description": "Branch names of a project's repository.",
+        "required": [
+          "items",
+          "truncated"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "At most 100, the default branch first."
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        }
+      },
       "DbtBreaking": {
         "type": "string",
         "description": "`unknown` when the manifest cannot tell (a model without declared columns).",
@@ -111928,6 +112205,124 @@
             "type": "string"
           }
         }
+      },
+      "DbtPullRequest": {
+        "type": "object",
+        "description": "One pull request in the list of the workspace.",
+        "required": [
+          "project",
+          "number",
+          "title",
+          "state",
+          "author",
+          "created_at",
+          "merged_at",
+          "closed_at",
+          "review",
+          "issues",
+          "ci"
+        ],
+        "properties": {
+          "project": {
+            "$ref": "#/components/schemas/DbtPlanningProjectRef"
+          },
+          "number": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "title": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DbtPlanningPullState"
+          },
+          "author": {
+            "$ref": "#/components/schemas/DbtCrAuthor"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "merged_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "closed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "review": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPullRequestReview",
+                "description": "`null` when no review is asked for: merged, closed, draft, or a policy that needs none."
+              }
+            ]
+          },
+          "issues": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/DbtPlanningIssueRef"
+            },
+            "description": "The linked issues; `null` without `dbt:plan:read`."
+          },
+          "ci": {
+            "$ref": "#/components/schemas/DbtCiState"
+          }
+        }
+      },
+      "DbtPullRequestPage": {
+        "type": "object",
+        "description": "A page of the pull request list. `open` and `closed` count the whole search without `is:`.",
+        "required": [
+          "items",
+          "next_cursor",
+          "open",
+          "closed"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPullRequest"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "open": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "closed": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "DbtPullRequestReview": {
+        "type": "string",
+        "description": "Where the review of a pull request stands, by the rules of the merge gate.",
+        "enum": [
+          "required",
+          "approved",
+          "changes_requested"
+        ]
       },
       "DbtPutEnvAccessRequest": {
         "type": "object",
