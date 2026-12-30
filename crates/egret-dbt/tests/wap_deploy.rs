@@ -5475,6 +5475,28 @@ async fn a_collision_does_not_report_a_table_that_exists_as_missing() {
 }
 
 #[tokio::test]
+async fn a_published_name_is_not_missing_when_its_release_schema_cannot_be_listed() {
+    let c = setup().await;
+    let (env, _rel, dep) = c.deployment(false).await;
+    sqlx::query("UPDATE dbt.environments SET wap = wap || $2 WHERE id = $1")
+        .bind(env)
+        .bind(json!({"adopting": {"tables": [{"name": "orders", "schema": "mart__r1"}]}}))
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let mut t = EngineTables::default();
+    t.views.insert("orders".into(), "theirs".into());
+    let state = Arc::new(Mutex::new(t));
+    let mut f = fake(&state);
+    f.unlisted = Some("mart__r1");
+    c.drive_with(dep, &f).await;
+    let d = c.dep(dep).await;
+    assert_eq!(d["status"], "failed", "{d}");
+    let timeline = d["timeline"].to_string();
+    assert!(!timeline.contains("still missing"), "{timeline}");
+}
+
+#[tokio::test]
 async fn restoring_a_published_name_never_replaces_an_existing_view() {
     let c = setup().await;
     let (env, _rel, dep) = c.deployment(false).await;
