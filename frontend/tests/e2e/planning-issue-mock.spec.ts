@@ -697,9 +697,9 @@ test.describe("Issue page on the canned planning API", () => {
     await page.getByRole("button", { name: "Comment", exact: true }).click();
     await expect(page.getByRole("alert")).toContainText("The comment is too long.");
     await expect(page.getByRole("textbox", { name: "Comment", exact: true })).toHaveValue("Keep this draft");
-    expect(await page.evaluate(() => sessionStorage.getItem("egret-plan-draft:acme:3:comment"))).toBe(
-      "Keep this draft",
-    );
+    const key = await page.evaluate(() => Object.keys(sessionStorage).find((k) => k.endsWith(":acme:3:comment")) ?? null);
+    expect(key).toContain(PERSON.lan.id);
+    expect(await page.evaluate((k) => (k ? sessionStorage.getItem(k) : null), key)).toBe("Keep this draft");
 
     await page.reload();
     await expect(page.getByRole("heading", { level: 1 })).toContainText("Book refunds");
