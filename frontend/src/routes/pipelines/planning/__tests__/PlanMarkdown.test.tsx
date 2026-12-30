@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
-import { PlanMarkdown } from "../PlanMarkdown";
+import { MarkdownErrorBoundary, PlanMarkdown } from "../PlanMarkdown";
 
 function renderMarkdown(text: string, ws = "acme") {
   return render(
@@ -89,5 +89,69 @@ describe("PlanMarkdown", () => {
   it("wraps a very long word", () => {
     const { container } = renderMarkdown("word".repeat(200));
     expect(container.firstElementChild?.className).toContain("break-words");
+  });
+
+  const nested = (marker: string, count: number) => marker.repeat(count) + "a";
+  const table = (rows: number, cols: number) =>
+    ["| h | h |", "|---|---|", ...Array.from({ length: rows }, () => `|${"a|".repeat(cols - 1)}a|`)].join("\n");
+
+  it("a deeply nested list or quote, or a small wide table, shows as plain text with one sentence", () => {
+    const cases: [string, string][] = [
+      [nested("- ", 2000), "depth"],
+      [nested(">", 2000), "depth"],
+      [nested("- ", 15000), "depth"],
+      [table(1000, 200), "cells"],
+      [table(300, 2000), "cells"],
+    ];
+    for (const [text, kind] of cases) {
+      const { container, unmount } = renderMarkdown(text);
+      expect(container.querySelector("ul, ol, blockquote, table, a, li")).toBeNull();
+      const pre = container.querySelector("pre");
+      expect(pre).not.toBeNull();
+      expect(pre!.textContent).toBe(text);
+      const sentences = container.textContent!.replace(text, "").trim();
+      expect(sentences.endsWith("plain text.")).toBe(true);
+      expect(sentences).toContain(kind === "depth" ? "nested too deeply" : "too many table cells");
+      unmount();
+    }
+  });
+
+  it("a render error falls back to plain text in a pre", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const Boom = (): never => {
+      throw new Error("render blew up");
+    };
+    const { container } = render(
+      <MemoryRouter>
+        <MarkdownErrorBoundary text={"fallback text"}>
+          <Boom />
+        </MarkdownErrorBoundary>
+      </MemoryRouter>,
+    );
+    expect(container.querySelector("pre")?.textContent).toBe("fallback text");
+    expect(container.textContent).toContain("shown as plain text.");
+    spy.mockRestore();
+  });
+
+  it("EG-9 inside a link stays text inside one link, and in a loose list or quote is linked once", () => {
+    const { container } = renderMarkdown(
+      "[see EG-3](https://x.example)\n\n- item\n\n  EG-4 in a loose list\n\n> EG-5 in a quote",
+    );
+    const outer = screen.getByRole("link", { name: "see EG-3" });
+    expect(outer).toHaveAttribute("href", "https://x.example/");
+    expect(outer.querySelector("a")).toBeNull();
+    expect(screen.queryByRole("link", { name: "EG-3" })).toBeNull();
+    expect(screen.getAllByRole("link", { name: "EG-4" })).toHaveLength(1);
+    expect(screen.getAllByRole("link", { name: "EG-5" })).toHaveLength(1);
+    expect(container.querySelectorAll("a a")).toHaveLength(0);
+  });
+
+  it("renders 60,000 characters of ordinary Markdown without the plain-text fallback", () => {
+    const text = `${"A paragraph with EG-9 and a [link](https://x.example). ".repeat(1200)}\n\n**bold**`;
+    expect(text.length).toBeGreaterThan(59_000);
+    const { container } = renderMarkdown(text);
+    expect(container.querySelector("pre")).toBeNull();
+    expect(container.querySelector("strong")?.textContent).toBe("bold");
+    expect(container.querySelectorAll("a").length).toBe(2400);
   });
 });

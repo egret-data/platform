@@ -311,6 +311,17 @@ describe("Issue page head", () => {
 });
 
 describe("Description box", () => {
+  it("a hostile description shows as plain text with one sentence and Edit still opens the editor", async () => {
+    const user = userEvent.setup();
+    const hostile = "- ".repeat(2000) + "a";
+    resetServer({ description: hostile });
+    renderPage();
+    expect(await screen.findByText(/nested too deeply/)).toBeInTheDocument();
+    expect(document.querySelector('[data-name="Description"] pre')?.textContent).toBe(hostile);
+    await user.click(screen.getByRole("button", { name: "Edit description" }));
+    expect(screen.getByLabelText("Description")).toHaveValue(hostile);
+  });
+
   it("shows Markdown with EG-9 linked and #9 as text; failed save keeps the text; cancel leaves it", async () => {
     const user = userEvent.setup();
     renderPage();
