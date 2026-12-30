@@ -127,6 +127,35 @@ async fn read_by_a_view(sql: &dyn WapSql, t: &WapTarget, schema: &str) -> Result
 }
 
 const STILL_READ: &str = "kept: a view still reads it";
+const STILL_UNPUBLISHED: &str = "kept: base tables have no published name";
+
+/// Base tables of `schema` whose name is neither a view nor a table in the published schema:
+/// dropping the release schema would lose their only copy.
+async fn unpublished_base_tables(
+    sql: &dyn WapSql,
+    t: &WapTarget,
+    schema: &str,
+    published_schema: &str,
+) -> Result<Vec<String>, String> {
+    let base = sql.base_tables_in(t, schema).await?;
+    if base.is_empty() {
+        return Ok(Vec::new());
+    }
+    let relations: std::collections::BTreeSet<String> = sql
+        .tables_in(t, published_schema)
+        .await?
+        .into_iter()
+        .map(|r| r.to_ascii_lowercase())
+        .collect();
+    let mut missing: Vec<String> = base
+        .into_iter()
+        .filter(|b| !relations.contains(&b.to_ascii_lowercase()))
+        .map(|b| b.to_ascii_lowercase())
+        .collect();
+    missing.sort();
+    missing.dedup();
+    Ok(missing)
+}
 
 pub async fn collect(
     pool: &PgPool,
@@ -135,12 +164,13 @@ pub async fn collect(
     audit: Option<&egret_audit::AuditSink>,
     env: &GcEnv,
 ) -> Result<GcOutcome, sqlx::Error> {
-    let wap: serde_json::Value =
-        sqlx::query_scalar("SELECT wap FROM dbt.environments WHERE id = $1 AND project_id = $2")
-            .bind(env.environment)
-            .bind(env.project)
-            .fetch_one(pool)
-            .await?;
+    let (wap, published_schema): (serde_json::Value, String) = sqlx::query_as(
+        "SELECT wap, target_schema FROM dbt.environments WHERE id = $1 AND project_id = $2",
+    )
+    .bind(env.environment)
+    .bind(env.project)
+    .fetch_one(pool)
+    .await?;
     if wap.get("gc_enabled").and_then(serde_json::Value::as_bool) == Some(false) {
         return Ok(GcOutcome::default());
     }
@@ -157,6 +187,22 @@ pub async fn collect(
     };
     let mut out = GcOutcome::default();
     for (release, schema) in rows {
+        match unpublished_base_tables(sql, &target, &schema, &published_schema).await {
+            Ok(v) if v.is_empty() => {}
+            Ok(v) => {
+                let names = v.join(", ");
+                tracing::warn!(schema, tables = %names, "{STILL_UNPUBLISHED}");
+                out.failed
+                    .push((schema, format!("{STILL_UNPUBLISHED}: {names}")));
+                continue;
+            }
+            Err(e) => {
+                let why = format!("kept: the base tables could not be read: {e}");
+                tracing::warn!(schema, error = %e, "{why}");
+                out.failed.push((schema, why));
+                continue;
+            }
+        }
         match read_by_a_view(sql, &target, &schema).await {
             Ok(false) => {}
             Ok(true) => {
