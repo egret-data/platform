@@ -268,7 +268,7 @@ where
             Bind::At(v) => q.bind(v),
         };
     }
-    Ok(q.fetch_all(conn).await.map_err(sql_error)?)
+    q.fetch_all(conn).await.map_err(sql_error)
 }
 
 fn db_error(e: sqlx::Error) -> StoreError {
