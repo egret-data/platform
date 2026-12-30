@@ -16,9 +16,9 @@ REAL = {
     "peak_bytes": "15032385536",
     "cap_bytes": "15032385536",
     "swap_bytes": "0",
-    "drop_mib": "11640",
+    "drop_mib": "10445",
     "node_ready": "1",
-    "allocated_mib": "12544",
+    "allocated_mib": "12288",
 }
 
 
