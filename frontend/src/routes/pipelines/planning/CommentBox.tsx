@@ -1,5 +1,6 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronDown, CircleDot } from "lucide-react";
+import { useMe } from "@/api/hooks";
 import type {
   DbtPlanningCloseReason,
   DbtPlanningIssueDetail,
@@ -17,7 +18,7 @@ import {
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
-import { clearDraft, draftKey, readDraft, writeDraft } from "./DescriptionBox";
+import { clearPlanDraft, planDraftKey, readPlanDraft, writePlanDraft } from "./planDrafts";
 import { planErrorMessage } from "./planUi";
 
 const CLOSE_REASONS: { value: DbtPlanningCloseReason; label: string; hint: string }[] = [
@@ -36,25 +37,32 @@ export function CommentBox({
   patch: (data: DbtPlanningUpdateIssue) => Promise<DbtPlanningIssueDetail | undefined>;
 }) {
   const create = usePlanningCreateComment(ws);
-  const key = draftKey(ws, issue.number, "comment");
-  const [text, setText] = useState(() => readDraft(key)?.text ?? "");
+  const me = useMe();
+  const key = me.data?.user_id ? planDraftKey(me.data.user_id, ws, issue.number, "comment") : null;
+  const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const composing = useRef(false);
   const busy = useRef(false);
 
+  useEffect(() => {
+    if (!key) return;
+    const stored = readPlanDraft(key);
+    if (stored?.text) setText((current) => (current === "" ? stored.text : current));
+  }, [key]);
+
   useUnsavedChangesWarning(text.trim().length > 0);
 
   const change = (value: string) => {
     setText(value);
-    writeDraft(key, value, "");
+    if (key) writePlanDraft(key, value, "", null);
   };
 
   const sendOnly = async (): Promise<boolean> => {
     const clean = text.trim();
     if (!clean) return true;
     await create.mutateAsync({ workspace: ws, n: issue.number, data: { body_md: clean } });
-    clearDraft(key);
+    if (key) clearPlanDraft(key);
     setText("");
     return true;
   };

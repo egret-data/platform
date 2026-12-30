@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { announceSignOut } from "@/components/sheets/collab/signOutSync";
 import { ApiError } from "@/api/client";
 import type {
   DbtPlanningBoard,
@@ -1072,7 +1073,7 @@ describe("Comments", () => {
     expect(within(posted).getByRole("link", { name: "EG-9" })).toBeInTheDocument();
     expect(within(posted).queryByRole("link", { name: "bad" })).not.toBeInTheDocument();
     expect(commentArea()).toHaveValue("");
-    expect(sessionStorage.getItem("egret-plan-draft:acme:3:comment")).toBeNull();
+    expect(Object.keys(sessionStorage).some((k) => k.endsWith(":acme:3:comment"))).toBe(false);
   });
 
   it("a failed send keeps the text and the draft, and shows the server's message", async () => {
@@ -1092,7 +1093,9 @@ describe("Comments", () => {
     await user.click(screen.getByRole("button", { name: "Comment" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("The comment is too long.");
     expect(commentArea()).toHaveValue("Keep this comment");
-    expect(sessionStorage.getItem("egret-plan-draft:acme:3:comment")).toBe("Keep this comment");
+    const commentKey = Object.keys(sessionStorage).find((k) => k.endsWith(":acme:3:comment"));
+    expect(commentKey).toBeDefined();
+    expect(sessionStorage.getItem(commentKey!)).toBe("Keep this comment");
   });
 
   it("keeps a draft per workspace and issue, restores it on return and warns on reload", async () => {
@@ -1100,20 +1103,67 @@ describe("Comments", () => {
     const first = renderPage();
     await screen.findByRole("heading", { level: 1 });
     await user.type(commentArea(), "Unsaved comment");
-    expect(sessionStorage.getItem("egret-plan-draft:acme:3:comment")).toBe("Unsaved comment");
+    const commentKey = Object.keys(sessionStorage).find((k) => k.endsWith(":acme:3:comment"));
+    expect(commentKey).toContain(PERSON.lan.id);
+    expect(sessionStorage.getItem(commentKey!)).toBe("Unsaved comment");
     const beforeunload = new Event("beforeunload", { cancelable: true });
     fireEvent(window, beforeunload);
     expect(beforeunload.defaultPrevented).toBe(true);
     first.unmount();
 
     renderPage();
-    expect(await screen.findByLabelText("Comment")).toHaveValue("Unsaved comment");
+    await waitFor(() => expect(screen.getByLabelText("Comment")).toHaveValue("Unsaved comment"));
 
     // Another issue keeps its own empty box.
     resetServer({ number: 4, key: "EG-4", title: "Load exchange rates every day", parent: null, children: [] });
     cleanup();
     renderPage("/pipelines/acme/issues/EG-4");
     expect(await screen.findByLabelText("Comment")).toHaveValue("");
+  });
+
+  it("keeps drafts under the signed-in user, clears them on sign-out, and another person in the tab starts empty", async () => {
+    const user = userEvent.setup();
+    const first = renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.type(commentArea(), "Lan's draft");
+    const drafts = () => Object.keys(sessionStorage).filter((k) => k.startsWith("egret-plan-draft:"));
+    expect(drafts()).toHaveLength(1);
+    expect(drafts()[0]).toContain(PERSON.lan.id);
+    expect(drafts()[0]).toContain("acme");
+    expect(drafts()[0]).toContain(":comment");
+    first.unmount();
+
+    announceSignOut();
+    expect(drafts()).toHaveLength(0);
+
+    h.reply = (method, path, body) => {
+      if (method === "GET" && path === "/auth/me") {
+        return { user_id: PERSON.minh.id, email: "minh@example.com", platform_roles: [], permissions: [] };
+      }
+      return defaults(method, path, body);
+    };
+    renderPage();
+    expect(await screen.findByLabelText("Comment")).toHaveValue("");
+    expect(drafts()).toHaveLength(0);
+  });
+
+  it("drops a person's draft when the identity changes without a sign-out", async () => {
+    const user = userEvent.setup();
+    const first = renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.type(commentArea(), "Still typing as Lan");
+    expect(sessionStorage.length).toBeGreaterThan(0);
+    first.unmount();
+
+    h.reply = (method, path, body) => {
+      if (method === "GET" && path === "/auth/me") {
+        return { user_id: PERSON.minh.id, email: "minh@example.com", platform_roles: [], permissions: [] };
+      }
+      return defaults(method, path, body);
+    };
+    renderPage();
+    expect(await screen.findByLabelText("Comment")).toHaveValue("");
+    expect(Object.keys(sessionStorage).filter((k) => k.startsWith("egret-plan-draft:"))).toHaveLength(0);
   });
 
   it("Ctrl+Enter sends, Enter alone does not, and an IME composition does not send", async () => {

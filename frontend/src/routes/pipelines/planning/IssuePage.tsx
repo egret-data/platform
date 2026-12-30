@@ -1,7 +1,8 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { MoreHorizontal } from "lucide-react";
+import { useMe } from "@/api/hooks";
 import { ApiError } from "@/api/client";
 import { planningKeys, usePlanningDeleteIssue, usePlanningIssue, useUpdatePlanningIssue } from "@/api/planning";
 import type { DbtPlanningIssueDetail, DbtPlanningUpdateIssue } from "@/api/generated/model";
@@ -32,7 +33,8 @@ import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { CommentBox } from "./CommentBox";
-import { DescriptionBox, TextConflict, clearDraft, draftKey, readDraft, writeDraft, type DraftRecord } from "./DescriptionBox";
+import { DescriptionBox, TextConflict } from "./DescriptionBox";
+import { clearPlanDraft, planDraftKey, readPlanDraft, writePlanDraft, type PlanDraft } from "./planDrafts";
 import { IssueSide } from "./IssueSide";
 import { IssueStateBadge, PullRequestIcon, StateIcon, SubIssueProgress } from "./IssueBadges";
 import { NewIssueDialog } from "./NewIssueDialog";
@@ -71,18 +73,25 @@ function IssueHeader({
   onDelete: () => void;
 }) {
   const qc = useQueryClient();
-  const key = draftKey(ws, issue.number, "title");
+  const me = useMe();
+  const key = me.data?.user_id ? planDraftKey(me.data.user_id, ws, issue.number, "title") : null;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(issue.title);
   const [baseVersion, setBaseVersion] = useState(issue.text_version);
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<StaleCurrent | null>(null);
   const [saving, setSaving] = useState(false);
-  const [storedDraft, setStoredDraft] = useState<DraftRecord | null>(() => {
-    const stored = readDraft(key);
-    return stored !== null && stored.text !== issue.title ? stored : null;
-  });
+  const [storedDraft, setStoredDraft] = useState<PlanDraft | null>(null);
   const composing = useRef(false);
+
+  useEffect(() => {
+    if (!key) {
+      setStoredDraft(null);
+      return;
+    }
+    const stored = readPlanDraft(key);
+    setStoredDraft(stored !== null && stored.text !== issue.title ? stored : null);
+  }, [key, issue.title]);
 
   useUnsavedChangesWarning(editing && draft.trim() !== issue.title);
 
@@ -112,12 +121,12 @@ function IssueHeader({
 
   const change = (value: string) => {
     setDraft(value);
-    writeDraft(key, value, issue.title, baseVersion);
+    if (key) writePlanDraft(key, value, issue.title, baseVersion);
     setStoredDraft(value !== issue.title ? { text: value, version: baseVersion } : null);
   };
 
   const cancel = () => {
-    clearDraft(key);
+    if (key) clearPlanDraft(key);
     setStoredDraft(null);
     setEditing(false);
     setConflict(null);
@@ -136,7 +145,7 @@ function IssueHeader({
     setError(null);
     try {
       await patch({ title: clean, text_version: version });
-      clearDraft(key);
+      if (key) clearPlanDraft(key);
       setStoredDraft(null);
       setEditing(false);
       setConflict(null);
@@ -163,7 +172,7 @@ function IssueHeader({
         text_version: conflict.version,
       },
     });
-    clearDraft(key);
+    if (key) clearPlanDraft(key);
     setStoredDraft(null);
     setEditing(false);
     setConflict(null);
@@ -176,8 +185,8 @@ function IssueHeader({
     setBaseVersion(conflict.version);
     setConflict(null);
     setError(null);
-    if (draft.trim() !== issue.title) {
-      writeDraft(key, draft, issue.title, conflict.version);
+    if (draft.trim() !== issue.title && key) {
+      writePlanDraft(key, draft, issue.title, conflict.version);
       setStoredDraft({ text: draft, version: conflict.version });
     }
   };
@@ -327,7 +336,7 @@ function IssueHeader({
             size="sm"
             variant="ghost"
             onClick={() => {
-              clearDraft(key);
+              if (key) clearPlanDraft(key);
               setStoredDraft(null);
             }}
           >

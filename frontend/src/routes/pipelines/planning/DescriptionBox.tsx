@@ -1,6 +1,7 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Pencil } from "lucide-react";
+import { useMe } from "@/api/hooks";
 import type { DbtPlanningIssueDetail, DbtPlanningUpdateIssue } from "@/api/generated/model";
 import { planningKeys } from "@/api/planning";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -12,54 +13,8 @@ import { timeAgo } from "@/lib/relativeTime";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 import { PersonAvatar } from "./IssueBadges";
 import { PlanMarkdown } from "./PlanMarkdown";
+import { clearPlanDraft, planDraftKey, readPlanDraft, writePlanDraft, type PlanDraft } from "./planDrafts";
 import { personName, planErrorMessage, staleCurrent, type StaleCurrent } from "./planUi";
-
-const DRAFT_PREFIX = "egret-plan-draft";
-
-export interface DraftRecord {
-  text: string;
-  version: number | null;
-}
-
-export function draftKey(ws: string, n: number, field: "title" | "description" | "comment"): string {
-  return `${DRAFT_PREFIX}:${ws}:${n}:${field}`;
-}
-
-export function readDraft(key: string): DraftRecord | null {
-  try {
-    const raw = window.sessionStorage.getItem(key);
-    if (raw === null) return null;
-    try {
-      const parsed = JSON.parse(raw) as { text?: unknown; version?: unknown } | null;
-      if (parsed && typeof parsed === "object" && typeof parsed.text === "string") {
-        return { text: parsed.text, version: typeof parsed.version === "number" ? parsed.version : null };
-      }
-    } catch {
-      /* a plain-text draft from before versions were kept */
-    }
-    return { text: raw, version: null };
-  } catch {
-    return null;
-  }
-}
-
-export function writeDraft(key: string, value: string, saved: string, version: number | null = null): void {
-  try {
-    if (value === saved) window.sessionStorage.removeItem(key);
-    else if (version === null) window.sessionStorage.setItem(key, value);
-    else window.sessionStorage.setItem(key, JSON.stringify({ text: value, version }));
-  } catch {
-    /* storage refused (private mode, quota): the draft still stays in memory */
-  }
-}
-
-export function clearDraft(key: string): void {
-  try {
-    window.sessionStorage.removeItem(key);
-  } catch {
-    /* ignore */
-  }
-}
 
 /** The 409 conflict UI: both texts side by side, visible and copyable, nothing overwritten silently. */
 export function TextConflict({
@@ -123,18 +78,25 @@ export function DescriptionBox({
   patch: (data: DbtPlanningUpdateIssue) => Promise<unknown>;
 }) {
   const qc = useQueryClient();
-  const key = draftKey(ws, issue.number, "description");
+  const me = useMe();
+  const key = me.data?.user_id ? planDraftKey(me.data.user_id, ws, issue.number, "description") : null;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(issue.description);
   const [baseVersion, setBaseVersion] = useState(issue.text_version);
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<StaleCurrent | null>(null);
   const [saving, setSaving] = useState(false);
-  const [storedDraft, setStoredDraft] = useState<DraftRecord | null>(() => {
-    const stored = readDraft(key);
-    return stored !== null && stored.text !== issue.description ? stored : null;
-  });
+  const [storedDraft, setStoredDraft] = useState<PlanDraft | null>(null);
   const composing = useRef(false);
+
+  useEffect(() => {
+    if (!key) {
+      setStoredDraft(null);
+      return;
+    }
+    const stored = readPlanDraft(key);
+    setStoredDraft(stored !== null && stored.text !== issue.description ? stored : null);
+  }, [key, issue.description]);
 
   useUnsavedChangesWarning(editing && draft !== issue.description);
 
@@ -164,12 +126,12 @@ export function DescriptionBox({
 
   const change = (value: string) => {
     setDraft(value);
-    writeDraft(key, value, issue.description, baseVersion);
+    if (key) writePlanDraft(key, value, issue.description, baseVersion);
     setStoredDraft(value !== issue.description ? { text: value, version: baseVersion } : null);
   };
 
   const cancel = () => {
-    clearDraft(key);
+    if (key) clearPlanDraft(key);
     setStoredDraft(null);
     setEditing(false);
     setConflict(null);
@@ -178,7 +140,7 @@ export function DescriptionBox({
   };
 
   const discardStored = () => {
-    clearDraft(key);
+    if (key) clearPlanDraft(key);
     setStoredDraft(null);
   };
 
@@ -188,7 +150,7 @@ export function DescriptionBox({
     setError(null);
     try {
       await patch({ description: text, text_version: version });
-      clearDraft(key);
+      if (key) clearPlanDraft(key);
       setStoredDraft(null);
       setEditing(false);
       setConflict(null);
@@ -215,7 +177,7 @@ export function DescriptionBox({
         text_version: conflict.version,
       },
     });
-    clearDraft(key);
+    if (key) clearPlanDraft(key);
     setStoredDraft(null);
     setEditing(false);
     setConflict(null);
@@ -228,8 +190,8 @@ export function DescriptionBox({
     setBaseVersion(conflict.version);
     setConflict(null);
     setError(null);
-    if (draft !== issue.description) {
-      writeDraft(key, draft, issue.description, conflict.version);
+    if (draft !== issue.description && key) {
+      writePlanDraft(key, draft, issue.description, conflict.version);
       setStoredDraft({ text: draft, version: conflict.version });
     }
   };
