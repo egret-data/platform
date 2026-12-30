@@ -68,6 +68,14 @@ pub fn change_router() -> Router<DbtState> {
     const P: &str = "/ws/{workspace}/dbt/projects/{id}";
     Router::new()
         .route(
+            "/ws/{workspace}/dbt/change-requests",
+            get(crate::pr_list::list_pull_requests),
+        )
+        .route(
+            &format!("{P}/branches"),
+            get(crate::branch_list::list_branches),
+        )
+        .route(
             &format!("{P}/git-host"),
             get(get_git_host).put(put_git_host).delete(delete_git_host),
         )
@@ -829,6 +837,8 @@ async fn preview_change_request(
 #[derive(utoipa::OpenApi)]
 #[openapi(
     paths(
+        crate::pr_list::list_pull_requests,
+        crate::branch_list::list_branches,
         get_git_host,
         put_git_host,
         delete_git_host,
@@ -899,6 +909,10 @@ async fn preview_change_request(
         DbtCrPreviewRequest,
         DbtCrPreviewColumn,
         DbtCrPreviewDto,
+        DbtPullRequestReview,
+        DbtPullRequest,
+        DbtPullRequestPage,
+        DbtBranchList,
     ))
 )]
 pub struct ChangeApi;

@@ -35,6 +35,8 @@ pub mod tree;
 pub const ISSUE_WRITES_PER_MINUTE: u32 = 60;
 /// Comments a minute per person.
 pub const COMMENTS_PER_MINUTE: u32 = 30;
+/// Branch lists read from the git host a minute per person.
+pub const BRANCH_LISTS_PER_MINUTE: u32 = 60;
 
 const RATE_WINDOW: Duration = Duration::from_secs(60);
 /// (workspace, person) pairs remembered by a limiter; a flood of made-up ids cannot grow it.
@@ -84,6 +86,7 @@ pub struct Planning {
     pub db: Db,
     pub issue_writes: RateLimiter,
     pub comments: RateLimiter,
+    pub branch_lists: RateLimiter,
 }
 
 impl Planning {
@@ -92,6 +95,7 @@ impl Planning {
             db,
             issue_writes: RateLimiter::new(ISSUE_WRITES_PER_MINUTE),
             comments: RateLimiter::new(COMMENTS_PER_MINUTE),
+            branch_lists: RateLimiter::new(BRANCH_LISTS_PER_MINUTE),
         }
     }
 }

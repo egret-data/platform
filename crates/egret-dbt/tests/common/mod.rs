@@ -1382,6 +1382,10 @@ pub fn forge_open(repo: &str, head: &str, from_fork: bool) -> i32 {
 /// The branches of one fake repository besides `main`, and how it answers the next calls.
 #[derive(Default)]
 pub struct FakeRefs {
+    /// Branch lists asked for.
+    pub lists: usize,
+    /// The answer to a branch list.
+    pub list_fails: Option<egret_dbt::githost::GitHostError>,
     pub branches: std::collections::HashMap<String, String>,
     pub no_default: bool,
     /// `create_branch` answers this error; `true`: the branch stands on the host all the same.
@@ -1428,6 +1432,28 @@ impl egret_dbt::githost::GitHostFactory for FakeGitHosts {
 
 #[async_trait::async_trait]
 impl egret_dbt::githost::GitHost for FakeHost {
+    async fn list_branches(
+        &self,
+        repo: &str,
+        prefix: &str,
+    ) -> egret_dbt::githost::GitHostResult<(Vec<String>, bool)> {
+        refs(repo, |r| {
+            r.lists += 1;
+            if let Some(e) = r.list_fails.clone() {
+                return Err(e);
+            }
+            let mut names: Vec<String> = r.branches.keys().cloned().collect();
+            names.push("main".into());
+            names.retain(|n| n.starts_with(prefix));
+            names.sort();
+            // As the real host: 3 pages without a prefix, everything with one.
+            let more = prefix.is_empty() && names.len() > 300;
+            if more {
+                names.truncate(300);
+            }
+            Ok((names, more))
+        })
+    }
     async fn branch_sha(
         &self,
         repo: &str,

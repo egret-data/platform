@@ -199,20 +199,202 @@ fn rank(s: DbtRequirementStatus) -> u8 {
 }
 
 /// Distinct approvers who count: on the current head, not dismissed, not the author.
-fn approvers(i: &GateInput) -> Vec<&DbtUserRef> {
+fn approvers(reviews: &[ReviewFact], author: Option<Uuid>) -> Vec<&DbtUserRef> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    for r in &i.reviews {
+    for r in reviews {
         if !r.counted || r.verdict != "approve" {
             continue;
         }
         let Some(u) = &r.reviewer else { continue };
-        if Some(u.id) == i.cr.author_user || !seen.insert(u.id) {
+        if Some(u.id) == author || !seen.insert(u.id) {
             continue;
         }
         out.push(u);
     }
     out
+}
+
+/// What the review rules of a pull request are decided from: the part of [`GateInput`] that the
+/// pull request list can also load for many pull requests at once.
+pub(crate) struct ReviewInputs<'a> {
+    pub(crate) policy: &'a DbtProjectPolicyDoc,
+    /// The change class is not `minor`.
+    pub(crate) raised: bool,
+    /// The class is `unknown` and nobody raised it.
+    pub(crate) unclassified: bool,
+    pub(crate) reviews: &'a [ReviewFact],
+    pub(crate) author_user: Option<Uuid>,
+    pub(crate) files: Option<&'a [String]>,
+    pub(crate) owners: &'a [Vec<Uuid>],
+    pub(crate) project_owner_users: &'a [Uuid],
+    pub(crate) owner_labels: &'a std::collections::BTreeMap<String, OwnerLabel>,
+}
+
+/// The requirements that reviews settle: `approvals`, `no_changes_requested`, `owners:*`.
+pub(crate) fn review_requirements(i: &ReviewInputs) -> Vec<DbtGateRequirement> {
+    use DbtRequirementStatus::*;
+    let p = i.policy;
+    let mut rs: Vec<DbtGateRequirement> = Vec::new();
+
+    // approvals
+    let need = if i.raised {
+        p.review
+            .model_extending
+            .required_approvals
+            .max(p.review.required_approvals)
+    } else {
+        p.review.required_approvals
+    };
+    let have_users = approvers(i.reviews, i.author_user);
+    let have = i32::try_from(have_users.len()).unwrap_or(i32::MAX);
+    let mut r = req(
+        "approvals",
+        "Approvals",
+        if have >= need { Met } else { Unmet },
+        if i.unclassified {
+            // `unknown` is treated as model-extending (the safe side); say so.
+            format!(
+                "{have} of {need} approvals. The change is not classified yet (the plan is not \
+                 ready), so the rule for model-extending changes applies."
+            )
+        } else {
+            format!("{have} of {need} approvals.")
+        },
+    );
+    r.evidence.have = Some(have);
+    r.evidence.need = Some(need);
+    r.evidence.from = have_users.iter().map(|u| (*u).clone()).collect();
+    if have < need {
+        r.fix = fix(
+            "Ask a teammate who did not write the change to review it.",
+            action(DbtGateActionKind::RequestReview, "Request review", None),
+        );
+    }
+    rs.push(r);
+
+    // no_changes_requested
+    let blockers: Vec<&DbtUserRef> = i
+        .reviews
+        .iter()
+        .filter(|r| r.counted && r.verdict == "changes_requested")
+        .filter_map(|r| r.reviewer.as_ref())
+        .collect();
+    let mut r = req(
+        "no_changes_requested",
+        "No open change requests",
+        Met,
+        "Nobody asked for changes.",
+    );
+    if !blockers.is_empty() {
+        r.status = Unmet;
+        r.summary = "A reviewer asked for changes.".into();
+        r.evidence.from = blockers.iter().map(|u| (*u).clone()).collect();
+        r.fix = fix(
+            "Address the comments, then ask the reviewer to approve or dismiss.",
+            action(DbtGateActionKind::RequestReview, "Request review", None),
+        );
+    }
+    rs.push(r);
+
+    // owners (path rules)
+    let approver_ids: BTreeSet<Uuid> = have_users.iter().map(|u| u.id).collect();
+    for (n, rule) in p.owners.iter().enumerate() {
+        let label = rule.paths.first().cloned().unwrap_or_default();
+        let id = format!("owners:{label}");
+        let title = format!("Owners of {label}");
+        let Some(files) = i.files else {
+            rs.push(req(
+                &id,
+                &title,
+                Pending,
+                "The changed files are not loaded yet.",
+            ));
+            continue;
+        };
+        let hit = files.iter().any(|f| any_match(&rule.paths, f));
+        if !hit {
+            rs.push(req(
+                &id,
+                &title,
+                Skipped,
+                "No file under these paths changed.",
+            ));
+            continue;
+        }
+        let users = i.owners.get(n).cloned().unwrap_or_default();
+        let got = i32::try_from(users.iter().filter(|u| approver_ids.contains(u)).count())
+            .unwrap_or(i32::MAX);
+        let mut r = req(
+            &id,
+            &title,
+            if got >= rule.approvals { Met } else { Unmet },
+            format!("{got} of {} owner approvals.", rule.approvals),
+        );
+        r.evidence.have = Some(got);
+        r.evidence.need = Some(rule.approvals);
+        if got < rule.approvals {
+            r.waiting_on = rule
+                .owners
+                .iter()
+                .map(|o| owner_ref(o, i.owner_labels))
+                .collect();
+            r.fix = fix(
+                "An owner of these paths needs to approve.",
+                action(DbtGateActionKind::RequestReview, "Request review", None),
+            );
+        }
+        rs.push(r);
+    }
+
+    // project owners: protected paths, or a raised class when the policy asks
+    let touches_protected = i
+        .files
+        .is_some_and(|fs| fs.iter().any(|f| is_protected(&p.protected_paths, f)));
+    let class_needs = i.raised
+        && p.review
+            .model_extending
+            .require
+            .iter()
+            .any(|x| x == "project_owner");
+    if touches_protected || class_needs {
+        let got = i32::from(
+            i.project_owner_users
+                .iter()
+                .any(|u| approver_ids.contains(u)),
+        );
+        let mut r = req(
+            "owners:project_owners",
+            "Project owners",
+            if got >= 1 { Met } else { Unmet },
+            if got >= 1 {
+                "A project owner approved.".to_string()
+            } else if p.project_owners.is_empty() {
+                "The policy needs a project owner but names none.".to_string()
+            } else {
+                "A project owner needs to approve.".to_string()
+            },
+        );
+        r.evidence.have = Some(got);
+        r.evidence.need = Some(1);
+        if got < 1 {
+            r.waiting_on = p
+                .project_owners
+                .iter()
+                .map(|o| owner_ref(o, i.owner_labels))
+                .collect();
+        }
+        rs.push(r);
+    } else if i.files.is_none() {
+        rs.push(req(
+            "owners:project_owners",
+            "Project owners",
+            Pending,
+            "The changed files are not loaded yet.",
+        ));
+    }
+
+    rs
 }
 
 pub fn evaluate_merge_gate(i: &GateInput) -> DbtMergeGate {
@@ -341,165 +523,18 @@ pub fn evaluate_merge_gate(i: &GateInput) -> DbtMergeGate {
         rs.push(r);
     }
 
-    // approvals
-    let need = if i.raised() {
-        p.review
-            .model_extending
-            .required_approvals
-            .max(p.review.required_approvals)
-    } else {
-        p.review.required_approvals
-    };
-    let have_users = approvers(i);
-    let have = i32::try_from(have_users.len()).unwrap_or(i32::MAX);
-    let mut r = req(
-        "approvals",
-        "Approvals",
-        if have >= need { Met } else { Unmet },
-        if i.classification.overridden_to.is_none()
-            && i.classification.class == DbtChangeClass::Unknown
-        {
-            // `unknown` is treated as model-extending (the safe side); say so.
-            format!(
-                "{have} of {need} approvals. The change is not classified yet (the plan is not \
-                 ready), so the rule for model-extending changes applies."
-            )
-        } else {
-            format!("{have} of {need} approvals.")
-        },
-    );
-    r.evidence.have = Some(have);
-    r.evidence.need = Some(need);
-    r.evidence.from = have_users.iter().map(|u| (*u).clone()).collect();
-    if have < need {
-        r.fix = fix(
-            "Ask a teammate who did not write the change to review it.",
-            action(DbtGateActionKind::RequestReview, "Request review", None),
-        );
-    }
-    rs.push(r);
-
-    // no_changes_requested
-    let blockers: Vec<&DbtUserRef> = i
-        .reviews
-        .iter()
-        .filter(|r| r.counted && r.verdict == "changes_requested")
-        .filter_map(|r| r.reviewer.as_ref())
-        .collect();
-    let mut r = req(
-        "no_changes_requested",
-        "No open change requests",
-        Met,
-        "Nobody asked for changes.",
-    );
-    if !blockers.is_empty() {
-        r.status = Unmet;
-        r.summary = "A reviewer asked for changes.".into();
-        r.evidence.from = blockers.iter().map(|u| (*u).clone()).collect();
-        r.fix = fix(
-            "Address the comments, then ask the reviewer to approve or dismiss.",
-            action(DbtGateActionKind::RequestReview, "Request review", None),
-        );
-    }
-    rs.push(r);
-
-    // owners (path rules)
-    let approver_ids: BTreeSet<Uuid> = have_users.iter().map(|u| u.id).collect();
-    for (n, rule) in p.owners.iter().enumerate() {
-        let label = rule.paths.first().cloned().unwrap_or_default();
-        let id = format!("owners:{label}");
-        let title = format!("Owners of {label}");
-        let Some(files) = &i.files else {
-            rs.push(req(
-                &id,
-                &title,
-                Pending,
-                "The changed files are not loaded yet.",
-            ));
-            continue;
-        };
-        let hit = files.iter().any(|f| any_match(&rule.paths, f));
-        if !hit {
-            rs.push(req(
-                &id,
-                &title,
-                Skipped,
-                "No file under these paths changed.",
-            ));
-            continue;
-        }
-        let users = i.owners.get(n).cloned().unwrap_or_default();
-        let got = i32::try_from(users.iter().filter(|u| approver_ids.contains(u)).count())
-            .unwrap_or(i32::MAX);
-        let mut r = req(
-            &id,
-            &title,
-            if got >= rule.approvals { Met } else { Unmet },
-            format!("{got} of {} owner approvals.", rule.approvals),
-        );
-        r.evidence.have = Some(got);
-        r.evidence.need = Some(rule.approvals);
-        if got < rule.approvals {
-            r.waiting_on = rule
-                .owners
-                .iter()
-                .map(|o| owner_ref(o, &i.owner_labels))
-                .collect();
-            r.fix = fix(
-                "An owner of these paths needs to approve.",
-                action(DbtGateActionKind::RequestReview, "Request review", None),
-            );
-        }
-        rs.push(r);
-    }
-
-    // project owners: protected paths, or a raised class when the policy asks
-    let touches_protected = i
-        .files
-        .as_ref()
-        .is_some_and(|fs| fs.iter().any(|f| is_protected(&p.protected_paths, f)));
-    let class_needs = i.raised()
-        && p.review
-            .model_extending
-            .require
-            .iter()
-            .any(|x| x == "project_owner");
-    if touches_protected || class_needs {
-        let got = i32::from(
-            i.project_owner_users
-                .iter()
-                .any(|u| approver_ids.contains(u)),
-        );
-        let mut r = req(
-            "owners:project_owners",
-            "Project owners",
-            if got >= 1 { Met } else { Unmet },
-            if got >= 1 {
-                "A project owner approved.".to_string()
-            } else if p.project_owners.is_empty() {
-                "The policy needs a project owner but names none.".to_string()
-            } else {
-                "A project owner needs to approve.".to_string()
-            },
-        );
-        r.evidence.have = Some(got);
-        r.evidence.need = Some(1);
-        if got < 1 {
-            r.waiting_on = p
-                .project_owners
-                .iter()
-                .map(|o| owner_ref(o, &i.owner_labels))
-                .collect();
-        }
-        rs.push(r);
-    } else if i.files.is_none() {
-        rs.push(req(
-            "owners:project_owners",
-            "Project owners",
-            Pending,
-            "The changed files are not loaded yet.",
-        ));
-    }
+    rs.extend(review_requirements(&ReviewInputs {
+        policy: p,
+        raised: i.raised(),
+        unclassified: i.classification.overridden_to.is_none()
+            && i.classification.class == DbtChangeClass::Unknown,
+        reviews: &i.reviews,
+        author_user: i.cr.author_user,
+        files: i.files.as_deref(),
+        owners: &i.owners,
+        project_owner_users: &i.project_owner_users,
+        owner_labels: &i.owner_labels,
+    }));
 
     // design record
     if p.design_gate.enabled {

@@ -5,6 +5,7 @@
 //! egret view of one pull request on the project's git host; its `number` is the host's PR number.
 //! See `drafts/p4.2-api-contract.md` (sections 1 to 3).
 
+use crate::planning::{DbtPlanningIssueRef, DbtPlanningProjectRef, DbtPlanningPullState};
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
@@ -528,4 +529,53 @@ pub struct DbtCrPreviewDto {
     pub truncated: bool,
     pub schema: String,
     pub ci_run_id: Uuid,
+}
+
+/// Where the review of a pull request stands, by the rules of the merge gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtPullRequestReview {
+    Required,
+    Approved,
+    ChangesRequested,
+}
+
+/// One pull request in the list of the workspace.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPullRequest {
+    pub project: DbtPlanningProjectRef,
+    pub number: i32,
+    pub title: String,
+    pub state: DbtPlanningPullState,
+    pub author: DbtCrAuthor,
+    pub created_at: DateTime<Utc>,
+    #[schema(required = true)]
+    pub merged_at: Option<DateTime<Utc>>,
+    #[schema(required = true)]
+    pub closed_at: Option<DateTime<Utc>>,
+    /// `null` when no review is asked for: merged, closed, draft, or a policy that needs none.
+    #[schema(required = true)]
+    pub review: Option<DbtPullRequestReview>,
+    /// The linked issues; `null` without `dbt:plan:read`.
+    #[schema(required = true)]
+    pub issues: Option<Vec<DbtPlanningIssueRef>>,
+    pub ci: DbtCiState,
+}
+
+/// A page of the pull request list. `open` and `closed` count the whole search without `is:`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPullRequestPage {
+    pub items: Vec<DbtPullRequest>,
+    #[schema(required = true)]
+    pub next_cursor: Option<String>,
+    pub open: i32,
+    pub closed: i32,
+}
+
+/// Branch names of a project's repository.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtBranchList {
+    /// At most 100, the default branch first.
+    pub items: Vec<String>,
+    pub truncated: bool,
 }
