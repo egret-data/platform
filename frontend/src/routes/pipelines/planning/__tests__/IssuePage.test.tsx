@@ -1724,6 +1724,13 @@ describe("Create a branch", () => {
     await waitFor(() => expect(within(development()).getByRole("button", { name: `Copy git command for ${NAME}` })).toHaveFocus());
   });
 
+  it("shows no branch without dbt:cr:read, whatever the answer carries", async () => {
+    h.perms = new Set(ALL_PERMS.filter((p) => p !== "dbt:cr:read"));
+    await open({ branches: [branch("3-hidden")], viewer: writer() });
+    expect(within(development()).queryByText("3-hidden")).not.toBeInTheDocument();
+    expect(within(development()).queryByRole("button", { name: /Copy git command/ })).not.toBeInTheDocument();
+  });
+
   it("asks for the project only when there are several", async () => {
     serve(created);
     await open({ viewer: writer([CORE, OPS]) });
