@@ -1,6 +1,4 @@
 //! Milestone routes of the planning API (spec 9.1 operations 16 to 19).
-//! T1b stubs: permissions are checked before the path, query or body is read, then 501 until
-//! T2c lands the handlers.
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, RawQuery, State};
@@ -8,15 +6,18 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 use egret_core::http::ErrorBody;
-use egret_core::WorkspacePath;
+use egret_core::{WorkspaceContext, WorkspacePath};
 use egret_dbt_api::*;
 use egret_workspace::context::WsContext;
+use uuid::Uuid;
 
-use crate::error::DbtResult;
+use crate::error::{DbtApiError, DbtResult};
+use crate::planning::errors::StoreError;
+use crate::planning::milestones::{self, MilestonePatch, NewMilestone};
 use crate::planning::{need_read, need_write};
 use crate::routes::DbtState;
 
-use super::{body, milestone_state, not_yet, uuid};
+use super::{body, milestone_state, uuid};
 
 pub(crate) fn router() -> Router<DbtState> {
     Router::new()
@@ -28,6 +29,21 @@ pub(crate) fn router() -> Router<DbtState> {
             "/ws/{workspace}/dbt/plan/milestones/{milestone}",
             axum::routing::patch(update_milestone).delete(delete_milestone),
         )
+}
+
+fn internal(e: sqlx::Error) -> DbtApiError {
+    StoreError::Db(e).into()
+}
+
+fn audit(st: &DbtState, ctx: &WorkspaceContext, action: &str, id: Uuid, detail: serde_json::Value) {
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        action,
+        "dbt_plan_milestone",
+        Some(id.to_string()),
+        detail,
+    ));
 }
 
 #[utoipa::path(
@@ -54,8 +70,14 @@ pub(crate) async fn list_milestones(
     raw: RawQuery,
 ) -> DbtResult<Json<DbtPlanningMilestoneList>> {
     need_read(&st, &ctx).await?;
-    let _state = milestone_state(raw.0)?;
-    not_yet()
+    let state = milestone_state(raw.0)?;
+    let (items, open, closed) =
+        milestones::list(&st.planning.db, ctx.workspace_id.0, state).await?;
+    Ok(Json(DbtPlanningMilestoneList {
+        items,
+        open,
+        closed,
+    }))
 }
 
 #[utoipa::path(
@@ -82,8 +104,30 @@ pub(crate) async fn create_milestone(
     raw_body: Result<Json<DbtPlanningCreateMilestone>, JsonRejection>,
 ) -> DbtResult<(StatusCode, Json<DbtPlanningMilestone>)> {
     need_write(&st, &ctx).await?;
-    let _req = body(raw_body)?;
-    not_yet()
+    let req = body(raw_body)?;
+    let ws = ctx.workspace_id.0;
+    let by = ctx.principal.user_id.0;
+    let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
+    let milestone = milestones::create(
+        &mut tx,
+        ws,
+        by,
+        NewMilestone {
+            title: req.title,
+            description: req.description.unwrap_or_default(),
+            due_date: req.due_date,
+        },
+    )
+    .await?;
+    tx.commit().await.map_err(internal)?;
+    audit(
+        &st,
+        &ctx,
+        "dbt_plan_milestone:create",
+        milestone.r#ref.id,
+        serde_json::json!({"fields": ["title", "description", "due_date"]}),
+    );
+    Ok((StatusCode::CREATED, Json(milestone)))
 }
 
 #[utoipa::path(
@@ -115,9 +159,34 @@ pub(crate) async fn update_milestone(
     raw_body: Result<Json<DbtPlanningUpdateMilestone>, JsonRejection>,
 ) -> DbtResult<Json<DbtPlanningMilestone>> {
     need_write(&st, &ctx).await?;
-    let _id = uuid(&milestone, "milestone id")?;
-    let _req = body(raw_body)?;
-    not_yet()
+    let id = uuid(&milestone, "milestone id")?;
+    let req = body(raw_body)?;
+    let ws = ctx.workspace_id.0;
+    let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
+    let changed = milestones::update(
+        &mut tx,
+        ws,
+        id,
+        MilestonePatch {
+            title: req.title,
+            description: req.description,
+            due_date: req.due_date,
+            closed: req.closed,
+        },
+    )
+    .await?;
+    tx.commit().await.map_err(internal)?;
+    if !changed.is_empty() {
+        audit(
+            &st,
+            &ctx,
+            "dbt_plan_milestone:update",
+            id,
+            serde_json::json!({"fields": changed}),
+        );
+    }
+    let milestone = milestones::get(&st.planning.db, ws, id).await?;
+    Ok(Json(milestone))
 }
 
 #[utoipa::path(
@@ -145,6 +214,18 @@ pub(crate) async fn delete_milestone(
     Path((_ws, milestone)): Path<(String, String)>,
 ) -> DbtResult<StatusCode> {
     need_write(&st, &ctx).await?;
-    let _id = uuid(&milestone, "milestone id")?;
-    not_yet()
+    let id = uuid(&milestone, "milestone id")?;
+    let ws = ctx.workspace_id.0;
+    let by = ctx.principal.user_id.0;
+    let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
+    milestones::delete(&mut tx, ws, by, id).await?;
+    tx.commit().await.map_err(internal)?;
+    audit(
+        &st,
+        &ctx,
+        "dbt_plan_milestone:delete",
+        id,
+        serde_json::json!({}),
+    );
+    Ok(StatusCode::NO_CONTENT)
 }

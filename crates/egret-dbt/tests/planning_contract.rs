@@ -459,6 +459,10 @@ fn is_live(method: &str, rest: &str) -> bool {
         || (method == "POST" && rest == "/plan/issues/1/comments")
         || (rest.starts_with("/plan/comments/") && matches!(method, "PATCH" | "DELETE"))
         || (method == "GET" && rest == "/plan/people")
+        || (rest == "/plan/labels" && matches!(method, "GET" | "POST"))
+        || (rest.starts_with("/plan/labels/") && matches!(method, "PATCH" | "DELETE"))
+        || (rest == "/plan/milestones" && matches!(method, "GET" | "POST"))
+        || (rest.starts_with("/plan/milestones/") && matches!(method, "PATCH" | "DELETE"))
 }
 
 #[tokio::test]

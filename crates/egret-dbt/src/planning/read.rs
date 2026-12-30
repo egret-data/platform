@@ -11,14 +11,16 @@ use egret_metastore::Db;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::error::DbtResult;
+use crate::error::{DbtApiError, DbtResult};
 use crate::planning::errors::StoreError;
 use crate::planning::people;
 use crate::planning::store::{close_reason_of, issue_type_of, status_of};
 use crate::routes::DbtState;
 use crate::{DBT_CR_READ, DBT_ENVIRONMENT_READ, DBT_MANAGE, DBT_PLAN_WRITE};
 
-/// What a reader may do and see; `cr` hides the pull request side, `env` the delivery stage.
+/// What a reader may do and see; `cr` hides the pull request side, `env` the delivery stage,
+/// `github` says whether any dbt project of the workspace has a GitHub connection (needed to
+/// create a branch or link a pull request).
 #[derive(Debug, Clone, Copy)]
 pub struct Reader {
     pub user: Uuid,
@@ -26,6 +28,7 @@ pub struct Reader {
     pub write: bool,
     pub cr: bool,
     pub env: bool,
+    pub github: bool,
 }
 
 impl Reader {
@@ -42,12 +45,23 @@ impl Reader {
         let env = egret_core::authz::require(&*st.pdp, ctx, DBT_ENVIRONMENT_READ)
             .await
             .is_ok();
+        let github: bool = sqlx::query_scalar(
+            "SELECT EXISTS ( \
+               SELECT 1 FROM dbt.git_hosts h \
+               JOIN dbt.projects p ON p.id = h.project_id \
+               WHERE p.workspace_id = $1 AND h.kind = 'github')",
+        )
+        .bind(ctx.workspace_id.0)
+        .fetch_one(&st.planning.db.pool)
+        .await
+        .map_err(|e| DbtApiError::from(StoreError::Db(e)))?;
         Ok(Self {
             user: ctx.principal.user_id.0,
             manages,
             write,
             cr,
             env,
+            github,
         })
     }
 }
@@ -457,7 +471,7 @@ fn detail_from_row(
         viewer: DbtPlanningViewer {
             can_edit: who.write,
             can_delete,
-            can_link: who.write && who.cr,
+            can_link: who.write && who.cr && who.github,
             can_create_branch: false,
         },
     }
