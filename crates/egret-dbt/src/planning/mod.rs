@@ -23,6 +23,7 @@ pub mod people;
 pub mod read;
 pub mod rules;
 pub mod store;
+pub mod text;
 pub mod tree;
 
 /// Writes an issue (create, update or delete) a minute per person.
