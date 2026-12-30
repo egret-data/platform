@@ -207,7 +207,7 @@ AIRFLOW__COSMOS__ENABLE_TELEMETRY=False
 | Check | Pass |
 |---|---|
 | `cap_is_set` | `docker inspect` shows `Memory` = `MemorySwap` = 14 GB |
-| `hog_dies_inside_node` | A pod without a limit allocates 20 GB. It is OOM-killed; host `MemAvailable` never falls by more than 15 GB; the node recovers or can be recreated |
+| `hog_dies_inside_node` | A pod without a limit allocates 20 GB and the node's cgroup kills it at the cap (the kubelet cannot report `OOMKilled`, only a non-zero exit). Pass when: the container exited non-zero; the node's `memory.events` `oom_kill` counter rose during the test, read fresh before and after; `memory.peak` ≤ the cap; `swap.current` 0; host `MemAvailable` fell by at most 15 GB; the node is Ready after; and the hog allocated at least 10 GiB, so a pod that dies at once for another reason does not pass |
 | `overcommit_stays_pending` | 40 pods requesting 512 MiB: those over the allocatable amount are Pending |
 | `policy_is_enforced` | With a deny rule, a pod cannot reach another pod; without it, it can |
 | `forty_pods_start` | 40 pods that only sleep (64 MiB) all run; no `too many open files` |
