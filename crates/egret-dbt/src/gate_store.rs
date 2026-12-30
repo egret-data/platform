@@ -240,18 +240,20 @@ impl ChangeRepo {
         Ok(())
     }
 
-    /// Claims the merge of an open change request at `head`. Exactly one caller wins; an attempt
-    /// that stayed `merging` for more than 5 minutes (a crashed request) can be claimed again.
-    pub async fn claim_merge(&self, cr: Uuid, head: &str, attempt: Uuid) -> Result<bool> {
+    /// Claims the merge of an open change request at `head` for `by`. Exactly one caller
+    /// wins; an attempt that stayed `merging` for more than 5 minutes (a crashed request) can
+    /// be claimed again. Records who is merging for the planning hook while the attempt is open.
+    pub async fn claim_merge(&self, cr: Uuid, head: &str, attempt: Uuid, by: Uuid) -> Result<bool> {
         let r = sqlx::query(
             "UPDATE dbt.change_requests SET merge_state = 'merging', merge_attempt_id = $3, \
-               updated_at = now() \
+               merged_by = $4, updated_at = now() \
              WHERE id = $1 AND status = 'open' AND head_sha = $2 \
                AND (merge_state <> 'merging' OR updated_at < now() - interval '5 minutes')",
         )
         .bind(cr)
         .bind(head)
         .bind(attempt)
+        .bind(by)
         .execute(&self.db.pool)
         .await
         .map_err(internal)?;

@@ -832,7 +832,11 @@ async fn merge_inner(
         override_reason = Some(reason.to_string());
     }
     let attempt = Uuid::new_v4();
-    if !st.changes.claim_merge(cr.id, &cr.head_sha, attempt).await? {
+    if !st
+        .changes
+        .claim_merge(cr.id, &cr.head_sha, attempt, me)
+        .await?
+    {
         // Someone else is merging, or the head moved since the check above.
         let now = cr_of(st, ws, id, n).await?;
         return Err(ApiError::Domain(if now.status != "open" {

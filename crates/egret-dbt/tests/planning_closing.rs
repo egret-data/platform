@@ -639,17 +639,20 @@ async fn merge_button_and_webhook_together() {
         "{hr:?}"
     );
 
-    // One closed event; the person's name is kept when the merge route's write came first,
-    // and nobody else is ever named as the one who closed it.
+    // One closed event, under the merger's name even when the webhook's write came first.
     let evs = closed_events(&c, i).await;
     assert_eq!(evs.len(), 1, "{evs:?}");
     let row = c.issue_row(i).await;
     assert_eq!(row.status, "done");
-    assert_eq!(evs[0].0, row.closed_by);
-    assert!(
-        row.closed_by.is_none() || row.closed_by == Some(merger.id),
-        "only the merger may be named: {:?}",
-        row.closed_by
+    assert_eq!(
+        evs[0].0,
+        Some(merger.id),
+        "the merge event names the merger"
+    );
+    assert_eq!(
+        row.closed_by,
+        Some(merger.id),
+        "only the merger is named when the webhook wins the race"
     );
 }
 
@@ -840,4 +843,58 @@ async fn two_first_sights_at_once_close_the_issue() {
     assert_eq!(closed_events(&c, i).await.len(), 1);
     assert_eq!(c.links().await, vec![(i, n, "description".into())]);
     assert!(!c.pending(n).await, "the pending mark is cleared");
+}
+
+#[tokio::test]
+async fn webhook_closing_during_an_open_merge_attempt_names_the_merger() {
+    let c = ctx().await;
+    let merger = c.fx.member("ws_editor").await;
+    let i = c.issue(&c.writer, "one").await;
+    let n = c.open_pr("f", Some("Closes EG-1"), DEFAULT_BRANCH, false);
+    assert_eq!(c.opened("d1", n).await.0, StatusCode::OK);
+    c.merge_on_host(n);
+    // An Egret merge attempt for this head recorded the merger (as claim_merge does).
+    sqlx::query(
+        "UPDATE dbt.change_requests SET merge_state = 'merging', \
+           merge_attempt_id = gen_random_uuid(), merged_by = $3 \
+         WHERE project_id = $1 AND number = $2",
+    )
+    .bind(c.pid)
+    .bind(n)
+    .bind(merger.id)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    // The webhook's write comes first; it uses the open attempt's merger.
+    assert_eq!(c.merged_delivery("d2", n).await.0, StatusCode::OK);
+    let row = c.issue_row(i).await;
+    assert_eq!(row.status, "done");
+    assert_eq!(
+        row.closed_by,
+        Some(merger.id),
+        "the open attempt names them"
+    );
+    let evs = closed_events(&c, i).await;
+    assert_eq!(evs.len(), 1);
+    assert_eq!(evs[0].0, Some(merger.id));
+
+    // A merge made on GitHub has no attempt open, and is never named after anybody.
+    let i2 = c.issue(&c.writer, "two").await;
+    let n2 = c.open_pr("f2", Some("Closes EG-2"), DEFAULT_BRANCH, false);
+    assert_eq!(c.opened("d3", n2).await.0, StatusCode::OK);
+    c.merge_on_host(n2);
+    sqlx::query(
+        "UPDATE dbt.change_requests SET merge_state = 'failed', merged_by = $3 \
+         WHERE project_id = $1 AND number = $2",
+    )
+    .bind(c.pid)
+    .bind(n2)
+    .bind(merger.id)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(c.merged_delivery("d4", n2).await.0, StatusCode::OK);
+    let row2 = c.issue_row(i2).await;
+    assert_eq!(row2.status, "done");
+    assert_eq!(row2.closed_by, None, "a closed attempt names nobody");
 }
