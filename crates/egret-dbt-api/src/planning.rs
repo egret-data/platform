@@ -141,6 +141,8 @@ pub struct DbtPlanningPerson {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct DbtPlanningLabel {
     pub id: Uuid,
+    /// Trimmed, 1 to 50 characters, no control or bidirectional override characters. A label
+    /// name refuses `,` and `"` because they would break the search terms (`label:"a,b"`).
     pub name: String,
     pub color: DbtPlanningLabelColor,
 }
@@ -170,6 +172,8 @@ pub struct DbtPlanningSubIssueCounts {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct DbtPlanningMilestoneRef {
     pub id: Uuid,
+    /// Trimmed, 1 to 100 characters, no control or bidirectional override characters. A
+    /// milestone title refuses `,` and `"` because they would break the search terms.
     pub title: String,
     #[schema(required = true)]
     pub due_date: Option<NaiveDate>,
@@ -357,7 +361,9 @@ pub struct DbtPlanningEventBranch {
 /// when the event does not name it. A deleted label or milestone is `null`, so the screen can
 /// say "a deleted label"; `from` and `to` are the values the event changed (a title, a status,
 /// a version number, a key such as `EG-1`). Pull request fields live on the entry's
-/// `pull_request`, not here.
+/// `pull_request`, not here, except `by_pull_request`: it is always written and is true only
+/// on a `closed` event that a merge caused. Without `dbt:cr:read` `pull_request` is `null`,
+/// and `by_pull_request` still tells a close by a merge from one by hand.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct DbtPlanningEventData {
     #[schema(required = true)]
@@ -378,6 +384,9 @@ pub struct DbtPlanningEventData {
     pub reason: Option<DbtPlanningCloseReason>,
     #[schema(required = true)]
     pub branch: Option<DbtPlanningEventBranch>,
+    /// `true` only on a `closed` event that a merge caused; always written, also for a reader
+    /// without `dbt:cr:read` (whose `pull_request` is `null`).
+    pub by_pull_request: bool,
 }
 
 /// One entry of an issue's timeline: a comment or an event. For a reader without `dbt:cr:read`
@@ -502,6 +511,8 @@ pub struct DbtPlanningUpdateBoard {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DbtPlanningCreateLabel {
+    /// 1 to 50 characters after trimming; no control or bidirectional override characters;
+    /// `,` and `"` are refused (they would break the search terms).
     pub name: String,
     pub color: Option<DbtPlanningLabelColor>,
 }
@@ -509,6 +520,8 @@ pub struct DbtPlanningCreateLabel {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DbtPlanningUpdateLabel {
+    /// 1 to 50 characters after trimming; no control or bidirectional override characters;
+    /// `,` and `"` are refused (they would break the search terms).
     pub name: Option<String>,
     pub color: Option<DbtPlanningLabelColor>,
 }
@@ -516,6 +529,8 @@ pub struct DbtPlanningUpdateLabel {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DbtPlanningCreateMilestone {
+    /// 1 to 100 characters after trimming; no control or bidirectional override characters;
+    /// `,` and `"` are refused (they would break the search terms).
     pub title: String,
     pub description: Option<String>,
     pub due_date: Option<NaiveDate>,
@@ -525,6 +540,8 @@ pub struct DbtPlanningCreateMilestone {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DbtPlanningUpdateMilestone {
+    /// 1 to 100 characters after trimming; no control or bidirectional override characters;
+    /// `,` and `"` are refused (they would break the search terms).
     pub title: Option<String>,
     pub description: Option<String>,
     #[serde(default, deserialize_with = "present")]

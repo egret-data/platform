@@ -1144,6 +1144,7 @@ fn plan_timeline_fixture_is_valid() {
         "issue",
         "reason",
         "branch",
+        "by_pull_request",
     ]);
 
     let mut events: Vec<Ev> = Vec::new();
@@ -1242,14 +1243,24 @@ fn plan_timeline_fixture_is_valid() {
                     Ev::Reopened => {
                         let v = serde_json::to_value(data).unwrap();
                         assert!(
-                            v.as_object().unwrap().values().all(Value::is_null),
-                            "reopened has no data fields"
+                            v.as_object()
+                                .unwrap()
+                                .iter()
+                                .all(|(k, val)| k == "by_pull_request"
+                                    && val == &Value::Bool(false)
+                                    || k != "by_pull_request" && val.is_null()),
+                            "reopened has no data fields but by_pull_request: false"
                         );
                     }
                     Ev::PullRequestLinked | Ev::PullRequestUnlinked => {
                         let v = serde_json::to_value(data).unwrap();
                         assert!(
-                            v.as_object().unwrap().values().all(Value::is_null),
+                            v.as_object()
+                                .unwrap()
+                                .iter()
+                                .all(|(k, val)| k == "by_pull_request"
+                                    && val == &Value::Bool(false)
+                                    || k != "by_pull_request" && val.is_null()),
                             "{ev:?} names its pull request in pull_request, not data"
                         );
                     }
@@ -1316,6 +1327,18 @@ fn plan_timeline_fixture_is_valid() {
     assert_eq!(pull.project.name, "shop");
     assert_eq!(pull.number, 50);
     assert_eq!(pull.state, DbtPlanningPullState::Merged);
+
+    // `by_pull_request` is written on every event and is true only on the close a merge caused.
+    for entry in &entries {
+        if let Some(data) = &entry.data {
+            assert_eq!(
+                data.by_pull_request,
+                entry.event == Some(Ev::Closed),
+                "{:?}: by_pull_request is true only on closed by a merge",
+                entry.event
+            );
+        }
+    }
 
     // `issue_linked` and `issue_unlinked` belong to the pull request timeline, not this one.
     for name in ["issue_linked", "issue_unlinked"] {

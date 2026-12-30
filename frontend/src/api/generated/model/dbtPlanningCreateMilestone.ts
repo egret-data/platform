@@ -7,6 +7,10 @@
  */
 
 export interface DbtPlanningCreateMilestone {
+  /**
+     * 1 to 100 characters after trimming; no control or bidirectional override characters;
+     * `,` and `"` are refused (they would break the search terms).
+     */
   title: string;
   /** @nullable */
   description?: string | null;

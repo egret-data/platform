@@ -8,6 +8,10 @@
 
 export interface DbtPlanningMilestoneRef {
   id: string;
+  /**
+     * Trimmed, 1 to 100 characters, no control or bidirectional override characters. A
+     * milestone title refuses `,` and `"` because they would break the search terms.
+     */
   title: string;
   /** @nullable */
   due_date: string | null;
