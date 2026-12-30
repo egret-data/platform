@@ -1,3 +1,4 @@
+import { invalidatePullRequests } from "@/api/pullRequests";
 import { useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -160,6 +161,7 @@ export default function ChangeRequestPage() {
       await Promise.all([
         qc.invalidateQueries({ queryKey: getDbtGetChangeRequestQueryKey(ws, projectId, n) }),
         qc.invalidateQueries({ queryKey: getDbtListChangeRequestsQueryKey(ws, projectId) }),
+        invalidatePullRequests(qc, ws),
       ]);
       toast.success(done);
     } catch (e) {

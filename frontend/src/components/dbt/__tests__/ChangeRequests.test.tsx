@@ -52,51 +52,151 @@ function setup(path: string, permissions: string[] = ALL, tweak?: (s: FakeDbtSer
   );
 }
 
-describe("Changes page", () => {
-  it("lists the open requests with their CI state and takes the counts from the API", async () => {
-    setup("changes");
+describe("Pull requests page", () => {
+  const row = (n: number) => screen.getByTestId(`cr-row-${n}`);
+  const where = () => decodeURIComponent(screen.getByTestId("where").textContent!.replace(/\+/g, " "));
+
+  it("lists the open requests of the workspace with counts, review, CI and issue keys", async () => {
+    setup("changes", [...ALL, "dbt:plan:read"], (s) => {
+      Object.assign(s.changeRequests[0], { review: "approved", issues: [{ number: 9, key: "EG-9", title: "Orders" }] });
+      s.changeRequests[1].review = "required";
+    });
     expect(await screen.findByText("Add orders_daily model", undefined, LONG)).toBeTruthy();
-    expect(screen.getByText("Rename customer_id to account_id")).toBeTruthy();
     expect(screen.queryByText("Drop unused staging models")).toBeNull();
-    expect(within(screen.getByTestId("cr-row-11")).getByText("CI failed")).toBeTruthy();
-    await waitFor(() => expect(screen.getByTestId("changes-count-open").textContent).toBe("2"));
-    expect(screen.getByTestId("changes-count-merged").textContent).toBe("1");
-    expect(screen.getByTestId("changes-count-closed").textContent).toBe("1");
+    expect(within(row(12)).getByText(/Approved/)).toBeTruthy();
+    expect(within(row(12)).getByRole("link", { name: "EG-9" })).toBeTruthy();
+    expect(within(row(11)).getByText(/Review required/)).toBeTruthy();
+    expect(within(row(11)).getByRole("img", { name: "CI failed" })).toBeTruthy();
+    expect(within(row(11)).queryByText(/shop/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Open 2" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Closed 2" })).toBeTruthy();
+    expect(where()).toContain("q=is:open");
+    expect(server.calls.some((c) => /\/projects\/[^/]+\/change-requests$/.test(c.path))).toBe(false);
   });
 
-  it("keeps author and update time visible under the title when the columns are hidden on a narrow screen (guard: cr-meta)", async () => {
-    setup("changes");
+  it("names the project on the row only when there are several", async () => {
+    setup("changes", ALL, (s) => {
+      s.moreProjects = [{ id: "p2", name: "ops" }];
+    });
     await screen.findByText("Add orders_daily model", undefined, LONG);
-    const row = screen.getByTestId("cr-row-11");
-    expect(within(row).getByTestId("cr-meta-11").textContent).toMatch(/ · /);
-    expect(within(row).getByTestId("cr-meta-11").className).toContain("min-[900px]:hidden");
-    const headers = screen.getAllByRole("columnheader", { hidden: true });
-    for (const name of ["Author", "Updated"]) {
-      expect(headers.find((h) => h.textContent === name)?.className).toContain("hidden");
-    }
+    await waitFor(() => expect(within(row(12)).getByText(/shop/)).toBeTruthy());
   });
 
-  it("filters by status, by mine and by branch, and keeps them in the URL", async () => {
+  it("puts merged under Closed, with Merged as a filter there", async () => {
     setup("changes");
     await screen.findByText("Add orders_daily model", undefined, LONG);
-    await userEvent.click(screen.getByTestId("changes-tab-merged"));
-    expect(await screen.findByText("Drop unused staging models")).toBeTruthy();
-    expect(screen.getByTestId("where").textContent).toContain("status=merged");
-    await userEvent.click(screen.getByTestId("changes-tab-open"));
-    await screen.findByText("Add orders_daily model");
-    await userEvent.click(screen.getByRole("checkbox", { name: "Mine" }));
+    expect(screen.queryByRole("button", { name: "Merged" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Closed 2" }));
+    expect(await screen.findByText("Try incremental orders")).toBeTruthy();
+    expect(screen.getByText("Drop unused staging models")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Merged" }));
+    await waitFor(() => expect(screen.queryByText("Try incremental orders")).toBeNull());
+    expect(where()).toContain("q=is:merged");
+    await userEvent.click(screen.getByRole("button", { name: "Merged" }));
+    expect(await screen.findByText("Try incremental orders")).toBeTruthy();
+  });
+
+  it("filters my requests with Mine", async () => {
+    setup("changes");
+    await screen.findByText("Add orders_daily model", undefined, LONG);
+    await userEvent.click(screen.getByRole("button", { name: "Mine" }));
     await waitFor(() => expect(screen.queryByText("Rename customer_id to account_id")).toBeNull());
+    expect(where()).toContain("author:@me");
+  });
+
+  it.each([
+    ["changes?status=merged&mine=1", "q=is:merged author:@me"],
+    ["changes?status=closed", "q=is:closed"],
+    ["changes?branch=fix/account-id", "q=is:open head:fix/account-id"],
+    ["changes?project=p1", "q=is:open project:shop"],
+  ])("keeps the old address %s working", async (path, q) => {
+    setup(path);
+    await waitFor(() => expect(where()).toContain(q), LONG);
+  });
+
+  it("says a bad search under the box and keeps the last list", async () => {
+    setup("changes");
+    await screen.findByText("Add orders_daily model", undefined, LONG);
+    const box = screen.getByRole("textbox", { name: "Search" });
+    await userEvent.clear(box);
+    await userEvent.type(box, "review:maybe{Enter}");
+    expect((await screen.findByRole("alert")).textContent).toContain("review:maybe");
     expect(screen.getByText("Add orders_daily model")).toBeTruthy();
-    expect(server.calls.some((c) => c.path.endsWith("/change-requests") && c.query.get("mine") === "true")).toBe(true);
-    await userEvent.type(screen.getByLabelText("Branch"), "no/such");
-    await userEvent.tab();
-    expect(await screen.findByText("No pull request matches these filters")).toBeTruthy();
+  });
+
+  it("offers Clear filters when a search finds nothing", async () => {
+    setup("changes?q=is:open zzz");
+    await userEvent.click(await screen.findByRole("button", { name: "Clear filters" }, LONG));
+    expect(await screen.findByText("Add orders_daily model")).toBeTruthy();
+  });
+
+  it("focuses the search box on /", async () => {
+    setup("changes");
+    await screen.findByText("Add orders_daily model", undefined, LONG);
+    await userEvent.keyboard("/");
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Search" }));
   });
 
   it("says why when the user may not read pull requests (guard: dbt:cr:read)", async () => {
     setup("changes", ["dbt:read"]);
     expect(await screen.findByText(/dbt:cr:read/, undefined, LONG)).toBeTruthy();
     expect(screen.queryByText("Add orders_daily model")).toBeNull();
+  });
+});
+
+describe("New pull request from the list", () => {
+  async function openDialog(permissions = ALL, tweak?: (s: FakeDbtServer) => void) {
+    setup("changes", permissions, tweak);
+    await screen.findByText("Add orders_daily model", undefined, LONG);
+    await userEvent.click(screen.getByRole("button", { name: "New pull request" }));
+    return within(await screen.findByRole("dialog"));
+  }
+
+  it("picks a branch by search, fills the title from it and opens the new request", async () => {
+    const dialog = await openDialog(ALL, (s) => {
+      s.remoteBranches.add("feature/new-thing");
+      s.remoteBranches.add("fix/other");
+    });
+    expect((dialog.getByLabelText("Base branch") as HTMLInputElement).value).toBe("main");
+    await userEvent.type(await dialog.findByRole("textbox", { name: "Branch to merge" }), "feat");
+    await waitFor(() => expect(screen.queryByRole("button", { name: "fix/other" })).toBeNull());
+    await userEvent.click(await screen.findByRole("button", { name: "feature/new-thing" }));
+    expect((dialog.getByLabelText("Title") as HTMLInputElement).value).toBe("feature new thing");
+    await userEvent.click(dialog.getByRole("button", { name: "Create pull request" }));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toContain("/changes/p1/13"), LONG);
+  });
+
+  it("says in one sentence that there is no branch to merge", async () => {
+    const dialog = await openDialog();
+    expect(await dialog.findByText("shop has no branch besides main. Push one from Studio first.")).toBeTruthy();
+  });
+
+  it("says in one sentence that the right is missing", async () => {
+    const dialog = await openDialog(["dbt:read", "dbt:cr:read"]);
+    expect(dialog.getByText("You need the dbt:cr:create permission to open a pull request.")).toBeTruthy();
+    expect(dialog.queryByLabelText("Title")).toBeNull();
+  });
+
+  it("says in one sentence that there is no GitHub connection", async () => {
+    const dialog = await openDialog(ALL, (s) => {
+      s.gitHost = null;
+    });
+    expect(await dialog.findByText("Pull requests need a GitHub connection. shop has none.")).toBeTruthy();
+  });
+
+  it("with the head filled in (issue, Studio) shows no branch picker", async () => {
+    server = new FakeDbtServer({ permissions: ALL });
+    server.seedChangeRequests();
+    server.installFetch((name, value) => vi.stubGlobal(name, value));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <CreateChangeRequestDialog ws={WS} projectId={PROJECT} branch="eg-9-orders" defaultBase="main" initialDescription="Closes EG-9" open onOpenChange={() => {}} onCreated={() => {}} canPush={false} />
+      </QueryClientProvider>,
+    );
+    expect((screen.getByLabelText(/Description/) as HTMLTextAreaElement).value).toBe("Closes EG-9");
+    expect(screen.queryByRole("textbox", { name: "Branch to merge" })).toBeNull();
+    expect(server.calls.some((c) => c.path.endsWith("/branches"))).toBe(false);
   });
 });
 
