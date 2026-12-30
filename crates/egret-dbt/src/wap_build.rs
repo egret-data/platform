@@ -21,11 +21,16 @@ use crate::engine::{DbtEngineTokens, EngineDirectory};
 use crate::job_runner::{with_defer, JobExecutor, StepEnd};
 use crate::run_store::RunPlanRow;
 use crate::wap_deploy::{
-    manifest_macro_conflict, AuditOut, AuditTest, BuildOut, DeployJob, WapBuilder, WapModel,
+    manifest_macro_conflict, AuditOut, AuditTest, BeforeBuild, BuildOut, DeployJob, WapBuilder,
+    WapModel,
 };
 
 /// What `dbt` built or tested, read from `run_results.json` and `manifest.json`.
 const BUILT: [&str; 3] = ["model", "seed", "snapshot"];
+
+/// Default limit, in seconds, for the copy of history tables and for the build after it: one WAP
+/// pod's deadline covers one of each.
+pub const WAP_LIMIT_S: i64 = 6 * 60 * 60;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Built {
@@ -276,6 +281,7 @@ impl PodWapBuilder {
             pinned_sha: Some(c.sha.clone()),
             steps: vec![],
             timeout_s: self.timeout.as_secs() as i32,
+            copy_timeout_s: self.timeout.as_secs() as i32,
             generate_docs: false,
             env_git_ref: None,
             target_catalog: j.catalog.clone(),
@@ -312,12 +318,17 @@ impl PodWapBuilder {
             deadline: Instant::now() + self.timeout,
             idx: 0,
         };
-        if let Some(m) = self.manifest(j, None).await {
-            match self.exec.put_state(&pod.pod, &m).await {
-                Ok(dir) => pod.state = Some(dir),
-                Err(e) => {
-                    pod.close().await;
-                    return Err(first_line(&e));
+        // A rerun of the current release builds every model in a fresh schema: the current
+        // release's manifest as baseline would select nothing (`state:modified+`), so no
+        // baseline is staged for it.
+        if !j.full {
+            if let Some(m) = self.manifest(j, None).await {
+                match self.exec.put_state(&pod.pod, &m).await {
+                    Ok(dir) => pod.state = Some(dir),
+                    Err(e) => {
+                        pod.close().await;
+                        return Err(first_line(&e));
+                    }
                 }
             }
         }
@@ -381,6 +392,20 @@ impl Pod<'_> {
     }
 }
 
+impl Pod<'_> {
+    /// What `state:modified+` picks, from a compile with the same baseline as the build. `None`
+    /// (every model) when the compile cannot say.
+    async fn selected(&mut self) -> Result<Option<Vec<String>>, String> {
+        if !self.step("compile --select state:modified+").await? {
+            return Ok(None);
+        }
+        Ok(self
+            .artifact("run_results.json")
+            .await
+            .and_then(|r| Some(results_of(&r).ok()?.into_iter().map(|(id, _)| id).collect())))
+    }
+}
+
 fn first_line(s: &str) -> String {
     s.lines().next().unwrap_or("").chars().take(300).collect()
 }
@@ -401,7 +426,7 @@ impl WapBuilder for PodWapBuilder {
         Ok(vec![j.schema.clone()])
     }
 
-    async fn write(&self, j: &DeployJob) -> Result<BuildOut, String> {
+    async fn write(&self, j: &DeployJob, before: &dyn BeforeBuild) -> Result<BuildOut, String> {
         let release_schema = j.release_schema(&j.schema);
         let mut pod = self.open(j).await?;
         let out = async {
@@ -420,11 +445,21 @@ impl WapBuilder for PodWapBuilder {
             // Refuse before anything is written: a node outside the release schema is outside
             // the grants too.
             nodes_of(&manifest, &release_schema)?;
-            let select = if pod.state.is_some() {
+            let select = if pod.state.is_some() && !j.full {
                 " --select state:modified+"
             } else {
                 ""
             };
+            let selected = if select.is_empty() {
+                None
+            } else {
+                pod.selected().await?
+            };
+            before
+                .run(&manifest, selected.as_deref(), self.timeout)
+                .await?;
+            // The build's own time starts now: what ran before it does not count against it.
+            pod.deadline = Instant::now() + self.timeout;
             let ok = pod
                 .step(&format!("build{select} --exclude resource_type:test"))
                 .await?;
@@ -464,7 +499,7 @@ impl WapBuilder for PodWapBuilder {
         let mut pod = self.open(j).await?;
         let out = async {
             // A failing test makes dbt exit non-zero and still writes its results.
-            let select = if pod.state.is_some() {
+            let select = if pod.state.is_some() && !j.full {
                 " --select state:modified+"
             } else {
                 ""

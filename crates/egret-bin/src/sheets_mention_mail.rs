@@ -22,25 +22,28 @@
 //!   when an edit took the person out of the comment and put them back; the others are `skipped`.
 //! * A failed send is tried 3 times, then `failed`. A send that takes longer than [`SEND_LIMIT`]
 //!   is a failed one, and the workspace's other mails stay `due`, with no try counted, until the
-//!   next round: a mail server that hangs costs a round one limit, not one per mail.
+//!   next round: a mail server that hangs costs its workspace one limit, not one per mail; the
+//!   round handles workspaces side by side, so it does not hold up the others.
 //! * Every mention is handled in its own transaction holding the row `FOR UPDATE SKIP LOCKED`,
 //!   so two servers send it once. The mail is sent while the lock is held and the mark commits
 //!   after: a crash in between rolls the mark back and the next round mails it again, and so does
 //!   a server that took the mail but did not answer in time. **The failure mode is "twice", never
 //!   "not at all".**
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use egret_automation::deliver::{email::EmailError, smtp_config::SmtpConfigRepo};
 use egret_sheets::collab::mentions::{
-    self, due_mails, lock_person_thread, mailed_lately, mark_mail, prune_mentions, DueMail,
-    MailState, ReadAccess, MAIL_MAX_TRIES,
+    self, due_mails, due_workspaces, lock_person_thread, mailed_lately, mark_mail, prune_mentions,
+    DueMail, MailState, ReadAccess, MAIL_MAX_TRIES,
 };
 use egret_sheets::collab::row_threads::row_access;
 use egret_sheets::SheetsApiState;
+use futures_util::StreamExt as _;
 use sqlx::PgConnection;
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use crate::dbt_notify::{email_message, StepTransport};
 
@@ -48,6 +51,9 @@ use crate::dbt_notify::{email_message, StepTransport};
 pub const EVERY: Duration = Duration::from_secs(60);
 /// Mentions handled per round, so a long backlog does not hold a round for ever.
 const BATCH: usize = 50;
+/// How many workspaces one round handles side by side: small and fixed, like the alert runner,
+/// so a silent mail server holds up only its own workspace.
+const WORKSPACES_AT_ONCE: usize = 4;
 /// The longest one send may take, from the password lookup to the server's last answer. The mail
 /// library limits only the connect, so without this a server that goes silent, or drips bytes,
 /// holds the row lock, the person's lock and the transaction for ever.
@@ -166,21 +172,76 @@ enum Verdict {
 }
 
 impl MentionMailer {
-    /// One round: retention, then up to [`BATCH`] due mentions.
+    /// One round: retention, then up to [`BATCH`] due mentions, workspaces side by side.
     pub async fn run_once(&self) -> Round {
-        let mut round = Round::default();
-        match prune_mentions(&self.st.db).await {
-            Ok(n) => round.pruned = n,
-            Err(_) => tracing::warn!(kind = "prune_failed", "sheets mention mail"),
+        let pruned = match prune_mentions(&self.st.db).await {
+            Ok(n) => n,
+            Err(_) => {
+                tracing::warn!(kind = "prune_failed", "sheets mention mail");
+                0
+            }
+        };
+        let done = Arc::new(Mutex::new(Round {
+            pruned,
+            ..Round::default()
+        }));
+        let workspaces = {
+            let Ok(mut conn) = self.st.db.pool.acquire().await else {
+                tracing::warn!(kind = "no_connection", "sheets mention mail");
+                return done.lock().expect("round counts").clone();
+            };
+            match due_workspaces(&mut conn).await {
+                Ok(workspaces) => workspaces,
+                Err(_) => {
+                    tracing::warn!(kind = "lookup_failed", "sheets mention mail");
+                    return done.lock().expect("round counts").clone();
+                }
+            }
+        };
+        let budget = Arc::new(tokio::sync::Semaphore::new(BATCH));
+        futures_util::stream::iter(workspaces)
+            .for_each_concurrent(WORKSPACES_AT_ONCE, |workspace| {
+                let budget = Arc::clone(&budget);
+                let done = Arc::clone(&done);
+                async move {
+                    self.round_workspace(workspace, &budget, &done).await;
+                }
+            })
+            .await;
+        let round = done.lock().expect("round counts").clone();
+        if round.sent + round.skipped + round.failed + round.retry + round.deferred > 0 {
+            tracing::info!(
+                sent = round.sent,
+                skipped = round.skipped,
+                failed = round.failed,
+                retry = round.retry,
+                deferred = round.deferred,
+                "sheets mention mail"
+            );
         }
+        round
+    }
+
+    /// One workspace's due mentions, oldest first, one at a time; a silent engine leaves its
+    /// plain mentions, a silent mail server ends this workspace's part of the round.
+    async fn round_workspace(
+        &self,
+        workspace: Uuid,
+        budget: &tokio::sync::Semaphore,
+        done: &Mutex<Round>,
+    ) {
         let mut after = None;
-        let (mut no_mail, mut no_rows) = (Vec::new(), Vec::new());
-        for _ in 0..BATCH {
+        let mut no_rows = Vec::new();
+        loop {
+            if budget.available_permits() == 0 {
+                break;
+            }
             let Ok(mut tx) = self.st.db.pool.begin().await else {
                 tracing::warn!(kind = "no_connection", "sheets mention mail");
                 break;
             };
-            let Ok(mut rows) = due_mails(&mut tx, after, &no_mail, &no_rows, 1).await else {
+            let Ok(mut rows) = due_mails(&mut tx, after, &[], &no_rows, Some(workspace), 1).await
+            else {
                 tracing::warn!(kind = "lookup_failed", "sheets mention mail");
                 let _ = tx.rollback().await;
                 break;
@@ -189,10 +250,16 @@ impl MentionMailer {
                 let _ = tx.rollback().await;
                 break;
             };
+            let Ok(permit) = budget.try_acquire() else {
+                let _ = tx.rollback().await;
+                break;
+            };
+            permit.forget();
             after = Some((mail.created_at, mail.comment_id, mail.user_id));
+            let mut stalled_mail = false;
             match self.decide(&mut tx, &mail).await {
                 Verdict::Defer => {
-                    round.deferred += 1;
+                    add(done, |r| r.deferred += 1);
                     // Wait for the rollback: dropping the transaction only queues it on the
                     // connection, and the next round's `SKIP LOCKED` could miss the row still
                     // locked here, delaying its mail a full round.
@@ -209,8 +276,8 @@ impl MentionMailer {
                             "sheets mention mail"
                         );
                         match silent {
-                            Silent::MailServer => no_mail.push(mail.workspace_id),
-                            Silent::Engine => no_rows.push(mail.workspace_id),
+                            Silent::MailServer => stalled_mail = true,
+                            Silent::Engine => no_rows.push(workspace),
                         }
                     }
                     let marked = mark_mail(&mut tx, &mail, state, tries).await;
@@ -223,26 +290,18 @@ impl MentionMailer {
                         tracing::warn!(kind = "mark_failed", "sheets mention mail");
                         break;
                     }
-                    match state {
-                        MailState::Sent => round.sent += 1,
-                        MailState::Skipped => round.skipped += 1,
-                        MailState::Failed => round.failed += 1,
-                        MailState::Due => round.retry += 1,
-                    }
+                    add(done, |r| match state {
+                        MailState::Sent => r.sent += 1,
+                        MailState::Skipped => r.skipped += 1,
+                        MailState::Failed => r.failed += 1,
+                        MailState::Due => r.retry += 1,
+                    });
                 }
             }
+            if stalled_mail {
+                break;
+            }
         }
-        if round.sent + round.skipped + round.failed + round.retry + round.deferred > 0 {
-            tracing::info!(
-                sent = round.sent,
-                skipped = round.skipped,
-                failed = round.failed,
-                retry = round.retry,
-                deferred = round.deferred,
-                "sheets mention mail"
-            );
-        }
-        round
     }
 
     async fn decide(&self, tx: &mut PgConnection, mail: &DueMail) -> Verdict {
@@ -333,6 +392,11 @@ impl MentionMailer {
             Ok(Err(true)) | Err(_) => Stalled(failed, tries, Silent::MailServer),
         }
     }
+}
+
+/// Add to the round's counts.
+fn add(done: &Mutex<Round>, change: impl FnOnce(&mut Round)) {
+    change(&mut done.lock().expect("round counts"));
 }
 
 /// Runs [`MentionMailer::run_once`] every [`EVERY`] until `cancel`.

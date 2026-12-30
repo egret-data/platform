@@ -900,6 +900,25 @@ impl PipelineRunRepo {
             return Err(ApiError::Domain(DbtHttpError::EngineRuntimeRequired));
         }
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        let builds = plan
+            .steps
+            .iter()
+            .any(|st| crate::wap::pipeline_step_builds_models(Some(&st.step_type), &st.command));
+        if builds {
+            let wap_on: bool = sqlx::query_scalar(
+                "SELECT COALESCE((e.wap->>'enabled')::boolean, false) FROM dbt.environments e \
+                  WHERE e.id = $1 AND e.project_id = $2",
+            )
+            .bind(env)
+            .bind(project)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(internal)?
+            .unwrap_or(false);
+            if wap_on {
+                return Err(ApiError::Domain(DbtHttpError::WapBuildRefused));
+            }
+        }
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(format!("dbt-pipeline-run:{env}:{name}"))
             .execute(&mut *tx)

@@ -28,7 +28,7 @@ use crate::{
     DBT_DEPLOY, DBT_POLICY_MANAGE, DBT_READ, DBT_RELEASE_CREATE, DBT_RELEASE_READ, DBT_RUN_READ,
 };
 
-fn body_error(e: JsonRejection) -> DbtApiError {
+pub(crate) fn body_error(e: JsonRejection) -> DbtApiError {
     egret_core::Error::InvalidInput(format!("invalid request body: {}", e.body_text())).into()
 }
 
@@ -40,7 +40,7 @@ fn validation(msg: &'static str) -> DbtApiError {
 
 /// `deploy_api::need` for the release routes, with a 403 that says which permission is missing
 /// (`what` finishes "You need <permission> to ..."). The body keeps no `code`.
-async fn need_to(
+pub(crate) async fn need_to(
     st: &DbtState,
     ctx: &WorkspaceContext,
     perm: &'static str,
@@ -110,7 +110,11 @@ fn emit_all(st: &DbtState, ctx: &WorkspaceContext, notes: impl IntoIterator<Item
     }
 }
 
-fn emit(st: &DbtState, ctx: &WorkspaceContext, notes: impl IntoIterator<Item = AuditNote>) {
+pub(crate) fn emit(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    notes: impl IntoIterator<Item = AuditNote>,
+) {
     emit_all(st, ctx, notes);
 }
 
@@ -173,6 +177,10 @@ pub fn release_router() -> Router<DbtState> {
         .route(
             &format!("{P}/environments/{{env}}/deployments"),
             post(create_deployment),
+        )
+        .route(
+            &format!("{P}/environments/{{env}}/redeploy"),
+            post(create_redeploy),
         )
         .route(&format!("{P}/deployments"), get(list_deployments))
         .route(&format!("{P}/deployments/{{dep}}"), get(get_deployment))
@@ -451,7 +459,7 @@ async fn update_promotion_policy(
     put,
     path = "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/wap",
     summary = "Turn write-audit-publish on or off for an environment",
-    description = "With WAP on, a deployment builds into `<schema>__r<release number>` and publishes `SECURITY DEFINER` views in `<schema>`; the release schemas are denied to everyone but the environment's service account and platform admins. The first deployment after turning it on needs `confirm_adopt` (409 `wap_adoption_required`). Setting the value it already has is a no-op.",
+    description = "With WAP on, a deployment builds into `<schema>__r<release number>` and publishes `SECURITY DEFINER` views in `<schema>`; the release schemas are denied to everyone but the environment's service account and platform admins. The first deployment after turning it on needs `confirm_adopt` (409 `wap_adoption_required`). Jobs that build models are stopped while it is on (`wap_build_refused`): turning it on returns them in `wap_stopped_jobs`. While a run that builds models is running it cannot be turned on (409 `wap_build_running`). Setting the value it already has is a no-op.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -479,11 +487,23 @@ async fn set_wap(
     let ws = ctx.workspace_id.0;
     let notes = repo(&st).set_wap(ws, id, env, req.enabled).await?;
     emit(&st, &ctx, notes);
-    Ok(Json(
-        crate::deploy_store::DeployRepo::new(st.projects.db())
-            .get_environment(ws, id, env)
-            .await?,
-    ))
+    let mut dto = crate::deploy_store::DeployRepo::new(st.projects.db())
+        .get_environment(ws, id, env)
+        .await?;
+    if req.enabled {
+        // Turning safe publish on lists the enabled jobs it will stop.
+        dto.wap_stopped_jobs = crate::deploy_store::DeployRepo::new(st.projects.db())
+            .list_jobs(ws, id, Some(env))
+            .await?
+            .into_iter()
+            .filter(|j| j.enabled && crate::wap::steps_build_models(&j.steps))
+            .map(|j| DbtWapStoppedJob {
+                id: j.id,
+                name: j.name,
+            })
+            .collect();
+    }
+    Ok(Json(dto))
 }
 
 #[utoipa::path(
@@ -616,7 +636,7 @@ async fn create_deployment(
     let Json(req) = body.map_err(body_error)?;
     let ws = ctx.workspace_id.0;
     let want = match req.kind {
-        DbtDeploymentKind::Promote => Want::Request,
+        DbtDeploymentKind::Promote | DbtDeploymentKind::Redeploy => Want::Request,
         DbtDeploymentKind::Rollback => Want::Rollback,
     };
     require_env_access(&st, &ctx, id, env, want).await?;
@@ -624,6 +644,54 @@ async fn create_deployment(
     let releases = repo(&st);
     let out = releases
         .create_deployment(ws, id, env, ctx.principal.user_id.0, &req)
+        .await?;
+    emit(&st, &ctx, out.notes);
+    Ok((
+        StatusCode::CREATED,
+        Json(
+            releases
+                .get_deployment(ws, id, out.deployment, viewer(&st, &ctx).await)
+                .await?,
+        ),
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/redeploy",
+    summary = "Run the current release again through write-audit-publish",
+    description = "A `redeploy` deployment of the environment's current release: it builds every model into a fresh `<schema>__r<number>_<build>` schema, audits it and only then points the published views at it. Readers keep seeing the previous data until the audit passes. Same permission, gate, approvals and one-open-deployment rule as a promotion; the deployment says `kind: redeploy` and the release it reruns in `release_id`.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("env" = Uuid, Path, description = "Environment id"),
+    ),
+    request_body = DbtRedeployRequest,
+    responses(
+        (status = 201, description = "Created", body = DbtDeploymentDetailDto),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:deploy, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 409, description = "The environment does not use write-audit-publish (`wap_not_enabled`), has no current release (`wap_no_current_release`), needs `confirm_adopt` (`wap_adoption_required`) or already has an open deployment (`deploy_in_progress`)", body = ErrorBody),
+        (status = 404, description = "Project or environment not found", body = ErrorBody),
+        (status = 423, description = "The environment is in a freeze window (`freeze_window`)", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn create_redeploy(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, env)): Path<(String, Uuid, Uuid)>,
+    body: Result<Json<DbtRedeployRequest>, JsonRejection>,
+) -> DbtResult<(StatusCode, Json<DbtDeploymentDetailDto>)> {
+    need_to(&st, &ctx, DBT_DEPLOY, "request deployments").await?;
+    let Json(req) = body.map_err(body_error)?;
+    let ws = ctx.workspace_id.0;
+    require_env_access(&st, &ctx, id, env, Want::Request).await?;
+    settle(&st, &ctx, id).await;
+    let releases = repo(&st);
+    let out = releases
+        .create_redeploy(ws, id, env, ctx.principal.user_id.0, &req)
         .await?;
     emit(&st, &ctx, out.notes);
     Ok((
@@ -935,7 +1003,7 @@ async fn put_env_access(
 struct DeployGateQuery {
     /// The environment to deploy to.
     environment: Uuid,
-    /// `promote` (default) or `rollback`.
+    /// `promote` (default), `rollback` or `redeploy`.
     kind: Option<DbtDeployGateKind>,
     /// First daily partition of a backfill. The server counts the partitions from
     /// `backfill_from` and `backfill_to` (both included).
@@ -1010,6 +1078,7 @@ async fn get_deploy_gate(
         list_deployments,
         get_deployment,
         create_deployment,
+        create_redeploy,
         approve_deployment,
         reject_deployment,
         cancel_deployment,
@@ -1028,6 +1097,7 @@ async fn get_deploy_gate(
         DbtPromotionPolicy,
         DbtSetWapRequest,
         DbtWapState,
+        DbtWapStoppedJob,
         DbtDeploymentStatus,
         DbtDeploymentKind,
         DbtApprovalDecision,
@@ -1047,6 +1117,7 @@ async fn get_deploy_gate(
         DbtDeploymentDetailDto,
         DbtDeploymentPage,
         DbtCreateDeploymentRequest,
+        DbtRedeployRequest,
         DbtRejectDeploymentRequest,
         DbtInboxKind,
         DbtInboxItem,

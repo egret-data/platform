@@ -14,9 +14,11 @@ use egret_dbt_api::{
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-use crate::ci_guard::{wap_schema_name, CiSchemaGuard, CiSchemaRequest};
+use crate::ci_guard::{wap_build_schema_name, wap_schema_name, CiSchemaGuard, CiSchemaRequest};
 use crate::release_store::ReleaseRepo;
 use crate::wap_adopt::{adopt, create_view, ident, record_adoption, Retry, WapSql, WapTarget};
 use crate::wap_gc::{collect, GcEnv};
@@ -41,6 +43,11 @@ pub struct DeployJob {
     pub adopted: bool,
     /// A rollback republishes the views of an earlier release: no build, no audit.
     pub rollback: bool,
+    /// A rerun's build number (`deployments.wap.build`): its release schema is
+    /// `<schema>__r<number>_<build>` so it never writes into the tables readers see.
+    pub build: Option<i64>,
+    /// A rerun builds every model in that fresh schema (no `state:modified+` baseline).
+    pub full: bool,
 }
 
 /// The path of the first file in `files` (path, content) that defines its own
@@ -79,9 +86,19 @@ pub fn manifest_macro_conflict(manifest: &[u8]) -> Option<String> {
 }
 
 impl DeployJob {
-    /// `<base>__r<number>`.
-    pub fn release_schema(&self, base: &str) -> String {
+    /// The release's canonical schema, `<base>__r<number>`: where adoption moves the tables that
+    /// lived in the published schema.
+    pub fn adopt_schema(&self, base: &str) -> String {
         wap_schema_name(base, self.number)
+    }
+
+    /// Where this deployment builds: `<base>__r<number>`, or `<base>__r<number>_<build>` for a
+    /// rerun of the release.
+    pub fn release_schema(&self, base: &str) -> String {
+        match self.build {
+            Some(b) => wap_build_schema_name(base, self.number, b),
+            None => wap_schema_name(base, self.number),
+        }
     }
 
     fn target(&self) -> WapTarget {
@@ -124,13 +141,29 @@ pub struct AuditOut {
     pub tests: Vec<AuditTest>,
 }
 
+/// What has to happen between `dbt parse` and `dbt build`: the tables that hold history are
+/// copied into the build schema.
+#[async_trait::async_trait]
+pub trait BeforeBuild: Send + Sync {
+    /// `manifest` is the build's own `manifest.json`, `selected` the unique ids the build picks
+    /// (`None`: all of them) and `limit` how long the build itself may take. On an error the
+    /// build must not run.
+    async fn run(
+        &self,
+        manifest: &[u8],
+        selected: Option<&[String]>,
+        limit: Duration,
+    ) -> Result<(), String>;
+}
+
 /// The seam to the dbt pod.
 #[async_trait::async_trait]
 pub trait WapBuilder: Send + Sync {
     /// The published schemas the build writes to (each gets a `__r<n>` twin).
     async fn schemas(&self, job: &DeployJob) -> Result<Vec<String>, String>;
-    /// `dbt build --select state:modified+ --defer …` into the `__r<n>` schemas.
-    async fn write(&self, job: &DeployJob) -> Result<BuildOut, String>;
+    /// `dbt parse`, then `before`, then `dbt build --select state:modified+ --defer …` into the
+    /// `__r<n>` schemas.
+    async fn write(&self, job: &DeployJob, before: &dyn BeforeBuild) -> Result<BuildOut, String>;
     /// The tests of the build: every node must pass.
     async fn audit(&self, job: &DeployJob) -> Result<AuditOut, String>;
 }
@@ -142,105 +175,117 @@ pub struct DeployDeps<'a> {
     pub builder: &'a dyn WapBuilder,
     pub audit: Option<&'a egret_audit::AuditSink>,
     pub retry: Retry,
+    /// How often a running deployment says it is alive ([`HEARTBEAT`]).
+    pub beat: std::time::Duration,
 }
+
+pub const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How many times a deployment whose worker died is taken up again before it is failed.
+const MAX_RESUMES: i64 = 2;
 
 type R<T> = Result<T, sqlx::Error>;
 
 const LOAD: &str = "\
 SELECT p.workspace_id, d.project_id, d.environment_id, d.release_id, r.number, \
-       p.engine_database_id, e.target_catalog, e.target_schema, e.run_as_principal, e.wap, d.kind \
+       p.engine_database_id, e.target_catalog, e.target_schema, e.run_as_principal, e.wap, d.kind, \
+       d.wap, d.phase \
   FROM dbt.deployments d \
   JOIN dbt.projects p ON p.id = d.project_id \
   JOIN dbt.releases r ON r.id = d.release_id \
   JOIN dbt.environments e ON e.id = d.environment_id \
  WHERE d.id = $1";
 
-/// Runs the deployment from `granting` to the end. A deployment that is not `deploying` with a
-/// phase, or that another worker already holds, is left alone.
+/// Runs the deployment from `granting` to the end, or takes up the publishing a dead worker left.
+/// A deployment that is not `deploying` with a phase, or that another worker already holds, is
+/// left alone.
 pub async fn drive(deps: &DeployDeps<'_>, deployment: Uuid) -> R<()> {
+    let claim = Uuid::new_v4().to_string();
     let claimed: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE dbt.deployments SET wap = jsonb_set(wap, '{heartbeat}', to_jsonb(now()::text)) \
+        "UPDATE dbt.deployments SET wap = wap || \
+           jsonb_build_object('heartbeat', now()::text, 'claim', $2::text), updated_at = now() \
          WHERE id = $1 AND status = 'deploying' AND phase IS NOT NULL \
            AND NOT (wap ? 'heartbeat') RETURNING id",
     )
     .bind(deployment)
+    .bind(&claim)
     .fetch_optional(deps.pool)
     .await?;
     if claimed.is_none() {
         return Ok(());
     }
-    type Row = (
-        Uuid,
-        Uuid,
-        Uuid,
-        Uuid,
-        i32,
-        Uuid,
-        String,
-        String,
-        String,
-        Value,
-        String,
-    );
-    let (
-        workspace,
-        project,
-        environment,
-        release,
-        number,
-        database,
-        catalog,
-        schema,
-        run_as,
-        wap,
-        kind,
-    ): Row = sqlx::query_as(LOAD)
-        .bind(deployment)
-        .fetch_one(deps.pool)
-        .await?;
-    let job = DeployJob {
-        workspace,
-        project,
-        environment,
-        deployment,
-        release,
-        number,
-        database,
-        catalog,
-        schema,
-        run_as,
-        adopted: crate::wap::wap_state(&wap).adopted,
-        rollback: kind == "rollback",
-    };
-    let m = Machine { deps, job };
-    m.run().await
+    Machine::load(deps, deployment, claim).await?.run().await
 }
 
-/// Drives every WAP deployment nobody holds yet, and fails the ones whose worker died
-/// (`error: worker_lost`: no phase change for `lost_after`). Returns how many were driven.
+/// Drives every WAP deployment nobody holds. One whose worker stopped saying it is alive for
+/// `lost_after` is taken up again: from the start in a fresh build schema, or, once publishing
+/// had begun, by publishing what was already built and audited. After [`MAX_RESUMES`] of those
+/// it is failed (`worker_lost`) and the views are put back. Returns how many were driven.
 pub async fn drive_due(
     deps: &DeployDeps<'_>,
     only_workspace: Option<Uuid>,
     lost_after: std::time::Duration,
 ) -> R<usize> {
-    let lost = sqlx::query(
-        "UPDATE dbt.deployments d SET status = 'failed', failed_phase = d.phase, phase = NULL, \
-         error = 'worker_lost', finished_at = now(), updated_at = now() \
-         FROM dbt.projects p WHERE p.id = d.project_id AND d.status = 'deploying' \
-           AND d.phase IS NOT NULL AND d.wap ? 'heartbeat' \
-           AND d.updated_at < now() - make_interval(secs => $1) \
-           AND ($2::uuid IS NULL OR p.workspace_id = $2)",
+    let lost: Vec<(Uuid, String, String, i64, String)> = sqlx::query_as(
+        "SELECT d.id, d.phase, d.kind, COALESCE((d.wap->>'resumes')::bigint, 0), \
+                COALESCE(d.wap->>'claim', '') \
+           FROM dbt.deployments d JOIN dbt.projects p ON p.id = d.project_id \
+          WHERE d.status = 'deploying' AND d.phase IS NOT NULL AND d.wap ? 'heartbeat' \
+            AND d.updated_at < now() - make_interval(secs => $1) \
+            AND ($2::uuid IS NULL OR p.workspace_id = $2) LIMIT 10",
     )
     .bind(lost_after.as_secs_f64())
     .bind(only_workspace)
-    .execute(deps.pool)
-    .await?
-    .rows_affected();
-    if lost > 0 {
-        tracing::warn!(
-            count = lost,
-            "write-audit-publish deployments lost their worker"
-        );
+    .fetch_all(deps.pool)
+    .await?;
+    for (id, phase, kind, resumes, old) in lost {
+        tracing::warn!(deployment = %id, phase, resumes, "write-audit-publish deployment lost its worker");
+        // Taken from the old claim in one statement, so only one worker gets it and the old one,
+        // if it wakes up, can change nothing.
+        let claim = Uuid::new_v4().to_string();
+        let taken = sqlx::query(
+            "UPDATE dbt.deployments SET updated_at = now(), wap = wap || \
+               jsonb_build_object('claim', $2::text, 'resumes', $4::bigint) \
+             WHERE id = $1 AND status = 'deploying' AND COALESCE(wap->>'claim', '') = $3 \
+               AND updated_at < now() - make_interval(secs => $5)",
+        )
+        .bind(id)
+        .bind(&claim)
+        .bind(&old)
+        .bind(resumes + 1)
+        .bind(lost_after.as_secs_f64())
+        .execute(deps.pool)
+        .await?
+        .rows_affected();
+        if taken == 0 {
+            continue;
+        }
+        if resumes >= MAX_RESUMES {
+            let m = Machine::load(deps, id, claim).await?;
+            m.give_up().await?;
+            continue;
+        }
+        // What the dead worker may still be writing is left behind: a fresh build schema.
+        if phase != "publishing" && kind != "rollback" {
+            sqlx::query(
+                "UPDATE dbt.deployments SET wap = (wap - 'schemas') || jsonb_build_object( \
+                   'build', nextval('dbt.wap_build_seq'), 'abandoned', \
+                   COALESCE(wap->'abandoned', '[]'::jsonb) || COALESCE(wap->'schemas', '[]'::jsonb)) \
+                 WHERE id = $1 AND wap->>'claim' = $2",
+            )
+            .bind(id)
+            .bind(&claim)
+            .execute(deps.pool)
+            .await?;
+        }
+        sqlx::query(
+            "UPDATE dbt.deployments SET wap = wap - 'heartbeat' - 'claim' \
+             WHERE id = $1 AND wap->>'claim' = $2",
+        )
+        .bind(id)
+        .bind(&claim)
+        .execute(deps.pool)
+        .await?;
     }
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT d.id FROM dbt.deployments d JOIN dbt.projects p ON p.id = d.project_id \
@@ -259,6 +304,9 @@ pub async fn drive_due(
 struct Machine<'a, 'b> {
     deps: &'a DeployDeps<'b>,
     job: DeployJob,
+    /// Who holds the deployment; every change checks it.
+    claim: String,
+    phase_at_start: String,
 }
 
 /// Why the machine stopped: the phase, the code in `error` and a line for the timeline.
@@ -269,16 +317,535 @@ struct Stop {
     detail: String,
 }
 
+impl Stop {
+    fn new(phase: &'static str, error: &'static str, detail: String) -> Self {
+        Self {
+            phase,
+            error,
+            kind: None,
+            detail: line(&detail),
+        }
+    }
+}
+
 fn line(s: &str) -> String {
     s.lines().next().unwrap_or("").chars().take(300).collect()
 }
 
-impl Machine<'_, '_> {
-    async fn run(&self) -> R<()> {
-        match self.phases().await? {
-            Ok(()) => Ok(()),
-            Err(stop) => self.fail(stop).await,
+/// Whether the engine refused the statement for a missing right: retrying cannot help.
+fn rights_refused(e: &str) -> bool {
+    let e = e.to_ascii_lowercase();
+    e.contains("access denied") || e.contains("permission denied") || e.contains("not authorized")
+}
+
+/// Puts the reader's sentence before the engine's own line, where the 300-character cut cannot
+/// drop it.
+fn with_tail(message: String, tail: &str) -> String {
+    match message.split_once(" Engine: ") {
+        Some((head, engine)) => format!("{head} {tail} Engine: {engine}"),
+        None => format!("{message} {tail}"),
+    }
+}
+
+/// Copies the published table of every incremental model and snapshot this deployment is about to
+/// build into the build schema, so `dbt build` adds to it instead of starting empty. Which models
+/// those are comes from `manifest`, the build's own; `selected` is what the build picks (`None`:
+/// everything). The source is the schema the published view points at now. All copies together
+/// may take `limit`.
+async fn carry_history_tables(
+    deps: &DeployDeps<'_>,
+    j: &DeployJob,
+    manifest: &[u8],
+    selected: Option<&[String]>,
+    limit: Duration,
+) -> Result<(), String> {
+    let deadline = Instant::now() + limit;
+    let views: Value = sqlx::query_scalar(
+        "SELECT COALESCE(wap->'views', '{}'::jsonb) FROM dbt.environments WHERE id = $1",
+    )
+    .bind(j.environment)
+    .fetch_one(deps.pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let target_schema = j.release_schema(&j.schema);
+    let published = |name: &str| {
+        views
+            .get(format!("{}.{name}", j.schema))
+            .and_then(Value::as_str)
+            .filter(|s| *s != target_schema)
+    };
+    let target = j.target();
+    for node in crate::wap_carry::history_nodes(manifest)? {
+        if node.full_refresh || selected.is_some_and(|s| !s.contains(&node.unique_id)) {
+            continue;
         }
+        let Some(src) = published(&node.name).or_else(|| published(&node.relation)) else {
+            continue;
+        };
+        let failed = |e: String| format!("could not carry {} into the build: {e}", node.relation);
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(failed("the copy timed out".into()));
+        }
+        crate::wap_carry::copy_table(
+            deps.sql,
+            &target,
+            &j.catalog,
+            src,
+            &target_schema,
+            &node.relation,
+            left,
+        )
+        .await
+        .map_err(failed)?;
+    }
+    Ok(())
+}
+
+/// The carry of history tables, run by the builder between `dbt parse` and `dbt build`.
+struct Carry<'m, 'a, 'b> {
+    machine: &'m Machine<'a, 'b>,
+    failed: AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl BeforeBuild for Carry<'_, '_, '_> {
+    async fn run(
+        &self,
+        manifest: &[u8],
+        selected: Option<&[String]>,
+        limit: Duration,
+    ) -> Result<(), String> {
+        let m = self.machine;
+        // A copy can run for hours: stop it (and its statement) once the deployment is no longer
+        // this worker's, because it was ended or taken over.
+        let lost = async {
+            let every = m.deps.beat.min(Duration::from_secs(5));
+            loop {
+                tokio::time::sleep(every).await;
+                if matches!(m.owned().await, Ok(false)) {
+                    break;
+                }
+            }
+        };
+        let out = tokio::select! {
+            out = carry_history_tables(m.deps, &m.job, manifest, selected, limit) => out,
+            () = lost => Err("the deployment was taken from this worker".into()),
+        };
+        self.failed.store(out.is_err(), Ordering::Relaxed);
+        out?;
+        match m.owned().await {
+            Ok(true) => Ok(()),
+            _ => Err("the deployment was taken from this worker".into()),
+        }
+    }
+}
+
+impl<'a, 'b> Machine<'a, 'b> {
+    async fn run(&self) -> R<()> {
+        let beat = async {
+            loop {
+                tokio::time::sleep(self.deps.beat).await;
+                let _ = sqlx::query(
+                    "UPDATE dbt.deployments SET updated_at = now(), \
+                     wap = jsonb_set(wap, '{heartbeat}', to_jsonb(now()::text)) \
+                     WHERE id = $1 AND status = 'deploying' AND wap->>'claim' = $2",
+                )
+                .bind(self.job.deployment)
+                .bind(&self.claim)
+                .execute(self.deps.pool)
+                .await;
+            }
+        };
+        let out = async {
+            match self.phases().await? {
+                Ok(()) => Ok(()),
+                Err(stop) => self.fail(stop).await,
+            }
+        };
+        let out: R<()> = tokio::select! {
+            out = out => out,
+            () = beat => Ok(()),
+        };
+        match out {
+            // Another worker took the deployment over (or it was ended): nothing left to do here.
+            Err(sqlx::Error::RowNotFound) if !self.owned().await? => Ok(()),
+            out => out,
+        }
+    }
+
+    async fn load(deps: &'a DeployDeps<'b>, deployment: Uuid, claim: String) -> R<Self> {
+        type Row = (
+            Uuid,
+            Uuid,
+            Uuid,
+            Uuid,
+            i32,
+            Uuid,
+            String,
+            String,
+            String,
+            Value,
+            String,
+            Value,
+            Option<String>,
+        );
+        let (
+            workspace,
+            project,
+            environment,
+            release,
+            number,
+            database,
+            catalog,
+            schema,
+            run_as,
+            env_wap,
+            kind,
+            dep_wap,
+            phase,
+        ): Row = sqlx::query_as(LOAD)
+            .bind(deployment)
+            .fetch_one(deps.pool)
+            .await?;
+        let mut job = DeployJob {
+            workspace,
+            project,
+            environment,
+            deployment,
+            release,
+            number,
+            database,
+            catalog,
+            schema,
+            run_as,
+            adopted: crate::wap::wap_state(&env_wap).adopted,
+            rollback: kind == "rollback",
+            build: dep_wap.get("build").and_then(Value::as_i64),
+            full: kind == "redeploy",
+        };
+        // `<schema>__r<n>` may be what readers see: adoption moves the live tables there, and a
+        // release deployed before may have built there. Such a build gets a schema of its own.
+        if job.build.is_none() && !job.rollback && phase.as_deref() != Some("publishing") {
+            let taken: bool = !job.adopted
+                || sqlx::query_scalar(
+                    // An earlier deployment that failed published nothing, so it is in no
+                    // ledger row, and its tables are still in the schema it named.
+                    "SELECT EXISTS (SELECT 1 FROM dbt.release_schema_refs \
+                      WHERE environment_id = $1 AND release_id = $2) \
+                     OR EXISTS (SELECT 1 FROM dbt.deployments \
+                      WHERE environment_id = $1 AND release_id = $2 AND id <> $3 \
+                        AND wap ?| array['schemas', 'abandoned'])",
+                )
+                .bind(environment)
+                .bind(release)
+                .bind(deployment)
+                .fetch_one(deps.pool)
+                .await?;
+            if taken {
+                job.build = sqlx::query_scalar(
+                    "UPDATE dbt.deployments SET wap = jsonb_set(wap, '{build}', \
+                       to_jsonb(nextval('dbt.wap_build_seq'))) \
+                     WHERE id = $1 AND wap->>'claim' = $2 RETURNING (wap->>'build')::bigint",
+                )
+                .bind(deployment)
+                .bind(&claim)
+                .fetch_one(deps.pool)
+                .await?;
+            }
+        }
+        Ok(Self {
+            deps,
+            job,
+            claim,
+            phase_at_start: phase.unwrap_or_default(),
+        })
+    }
+
+    async fn owned(&self) -> R<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM dbt.deployments \
+              WHERE id = $1 AND status = 'deploying' AND wap->>'claim' = $2)",
+        )
+        .bind(self.job.deployment)
+        .bind(&self.claim)
+        .fetch_one(self.deps.pool)
+        .await
+    }
+
+    /// `RowNotFound` when this worker no longer holds the deployment.
+    async fn alive(&self) -> R<()> {
+        if self.owned().await? {
+            Ok(())
+        } else {
+            Err(sqlx::Error::RowNotFound)
+        }
+    }
+
+    /// The deployment's `wap` field `key`.
+    async fn stored(&self, key: &str) -> R<Option<Value>> {
+        sqlx::query_scalar("SELECT wap->$2 FROM dbt.deployments WHERE id = $1")
+            .bind(self.job.deployment)
+            .bind(key)
+            .fetch_one(self.deps.pool)
+            .await
+    }
+
+    async fn store(&self, patch: Value) -> R<()> {
+        let n = sqlx::query(
+            "UPDATE dbt.deployments SET wap = wap || $2 \
+             WHERE id = $1 AND status = 'deploying' AND wap->>'claim' = $3",
+        )
+        .bind(self.job.deployment)
+        .bind(patch)
+        .bind(&self.claim)
+        .execute(self.deps.pool)
+        .await?
+        .rows_affected();
+        if n == 0 {
+            return Err(sqlx::Error::RowNotFound);
+        }
+        Ok(())
+    }
+
+    /// The views this deployment will move, as `(schema.model, release schema)`.
+    async fn plan(&self) -> R<Vec<(String, String)>> {
+        Ok(self
+            .stored("plan")
+            .await?
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default())
+    }
+
+    /// Fails a deployment nobody could finish, first putting the views back.
+    async fn give_up(&self) -> R<()> {
+        let phase = match self.phase_at_start.as_str() {
+            "publishing" => {
+                self.revert(&self.plan().await?).await?;
+                "publishing"
+            }
+            "writing" => "writing",
+            "auditing" => "auditing",
+            _ => "granting",
+        };
+        self.fail(Stop {
+            phase,
+            error: "worker_lost",
+            kind: None,
+            detail: "the worker running the deployment stopped".into(),
+        })
+        .await
+    }
+
+    /// Writes down what is about to move (the plan, where every view points now, and a ledger row
+    /// for every schema built) before the first view moves, so no schema is ever in use without
+    /// being known.
+    async fn open_publishing(&self, plan: &[(String, String)]) -> R<()> {
+        let j = &self.job;
+        let mut schemas: Vec<String> = plan.iter().map(|(_, s)| s.clone()).collect();
+        for key in ["schemas", "abandoned"] {
+            let more: Vec<String> = self
+                .stored(key)
+                .await?
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            schemas.extend(more);
+        }
+        schemas.sort();
+        schemas.dedup();
+        let mut tx = self.deps.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO dbt.release_schema_refs (release_id, environment_id, schema_name) \
+             SELECT $1, $2, s FROM unnest($3::text[]) s \
+             ON CONFLICT (release_id, environment_id, schema_name) DO UPDATE SET dropped_at = NULL",
+        )
+        .bind(j.release)
+        .bind(j.environment)
+        .bind(&schemas)
+        .execute(&mut *tx)
+        .await?;
+        let n = sqlx::query(
+            "UPDATE dbt.deployments d SET wap = d.wap || jsonb_build_object( \
+               'plan', $3::jsonb, \
+               'views_before', COALESCE(d.wap->'views_before', e.wap->'views', '{}'::jsonb)) \
+             FROM dbt.environments e \
+             WHERE d.id = $1 AND e.id = d.environment_id AND d.status = 'deploying' \
+               AND d.wap->>'claim' = $2",
+        )
+        .bind(j.deployment)
+        .bind(&self.claim)
+        .bind(json!(plan))
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if n == 0 {
+            return Err(sqlx::Error::RowNotFound);
+        }
+        tx.commit().await
+    }
+
+    /// One attempt and its retries of the published-schema lookup (a transient engine error must
+    /// not fail a built, audited release); a refusal of rights is final.
+    async fn schema_exists(&self, target: &WapTarget, find: &str) -> Result<bool, String> {
+        let sql = self.deps.sql;
+        let retry = self.deps.retry;
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            match sql.query(target, find, 1).await {
+                Ok(rows) => return Ok(!rows.rows.is_empty()),
+                Err(e) if tries >= retry.attempts || rights_refused(&e) => return Err(e),
+                Err(_) => tokio::time::sleep(retry.wait).await,
+            }
+        }
+    }
+
+    /// Creates the published schemas of `plan` that do not exist, before any view moves. One that
+    /// exists is only read, so it needs no right to create it. `Err` is the line for the reader.
+    async fn published_schemas(&self, plan: &[(String, String)]) -> Result<(), String> {
+        let j = &self.job;
+        let sql = self.deps.sql;
+        let target = j.target();
+        let bases: std::collections::BTreeSet<&str> = plan
+            .iter()
+            .filter_map(|(key, _)| key.split_once('.').map(|(base, _)| base))
+            .collect();
+        // A name egret would not put in a statement is refused by `publish`.
+        let Ok(catalog) = ident(&j.catalog) else {
+            return Ok(());
+        };
+        for base in bases.into_iter().filter(|b| ident(b).is_ok()) {
+            let find = format!(
+                "SELECT schema_name FROM \"{catalog}\".information_schema.schemata \
+                 WHERE schema_name = '{base}'"
+            );
+            let unknown = |e: String| {
+                format!("Could not check that the schema {catalog}.{base} exists. Engine: {e}")
+            };
+            if self.schema_exists(&target, &find).await.map_err(unknown)? {
+                continue;
+            }
+            let create = format!("CREATE SCHEMA IF NOT EXISTS \"{catalog}\".\"{base}\"");
+            if let Err(e) = sql.execute(&target, &create).await {
+                // Another publisher may have made it in between.
+                if !self.schema_exists(&target, &find).await.map_err(unknown)? {
+                    return Err(format!(
+                        "The schema {catalog}.{base} is missing and could not be made: create it, \
+                         or let {} create schemas in catalog {catalog}. Engine: {e}",
+                        j.run_as
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Moves every view of `plan`; when one cannot be moved, the ones already moved go back.
+    async fn publish(&self, plan: &[(String, String)]) -> R<Result<(), Stop>> {
+        let j = &self.job;
+        let d = self.deps;
+        let target = j.target();
+        let repo = ReleaseRepo::new(egret_metastore::Db {
+            pool: d.pool.clone(),
+        });
+        self.alive().await?;
+        if let Err(e) = self.published_schemas(plan).await {
+            let taken_over = self.phase_at_start == "publishing";
+            // A worker that stopped part-way through publishing may have moved some already.
+            if taken_over {
+                self.revert(plan).await?;
+            }
+            let (kind, tail) = if taken_over {
+                (
+                    "publish_failed",
+                    "A few views may already show the new release. Deploy again, or roll back.",
+                )
+            } else {
+                ("schema_failed", "No view was switched.")
+            };
+            return Ok(Err(Stop {
+                kind: Some(kind),
+                ..Stop::new("publishing", "publish_failed", with_tail(e, tail))
+            }));
+        }
+        for (i, (key, schema)) in plan.iter().enumerate() {
+            let Some((Ok(base), Ok(name))) = key.split_once('.').map(|(b, n)| (ident(b), ident(n)))
+            else {
+                self.revert(&plan[..i]).await?;
+                return Ok(Err(Stop::new(
+                    "publishing",
+                    "bad_model",
+                    format!("refusing {key}"),
+                )));
+            };
+            self.alive().await?;
+            let moved =
+                match create_view(d.sql, &target, &j.catalog, base, schema, name, d.retry).await {
+                    Ok(()) => repo
+                        .record_published_view(j.deployment, key, schema)
+                        .await
+                        .map_err(|e| (true, format!("could not record the published view: {e:?}"))),
+                    Err(e) => Err((false, e.to_string())),
+                };
+            if let Err((view_moved, e)) = moved {
+                self.revert(&plan[..i + usize::from(view_moved)]).await?;
+                return Ok(Err(Stop::new("publishing", "publish_failed", e)));
+            }
+        }
+        Ok(Ok(()))
+    }
+
+    /// Points the views of `moved` back where they were before publishing began; a view that did
+    /// not exist then is dropped. What cannot be put back stays, is said in the timeline, and its
+    /// schema is kept because a view still reads it.
+    async fn revert(&self, moved: &[(String, String)]) -> R<()> {
+        let j = &self.job;
+        let d = self.deps;
+        let target = j.target();
+        let before = self.stored("views_before").await?.unwrap_or(Value::Null);
+        let repo = ReleaseRepo::new(egret_metastore::Db {
+            pool: d.pool.clone(),
+        });
+        let mut stuck = Vec::new();
+        for (key, _) in moved {
+            let Some((Ok(base), Ok(name))) = key.split_once('.').map(|(b, n)| (ident(b), ident(n)))
+            else {
+                continue;
+            };
+            self.alive().await?;
+            let back = match before.get(key).and_then(Value::as_str) {
+                Some(old) => {
+                    match create_view(d.sql, &target, &j.catalog, base, old, name, d.retry).await {
+                        Ok(()) => repo
+                            .record_published_view(j.deployment, key, old)
+                            .await
+                            .is_ok(),
+                        Err(_) => false,
+                    }
+                }
+                None => match ident(&j.catalog) {
+                    Ok(cat) => {
+                        d.sql
+                            .execute(
+                                &target,
+                                &format!("DROP VIEW IF EXISTS \"{cat}\".\"{base}\".\"{name}\""),
+                            )
+                            .await
+                            .is_ok()
+                            && repo.forget_published_view(j.deployment, key).await.is_ok()
+                    }
+                    Err(_) => false,
+                },
+            };
+            if !back {
+                stuck.push(key.as_str());
+            }
+        }
+        if !stuck.is_empty() {
+            self.event("revert_failed", Some(line(&stuck.join(", "))))
+                .await?;
+        }
+        Ok(())
     }
 
     async fn phases(&self) -> R<Result<(), Stop>> {
@@ -290,6 +857,23 @@ impl Machine<'_, '_> {
             kind: None,
             detail: line(&detail),
         };
+        if self.phase_at_start == "publishing" {
+            // Built and audited already: only the views are left.
+            let plan = self.plan().await?;
+            if !plan.is_empty() {
+                let schemas: Vec<String> = self
+                    .stored("schemas")
+                    .await?
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                let started = Utc::now();
+                if let Err(s) = self.publish(&plan).await? {
+                    return Ok(Err(s));
+                }
+                return self.finish(&schemas, &plan, started).await;
+            }
+        }
+
         // ── granting ────────────────────────────────────────────────────────
         // The switch and the deployment refuse a StarRocks project when they are made, but a
         // deployment opened before the project's engine changed still gets here: stop it before
@@ -340,11 +924,7 @@ impl Machine<'_, '_> {
             }
             release_schemas.push(j.release_schema(b));
         }
-        sqlx::query("UPDATE dbt.deployments SET wap = wap || $2 WHERE id = $1")
-            .bind(j.deployment)
-            .bind(json!({"schemas": release_schemas}))
-            .execute(d.pool)
-            .await?;
+        self.store(json!({"schemas": release_schemas})).await?;
         for s in &release_schemas {
             // Deny for everyone else and allow for the run-as account, effective on the engine
             // before the build starts: `protect` returns once the engine has loaded the policy.
@@ -405,10 +985,23 @@ impl Machine<'_, '_> {
             .await?;
         }
         self.event("write_started", None).await?;
-        let built = match d.builder.write(j).await {
-            Ok(b) => b,
-            Err(e) => return Ok(Err(stop("writing", "build_failed", e))),
+        let carry = Carry {
+            machine: self,
+            failed: AtomicBool::new(false),
         };
+        let built = match d.builder.write(j, &carry).await {
+            Ok(b) => b,
+            Err(e) => {
+                return Ok(Err(Stop {
+                    kind: carry
+                        .failed
+                        .load(Ordering::Relaxed)
+                        .then_some("copy_failed"),
+                    ..Stop::new("writing", "build_failed", e)
+                }))
+            }
+        };
+        self.alive().await?;
         sqlx::query(
             "UPDATE dbt.deployments SET run_id = $2, \
              wap = wap || jsonb_build_object('models_rebuilt', $3::int, 'models_reused', $4::int) \
@@ -471,38 +1064,24 @@ impl Machine<'_, '_> {
         self.event("audit_passed", None).await?;
 
         // ── publishing ──────────────────────────────────────────────────────
+        let plan: Vec<(String, String)> = built
+            .models
+            .iter()
+            .map(|m| {
+                (
+                    format!("{}.{}", m.schema, m.name),
+                    j.release_schema(&m.schema),
+                )
+            })
+            .collect();
+        self.open_publishing(&plan).await?;
         self.phase("publishing").await?;
         let started = Utc::now();
         self.event("publish_started", None).await?;
-        let mut published = Vec::new();
-        for m in &built.models {
-            let (base, name) = match (ident(&m.schema), ident(&m.name)) {
-                (Ok(b), Ok(n)) => (b, n),
-                _ => {
-                    return Ok(Err(stop(
-                        "publishing",
-                        "bad_model",
-                        format!("refusing {}.{}", m.schema, m.name),
-                    )))
-                }
-            };
-            let target_schema = j.release_schema(base);
-            if let Err(e) = create_view(
-                d.sql,
-                &target,
-                &j.catalog,
-                base,
-                &target_schema,
-                name,
-                d.retry,
-            )
-            .await
-            {
-                return Ok(Err(stop("publishing", "publish_failed", e.to_string())));
-            }
-            published.push((format!("{base}.{name}"), target_schema));
+        if let Err(s) = self.publish(&plan).await? {
+            return Ok(Err(s));
         }
-        self.finish(&release_schemas, &published, started).await
+        self.finish(&release_schemas, &plan, started).await
     }
 
     /// A rollback: grant again if needed, then point the published views at the schemas the
@@ -516,11 +1095,17 @@ impl Machine<'_, '_> {
             kind: None,
             detail: line(&detail),
         };
+        // To the release already running: take the rerun back, to the views it replaced.
         let views: Option<Value> = sqlx::query_scalar(
-            "SELECT wap->'views_after' FROM dbt.deployments \
-              WHERE environment_id = $1 AND release_id = $2 AND id <> $3 \
-                AND status IN ('active','superseded') AND wap ? 'views_after' \
-              ORDER BY requested_at DESC, id DESC LIMIT 1",
+            "SELECT CASE WHEN me.from_release_id = me.release_id THEN \
+               (SELECT wap->'views_before' FROM dbt.deployments \
+                 WHERE environment_id = $1 AND status = 'active' AND kind = 'redeploy') \
+             ELSE \
+               (SELECT wap->'views_after' FROM dbt.deployments \
+                 WHERE environment_id = $1 AND release_id = $2 AND id <> $3 \
+                   AND status IN ('active','superseded') AND wap ? 'views_after' \
+                 ORDER BY requested_at DESC, id DESC LIMIT 1) \
+             END FROM dbt.deployments me WHERE me.id = $3",
         )
         .bind(j.environment)
         .bind(j.release)
@@ -542,11 +1127,7 @@ impl Machine<'_, '_> {
             .collect();
         schemas.sort();
         schemas.dedup();
-        sqlx::query("UPDATE dbt.deployments SET wap = wap || $2 WHERE id = $1")
-            .bind(j.deployment)
-            .bind(json!({"schemas": schemas}))
-            .execute(d.pool)
-            .await?;
+        self.store(json!({"schemas": schemas})).await?;
         for s in &schemas {
             let r = d
                 .guard
@@ -568,30 +1149,18 @@ impl Machine<'_, '_> {
             }
         }
         self.event("grants_effective", None).await?;
+        let plan: Vec<(String, String)> = map
+            .iter()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+            .collect();
+        self.open_publishing(&plan).await?;
         self.phase("publishing").await?;
         let started = Utc::now();
         self.event("publish_started", None).await?;
-        let target = j.target();
-        let mut published = Vec::new();
-        for (key, schema) in &map {
-            let (Some((base, name)), Some(schema)) = (key.split_once('.'), schema.as_str()) else {
-                continue;
-            };
-            let (Ok(base), Ok(name)) = (ident(base), ident(name)) else {
-                return Ok(Err(stop(
-                    "publishing",
-                    "bad_model",
-                    format!("refusing {key}"),
-                )));
-            };
-            if let Err(e) =
-                create_view(d.sql, &target, &j.catalog, base, schema, name, d.retry).await
-            {
-                return Ok(Err(stop("publishing", "publish_failed", e.to_string())));
-            }
-            published.push((key.clone(), schema.to_string()));
+        if let Err(s) = self.publish(&plan).await? {
+            return Ok(Err(s));
         }
-        self.finish(&schemas, &published, started).await
+        self.finish(&schemas, &plan, started).await
     }
 
     /// Pins the release once every view is published, then collects. The GC never fails the
@@ -607,6 +1176,7 @@ impl Machine<'_, '_> {
         let repo = ReleaseRepo::new(egret_metastore::Db {
             pool: d.pool.clone(),
         });
+        self.alive().await?;
         let (ws, notes) = match repo
             .finish_wap(j.project, j.deployment, schemas, published)
             .await
@@ -671,14 +1241,20 @@ impl Machine<'_, '_> {
 
     /// Moves to `phase` (a heartbeat too) and audits the change.
     async fn phase(&self, phase: &'static str) -> R<()> {
-        sqlx::query(
+        let n = sqlx::query(
             "UPDATE dbt.deployments SET phase = $2, updated_at = now(), \
-             wap = jsonb_set(wap, '{heartbeat}', to_jsonb(now()::text)) WHERE id = $1",
+             wap = jsonb_set(wap, '{heartbeat}', to_jsonb(now()::text)) \
+             WHERE id = $1 AND status = 'deploying' AND wap->>'claim' = $3",
         )
         .bind(self.job.deployment)
         .bind(phase)
+        .bind(&self.claim)
         .execute(self.deps.pool)
-        .await?;
+        .await?
+        .rows_affected();
+        if n == 0 {
+            return Err(sqlx::Error::RowNotFound);
+        }
         self.emit(
             self.job.workspace,
             "dbt_deployment:phase",
@@ -693,26 +1269,33 @@ impl Machine<'_, '_> {
     async fn event(&self, kind: &str, detail: Option<String>) -> R<()> {
         sqlx::query(
             "UPDATE dbt.deployments SET wap = jsonb_set(wap, '{events}', \
-             COALESCE(wap->'events', '[]'::jsonb) || $2), updated_at = now() WHERE id = $1",
+             COALESCE(wap->'events', '[]'::jsonb) || $2), updated_at = now() \
+             WHERE id = $1 AND wap->>'claim' = $3",
         )
         .bind(self.job.deployment)
         .bind(json!([{"kind": kind, "at": Utc::now().to_rfc3339(), "detail": detail}]))
+        .bind(&self.claim)
         .execute(self.deps.pool)
         .await?;
         Ok(())
     }
 
     async fn fail(&self, s: Stop) -> R<()> {
-        sqlx::query(
+        let n = sqlx::query(
             "UPDATE dbt.deployments SET status = 'failed', failed_phase = $2, phase = NULL, \
              error = $3, finished_at = now(), updated_at = now() \
-             WHERE id = $1 AND status = 'deploying'",
+             WHERE id = $1 AND status = 'deploying' AND wap->>'claim' = $4",
         )
         .bind(self.job.deployment)
         .bind(s.phase)
         .bind(s.error)
+        .bind(&self.claim)
         .execute(self.deps.pool)
-        .await?;
+        .await?
+        .rows_affected();
+        if n == 0 {
+            return Ok(());
+        }
         if let Some(k) = s.kind {
             self.event(k, Some(s.detail.clone())).await?;
         }
@@ -752,8 +1335,12 @@ pub(crate) fn wap_dto(v: &Value, number: i32) -> Option<DbtDeploymentWap> {
             .and_then(|s| s.parse().ok())
     };
     let int = |k: &str| v.get(k).and_then(Value::as_i64).unwrap_or(0) as i32;
+    let suffix = match v.get("build").and_then(Value::as_i64) {
+        Some(b) => format!("__r{number}_{b}"),
+        None => format!("__r{number}"),
+    };
     Some(DbtDeploymentWap {
-        schema_suffix: format!("__r{number}"),
+        schema_suffix: suffix,
         schemas,
         grants_ready_at: at("grants_ready_at"),
         models_rebuilt: int("models_rebuilt"),

@@ -16,7 +16,7 @@ use axum::Json;
 use common::{pinned_ids, Fixture};
 use egret_analytics_api::SheetChartPort;
 use egret_core::{ColumnMeta, Error, TabularResult, UserId};
-use egret_query_api::{Limits, Param, QueryExecPort};
+use egret_query_api::{ExecFailure, ExecFailureKind, Limits, Param, QueryExecPort};
 use egret_sheets::viz::port::SheetsChartPort;
 use egret_sheets::SheetsApiState;
 use egret_workspace::context::WsContext;
@@ -54,6 +54,10 @@ struct Engine {
     no_snapshot: Mutex<bool>,
     /// A describe of the latest data times out (a source with no pins).
     live_describe_times_out: Mutex<bool>,
+    /// A lift query waits until its `limits.timeout` before answering.
+    slow_lift: Mutex<bool>,
+    /// The last timeout a lift query was given.
+    lift_timeout: Mutex<Option<Duration>>,
     log: Mutex<Vec<(Uuid, String)>>,
 }
 
@@ -149,12 +153,23 @@ impl QueryExecPort for Engine {
         _db: Uuid,
         who: UserId,
         sql: &str,
-        _limits: Limits,
+        limits: Limits,
     ) -> Result<TabularResult, Error> {
         if sql.contains("$history") {
             return Err(Error::DependencyUnavailable("no history".into()));
         }
         let amount = json!(format!("{}.00", self.check(who, sql)? * 10));
+        if sql.contains("\"__one\"") {
+            *self.lift_timeout.lock().unwrap() = Some(limits.timeout);
+            if *self.slow_lift.lock().unwrap() {
+                tokio::time::sleep(limits.timeout).await;
+                return Err(ExecFailure::new(
+                    ExecFailureKind::Timeout,
+                    "the engine hit the lift query time limit",
+                )
+                .into_error());
+            }
+        }
         let (cols, row) = if sql.contains("\"__one\"") {
             // One `(value, error)` pair per expression of the lift's outer select.
             let exprs = sql.split(" FROM ").next().unwrap().split(", ").count() / 2;
@@ -261,6 +276,8 @@ impl T {
             hidden: Default::default(),
             no_snapshot: Default::default(),
             live_describe_times_out: Default::default(),
+            slow_lift: Default::default(),
+            lift_timeout: Default::default(),
             log: Default::default(),
         });
         let engine = e.clone();
@@ -889,6 +906,43 @@ async fn a_formula_typed_after_the_calculation_time_of_the_open_is_answered() {
     assert_eq!(s, StatusCode::OK, "{v}");
     tokio::time::sleep(Duration::from_millis(1600)).await;
     assert_eq!(t.write_formula(v["session"].as_str()).await, n(10));
+}
+
+#[tokio::test]
+async fn a_slow_lift_query_leaves_time_to_build_the_reply() {
+    let t = T::with(|st| st.sheets.limits.eval_timeout = Duration::from_millis(1600)).await;
+    *t.e.slow_lift.lock().unwrap() = true;
+    let rev: i64 = sqlx::query_scalar("SELECT rev FROM sheets.workbooks WHERE id = $1")
+        .bind(t.wb)
+        .fetch_one(&t.f.db.pool)
+        .await
+        .unwrap();
+    let rev = rev.to_string();
+    let ops = json!([{ "op": "set", "r": 0, "c": 0, "input": FORMULA }]);
+    let (s, _, v) =
+        t.f.call_with(
+            "POST",
+            &format!("/{}/tabs/s1/cells", t.wb),
+            &t.f.owner_tok,
+            &[("If-Match", &rev)],
+            Some(json!({ "ops": ops, "session": null })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let cell = at(&v["changed"], 0, 0);
+    assert_eq!(cell["t"], json!("e"), "{cell}");
+    assert!(
+        cell["m"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("ran out of time"),
+        "{cell}"
+    );
+    let timeout = t.e.lift_timeout.lock().unwrap().unwrap();
+    assert!(
+        timeout <= Duration::from_millis(1100),
+        "the query got {timeout:?}"
+    );
 }
 
 #[tokio::test]

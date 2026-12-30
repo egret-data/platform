@@ -5,6 +5,7 @@ import { pasteProblemText } from "../clipboard/pasteParse";
 import { canRedoStep, canUndoStep, createSteps, popRedoStep, popUndoStep, pushStep, type Step } from "../../doc/docHistory";
 import { StepStore } from "../../doc/stepStore";
 import type { SheetCellSource } from "./SheetCellSource";
+import { cellsOf } from "./cellsOf";
 import { readsTable, tabOf } from "./opTab";
 import { LayoutMoved, NotSent, sheetOpsErrorText } from "./sheetOpsErrors";
 import { OPEN_GATE, type LeaseGate } from "../../collab/gate";
@@ -19,6 +20,7 @@ import type { ApplyOpsResponse, CellOp, ExtractOp } from "./types";
 import type { LinkedBlock } from "@/api/generated/model";
 import { EarlierChange, isUnanswered } from "../../extract/extractErrors";
 import { useCoedit, type CoeditMode } from "../../coedit/useCoedit";
+import { writeIdFor } from "../../collab/writeId";
 
 /** `POST …/cells` takes at most 500 ops. */
 const MAX_OPS_PER_REQUEST = 500;
@@ -27,8 +29,6 @@ let writers = 0;
 /** Unique also after a page reload: a copy from before it is nobody's. */
 const newWriter = () => `${Date.now().toString(36)}.${++writers}`;
 
-/** `set_all` and `set_range` show their typed text at once only up to this many cells; larger ones wait for the reply. */
-const OPTIMISTIC_MAX_CELLS = 10_000;
 
 export interface SheetOpsProblem {
   /** `conflict`: another save got there first (409); `error`: anything else. */
@@ -128,7 +128,8 @@ export interface SheetOps {
   /** The key of the sheet these are the ops of. */
   tab: string;
   /** Sends one batch as one request and one undo step (a paste or fill is one batch). Refused while a problem stands. */
-  submit: (ops: CellOp[]) => Promise<void>;
+  /** `writeId`: only for text the one-editor queue sent already and got no success for. */
+  submit: (ops: CellOp[], writeId?: string) => Promise<void>;
   /**
    * Sends one extract op (G6) by itself, after the edits before it. It is one undo step. A refusal is thrown to the caller, who tells the
    * person: the op is never queued, kept in this browser or sent again, because it reads the table anew each time.
@@ -175,6 +176,8 @@ export interface SheetOps {
   layoutEpoch: () => number;
   /** Lists ops for the person to enter again (Copy all) instead of sending them: their cells moved. */
   setAside: (ops: CellOp[]) => void;
+  /** Co-editing: shows what waits again after the source read its cells anew. */
+  redraw?: () => void;
   /** Resolves once every queued batch has been answered (or the queue stopped on a problem): what must wait for the server's latest state. */
   idle: () => Promise<void>;
   /** Nothing is waiting, in flight or refused: every batch the user made has been answered. Reads the live state, not the last render's. */
@@ -220,19 +223,6 @@ function combine(replies: ApplyOpsResponse[]): ApplyOpsResponse {
     inverse: [...replies].reverse().flatMap(r => r.inverse),
     reload: replies.some(r => r.reload),
   };
-}
-
-function cellsOf(op: CellOp): { r: number; c: number; input: string }[] {
-  if (op.op === "set") return [{ r: op.r, c: op.c, input: op.input }];
-  if (op.op === "set_range") return op.inputs.flatMap((row, i) => row.map((input, j) => ({ r: op.r + i, c: op.c + j, input })));
-  if (op.op === "set_all") {
-    const { r0, c0, r1, c1 } = op.range;
-    if ((r1 - r0 + 1) * (c1 - c0 + 1) > OPTIMISTIC_MAX_CELLS) return [];
-    const out: { r: number; c: number; input: string }[] = [];
-    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) out.push({ r, c, input: op.input });
-    return out;
-  }
-  return [];
 }
 
 const countOf = (op: CellOp): number => (op.op === "set_range" ? op.inputs.reduce((n, row) => n + row.length, 0) : 1);
@@ -295,6 +285,13 @@ function namesGoneTab(kept: Unsent, tabNamesNow: readonly string[], tabKeysNow: 
   const then = new Set(kept.tabNames.map(foldName));
   const now = new Set(tabNamesNow.map(foldName));
   return formulaInputs(kept.ops).some(input => tabNamesIn(input).names.some(n => then.has(n) && !now.has(n)));
+}
+
+/** Typing and clearing that never got a yes: the server would take it as new typing. Anything else stays listed for the person. */
+function canHandOver(problem: SheetOpsProblem): boolean {
+  // Not an answer about the text itself: none at all, a version that moved, or another's control.
+  const unanswered = problem.uncertain === true || problem.code === "version_conflict" || problem.code === "edit_locked";
+  return unanswered && problem.unsent.length > 0 && problem.unsent.every(ops => ops.every(op => holdsText(op) || op.op === "clear"));
 }
 
 /**
@@ -1125,9 +1122,27 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
   const once = useCallback((op: ExtractOp) => alone([op], NO_REDO, null), [alone]);
   const change = useCallback((ops: CellOp[]) => alone(ops, ops, epoch.current), [alone]);
 
-  if (coeditOps !== null) return coeditOps;
+  // Typed before the screen knew the workbook is edited together: it is still this queue's, and it must not drop out of sight.
+  const early = coeditOps !== null && (pending > 0 || problem !== null || kept !== null);
+  // That queue paints and clears the same cells, so the co-edit text is put back whenever it moves.
+  const redrawCoedit = coeditOps?.redraw;
+  useEffect(() => {
+    redrawCoedit?.();
+  }, [pending, problem, redrawCoedit]);
+  // What it could not send (no answer, or refused for a version or for another's control) is handed to the co-edit queue, which
+  // sends it now or when the connection returns. Under the same write id: a write that did land is not applied twice.
+  const handOver = coeditOps?.submit;
+  useEffect(() => {
+    const failed = problemRef.current;
+    if (handOver === undefined || failed === null || busy.current || !canHandOver(failed)) return;
+    problemRef.current = null;
+    setProblem(null);
+    for (const ops of failed.unsent) void handOver(ops, writeIdFor(ops)).catch(() => undefined);
+    keep([], baseRef.current);
+  }, [handOver, problem, keep]);
+  if (coeditOps !== null && !early) return coeditOps;
 
-  return {
+  const own = {
     tab: tabNow,
     submit,
     once,
@@ -1156,5 +1171,15 @@ export function useSheetOps(options: UseSheetOpsOptions): SheetOps {
     dismissProblem,
     refusal,
     dismissRefusal,
+  };
+  if (coeditOps === null) return own;
+  const fromEarlier = problem !== null || kept !== null;
+  return {
+    ...coeditOps,
+    pending: coeditOps.pending + own.pending,
+    settled: () => settled() && coeditOps.settled(),
+    ...(fromEarlier && coeditOps.problem === null && coeditOps.kept === null
+      ? { problem: own.problem, kept: own.kept === null ? null : { ...own.kept, canReapply: false }, reload: own.reload, discardKept: own.discardKept, dismissProblem: own.dismissProblem }
+      : {}),
   };
 }

@@ -1,3 +1,4 @@
+import { cellsStateOf, type CellsState } from "./cellsState";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "@/api/client";
 import { sheetsOpenTab, sheetsReadCells } from "@/api/generated/sheets/sheets";
@@ -54,6 +55,8 @@ export interface SheetTabPaneProps {
   onDocStep?: UseSheetOpsOptions["onDocStep"];
   /** The open tab's ops (undo, redo, flush, doc steps) for the screen around it; null when the tab closes. */
   onOps?: (ops: SheetOps | null) => void;
+  /** Whether text of this tab still waits for the server (the header may not say "Saved" then). */
+  onCellsState?: (state: CellsState) => void;
   /** The grid's selected range, for the screen's Insert > Chart; null when the tab closes. */
   onRange?: (range: CellRange | null) => void;
   /** The selection's count, sum and average for the status bar; null when the tab closes. */
@@ -233,7 +236,7 @@ function SheetTabSession(props: SheetTabPaneProps) {
   );
 }
 
-function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onObjects, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, objects = NO_OBJECTS, enterTable, onTableEntered, onFillTable, onChangeTable, onTableOptions, liveTables, drill, onChangePivot, onPivotTable, onDeleteTable, onDownloadTable, viewOnly = false, onGoToRow, readAgain, steps, onUndo, onRedo, canExport = false, tabNames, tabKeys, namedTables, namedCharts, onJumpTab, jumpRequest, commentMarks, onAddComment, opened, onReopen, onSwapped, onLost, workbookPivots = false, charts, condHost = null, presence, coedit, onCoeditNotice }: SheetTabPaneProps & { opened: Opened; onReopen: () => Promise<void>; onSwapped: () => void; onLost: () => void }) {
+function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check, currentRev, onRev, onObjects, onConflict, reloadWorkbook, refreshRev, exclusive, onDocStep, onOps, onRange, onStats, onApi, onSource, onEditing, gate, user, layoutRev, initialCell, gridlines, zoom, objects = NO_OBJECTS, enterTable, onTableEntered, onFillTable, onChangeTable, onTableOptions, liveTables, drill, onChangePivot, onPivotTable, onDeleteTable, onDownloadTable, viewOnly = false, onGoToRow, readAgain, steps, onUndo, onRedo, onCellsState, canExport = false, tabNames, tabKeys, namedTables, namedCharts, onJumpTab, jumpRequest, commentMarks, onAddComment, opened, onReopen, onSwapped, onLost, workbookPivots = false, charts, condHost = null, presence, coedit, onCoeditNotice }: SheetTabPaneProps & { opened: Opened; onReopen: () => Promise<void>; onSwapped: () => void; onLost: () => void }) {
   const session = useRef(opened.session);
   const reopenOps = useRef(onReopen);
   const source = useMemo(
@@ -281,7 +284,7 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
   }, []);
   const links = useExtractLinks(opened.snapshot);
   const ops = useSheetOps({ ws, workbookId, tab, session: opened.session, rev: currentRev(), source, currentRev, onRev, onObjects, onExtracts: links.set, onConflict, reloadWorkbook, refreshRev, exclusive, gate, user, layoutRev, tabNames: tabNamesNow, tabKeys: tabKeysNow, onReload: onReopen, onReply, onDocStep, steps, coedit });
-  const { ask, canUndo, canRedo, undo, redo, idle, settled, recordDocStep, reopen, readOnly } = ops;
+  const { ask, canUndo, canRedo, undo, redo, idle, settled, recordDocStep, reopen, readOnly, redraw } = ops;
   const coeditBanner = coedit?.enabled === true ? <CoeditBanner ops={ops} /> : undefined;
   const canWriteNow = canWrite && readOnly == null;
   // After the ops hook's own effects, so its next request already has the new session when the re-open is reported done.
@@ -292,8 +295,9 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
     shown.current = opened;
     session.current = opened.session;
     source.replace(opened.snapshot, opened.headers);
+    redraw?.();
     onSwapped();
-  }, [opened, onSwapped, reopen, source]);
+  }, [opened, onSwapped, redraw, reopen, source]);
   // Its effects come after the swap above: a run of this open never lands in the snapshot before.
   const pivots = usePivotCells({ ws, workbookId, tab, source, opened, workbookPivots, reopen, onLost });
   useEffect(() => {
@@ -309,6 +313,9 @@ function OpenedSheetTab({ ws, workbookId, tab, mode, canWrite, functions, check,
   }, [ops.notice, onCoeditNotice]);
   useEffect(() => () => onCoeditNotice?.(null), [onCoeditNotice]);
   useEffect(() => () => onOps?.(null), [onOps]);
+  const cellsState = cellsStateOf(ops);
+  useEffect(() => onCellsState?.(cellsState), [cellsState, onCellsState]);
+  useEffect(() => () => onCellsState?.(null), [onCellsState]);
   useEffect(() => {
     onSource?.(source);
     return () => onSource?.(null);

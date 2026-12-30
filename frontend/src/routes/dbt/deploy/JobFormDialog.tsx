@@ -15,7 +15,7 @@ import { localTimezone } from "@/lib/cronSchedule";
 import { dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { buildNotifications, emailsProblem, emailsText } from "@/routes/dbt/deploy/jobNotify";
 import { ScheduleField, type ScheduleValue } from "@/routes/dbt/deploy/ScheduleField";
-import { MAX_TIMEOUT_MIN, MIN_TIMEOUT_MIN, parseSteps, stepsProblem, timeoutProblem } from "@/routes/dbt/deploy/jobSteps";
+import { MAX_TIMEOUT_MIN, MIN_TIMEOUT_MIN, WAP_JOB_REFUSAL, parseSteps, stepsBuildModels, stepsProblem, timeoutProblem } from "@/routes/dbt/deploy/jobSteps";
 
 const NO_DEFER = "none";
 const deferKey = (d: DbtDeferTo | null | undefined) => (d ? `${d.kind}:${d.id}` : NO_DEFER);
@@ -57,6 +57,8 @@ export function JobFormDialog({
   const busy = create.isPending || update.isPending;
   const steps = parseSteps(stepsText);
   const stepsBad = stepsText.trim() !== "" ? stepsProblem(steps) : null;
+  const selectedEnv = environments.find((e) => e.id === envId);
+  const wapStops = enabled && !!selectedEnv?.wap?.enabled && stepsBuildModels(steps);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -163,6 +165,11 @@ export function JobFormDialog({
             <p className={stepsBad ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
               {stepsBad ?? "One dbt command per line, without the leading dbt: build, run, test, seed, snapshot, source freshness or compile."}
             </p>
+            {wapStops ? (
+              <Alert>
+                <AlertDescription data-testid="job-wap-refusal">{WAP_JOB_REFUSAL}</AlertDescription>
+              </Alert>
+            ) : null}
           </div>
           <div className="flex items-center justify-between gap-3">
             <Label htmlFor="job-docs">Generate docs after the run</Label>

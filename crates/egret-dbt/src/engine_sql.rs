@@ -490,7 +490,8 @@ impl TrinoEngineSql {
         max_rows: usize,
     ) -> Result<Selected, String> {
         self.run_with(
-            workspace, database, catalog, schema, run_as, sql, None, max_rows,
+            workspace, database, catalog, schema, run_as, sql, None, max_rows, self.limit,
+            self.limit,
         )
         .await
     }
@@ -508,11 +509,13 @@ impl TrinoEngineSql {
         sql: String,
         prepared: Option<String>,
         max_rows: usize,
+        limit: Duration,
+        token_ttl: Duration,
     ) -> Result<Selected, String> {
         require_runnable_engine(self.engines.pool(), workspace, database).await?;
         let ident = self
             .tokens
-            .mint_service(run_as, self.limit.as_secs())
+            .mint_service(run_as, token_ttl.as_secs())
             .await
             .map_err(|_| "the run-as principal cannot be used".to_string())?;
         let p = self
@@ -537,7 +540,7 @@ impl TrinoEngineSql {
             }
         }
         let http = cb.build().map_err(|e| e.to_string())?;
-        let deadline = Instant::now() + self.limit;
+        let deadline = Instant::now() + limit;
         let mut out = Selected::default();
         let mut req = http
             .post(format!("{base}/v1/statement"))
@@ -563,8 +566,16 @@ impl TrinoEngineSql {
             .json()
             .await
             .map_err(|_| "the engine answered with something that is not JSON".to_string())?;
+        // Cancels the statement if the caller stops waiting for it (this future is dropped, or
+        // returns early) while the engine still runs it.
+        let mut live = Running::new(&http, &ident);
         loop {
+            live.next = resp
+                .get("nextUri")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             if let Some(e) = resp.get("error") {
+                live.next = None;
                 let m = e
                     .get("message")
                     .and_then(Value::as_str)
@@ -600,15 +611,11 @@ impl TrinoEngineSql {
             };
             if out.truncated {
                 // Enough: stop the statement instead of paging the rest.
-                let _ = http
-                    .delete(next)
-                    .header("X-Trino-User", &ident.username)
-                    .bearer_auth(&ident.token)
-                    .send()
-                    .await;
+                live.cancel().await;
                 return Ok(out);
             }
             if Instant::now() > deadline {
+                live.cancel().await;
                 return Err("the engine did not finish the statement in time".into());
             }
             resp = http
@@ -621,6 +628,51 @@ impl TrinoEngineSql {
                 .json()
                 .await
                 .map_err(|_| "the engine answered with something that is not JSON".to_string())?;
+        }
+    }
+}
+
+/// A statement the engine is still running: `next` is where it is polled and cancelled.
+struct Running {
+    http: reqwest::Client,
+    user: String,
+    token: String,
+    next: Option<String>,
+}
+
+impl Running {
+    fn new(http: &reqwest::Client, ident: &crate::engine::EngineIdentity) -> Self {
+        Self {
+            http: http.clone(),
+            user: ident.username.clone(),
+            token: ident.token.clone(),
+            next: None,
+        }
+    }
+
+    fn delete(&self, next: &str) -> reqwest::RequestBuilder {
+        self.http
+            .delete(next)
+            .header("X-Trino-User", &self.user)
+            .bearer_auth(&self.token)
+    }
+
+    async fn cancel(&mut self) {
+        if let Some(next) = self.next.clone() {
+            let _ = self.delete(&next).send().await;
+            self.next = None;
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let Some(next) = self.next.take() else {
+            return;
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let request = self.delete(&next);
+            runtime.spawn(async move { request.send().await });
         }
     }
 }
@@ -689,6 +741,32 @@ impl crate::wap_adopt::WapSql for TrinoEngineSql {
         .map(|_| ())
     }
 
+    async fn execute_within(
+        &self,
+        t: &crate::wap_adopt::WapTarget,
+        sql: &str,
+        limit: Duration,
+    ) -> Result<(), String> {
+        if !plain(&t.catalog) {
+            return Err("refusing a catalog egret did not name".into());
+        }
+        self.run_with(
+            t.workspace,
+            t.database,
+            &t.catalog,
+            "information_schema",
+            &t.run_as,
+            sql.to_string(),
+            None,
+            0,
+            limit,
+            // The token outlives the statement, so it can still be cancelled at the limit.
+            limit + Duration::from_secs(60),
+        )
+        .await
+        .map(|_| ())
+    }
+
     async fn query(
         &self,
         t: &crate::wap_adopt::WapTarget,
@@ -739,6 +817,8 @@ impl crate::wap_adopt::WapSql for TrinoEngineSql {
             body,
             Some(header),
             max_rows,
+            self.limit,
+            self.limit,
         )
         .await
     }

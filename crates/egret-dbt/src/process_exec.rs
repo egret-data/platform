@@ -568,6 +568,7 @@ mod tests {
             git_ref: None,
             steps: vec!["build".into()],
             timeout_s: 60,
+            copy_timeout_s: 0,
             generate_docs: false,
             env_git_ref: None,
             target_catalog: "c".into(),

@@ -81,6 +81,21 @@ pub struct DbtEnvironmentDto {
     pub created_by: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// A redeploy schedule is set on this environment, on or off.
+    #[serde(default)]
+    pub has_redeploy_schedule: bool,
+    /// Jobs that build models and will be stopped now that safe publish is on; only the
+    /// safe-publish switch response fills it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wap_stopped_jobs: Vec<DbtWapStoppedJob>,
+}
+
+/// A job that builds models; when write-audit-publish is turned on for its environment, runs of
+/// this job are stopped.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtWapStoppedJob {
+    pub id: Uuid,
+    pub name: String,
 }
 
 /// Whether the environment builds into `<schema>__r<release number>` and publishes views.

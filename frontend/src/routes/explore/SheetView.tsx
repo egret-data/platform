@@ -140,6 +140,7 @@ import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
 import { PresenceAvatars } from "@/components/sheets/coedit/PresenceAvatars";
 import { usePresenceRoster, usePresenceSender, usePresenceStore, type PresenceEntry } from "@/components/sheets/coedit/presenceStore";
 import { CoeditWorkbookBanner } from "@/components/sheets/coedit/CoeditBanner";
+import { headerStatus, type CellsState } from "@/components/sheets/grid/sheet/cellsState";
 import { createCoeditBus, CoeditRegistry, useCoeditWorkbook } from "@/components/sheets/coedit/useCoedit";
 import { splitOpsByKind } from "@/components/sheets/coedit/docOps";
 import { COEDIT_GATE } from "@/components/sheets/collab/gate";
@@ -458,6 +459,7 @@ function Workbench({
   const [opsReadOnly, setOpsReadOnly] = useState<string | null>(null);
   const applyingDocStep = useRef(false);
   const dataOpen = useRef(false);
+  const [paneCells, setPaneCells] = useState<CellsState>(null);
   const onOps = useCallback((ops: SheetOps | null) => {
     sheetOps.current = ops;
     setSheetUndo({ canUndo: ops?.canUndo === true, canRedo: ops?.canRedo === true });
@@ -1309,7 +1311,8 @@ function Workbench({
     edit(c => ({ ...c, doc: removeTabWithDependents(c.doc, key) }));
   };
 
-  const status = editor.status;
+  // The document's own state says nothing about the cells: "Saved" needs both.
+  const status = headerStatus(editor.status, paneCells, coeditWorkbook);
   const writable = canWrite && status !== "readonly" && opsReadOnly === null && (!coedit || live.state?.can?.edit !== false);
   const maxTabs = useSheetsMaxTabs(ws);
   const exportMaxRows = useSheetsExportMaxRows(ws);
@@ -2120,6 +2123,7 @@ function Workbench({
               layoutRev={layoutRevNow}
               onDocStep={onDocStep}
               onOps={onOps}
+              onCellsState={setPaneCells}
               onReload={retry}
               steps={activeSteps}
               tabNames={tabsNow.map(t => t.name)}
@@ -2183,6 +2187,7 @@ function Workbench({
               layoutRev={layoutRevNow}
               onDocStep={onDocStep}
               onOps={onOps}
+              onCellsState={setPaneCells}
               onRange={onSheetRange}
               onSource={onSource}
               onEditing={onEditing}

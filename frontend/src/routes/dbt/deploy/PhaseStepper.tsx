@@ -11,9 +11,9 @@ const LABEL: Record<Phase, string> = { granting: "Granting", writing: "Writing",
 /** The timeline event kinds that belong to each phase, so a failure can show the server's one line. */
 const KINDS: Record<Phase, string[]> = {
   granting: ["grants_requested", "grants_effective"],
-  writing: ["write_started"],
+  writing: ["write_started", "copy_failed"],
   auditing: ["audit_passed", "audit_failed"],
-  publishing: ["publish_started", "publish_finished"],
+  publishing: ["publish_started", "publish_finished", "schema_failed", "publish_failed"],
   gc: ["gc_done", "gc_failed"],
 };
 
@@ -25,6 +25,9 @@ export const FAILED_TEXT: Record<Phase, string> = {
   publishing: "Publish failed: switching the views stopped part-way, so a few views may already show the new release. Deploy again, or roll back.",
   gc: "Cleanup failed: the new release is live. Old release schemas are collected on the next run.",
 };
+
+/** A publish that stopped before the first view moved (`schema_failed`, with no failed revert). */
+const NOTHING_SWITCHED = "Publish failed: no view was switched. Readers still see the previous release.";
 
 /** Only a write-audit-publish deployment has steps; others carry none of these fields. */
 export function hasPhases(d: DbtDeploymentDetailDto): boolean {
@@ -53,6 +56,8 @@ export default function PhaseStepper({ dep }: { dep: DbtDeploymentDetailDto }) {
   const states = phaseStates(dep);
   const failed = dep.failed_phase ?? null;
   const detail = failed ? detailFor(dep, failed) : null;
+  const phases = dep.timeline.phases ?? [];
+  const nothingSwitched = phases.some((e) => e.kind === "schema_failed") && !phases.some((e) => e.kind === "revert_failed");
   return (
     <section aria-labelledby="dep-phases" className="space-y-3" data-testid="phase-stepper">
       <h2 id="dep-phases" className="text-base font-semibold">
@@ -84,7 +89,7 @@ export default function PhaseStepper({ dep }: { dep: DbtDeploymentDetailDto }) {
       </ol>
       {failed ? (
         <div role="alert" data-testid="phase-failed" className="text-sm text-destructive">
-          <p>{FAILED_TEXT[failed]}</p>
+          <p>{nothingSwitched ? NOTHING_SWITCHED : FAILED_TEXT[failed]}</p>
           {detail ? <p className="mt-1 break-words text-muted-foreground">{detail}</p> : null}
         </div>
       ) : null}

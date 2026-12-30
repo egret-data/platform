@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use egret_core::{Error, WorkspaceContext};
-use egret_query_api::{Engine, Limits, QueryExecPort};
+use egret_query_api::{Engine, ExecFailure, ExecFailureKind, Limits, QueryExecPort};
 use egret_sheets_formula::errors::{encode, ErrorCode, Reason};
 use egret_sheets_formula::{
     compile_tab, CalcColumnDef, Column, ColumnSchema, Dialect, LookupTabInput, NowContext,
@@ -314,13 +314,9 @@ impl Lifter for EngineLifter {
         let res = match res {
             Ok(r) => r,
             Err(Error::Forbidden) => return Err(LiftFail::Forbidden(tab.object.clone())),
-            // Trino's limit has whole seconds, so it can end a query a little before `timeout`.
-            Err(e)
-                if began.elapsed() >= timeout
-                    || e.to_string().contains("exceeded maximum time limit") =>
-            {
-                return Err(LiftFail::OutOfTime)
-            }
+            Err(_) if began.elapsed() >= timeout => return Err(LiftFail::OutOfTime),
+            Err(e) if engine_time_limit(&e) => return Err(LiftFail::OutOfTime),
+            Err(e) if engine_resource_limit(&e) => return Err(LiftFail::ResourceLimit),
             Err(e) => return Err(LiftFail::Failed(e.to_string())),
         };
         let Some(row) = res.rows.first() else {
@@ -342,6 +338,44 @@ impl Lifter for EngineLifter {
         }
         Ok(out)
     }
+}
+
+/// The engine's own time limit: the only limit that counts as out of time.
+fn engine_time_limit(e: &Error) -> bool {
+    if matches!(ExecFailure::kind_of(e), Some(ExecFailureKind::Timeout)) {
+        return true;
+    }
+    let m = e.to_string().to_ascii_lowercase();
+    m.contains("query timed out")
+        || (m.contains("exceeded") && m.contains("time limit"))
+        || m.contains("exceeded_time_limit")
+}
+
+/// Memory, CPU, scan and spill limits: a refusal for size, not a timeout.
+fn engine_resource_limit(e: &Error) -> bool {
+    if matches!(
+        ExecFailure::kind_of(e),
+        Some(ExecFailureKind::ResourceExhausted)
+    ) {
+        return true;
+    }
+    let m = e.to_string().to_ascii_lowercase();
+    m.contains("out of memory")
+        || (m.contains("exceeded")
+            && (m.contains("memory limit")
+                || m.contains("cpu limit")
+                || m.contains("scan limit")
+                || m.contains("spill limit")))
+        || [
+            "exceeded_local_memory_limit",
+            "exceeded_global_memory_limit",
+            "cluster_out_of_memory",
+            "exceeded_spill_limit",
+            "exceeded_cpu_limit",
+            "exceeded_scan_limit",
+        ]
+        .iter()
+        .any(|c| m.contains(c))
 }
 
 /// The SQL type of an engine column type name; `None` for a type formulas cannot read.
@@ -589,6 +623,40 @@ fn lift_source(
     )
 }
 
+/// The reader's policy fingerprint for the slow-chunk memory: nothing another reader holds may
+/// make a query split or answer for this one.
+fn reader_policy(ctx: &WorkspaceContext) -> String {
+    let mut roles = ctx.principal.platform_roles.clone();
+    roles.sort();
+    let mut perms = ctx.principal.permissions.clone();
+    perms.sort();
+    let mut groups: Vec<String> = ctx
+        .principal
+        .group_ids
+        .iter()
+        .map(|g| g.0.to_string())
+        .collect();
+    groups.sort();
+    let imp = ctx.principal.impersonator.as_ref().map(|i| {
+        format!(
+            "{}:{}:{:?}",
+            i.user_id.0,
+            i.email,
+            i.workspace_scope.map(|w| w.0)
+        )
+    });
+    format!(
+        "{}|{}|{}|{}|{}|{}|{:?}",
+        ctx.principal.user_id.0,
+        ctx.principal.email,
+        roles.join(","),
+        perms.join(","),
+        groups.join(","),
+        ctx.workspace_role,
+        imp
+    )
+}
+
 /// The lift environment of one viewer, or `None` when the workbook has no data tab. A data tab
 /// the viewer cannot read is `Forbidden`; one that cannot be resolved or described is left out.
 /// `NOW()`/`TODAY()`, in calculated columns and in lifted expressions alike, read
@@ -607,6 +675,7 @@ pub(crate) async fn prepare(
     let mut engine = Vec::new();
     let mut unsettled = false;
     let mut masked_calcs = BTreeMap::new();
+    let mut sources = BTreeMap::new();
     for t in crate::doc::data_sources(&wb.doc).iter() {
         let Some(src) = &t.source else { continue };
         let resolved: ResolvedSource = match source::resolve(&st.db, &*st.pdp, ctx, src).await {
@@ -684,6 +753,13 @@ pub(crate) async fn prepare(
             .map(|(n, _)| n.to_lowercase())
             .collect();
         let (source_sql, schema) = lift_source(t, &resolved, pins, &columns, now);
+        sources.insert(
+            t.name.to_lowercase(),
+            format!(
+                "{}:{}:{}",
+                resolved.database_id, resolved.object, source_sql
+            ),
+        );
         engine.push(EngineTab {
             name: t.name.clone(),
             database_id: resolved.database_id,
@@ -718,6 +794,11 @@ pub(crate) async fn prepare(
         deadline: Some(deadline),
         unsettled,
         masked_calcs,
+        workspace: ctx.workspace_id.0.to_string(),
+        policy: reader_policy(ctx),
+        sources,
+        clock: Arc::new(std::time::Instant::now),
+        slow: st.sheets.slow.clone(),
     }))
 }
 
@@ -1075,6 +1156,230 @@ mod tests {
             assert_eq!(got == Err(LiftFail::OutOfTime), late, "{said}: {got:?}");
             assert!(got.is_err(), "{said}");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn engine_time_limits_are_out_of_time_and_resource_limits_are_not() {
+        let ask = |said: &'static str| {
+            let mut lifter =
+                lifter_over(tab_with(&["a"]), Arc::new(Capture(Mutex::new(Vec::new()))));
+            lifter.exec = Arc::new(Slow(said));
+            let q = LiftQuery {
+                tab: "Sales".into(),
+                exprs: vec!["COUNTA(Sales[a])".into()],
+            };
+            let left = Some(std::time::Duration::from_secs(4));
+            async move {
+                tokio::task::spawn_blocking(move || lifter.run_within(&q, left))
+                    .await
+                    .unwrap()
+            }
+        };
+        for said in [
+            "Query exceeded maximum time limit of 3.00s",
+            "query timed out",
+            "EXCEEDED_TIME_LIMIT: too heavy for the engine",
+        ] {
+            assert_eq!(ask(said).await, Err(LiftFail::OutOfTime), "{said}");
+        }
+        for said in [
+            "Query exceeded per-node memory limit of 307.20MB",
+            "Query exceeded cluster-wide memory limit of 10GB",
+            "Query killed because the cluster is out of memory",
+            "Query exceeded CPU limit of 2.00s",
+            "Query exceeded scan limit of 1.00kB",
+            "Query exceeded spill limit of 1.00GB",
+            "EXCEEDED_CPU_LIMIT: too heavy for the engine",
+            "EXCEEDED_LOCAL_MEMORY_LIMIT",
+            "EXCEEDED_SPILL_LIMIT",
+            "EXCEEDED_SCAN_LIMIT",
+        ] {
+            assert_eq!(ask(said).await, Err(LiftFail::ResourceLimit), "{said}");
+        }
+    }
+
+    struct Refuse;
+
+    #[async_trait::async_trait]
+    impl QueryExecPort for Refuse {
+        async fn describe_as(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: UserId,
+            _: &str,
+        ) -> Result<Vec<ColumnMeta>, Error> {
+            Ok(Vec::new())
+        }
+        async fn execute_as(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: UserId,
+            _: &str,
+            _: Limits,
+        ) -> Result<TabularResult, Error> {
+            Err(Error::Forbidden)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn forbidden_wins_over_a_timeout() {
+        let mut lifter = lifter_over(tab_with(&["a"]), Arc::new(Capture(Mutex::new(Vec::new()))));
+        lifter.exec = Arc::new(Refuse);
+        let q = LiftQuery {
+            tab: "Sales".into(),
+            exprs: vec!["COUNTA(Sales[a])".into()],
+        };
+        let got = tokio::task::spawn_blocking(move || {
+            lifter.run_within(&q, Some(std::time::Duration::ZERO))
+        })
+        .await
+        .unwrap();
+        assert_eq!(got, Err(LiftFail::Forbidden("demo.sales".into())));
+    }
+
+    /// Two lift queries of one sheet go through the engine port side by side, each as the same
+    /// viewer (so the engine's per-person limits count both).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_lift_queries_run_side_by_side_through_the_engine_port() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Parallel {
+            barrier: tokio::sync::Barrier,
+            in_flight: AtomicUsize,
+            max: AtomicUsize,
+            seen: Mutex<Vec<(Uuid, Uuid, UserId)>>,
+        }
+        #[async_trait::async_trait]
+        impl QueryExecPort for Parallel {
+            async fn describe_as(
+                &self,
+                _: Uuid,
+                _: Uuid,
+                _: UserId,
+                _: &str,
+            ) -> Result<Vec<ColumnMeta>, Error> {
+                Ok(Vec::new())
+            }
+            async fn execute_as(
+                &self,
+                ws: Uuid,
+                db: Uuid,
+                who: UserId,
+                _: &str,
+                _: Limits,
+            ) -> Result<TabularResult, Error> {
+                let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                self.max.fetch_max(now, Ordering::SeqCst);
+                self.seen.lock().unwrap().push((ws, db, who));
+                let together =
+                    tokio::time::timeout(std::time::Duration::from_secs(2), self.barrier.wait())
+                        .await;
+                self.in_flight.fetch_sub(1, Ordering::SeqCst);
+                if together.is_err() {
+                    return Err(Error::InvalidInput("a lift query ran alone".into()));
+                }
+                Ok(TabularResult {
+                    columns: Vec::new(),
+                    rows: vec![vec![Value::from(1), Value::Null]],
+                    row_count: 1,
+                    ..Default::default()
+                })
+            }
+            async fn schema_log_as_service(
+                &self,
+                _: Uuid,
+                _: Uuid,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: std::time::Duration,
+            ) -> Result<Vec<egret_query_api::SchemaLogLine>, Error> {
+                Ok(Vec::new())
+            }
+        }
+        let exec = Arc::new(Parallel {
+            barrier: tokio::sync::Barrier::new(2),
+            in_flight: AtomicUsize::new(0),
+            max: AtomicUsize::new(0),
+            seen: Mutex::new(Vec::new()),
+        });
+        let ws = Uuid::from_u128(7);
+        let db = Uuid::from_u128(8);
+        let viewer = UserId(Uuid::from_u128(9));
+        let mut tab = tab_with(&["a"]);
+        tab.database_id = db;
+        let lifter = Arc::new(EngineLifter {
+            handle: tokio::runtime::Handle::current(),
+            exec: exec.clone(),
+            ws,
+            viewer,
+            tabs: vec![tab],
+            now: "2026-12-22 10:00:00".into(),
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        for _ in 0..2 {
+            let lifter = lifter.clone();
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let q = LiftQuery {
+                    tab: "Sales".into(),
+                    exprs: vec!["COUNTA(Sales[a])".into()],
+                };
+                let got = lifter.run_within(&q, Some(std::time::Duration::from_secs(4)));
+                tx.send(got).unwrap();
+            });
+        }
+        let got = tokio::task::spawn_blocking(move || {
+            (
+                rx.recv_timeout(std::time::Duration::from_secs(4)),
+                rx.recv_timeout(std::time::Duration::from_secs(4)),
+            )
+        })
+        .await
+        .unwrap();
+        for r in [got.0, got.1] {
+            let r = r.expect("both lift queries finished");
+            assert_eq!(r, Ok(vec![LiftValue::Num(1.0)]));
+        }
+        assert_eq!(
+            exec.max.load(Ordering::SeqCst),
+            2,
+            "the queries were serialized"
+        );
+        let seen = exec.seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2);
+        assert!(seen
+            .iter()
+            .all(|(w, d, u)| *w == ws && *d == db && *u == viewer));
+    }
+
+    #[test]
+    fn reader_policy_differs_for_two_people_and_for_changed_rights() {
+        use egret_core::{GroupId, Principal, WorkspaceContext, WorkspaceId};
+        let make = |user: u128, roles: &[&str], groups: &[u128]| WorkspaceContext {
+            workspace_id: WorkspaceId(Uuid::from_u128(1)),
+            principal: Principal {
+                user_id: UserId(Uuid::from_u128(user)),
+                email: format!("u{user}@example.com"),
+                platform_roles: roles.iter().map(|r| r.to_string()).collect(),
+                permissions: vec!["sheet:read".into()],
+                group_ids: groups
+                    .iter()
+                    .map(|g| GroupId(Uuid::from_u128(*g)))
+                    .collect(),
+                impersonator: None,
+            },
+            workspace_role: "ws_viewer".into(),
+        };
+        let a = reader_policy(&make(2, &[], &[]));
+        let b = reader_policy(&make(3, &[], &[]));
+        let a_group = reader_policy(&make(2, &[], &[4]));
+        assert_ne!(
+            a, b,
+            "two people with different row filters share a policy key"
+        );
+        assert_ne!(a, a_group, "changed group membership share a policy key");
     }
 
     #[test]

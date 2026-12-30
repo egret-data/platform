@@ -69,6 +69,8 @@ pub struct DbtEnvViewerCan {
 pub enum DbtDeployGateKind {
     Promote,
     Rollback,
+    /// Runs the environment's current release again through write-audit-publish.
+    Redeploy,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

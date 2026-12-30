@@ -16,8 +16,10 @@ use egret_core::ids::{UserId, WorkspaceId};
 use egret_metastore::Db;
 use egret_sheets::dto::{SheetTab, WorkbookDoc};
 use egret_sheets::SheetsApiState;
+use futures_util::FutureExt as _;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -1359,8 +1361,23 @@ struct SmtpServer {
     mails: Arc<AtomicUsize>,
 }
 
+/// What a signalling mail server says happened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SmtpEvent {
+    Mailed,
+}
+
 impl SmtpServer {
     async fn start(mode: Smtp) -> Self {
+        Self::start_inner(mode, None).await
+    }
+
+    async fn start_signalling(mode: Smtp) -> (Self, mpsc::UnboundedReceiver<SmtpEvent>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        (Self::start_inner(mode, Some(tx)).await, rx)
+    }
+
+    async fn start_inner(mode: Smtp, events: Option<mpsc::UnboundedSender<SmtpEvent>>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let server = Self {
             port: listener.local_addr().unwrap().port(),
@@ -1377,7 +1394,7 @@ impl SmtpServer {
             while let Ok((socket, _)) = listener.accept().await {
                 connections.fetch_add(1, Ordering::SeqCst);
                 let mode = *mode.lock().unwrap();
-                tokio::spawn(answer(socket, mode, mails.clone()));
+                tokio::spawn(answer(socket, mode, mails.clone(), events.clone()));
             }
         });
         server
@@ -1404,7 +1421,12 @@ impl SmtpServer {
     }
 }
 
-async fn answer(socket: TcpStream, mode: Smtp, mails: Arc<AtomicUsize>) {
+async fn answer(
+    socket: TcpStream,
+    mode: Smtp,
+    mails: Arc<AtomicUsize>,
+    events: Option<mpsc::UnboundedSender<SmtpEvent>>,
+) {
     let (read, mut write) = socket.into_split();
     match mode {
         Smtp::Silent => {
@@ -1429,6 +1451,9 @@ async fn answer(socket: TcpStream, mode: Smtp, mails: Arc<AtomicUsize>) {
                     }
                     in_mail = false;
                     mails.fetch_add(1, Ordering::SeqCst);
+                    if let Some(events) = &events {
+                        let _ = events.send(SmtpEvent::Mailed);
+                    }
                     b"250 taken\r\n"
                 } else if line == "DATA" {
                     in_mail = true;
@@ -1514,6 +1539,67 @@ async fn a_server_that_goes_silent_is_a_failed_try_and_frees_the_locks() {
 #[tokio::test]
 async fn a_server_that_drips_bytes_is_a_failed_try_and_frees_the_locks() {
     times_out(Smtp::Drip).await;
+}
+
+/// Move tokio's clock on by `by` at once, then let it run again.
+async fn skip(by: Duration) {
+    tokio::time::pause();
+    let _ = tokio::time::advance(by).now_or_never();
+    tokio::time::resume();
+    tokio::task::yield_now().await;
+}
+
+/// Several workspaces whose servers go silent must not add up: they are handled side by side, so
+/// the healthy workspace is mailed well before one limit, not after a limit per silent server.
+#[tokio::test]
+async fn several_silent_servers_still_mail_the_healthy_workspace_within_one_limit() {
+    let w = world().await;
+    let limit = Duration::from_secs(10);
+    let mut silent_servers = Vec::new();
+    let mut silent_workspaces = Vec::new();
+    for _ in 0..3 {
+        let sibling = w.sibling("Q4 plan", true).await;
+        let server = SmtpServer::start(Smtp::Silent).await;
+        server.serve(&sibling).await;
+        let mention = sibling.mention(3600).await;
+        silent_servers.push(server);
+        silent_workspaces.push((sibling, mention));
+    }
+    let healthy = w.sibling("Q4 plan", true).await;
+    let (good, mut events) = SmtpServer::start_signalling(Smtp::Healthy).await;
+    good.serve(&healthy).await;
+    let theirs = healthy.mention(120).await;
+
+    let sender = real_sender(&w, limit);
+    let run = tokio::spawn(async move { sender.run_once().await });
+    let got = tokio::time::timeout(limit / 2, events.recv())
+        .await
+        .expect("the healthy workspace is mailed within one limit")
+        .expect("the server is still there");
+    assert_eq!(got, SmtpEvent::Mailed);
+    assert_eq!(good.mails(), 1);
+    // Let the healthy send finish and commit before moving the clock to the silent limit.
+    for _ in 0..500 {
+        if healthy.state(theirs).await.0 == "sent" {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(healthy.state(theirs).await, ("sent".into(), 1));
+
+    // End the hanging sends at their limit instead of waiting it out.
+    skip(limit).await;
+    let round = tokio::time::timeout(Duration::from_secs(20), run)
+        .await
+        .expect("the round ends")
+        .unwrap();
+    assert_eq!((round.sent, round.retry), (1, 3), "{round:?}");
+    for (sibling, mention) in silent_workspaces {
+        assert_eq!(sibling.state(mention).await, ("due".into(), 1));
+    }
+    for server in silent_servers {
+        assert_eq!(server.connections(), 1, "one try per silent workspace");
+    }
 }
 
 /// One stalled server costs one limit per round, not one per mail, and takes no place in the

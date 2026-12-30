@@ -677,16 +677,39 @@ pub struct DueMail {
     pub trashed: bool,
 }
 
+/// Workspaces with a mention whose mail is `due` and whose hold ended, ordered by their oldest
+/// such mention first.
+pub async fn due_workspaces(conn: &mut PgConnection) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT w.workspace_id \
+           FROM sheets.comment_mentions m \
+           JOIN sheets.comments c ON c.id = m.comment_id \
+           JOIN sheets.comment_threads t ON t.id = c.thread_id \
+           JOIN sheets.workbooks w ON w.id = t.workbook_id \
+          WHERE m.mail_state = 'due' \
+            AND m.created_at + $1::float8 * interval '1 second' \
+                + m.mail_tries::float8 * $2::float8 * interval '1 second' <= clock_timestamp() \
+          GROUP BY w.workspace_id \
+          ORDER BY min(m.created_at), w.workspace_id",
+    )
+    .bind(MAIL_HOLD_SECS as f64)
+    .bind(MAIL_BACKOFF_SECS as f64)
+    .fetch_all(&mut *conn)
+    .await
+}
+
 /// Up to `limit` mentions whose mail is `due` and whose hold ended, oldest first, strictly after
 /// `after` (`(created_at, comment, user)` of the last one looked at, so a mention left for later
 /// is not met again in the same round), leaving out the workspaces in `without`, and the mentions
-/// on rows of connected tables of those in `without_rows`. The rows are locked `FOR UPDATE SKIP LOCKED` in `conn`'s transaction: two senders never take the same one,
-/// and a lock holder that dies releases it.
+/// on rows of connected tables of those in `without_rows`, and only those of `workspace` when it
+/// is given. The rows are locked `FOR UPDATE SKIP LOCKED` in `conn`'s transaction: two senders
+/// never take the same one, and a lock holder that dies releases it.
 pub async fn due_mails(
     conn: &mut PgConnection,
     after: Option<(DateTime<Utc>, Uuid, Uuid)>,
     without: &[Uuid],
     without_rows: &[Uuid],
+    workspace: Option<Uuid>,
     limit: i64,
 ) -> Result<Vec<DueMail>, sqlx::Error> {
     let (at, comment, user) = match after {
@@ -712,6 +735,7 @@ pub async fn due_mails(
             AND ($1::timestamptz IS NULL OR (m.created_at, m.comment_id, m.user_id) > ($1, $2, $3)) \
             AND w.workspace_id <> ALL($7) \
             AND (t.kind <> 'table_row' OR w.workspace_id <> ALL($8)) \
+            AND ($9::uuid IS NULL OR w.workspace_id = $9) \
           ORDER BY m.created_at, m.comment_id, m.user_id \
           LIMIT $6 \
             FOR UPDATE OF m SKIP LOCKED",
@@ -724,6 +748,7 @@ pub async fn due_mails(
     .bind(limit)
     .bind(without)
     .bind(without_rows)
+    .bind(workspace)
     .fetch_all(&mut *conn)
     .await
 }

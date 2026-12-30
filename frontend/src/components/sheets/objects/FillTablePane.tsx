@@ -1,3 +1,4 @@
+import { cellsStateOf } from "../grid/sheet/cellsState";
 import { useEffect, useMemo } from "react";
 import type { SheetSnapshot } from "@/api/generated/model";
 import type { SheetTabPaneProps } from "../grid/sheet/SheetTabPane";
@@ -6,7 +7,7 @@ import { SheetOpsBanner } from "../grid/sheet/SheetOpsBanner";
 import { useSheetOps } from "../grid/sheet/useSheetOps";
 
 export interface FillTablePaneProps
-  extends Pick<SheetTabPaneProps, "ws" | "workbookId" | "tab" | "currentRev" | "onRev" | "onObjects" | "onConflict" | "reloadWorkbook" | "refreshRev" | "exclusive" | "gate" | "user" | "layoutRev" | "onDocStep" | "onOps" | "steps" | "tabNames" | "tabKeys" | "coedit"> {
+  extends Pick<SheetTabPaneProps, "ws" | "workbookId" | "tab" | "currentRev" | "onRev" | "onObjects" | "onConflict" | "reloadWorkbook" | "refreshRev" | "exclusive" | "gate" | "user" | "layoutRev" | "onDocStep" | "onOps" | "onCellsState" | "steps" | "tabNames" | "tabKeys" | "coedit"> {
   /** The workbook moved under the table: its rows are to be read again. */
   onReload: () => void;
 }
@@ -18,10 +19,13 @@ const NO_CELLS: SheetSnapshot = { rows: 1, cols: 1, cells: [], styles: [], col_w
  * The write side of a sheet that one table fills. The table itself is drawn as a data tab always was (`SheetGrid`, its menus and
  * status bar); what changes it is an op on the sheet, through the same queue, undo stack and messages as any other sheet's.
  */
-export function FillTablePane({ tab, onOps, onReload, tabNames, tabKeys, ...rest }: FillTablePaneProps) {
+export function FillTablePane({ tab, onOps, onCellsState, onReload, tabNames, tabKeys, ...rest }: FillTablePaneProps) {
   const source = useMemo(() => new SheetCellSource(NO_CELLS, { tab }), [tab]);
   const ops = useSheetOps({ ...rest, tab, session: null, rev: rest.currentRev(), source, onReload, tabNames: () => tabNames ?? [], tabKeys: () => tabKeys ?? [] });
   const { ask, canUndo, canRedo, undo, redo, idle, settled, recordDocStep } = ops;
+  const cellsState = cellsStateOf(ops);
+  useEffect(() => onCellsState?.(cellsState), [cellsState, onCellsState]);
+  useEffect(() => () => onCellsState?.(null), [onCellsState]);
   useEffect(() => {
     onOps?.({ ...ops });
     // `ops` is a new object each render; what the screen uses is below.

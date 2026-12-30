@@ -244,6 +244,18 @@ impl egret_dbt::WapSql for Engine {
     async fn execute(&self, _: &egret_dbt::WapTarget, _: &str) -> Result<(), String> {
         Ok(())
     }
+    async fn query(
+        &self,
+        _: &egret_dbt::WapTarget,
+        _: &str,
+        _: usize,
+    ) -> Result<egret_dbt::Selected, String> {
+        Ok(egret_dbt::Selected {
+            columns: vec![],
+            rows: vec![],
+            truncated: false,
+        })
+    }
     async fn tables_in(&self, _: &egret_dbt::WapTarget, _: &str) -> Result<Vec<String>, String> {
         Ok(vec![])
     }

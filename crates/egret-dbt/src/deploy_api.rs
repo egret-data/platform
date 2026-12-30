@@ -317,7 +317,7 @@ async fn list_jobs(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:job:manage, or the dbt module is disabled for this workspace. A job of an environment that has secrets attached needs the bind right (secret:use in this workspace, or the Platform secret:read): `code: secret_bind_forbidden` when it is missing.", body = ErrorBody),
         (status = 400, description = "Invalid field", body = ErrorBody),
-        (status = 409, description = "A job with this name exists in the project", body = ErrorBody),
+        (status = 409, description = "A job with this name exists in the project, or the job builds models in a safe-publish environment (`wap_build_refused`)", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -409,7 +409,7 @@ async fn get_job(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:job:manage, or the dbt module is disabled for this workspace. A job of an environment that has secrets attached needs the bind right (secret:use in this workspace, or the Platform secret:read): `code: secret_bind_forbidden` when it is missing.", body = ErrorBody),
         (status = 400, description = "Invalid field", body = ErrorBody),
-        (status = 409, description = "A job with this name exists in the project", body = ErrorBody),
+        (status = 409, description = "A job with this name exists in the project, or the job builds models in a safe-publish environment (`wap_build_refused`)", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -542,7 +542,7 @@ async fn list_job_runs(
         (status = 202, description = "Queued", body = DbtRunDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:job:run (overriding `git_ref` or `steps` needs dbt:job:manage), or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 409, description = "The job already has an active run and `on_overlap` is `skip` (`job_overlap_skipped`)", body = ErrorBody),
+        (status = 409, description = "The job already has an active run and `on_overlap` is `skip` (`job_overlap_skipped`), or the run builds models in a safe-publish environment (`wap_build_refused`)", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
         (status = 503, description = "`dbt_not_configured`: no job executor is configured on this server (`dbt.job_executor = none`)", body = ErrorBody),
@@ -1404,6 +1404,12 @@ mod jobs {
             notifications: v::notifications(&req.notifications.unwrap_or_default())?,
         };
         check_refs(&r, ws, project, new.environment_id, &new.defer_to, None).await?;
+        // A job that builds models cannot be switched on in a write-audit-publish environment:
+        // its runs would write the published schema without the audit. Existing jobs stay.
+        let env = r.get_environment(ws, project, new.environment_id).await?;
+        if new.enabled && env.wap.enabled && crate::wap::steps_build_models(&new.steps) {
+            return Err(ApiError::Domain(DbtHttpError::WapBuildRefused));
+        }
         // A job runs with the environment's bound secrets.
         super::environments::guard_bound_secrets(st, ctx, project, new.environment_id).await?;
         let created = r
@@ -1504,6 +1510,19 @@ mod jobs {
             Some(job),
         )
         .await?;
+        let env = r.get_environment(ws, project, new.environment_id).await?;
+        // Creating a job or switching one on (or moving it here, or changing it to build models)
+        // in a write-audit-publish environment is refused; an already-stopped job can still be
+        // edited until it is disabled or stops building models.
+        if new.enabled
+            && env.wap.enabled
+            && crate::wap::steps_build_models(&new.steps)
+            && (!cur.enabled
+                || cur.environment_id != new.environment_id
+                || !crate::wap::steps_build_models(&cur.steps))
+        {
+            return Err(ApiError::Domain(DbtHttpError::WapBuildRefused));
+        }
         super::environments::guard_bound_secrets(st, ctx, project, cur.environment_id).await?;
         if new.environment_id != cur.environment_id {
             super::environments::guard_bound_secrets(st, ctx, project, new.environment_id).await?;

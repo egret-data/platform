@@ -248,6 +248,10 @@ async fn evaluate_listener(
             tracing::info!(%env, pipeline = %name, partition = %key, "dbt asset trigger: an active run holds the partition");
             Ok(Triggered::Skipped)
         }
+        Err(why) if crate::error::is_wap_build_refused(&why) => {
+            tracing::info!(%env, pipeline = %name, %asset, "dbt asset trigger: builds models in a write-audit-publish environment, run not created");
+            Ok(Triggered::Skipped)
+        }
         Err(why) => {
             ::metrics::counter!("egret_dbt_asset_trigger_plan_failed_total").increment(1);
             tracing::warn!(%env, pipeline = %name, %asset, error = ?why, "dbt asset trigger: run not created");

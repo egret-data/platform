@@ -43,9 +43,15 @@ export function WapSwitch({
 
   async function change(next: boolean) {
     try {
-      await set.mutateAsync({ workspace: ws, id: projectId, env: env.id, data: { enabled: next } });
+      const res = await set.mutateAsync({ workspace: ws, id: projectId, env: env.id, data: { enabled: next } });
       await qc.invalidateQueries({ queryKey: getDbtListEnvironmentsQueryKey(ws, projectId) });
-      toast.success(next ? `Safe publish is on for ${env.name}` : `Safe publish is off for ${env.name}`);
+      const stopped = next && res.status === 200 ? (res.data.wap_stopped_jobs ?? []) : [];
+      if (!next) toast.success(`Safe publish is off for ${env.name}`);
+      else if (stopped.length > 0)
+        toast.success(
+          `Safe publish is on for ${env.name}: ${stopped.length} job${stopped.length === 1 ? "" : "s"} that build models are stopped. Run the current release again or schedule it instead.`,
+        );
+      else toast.success(`Safe publish is on for ${env.name}`);
     } catch (err) {
       toast.error(dbtErrorMessage(err, "Could not change safe publish."));
     }

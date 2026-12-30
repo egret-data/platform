@@ -109,6 +109,38 @@ fn start(x: &Fx, o: RunnerOptions) -> (CancellationToken, tokio::task::JoinHandl
     (cancel, h)
 }
 
+/// Whether `v`'s refresh point is later than `before`'s. Parsed, not compared as strings:
+/// `AutoSi` may print 3, 6 or 9 fractional digits, so lexical order can invert two instants
+/// in the same second.
+fn point_moved(v: &Value, before: &Value) -> bool {
+    let at = |x: &Value| {
+        x["point_at"]
+            .as_str()
+            .and_then(|s| s.parse::<chrono::DateTime<Utc>>().ok())
+    };
+    match (at(v), at(before)) {
+        (Some(a), Some(b)) => a > b,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+/// The schedule row has finished its step: the runner advanced `next_run_at` past now and
+/// cleared the claim. `run_point` writes the policy's point and status before `store::finish`
+/// writes this, so cancelling the runner on the policy alone can abort the row update and
+/// leave it unadvanced.
+async fn schedule_finished(f: &Fixture, wb: Uuid) -> bool {
+    let r: (bool, Option<chrono::DateTime<Utc>>, Option<Uuid>) = sqlx::query_as(
+        "SELECT enabled, next_run_at, claim_token FROM automation.sheet_refreshes \
+          WHERE workbook_id = $1",
+    )
+    .bind(wb)
+    .fetch_one(&f.db.pool)
+    .await
+    .unwrap();
+    r.0 && r.1.is_some_and(|t| t > Utc::now()) && r.2.is_none()
+}
+
 async fn eventually<F, Fut>(what: &str, mut f: F)
 where
     F: FnMut() -> Fut,
@@ -140,8 +172,9 @@ async fn a_due_schedule_moves_the_point() {
     eventually("the point moved", || async {
         let (s, v) = x.f.get_refresh(wb, &x.f.owner_tok).await;
         s == StatusCode::OK
-            && v["point_at"].as_str() > before["point_at"].as_str()
+            && point_moved(&v, &before)
             && v["status"]["state"] == json!("ok")
+            && schedule_finished(&x.f, wb).await
     })
     .await;
     cancel.cancel();
@@ -219,9 +252,17 @@ async fn timeout_then_retry_then_success_with_no_email() {
     .unwrap();
     eventually("the retry succeeds", || async {
         let (s, v) = x.f.get_refresh(wb, &x.f.owner_tok).await;
-        s == StatusCode::OK
-            && v["status"]["state"] == json!("ok")
-            && v["point_at"].as_str() > before["point_at"].as_str()
+        s == StatusCode::OK && v["status"]["state"] == json!("ok") && point_moved(&v, &before) && {
+            let r: (i16, Option<chrono::DateTime<Utc>>, Option<Uuid>) = sqlx::query_as(
+                "SELECT attempt, retry_at, claim_token FROM automation.sheet_refreshes \
+                      WHERE workbook_id = $1",
+            )
+            .bind(wb)
+            .fetch_one(&x.f.db.pool)
+            .await
+            .unwrap();
+            r.0 == 1 && r.1.is_none() && r.2.is_none()
+        }
     })
     .await;
     let r: (i16, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
@@ -256,9 +297,7 @@ async fn two_runners_make_one_audit_event() {
     let (c2, h2) = start(&x, opts());
     eventually("the point moved", || async {
         let (s, v) = x.f.get_refresh(wb, &x.f.owner_tok).await;
-        s == StatusCode::OK
-            && v["point_at"].as_str() > before["point_at"].as_str()
-            && v["status"]["state"] == json!("ok")
+        s == StatusCode::OK && point_moved(&v, &before) && v["status"]["state"] == json!("ok")
     })
     .await;
     tokio::time::sleep(Duration::from_millis(150)).await;

@@ -32,29 +32,101 @@ pub struct GcOutcome {
 }
 
 const CANDIDATES: &str = "\
-WITH needed AS ( \
-  SELECT e.id AS environment_id, e.release_id FROM dbt.environments e \
-   WHERE e.project_id = $2 AND e.release_id IS NOT NULL \
+WITH per_release AS ( \
+  SELECT DISTINCT ON (d.environment_id, d.release_id) \
+         d.environment_id, d.release_id, d.requested_at, d.wap \
+    FROM dbt.deployments d \
+   WHERE d.project_id = $2 AND d.status IN ('active','superseded') \
+   ORDER BY d.environment_id, d.release_id, d.requested_at DESC, d.id DESC \
+), recent AS ( \
+  SELECT environment_id, release_id, wap, \
+         row_number() OVER (PARTITION BY environment_id \
+                            ORDER BY requested_at DESC, release_id DESC) AS rn \
+    FROM per_release \
+), needed AS ( \
+  SELECT r.environment_id, r.release_id, v.value AS schema_name \
+    FROM recent r CROSS JOIN LATERAL \
+         jsonb_each_text(COALESCE(r.wap->'views_after', '{}'::jsonb)) v \
+   WHERE r.rn <= 3 \
   UNION \
-  SELECT x.environment_id, x.release_id FROM ( \
-     SELECT d.environment_id, d.release_id, \
-            row_number() OVER (PARTITION BY d.environment_id ORDER BY d.requested_at DESC, d.id DESC) rn \
-       FROM dbt.deployments d \
-      WHERE d.project_id = $2 AND d.status IN ('active','superseded')) x \
-   WHERE x.rn <= 3 \
+  SELECT r.environment_id, r.release_id, ref.schema_name \
+    FROM recent r \
+    JOIN dbt.release_schema_refs ref \
+      ON ref.environment_id = r.environment_id AND ref.release_id = r.release_id \
+     AND ref.dropped_at IS NULL \
+   WHERE r.rn <= 3 AND NOT (r.wap ? 'views_after') \
+  UNION \
+  SELECT e.id, e.release_id, ref.schema_name \
+    FROM dbt.environments e \
+    JOIN dbt.release_schema_refs ref \
+      ON ref.environment_id = e.id AND ref.dropped_at IS NULL \
+   WHERE e.project_id = $2 AND e.release_id IS NOT NULL \
+     AND EXISTS (SELECT 1 FROM jsonb_each_text(COALESCE(e.wap->'views', '{}'::jsonb)) v \
+                  WHERE v.value = ref.schema_name) \
+  UNION \
+  SELECT ref.environment_id, ref.release_id, ref.schema_name \
+    FROM (SELECT DISTINCT ON (environment_id) environment_id, kind, wap \
+            FROM dbt.deployments \
+           WHERE project_id = $2 AND status IN ('active','superseded') \
+           ORDER BY environment_id, requested_at DESC, id DESC) d \
+    JOIN dbt.release_schema_refs ref \
+      ON ref.environment_id = d.environment_id AND ref.dropped_at IS NULL \
+   WHERE d.kind = 'redeploy' \
+     AND EXISTS (SELECT 1 FROM jsonb_each_text(COALESCE(d.wap->'views_before', '{}'::jsonb)) v \
+                  WHERE v.value = ref.schema_name) \
 ) \
 SELECT r.release_id, r.schema_name FROM dbt.release_schema_refs r \
  WHERE r.environment_id = $1 AND r.dropped_at IS NULL AND r.published_view_count = 0 \
    AND NOT EXISTS (SELECT 1 FROM needed n \
-                    WHERE n.environment_id = r.environment_id AND n.release_id = r.release_id) \
+                    WHERE n.environment_id = r.environment_id AND n.release_id = r.release_id \
+                      AND n.schema_name = r.schema_name) \
+   AND NOT EXISTS (SELECT 1 FROM dbt.deployments x \
+                    WHERE x.project_id = $2 AND x.status = 'deploying' \
+                      AND x.wap->'schemas' ? r.schema_name) \
    AND NOT EXISTS ( \
      SELECT 1 FROM dbt.release_schema_refs o \
        JOIN dbt.environments oe ON oe.id = o.environment_id AND oe.project_id = $2 \
-       LEFT JOIN needed n2 ON n2.environment_id = o.environment_id AND n2.release_id = o.release_id \
       WHERE o.schema_name = r.schema_name AND o.dropped_at IS NULL \
-        AND (o.environment_id, o.release_id) <> (r.environment_id, r.release_id) \
-        AND (o.published_view_count > 0 OR n2.release_id IS NOT NULL)) \
+        AND (o.environment_id, o.release_id, o.schema_name) \
+            <> (r.environment_id, r.release_id, r.schema_name) \
+        AND (o.published_view_count > 0 OR EXISTS ( \
+              SELECT 1 FROM needed n2 \
+               WHERE n2.environment_id = o.environment_id AND n2.release_id = o.release_id \
+                 AND n2.schema_name = o.schema_name))) \
  ORDER BY r.created_at, r.schema_name";
+
+/// Whether a view of the catalog, outside `schema`, reads from it: the engine's own word, so a
+/// view egret lost track of still protects its data. Anything unclear is an error, and keeps.
+async fn read_by_a_view(sql: &dyn WapSql, t: &WapTarget, schema: &str) -> Result<bool, String> {
+    let catalog = crate::wap_adopt::ident(&t.catalog).map_err(|e| e.to_string())?;
+    let schema = crate::wap_adopt::ident(schema).map_err(|e| e.to_string())?;
+    let got = sql
+        .query(
+            t,
+            &format!(
+                "SELECT view_definition FROM \"{catalog}\".information_schema.views \
+                 WHERE table_schema <> '{schema}' \
+                   AND strpos(lower(view_definition), '{schema}') > 0"
+            ),
+            1000,
+        )
+        .await?;
+    if got.truncated {
+        return Ok(true);
+    }
+    // `mart__r1` is not a mention of `mart__r1_5`.
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    Ok(got.rows.iter().any(|row| {
+        let Some(def) = row.first().and_then(serde_json::Value::as_str) else {
+            return true;
+        };
+        let def = def.to_ascii_lowercase();
+        def.match_indices(schema)
+            .any(|(i, _)| !def[..i].ends_with(part) && !def[i + schema.len()..].starts_with(part))
+    }))
+}
+
+const STILL_READ: &str = "kept: a view still reads it";
 
 pub async fn collect(
     pool: &PgPool,
@@ -85,6 +157,19 @@ pub async fn collect(
     };
     let mut out = GcOutcome::default();
     for (release, schema) in rows {
+        match read_by_a_view(sql, &target, &schema).await {
+            Ok(false) => {}
+            Ok(true) => {
+                tracing::warn!(schema, "{STILL_READ}");
+                out.failed.push((schema, STILL_READ.into()));
+                continue;
+            }
+            Err(e) => {
+                out.failed
+                    .push((schema, format!("kept: the views could not be read: {e}")));
+                continue;
+            }
+        }
         if let Err(e) = sql.drop_wap_schema(&target, &schema).await {
             out.failed.push((schema, e));
             continue;
@@ -157,7 +242,8 @@ pub async fn sweep_red_wap_schemas(
     );
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT d.id, p.workspace_id, d.project_id, d.environment_id, p.engine_database_id, \
-                e.target_catalog, COALESCE(e.run_as_principal, ''), d.wap->'schemas' \
+                e.target_catalog, COALESCE(e.run_as_principal, ''), \
+                (d.wap->'schemas') || COALESCE(d.wap->'abandoned', '[]'::jsonb) \
            FROM dbt.deployments d \
            JOIN dbt.projects p ON p.id = d.project_id \
            JOIN dbt.environments e ON e.id = d.environment_id \
@@ -190,7 +276,17 @@ pub async fn sweep_red_wap_schemas(
             let live: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM dbt.release_schema_refs r \
                    JOIN dbt.environments e ON e.id = r.environment_id \
-                  WHERE e.project_id = $1 AND r.schema_name = $2 AND r.dropped_at IS NULL)",
+                  WHERE e.project_id = $1 AND r.schema_name = $2 AND r.dropped_at IS NULL \
+                    AND r.published_view_count > 0) \
+                   OR EXISTS (SELECT 1 FROM dbt.deployments d \
+                  WHERE d.project_id = $1 AND d.status IN ('active','superseded','deploying') \
+                    AND (d.wap->'schemas' ? $2 OR EXISTS (SELECT 1 FROM jsonb_each_text( \
+                          COALESCE(d.wap->'views_after', '{}'::jsonb)) v WHERE v.value = $2))) \
+                   OR EXISTS (SELECT 1 FROM dbt.environments e \
+                  WHERE e.project_id = $1 \
+                    AND EXISTS (SELECT 1 FROM jsonb_each_text( \
+                          COALESCE(e.wap->'views', '{}'::jsonb)) v \
+                       WHERE v.value = $2))",
             )
             .bind(project)
             .bind(schema)
@@ -199,6 +295,19 @@ pub async fn sweep_red_wap_schemas(
             if live {
                 kept.push(schema.to_string());
                 continue;
+            }
+            match read_by_a_view(sql, &target, schema).await {
+                Ok(false) => {}
+                Ok(true) => {
+                    tracing::warn!(deployment = %id, schema, "{STILL_READ}");
+                    kept.push(schema.to_string());
+                    continue;
+                }
+                Err(e) => {
+                    tracing::warn!(deployment = %id, schema, error = %e, "views unreadable, schema kept");
+                    failed = true;
+                    continue;
+                }
             }
             if let Err(e) = sql.drop_wap_schema(&target, schema).await {
                 tracing::warn!(deployment = %id, schema, error = %e, "red-run schema drop failed");
@@ -214,6 +323,16 @@ pub async fn sweep_red_wap_schemas(
                     run_as: run_as.clone(),
                 })
                 .await;
+            sqlx::query(
+                "UPDATE dbt.release_schema_refs r SET dropped_at = now() \
+                   FROM dbt.environments e \
+                  WHERE e.id = r.environment_id AND e.project_id = $1 AND r.schema_name = $2 \
+                    AND r.dropped_at IS NULL",
+            )
+            .bind(project)
+            .bind(schema)
+            .execute(pool)
+            .await?;
             dropped.push(schema.to_string());
         }
         if failed {

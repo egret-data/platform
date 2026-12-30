@@ -235,6 +235,14 @@ pub enum DbtHttpError {
     DeployInProgress,
     /// 409: the first deployment of a WAP environment needs `confirm_adopt: true`.
     WapAdoptionRequired,
+    /// 409: the environment does not have write-audit-publish turned on.
+    WapNotEnabled,
+    /// 409: the environment has no release pinned to rerun.
+    WapNoCurrentRelease,
+    /// 409: a job run or pipeline step that builds models in a write-audit-publish environment.
+    WapBuildRefused,
+    /// 409: turning write-audit-publish on while a run that builds models is running.
+    WapBuildRunning,
     /// 409: the repository defines its own `generate_schema_name`, which write-audit-publish
     /// needs to own.
     WapMacroConflict,
@@ -373,6 +381,10 @@ impl DbtHttpError {
             | Self::NoDeferralState
             | Self::DeployInProgress
             | Self::WapAdoptionRequired
+            | Self::WapNotEnabled
+            | Self::WapNoCurrentRelease
+            | Self::WapBuildRefused
+            | Self::WapBuildRunning
             | Self::ReleaseDataGone
             | Self::DeployWaiting(_)
             | Self::ReleaseExists
@@ -504,6 +516,10 @@ impl DbtHttpError {
             Self::RunAsNotAllowed => codes::RUN_AS_NOT_ALLOWED,
             Self::DeployInProgress | Self::DeployWaiting(_) => codes::DEPLOY_IN_PROGRESS,
             Self::WapAdoptionRequired => codes::WAP_ADOPTION_REQUIRED,
+            Self::WapNotEnabled => codes::WAP_NOT_ENABLED,
+            Self::WapNoCurrentRelease => codes::WAP_NO_CURRENT_RELEASE,
+            Self::WapBuildRefused => codes::WAP_BUILD_REFUSED,
+            Self::WapBuildRunning => codes::WAP_BUILD_RUNNING,
             Self::WapMacroConflict => codes::WAP_MACRO_CONFLICT,
             Self::WapCatalogMismatch => codes::WAP_CATALOG_MISMATCH,
             Self::WapUnsupportedEngine => codes::WAP_UNSUPPORTED_ENGINE,
@@ -685,6 +701,17 @@ impl DbtHttpError {
                 "the repository defines its own generate_schema_name macro; write-audit-publish \
                  supplies it, so remove yours"
             }
+            Self::WapNotEnabled => {
+                "this environment does not use write-audit-publish; there is nothing to audit"
+            }
+            Self::WapNoCurrentRelease => {
+                "the environment has no current release to run again"
+            }
+            Self::WapBuildRefused => crate::wap::BUILD_REFUSED_SENTENCE,
+            Self::WapBuildRunning => {
+                "a job or pipeline that builds models is still running in this environment; \
+                 turn safe publish on when it has finished"
+            }
             Self::WapCatalogMismatch => {
                 "the environment's catalog is not attached to the engine under that name; \
                  write-audit-publish needs the same Iceberg catalog name on every engine"
@@ -774,6 +801,12 @@ impl IntoResponse for DbtHttpError {
 
 pub type DbtApiError = ApiError<DbtHttpError>;
 pub type DbtResult<T> = Result<T, DbtApiError>;
+
+/// Whether a failed call was refused because it builds models in a write-audit-publish
+/// environment.
+pub(crate) fn is_wap_build_refused(e: &DbtApiError) -> bool {
+    matches!(e, ApiError::Domain(DbtHttpError::WapBuildRefused))
+}
 
 #[cfg(test)]
 mod tests {
@@ -1030,6 +1063,14 @@ mod tests {
                 409,
                 "wap_adoption_required",
             ),
+            (DbtHttpError::WapNotEnabled, 409, "wap_not_enabled"),
+            (
+                DbtHttpError::WapNoCurrentRelease,
+                409,
+                "wap_no_current_release",
+            ),
+            (DbtHttpError::WapBuildRefused, 409, "wap_build_refused"),
+            (DbtHttpError::WapBuildRunning, 409, "wap_build_running"),
             (DbtHttpError::WapMacroConflict, 409, "wap_macro_conflict"),
             (
                 DbtHttpError::WapCatalogMismatch,

@@ -233,8 +233,13 @@ pub fn build_job_pod(run: &RunPlanRow, cfg: &K8sDbtConfig) -> Result<Pod, String
         spec: Some(PodSpec {
             restart_policy: Some("Never".to_string()),
             termination_grace_period_seconds: Some(5),
-            // The kubelet's own backstop if egret dies mid-run; egret's timeout fires first.
-            active_deadline_seconds: Some(i64::from(run.timeout_s.max(1)) + DEADLINE_MARGIN_S),
+            // The kubelet's own backstop if egret dies mid-run; egret's timeout fires first. A WAP
+            // build copies history tables for one limit and builds for another after it.
+            active_deadline_seconds: Some(
+                i64::from(run.timeout_s.max(1))
+                    + i64::from(run.copy_timeout_s.max(0))
+                    + DEADLINE_MARGIN_S,
+            ),
             // The chart's empty service account, and no token mounted either way.
             service_account_name: cfg.service_account.clone(),
             automount_service_account_token: Some(false),
@@ -1113,6 +1118,7 @@ mod tests {
             git_ref: None,
             steps: vec!["build".into()],
             timeout_s: 3600,
+            copy_timeout_s: 0,
             generate_docs: false,
             env_git_ref: None,
             target_catalog: "c".into(),
@@ -1229,6 +1235,36 @@ mod tests {
         assert_eq!(body["grant"], "h-1");
         assert!(body.get("repo_url").is_none() && body.get("credential").is_none());
         assert!(!String::from_utf8_lossy(&co.2).contains(&grant_secret()));
+    }
+
+    #[test]
+    fn a_wap_pod_deadline_covers_the_copy_and_the_build_plus_the_margin() {
+        let mut wap = run();
+        wap.steps = vec![];
+        wap.release_id = Some(uuid::Uuid::new_v4());
+        wap.timeout_s = egret_dbt::WAP_LIMIT_S as i32;
+        wap.copy_timeout_s = egret_dbt::WAP_LIMIT_S as i32;
+        let deadline = build_job_pod(&wap, &cfg())
+            .unwrap()
+            .spec
+            .unwrap()
+            .active_deadline_seconds;
+        assert_eq!(
+            deadline,
+            Some(egret_dbt::WAP_LIMIT_S * 2 + DEADLINE_MARGIN_S),
+            "the kubelet backstop covers the copy, the build and the start margin"
+        );
+        let plain = run();
+        let deadline = build_job_pod(&plain, &cfg())
+            .unwrap()
+            .spec
+            .unwrap()
+            .active_deadline_seconds;
+        assert_eq!(
+            deadline,
+            Some(i64::from(plain.timeout_s) + DEADLINE_MARGIN_S),
+            "an ordinary job keeps one timeout plus the margin"
+        );
     }
 
     #[tokio::test]

@@ -976,6 +976,18 @@ impl WapSql for AdaptiveEngineSql {
         }
     }
 
+    async fn execute_within(
+        &self,
+        t: &WapTarget,
+        sql: &str,
+        limit: std::time::Duration,
+    ) -> Result<(), String> {
+        match self.adapter(t.workspace, t.database).await? {
+            Adapter::StarRocks => self.starrocks.execute_within(t, sql, limit).await,
+            Adapter::Trino => self.trino.execute_within(t, sql, limit).await,
+        }
+    }
+
     async fn query(&self, t: &WapTarget, sql: &str, max_rows: usize) -> Result<Selected, String> {
         match self.adapter(t.workspace, t.database).await? {
             Adapter::StarRocks => self.starrocks.query(t, sql, max_rows).await,
