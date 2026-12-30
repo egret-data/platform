@@ -255,8 +255,11 @@ case "$(import_errors)" in
   *k3_release.py*) pass broken_import_is_reported ;;
   *) fail "broken_import_is_reported (importErrors: $(import_errors))" ;;
 esac
+note "k3_release stale while r-0005 is broken: $(get /api/v2/dags/k3_release | json 'd["is_stale"]')"
+before=$FAILS limit=420
 trigger while-broken
-state=$(wait_run while-broken 420)
+[ "$FAILS" = "$before" ] || limit=10 # no run was created: nothing to wait for
+state=$(wait_run while-broken "$limit")
 note "run while r-0005 is broken: $state first=$(marker while-broken first) second=$(marker while-broken second)"
 expect old_version_still_runs success "$state"
 publish r-0006 ok
@@ -268,8 +271,10 @@ read -r verdict took <<<"$(confirm_release r-0007)"
 expect parse_timeout_is_not_success failed "$verdict"
 [ "$took" -le 125 ] || fail "parse_timeout_confirmation_time (${took}s)"
 note "importErrors after the parse timeout: $(import_errors)"
-if grep -qi 'k3_other.*timed out\|timeout.*k3_other\|Processor for .*k3_other' <<<"$(processor_log)"; then
+line=$(grep -m1 -i 'k3_other.*timed out\|timeout.*k3_other\|Processor for .*k3_other' <<<"$(processor_log)" || true)
+if [ -n "$line" ]; then
   pass parse_timeout_reached_the_processor_timeout
+  note "$line"
 else fail "parse_timeout_reached_the_processor_timeout (no timeout line for k3_other in the processor log)"; fi
 publish r-0008 ok
 deploy control_after_parse_timeout r-0008
@@ -304,16 +309,24 @@ expect outage_first_task_started running "$(wait_ti outage first running 240)"
 k -n egret-fake scale deploy/fake-egret --replicas=0
 k -n egret-fake wait --for=delete pod -l app=fake-egret --timeout=120s
 expect running_task_continues_without_egret success "$(wait_ti outage first 'success|failed' 180)"
-expect new_pod_cannot_start up_for_retry "$(wait_ti outage second 'up_for_retry|success|failed' 180)"
-message=""
-for _ in $(seq 20); do
-  for pod in $(k -n af-a get pods -l app=airflow-worker -o name); do
-    message=$(grep -m1 -o 'cannot reach Egret for release r-0012[^"]*' <<<"$(k -n af-a logs "$pod" 2>/dev/null)" || true)
-    [ -n "$message" ] && break
+# Airflow learns of a pod that ended without reporting only after the task heartbeat timeout
+# (300 s), and the pod is deleted within seconds: wait longer than that, read the log meanwhile.
+message="" log="" phase="" state="" started=$SECONDS
+: >"$A0_OUT/k3-outage-second.log"
+while [ $SECONDS -lt $((started + 420)) ]; do
+  for pod in $(k -n af-a get pods -l app=airflow-worker -o name | grep k3-release-second); do
+    seen=$(k -n af-a get "$pod" -o jsonpath='{.status.phase}' 2>/dev/null || true)
+    [ -n "$seen" ] && phase=$seen
+    log=$(k -n af-a logs "$pod" 2>/dev/null || true)
+    [ -n "$log" ] && printf '%s\n' "$log" >"$A0_OUT/k3-outage-second.log"
+    [ -n "$message" ] || message=$(grep -m1 -o 'cannot reach Egret for release r-0012[^"]*' <<<"$log" || true)
   done
-  [ -n "$message" ] && break
-  sleep 3
+  state=$(ti_state outage second)
+  [[ "$state" =~ ^(up_for_retry|success|failed)$ ]] && break
+  sleep 1
 done
+expect new_pod_cannot_start up_for_retry "$state"
+note "second task with fake Egret stopped: $state after $((SECONDS - started))s; last pod phase seen: ${phase:-none}"
 if [ -n "$message" ]; then pass "failed_pod_says_why"; note "$message"; else fail failed_pod_says_why; fi
 k -n egret-fake scale deploy/fake-egret --replicas=1
 k -n egret-fake rollout status deploy/fake-egret --timeout=120s
@@ -339,6 +352,10 @@ second=$(fetch_seconds large second)
 if python3 -c "import sys; sys.exit(0 if max($first, $second) <= 5 else 1)" 2>/dev/null; then
   pass "large_archive (fetch and unpack: ${first}s, ${second}s)"
 else fail "large_archive (fetch and unpack: '${first}', '${second}')"; fi
+
+# A pinned task pod given version_data asks for the archive and never for the release's metadata.
+requests=$(k -n egret-fake logs deploy/fake-egret)
+note "fake Egret since its restart: $(grep -c 'tar\.gz HTTP' <<<"$requests" || true) archive requests, $(grep -c '\.json HTTP' <<<"$requests" || true) release metadata requests"
 
 "$DIR/stack" status >"$A0_OUT/k3-status.json" || true
 printf '\nK-3: %d check(s) failed\n' "$FAILS"
