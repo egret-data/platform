@@ -64,11 +64,11 @@ describe("saveUnsent and loadUnsent", () => {
 });
 
 describe("the 1 MB cap", () => {
-  it("refuses a copy over 1 MB and drops the older, now stale, copy", () => {
-    saveUnsent(U1, WB, unsent({ baseRev: 1 }));
+  it("refuses a copy over 1 MB and keeps the older copy, not dropping another tab's text", () => {
+    saveUnsent(U1, WB, unsent({ baseRev: 1, ops: [set(3, 4, "other tab")] }));
     const big = "x".repeat(UNSENT_MAX_BYTES);
     expect(saveUnsent(U1, WB, unsent({ ops: [set(0, 0, big)] }))).toBe("too_large");
-    expect(loadUnsent(U1, WB)).toBeNull();
+    expect(loadUnsent(U1, WB)?.ops).toEqual([set(3, 4, "other tab")]);
   });
 
   it("counts bytes, not characters: 400,000 Vietnamese letters are over 1 MB", () => {
