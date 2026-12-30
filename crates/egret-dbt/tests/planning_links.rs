@@ -4,7 +4,7 @@
 mod common;
 
 use axum::http::StatusCode;
-use common::planning_links::{ctx, ctx_in, LinkCtx, DEFAULT_BRANCH};
+use common::planning_links::{ctx, ctx_in, sign, LinkCtx, DEFAULT_BRANCH};
 use common::User;
 use egret_dbt::planning::errors::{PlanError, StoreError};
 use egret_dbt::planning::read::{self, Reader};
@@ -809,4 +809,106 @@ async fn an_issue_hides_pull_requests_without_cr_read() {
     assert_eq!(detail["pull_requests"][0]["number"], n);
     assert_eq!(detail["pull_requests"][0]["title"], "ZebraPullTitle");
     assert_eq!(detail["pull_requests_count"], 1);
+}
+
+#[tokio::test]
+async fn deleting_the_issue_during_the_first_sight_of_its_branch_never_deadlocks() {
+    use tower::ServiceExt;
+
+    let c = ctx().await;
+    let i = c.issue(&c.writer, "one").await;
+    let head = "feat-race-delete";
+    c.add_branch(head, i).await;
+    let n = c.open_pr(head, Some("Closes EG-1"), DEFAULT_BRANCH, false);
+
+    // Hold the branch row. The first sight queues on it before locking the issue; the delete
+    // locks the issue first and then queues on the branch row: releasing the row lets the old
+    // order deadlock (hook holds branch, wants issue; delete holds issue, wants branch).
+    let mut hold = c.fx.db.pool.begin().await.unwrap();
+    sqlx::query(
+        "SELECT 1 FROM dbt.plan_branches \
+         WHERE workspace_id = $1 AND project_id = $2 AND name = $3 FOR UPDATE",
+    )
+    .bind(c.fx.ws.0)
+    .bind(c.pid)
+    .bind(head)
+    .execute(&mut *hold)
+    .await
+    .unwrap();
+
+    let router = c.fx.router.clone();
+    let slug = c.fx.slug.clone();
+    let pid = c.pid.to_string();
+    let body = c.payload("opened", n, false);
+    let sig = sign(&c.secret, &body);
+    let hook_task = tokio::spawn(async move {
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("/api/hooks/dbt/{slug}/{pid}/github"))
+            .header("x-github-event", "pull_request")
+            .header("x-github-delivery", "d-race-delete")
+            .header("x-hub-signature-256", sig)
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        let resp = router.oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    });
+    c.wait_waiters("plan_branches", 1).await;
+
+    let router = c.fx.router.clone();
+    let slug = c.fx.slug.clone();
+    let token = c.writer.token.clone();
+    let issue = i;
+    let delete_task = tokio::spawn(async move {
+        let req = axum::http::Request::builder()
+            .method("DELETE")
+            .uri(format!("/api/ws/{slug}/dbt/plan/issues/{issue}"))
+            .header("Cookie", format!("egret_session={token}; egret_csrf=c1"))
+            .header("x-egret-csrf", "c1")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = router.oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    });
+    c.wait_blocked(2).await;
+    hold.rollback().await.unwrap();
+    let (hook_status, hook_body) = hook_task.await.unwrap();
+    let (delete_status, delete_body) = delete_task.await.unwrap();
+    assert_eq!(
+        delete_status,
+        StatusCode::NO_CONTENT,
+        "delete: {delete_body}"
+    );
+    assert_eq!(hook_status, StatusCode::OK, "hook: {hook_body}");
+    assert_eq!(
+        hook_body["outcome"].as_str(),
+        Some("accepted"),
+        "{hook_body}"
+    );
+    let left: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM dbt.plan_branches \
+         WHERE workspace_id = $1 AND project_id = $2 AND name = $3",
+    )
+    .bind(c.fx.ws.0)
+    .bind(c.pid)
+    .bind(head)
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(left, 0, "the branch row is gone");
 }

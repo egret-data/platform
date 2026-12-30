@@ -191,13 +191,12 @@ pub async fn on_pull_request(tx: &mut PgConnection, seen: &PrSeen<'_>) -> Result
         Vec::new()
     };
 
-    // First sight: a branch made for an issue links it, once. The row is deleted in this
-    // transaction whether or not the link is accepted (limit refused deletes it too).
-    let branch_issue: Option<Uuid> = if as_new {
+    // First sight: a branch made for an issue links it, once. Its issue joins the lock
+    // statement below; the row is deleted only after the issues are locked.
+    let branch_candidate: Option<Uuid> = if as_new {
         sqlx::query_scalar(
-            "DELETE FROM dbt.plan_branches \
-             WHERE workspace_id = $1 AND project_id = $2 AND name = $3 \
-             RETURNING issue_id",
+            "SELECT issue_id FROM dbt.plan_branches \
+             WHERE workspace_id = $1 AND project_id = $2 AND name = $3",
         )
         .bind(seen.ws)
         .bind(seen.project)
@@ -217,7 +216,7 @@ pub async fn on_pull_request(tx: &mut PgConnection, seen: &PrSeen<'_>) -> Result
         .collect();
     let wanted_set: HashSet<Uuid> = wanted_order.iter().copied().collect();
     let desc_changes = recompute && wanted_set != initial_desc;
-    if !desc_changes && branch_issue.is_none() && !merging_now {
+    if !desc_changes && branch_candidate.is_none() && !merging_now {
         return Ok(());
     }
 
@@ -227,13 +226,28 @@ pub async fn on_pull_request(tx: &mut PgConnection, seen: &PrSeen<'_>) -> Result
         .iter()
         .copied()
         .chain(initial_links.iter().map(|(id, _)| *id))
-        .chain(branch_issue)
+        .chain(branch_candidate)
     {
         if !ids.contains(&id) {
             ids.push(id);
         }
     }
     let locked = store::lock_issues(&mut *tx, seen.ws, &ids).await?;
+    // The branch row is deleted after the issue locks, in the same order as issue delete.
+    let branch_issue: Option<Uuid> = if branch_candidate.is_some() {
+        sqlx::query_scalar(
+            "DELETE FROM dbt.plan_branches \
+             WHERE workspace_id = $1 AND project_id = $2 AND name = $3 \
+             RETURNING issue_id",
+        )
+        .bind(seen.ws)
+        .bind(seen.project)
+        .bind(seen.head)
+        .fetch_optional(&mut *tx)
+        .await?
+    } else {
+        None
+    };
     let live: HashMap<Uuid, i32> = locked.iter().map(|row| (row.id, row.number)).collect();
 
     let links = load_links(&mut *tx, seen.ws, seen.cr).await?;
