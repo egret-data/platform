@@ -1,9 +1,11 @@
 //! Closing keywords in the description of a pull request (spec section 7.1).
 //!
 //! `EG-9` is an Egret issue; `#9` is a GitHub number and is never read. Only the text the
-//! page shows is read: pulldown-cmark (CommonMark, with the tables and strikethrough the
-//! issue page uses) removes code blocks, code spans, HTML, comments, link reference
-//! definitions and image alt text. Keywords count only on one visible line of one block.
+//! page shows is read: pulldown-cmark (CommonMark, with tables, strikethrough and footnotes,
+//! the extensions the issue page uses) removes code blocks, code spans, HTML tags, HTML
+//! comments, footnote definitions, link reference definitions and image alt text. Text after
+//! a comment on the same line (a one-line `<!-- note --> Closes EG-9`) is visible and read.
+//! Keywords count only on one visible line of one block.
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
@@ -28,25 +30,41 @@ fn push_sep(out: &mut String) {
     }
 }
 
-fn visible(code_block: usize, html_block: usize, image: usize, raw_code: usize) -> bool {
-    code_block == 0 && html_block == 0 && image == 0 && raw_code == 0
+fn visible(
+    code_block: usize,
+    html_block: usize,
+    image: usize,
+    raw_code: usize,
+    footnote: usize,
+) -> bool {
+    code_block == 0 && html_block == 0 && image == 0 && raw_code == 0 && footnote == 0
 }
 
 /// Appends the visible text of `body` to `out`, with a newline at every block boundary and
 /// every soft or hard line break. Ignored inline content leaves [`HIDDEN`] behind.
 fn scan_visible(body: &str, out: &mut String) {
-    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
+    let options =
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_FOOTNOTES;
     let mut code_block = 0usize;
     let mut html_block = 0usize;
+    let mut html_raw = String::new();
     let mut image = 0usize;
     let mut raw_code = 0usize;
+    let mut footnote = 0usize;
     for (event, _range) in Parser::new_ext(body, options).into_offset_iter() {
         match event {
             Event::Start(tag) => match tag {
                 Tag::CodeBlock(_) => code_block += 1,
-                Tag::HtmlBlock => html_block += 1,
+                Tag::HtmlBlock => {
+                    html_block += 1;
+                    html_raw.clear();
+                }
+                Tag::FootnoteDefinition(_) => {
+                    footnote += 1;
+                    push_sep(out);
+                }
                 Tag::Image { .. } => {
-                    if visible(code_block, html_block, image, raw_code) {
+                    if visible(code_block, html_block, image, raw_code, footnote) {
                         out.push(HIDDEN);
                     }
                     image += 1;
@@ -56,7 +74,6 @@ fn scan_visible(body: &str, out: &mut String) {
                 | Tag::BlockQuote(_)
                 | Tag::List(_)
                 | Tag::Item
-                | Tag::FootnoteDefinition(_)
                 | Tag::DefinitionList
                 | Tag::DefinitionListTitle
                 | Tag::DefinitionListDefinition
@@ -74,6 +91,12 @@ fn scan_visible(body: &str, out: &mut String) {
                 }
                 TagEnd::HtmlBlock => {
                     html_block = html_block.saturating_sub(1);
+                    scan_html_block(&html_raw, out);
+                    html_raw.clear();
+                    push_sep(out);
+                }
+                TagEnd::FootnoteDefinition => {
+                    footnote = footnote.saturating_sub(1);
                     push_sep(out);
                 }
                 TagEnd::Image => image = image.saturating_sub(1),
@@ -82,7 +105,6 @@ fn scan_visible(body: &str, out: &mut String) {
                 | TagEnd::BlockQuote(_)
                 | TagEnd::List(_)
                 | TagEnd::Item
-                | TagEnd::FootnoteDefinition
                 | TagEnd::DefinitionList
                 | TagEnd::DefinitionListTitle
                 | TagEnd::DefinitionListDefinition
@@ -90,26 +112,29 @@ fn scan_visible(body: &str, out: &mut String) {
                 | TagEnd::TableHead
                 | TagEnd::TableRow
                 | TagEnd::TableCell
-                | TagEnd::MetadataBlock(_) => push_sep(out),
+                | TagEnd::MetadataBlock(_) => {
+                    raw_code = 0;
+                    push_sep(out);
+                }
                 _ => {}
             },
             Event::InlineHtml(html) => {
-                if code_block == 0 && html_block == 0 && image == 0 {
+                if code_block == 0 && html_block == 0 && image == 0 && footnote == 0 {
                     handle_inline_html(&html, out, &mut raw_code);
                 }
             }
             Event::Text(text) => {
-                if visible(code_block, html_block, image, raw_code) {
+                if visible(code_block, html_block, image, raw_code, footnote) {
                     out.push_str(&text);
                 }
             }
             Event::Code(_) => {
-                if visible(code_block, html_block, image, raw_code) {
+                if visible(code_block, html_block, image, raw_code, footnote) {
                     out.push(HIDDEN);
                 }
             }
             Event::SoftBreak | Event::HardBreak => {
-                if visible(code_block, html_block, image, raw_code) {
+                if visible(code_block, html_block, image, raw_code, footnote) {
                     push_sep(out);
                 }
             }
@@ -118,14 +143,37 @@ fn scan_visible(body: &str, out: &mut String) {
             | Event::FootnoteReference(_)
             | Event::InlineMath(_)
             | Event::DisplayMath(_) => {
-                if visible(code_block, html_block, image, raw_code) {
+                if visible(code_block, html_block, image, raw_code, footnote) {
                     out.push(HIDDEN);
                 }
             }
-            // An HTML block's content is not scanned: its whole line is raw HTML.
-            Event::Html(_) => {}
+            // An HTML block's content is scanned when the block ends (see `scan_html_block`).
+            Event::Html(html) => {
+                if html_block > 0 {
+                    html_raw.push_str(&html);
+                }
+            }
         }
     }
+}
+
+/// An HTML block that is an HTML comment: its own content is hidden, but visible text after a
+/// closing `-->` on the same line (or before another comment) is shown by the page, so it is
+/// appended. Any other HTML block stays hidden, and an unclosed comment hides the rest.
+fn scan_html_block(raw: &str, out: &mut String) {
+    if !raw.trim_start().starts_with("<!--") {
+        return;
+    }
+    let mut rest = raw;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 4..];
+        match after.find("-->") {
+            Some(end) => rest = &after[end + 3..],
+            None => return,
+        }
+    }
+    out.push_str(rest);
 }
 
 /// The tag inside an inline HTML node: `(closing, self_closing, lowercase name)`.
@@ -623,6 +671,54 @@ mod tests {
         assert_eq!(closes_in_text(&runs), vec![9]);
         let took = started.elapsed();
         assert!(took < Duration::from_millis(100), "runs took {took:?}");
+    }
+
+    #[test]
+    fn footnote_definitions_are_not_scanned() {
+        for body in [
+            "[^n]: Closes EG-9",
+            "Text[^n]\n\n[^n]: Closes EG-9",
+            "[^n]: Closes EG-9\n[^m]: Closes EG-10",
+        ] {
+            closes(body, &[]);
+        }
+        closes("Text[^n] Closes EG-10\n\n[^n]: Closes EG-9", &[10]);
+        closes("[^n]: Closes EG-9\n\nCloses EG-10", &[10]);
+        closes("Footnote[^n] and Closes EG-11.\n\n[^n]: Closes EG-9", &[11]);
+    }
+
+    #[test]
+    fn an_unclosed_inline_code_tag_ends_with_its_block() {
+        for body in [
+            "Adds support for the <code> tag.\n\nCloses EG-9",
+            "Adds support for the <pre> tag.\n\nCloses EG-9",
+            "## Adds support for the <code> tag\n\nCloses EG-9",
+            "1. Adds support for the <code> tag\n\nCloses EG-9",
+        ] {
+            closes(body, &[9]);
+        }
+        closes(
+            "| Adds <code> | x |\n| --- | --- |\n| y | z |\n\nCloses EG-9",
+            &[9],
+        );
+        closes(
+            "| a <code> | Closes EG-10 |\n| --- | --- |\n| x | y |",
+            &[10],
+        );
+    }
+
+    #[test]
+    fn text_after_a_one_line_html_comment_is_visible() {
+        closes("<!-- note --> Closes EG-9", &[9]);
+        closes("<!-- a --> Closes EG-9 <!-- b -->", &[9]);
+        for body in [
+            "<!-- Closes EG-9 -->",
+            "<!--\nCloses EG-9\n-->",
+            "<!-- Closes EG-9",
+            "<div>\nCloses EG-9\n</div>",
+        ] {
+            closes(body, &[]);
+        }
     }
 
     #[test]
