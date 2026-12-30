@@ -142,7 +142,7 @@ NO_KID="$(mint --op read --no-kid)"
 UNKNOWN_KID="$(mint --op read --kid egret-9)"
 ALG_NONE="$(mint --op read --alg none)"
 HS256="$(mint --op read --alg HS256 --key "$A0_STATE_DIR/k2/egret-1.pub.pem" --kid egret-1)"
-TASK_AUD="$(mint --op read --aud "$TASK_AUD")"
+TASK_AUD_TOKEN="$(mint --op read --aud "$TASK_AUD")"
 INSTANCE_REST="$(mint_instance "$A0_STATE_DIR/keys/instance-1.pem" --op operate --exp-in 60)"
 INSTANCE_B_REST="$(mint_instance "$A0_STATE_DIR/k2/instance-b.pem" --op operate --exp-in 60)"
 LONG_LIFETIME="$(mint --op read --exp-in 121)"
@@ -170,7 +170,7 @@ expect_code expired 401 "$(code_of GET /api/v2/dags "$EXPIRED")"
 for pair in "wrong_audience:$WRONG_AUD" "other_instance_token:$OTHER_INSTANCE" \
   "wrong_issuer:$WRONG_ISS" "wrong_workspace:$WRONG_WS" "slug_workspace:$SLUG_WS" \
   "no_kid:$NO_KID" "unknown_kid:$UNKNOWN_KID" "alg_none:$ALG_NONE" \
-  "hs256_with_public_key:$HS256" "task_audience_on_rest:$TASK_AUD" \
+  "hs256_with_public_key:$HS256" "task_audience_on_rest:$TASK_AUD_TOKEN" \
   "instance_key_on_rest:$INSTANCE_REST" "other_instance_key_on_rest:$INSTANCE_B_REST" \
   "long_lifetime:$LONG_LIFETIME" "old_iat:$OLD_IAT" "future_iat:$FUTURE_IAT" \
   "missing_sub:$MISSING_SUB" "missing_email:$MISSING_EMAIL" "missing_op:$MISSING_OP" \
@@ -492,14 +492,37 @@ if ! python3 - "$API" "$(mint --op read --exp-in 115)" "$(mint_operate)" \
 import json, re, sys, urllib.error, urllib.request
 api, read, operate, ui_yaml_path, out_path = sys.argv[1:6]
 
-def fetch(path, method, token):
-    req = urllib.request.Request(api + path, method=method)
+def fetch(path, method, token, body=None):
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(api + path, method=method, data=data)
+    if body is not None:
+        req.add_header("Content-Type", "application/json")
     req.add_header("Authorization", "Bearer " + token)
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
             return resp.status, resp.read()
     except urllib.error.HTTPError as exc:
         return exc.code, b""
+
+# Airflow validates a body or looks an id up before it authorizes, so a probe needs a valid one.
+delete = lambda entity: {"actions": [{"action": "delete", "entities": [entity]}]}
+a_run = {"dag_id": "k2x", "dag_run_id": "k2x"}
+bodies = {
+    "POST /api/v2/assets/events": {"asset_id": 1},
+    "PATCH /api/v2/connections": delete("k2x"),
+    "POST /api/v2/connections/enqueue-test": {"connection_id": "k2x", "conn_type": "http"},
+    "PATCH /api/v2/pools": delete("k2x"),
+    "PATCH /api/v2/variables": delete("k2x"),
+    "PATCH /api/v2/dags/bulk": delete("k2x"),
+    "PATCH /api/v2/dags/{dag_id}/dagRuns": delete(a_run),
+    "POST /api/v2/dags/{dag_id}/clearDagRuns": {"dag_runs": [a_run], "dry_run": True},
+    "POST /api/v2/dags/{dag_id}/clearPartitions": {"partition_key": "k2x", "dry_run": True},
+}
+found = json.loads(fetch("/api/v2/backfills?dag_id=k2_scheduled", "GET", read)[1])["backfills"]
+if not found:
+    print("FAIL  writes_outside_the_allowlist_are_refused (no backfill to probe)")
+    raise SystemExit(1)
+backfill_id = str(found[0]["id"])
 
 status, body = fetch("/openapi.json", "GET", read)
 routes = []
@@ -519,6 +542,7 @@ operate_writes = [
     rf"^PATCH {one_run}$",
     rf"^POST {one_run}/clear$",
     rf"^POST {run}/clear",
+    r"^POST /api/v2/dags/\{dag_id\}/(clearDagRuns|clearPartitions)$",
     r"^POST /api/v2/dags/\{dag_id\}/clearTaskInstances$",
     rf"^PATCH {one_run}/(taskInstances|taskGroupInstances|taskGroups)(?!.*xcom)",
     r"^POST /api/v2/backfills(/dry_run)?$",
@@ -527,10 +551,10 @@ operate_writes = [
 lines, bad = [], []
 for method, path in routes:
     fill = "999999" if ("backfill" in path or "asset" in path) else "k2x"
-    concrete = re.sub(r"\{[^}]*\}", fill, path)
-    r_code, _ = fetch(concrete, method, read)
-    o_code, _ = fetch(concrete, method, operate)
+    concrete = re.sub(r"\{[^}]*\}", fill, path.replace("{backfill_id}", backfill_id))
     key = f"{method} {path}"
+    r_code, _ = fetch(concrete, method, read, bodies.get(key))
+    o_code, _ = fetch(concrete, method, operate, bodies.get(key))
     lines.append(f"{key}\tread={r_code}\toperate={o_code}")
     if method == "GET" or re.search(read_posts, path):
         continue
@@ -662,7 +686,7 @@ start_pf
 
 # ------------------------------------------------------------------------------ speed
 say "speed: 200 sequential GET /api/v2/dags, fresh vs reused token"
-if python3 - "$API" "$A0_STATE_DIR/k2/egret-1.pem" "$AUD" "$ISS" "$WORKSPACE" \
+if python3 - "$API" "$A0_STATE_DIR/k2/egret-2.pem" "$AUD" "$ISS" "$WORKSPACE" \
     "$A0_OUT/k2-speed.json" <<'PY'
 import json, sys, time, urllib.request, uuid
 import jwt
@@ -678,7 +702,7 @@ def mint() -> str:
         "aud": aud, "iss": iss, "iat": now, "nbf": now, "exp": now + 110,
         "jti": uuid.uuid4().hex,
     }
-    return jwt.encode(claims, key, algorithm="ES256", headers={"kid": "egret-1"})
+    return jwt.encode(claims, key, algorithm="ES256", headers={"kid": "egret-2"})
 
 def bench(tokens) -> list[float]:
     times = []
