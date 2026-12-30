@@ -1,256 +1,176 @@
 //! Closing keywords in the description of a pull request (spec section 7.1).
 //!
-//! `EG-9` is an Egret issue; `#9` is a GitHub number and is never read. Code spans, fenced
-//! code blocks, `<pre>`, `<code>` and HTML comments are ignored. Text in them that is never
-//! closed runs to the end of the description, so an invisible keyword does nothing.
+//! `EG-9` is an Egret issue; `#9` is a GitHub number and is never read. Only the text the
+//! page shows is read: pulldown-cmark (CommonMark, with the tables and strikethrough the
+//! issue page uses) removes code blocks, code spans, HTML, comments, link reference
+//! definitions and image alt text. Keywords count only on one visible line of one block.
 
-use std::collections::HashMap;
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 const KEYWORDS: [&str; 9] = [
     "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
 ];
 const MAX_ISSUES: usize = 10;
+/// Stands in for visible content that is not a character (a code span, an image): it keeps
+/// a keyword before it from reaching a key after it.
+const HIDDEN: char = '\u{FFFC}';
 
 /// The first ten different issue numbers named by a closing keyword, in the order they appear.
 pub fn closes_in_text(body: &str) -> Vec<i32> {
-    let mut buf = body.as_bytes().to_vec();
-    blank_fences(&mut buf);
-    let visible = blank_code_and_comments(buf);
+    let mut visible = String::with_capacity(body.len());
+    scan_visible(body, &mut visible);
     scan_keywords(&visible)
 }
 
-/// Replaces every byte in `start..end` with a space, keeping newlines.
-fn blank(buf: &mut [u8], start: usize, end: usize) {
-    for b in &mut buf[start..end] {
-        if *b != b'\n' {
-            *b = b' ';
-        }
+fn push_sep(out: &mut String) {
+    if !out.ends_with('\n') {
+        out.push('\n');
     }
 }
 
-fn run_len(buf: &[u8], start: usize) -> usize {
-    let mut end = start;
-    while end < buf.len() && buf[end] == buf[start] {
-        end += 1;
-    }
-    end - start
+fn visible(code_block: usize, html_block: usize, image: usize, raw_code: usize) -> bool {
+    code_block == 0 && html_block == 0 && image == 0 && raw_code == 0
 }
 
-fn fence_run(rest: &[u8]) -> (Option<u8>, usize) {
-    match rest.first() {
-        Some(&c @ (b'`' | b'~')) => {
-            let mut n = 1;
-            while n < rest.len() && rest[n] == c {
-                n += 1;
-            }
-            (Some(c), n)
-        }
-        _ => (None, 0),
-    }
-}
-
-/// Blanks fenced code blocks line by line. A closing fence has the same character as the
-/// opener and is at least as long; an unclosed fence runs to the end.
-fn blank_fences(buf: &mut [u8]) {
-    let len = buf.len();
-    let mut fence: Option<(u8, usize)> = None;
-    let mut pos = 0;
-    while pos < len {
-        let line_end = buf[pos..]
-            .iter()
-            .position(|&b| b == b'\n')
-            .map_or(len, |i| pos + i);
-        let raw = &buf[pos..line_end];
-        let mut start = 0;
-        while start < raw.len() && start < 3 && raw[start] == b' ' {
-            start += 1;
-        }
-        let four_spaces = start < raw.len() && raw[start] == b' ';
-        let mut fence_line = fence.is_some();
-        if !four_spaces {
-            let rest = &raw[start..];
-            let (ch, run) = fence_run(rest);
-            match fence {
-                Some((open_ch, open_len)) => {
-                    if ch == Some(open_ch)
-                        && run >= open_len
-                        && rest[run..]
-                            .iter()
-                            .all(|&b| b == b' ' || b == b'\t' || b == b'\r')
-                    {
-                        fence = None;
-                        fence_line = true;
+/// Appends the visible text of `body` to `out`, with a newline at every block boundary and
+/// every soft or hard line break. Ignored inline content leaves [`HIDDEN`] behind.
+fn scan_visible(body: &str, out: &mut String) {
+    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
+    let mut code_block = 0usize;
+    let mut html_block = 0usize;
+    let mut image = 0usize;
+    let mut raw_code = 0usize;
+    for (event, _range) in Parser::new_ext(body, options).into_offset_iter() {
+        match event {
+            Event::Start(tag) => match tag {
+                Tag::CodeBlock(_) => code_block += 1,
+                Tag::HtmlBlock => html_block += 1,
+                Tag::Image { .. } => {
+                    if visible(code_block, html_block, image, raw_code) {
+                        out.push(HIDDEN);
                     }
+                    image += 1;
                 }
-                None => {
-                    if let Some(c) = ch.filter(|_| run >= 3) {
-                        fence = Some((c, run));
-                        fence_line = true;
-                    }
+                Tag::Paragraph
+                | Tag::Heading { .. }
+                | Tag::BlockQuote(_)
+                | Tag::List(_)
+                | Tag::Item
+                | Tag::FootnoteDefinition(_)
+                | Tag::DefinitionList
+                | Tag::DefinitionListTitle
+                | Tag::DefinitionListDefinition
+                | Tag::Table(_)
+                | Tag::TableHead
+                | Tag::TableRow
+                | Tag::TableCell
+                | Tag::MetadataBlock(_) => push_sep(out),
+                _ => {}
+            },
+            Event::End(end) => match end {
+                TagEnd::CodeBlock => {
+                    code_block = code_block.saturating_sub(1);
+                    push_sep(out);
+                }
+                TagEnd::HtmlBlock => {
+                    html_block = html_block.saturating_sub(1);
+                    push_sep(out);
+                }
+                TagEnd::Image => image = image.saturating_sub(1),
+                TagEnd::Paragraph
+                | TagEnd::Heading(_)
+                | TagEnd::BlockQuote(_)
+                | TagEnd::List(_)
+                | TagEnd::Item
+                | TagEnd::FootnoteDefinition
+                | TagEnd::DefinitionList
+                | TagEnd::DefinitionListTitle
+                | TagEnd::DefinitionListDefinition
+                | TagEnd::Table
+                | TagEnd::TableHead
+                | TagEnd::TableRow
+                | TagEnd::TableCell
+                | TagEnd::MetadataBlock(_) => push_sep(out),
+                _ => {}
+            },
+            Event::InlineHtml(html) => {
+                if code_block == 0 && html_block == 0 && image == 0 {
+                    handle_inline_html(&html, out, &mut raw_code);
                 }
             }
-        }
-        if fence_line {
-            blank(buf, pos, line_end);
-        }
-        pos = if line_end < len { line_end + 1 } else { len };
-    }
-}
-
-struct BacktickRuns {
-    by_len: HashMap<usize, (Vec<usize>, usize)>,
-}
-
-impl BacktickRuns {
-    fn index(buf: &[u8]) -> Self {
-        let mut by_len: HashMap<usize, (Vec<usize>, usize)> = HashMap::new();
-        let mut i = 0;
-        while i < buf.len() {
-            if buf[i] == b'`' {
-                let start = i;
-                while i < buf.len() && buf[i] == b'`' {
-                    i += 1;
+            Event::Text(text) => {
+                if visible(code_block, html_block, image, raw_code) {
+                    out.push_str(&text);
                 }
-                by_len.entry(i - start).or_default().0.push(start);
-            } else {
-                i += 1;
             }
+            Event::Code(_) => {
+                if visible(code_block, html_block, image, raw_code) {
+                    out.push(HIDDEN);
+                }
+            }
+            Event::SoftBreak | Event::HardBreak => {
+                if visible(code_block, html_block, image, raw_code) {
+                    push_sep(out);
+                }
+            }
+            Event::Rule => push_sep(out),
+            Event::TaskListMarker(_)
+            | Event::FootnoteReference(_)
+            | Event::InlineMath(_)
+            | Event::DisplayMath(_) => {
+                if visible(code_block, html_block, image, raw_code) {
+                    out.push(HIDDEN);
+                }
+            }
+            // An HTML block's content is not scanned: its whole line is raw HTML.
+            Event::Html(_) => {}
         }
-        Self { by_len }
-    }
-
-    /// The next run of exactly `len` backticks after `at`, amortised linear over the text.
-    fn closer(&mut self, len: usize, at: usize) -> Option<usize> {
-        let (starts, next) = self.by_len.get_mut(&len)?;
-        while *next < starts.len() && starts[*next] <= at {
-            *next += 1;
-        }
-        starts.get(*next).copied()
     }
 }
 
-fn find_byte(buf: &[u8], from: usize, byte: u8) -> Option<usize> {
-    buf.get(from..)?
-        .iter()
-        .position(|&b| b == byte)
-        .map(|i| from + i)
-}
-
-fn find_sub(buf: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
-    let last = buf.len().checked_sub(needle.len())?;
-    let mut p = from;
-    while p <= last {
-        if &buf[p..p + needle.len()] == needle {
-            return Some(p);
-        }
-        p += 1;
-    }
-    None
-}
-
-fn starts_ci(buf: &[u8], from: usize, name: &[u8]) -> bool {
-    match from
-        .checked_add(name.len())
-        .and_then(|end| buf.get(from..end))
-    {
-        Some(s) => s.eq_ignore_ascii_case(name),
-        None => false,
-    }
-}
-
-/// An opening `<pre>` or `<code>` tag (any case, with attributes), and whether it opens a
-/// block. `None` as the name is a self-closing tag. Without a `>` the rest is blanked.
-fn opening_tag(buf: &[u8], i: usize) -> Option<(Option<&'static str>, usize)> {
-    if buf.get(i) != Some(&b'<') {
-        return None;
-    }
-    let (name, name_len) = if starts_ci(buf, i + 1, b"pre") {
-        ("pre", 3)
-    } else if starts_ci(buf, i + 1, b"code") {
-        ("code", 4)
-    } else {
-        return None;
+/// The tag inside an inline HTML node: `(closing, self_closing, lowercase name)`.
+fn html_tag(raw: &str) -> Option<(bool, bool, String)> {
+    let text = raw.trim();
+    let inner = text.strip_prefix('<')?.strip_suffix('>')?;
+    let (closing, rest) = match inner.strip_prefix('/') {
+        Some(r) => (true, r),
+        None => (false, inner),
     };
-    let after = i + 1 + name_len;
-    let next = *buf.get(after)?;
-    if !(next == b'>' || next == b'/' || next.is_ascii_whitespace()) {
+    let name_end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .unwrap_or(rest.len());
+    if name_end == 0 {
         return None;
     }
-    let Some(gt) = find_byte(buf, after, b'>') else {
-        return Some((Some(name), buf.len()));
+    let name = &rest[..name_end];
+    if !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let after = &rest[name_end..];
+    if !after.is_empty() && !after.starts_with(|c: char| c.is_whitespace() || c == '/') {
+        return None;
+    }
+    let self_closing = !closing && after.trim_end().ends_with('/');
+    Some((closing, self_closing, name.to_ascii_lowercase()))
+}
+
+/// `<code>` and `<pre>` hide their content; `<br>` is a line break; other tags are invisible.
+fn handle_inline_html(raw: &str, out: &mut String, raw_code: &mut usize) {
+    let Some((closing, self_closing, name)) = html_tag(raw) else {
+        return;
     };
-    let self_closing = gt > after && buf[gt - 1] == b'/';
-    if self_closing {
-        Some((None, gt + 1))
-    } else {
-        Some((Some(name), gt + 1))
-    }
-}
-
-/// The end of the matching closing tag (just after `>`), case-insensitive.
-fn closing_tag_end(buf: &[u8], from: usize, name: &str) -> Option<usize> {
-    let name = name.as_bytes();
-    let mut p = from;
-    while p + 2 + name.len() <= buf.len() {
-        if buf[p] == b'<' && buf[p + 1] == b'/' && starts_ci(buf, p + 2, name) {
-            let after = p + 2 + name.len();
-            let next = *buf.get(after)?;
-            if next == b'>' || next.is_ascii_whitespace() {
-                if let Some(gt) = find_byte(buf, after, b'>') {
-                    return Some(gt + 1);
-                }
+    if name == "code" || name == "pre" {
+        if closing {
+            *raw_code = raw_code.saturating_sub(1);
+        } else if !self_closing {
+            if *raw_code == 0 {
+                out.push(HIDDEN);
             }
+            *raw_code += 1;
         }
-        p += 1;
+    } else if name == "br" && !closing && *raw_code == 0 {
+        push_sep(out);
     }
-    None
-}
-
-/// Blanks code spans, HTML comments, `<pre>` and `<code>` blocks in one left-to-right pass.
-fn blank_code_and_comments(mut buf: Vec<u8>) -> String {
-    let len = buf.len();
-    let mut runs = BacktickRuns::index(&buf);
-    let mut i = 0;
-    let mut open_tag: Option<&'static str> = None;
-    while i < len {
-        if let Some(name) = open_tag {
-            let end = closing_tag_end(&buf, i, name).unwrap_or(len);
-            blank(&mut buf, i, end);
-            i = end;
-            open_tag = None;
-            continue;
-        }
-        if buf[i] == b'`' {
-            let n = run_len(&buf, i);
-            if let Some(closer) = runs.closer(n, i) {
-                let end = closer + n;
-                blank(&mut buf, i, end);
-                i = end;
-            } else {
-                i += n;
-            }
-            continue;
-        }
-        if buf[i..].starts_with(b"<!--") {
-            if let Some(close) = find_sub(&buf, i + 4, b"-->") {
-                let end = close + 3;
-                blank(&mut buf, i, end);
-                i = end;
-            } else {
-                blank(&mut buf, i, len);
-                i = len;
-            }
-            continue;
-        }
-        if let Some((name, end)) = opening_tag(&buf, i) {
-            blank(&mut buf, i, end);
-            open_tag = if end < len { name } else { None };
-            i = end;
-            continue;
-        }
-        i += 1;
-    }
-    String::from_utf8(buf).expect("masking keeps valid UTF-8")
 }
 
 fn char_at(text: &str, i: usize) -> (char, usize) {
@@ -271,7 +191,16 @@ fn is_key_continuation(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '-'
 }
 
-/// The optional colon and whitespace after a keyword, then `EG-<number>`.
+/// Whitespace that stays on one line: spaces, tabs and Unicode spaces, never a line break.
+fn is_inline_space(c: char) -> bool {
+    c.is_whitespace()
+        && !matches!(
+            c,
+            '\n' | '\r' | '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+        )
+}
+
+/// The optional colon and same-line whitespace after a keyword, then `EG-<number>`.
 fn key_after(text: &str, from: usize) -> Option<(i32, usize)> {
     let bytes = text.as_bytes();
     let len = bytes.len();
@@ -279,7 +208,7 @@ fn key_after(text: &str, from: usize) -> Option<(i32, usize)> {
     let mut whitespace = false;
     while p < len {
         let (c, w) = char_at(text, p);
-        if c.is_whitespace() {
+        if is_inline_space(c) {
             p += w;
             whitespace = true;
         } else {
@@ -290,7 +219,7 @@ fn key_after(text: &str, from: usize) -> Option<(i32, usize)> {
         p += 1;
         while p < len {
             let (c, w) = char_at(text, p);
-            if c.is_whitespace() {
+            if is_inline_space(c) {
                 p += w;
             } else {
                 break;
@@ -579,6 +508,94 @@ mod tests {
     }
 
     #[test]
+    fn markdown_the_page_shows_as_code_or_hidden_closes_nothing() {
+        // QA F-1: indented code, pairing across paragraphs, a backtick fence info with a
+        // backtick, fences inside quotes and lists.
+        for body in [
+            "Example:\n\n    Closes EG-9",
+            "Example:\n\n\tCloses EG-9",
+            "It`s broken.\n\nWrite `Closes EG-9` to close it.",
+            "It\\`s broken.\n\nWrite `Closes EG-9` to close it.",
+            "```npm i``` installs.\n\n```\nCloses EG-9\n```",
+            "> ```\n> Closes EG-9",
+            "> ~~~\n> Closes EG-9\n> ~~~",
+            "1. step\n\n    ~~~\n    Closes EG-9\n    ~~~",
+        ] {
+            closes(body, &[]);
+        }
+    }
+
+    #[test]
+    fn keyword_and_key_are_on_the_same_block_and_line() {
+        // QA F-2: a blank line or the next line breaks the pair.
+        for body in [
+            "## What was fixed\n\nEG-9 stays open",
+            "This does not fix\n\nEG-9",
+            "This does not fix\nEG-9",
+            "Closes\nEG-9",
+            "Closes:\nEG-9",
+            "> Closes\n>\n> EG-9",
+            "- Closes\n- EG-9",
+        ] {
+            closes(body, &[]);
+        }
+    }
+
+    #[test]
+    fn invisible_markdown_other_than_html_comments_closes_nothing() {
+        // QA F-3: link reference definitions and HTML tag attributes.
+        for body in [
+            "[//]: # (Closes EG-9)",
+            "[ref]: https://example.test \"Closes EG-9\"",
+            "<img alt=\"fixes EG-9\">",
+            "![Closes EG-9](https://example.test/a.png)",
+            "<div>\nCloses EG-9\n</div>",
+        ] {
+            closes(body, &[]);
+        }
+    }
+
+    #[test]
+    fn emphasis_links_tables_and_strikethrough_are_visible_text() {
+        for body in [
+            "**Closes** EG-9",
+            "Closes **EG-9**",
+            "Clo*ses* EG-9",
+            "Closes [EG-9](https://example.test/x)",
+            "Closes [EG-9][ref]\n\n[ref]: https://example.test/x",
+            "| Closes EG-9 | b |\n| --- | --- |\n| x | y |",
+            "~~Closes EG-9~~",
+            "> Closes EG-9",
+        ] {
+            closes(body, &[9]);
+        }
+        // A link's destination is not visible text; two table cells are two blocks.
+        for body in [
+            "Closes [text](https://example.test/EG-9)",
+            "| Closes | EG-9 |\n| --- | --- |\n| x | y |",
+        ] {
+            closes(body, &[]);
+        }
+        closes(
+            "Closes [text](https://example.test/EG-9) Closes EG-10",
+            &[10],
+        );
+        closes("Closes [EG-9](https://example.test/EG-9)", &[9]);
+    }
+
+    #[test]
+    fn hostile_nesting_does_not_overflow() {
+        for body in [">".repeat(60_000), "- ".repeat(60_000)] {
+            let started = Instant::now();
+            let got = closes_in_text(&body);
+            let took = started.elapsed();
+            eprintln!("hostile {} bytes in {took:?}", body.len());
+            assert!(got.is_empty(), "got {got:?}");
+            assert!(took < Duration::from_millis(200), "took {took:?}");
+        }
+    }
+
+    #[test]
     fn large_text_is_linear() {
         let unit = "Closes EG-9 `Closes EG-10` <!-- Closes EG-11 --> <pre>Closes EG-12</pre>\n";
         let sixty_k = unit.repeat(65_536 / unit.len() + 1);
@@ -592,8 +609,8 @@ mod tests {
         assert_eq!(closes_in_text(&one_mb), vec![9]);
         let large = started.elapsed();
         eprintln!("closes_in_text: 64 KB in {small:?}, 1 MB in {large:?}");
-        assert!(small < Duration::from_millis(100), "64 KB took {small:?}");
-        assert!(large < Duration::from_millis(1000), "1 MB took {large:?}");
+        assert!(small < Duration::from_millis(20), "64 KB took {small:?}");
+        assert!(large < Duration::from_millis(200), "1 MB took {large:?}");
 
         let mut runs = String::new();
         let mut n = 1;
