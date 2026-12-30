@@ -240,3 +240,71 @@ async fn reviews_are_read_with_their_state_commit_and_reviewer() {
     assert_eq!(r[2].state, HostReviewState::Pending);
     assert_eq!(seen.lock().unwrap().auth, vec![format!("Bearer {TOKEN}")]);
 }
+
+#[tokio::test]
+async fn a_branch_name_goes_as_a_value_in_the_body_and_encoded_in_the_path() {
+    let seen: Shared = Default::default();
+    let app = Router::new()
+        .route(
+            "/repos/acme/shop/git/ref/{*name}",
+            get(
+                |State(s): State<Shared>, h: HeaderMap, uri: axum::http::Uri| async move {
+                    note(&s, &h, Some(json!(uri.to_string())));
+                    if uri.path().ends_with("missing") {
+                        return (StatusCode::NOT_FOUND, Json(json!({"message": "Not Found"})));
+                    }
+                    (StatusCode::OK, Json(json!({"object": {"sha": "abc"}})))
+                },
+            ),
+        )
+        .route(
+            "/repos/acme/shop/git/refs",
+            post(
+                |State(s): State<Shared>, h: HeaderMap, Json(b): Json<Value>| async move {
+                    note(&s, &h, Some(b));
+                    (StatusCode::CREATED, Json(json!({})))
+                },
+            ),
+        )
+        .with_state(seen.clone());
+    let h = host(&serve(app).await);
+    let name = "fix/100%#a&b";
+
+    assert_eq!(
+        h.branch_sha("acme/shop", name).await.unwrap(),
+        Some("abc".into())
+    );
+    assert_eq!(h.branch_sha("acme/shop", "missing").await.unwrap(), None);
+    h.create_branch("acme/shop", name, "abc").await.unwrap();
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen.bodies,
+        vec![
+            json!("/repos/acme/shop/git/ref/heads/fix/100%25%23a%26b"),
+            json!("/repos/acme/shop/git/ref/heads/missing"),
+            json!({"ref": format!("refs/heads/{name}"), "sha": "abc"}),
+        ]
+    );
+    assert!(seen.auth.iter().all(|a| a == &format!("Bearer {TOKEN}")));
+}
+
+#[tokio::test]
+async fn a_secondary_rate_limit_is_not_a_bad_token() {
+    let app = Router::new().route(
+        "/repos/acme/shop/git/refs",
+        post(|| async {
+            (
+                StatusCode::FORBIDDEN,
+                [("retry-after", "60"), ("x-ratelimit-remaining", "4000")],
+                Json(json!({"message": "You have exceeded a secondary rate limit"})),
+            )
+        }),
+    );
+    let h = host(&serve(app).await);
+    let e = h.create_branch("acme/shop", "x", "abc").await.unwrap_err();
+    assert!(
+        matches!(&e, GitHostError::Host(m) if m.starts_with("403 ") && m.contains("rate limit")),
+        "{e:?}"
+    );
+}

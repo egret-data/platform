@@ -263,6 +263,11 @@ pub trait GitHost: Send + Sync {
         description: &str,
         target_url: Option<&str>,
     ) -> GitHostResult<()>;
+    /// The commit a branch stands at; `None` when there is no branch of exactly this name (or
+    /// the token cannot see the repository).
+    async fn branch_sha(&self, repo: &str, branch: &str) -> GitHostResult<Option<String>>;
+    /// Creates the branch `name` at `sha`.
+    async fn create_branch(&self, repo: &str, name: &str, sha: &str) -> GitHostResult<()>;
 }
 
 /// Builds the host for a project's connection: the token comes from the workspace secret store,

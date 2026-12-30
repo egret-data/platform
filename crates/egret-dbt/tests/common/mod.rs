@@ -346,6 +346,24 @@ async fn seed_roles(db: &Db) {
         "dbt_backfill_no_run".into(),
         vec!["dbt:read", "pipeline:backfill"],
     ));
+    // A10 T7: creates branches from issues, and the same without one of the rights.
+    for (name, without) in [
+        ("dbt_brancher", ""),
+        ("dbt_brancher_nowrite", "dbt:plan:write"),
+        ("dbt_brancher_nocr", "dbt:cr:read"),
+    ] {
+        let all = [
+            "dbt:read",
+            "dbt:develop",
+            "dbt:plan:read",
+            "dbt:plan:write",
+            "dbt:cr:read",
+        ];
+        roles.push((
+            name.into(),
+            all.into_iter().filter(|p| *p != without).collect(),
+        ));
+    }
     // May create releases but holds no `pipeline:*` permission (G8 QA A5).
     roles.push((
         "dbt_release_no_pipeline".into(),
@@ -1361,6 +1379,39 @@ pub fn forge_open(repo: &str, head: &str, from_fork: bool) -> i32 {
     number
 }
 
+/// The branches of one fake repository besides `main`, and how it answers the next calls.
+#[derive(Default)]
+pub struct FakeRefs {
+    pub branches: std::collections::HashMap<String, String>,
+    pub no_default: bool,
+    /// `create_branch` answers this error; `true`: the branch stands on the host all the same.
+    pub create_fails: Option<(egret_dbt::githost::GitHostError, bool)>,
+    /// Every `branch_sha` after a `create_branch` call fails.
+    pub lookups_fail_after_create: bool,
+    /// `create_branch` waits for a permit before it answers.
+    pub hold: Option<Arc<tokio::sync::Semaphore>>,
+    /// `create_branch` calls as (name, sha).
+    pub calls: Vec<(String, String)>,
+}
+
+pub static REFS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, FakeRefs>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Reads or changes the fake refs of one repository.
+#[allow(dead_code)]
+pub fn refs<T>(repo: &str, f: impl FnOnce(&mut FakeRefs) -> T) -> T {
+    f(REFS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(repo.to_string())
+        .or_default())
+}
+
+pub fn main_sha() -> String {
+    format!("{:040x}", 1u32)
+}
+
 /// A git host that answers by token: `bad-token` is refused, `down-token` is unreachable,
 /// `err-token` gets a host error, anything else is fine with the `repo` scope.
 pub struct FakeGitHosts;
@@ -1375,6 +1426,50 @@ impl egret_dbt::githost::GitHostFactory for FakeGitHosts {
 
 #[async_trait::async_trait]
 impl egret_dbt::githost::GitHost for FakeHost {
+    async fn branch_sha(
+        &self,
+        repo: &str,
+        branch: &str,
+    ) -> egret_dbt::githost::GitHostResult<Option<String>> {
+        refs(repo, |r| {
+            if r.lookups_fail_after_create && !r.calls.is_empty() {
+                return Err(egret_dbt::githost::GitHostError::Unreachable);
+            }
+            if branch == "main" {
+                return Ok((!r.no_default).then(main_sha));
+            }
+            Ok(r.branches.get(branch).cloned())
+        })
+    }
+    async fn create_branch(
+        &self,
+        repo: &str,
+        name: &str,
+        sha: &str,
+    ) -> egret_dbt::githost::GitHostResult<()> {
+        let hold = refs(repo, |r| {
+            r.calls.push((name.into(), sha.into()));
+            r.hold.clone()
+        });
+        if let Some(h) = hold {
+            h.acquire().await.expect("gate").forget();
+        }
+        refs(repo, |r| {
+            if let Some((e, stands)) = r.create_fails.clone() {
+                if stands {
+                    r.branches.insert(name.into(), sha.into());
+                }
+                return Err(e);
+            }
+            if r.branches.contains_key(name) {
+                return Err(egret_dbt::githost::GitHostError::Host(
+                    "422 Reference already exists".into(),
+                ));
+            }
+            r.branches.insert(name.into(), sha.into());
+            Ok(())
+        })
+    }
     async fn check(
         &self,
         _repo: &str,

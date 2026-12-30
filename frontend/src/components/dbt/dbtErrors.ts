@@ -436,7 +436,7 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
     case "plan_milestone_exists":
       return "A milestone with this title already exists in this workspace. Choose another title.";
     case "plan_branch_exists":
-      return "A branch with this name already exists for this issue. Choose another name.";
+      return "A branch with this name already exists. Choose another name.";
     case "plan_limit_reached":
       return "A limit of issues, comments, labels, milestones or links was reached. Remove one you no longer need, then try again.";
     case "plan_link_from_description":

@@ -18,6 +18,7 @@ use crate::routes::DbtState;
 use crate::{DBT_CR_READ, DBT_PLAN_READ, DBT_PLAN_WRITE};
 
 pub mod api;
+pub mod branches;
 pub mod errors;
 pub mod labels;
 pub mod links;

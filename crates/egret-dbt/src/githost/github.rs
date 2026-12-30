@@ -100,7 +100,9 @@ impl GitHubHost {
             403 if headers
                 .get("x-ratelimit-remaining")
                 .and_then(|v| v.to_str().ok())
-                != Some("0") =>
+                != Some("0")
+                // A secondary rate limit keeps its quota header and asks to retry later.
+                && !headers.contains_key("retry-after") =>
             {
                 Err(GitHostError::Unauthorized)
             }
@@ -118,6 +120,15 @@ impl GitHubHost {
             }
         }
     }
+}
+
+fn encode(x: &str) -> String {
+    url::form_urlencoded::byte_serialize(x.as_bytes()).collect()
+}
+
+/// Each segment percent-encoded, the slashes between them kept.
+fn encode_path(path: &str) -> String {
+    path.split('/').map(encode).collect::<Vec<_>>().join("/")
 }
 
 fn s(v: &Value, k: &str) -> Option<String> {
@@ -395,15 +406,13 @@ impl GitHost for GitHubHost {
         sha: &str,
         max_bytes: usize,
     ) -> GitHostResult<Option<FileContent>> {
-        let enc = |x: &str| url::form_urlencoded::byte_serialize(x.as_bytes()).collect::<String>();
-        let path_enc: Vec<String> = path.split('/').map(enc).collect();
         let r = self
             .call(
                 Method::GET,
                 &format!(
                     "/repos/{repo}/contents/{}?ref={}",
-                    path_enc.join("/"),
-                    enc(sha)
+                    encode_path(path),
+                    encode(sha)
                 ),
                 None,
             )
@@ -459,6 +468,30 @@ impl GitHost for GitHubHost {
             },
             Err(e) => merge_refusal(&e).ok_or(e),
         }
+    }
+
+    async fn branch_sha(&self, repo: &str, branch: &str) -> GitHostResult<Option<String>> {
+        // `git/ref/` (singular) answers for exactly this name, never for names that start with it.
+        let path = format!("/repos/{repo}/git/ref/heads/{}", encode_path(branch));
+        match self.call(Method::GET, &path, None).await {
+            Ok((_, _, v)) => v
+                .get("object")
+                .and_then(|o| s(o, "sha"))
+                .map(Some)
+                .ok_or_else(|| GitHostError::Host("unexpected ref shape".into())),
+            Err(GitHostError::NotFound) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn create_branch(&self, repo: &str, name: &str, sha: &str) -> GitHostResult<()> {
+        self.call(
+            Method::POST,
+            &format!("/repos/{repo}/git/refs"),
+            Some(json!({"ref": format!("refs/heads/{name}"), "sha": sha})),
+        )
+        .await?;
+        Ok(())
     }
 
     async fn set_status(

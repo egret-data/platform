@@ -197,7 +197,7 @@ pub struct DbtPlanningPullRef {
     pub href: String,
 }
 
-/// A branch made for an issue. `branches` is empty before T7 and for a reader without
+/// A branch made for an issue. `branches` is empty for a reader without
 /// `dbt:cr:read` (no branch name or dbt project is sent).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct DbtPlanningBranch {
@@ -278,8 +278,28 @@ pub struct DbtPlanningViewer {
     pub can_edit: bool,
     pub can_delete: bool,
     pub can_link: bool,
-    /// `false` before T7.
+    /// The caller may create a branch now: the rights and at least one dbt project with a
+    /// GitHub connection.
     pub can_create_branch: bool,
+    /// The dbt projects a branch can be created in, by name; `null` for a caller without the
+    /// rights to create one, empty when no project has a GitHub connection.
+    #[schema(required = true)]
+    pub branch_projects: Option<Vec<DbtPlanningProjectRef>>,
+    /// The name a new branch gets when none is given; `null` as `branch_projects`.
+    #[schema(required = true)]
+    pub branch_name: Option<String>,
+}
+
+/// `POST …/plan/issues/{n}/branches`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DbtPlanningCreateBranch {
+    /// May be left out when exactly one dbt project has a GitHub connection.
+    #[serde(default)]
+    pub project_id: Option<Uuid>,
+    /// Left out: `<number>-<title>` in lower-case ASCII, at most 60 characters.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -293,7 +313,8 @@ pub struct DbtPlanningIssueDetail {
     pub parent: Option<DbtPlanningParentRef>,
     /// By number, at most 100.
     pub children: Vec<DbtPlanningIssue>,
-    /// Empty before T7 and for a reader without `dbt:cr:read`.
+    /// The branches no pull request has been opened from yet; empty for a reader without
+    /// `dbt:cr:read`.
     pub branches: Vec<DbtPlanningBranch>,
     /// People named in the description; empty before T6.
     pub mentions: Vec<DbtPlanningPerson>,

@@ -1,4 +1,4 @@
-//! Planning API contract (slice A10, T1b): the 23 operations of spec section 9.1, their
+//! Planning API contract (slice A10, T1b): the 24 operations of spec section 9.1, their
 //! permissions, the error table of 9.4 and the shapes of 9.2.
 //!
 //! DB-gated (like `authz.rs`): the permission and route tests run against the real fixture.
@@ -26,9 +26,11 @@ struct Op {
     has_body: bool,
     write: bool,
     cr: bool,
+    /// Needs `dbt:develop` too (24, create a branch).
+    develop: bool,
 }
 
-/// The 23 operations of spec 9.1, with concrete ids for the fixture.
+/// The 24 operations of spec 9.1, with concrete ids for the fixture.
 fn operations() -> Vec<Op> {
     let comment = Uuid::new_v4();
     let label = Uuid::new_v4();
@@ -42,6 +44,7 @@ fn operations() -> Vec<Op> {
             has_body: false,
             write: false,
             cr: false,
+            develop: false,
         },
         Op {
             method: "POST",
@@ -50,6 +53,7 @@ fn operations() -> Vec<Op> {
             has_body: true,
             write: true,
             cr: false,
+            develop: false,
         },
         Op {
             method: "GET",
@@ -58,6 +62,7 @@ fn operations() -> Vec<Op> {
             has_body: false,
             write: false,
             cr: false,
+            develop: false,
         },
         Op {
             method: "PATCH",
@@ -66,6 +71,7 @@ fn operations() -> Vec<Op> {
             has_body: true,
             write: true,
             cr: false,
+            develop: false,
         },
         Op {
             method: "DELETE",
@@ -74,6 +80,7 @@ fn operations() -> Vec<Op> {
             has_body: false,
             write: true,
             cr: false,
+            develop: false,
         },
         Op {
             method: "GET",
@@ -82,6 +89,7 @@ fn operations() -> Vec<Op> {
             has_body: false,
             write: false,
             cr: false,
+            develop: false,
         },
         Op {
             method: "POST",
@@ -90,6 +98,7 @@ fn operations() -> Vec<Op> {
             has_body: true,
             write: true,
             cr: false,
+            develop: false,
         },
         Op {
             method: "PATCH",
@@ -98,6 +107,7 @@ fn operations() -> Vec<Op> {
             has_body: true,
             write: true,
             cr: false,
+            develop: false,
         },
         Op {
             method: "DELETE",
@@ -106,6 +116,7 @@ fn operations() -> Vec<Op> {
             has_body: false,
             write: true,
             cr: false,
+            develop: false,
         },
         Op {
             method: "GET",
@@ -114,6 +125,7 @@ fn operations() -> Vec<Op> {
             has_body: false,
             write: false,
             cr: false,
+            develop: false,
         },
         Op {
             method: "PATCH",
@@ -122,6 +134,7 @@ fn operations() -> Vec<Op> {
             has_body: true,
             write: true,
             cr: false,
+            develop: false,
         },
         Op {
             method: "GET",
@@ -130,6 +143,7 @@ fn operations() -> Vec<Op> {
             has_body: false,
             write: false,
             cr: false,
+            develop: false,
         },
         Op {
             method: "POST",
@@ -138,6 +152,7 @@ fn operations() -> Vec<Op> {
             has_body: true,
             write: true,
             cr: false,
+            develop: false,
         },
         Op {
             method: "PATCH",
@@ -146,6 +161,7 @@ fn operations() -> Vec<Op> {
             has_body: true,
             write: true,
             cr: false,
+            develop: false,
         },
         Op {
             method: "DELETE",
@@ -154,6 +170,7 @@ fn operations() -> Vec<Op> {
             has_body: false,
             write: true,
             cr: false,
+            develop: false,
         },
         Op {
             method: "GET",
@@ -162,6 +179,7 @@ fn operations() -> Vec<Op> {
             has_body: false,
             write: false,
             cr: false,
+            develop: false,
         },
         Op {
             method: "POST",
@@ -170,6 +188,7 @@ fn operations() -> Vec<Op> {
             has_body: true,
             write: true,
             cr: false,
+            develop: false,
         },
         Op {
             method: "PATCH",
@@ -178,6 +197,7 @@ fn operations() -> Vec<Op> {
             has_body: true,
             write: true,
             cr: false,
+            develop: false,
         },
         Op {
             method: "DELETE",
@@ -186,6 +206,7 @@ fn operations() -> Vec<Op> {
             has_body: false,
             write: true,
             cr: false,
+            develop: false,
         },
         Op {
             method: "GET",
@@ -194,6 +215,7 @@ fn operations() -> Vec<Op> {
             has_body: false,
             write: false,
             cr: false,
+            develop: false,
         },
         Op {
             method: "PUT",
@@ -202,6 +224,7 @@ fn operations() -> Vec<Op> {
             has_body: false,
             write: true,
             cr: true,
+            develop: false,
         },
         Op {
             method: "DELETE",
@@ -210,6 +233,7 @@ fn operations() -> Vec<Op> {
             has_body: false,
             write: true,
             cr: true,
+            develop: false,
         },
         Op {
             method: "GET",
@@ -218,6 +242,16 @@ fn operations() -> Vec<Op> {
             has_body: false,
             write: false,
             cr: true,
+            develop: false,
+        },
+        Op {
+            method: "POST",
+            rest: "/plan/issues/1/branches".into(),
+            valid: "{}",
+            has_body: true,
+            write: true,
+            cr: true,
+            develop: true,
         },
     ]
 }
@@ -270,7 +304,7 @@ async fn refuse_naming(fx: &Fixture, op: &Op, who: &common::User, key: &str) {
 }
 
 #[test]
-fn all_23_operations_are_documented() {
+fn all_24_operations_are_documented() {
     let doc = serde_json::to_value(egret_dbt::openapi()).unwrap();
     let mut found = BTreeSet::new();
     for (path, item) in doc["paths"].as_object().unwrap() {
@@ -320,11 +354,12 @@ fn all_23_operations_are_documented() {
             "GET",
             format!("{w}/dbt/projects/{{id}}/change-requests/{{cr}}/issues"),
         ),
+        ("POST", format!("{w}/dbt/plan/issues/{{n}}/branches")),
     ]
     .into_iter()
     .map(|(m, p): (&str, String)| (m.to_string(), p))
     .collect();
-    assert_eq!(expected.len(), 23);
+    assert_eq!(expected.len(), 24);
     assert_eq!(found, expected);
 }
 
@@ -333,7 +368,7 @@ async fn each_operation_checks_permissions_first() {
     let fx = Fixture::new().await;
     fx.set_feature(true).await;
     let ops = operations();
-    assert_eq!(ops.len(), 23);
+    assert_eq!(ops.len(), 24);
 
     // No session: 401 for every operation.
     for op in &ops {
@@ -418,9 +453,15 @@ async fn each_operation_checks_permissions_first() {
         }
     }
 
+    // Everything but `dbt:develop`: 24 is refused naming it.
+    let writer = fx.member("dbt_plan_writer").await;
+    for op in ops.iter().filter(|o| o.develop) {
+        refuse_naming(&fx, op, &writer, "dbt:develop").await;
+    }
+
     // With every permission: a valid request passes authorisation and meets the route's own
     // answer, or the stub's 501 for a route still stubbed.
-    let writer = fx.member("dbt_plan_writer").await;
+    let writer = fx.member("dbt_brancher").await;
     for op in &ops {
         let (status, body) = fx
             .send_json(op.method, &op.rest, Some(&writer), true, op.valid)
@@ -458,6 +499,7 @@ fn is_live(method: &str, rest: &str) -> bool {
         || (method == "GET" && rest == "/plan/issues/1/timeline")
         || (method == "POST" && rest == "/plan/issues/1/comments")
         || (rest.starts_with("/plan/comments/") && matches!(method, "PATCH" | "DELETE"))
+        || (method == "POST" && rest == "/plan/issues/1/branches")
         || (method == "GET" && rest == "/plan/people")
         || (rest == "/plan/labels" && matches!(method, "GET" | "POST"))
         || (rest.starts_with("/plan/labels/") && matches!(method, "PATCH" | "DELETE"))
@@ -489,9 +531,9 @@ async fn feature_off_closes_every_route() {
 async fn unknown_fields_are_refused() {
     let fx = Fixture::new().await;
     fx.set_feature(true).await;
-    let writer = fx.member("dbt_plan_writer").await;
+    let writer = fx.member("dbt_brancher").await;
     let ops: Vec<Op> = operations().into_iter().filter(|o| o.has_body).collect();
-    assert_eq!(ops.len(), 9, "nine operations carry a request body");
+    assert_eq!(ops.len(), 10, "ten operations carry a request body");
     for op in &ops {
         let mut body: Value = serde_json::from_str(op.valid).unwrap();
         body.as_object_mut()
@@ -775,6 +817,8 @@ fn responses_have_every_field() {
             can_delete: false,
             can_link: true,
             can_create_branch: false,
+            branch_projects: None,
+            branch_name: None,
         },
     };
     let detail = serde_json::to_value(detail).unwrap();
@@ -815,7 +859,14 @@ fn responses_have_every_field() {
     assert_eq!(detail["viewer"]["can_create_branch"], false);
     assert_eq!(
         keys(&detail["viewer"]),
-        expected(&["can_edit", "can_delete", "can_link", "can_create_branch"])
+        expected(&[
+            "can_edit",
+            "can_delete",
+            "can_link",
+            "can_create_branch",
+            "branch_projects",
+            "branch_name"
+        ])
     );
 
     let parent = DbtPlanningParentRef {

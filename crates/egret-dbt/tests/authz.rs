@@ -376,6 +376,9 @@ fn is_planning_stub(method: &str, path: &str) -> bool {
     {
         return false;
     }
+    if path == "/api/ws/{workspace}/dbt/plan/issues/{n}/branches" && method == "POST" {
+        return false;
+    }
     let issue_item = path == "/api/ws/{workspace}/dbt/plan/issues/{n}";
     if issue_item && matches!(method, "GET" | "PATCH" | "DELETE") {
         return false;
@@ -481,7 +484,7 @@ async fn every_documented_operation_is_mounted() {
         }
     }
     assert_eq!(
-        checked, 202,
+        checked, 203,
         "the contract declares 202 operations (179 + 23 slice A10 planning)"
     );
 }

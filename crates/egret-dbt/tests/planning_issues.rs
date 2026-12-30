@@ -1072,7 +1072,7 @@ async fn viewer_flags() {
     let (_, v) = get(&fx, &other_writer, n).await;
     assert_eq!(flags(&v), (true, false, true, false), "another writer");
     let (_, v) = get(&fx, &manager, n).await;
-    assert_eq!(flags(&v), (true, true, true, false), "manager");
+    assert_eq!(flags(&v), (true, true, true, true), "manager");
     let (_, v) = get(&fx, &nocr, n).await;
     assert_eq!(
         flags(&v),

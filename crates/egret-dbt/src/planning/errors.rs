@@ -28,7 +28,7 @@ pub enum PlanError {
     LabelExists,
     /// 409 `plan_milestone_exists`: a milestone with this title (any case) exists.
     MilestoneExists,
-    /// 409 `plan_branch_exists`: a branch with this name exists for the issue.
+    /// 409 `plan_branch_exists`: a branch with this name exists, on the host or for an issue.
     BranchExists,
     /// 409 `plan_limit_reached`: a count limit of the slice was reached.
     LimitReached,
@@ -50,11 +50,18 @@ pub enum PlanError {
     TextTooLong { field: &'static str, max: u32 },
     /// 422 `plan_too_many`: `details.field` and `details.max`.
     TooMany { field: &'static str, max: u32 },
+    /// A `git_host_*` answer to creating a branch, in our own words.
+    Host {
+        status: StatusCode,
+        code: &'static str,
+        message: &'static str,
+    },
 }
 
 impl PlanError {
     pub fn status(&self) -> StatusCode {
         match self {
+            Self::Host { status, .. } => *status,
             Self::Invalid(_) | Self::Search { .. } | Self::SearchTooMany { .. } => {
                 StatusCode::BAD_REQUEST
             }
@@ -81,6 +88,7 @@ impl PlanError {
 
     pub fn code(&self) -> &'static str {
         match self {
+            Self::Host { code, .. } => code,
             Self::Invalid(_) => codes::INVALID_INPUT,
             Self::Search { .. } | Self::SearchTooMany { .. } => codes::PLAN_SEARCH_INVALID,
             Self::SearchTimeout => codes::PLAN_SEARCH_TIMEOUT,
@@ -106,6 +114,7 @@ impl PlanError {
 
     pub fn message(&self) -> String {
         match self {
+            Self::Host { message, .. } => (*message).into(),
             Self::Invalid(msg) => msg.clone(),
             Self::Search { term } => format!("the search term '{term}' is not valid"),
             Self::SearchTooMany { .. } => {
@@ -124,7 +133,7 @@ impl PlanError {
             Self::MilestoneExists => {
                 "a milestone with this title already exists in this workspace".into()
             }
-            Self::BranchExists => "a branch with this name already exists for this issue".into(),
+            Self::BranchExists => "a branch with this name already exists".into(),
             Self::LimitReached => {
                 "a limit of issues, comments, labels, milestones or links was reached".into()
             }

@@ -12,11 +12,12 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::error::{DbtApiError, DbtResult};
+use crate::planning::branches;
 use crate::planning::errors::StoreError;
 use crate::planning::people;
 use crate::planning::store::{close_reason_of, issue_type_of, status_of};
 use crate::routes::DbtState;
-use crate::{DBT_CR_READ, DBT_ENVIRONMENT_READ, DBT_MANAGE, DBT_PLAN_WRITE};
+use crate::{DBT_CR_READ, DBT_DEVELOP, DBT_ENVIRONMENT_READ, DBT_MANAGE, DBT_PLAN_WRITE};
 
 /// What a reader may do and see; `cr` hides the pull request side, `env` the delivery stage,
 /// `github` says whether any dbt project of the workspace has a GitHub connection (needed to
@@ -26,6 +27,7 @@ pub struct Reader {
     pub user: Uuid,
     pub manages: bool,
     pub write: bool,
+    pub develop: bool,
     pub cr: bool,
     pub env: bool,
     pub github: bool,
@@ -37,6 +39,9 @@ impl Reader {
             .await
             .is_ok();
         let write = egret_core::authz::require(&*st.pdp, ctx, DBT_PLAN_WRITE)
+            .await
+            .is_ok();
+        let develop = egret_core::authz::require(&*st.pdp, ctx, DBT_DEVELOP)
             .await
             .is_ok();
         let cr = egret_core::authz::require(&*st.pdp, ctx, DBT_CR_READ)
@@ -59,6 +64,7 @@ impl Reader {
             user: ctx.principal.user_id.0,
             manages,
             write,
+            develop,
             cr,
             env,
             github,
@@ -514,7 +520,10 @@ fn detail_from_row(
             can_edit: who.write,
             can_delete,
             can_link: who.write && who.cr && who.github,
+            // The three below are filled in by `detail_for_row`, which can ask the database.
             can_create_branch: false,
+            branch_projects: None,
+            branch_name: None,
         },
     }
 }
@@ -541,7 +550,21 @@ async fn detail_for_row(
         ids.push(pid);
     }
     let loaded = load_all(db, ws, who, &ids).await?;
-    Ok(detail_from_row(who, row, children_ids, loaded))
+    let issue = row.id;
+    let mut detail = detail_from_row(who, row, children_ids, loaded);
+    if who.cr {
+        detail.branches = branches::of_issue(db, ws, issue).await?;
+    }
+    if who.write && who.develop && who.cr {
+        let projects = branches::connected_projects(db, ws).await?;
+        detail.viewer.can_create_branch = !projects.is_empty();
+        detail.viewer.branch_projects = Some(projects);
+        detail.viewer.branch_name = Some(branches::default_name(
+            detail.base.r#ref.number,
+            &detail.base.r#ref.title,
+        ));
+    }
+    Ok(detail)
 }
 
 /// The detail of the issue with this number; `StoreError::NotFound` for unknown, deleted or
