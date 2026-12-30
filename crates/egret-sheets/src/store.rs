@@ -1763,8 +1763,10 @@ pub async fn restore_version(
     .await
 }
 
-/// [`restore_version`] that also writes the `Reset` step of the op log when `reset` (co-edit
-/// mode), so a late write on an older rev is refused as too old.
+/// [`restore_version`] that also writes the `Reset` step of the op log when the workspace edits
+/// together (`can_coedit`), so a late write on an older rev is refused as too old. The setting is
+/// read under the workbook row lock, so turning co-editing off cannot let a restore slide past a
+/// one-editor lock taken in between.
 #[allow(clippy::too_many_arguments)]
 pub async fn restore_version_logged(
     db: &Db,
@@ -1775,7 +1777,7 @@ pub async fn restore_version_logged(
     from_version: i64,
     caps: &DocCaps,
     checked_rev: i64,
-    reset: bool,
+    can_coedit: bool,
 ) -> Result<RestoreOutcome> {
     restore_version_in(
         db,
@@ -1786,7 +1788,7 @@ pub async fn restore_version_logged(
         from_version,
         caps,
         checked_rev,
-        reset,
+        can_coedit,
     )
     .await
 }
@@ -1801,7 +1803,7 @@ async fn restore_version_in(
     from_version: i64,
     caps: &DocCaps,
     checked_rev: i64,
-    reset: bool,
+    can_coedit: bool,
 ) -> Result<RestoreOutcome> {
     let author = guard.user;
     let mut tx = db.pool.begin().await.map_err(row_err)?;
@@ -1821,6 +1823,19 @@ async fn restore_version_in(
         // A trashed workbook is read-only.
         return Ok(RestoreOutcome::WorkbookNotFound);
     }
+    let reset = if can_coedit {
+        let stored: Option<Option<Value>> = sqlx::query_scalar(
+            "SELECT settings -> 'sheets' FROM workspaces WHERE id = $1 FOR SHARE",
+        )
+        .bind(ws.0)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(row_err)?;
+        let settings = settings::SheetsSettings::from_stored(stored.flatten().as_ref());
+        crate::coedit::mode(&settings, true, 2) == crate::collab::dto::EditMode::Coedit
+    } else {
+        false
+    };
     // Where people edit together there is no lease: a left-over one-editor lock is not asked for.
     let check = if reset {
         LeaseCheck::Free

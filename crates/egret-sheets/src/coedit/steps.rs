@@ -107,6 +107,9 @@ pub enum Step {
         action: RuleAction,
         at: u32,
         len: u32,
+        /// The cells a sheet rule covers; empty for a table rule (its columns) and old logs.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ranges: Vec<CellRange>,
     },
     Band {
         tab: String,

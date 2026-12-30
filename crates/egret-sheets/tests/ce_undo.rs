@@ -93,11 +93,11 @@ struct Writer<'a> {
 }
 
 impl Writer<'_> {
-    fn request(&self, heads: &[(&str, &str)]) -> axum::http::request::Builder {
+    fn request(&self, tab: &str, heads: &[(&str, &str)]) -> axum::http::request::Builder {
         let mut req = Request::builder()
             .method("POST")
             .uri(format!(
-                "/v1/ws/{}/sheets/{}/tabs/s1/cells",
+                "/v1/ws/{}/sheets/{}/tabs/{tab}/cells",
                 self.slug, self.wb
             ))
             .header("Cookie", format!("egret_session={}", self.tok))
@@ -109,8 +109,12 @@ impl Writer<'_> {
     }
 
     async fn send(&self, heads: &[(&str, &str)], body: Value) -> (u16, Value) {
+        self.send_tab("s1", heads, body).await
+    }
+
+    async fn send_tab(&self, tab: &str, heads: &[(&str, &str)], body: Value) -> (u16, Value) {
         let req = self
-            .request(heads)
+            .request(tab, heads)
             .body(Body::from(body.to_string()))
             .unwrap();
         let resp = self.app.clone().oneshot(req).await.unwrap();
@@ -131,6 +135,12 @@ impl Writer<'_> {
 
     async fn write(&self, base: i64, ops: Value) -> (u16, Value) {
         self.write_as(Uuid::new_v4(), base, ops).await
+    }
+
+    async fn write_on(&self, tab: &str, base: i64, ops: Value) -> (u16, Value) {
+        let body = json!({ "ops": ops, "base_rev": base, "client": self.client });
+        self.send_tab(tab, &[(WRITE, &Uuid::new_v4().to_string())], body)
+            .await
     }
 
     async fn ok(&self, base: i64, ops: Value) -> Value {
@@ -1121,4 +1131,286 @@ async fn undo_of_all_keeps_the_others_text_past_moves() {
 async fn undo_of_all_keeps_the_others_text_past_moves_and_merges() {
     let seeds = [105, 200, 327, 352, 548, 8, 9, 10, 11, 12, 13, 14];
     undo_all_keeps_the_others_text(&seeds, true).await;
+}
+
+// ── whole things another person touched ─────────────────────────────────────
+
+impl Bench {
+    /// The stored document of the workbook, as the owner reads it.
+    async fn doc(&self) -> Value {
+        let (v, _) = get_wb(&self.f, self.wb, &self.f.owner_tok).await;
+        v["doc"].clone()
+    }
+
+    /// A tab's layout: frozen panes, merges, rules, bands.
+    async fn layout(&self, tab: &str) -> Value {
+        let (s, v) = self
+            .f
+            .call(
+                "POST",
+                &format!("/{}/tabs/{tab}/cells/read", self.wb),
+                &self.f.owner_tok,
+                Some(json!({ "range": area(0, 0, 0, 0), "layout": true })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        v["layout"].clone()
+    }
+
+    /// A refused undo step: `changed`, naming the other person, and nothing changed.
+    async fn refused_step(&self, of: &Value, who: Uuid) -> Value {
+        let me = self.writer();
+        let (s, v) = me
+            .try_undo(of["rev"].as_i64().unwrap(), &of["inverse"])
+            .await;
+        assert_eq!(s, 409, "{v}");
+        assert_eq!(v["code"], "op_rejected", "{v}");
+        assert_eq!(v["details"]["reason"], "changed", "{v}");
+        assert_eq!(v["details"]["by"]["id"], json!(who), "{v}");
+        v
+    }
+}
+
+fn rule_json(id: &str, fill: &str) -> Value {
+    json!({
+        "id": id,
+        "target": { "kind": "cells", "ranges": [area(0, 0, 0, 0)] },
+        "when": { "kind": "number", "op": "gt", "a": "5" },
+        "style": { "fill": fill }
+    })
+}
+
+fn band_json(id: &str, r0: u32, c0: u32, r1: u32, c1: u32) -> Value {
+    json!({ "id": id, "range": area(r0, c0, r1, c1),
+            "first": "#ffffff", "second": "#eeeeee" })
+}
+
+#[tokio::test]
+async fn undo_of_a_new_tab_keeps_it_when_another_person_froze_it() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let mine = me
+        .ok(
+            1,
+            json!([{ "op": "tab_insert", "key": "s2", "name": "Two", "index": 1 }]),
+        )
+        .await;
+    let (s, v) = lan
+        .write_on(
+            "s2",
+            mine["rev"].as_i64().unwrap(),
+            json!([{ "op": "freeze", "rows": 2, "columns": 0 }]),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+
+    b.refused_step(&mine, b.f.editor).await;
+    let doc = b.doc().await;
+    assert!(
+        doc["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["key"] == "s2"),
+        "{doc}"
+    );
+    assert_eq!(b.layout("s2").await["frozen"]["rows"], 2);
+}
+
+#[tokio::test]
+async fn undo_of_a_new_rule_keeps_it_when_another_person_changed_it() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let mine = me
+        .ok(
+            1,
+            json!([{ "op": "cond_insert", "rule": rule_json("cf_1", "#ff0000"), "at": 0 }]),
+        )
+        .await;
+    let (s, v) = lan
+        .write(
+            mine["rev"].as_i64().unwrap(),
+            json!([{ "op": "cond_update", "rule": rule_json("cf_1", "#00ff00") }]),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+
+    b.refused_step(&mine, b.f.editor).await;
+    let lay = b.layout("s1").await;
+    let rules = lay["cond_formats"].as_array().unwrap();
+    assert_eq!(rules.len(), 1, "{lay}");
+    assert_eq!(rules[0]["style"]["fill"], "#00ff00", "{lay}");
+}
+
+#[tokio::test]
+async fn undo_of_a_merge_keeps_the_merge_another_person_made_over_it() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let mine = me
+        .ok(
+            1,
+            json!([{ "op": "merge", "range": area(0, 0, 1, 1), "mode": "all" }]),
+        )
+        .await;
+    let (s, v) = lan
+        .write(
+            mine["rev"].as_i64().unwrap(),
+            json!([
+                { "op": "unmerge", "range": area(0, 0, 1, 1) },
+                { "op": "merge", "range": area(0, 0, 2, 2), "mode": "all" }
+            ]),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+
+    b.refused_step(&mine, b.f.editor).await;
+    let lay = b.layout("s1").await;
+    let merges = lay["merges"].as_array().unwrap();
+    assert_eq!(merges.len(), 1, "{lay}");
+    assert_eq!(merges[0]["r1"], 2, "{lay}");
+    assert_eq!(merges[0]["c1"], 2, "{lay}");
+}
+
+#[tokio::test]
+async fn undo_of_a_resize_keeps_the_size_another_person_set() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let mine = me
+        .ok(1, json!([{ "op": "resize", "rows": { "0": 30 } }]))
+        .await;
+    let (s, v) = lan
+        .write(
+            mine["rev"].as_i64().unwrap(),
+            json!([{ "op": "resize", "rows": { "0": 50 } }]),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+
+    b.refused_step(&mine, b.f.editor).await;
+    assert_eq!(b.layout("s1").await["row_heights"]["0"], 50);
+}
+
+#[tokio::test]
+async fn undo_of_a_freeze_keeps_the_freeze_another_person_set() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let mine = me
+        .ok(1, json!([{ "op": "freeze", "rows": 1, "columns": 0 }]))
+        .await;
+    let (s, v) = lan
+        .write(
+            mine["rev"].as_i64().unwrap(),
+            json!([{ "op": "freeze", "rows": 2, "columns": 0 }]),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+
+    b.refused_step(&mine, b.f.editor).await;
+    assert_eq!(b.layout("s1").await["frozen"]["rows"], 2);
+}
+
+fn chart_json(id: &str, r: u32, c: u32) -> Value {
+    json!({
+        "type": "chart", "id": id, "name": "Chart",
+        "anchor": { "r": r, "c": c }, "px": { "w": 480, "h": 300 },
+        "viz": {
+            "source": { "range": { "tab": "s1",
+                                   "range": area(0, 0, 0, 0) } },
+            "viz_type": "bar", "filters": [],
+            "params": { "version": 2, "settings": {}, "spec": {
+                "metrics": [], "dimensions": [], "columns": [], "filters": [],
+                "orderby": [], "row_limit": 1000, "rollup_groups": [],
+                "temporal_units": {} } }
+        }
+    })
+}
+
+#[tokio::test]
+async fn undo_of_inserted_rows_keeps_the_line_another_persons_chart_sits_on() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let mine = me.ok(1, json!([lines("insert_rows", 1, 3)])).await;
+    let (s, v) = lan
+        .write(
+            mine["rev"].as_i64().unwrap(),
+            json!([{ "op": "object_insert", "object": chart_json("c1", 2, 0) }]),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+
+    let v = me.undo(&mine).await;
+    let dropped = dropped(&v);
+    assert!(dropped.iter().any(|(_, r)| r == "changed_by_other"), "{v}");
+    assert_eq!(v["dropped"][0]["by"]["id"], json!(b.f.editor), "{v}");
+    let doc = b.doc().await;
+    let chart = doc["tabs"]
+        .as_array()
+        .and_then(|tabs| tabs.iter().find(|t| t["key"] == "s1"))
+        .and_then(|t| t["objects"].as_array())
+        .and_then(|o| o.iter().find(|o| o["id"] == "c1"))
+        .cloned();
+    assert!(chart.is_some(), "{doc}");
+}
+
+#[tokio::test]
+async fn redo_of_a_merges_keeps_the_merge_another_person_made_after_the_undo() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let mine = me
+        .ok(
+            1,
+            json!([{ "op": "merge", "range": area(0, 0, 1, 1), "mode": "all" }]),
+        )
+        .await;
+    let undone = me.undo(&mine).await;
+    let (s, v) = lan
+        .write(
+            undone["rev"].as_i64().unwrap(),
+            json!([{ "op": "merge", "range": area(0, 0, 1, 1), "mode": "all" }]),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+
+    b.refused_step(&undone, b.f.editor).await;
+    let lay = b.layout("s1").await;
+    assert_eq!(lay["merges"].as_array().map(Vec::len), Some(1), "{lay}");
+}
+
+#[tokio::test]
+async fn undo_of_inserted_rows_spares_the_ones_another_person_styled_and_banded() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    me.ok(1, json!([put(1, 0, "below")])).await;
+    let mine = me.ok(2, json!([lines("insert_rows", 1, 2)])).await;
+    let (s, v) = lan
+        .write(
+            mine["rev"].as_i64().unwrap(),
+            json!([
+                bold(1, 0),
+                { "op": "band_set", "band": band_json("b1", 1, 0, 2, 1) }
+            ]),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+
+    let v = me.undo(&mine).await;
+    let dropped = dropped(&v);
+    assert!(dropped.iter().any(|(_, r)| r == "changed_by_other"), "{v}");
+    assert_eq!(v["dropped"][0]["by"]["id"], json!(b.f.editor), "{v}");
+    assert_ne!(b.style(1, 0).await, 0, "the bold row stayed");
+    assert_eq!(
+        b.cells().await.get(&(3, 0)).map(String::as_str),
+        Some("below"),
+        "both inserted rows stayed"
+    );
+    let lay = b.layout("s1").await;
+    assert_eq!(lay["banding"].as_array().map(Vec::len), Some(1), "{lay}");
 }

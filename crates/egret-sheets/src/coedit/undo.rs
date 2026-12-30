@@ -11,6 +11,7 @@
 
 mod blocks;
 mod carried;
+mod touch;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,7 +21,7 @@ use crate::coedit::dto::{DropReason, Dropped, LineAxis, OpRejected, RejectReason
 use crate::coedit::steps::{rectangles, CellChange, Step};
 use crate::coedit::transform::{self, Entry, Names, Rejected};
 use crate::collab::dto::Person;
-use crate::dto::{CellAddr, CellOp, CellRange, ClearWhat, CopyMode};
+use crate::dto::{Anchor, CellAddr, CellOp, CellRange, ClearWhat, CopyMode};
 use crate::sheet::content::{MAX_COLS, MAX_ROWS};
 use blocks::Blocks;
 
@@ -47,6 +48,15 @@ pub struct Undone {
     pub kept: Vec<Step>,
 }
 
+/// A comment thread ("note") of another person, at its place at the head of the log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub tab: String,
+    pub r: u32,
+    pub c: u32,
+    pub by: Option<Person>,
+}
+
 /// Whether [`rebase`] wants the log before the undone write.
 pub fn wants_earlier(undone: &Entry) -> bool {
     carried::may_carry(undone)
@@ -58,10 +68,23 @@ pub fn wants_earlier(undone: &Entry) -> bool {
 pub fn rebase(
     ops: Vec<CellOp>,
     default_tab: &str,
+    log: Vec<Entry>,
+    earlier: &[Entry],
+    names: &Names,
+    who: Undoer,
+) -> Result<Undone, Rejected> {
+    rebase_with_notes(ops, default_tab, log, earlier, names, who, &[])
+}
+
+/// [`rebase`] with the other people's notes, at their places at the head.
+pub fn rebase_with_notes(
+    ops: Vec<CellOp>,
+    default_tab: &str,
     mut log: Vec<Entry>,
     earlier: &[Entry],
     names: &Names,
     who: Undoer,
+    notes: &[Note],
 ) -> Result<Undone, Rejected> {
     let Some(base) = log.first().map(|e| e.seq) else {
         return Ok(Undone {
@@ -85,7 +108,10 @@ pub fn rebase(
         log[i - 1].steps.retain(|s| matches!(s, Step::Kept { .. }));
     }
 
-    let mut held = protected(&log, who).ok_or(too_old)?;
+    let mut touches = touch::Touches::build(&log, who, notes).ok_or_else(|| too_old.clone())?;
+    let pins = std::mem::take(&mut touches.pins);
+    let mut held = protected(&log, who, pins).ok_or_else(|| too_old.clone())?;
+    touches.guard(&ops, default_tab, &held)?;
     // The writer's own cells and objects are theirs to take back; only places still move.
     for entry in log.iter_mut().filter(|e| who.wrote(e)) {
         entry.steps.retain(|s| {
@@ -250,7 +276,158 @@ fn cancel(log: &mut [Entry], parts: &[usize]) {
     for (d, undone_by) in pairs {
         let gaps = cancel_deletes(log, d, &undone_by);
         cancel_written(log, d, &undone_by, gaps);
+        cancel_things(log, d, &undone_by);
     }
+}
+
+/// Takes out whole-thing steps a write made and its undo put back: a rule, band, object, link,
+/// merge, layout, tab or name. What only one of the two touched stays.
+fn cancel_things(log: &mut [Entry], d: usize, undone_by: &[usize]) {
+    let mut removed: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut touches = Vec::new();
+    for (j, step) in log[d].steps.iter().enumerate() {
+        if matches!(
+            step,
+            Step::Rule { .. }
+                | Step::Band { .. }
+                | Step::Object { .. }
+                | Step::Link { .. }
+                | Step::Merged { .. }
+                | Step::Unmerged { .. }
+                | Step::Layout { .. }
+                | Step::Tab { .. }
+                | Step::Renamed { .. }
+        ) {
+            touches.push(j);
+        }
+    }
+    for j in touches {
+        let step = log[d].steps[j].clone();
+        for &i in undone_by {
+            let found = log[i]
+                .steps
+                .iter()
+                .enumerate()
+                .find(|(k, s)| !removed.contains(&(i, *k)) && pairs_thing(&step, s));
+            if let Some((k, _)) = found {
+                removed.insert((d, j));
+                removed.insert((i, k));
+                break;
+            }
+        }
+    }
+    if removed.is_empty() {
+        return;
+    }
+    let mut entries: Vec<usize> = undone_by.to_vec();
+    entries.push(d);
+    for i in entries {
+        let drop: BTreeSet<usize> = removed
+            .iter()
+            .filter(|(e, _)| *e == i)
+            .map(|(_, k)| *k)
+            .collect();
+        if drop.is_empty() {
+            continue;
+        }
+        let mut k = 0usize;
+        log[i].steps.retain(|_| {
+            let keep = !drop.contains(&k);
+            k += 1;
+            keep
+        });
+    }
+}
+
+/// Whether `b` is `a` undone: the same whole thing, back to where it was.
+fn pairs_thing(a: &Step, b: &Step) -> bool {
+    match (a, b) {
+        (
+            Step::Rule {
+                tab: at,
+                object: ao,
+                id: ai,
+                ..
+            },
+            Step::Rule {
+                tab: bt,
+                object: bo,
+                id: bi,
+                ..
+            },
+        ) => at == bt && ao == bo && ai == bi,
+        (
+            Step::Band {
+                tab: at, id: ai, ..
+            },
+            Step::Band {
+                tab: bt, id: bi, ..
+            },
+        ) => at == bt && ai == bi,
+        (Step::Object { id: ai, .. }, Step::Object { id: bi, .. }) => ai == bi,
+        (Step::Link { id: ai, .. }, Step::Link { id: bi, .. }) => ai == bi,
+        (
+            Step::Merged { tab: at, .. } | Step::Unmerged { tab: at, .. },
+            Step::Merged { tab: bt, .. } | Step::Unmerged { tab: bt, .. },
+        ) => at == bt,
+        (Step::Layout { tab: at, .. }, Step::Layout { tab: bt, .. }) => at == bt,
+        (Step::Tab { .. }, Step::Tab { .. }) => {
+            let a = tab_step_keys(a);
+            let b = tab_step_keys(b);
+            a.iter().any(|k| b.contains(k))
+        }
+        (
+            Step::Renamed {
+                kind: ak,
+                tab: at,
+                object: ao,
+                ..
+            },
+            Step::Renamed {
+                kind: bk,
+                tab: bt,
+                object: bo,
+                ..
+            },
+        ) => ak == bk && (at == bt || (at.is_none() && bt.is_none())) && ao == bo,
+        _ => false,
+    }
+}
+
+/// The sheet keys a tab step speaks of.
+fn tab_step_keys(step: &Step) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Step::Tab {
+        deleted,
+        inserted,
+        restored,
+        moved,
+        chart_own,
+        chart_back,
+    } = step
+    {
+        if let Some(d) = deleted {
+            out.push(d.tab.key.clone());
+        }
+        if let Some(t) = inserted {
+            out.push(t.key.clone());
+        }
+        if let Some(t) = restored {
+            out.push(t.key.clone());
+        }
+        if let Some(m) = moved {
+            out.push(m.key.clone());
+        }
+        if let Some(c) = chart_own {
+            out.push(c.tab.clone());
+            out.push(c.from_tab.clone());
+        }
+        if let Some(c) = chart_back {
+            out.push(c.tab.clone());
+            out.push(c.from_tab.clone());
+        }
+    }
+    out
 }
 
 /// A block of the log's steps, and how many of them came before the places it is told in.
@@ -713,6 +890,110 @@ impl Gap {
                     dst,
                 }]
             }
+            Step::Band {
+                tab,
+                id,
+                action,
+                range,
+            } if *tab == self.tab => vec![Step::Band {
+                tab: tab.clone(),
+                id: id.clone(),
+                action: *action,
+                range: self.stretched(range),
+            }],
+            Step::Rule {
+                tab,
+                object,
+                id,
+                action,
+                at,
+                len,
+                ranges,
+            } if *tab == self.tab => vec![Step::Rule {
+                tab: tab.clone(),
+                object: object.clone(),
+                id: id.clone(),
+                action: *action,
+                at: *at,
+                len: *len,
+                ranges: ranges.iter().map(|r| self.stretched(r)).collect(),
+            }],
+            Step::Link {
+                tab,
+                id,
+                object,
+                range,
+                header,
+                action,
+            } if *tab == self.tab => vec![Step::Link {
+                tab: tab.clone(),
+                id: id.clone(),
+                object: object.clone(),
+                range: self.stretched(range),
+                header: *header,
+                action: *action,
+            }],
+            Step::Object {
+                tab,
+                id,
+                kind,
+                action,
+                from_tab,
+                from,
+                to,
+                index,
+                key,
+                size,
+            } if *tab == self.tab => {
+                let shift = |a: Anchor| -> Anchor {
+                    let mut a = a;
+                    match self.axis {
+                        LineAxis::Rows if a.r >= gap => a.r += n,
+                        LineAxis::Cols if a.c >= gap => a.c += n,
+                        _ => {}
+                    }
+                    a
+                };
+                vec![Step::Object {
+                    tab: tab.clone(),
+                    id: id.clone(),
+                    kind: *kind,
+                    action: *action,
+                    from_tab: from_tab.clone(),
+                    from: from.map(shift),
+                    to: to.map(shift),
+                    index: *index,
+                    key: key.clone(),
+                    size: *size,
+                }]
+            }
+            Step::Layout {
+                tab,
+                rows,
+                cols,
+                frozen,
+            } if *tab == self.tab => {
+                let shift = |list: &[u32]| -> Vec<u32> {
+                    list.iter()
+                        .map(|l| match self.axis {
+                            LineAxis::Rows if *l >= gap => *l + n,
+                            LineAxis::Cols if *l >= gap => *l + n,
+                            _ => *l,
+                        })
+                        .collect()
+                };
+                vec![Step::Layout {
+                    tab: tab.clone(),
+                    rows: shift(rows),
+                    cols: shift(cols),
+                    frozen: frozen.clone(),
+                }]
+            }
+            Step::Kept { tab, ranges, by } if *tab == self.tab => vec![Step::Kept {
+                tab: tab.clone(),
+                ranges: ranges.iter().map(|r| self.stretched(r)).collect(),
+                by: by.clone(),
+            }],
             _ => vec![step.clone()],
         }
     }
@@ -859,6 +1140,11 @@ struct Held {
     /// Set on what someone else's cut carried to where it is now. A write of the carried cells
     /// follows them, so only a delete of lines, which would take them along, minds this.
     lines_only: bool,
+    /// A non-text thing (merge, band, rule, link, size, object anchor): it stops a delete of
+    /// lines, never a write of cells.
+    pin: bool,
+    /// A pin of a line as such: one cell in `dropped`, not its whole width.
+    one_each: bool,
 }
 
 impl Held {
@@ -872,6 +1158,23 @@ impl Held {
             pasted: None,
             only: None,
             lines_only: false,
+            pin: false,
+            one_each: false,
+        }
+    }
+
+    /// A non-text thing of `range`, as `by`'s.
+    fn pin(tab: &str, range: CellRange, by: Option<Person>, only: Option<LineAxis>) -> Self {
+        Self {
+            tab: tab.to_string(),
+            range,
+            text: true,
+            by,
+            pasted: None,
+            only,
+            lines_only: false,
+            pin: true,
+            one_each: false,
         }
     }
 }
@@ -900,7 +1203,7 @@ fn orphaned(held: &[Held], back: &Step) -> Vec<Held> {
         LineAxis::Cols => LineAxis::Rows,
     };
     held.iter()
-        .filter(|h| h.text && h.only.is_none() && h.tab == *tab)
+        .filter(|h| h.text && !h.pin && h.only.is_none() && h.tab == *tab)
         .filter_map(|h| {
             Some(Held {
                 range: overlap(&h.range, &band)?,
@@ -1013,7 +1316,7 @@ struct Protected {
 }
 
 /// `None` when that is more than [`MOST_LOOKS`] of work.
-fn protected(log: &[Entry], who: Undoer) -> Option<Protected> {
+fn protected(log: &[Entry], who: Undoer, pins: Vec<Held>) -> Option<Protected> {
     let mut held = Blocks::default();
     let mut looks = 0usize;
     let mut cuts = 0usize;
@@ -1042,6 +1345,8 @@ fn protected(log: &[Entry], who: Undoer) -> Option<Protected> {
                                     pasted: Some(cuts),
                                     only: None,
                                     lines_only: false,
+                                    pin: false,
+                                    one_each: false,
                                 });
                             }
                         }
@@ -1058,6 +1363,8 @@ fn protected(log: &[Entry], who: Undoer) -> Option<Protected> {
                             pasted: None,
                             only: None,
                             lines_only: true,
+                            pin: false,
+                            one_each: false,
                         });
                     }
                     cuts += 1;
@@ -1091,6 +1398,8 @@ fn protected(log: &[Entry], who: Undoer) -> Option<Protected> {
                             pasted: None,
                             only: None,
                             lines_only: false,
+                            pin: false,
+                            one_each: false,
                         });
                     }
                 }
@@ -1098,10 +1407,16 @@ fn protected(log: &[Entry], who: Undoer) -> Option<Protected> {
         }
     }
     let held = held.into_vec();
-    let written = held.iter().filter(|h| !h.lines_only).cloned().collect();
+    let written = held
+        .iter()
+        .filter(|h| !h.lines_only && !h.pin)
+        .cloned()
+        .collect();
+    let mut lines = to_base(log, held, None, &mut looks)?;
+    lines.extend(pins);
     Some(Protected {
         cells: to_base(log, written, Some(cuts), &mut looks)?,
-        lines: to_base(log, held, None, &mut looks)?,
+        lines,
     })
 }
 
@@ -1226,7 +1541,7 @@ fn free(
     let mut out = vec![range];
     let mut by = None;
     for h in held {
-        if h.tab != tab || !(h.text && text || !h.text && style) {
+        if h.pin || h.tab != tab || !(h.text && text || !h.text && style) {
             continue;
         }
         if out.iter().any(|r| overlap(r, &h.range).is_some()) {
@@ -1511,14 +1826,18 @@ fn spare(
     let end = at.saturating_add(count);
     let mut theirs: Vec<(u32, u32)> = Vec::new();
     let (mut cells, mut by) = (0, None);
-    let theirs_here = |h: &&Held| h.text && h.tab == at_tab && h.only.is_none_or(|a| a == axis);
+    let theirs_here = |h: &&Held| h.tab == at_tab && h.only.is_none_or(|a| a == axis);
     for h in held.iter().filter(theirs_here) {
         let band = spanning(whole, axis, at, end.saturating_sub(1));
         let Some(i) = overlap(&h.range, &band) else {
             continue;
         };
         theirs.push(span(&i, axis));
-        cells += cells_of(&i);
+        cells += if h.one_each {
+            u64::from(span(&i, axis).1 - span(&i, axis).0 + 1)
+        } else {
+            cells_of(&i)
+        };
         by = h.by.clone();
     }
     theirs.sort_unstable();
