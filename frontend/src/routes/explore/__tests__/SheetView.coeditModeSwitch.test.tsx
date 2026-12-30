@@ -222,28 +222,31 @@ describe("co-editing switched on or off while a sheet is open", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Copy all" })).toBeNull());
   });
 
-  it("lists unanswered writes with Copy all and says so when co-editing is turned off, and does not say Saved", async () => {
+  it("lists a write that did not land with Copy all and says so when co-editing is turned off, and does not say Saved", async () => {
     mode = "coedit";
     await open();
-    let release = () => {};
+    let fail = () => {};
     let entered = false;
     cellHandler = () =>
-      new Promise<Response>(resolve => {
+      new Promise<Response>((_resolve, reject) => {
         entered = true;
-        release = () => resolve(json(200, { rev: server.rev + 1, version: server.workbook.version, changed: [], styles: [], inverse: [], rows: 20, cols: 10, reload: false }));
+        fail = () => reject(new TypeError("Failed to fetch"));
       });
     await typeCell("kept");
     await waitFor(() => expect(entered).toBe(true));
     mode = "lease";
     act(() => push("resync", { reason: "mode" }));
+    // The answer is not here yet: the write may have landed, so nothing is listed yet and nothing is called Saved.
+    await wait(50);
+    expect(screen.queryByRole("button", { name: "Copy all" })).toBeNull();
+    expect(screen.queryByText("Saved")).toBeNull();
+    fail();
     const msg = "Editing together was turned off. Changes that were not saved are listed below.";
     expect(await screen.findByText(msg)).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: "Copy all" })).toBeInTheDocument();
     expect(screen.getByText(/kept/)).toBeInTheDocument();
     expect(screen.queryByText("Saved")).toBeNull();
     expect(screen.queryByText(COEDIT_SENTENCES.coeditOff)).toBeNull();
-    release();
-    await wait(100);
     await typeCell("after");
     await waitFor(() => expect(cellPosts.length).toBeGreaterThanOrEqual(2));
     expect(cellPosts.at(-1)!.body.base_rev).toBeUndefined();
@@ -293,13 +296,10 @@ describe("co-editing switched on or off while a sheet is open", () => {
   it("keeps text across two quick switches and ends in the newest mode", async () => {
     mode = "coedit";
     await open();
-    let release = () => {};
-    cellHandler = () =>
-      new Promise<Response>(resolve => {
-        release = () => resolve(json(200, { rev: server.rev + 1, version: server.workbook.version, changed: [], styles: [], inverse: [], rows: 20, cols: 10, reload: false }));
-      });
+    cellHandler = () => json(503, { error: "unavailable", code: "unavailable" });
     await typeCell("twice");
     await waitFor(() => expect(cellPosts).toHaveLength(1));
+    await wait(100);
     mode = "lease";
     act(() => push("resync", { reason: "mode" }));
     expect(await screen.findByText("Editing together was turned off. Changes that were not saved are listed below.")).toBeInTheDocument();
@@ -308,8 +308,6 @@ describe("co-editing switched on or off while a sheet is open", () => {
     await waitFor(() => expect(document.querySelector("[data-name='presence-layer']")).not.toBeNull());
     expect(screen.getByRole("button", { name: "Copy all" })).toBeInTheDocument();
     expect(screen.getByText(/twice/)).toBeInTheDocument();
-    release();
-    await wait(100);
   });
 
   it("not Saved and still listed with Copy all when co-editing is turned on with text a one-editor sheet kept", async () => {

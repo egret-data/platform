@@ -518,26 +518,24 @@ export class CoeditRegistry {
   }
 
   /** The setting went off while the sheet is open: every unanswered write goes to the visible kept list. */
-  turnOff(): void {
+  async turnOff(): Promise<void> {
     if (this.disposed) return;
+    const entries = [...this.entries.values()];
     const drained: { tab: string; ops: CellOp[]; why: string | null }[] = [];
-    for (const entry of this.entries.values()) {
-      let ops: CellOp[];
-      let why: string | null;
+    const pending = entries.map(async entry => {
       if (entry.controller !== null) {
-        const d = entry.controller.drain();
-        ops = d.ops;
-        why = d.why;
-      } else {
-        ops = [...entry.buffer.submit.flatMap(item => item.ops), ...entry.buffer.kept];
-        why = entry.snap?.kept?.why ?? null;
-        for (const item of entry.buffer.submit) item.resolve();
-        for (const item of entry.buffer.ask) item.reject(new Error(COEDIT_LOAD_FAILED_TEXT));
-        for (const item of entry.buffer.once) item.reject(new Error(COEDIT_LOAD_FAILED_TEXT));
-        entry.buffer = emptyBuffer();
+        const d = await entry.controller.drain();
+        return { tab: entry.tab, ops: d.ops, why: d.why };
       }
-      drained.push({ tab: entry.tab, ops, why });
-    }
+      const ops = [...entry.buffer.submit.flatMap(item => item.ops), ...entry.buffer.kept];
+      const why = entry.snap?.kept?.why ?? null;
+      for (const item of entry.buffer.submit) item.resolve();
+      for (const item of entry.buffer.ask) item.reject(new Error(COEDIT_LOAD_FAILED_TEXT));
+      for (const item of entry.buffer.once) item.reject(new Error(COEDIT_LOAD_FAILED_TEXT));
+      entry.buffer = emptyBuffer();
+      return { tab: entry.tab, ops, why };
+    });
+    drained.push(...(await Promise.all(pending)));
     // Unmounted tabs first write into the workbook's one-editor list; mounted panes then compose their own list beside it.
     for (const d of drained) {
       const entry = this.entries.get(d.tab);
@@ -841,7 +839,7 @@ export function useCoedit(options: UseSheetOpsOptions, handback?: { current: (dr
     ownRef.current = owned;
     return () => {
       if (enabledRef.current) owned.dispose();
-      else owned.turnOff();
+      else void owned.turnOff();
       if (ownRef.current === owned) ownRef.current = null;
     };
   }, [enabled, client, bus, fallback]);

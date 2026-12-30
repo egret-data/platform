@@ -513,6 +513,8 @@ function Workbench({
   const dataOpen = useRef(false);
   const [paneCells, setPaneCells] = useState<CellsState>(null);
   const [oneEditorUnsent, setOneEditorUnsent] = useState<Unsent | null>(null);
+  // Co-edit writes still waiting for their answer while the setting goes off: the header may not say Saved yet.
+  const [drainingCount, setDrainingCount] = useState(0);
   const onOps = useCallback((ops: SheetOps | null) => {
     sheetOps.current = ops;
     setSheetUndo({ canUndo: ops?.canUndo === true, canRedo: ops?.canRedo === true });
@@ -776,7 +778,10 @@ function Workbench({
     coeditRegistry.restore();
     return () => {
       if (coeditNow.current) coeditRegistry.dispose();
-      else coeditRegistry.turnOff();
+      else {
+        setDrainingCount(n => n + 1);
+        void coeditRegistry.turnOff().finally(() => setDrainingCount(n => Math.max(0, n - 1)));
+      }
     };
   }, [coeditRegistry]);
   const coeditWorkbook = useCoeditWorkbook(coeditRegistry);
@@ -1392,7 +1397,7 @@ function Workbench({
   // The document's own state says nothing about the cells: "Saved" needs both, here and in every other sheet tab, also
   // when one-editor text waits in this browser after the workbook became edited together.
   const coeditKeptNow = coedit ? withOneEditorKept(coeditWorkbook, oneEditorKept(oneEditorUnsent, activeKey, tabNamesNow)) : coeditWorkbook;
-  const status = headerStatus(editor.status, paneCells, coedit ? coeditKeptNow : { unsent: unsentCells });
+  const status = headerStatus(editor.status, paneCells, coedit ? coeditKeptNow : { unsent: unsentCells || drainingCount > 0 });
   const writable = canWrite && status !== "readonly" && opsReadOnly === null && (!coedit || live.state?.can?.edit !== false);
   const maxTabs = useSheetsMaxTabs(ws);
   const exportMaxRows = useSheetsExportMaxRows(ws);

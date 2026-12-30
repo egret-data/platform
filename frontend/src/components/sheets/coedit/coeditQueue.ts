@@ -274,6 +274,8 @@ export class CoeditController {
   private persistQueued = false;
   private readonly unsubscribeSignOut: () => void;
   private drained = false;
+  private draining = false;
+  private pumpWaiter: (() => void) | null = null;
 
   constructor(host: CoeditHost) {
     this.host = host;
@@ -529,7 +531,7 @@ export class CoeditController {
     if (this.busy || this.disposed || this.offline || this.full || this.fatal) return;
     this.busy = true;
     try {
-      while (this.queue.length > 0 && !this.fatal && !this.disposed) {
+      while (this.queue.length > 0 && !this.fatal && !this.disposed && !this.draining) {
         const work = this.queue[0]!;
         if (work.make !== null && !work.made) {
           try {
@@ -615,7 +617,10 @@ export class CoeditController {
       this.busy = false;
       if (this.fatal || this.offline || this.full) this.finishStopped();
       // A read held back while my write was on its way goes now that none is.
-      if (this.readWanted !== null) this.scheduleRead();
+      if (this.readWanted !== null && !this.draining) this.scheduleRead();
+      const waiter = this.pumpWaiter;
+      this.pumpWaiter = null;
+      waiter?.();
     }
   }
 
@@ -794,6 +799,7 @@ export class CoeditController {
   }
 
   private retryLater(): void {
+    if (this.draining) return;
     if (this.retryTimer !== null) clearTimeout(this.retryTimer);
     const pause = COEDIT_RETRY_MS[Math.min(this.writeFailures, COEDIT_RETRY_MS.length - 1)]!;
     this.writeFailures += 1;
@@ -894,7 +900,7 @@ export class CoeditController {
 
   /** Keeps what waits and what was kept in this browser tab's session storage, so a reload sends or lists it. */
   private persist(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.drained) return;
     const user = this.host.user;
     const wb = this.host.workbookId;
     if (user == null || user === "" || wb == null || wb === "" || isSignedOut()) return;
@@ -1070,7 +1076,7 @@ export class CoeditController {
   }
 
   private requestRead(reason: "answer" | "event" | "resync"): void {
-    if (this.disposed) return;
+    if (this.disposed || this.draining) return;
     if (this.readWanted === null || reason === "answer" || reason === "resync") this.readWanted = reason;
     this.scheduleRead();
   }
@@ -1094,7 +1100,7 @@ export class CoeditController {
   }
 
   private scheduleRead(): void {
-    if (this.disposed || this.readBusy || this.readTimer !== null || this.readWanted === null || !this.canReadNow()) return;
+    if (this.disposed || this.draining || this.readBusy || this.readTimer !== null || this.readWanted === null || !this.canReadNow()) return;
     let wait = 0;
     if (this.readFailures > 0) wait = COEDIT_RETRY_MS[Math.min(this.readFailures - 1, COEDIT_RETRY_MS.length - 1)]!;
     else if (this.readWanted !== "answer" && this.lastReadAt !== null) {
@@ -1108,7 +1114,7 @@ export class CoeditController {
   }
 
   private async runRead(): Promise<void> {
-    if (this.readBusy || this.disposed || this.readWanted === null || !this.canReadNow()) return;
+    if (this.readBusy || this.disposed || this.draining || this.readWanted === null || !this.canReadNow()) return;
     this.readBusy = true;
     const wanted = this.readWanted;
     this.readWanted = null;
@@ -1159,24 +1165,48 @@ export class CoeditController {
     if (this.readWanted !== null) this.scheduleRead();
   }
 
-  /** Stops sending and returns every unanswered write and kept text, for the one-editor kept list. */
-  drain(): { ops: CellOp[]; why: string | null } {
-    if (this.drained) return { ops: [], why: null };
+  /**
+   * Stops sending and returns every unanswered write and kept text, for the one-editor kept list. A write already on
+   * its way may have landed: its answer settles first, and only what did not land is listed. Every waiting promise settles.
+   */
+  drain(): Promise<{ ops: CellOp[]; why: string | null }> {
+    if (this.drained) return Promise.resolve({ ops: [], why: null });
+    return this.runDrain();
+  }
+
+  private async runDrain(): Promise<{ ops: CellOp[]; why: string | null }> {
     this.drained = true;
+    this.draining = true;
+    this.clearTimers();
+    if (this.busy) await new Promise<void>(resolve => { this.pumpWaiter = resolve; });
     const ops: CellOp[] = [];
-    for (const work of this.queue) if (work.ops.length > 0) ops.push(...work.ops);
+    for (const work of this.queue) {
+      if (work.ops.length > 0) ops.push(...work.ops);
+      this.settleUnsent(work);
+    }
     ops.push(...this.keptOps);
     const why = this.keptWhy;
     this.queue = [];
     this.answered = [];
     this.keptOps = [];
     this.keptWhy = null;
-    for (const timer of [this.readTimer, this.retryTimer, this.noticeTimer, this.eventTimer, this.offlineTimer]) if (timer !== null) clearTimeout(timer);
-    this.readTimer = this.retryTimer = this.noticeTimer = this.eventTimer = this.offlineTimer = null;
+    this.clearTimers();
     for (const resolve of this.waiters.splice(0)) resolve();
     this.host.setOverlay([]);
     this.host.setOverlays?.({});
+    this.notify();
     return { ops, why };
+  }
+
+  private clearTimers(): void {
+    for (const timer of [this.readTimer, this.retryTimer, this.noticeTimer, this.eventTimer, this.offlineTimer]) if (timer !== null) clearTimeout(timer);
+    this.readTimer = this.retryTimer = this.noticeTimer = this.eventTimer = this.offlineTimer = null;
+  }
+
+  /** A write that did not land answers its caller now: an edit resolves (its text is listed); a request rejects NotSent. */
+  private settleUnsent(work: Work): void {
+    if (work.kind === "edit" || work.kind === "undo" || work.kind === "redo") work.done(null);
+    else work.fail(new NotSent());
   }
 
   /** A `resync` event: the steps in between are not to be had; read the workbook again. */

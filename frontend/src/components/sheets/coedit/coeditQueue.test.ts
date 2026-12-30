@@ -8,6 +8,7 @@ import { hashPresenceColor } from "./presenceStore";
 import { CoeditMockServer, type MockCell } from "./__tests__/coeditServer";
 import { announceSignOut, noteSignedIn } from "../collab/signOutSync";
 import { loadCoeditUnsent } from "../collab/unsentStore";
+import { NotSent } from "../grid/sheet/sheetOpsErrors";
 
 const ME = "0b6f4f3e-7d1a-4c55-9b0e-2a4f6c1d8e90";
 
@@ -699,6 +700,46 @@ describe("offline and lost access (T16)", () => {
     expect(h.controller.getSnapshot().readOnly).toBe(COEDIT_SENTENCES.lostAccess);
     expect(h.controller.getSnapshot().kept?.rows.map(row => row.text)).toContain("mine");
     expect(h.controller.getSnapshot().pending).toBe(0);
+  });
+
+  it("drain waits for a write on its way: one that landed is not listed and its promises settle", async () => {
+    const h = new Harness({ holdSend: true });
+    const submitted = h.controller.submit([set(0, 0, "landed")]);
+    await flush();
+    expect(h.sends).toHaveLength(1);
+    const draining = h.controller.drain();
+    let drained = false;
+    void draining.then(() => {
+      drained = true;
+    });
+    const queued = h.controller.submit([set(1, 0, "queued")]);
+    await flush();
+    // The answer is not here yet: the write may have landed, so it is neither listed nor settled.
+    expect(drained).toBe(false);
+    await h.release();
+    const { ops } = await draining;
+    expect(ops).toEqual([set(1, 0, "queued")]);
+    await submitted;
+    await queued;
+    expect(h.server.cellsOf("s1").map(cell => cell.i)).toEqual(["landed"]);
+    expect(h.controller.getSnapshot().unsent).toBe(false);
+  });
+
+  it("drain lists a write that did not land, and settles queued submit, once and ask promises", async () => {
+    const h = new Harness({ holdSend: true });
+    const submitted = h.controller.submit([set(0, 0, "failed")]);
+    const once = h.controller.once([set(1, 0, "once")]);
+    const ask = h.controller.ask(() => [set(2, 0, "asked")]);
+    await flush();
+    expect(h.sends).toHaveLength(1);
+    const draining = h.controller.drain();
+    h.held[0]!.reject(new TypeError("Failed to fetch"));
+    const { ops } = await draining;
+    expect(ops).toEqual([set(0, 0, "failed"), set(1, 0, "once")]);
+    await submitted;
+    await expect(once).rejects.toBeInstanceOf(NotSent);
+    await expect(ask).rejects.toBeInstanceOf(NotSent);
+    expect(h.controller.getSnapshot().unsent).toBe(false);
   });
 
   it("reload: sends unsent ops again when their base is in the log, with the same write id", async () => {
