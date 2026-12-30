@@ -134,7 +134,10 @@ async fn a_milestone_changed_under_the_write_is_not_found() {
             status, 422,
             "delete={delete_it}: a milestone gone or closed under the write: {body}"
         );
-        assert_eq!(body["code"], "plan_milestone_not_found", "delete={delete_it}");
+        assert_eq!(
+            body["code"], "plan_milestone_not_found",
+            "delete={delete_it}"
+        );
         let stored: Option<Uuid> = sqlx::query_scalar(
             "SELECT milestone_id FROM dbt.plan_issues WHERE workspace_id = $1 AND number = $2",
         )
@@ -143,6 +146,9 @@ async fn a_milestone_changed_under_the_write_is_not_found() {
         .fetch_one(&fx.db.pool)
         .await
         .unwrap();
-        assert_eq!(stored, None, "delete={delete_it}: the issue took no milestone");
+        assert_eq!(
+            stored, None,
+            "delete={delete_it}: the issue took no milestone"
+        );
     }
 }

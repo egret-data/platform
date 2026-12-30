@@ -359,13 +359,28 @@ fn is_p45_stub(path: &str) -> bool {
 }
 
 /// Slice A10 planning contract: the routes whose handler has not landed yet answer 501.
-/// T2a-2 landed issue create, get, update and delete; each later task takes its routes out.
+/// T2a-2 landed issue create, get, update and delete; T2a-3 landed the timeline, comments
+/// and people; each later task takes its routes out.
 fn is_planning_stub(method: &str, path: &str) -> bool {
     let issue_item = path == "/api/ws/{workspace}/dbt/plan/issues/{n}";
     if issue_item && matches!(method, "GET" | "PATCH" | "DELETE") {
         return false;
     }
     if path == "/api/ws/{workspace}/dbt/plan/issues" && method == "POST" {
+        return false;
+    }
+    if path == "/api/ws/{workspace}/dbt/plan/issues/{n}/timeline" && method == "GET" {
+        return false;
+    }
+    if path == "/api/ws/{workspace}/dbt/plan/issues/{n}/comments" && method == "POST" {
+        return false;
+    }
+    if path == "/api/ws/{workspace}/dbt/plan/comments/{comment}"
+        && matches!(method, "PATCH" | "DELETE")
+    {
+        return false;
+    }
+    if path == "/api/ws/{workspace}/dbt/plan/people" && method == "GET" {
         return false;
     }
     path.starts_with("/api/ws/{workspace}/dbt/plan/")

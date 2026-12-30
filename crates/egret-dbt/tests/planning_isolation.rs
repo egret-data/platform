@@ -19,6 +19,7 @@ struct Other {
     issue_number: i32,
     label: Uuid,
     milestone: Uuid,
+    comment: Uuid,
 }
 
 /// Workspace B in the same database, with its own writer, 30 issues, a label and a milestone.
@@ -80,12 +81,24 @@ async fn other_workspace(fx: &Fixture) -> Other {
     .fetch_one(&fx.db.pool)
     .await
     .unwrap();
+    let comment: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.plan_timeline (issue_id, workspace_id, kind, actor, body_md) \
+         SELECT id, $1, 'comment', $2, 'a comment of workspace B' \
+         FROM dbt.plan_issues WHERE workspace_id = $1 AND number = 4 \
+         RETURNING id",
+    )
+    .bind(ws)
+    .bind(writer.id)
+    .fetch_one(&fx.db.pool)
+    .await
+    .expect("other workspace comment");
     Other {
         ws,
         writer,
         issue_number: 4,
         label,
         milestone,
+        comment,
     }
 }
 
@@ -275,6 +288,126 @@ async fn other_workspace_equals_unknown() {
     assert_eq!(b_untouched, 30, "workspace B was not changed");
 }
 
+/// A comment or timeline on an issue of another workspace, of a deleted issue, or of an
+/// unknown number: one and the same answer. Comment ids are global, so their lookups carry
+/// workspace_id too.
+#[tokio::test]
+async fn comments_and_timeline_answer_other_workspace_and_deleted_alike() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+    let other = other_workspace(&fx).await;
+
+    // Workspace A has issue 1 (deleted below) and a live issue 2.
+    let (_, issue1) = fx
+        .send_json(
+            "POST",
+            "/plan/issues",
+            Some(&writer),
+            true,
+            r#"{"title":"Deleted issue"}"#,
+        )
+        .await;
+    let n1 = issue1["number"].as_i64().unwrap() as i32;
+    let (_, issue2) = fx
+        .send_json(
+            "POST",
+            "/plan/issues",
+            Some(&writer),
+            true,
+            r#"{"title":"Live issue"}"#,
+        )
+        .await;
+    let n2 = issue2["number"].as_i64().unwrap() as i32;
+    let (status, comment) = fx
+        .send_json(
+            "POST",
+            &format!("/plan/issues/{n2}/comments"),
+            Some(&writer),
+            true,
+            r#"{"body_md":"comment in A"}"#,
+        )
+        .await;
+    assert_eq!(status, 201, "{comment}");
+    let a_comment = comment["id"].as_str().unwrap().to_string();
+    let (status, _) = fx
+        .send("DELETE", &format!("/plan/issues/{n1}"), Some(&writer), true)
+        .await;
+    assert_eq!(status, 204);
+
+    let unknown = 999;
+    // Timeline and comment create: B's number 4, the deleted number and an unknown number.
+    for (method, suffix, body) in [
+        ("GET", "/timeline", "{}"),
+        ("POST", "/comments", r#"{"body_md":"hello"}"#),
+    ] {
+        let call = |n: i32| {
+            let rest = format!("/plan/issues/{n}{suffix}");
+            let fx = &fx;
+            let writer = &writer;
+            let body = body.to_string();
+            async move { fx.send_json(method, &rest, Some(writer), true, &body).await }
+        };
+        let b = call(other.issue_number).await;
+        let deleted = call(n1).await;
+        let unknown_answer = call(unknown).await;
+        assert_eq!(
+            b, unknown_answer,
+            "{method} {suffix}: B differs from unknown"
+        );
+        assert_eq!(
+            deleted, unknown_answer,
+            "{method} {suffix}: deleted issue differs from unknown"
+        );
+        assert_eq!(b.0, 404, "{method} {suffix}: {}", b.1);
+    }
+
+    // Comment edit and delete: B's comment id, a comment of a deleted issue, and a random id.
+    let deleted_comment: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.plan_timeline (issue_id, workspace_id, kind, actor, body_md) \
+         SELECT id, $1, 'comment', $2, 'on deleted' FROM dbt.plan_issues \
+         WHERE workspace_id = $1 AND number = $3 RETURNING id",
+    )
+    .bind(fx.ws.0)
+    .bind(writer.id)
+    .bind(n1)
+    .fetch_one(&fx.db.pool)
+    .await
+    .unwrap();
+    for (method, body) in [("PATCH", r#"{"body_md":"edited"}"#), ("DELETE", "{}")] {
+        let call = |id: Uuid| {
+            let rest = format!("/plan/comments/{id}");
+            let fx = &fx;
+            let writer = &writer;
+            let body = body.to_string();
+            async move { fx.send_json(method, &rest, Some(writer), true, &body).await }
+        };
+        let b = call(other.comment).await;
+        let deleted = call(deleted_comment).await;
+        let unknown_answer = call(Uuid::new_v4()).await;
+        assert_eq!(
+            b, unknown_answer,
+            "{method}: B's comment differs from unknown"
+        );
+        assert_eq!(
+            deleted, unknown_answer,
+            "{method}: a comment of a deleted issue differs from unknown"
+        );
+        assert_eq!(b.0, 404, "{method}: {}", b.1);
+    }
+
+    // A's own comment still works.
+    let (status, body) = fx
+        .send_json(
+            "PATCH",
+            &format!("/plan/comments/{a_comment}"),
+            Some(&writer),
+            true,
+            r#"{"body_md":"mine"}"#,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+}
+
 /// The same check driven by the OpenAPI document: every planning operation that has landed is
 /// called with ids of workspace B and with unknown ids.
 #[tokio::test]
@@ -301,21 +434,35 @@ async fn every_live_operation_answers_another_workspace_like_unknown() {
         let Some(rest) = path.strip_prefix(prefix) else {
             continue;
         };
-        let is_create = rest == "/plan/issues";
-        let is_item = rest == "/plan/issues/{n}";
-        if !is_create && !is_item {
+        let known = rest == "/plan/issues"
+            || rest == "/plan/issues/{n}"
+            || rest == "/plan/issues/{n}/timeline"
+            || rest == "/plan/issues/{n}/comments"
+            || rest == "/plan/comments/{comment}"
+            || rest == "/plan/people";
+        if !known {
             continue;
         }
         for method in item.as_object().unwrap().keys() {
             let method = method.to_uppercase();
-            let live = (is_create && method == "POST")
-                || (is_item && matches!(method.as_str(), "GET" | "PATCH" | "DELETE"));
+            let live = (rest == "/plan/issues" && method == "POST")
+                || (rest == "/plan/issues/{n}"
+                    && matches!(method.as_str(), "GET" | "PATCH" | "DELETE"))
+                || (rest == "/plan/issues/{n}/timeline" && method == "GET")
+                || (rest == "/plan/issues/{n}/comments" && method == "POST")
+                || (rest == "/plan/comments/{comment}"
+                    && matches!(method.as_str(), "PATCH" | "DELETE"))
+                || (rest == "/plan/people" && method == "GET");
             if !live {
                 continue;
             }
             let with = |number: i32, uid: Uuid| {
-                let rest = rest.replace("{n}", &number.to_string());
-                let body = if method == "POST" {
+                let rest = rest
+                    .replace("{n}", &number.to_string())
+                    .replace("{comment}", &uid.to_string());
+                let body = if method == "POST" && rest.ends_with("/comments") {
+                    json!({"body_md": "hi"}).to_string()
+                } else if method == "POST" && rest == "/plan/issues" {
                     json!({
                         "title": "Refs",
                         "parent": number,
@@ -324,14 +471,24 @@ async fn every_live_operation_answers_another_workspace_like_unknown() {
                         "assignees": [other.writer.id],
                     })
                     .to_string()
-                } else if method == "PATCH" {
+                } else if method == "PATCH" && rest.starts_with("/plan/issues/") {
                     json!({"status": "in_progress"}).to_string()
+                } else if method == "PATCH" {
+                    json!({"body_md": "edited"}).to_string()
                 } else {
                     "{}".to_string()
                 };
                 (rest, body)
             };
-            let (rest_b, body_b) = with(other.issue_number, other.label);
+            if rest == "/plan/people" {
+                let (status, body) = fx
+                    .send("GET", "/plan/people?q=Minh", Some(&writer), true)
+                    .await;
+                assert_eq!(status, 200, "people: {body}");
+                checked += 1;
+                continue;
+            }
+            let (rest_b, body_b) = with(other.issue_number, other.comment);
             let (rest_u, body_u) = with(unknown_number, Uuid::new_v4());
             let b = fx
                 .send_json(&method, &rest_b, Some(&writer), true, &body_b)
@@ -343,5 +500,8 @@ async fn every_live_operation_answers_another_workspace_like_unknown() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 4, "create, get, patch and delete are live");
+    assert_eq!(
+        checked, 9,
+        "create, get, patch, delete, timeline, comments, comment edit/delete and people are live"
+    );
 }

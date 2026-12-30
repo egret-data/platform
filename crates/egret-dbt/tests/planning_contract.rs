@@ -449,11 +449,15 @@ async fn each_operation_checks_permissions_first() {
     }
 }
 
-/// Routes whose handler has landed: create (POST /issues) and get, update and delete
-/// (`/issues/{n}`). Each later task extends this list.
+/// Routes whose handler has landed: create (POST /issues), get/update/delete
+/// (`/issues/{n}`), T2a-3's timeline, comments and people. Each later task extends this list.
 fn is_live(method: &str, rest: &str) -> bool {
     (method == "POST" && rest == "/plan/issues")
         || (rest == "/plan/issues/1" && matches!(method, "GET" | "PATCH" | "DELETE"))
+        || (method == "GET" && rest == "/plan/issues/1/timeline")
+        || (method == "POST" && rest == "/plan/issues/1/comments")
+        || (rest.starts_with("/plan/comments/") && matches!(method, "PATCH" | "DELETE"))
+        || (method == "GET" && rest == "/plan/people")
 }
 
 #[tokio::test]

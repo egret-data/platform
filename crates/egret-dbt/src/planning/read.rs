@@ -2,12 +2,13 @@
 //! a fixed number of queries whatever the number of issues. Pull request fields follow the
 //! reader: `pull_requests` is `null` without `dbt:cr:read`, and `pull_requests_count` stays.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use egret_core::WorkspaceContext;
 use egret_dbt_api::*;
 use egret_metastore::Db;
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::error::DbtResult;
@@ -508,6 +509,540 @@ pub async fn load_detail_by_number(
         return Err(StoreError::NotFound);
     };
     detail_for_row(db, ws, who, row).await
+}
+
+// ── Timeline ─────────────────────────────────────────────────────────────────
+
+#[derive(Debug, sqlx::FromRow)]
+struct TimelineRow {
+    id: Uuid,
+    issue_id: Uuid,
+    kind: String,
+    actor: Option<Uuid>,
+    event: Option<String>,
+    data: Option<sqlx::types::Json<Value>>,
+    body_md: Option<String>,
+    created_at: DateTime<Utc>,
+    edited_at: Option<DateTime<Utc>>,
+    deleted_at: Option<DateTime<Utc>>,
+}
+
+fn timeline_event(name: &str) -> Option<DbtPlanningTimelineEvent> {
+    use DbtPlanningTimelineEvent::*;
+    Some(match name {
+        "labeled" => Labeled,
+        "unlabeled" => Unlabeled,
+        "assigned" => Assigned,
+        "unassigned" => Unassigned,
+        "type_changed" => TypeChanged,
+        "milestone_changed" => MilestoneChanged,
+        "status_changed" => StatusChanged,
+        "renamed" => Renamed,
+        "description_edited" => DescriptionEdited,
+        "parent_changed" => ParentChanged,
+        "sub_issue_added" => SubIssueAdded,
+        "sub_issue_removed" => SubIssueRemoved,
+        "closed" => Closed,
+        "reopened" => Reopened,
+        "pull_request_linked" => PullRequestLinked,
+        "pull_request_unlinked" => PullRequestUnlinked,
+        "branch_created" => BranchCreated,
+        _ => return None,
+    })
+}
+
+fn value_str(v: Option<&Value>) -> Option<String> {
+    v.and_then(Value::as_str).map(str::to_string)
+}
+
+fn value_uuid(v: Option<&Value>) -> Option<Uuid> {
+    v.and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok())
+}
+
+fn value_i64(v: Option<&Value>) -> Option<i64> {
+    v.and_then(|x| {
+        x.as_i64()
+            .or_else(|| x.as_str().and_then(|s| s.parse().ok()))
+    })
+}
+
+#[derive(Debug, Clone)]
+struct CrInfo {
+    id: Uuid,
+    title: String,
+    status: String,
+    draft: bool,
+}
+
+struct TimelineCtx {
+    users: HashMap<Uuid, String>,
+    labels: HashMap<Uuid, DbtPlanningLabel>,
+    milestones: HashMap<Uuid, DbtPlanningMilestoneRef>,
+    issues: HashMap<Uuid, DbtPlanningIssueRef>,
+    projects: HashMap<Uuid, String>,
+    crs: HashMap<(Uuid, i32), CrInfo>,
+    description_links: HashSet<(Uuid, Uuid)>,
+    slug: String,
+}
+
+impl TimelineCtx {
+    fn person_of(&self, id: Uuid) -> Option<DbtPlanningPerson> {
+        self.users.get(&id).map(|name| person(id, name))
+    }
+
+    fn pull_ref(&self, project_id: Uuid, number: i32) -> Option<DbtPlanningPullRef> {
+        let cr = self.crs.get(&(project_id, number))?;
+        let project_name = self.projects.get(&project_id)?;
+        let from_description = self.description_links.contains(&(project_id, cr.id));
+        let href = crate::release_store::change_request_href(&self.slug, project_id, number);
+        Some(DbtPlanningPullRef {
+            project: DbtPlanningProjectRef {
+                id: project_id,
+                name: project_name.clone(),
+            },
+            number,
+            title: cr.title.clone(),
+            state: pull_state(&cr.status, cr.draft),
+            delivery: None,
+            reverted_by: None,
+            from_description,
+            href,
+        })
+    }
+}
+
+/// Loads everything the entries name in a fixed number of queries, whatever the page size.
+async fn load_timeline_ctx(
+    db: &Db,
+    ws: Uuid,
+    issue_id: Uuid,
+    rows: &[TimelineRow],
+) -> Result<TimelineCtx, StoreError> {
+    let mut user_ids: Vec<Uuid> = Vec::new();
+    let mut label_ids: Vec<Uuid> = Vec::new();
+    let mut milestone_ids: Vec<Uuid> = Vec::new();
+    let mut issue_ids: Vec<Uuid> = Vec::new();
+    let mut project_ids: Vec<Uuid> = Vec::new();
+    let mut cr_pairs: Vec<(Uuid, i32)> = Vec::new();
+    let push = |list: &mut Vec<Uuid>, id: Option<Uuid>| {
+        if let Some(id) = id {
+            if !list.contains(&id) {
+                list.push(id);
+            }
+        }
+    };
+    for row in rows {
+        push(&mut user_ids, row.actor);
+        let Some(data) = row.data.as_ref().map(|j| &j.0) else {
+            continue;
+        };
+        push(&mut user_ids, value_uuid(data.get("user_id")));
+        push(&mut label_ids, value_uuid(data.get("label_id")));
+        match row.event.as_deref() {
+            Some("milestone_changed") => {
+                push(&mut milestone_ids, value_uuid(data.get("from")));
+                push(&mut milestone_ids, value_uuid(data.get("to")));
+            }
+            Some("sub_issue_added") | Some("sub_issue_removed") => {
+                push(&mut issue_ids, value_uuid(data.get("issue_id")));
+            }
+            Some("closed")
+            | Some("pull_request_linked")
+            | Some("pull_request_unlinked")
+            | Some("branch_created") => {
+                if let Some(pid) = value_uuid(data.get("project_id")) {
+                    push(&mut project_ids, Some(pid));
+                    match row.event.as_deref() {
+                        Some("branch_created") => {}
+                        _ => {
+                            if let Some(number) = value_i64(data.get("change_request")) {
+                                let pair = (pid, number as i32);
+                                if !cr_pairs.contains(&pair) {
+                                    cr_pairs.push(pair);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let users: HashMap<Uuid, String> =
+        sqlx::query_as::<_, (Uuid, String)>("SELECT id, name FROM users WHERE id = ANY($1)")
+            .bind(&user_ids)
+            .fetch_all(&db.pool)
+            .await
+            .map_err(db_error)?
+            .into_iter()
+            .collect();
+
+    let labels: HashMap<Uuid, DbtPlanningLabel> = sqlx::query_as::<_, LabelRow>(
+        "SELECT id AS issue_id, id, name, color FROM dbt.plan_labels \
+         WHERE workspace_id = $1 AND id = ANY($2)",
+    )
+    .bind(ws)
+    .bind(&label_ids)
+    .fetch_all(&db.pool)
+    .await
+    .map_err(db_error)?
+    .into_iter()
+    .map(|l| {
+        (
+            l.id,
+            DbtPlanningLabel {
+                id: l.id,
+                name: l.name,
+                color: label_color(&l.color),
+            },
+        )
+    })
+    .collect();
+
+    let milestones: HashMap<Uuid, DbtPlanningMilestoneRef> =
+        sqlx::query_as::<_, (Uuid, String, Option<NaiveDate>)>(
+            "SELECT id, title, due_date FROM dbt.plan_milestones \
+             WHERE workspace_id = $1 AND id = ANY($2)",
+        )
+        .bind(ws)
+        .bind(&milestone_ids)
+        .fetch_all(&db.pool)
+        .await
+        .map_err(db_error)?
+        .into_iter()
+        .map(|(id, title, due_date)| {
+            (
+                id,
+                DbtPlanningMilestoneRef {
+                    id,
+                    title,
+                    due_date,
+                },
+            )
+        })
+        .collect();
+
+    let issues: HashMap<Uuid, DbtPlanningIssueRef> =
+        sqlx::query_as::<_, (Uuid, i32, String, String, Option<String>)>(
+            "SELECT id, number, title, status, close_reason FROM dbt.plan_issues \
+             WHERE workspace_id = $1 AND id = ANY($2)",
+        )
+        .bind(ws)
+        .bind(&issue_ids)
+        .fetch_all(&db.pool)
+        .await
+        .map_err(db_error)?
+        .into_iter()
+        .map(|(id, number, title, status, close_reason)| {
+            let status = status_of(&status);
+            (
+                id,
+                DbtPlanningIssueRef {
+                    number,
+                    key: format!("EG-{number}"),
+                    title,
+                    state: if status == DbtPlanningStatus::Done {
+                        DbtPlanningIssueState::Closed
+                    } else {
+                        DbtPlanningIssueState::Open
+                    },
+                    close_reason: close_reason_of(close_reason.as_deref()),
+                    status,
+                },
+            )
+        })
+        .collect();
+
+    let projects: HashMap<Uuid, String> = sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT id, name FROM dbt.projects WHERE workspace_id = $1 AND id = ANY($2)",
+    )
+    .bind(ws)
+    .bind(&project_ids)
+    .fetch_all(&db.pool)
+    .await
+    .map_err(db_error)?
+    .into_iter()
+    .collect();
+
+    let (pair_projects, pair_numbers): (Vec<Uuid>, Vec<i32>) = cr_pairs.iter().copied().unzip();
+    let crs: HashMap<(Uuid, i32), CrInfo> =
+        sqlx::query_as::<_, (Uuid, Uuid, i32, String, String, bool)>(
+            "SELECT cr.id, cr.project_id, cr.number, cr.title, cr.status, cr.draft \
+         FROM dbt.change_requests cr \
+         JOIN dbt.projects p ON p.id = cr.project_id AND p.workspace_id = $3 \
+         JOIN unnest($1::uuid[], $2::int4[]) AS t(project_id, number) \
+           ON cr.project_id = t.project_id AND cr.number = t.number",
+        )
+        .bind(&pair_projects)
+        .bind(&pair_numbers)
+        .bind(ws)
+        .fetch_all(&db.pool)
+        .await
+        .map_err(db_error)?
+        .into_iter()
+        .map(|(id, project_id, number, title, status, draft)| {
+            (
+                (project_id, number),
+                CrInfo {
+                    id,
+                    title,
+                    status,
+                    draft,
+                },
+            )
+        })
+        .collect();
+
+    let description_links: HashSet<(Uuid, Uuid)> = sqlx::query_as::<_, (Uuid, Uuid)>(
+        "SELECT project_id, change_request_id FROM dbt.plan_links \
+             WHERE workspace_id = $1 AND issue_id = $2 AND source = 'description'",
+    )
+    .bind(ws)
+    .bind(issue_id)
+    .fetch_all(&db.pool)
+    .await
+    .map_err(db_error)?
+    .into_iter()
+    .collect();
+
+    let slug: String = sqlx::query_scalar("SELECT slug FROM workspaces WHERE id = $1")
+        .bind(ws)
+        .fetch_one(&db.pool)
+        .await
+        .map_err(db_error)?;
+
+    Ok(TimelineCtx {
+        users,
+        labels,
+        milestones,
+        issues,
+        projects,
+        crs,
+        description_links,
+        slug,
+    })
+}
+
+async fn build_timeline_entries(
+    db: &Db,
+    ws: Uuid,
+    issue_id: Uuid,
+    rows: Vec<TimelineRow>,
+    who: &Reader,
+) -> Result<Vec<DbtPlanningTimelineEntry>, StoreError> {
+    let ctx = load_timeline_ctx(db, ws, issue_id, &rows).await?;
+    let mut entries = Vec::with_capacity(rows.len());
+    for row in rows {
+        let deleted = row.deleted_at.is_some();
+        let actor = row.actor.and_then(|id| ctx.person_of(id));
+        if row.kind == "comment" {
+            let own = row.actor == Some(who.user);
+            entries.push(DbtPlanningTimelineEntry {
+                id: row.id,
+                kind: DbtPlanningTimelineKind::Comment,
+                actor,
+                event: None,
+                data: None,
+                pull_request: None,
+                body_md: if deleted { None } else { row.body_md.clone() },
+                mentions: Vec::new(),
+                created_at: row.created_at,
+                edited_at: row.edited_at,
+                deleted,
+                can_edit: !deleted && who.write && own,
+                can_delete: !deleted && who.write && (own || who.manages),
+            });
+            continue;
+        }
+        let Some(ev_name) = row.event.as_deref() else {
+            continue;
+        };
+        let Some(ev) = timeline_event(ev_name) else {
+            continue;
+        };
+        let raw = row.data.as_ref().map(|j| &j.0);
+        let project_id = value_uuid(raw.and_then(|d| d.get("project_id")));
+        let cr_number = value_i64(raw.and_then(|d| d.get("change_request"))).map(|n| n as i32);
+        let by_pull_request =
+            ev == DbtPlanningTimelineEvent::Closed && project_id.is_some() && cr_number.is_some();
+        let mut data = DbtPlanningEventData {
+            by_pull_request,
+            ..Default::default()
+        };
+        if who.cr && ev == DbtPlanningTimelineEvent::BranchCreated {
+            if let Some(pid) = project_id {
+                data.branch = ctx.projects.get(&pid).map(|name| DbtPlanningEventBranch {
+                    project: DbtPlanningProjectRef {
+                        id: pid,
+                        name: name.clone(),
+                    },
+                    name: value_str(raw.and_then(|d| d.get("name"))).unwrap_or_default(),
+                });
+            }
+        }
+        let mut pull_request = None;
+        match ev {
+            DbtPlanningTimelineEvent::Labeled | DbtPlanningTimelineEvent::Unlabeled => {
+                data.label = value_uuid(raw.and_then(|d| d.get("label_id")))
+                    .and_then(|id| ctx.labels.get(&id).cloned());
+            }
+            DbtPlanningTimelineEvent::Assigned | DbtPlanningTimelineEvent::Unassigned => {
+                data.person =
+                    value_uuid(raw.and_then(|d| d.get("user_id"))).and_then(|id| ctx.person_of(id));
+            }
+            DbtPlanningTimelineEvent::TypeChanged
+            | DbtPlanningTimelineEvent::StatusChanged
+            | DbtPlanningTimelineEvent::Renamed => {
+                data.from = value_str(raw.and_then(|d| d.get("from")));
+                data.to = value_str(raw.and_then(|d| d.get("to")));
+            }
+            DbtPlanningTimelineEvent::DescriptionEdited => {
+                data.from = value_i64(raw.and_then(|d| d.get("from"))).map(|n| n.to_string());
+                data.to = value_i64(raw.and_then(|d| d.get("to"))).map(|n| n.to_string());
+            }
+            DbtPlanningTimelineEvent::ParentChanged => {
+                data.from = value_i64(raw.and_then(|d| d.get("from"))).map(|n| format!("EG-{n}"));
+                data.to = value_i64(raw.and_then(|d| d.get("to"))).map(|n| format!("EG-{n}"));
+            }
+            DbtPlanningTimelineEvent::MilestoneChanged => {
+                data.milestone_from = value_uuid(raw.and_then(|d| d.get("from")))
+                    .and_then(|id| ctx.milestones.get(&id).cloned());
+                data.milestone_to = value_uuid(raw.and_then(|d| d.get("to")))
+                    .and_then(|id| ctx.milestones.get(&id).cloned());
+            }
+            DbtPlanningTimelineEvent::SubIssueAdded | DbtPlanningTimelineEvent::SubIssueRemoved => {
+                data.issue = value_uuid(raw.and_then(|d| d.get("issue_id")))
+                    .and_then(|id| ctx.issues.get(&id).cloned());
+            }
+            DbtPlanningTimelineEvent::Closed => {
+                data.reason =
+                    close_reason_of(value_str(raw.and_then(|d| d.get("reason"))).as_deref());
+            }
+            DbtPlanningTimelineEvent::Reopened => {}
+            DbtPlanningTimelineEvent::PullRequestLinked
+            | DbtPlanningTimelineEvent::PullRequestUnlinked
+            | DbtPlanningTimelineEvent::BranchCreated => {}
+        }
+        if who.cr {
+            if let (Some(pid), Some(number)) = (project_id, cr_number) {
+                if ev != DbtPlanningTimelineEvent::BranchCreated {
+                    pull_request = ctx.pull_ref(pid, number);
+                }
+            }
+        }
+        entries.push(DbtPlanningTimelineEntry {
+            id: row.id,
+            kind: DbtPlanningTimelineKind::Event,
+            actor,
+            event: Some(ev),
+            data: Some(data),
+            pull_request,
+            body_md: None,
+            mentions: Vec::new(),
+            created_at: row.created_at,
+            edited_at: row.edited_at,
+            deleted: false,
+            can_edit: false,
+            can_delete: false,
+        });
+    }
+    Ok(entries)
+}
+
+/// One page of an issue's timeline, oldest first. A cursor is the `(created_at, id)` of the
+/// last entry of the previous page, so entries arriving between pages don't shift it.
+/// Without `dbt:cr:read` the pull request and branch events are left out in the query, so
+/// pages stay full; `closed` stays with `by_pull_request` and `pull_request: null`.
+pub async fn load_timeline(
+    db: &Db,
+    ws: Uuid,
+    number: i32,
+    who: &Reader,
+    cursor: Option<(DateTime<Utc>, Uuid)>,
+    limit: i64,
+) -> Result<DbtPlanningTimelinePage, StoreError> {
+    let issue_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM dbt.plan_issues \
+         WHERE workspace_id = $1 AND number = $2 AND deleted_at IS NULL",
+    )
+    .bind(ws)
+    .bind(number)
+    .fetch_optional(&db.pool)
+    .await
+    .map_err(db_error)?;
+    let Some(issue_id) = issue_id else {
+        return Err(StoreError::NotFound);
+    };
+    let (cursor_at, cursor_id) = match cursor {
+        Some((at, id)) => (Some(at), Some(id)),
+        None => (None, None),
+    };
+    let rows: Vec<TimelineRow> = sqlx::query_as(
+        "SELECT id, issue_id, kind, actor, event, data, body_md, created_at, edited_at, \
+                deleted_at \
+         FROM dbt.plan_timeline \
+         WHERE workspace_id = $1 AND issue_id = $2 \
+           AND ($3::timestamptz IS NULL OR (created_at, id) > ($3, $4)) \
+           AND ($5 OR kind = 'comment' \
+                OR event NOT IN ('pull_request_linked', 'pull_request_unlinked', \
+                                 'branch_created')) \
+         ORDER BY created_at ASC, id ASC \
+         LIMIT $6",
+    )
+    .bind(ws)
+    .bind(issue_id)
+    .bind(cursor_at)
+    .bind(cursor_id)
+    .bind(who.cr)
+    .bind(limit + 1)
+    .fetch_all(&db.pool)
+    .await
+    .map_err(db_error)?;
+
+    let has_more = rows.len() as i64 > limit;
+    let mut rows = rows;
+    if has_more {
+        rows.truncate(limit as usize);
+    }
+    let next_cursor = if has_more {
+        rows.last()
+            .map(|r| format!("{}.{}", r.created_at.timestamp_micros(), r.id))
+    } else {
+        None
+    };
+    let items = build_timeline_entries(db, ws, issue_id, rows, who).await?;
+    Ok(DbtPlanningTimelinePage { items, next_cursor })
+}
+
+/// One comment entry by id (for the create and edit answers).
+pub async fn load_comment_entry(
+    db: &Db,
+    ws: Uuid,
+    id: Uuid,
+    who: &Reader,
+) -> Result<DbtPlanningTimelineEntry, StoreError> {
+    let row: Option<TimelineRow> = sqlx::query_as(
+        "SELECT t.id, t.issue_id, t.kind, t.actor, t.event, t.data, t.body_md, t.created_at, \
+                t.edited_at, t.deleted_at \
+         FROM dbt.plan_timeline t \
+         JOIN dbt.plan_issues i \
+           ON i.id = t.issue_id AND i.workspace_id = t.workspace_id \
+         WHERE t.workspace_id = $1 AND t.id = $2 AND t.kind = 'comment' \
+           AND i.deleted_at IS NULL",
+    )
+    .bind(ws)
+    .bind(id)
+    .fetch_optional(&db.pool)
+    .await
+    .map_err(db_error)?;
+    let Some(row) = row else {
+        return Err(StoreError::NotFound);
+    };
+    let issue_id = row.issue_id;
+    let mut entries = build_timeline_entries(db, ws, issue_id, vec![row], who).await?;
+    entries.pop().ok_or(StoreError::NotFound)
 }
 
 /// The detail of the issue with this id; `StoreError::NotFound` when it no longer exists.

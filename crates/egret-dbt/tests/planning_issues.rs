@@ -110,6 +110,30 @@ async fn wait_for_waiters(db: &Db, n: i64) {
     panic!("timed out waiting for {n} writer(s) blocked on plan_workspaces");
 }
 
+/// Waits until at least `n` other backends of this database wait on a lock while their
+/// current query names `dbt.plan_issues`.
+async fn wait_for_issue_waiters(db: &Db, n: i64) {
+    for _ in 0..600 {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(DISTINCT b.pid) FROM pg_locks b \
+               JOIN pg_stat_activity a ON a.pid = b.pid \
+              WHERE NOT b.granted \
+                AND a.datname = current_database() \
+                AND b.pid <> pg_backend_pid() \
+                AND b.locktype IN ('transactionid', 'tuple') \
+                AND a.query ILIKE '%dbt.plan_issues%'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        if waiting >= n {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("timed out waiting for {n} waiter(s) on dbt.plan_issues");
+}
+
 /// A PATCH sent on its own task so two writers can wait on the same lock together.
 fn spawn_patch(
     router: axum::Router,
@@ -1052,6 +1076,12 @@ async fn query_count_is_fixed() {
         assert_eq!(status, 201, "{body}");
     }
 
+    // Warm both paths once so a one-time lazy statement does not land in the measured window.
+    let (status, _) = get(&fx, &writer, pn).await;
+    assert_eq!(status, 200);
+    let (status, _) = get(&fx, &writer, mn).await;
+    assert_eq!(status, 200);
+
     let ((s1, _), one_child) = count_statements(get(&fx, &writer, pn)).await;
     assert_eq!(s1, 200);
     let ((s2, _), sixty_children) = count_statements(get(&fx, &writer, mn)).await;
@@ -1124,6 +1154,879 @@ fn install_query_capture() {
             ));
         let _ = tracing::subscriber::set_global_default(subscriber);
     });
+}
+
+// ── Timeline, comments and their events (T2a-3) ─────────────────────────────
+
+async fn timeline(
+    fx: &Fixture,
+    who: &User,
+    n: i32,
+    query: &str,
+) -> (axum::http::StatusCode, Value) {
+    fx.send(
+        "GET",
+        &format!("/plan/issues/{n}/timeline{query}"),
+        Some(who),
+        true,
+    )
+    .await
+}
+
+async fn add_comment(
+    fx: &Fixture,
+    who: &User,
+    n: i32,
+    body: &str,
+) -> (axum::http::StatusCode, Value) {
+    fx.send_json(
+        "POST",
+        &format!("/plan/issues/{n}/comments"),
+        Some(who),
+        true,
+        &json!({"body_md": body}).to_string(),
+    )
+    .await
+}
+
+async fn edit_comment(
+    fx: &Fixture,
+    who: &User,
+    id: &str,
+    body: &str,
+) -> (axum::http::StatusCode, Value) {
+    fx.send_json(
+        "PATCH",
+        &format!("/plan/comments/{id}"),
+        Some(who),
+        true,
+        &json!({"body_md": body}).to_string(),
+    )
+    .await
+}
+
+async fn delete_comment_req(fx: &Fixture, who: &User, id: &str) -> (axum::http::StatusCode, Value) {
+    fx.send("DELETE", &format!("/plan/comments/{id}"), Some(who), true)
+        .await
+}
+
+/// Inserts an event row with a chosen timestamp (for ordering and pagination tests).
+async fn insert_event_at(
+    fx: &Fixture,
+    issue_id: Uuid,
+    actor: Option<Uuid>,
+    event: &str,
+    data: Value,
+    at: chrono::DateTime<chrono::Utc>,
+) {
+    sqlx::query(
+        "INSERT INTO dbt.plan_timeline \
+           (issue_id, workspace_id, kind, actor, event, data, created_at) \
+         VALUES ($1, $2, 'event', $3, $4, $5, $6)",
+    )
+    .bind(issue_id)
+    .bind(fx.ws.0)
+    .bind(actor)
+    .bind(event)
+    .bind(data)
+    .bind(at)
+    .execute(&fx.db.pool)
+    .await
+    .expect("insert event");
+}
+
+fn spawn_comment(
+    router: axum::Router,
+    slug: String,
+    token: String,
+    n: i32,
+    body: &str,
+) -> tokio::task::JoinHandle<(axum::http::StatusCode, Value)> {
+    let body = json!({ "body_md": body }).to_string();
+    tokio::spawn(async move {
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("/api/ws/{slug}/dbt/plan/issues/{n}/comments"))
+            .header("Cookie", format!("egret_session={token}; egret_csrf=c1"))
+            .header("x-egret-csrf", "c1")
+            .header("Content-Type", "application/json")
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        let resp = tower::ServiceExt::oneshot(router, req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    })
+}
+
+#[tokio::test]
+async fn comment_edit_delete_and_flags() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+    let other = fx.member("dbt_plan_writer").await;
+    let manager = fx.member("ws_admin").await;
+    let reader = fx.member("dbt_plan_reader").await;
+    create(&fx, &writer, json!({"title": "Comments"})).await;
+
+    // Create: the author can edit and delete their own comment; a fresh comment is not edited.
+    let (status, first) = add_comment(&fx, &writer, 1, "First note").await;
+    assert_eq!(status, 201, "{first}");
+    let id1 = first["id"].as_str().unwrap().to_string();
+    assert_eq!(first["kind"], "comment");
+    assert_eq!(first["actor"]["id"], writer.id.to_string());
+    assert_eq!(first["body_md"], "First note");
+    assert_eq!(first["deleted"], false);
+    assert_eq!(first["can_edit"], true);
+    assert_eq!(first["can_delete"], true);
+    assert_eq!(first["edited_at"], Value::Null);
+    assert_eq!(first["event"], Value::Null);
+    assert_eq!(first["data"], Value::Null);
+    assert_eq!(first["pull_request"], Value::Null);
+    assert_eq!(first["mentions"], json!([]));
+
+    let (status, second) = add_comment(&fx, &other, 1, "Second note").await;
+    assert_eq!(status, 201, "{second}");
+    let id2 = second["id"].as_str().unwrap().to_string();
+
+    // The timeline is oldest first; a reader without write sees no controls.
+    let (status, page) = timeline(&fx, &reader, 1, "").await;
+    assert_eq!(status, 200, "{page}");
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["id"], id1);
+    assert_eq!(items[1]["id"], id2);
+    for item in items {
+        assert_eq!(item["can_edit"], false, "reader cannot edit");
+        assert_eq!(item["can_delete"], false, "reader cannot delete");
+    }
+
+    // The author edits; an edit sets edited_at.
+    let (status, edited) = edit_comment(&fx, &writer, &id1, "Edited note").await;
+    assert_eq!(status, 200, "{edited}");
+    assert_eq!(edited["body_md"], "Edited note");
+    assert_ne!(edited["edited_at"], Value::Null);
+    assert_eq!(edited["can_edit"], true);
+
+    // Only the author edits, even a manager.
+    let (status, body) = edit_comment(&fx, &other, &id1, "Not mine").await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["code"], "plan_not_author");
+    let (status, body) = edit_comment(&fx, &manager, &id2, "Manager edit").await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["code"], "plan_not_author");
+
+    // Delete: the author, or someone with dbt:manage; another writer is refused.
+    let (status, body) = delete_comment_req(&fx, &other, &id1).await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["code"], "plan_not_author");
+    let (status, body) = delete_comment_req(&fx, &writer, &id1).await;
+    assert_eq!(status, 204, "{body}");
+    let (status, body) = delete_comment_req(&fx, &manager, &id2).await;
+    assert_eq!(status, 204, "{body}");
+
+    // Both keep their place, without text; the text is gone from the database too.
+    let (status, page) = timeline(&fx, &writer, 1, "").await;
+    assert_eq!(status, 200, "{page}");
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "deleted comments keep their place");
+    for (item, id) in items.iter().zip([&id1, &id2]) {
+        assert_eq!(&item["id"], id);
+        assert_eq!(item["deleted"], true);
+        assert_eq!(item["body_md"], Value::Null);
+        assert_eq!(item["can_edit"], false);
+        assert_eq!(item["can_delete"], false);
+        assert!(item["actor"]["display_name"].is_string());
+    }
+    let stored: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT body_md FROM dbt.plan_timeline WHERE workspace_id = $1 AND id = ANY($2)",
+    )
+    .bind(fx.ws.0)
+    .bind(vec![
+        Uuid::parse_str(&id1).unwrap(),
+        Uuid::parse_str(&id2).unwrap(),
+    ])
+    .fetch_all(&fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, vec![None, None]);
+
+    // A deleted comment answers 404 on edit and delete.
+    let (status, body) = edit_comment(&fx, &writer, &id1, "Again").await;
+    assert_eq!(status, 404, "{body}");
+    let (status, body) = delete_comment_req(&fx, &writer, &id1).await;
+    assert_eq!(status, 404, "{body}");
+
+    // Commenting on a closed issue is allowed.
+    let (status, body) = patch(&fx, &writer, 1, json!({"status": "done"})).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = add_comment(&fx, &writer, 1, "After close").await;
+    assert_eq!(status, 201, "{body}");
+
+    // NUL and over-long text are refused as text errors, not database errors.
+    let (status, body) = add_comment(&fx, &other, 1, "bad\0text").await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["code"], "invalid_input");
+    let (status, body) = add_comment(&fx, &other, 1, &"a".repeat(10_001)).await;
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(body["code"], "plan_text_too_long");
+    assert_eq!(body["details"]["field"], "comment");
+    assert_eq!(body["details"]["max"], 10_000);
+}
+
+#[tokio::test]
+async fn timeline_pages_and_a_stable_cursor() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+    create(&fx, &writer, json!({"title": "Paged"})).await;
+
+    let mut ids: Vec<String> = Vec::new();
+    for i in 0..5 {
+        let (status, body) = add_comment(&fx, &writer, 1, &format!("Comment {i}")).await;
+        assert_eq!(status, 201, "{body}");
+        ids.push(body["id"].as_str().unwrap().to_string());
+    }
+
+    // Oldest first, no repeat or gap over pages; limit=2 gives 2, 2, 1.
+    let (status, p1) = timeline(&fx, &writer, 1, "?limit=2").await;
+    assert_eq!(status, 200, "{p1}");
+    let cur1 = p1["next_cursor"].as_str().expect("more pages").to_string();
+    let (status, p2) = timeline(&fx, &writer, 1, &format!("?limit=2&cursor={cur1}")).await;
+    assert_eq!(status, 200, "{p2}");
+    let cur2 = p2["next_cursor"]
+        .as_str()
+        .expect("one more page")
+        .to_string();
+    let (status, p3) = timeline(&fx, &writer, 1, &format!("?limit=2&cursor={cur2}")).await;
+    assert_eq!(status, 200, "{p3}");
+    assert_eq!(p3["next_cursor"], Value::Null);
+    let mut got: Vec<String> = Vec::new();
+    for page in [&p1, &p2, &p3] {
+        for item in page["items"].as_array().unwrap() {
+            got.push(item["id"].as_str().unwrap().to_string());
+        }
+    }
+    assert_eq!(got, ids, "no repeat or gap, oldest first");
+
+    // The cursor is stable when a comment arrives between pages.
+    let (_, again) = timeline(&fx, &writer, 1, "?limit=2").await;
+    let cursor = again["next_cursor"].as_str().unwrap().to_string();
+    let (status, fresh) = add_comment(&fx, &writer, 1, "Arrived in between").await;
+    assert_eq!(status, 201, "{fresh}");
+    let new_id = fresh["id"].as_str().unwrap().to_string();
+    let (status, page2) = timeline(&fx, &writer, 1, &format!("?limit=2&cursor={cursor}")).await;
+    assert_eq!(status, 200, "{page2}");
+    let page2_ids: Vec<String> = page2["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(page2_ids, vec![ids[2].clone(), ids[3].clone()]);
+    let (_, all) = timeline(&fx, &writer, 1, "?limit=100").await;
+    let all_ids: Vec<String> = all["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(all_ids.last(), Some(&new_id), "the new comment is last");
+
+    // A malformed cursor is `invalid_cursor`.
+    for bad in [
+        "garbage",
+        "1.zzz",
+        "abc.00000000-0000-4000-8000-000000000001",
+    ] {
+        let (status, body) = timeline(&fx, &writer, 1, &format!("?cursor={bad}")).await;
+        assert_eq!(status, 400, "cursor {bad}: {body}");
+        assert_eq!(body["code"], "invalid_cursor", "cursor {bad}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn timeline_names_ids_and_deleted_rows_are_null() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+    let reader = fx.member("dbt_plan_reader").await;
+    sqlx::query("UPDATE users SET name = 'Lan' WHERE id = $1")
+        .bind(reader.id)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    let label: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.plan_labels (workspace_id, name, color) \
+         VALUES ($1, 'bug', 'red') RETURNING id",
+    )
+    .bind(fx.ws.0)
+    .fetch_one(&fx.db.pool)
+    .await
+    .unwrap();
+    let ms: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.plan_milestones (workspace_id, title) \
+         VALUES ($1, 'Sprint') RETURNING id",
+    )
+    .bind(fx.ws.0)
+    .fetch_one(&fx.db.pool)
+    .await
+    .unwrap();
+
+    let (status, one) = create(
+        &fx,
+        &writer,
+        json!({"title": "Original", "description": "one"}),
+    )
+    .await;
+    assert_eq!(status, 201, "{one}");
+    let (status, changed) = patch(
+        &fx,
+        &writer,
+        1,
+        json!({
+            "title": "Renamed",
+            "description": "two",
+            "text_version": 1,
+            "type": "bug",
+            "labels": [label],
+            "milestone": ms,
+            "assignees": [reader.id],
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{changed}");
+    let (status, body) = patch(&fx, &writer, 1, json!({"status": "in_progress"})).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, child) = create(&fx, &writer, json!({"title": "Child", "parent": 1})).await;
+    assert_eq!(status, 201, "{child}");
+    let (status, third) = create(&fx, &writer, json!({"title": "Third"})).await;
+    assert_eq!(status, 201, "{third}");
+    let (status, body) = patch(&fx, &writer, 2, json!({"parent": 3})).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = patch(&fx, &writer, 1, json!({"status": "done"})).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = patch(&fx, &writer, 1, json!({"status": "todo"})).await;
+    assert_eq!(status, 200, "{body}");
+
+    let (status, page) = timeline(&fx, &writer, 1, "?limit=100").await;
+    assert_eq!(status, 200, "{page}");
+    let items = page["items"].as_array().unwrap();
+    let find_event = |name: &str| -> Value {
+        items
+            .iter()
+            .find(|i| i["event"] == name)
+            .unwrap_or_else(|| panic!("no {name} event: {page}"))
+            .clone()
+    };
+
+    // Every entry deserialises into the contract's shape and every event data has the keys of
+    // tests/fixtures/plan_timeline.json.
+    let fixture_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/plan_timeline.json"
+    );
+    let fixture: Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture_path).unwrap()).unwrap();
+    let fixture_keys: std::collections::BTreeSet<String> = fixture
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "event")
+        .unwrap()["data"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    for item in items {
+        let _: egret_dbt_api::DbtPlanningTimelineEntry =
+            serde_json::from_value(item.clone()).unwrap_or_else(|e| panic!("{e}: {item}"));
+        if item["kind"] == "event" {
+            let keys: std::collections::BTreeSet<String> =
+                item["data"].as_object().unwrap().keys().cloned().collect();
+            assert_eq!(keys, fixture_keys, "data keys match the fixture");
+        }
+    }
+
+    assert_eq!(
+        find_event("assigned")["data"]["person"]["id"],
+        reader.id.to_string()
+    );
+    assert_eq!(
+        find_event("assigned")["data"]["person"]["display_name"],
+        "Lan"
+    );
+    assert_eq!(find_event("labeled")["data"]["label"]["name"], "bug");
+    assert_eq!(find_event("labeled")["data"]["label"]["color"], "red");
+    assert_eq!(find_event("type_changed")["data"]["to"], "bug");
+    assert_eq!(find_event("type_changed")["data"]["from"], Value::Null);
+    assert_eq!(
+        find_event("milestone_changed")["data"]["milestone_to"]["title"],
+        "Sprint"
+    );
+    assert_eq!(find_event("milestone_changed")["data"]["from"], Value::Null);
+    assert_eq!(find_event("renamed")["data"]["from"], "Original");
+    assert_eq!(find_event("renamed")["data"]["to"], "Renamed");
+    assert_eq!(find_event("description_edited")["data"]["from"], "1");
+    assert_eq!(find_event("description_edited")["data"]["to"], "2");
+    assert_eq!(find_event("status_changed")["data"]["from"], "todo");
+    assert_eq!(find_event("status_changed")["data"]["to"], "in_progress");
+    let added = find_event("sub_issue_added");
+    assert_eq!(added["data"]["issue"]["number"], 2);
+    assert_eq!(added["data"]["issue"]["key"], "EG-2");
+    assert_eq!(added["data"]["issue"]["title"], "Child");
+    assert_eq!(added["data"]["issue"]["state"], "open");
+    let closed = find_event("closed");
+    assert_eq!(closed["data"]["reason"], "completed");
+    assert_eq!(closed["data"]["by_pull_request"], false);
+    assert_eq!(closed["pull_request"], Value::Null);
+    let reopened = find_event("reopened");
+    assert_eq!(reopened["data"]["by_pull_request"], false);
+
+    // parent_changed carries keys, not numbers.
+    let (status, child_page) = timeline(&fx, &writer, 2, "?limit=100").await;
+    assert_eq!(status, 200, "{child_page}");
+    let parent_changed = child_page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["event"] == "parent_changed")
+        .expect("parent_changed on the child");
+    assert_eq!(parent_changed["data"]["from"], "EG-1");
+    assert_eq!(parent_changed["data"]["to"], "EG-3");
+
+    // A deleted label or milestone becomes null.
+    sqlx::query("DELETE FROM dbt.plan_labels WHERE workspace_id = $1 AND id = $2")
+        .bind(fx.ws.0)
+        .bind(label)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM dbt.plan_milestones WHERE workspace_id = $1 AND id = $2")
+        .bind(fx.ws.0)
+        .bind(ms)
+        .execute(&fx.db.pool)
+        .await
+        .unwrap();
+    let (status, page) = timeline(&fx, &writer, 1, "?limit=100").await;
+    assert_eq!(status, 200, "{page}");
+    let items = page["items"].as_array().unwrap();
+    let labeled = items.iter().find(|i| i["event"] == "labeled").unwrap();
+    assert_eq!(labeled["data"]["label"], Value::Null);
+    let milestone = items
+        .iter()
+        .find(|i| i["event"] == "milestone_changed")
+        .unwrap();
+    assert_eq!(milestone["data"]["milestone_to"], Value::Null);
+
+    // A person, label or milestone that no longer exists also becomes null (missing rows).
+    let issue_id = issue_id(&fx, 1).await;
+    let missing = Uuid::new_v4();
+    let at = chrono::Utc::now();
+    insert_event_at(
+        &fx,
+        issue_id,
+        None,
+        "assigned",
+        json!({"user_id": missing}),
+        at,
+    )
+    .await;
+    insert_event_at(
+        &fx,
+        issue_id,
+        None,
+        "labeled",
+        json!({"label_id": missing}),
+        at,
+    )
+    .await;
+    insert_event_at(
+        &fx,
+        issue_id,
+        None,
+        "milestone_changed",
+        json!({"from": missing, "to": missing}),
+        at,
+    )
+    .await;
+    let (status, page) = timeline(&fx, &writer, 1, "?limit=100").await;
+    assert_eq!(status, 200, "{page}");
+    let items = page["items"].as_array().unwrap();
+    for event in ["assigned", "labeled", "milestone_changed"] {
+        let entries: Vec<&Value> = items.iter().filter(|i| i["event"] == event).collect();
+        let last = entries.last().unwrap();
+        match event {
+            "assigned" => assert_eq!(last["data"]["person"], Value::Null),
+            "labeled" => assert_eq!(last["data"]["label"], Value::Null),
+            _ => {
+                assert_eq!(last["data"]["milestone_from"], Value::Null);
+                assert_eq!(last["data"]["milestone_to"], Value::Null);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn timeline_query_count_is_fixed() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+    let (_, _) = create(&fx, &writer, json!({"title": "One comment"})).await;
+    add_comment(&fx, &writer, 1, "Just one").await;
+    let (_, _) = create(&fx, &writer, json!({"title": "Many comments"})).await;
+    let many_id = issue_id(&fx, 2).await;
+    sqlx::query(
+        "INSERT INTO dbt.plan_timeline \
+           (issue_id, workspace_id, kind, actor, body_md, created_at) \
+         SELECT $1, $2, 'comment', $3, 'seed ' || g, \
+                now() + (g || ' seconds')::interval \
+         FROM generate_series(1, 100) g",
+    )
+    .bind(many_id)
+    .bind(fx.ws.0)
+    .bind(writer.id)
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+
+    // Warm the two paths once so a one-time lazy statement does not land in the measured window.
+    let (status, _) = timeline(&fx, &writer, 1, "?limit=1").await;
+    assert_eq!(status, 200);
+    let (status, _) = timeline(&fx, &writer, 2, "?limit=1").await;
+    assert_eq!(status, 200);
+
+    let ((s1, one), one_queries) = count_statements(timeline(&fx, &writer, 1, "?limit=100")).await;
+    assert_eq!(s1, 200, "{one}");
+    assert_eq!(one["items"].as_array().unwrap().len(), 1);
+    let ((s2, many), many_queries) =
+        count_statements(timeline(&fx, &writer, 2, "?limit=100")).await;
+    assert_eq!(s2, 200, "{many}");
+    assert_eq!(many["items"].as_array().unwrap().len(), 100);
+    assert!(one_queries > 0, "the counter saw the request");
+    assert_eq!(
+        one_queries, many_queries,
+        "the same number of statements for 1 and 100 timeline entries"
+    );
+}
+
+#[tokio::test]
+async fn timeline_hides_pull_requests_without_cr_read() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+    let nocr = fx.member("dbt_plan_writer_nocr").await;
+    let reader = fx.member("dbt_plan_reader").await;
+
+    let db_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO query.databases (name, engine, host, port, workspace_id) \
+         VALUES ($1, 'trino', '127.0.0.1', 1, $2) RETURNING id",
+    )
+    .bind(format!("db-{}", Uuid::new_v4().simple()))
+    .bind(fx.ws.0)
+    .fetch_one(&fx.db.pool)
+    .await
+    .unwrap();
+    let project: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.projects (workspace_id, name, repo_url, engine_database_id, dev_catalog) \
+         VALUES ($1, 'shop', 'https://git.example.test/acme/shop.git', $2, 'dev') RETURNING id",
+    )
+    .bind(fx.ws.0)
+    .bind(db_id)
+    .fetch_one(&fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO dbt.change_requests \
+           (project_id, number, title, head_branch, base_branch, head_sha, host_url, author_login, status) \
+         VALUES ($1, 50, 'Book refunds', 'b', 'main', $2, 'https://git.example.test/acme/shop/pull/50', 'octo', 'open')",
+    )
+    .bind(project)
+    .bind("a".repeat(40))
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+
+    create(&fx, &writer, json!({"title": "Linked"})).await;
+    let id = issue_id(&fx, 1).await;
+    let t = chrono::Utc::now();
+    let sec = |n: i64| t + chrono::Duration::seconds(n);
+    // Visible: c1, renamed, closed, c2. Hidden without cr: linked, unlinked, branch_created.
+    sqlx::query(
+        "INSERT INTO dbt.plan_timeline (issue_id, workspace_id, kind, actor, body_md, created_at) \
+         VALUES ($1, $2, 'comment', $3, 'c1', $4)",
+    )
+    .bind(id)
+    .bind(fx.ws.0)
+    .bind(writer.id)
+    .bind(sec(0))
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+    insert_event_at(
+        &fx,
+        id,
+        Some(writer.id),
+        "renamed",
+        json!({"from": "a", "to": "b"}),
+        sec(1),
+    )
+    .await;
+    insert_event_at(
+        &fx,
+        id,
+        Some(writer.id),
+        "pull_request_linked",
+        json!({"project_id": project, "change_request": 50}),
+        sec(2),
+    )
+    .await;
+    insert_event_at(
+        &fx,
+        id,
+        Some(writer.id),
+        "pull_request_unlinked",
+        json!({"project_id": project, "change_request": 50}),
+        sec(3),
+    )
+    .await;
+    insert_event_at(
+        &fx,
+        id,
+        Some(writer.id),
+        "branch_created",
+        json!({"project_id": project, "name": "9-secret-branch"}),
+        sec(4),
+    )
+    .await;
+    insert_event_at(
+        &fx,
+        id,
+        Some(writer.id),
+        "closed",
+        json!({"reason": "completed", "project_id": project, "change_request": 50}),
+        sec(5),
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO dbt.plan_timeline (issue_id, workspace_id, kind, actor, body_md, created_at) \
+         VALUES ($1, $2, 'comment', $3, 'c2', $4)",
+    )
+    .bind(id)
+    .bind(fx.ws.0)
+    .bind(writer.id)
+    .bind(sec(6))
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+
+    // With dbt:cr:read: every event is there with the pull request and branch filled in.
+    let (status, full) = timeline(&fx, &writer, 1, "?limit=100").await;
+    assert_eq!(status, 200, "{full}");
+    let items = full["items"].as_array().unwrap();
+    assert_eq!(items.len(), 7);
+    let linked = items
+        .iter()
+        .find(|i| i["event"] == "pull_request_linked")
+        .expect("linked present with cr read");
+    assert_eq!(linked["pull_request"]["project"]["name"], "shop");
+    assert_eq!(linked["pull_request"]["number"], 50);
+    assert_eq!(linked["pull_request"]["title"], "Book refunds");
+    assert_eq!(linked["pull_request"]["state"], "open");
+    assert!(linked["pull_request"]["href"]
+        .as_str()
+        .unwrap()
+        .contains("/changes/"));
+    let branch = items
+        .iter()
+        .find(|i| i["event"] == "branch_created")
+        .expect("branch present with cr read");
+    assert_eq!(branch["data"]["branch"]["name"], "9-secret-branch");
+    assert_eq!(branch["data"]["branch"]["project"]["name"], "shop");
+    let closed = items.iter().find(|i| i["event"] == "closed").unwrap();
+    assert_eq!(closed["data"]["by_pull_request"], true);
+    assert_eq!(closed["pull_request"]["number"], 50);
+
+    // Without dbt:cr:read: hidden events are left out in the query, pages stay full, the
+    // cursor reveals nothing, and `closed` stays with by_pull_request true and no pull request.
+    for who in [&nocr, &reader] {
+        let mut seen: Vec<Value> = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut pages = 0;
+        loop {
+            let query = match &cursor {
+                Some(c) => format!("?limit=2&cursor={c}"),
+                None => "?limit=2".to_string(),
+            };
+            let (status, page) = timeline(&fx, who, 1, &query).await;
+            assert_eq!(status, 200, "{page}");
+            let raw = page.to_string();
+            for hidden in [
+                "shop",
+                "Book refunds",
+                "9-secret-branch",
+                "project_id",
+                "change_request",
+            ] {
+                assert!(
+                    !raw.contains(hidden),
+                    "a reader without dbt:cr:read must not see {hidden}: {raw}"
+                );
+            }
+            let items = page["items"].as_array().unwrap();
+            pages += 1;
+            let has_next = page["next_cursor"].is_string();
+            assert_eq!(
+                items.len(),
+                2,
+                "a page stays full (cursor does not reveal hidden entries): {page}"
+            );
+            seen.extend(items.iter().cloned());
+            match page["next_cursor"].as_str() {
+                Some(c) => cursor = Some(c.to_string()),
+                None => {
+                    assert!(!has_next);
+                    break;
+                }
+            }
+            assert!(pages <= 5, "too many pages");
+        }
+        let events: Vec<&str> = seen.iter().filter_map(|i| i["event"].as_str()).collect();
+        assert_eq!(
+            events,
+            vec!["renamed", "closed"],
+            "hidden events are gone: {seen:?}"
+        );
+        assert_eq!(seen.len(), 4, "two comments and two events remain");
+        let closed = seen.iter().find(|i| i["event"] == "closed").unwrap();
+        assert_eq!(closed["pull_request"], Value::Null);
+        assert_eq!(closed["data"]["by_pull_request"], true);
+        assert_eq!(closed["data"]["reason"], "completed");
+        let renamed = seen.iter().find(|i| i["event"] == "renamed").unwrap();
+        assert_eq!(renamed["data"]["by_pull_request"], false);
+    }
+}
+
+#[tokio::test]
+async fn comment_limit_holds_with_two_writers() {
+    let fx = setup().await;
+    let writer_a = fx.member("dbt_plan_writer").await;
+    let writer_b = fx.member("dbt_plan_writer").await;
+    let writer_c = fx.member("dbt_plan_writer").await;
+    create(&fx, &writer_a, json!({"title": "Busy issue"})).await;
+    let id = issue_id(&fx, 1).await;
+    // 1,999 comments exist: two writers now use the last slot and the one after it.
+    sqlx::query(
+        "INSERT INTO dbt.plan_timeline (issue_id, workspace_id, kind, actor, body_md) \
+         SELECT $1, $2, 'comment', $3, 'seed' FROM generate_series(1, 1999)",
+    )
+    .bind(id)
+    .bind(fx.ws.0)
+    .bind(writer_c.id)
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+
+    // Hold the issue's row so both writers queue at the same lock, then let them go.
+    let mut hold = fx.db.pool.begin().await.unwrap();
+    sqlx::query(
+        "SELECT id FROM dbt.plan_issues WHERE workspace_id = $1 AND id = $2 FOR NO KEY UPDATE",
+    )
+    .bind(fx.ws.0)
+    .bind(id)
+    .execute(&mut *hold)
+    .await
+    .unwrap();
+    let a = spawn_comment(
+        fx.router.clone(),
+        fx.slug.clone(),
+        writer_a.token.clone(),
+        1,
+        "a",
+    );
+    let b = spawn_comment(
+        fx.router.clone(),
+        fx.slug.clone(),
+        writer_b.token.clone(),
+        1,
+        "b",
+    );
+    wait_for_issue_waiters(&fx.db, 2).await;
+    hold.rollback().await.unwrap();
+    let (status_a, body_a) = a.await.unwrap();
+    let (status_b, body_b) = b.await.unwrap();
+    let mut statuses = vec![(status_a, &body_a), (status_b, &body_b)];
+    statuses.sort_by_key(|(s, _)| s.as_u16());
+    assert_eq!(statuses[0].0, 201, "{:?}", statuses);
+    assert_eq!(statuses[1].0, 409, "{:?}", statuses);
+    assert_eq!(statuses[1].1["code"], "plan_limit_reached");
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM dbt.plan_timeline \
+         WHERE workspace_id = $1 AND issue_id = $2 AND kind = 'comment'",
+    )
+    .bind(fx.ws.0)
+    .bind(id)
+    .fetch_one(&fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 2000, "exactly 2,000 comments");
+
+    // 2,001: refused.
+    let (status, body) = add_comment(&fx, &writer_c, 1, "too many").await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["code"], "plan_limit_reached");
+}
+
+#[tokio::test]
+async fn thirty_comments_a_minute_per_person() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+    create(&fx, &writer, json!({"title": "Rate"})).await;
+    for i in 1..=30 {
+        let (status, body) = add_comment(&fx, &writer, 1, &format!("Comment {i}")).await;
+        assert_eq!(status, 201, "comment {i}: {body}");
+    }
+    let (status, body) = add_comment(&fx, &writer, 1, "Comment 31").await;
+    assert_eq!(status, 429, "{body}");
+}
+
+#[tokio::test]
+async fn comment_audit_holds_numbers_only() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+    create(
+        &fx,
+        &writer,
+        json!({"title": "Secret title AAA", "description": "Secret desc BBB"}),
+    )
+    .await;
+    fx.drain_audit().await;
+
+    let secret = "Secret comment CCC";
+    let edited = "Edited comment DDD";
+    let (status, created) = add_comment(&fx, &writer, 1, secret).await;
+    assert_eq!(status, 201, "{created}");
+    let id = created["id"].as_str().unwrap();
+    let (status, body) = edit_comment(&fx, &writer, id, edited).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = delete_comment_req(&fx, &writer, id).await;
+    assert_eq!(status, 204, "{body}");
+
+    let audit = format!("{:?}", fx.drain_audit().await);
+    for action in [
+        "dbt_plan_comment:create",
+        "dbt_plan_comment:update",
+        "dbt_plan_comment:delete",
+    ] {
+        assert!(audit.contains(action), "{action} missing in {audit}");
+    }
+    for text in [secret, edited, "Secret title AAA", "Secret desc BBB"] {
+        assert!(
+            !audit.contains(text),
+            "audit holds no text ({text}): {audit}"
+        );
+    }
 }
 
 /// Runs `fut` and counts the statements its thread emitted.

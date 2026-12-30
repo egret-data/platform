@@ -964,6 +964,151 @@ pub async fn close(
     Ok(closed)
 }
 
+/// Comments of one issue (every row, deleted tombstones included).
+pub const MAX_COMMENTS_PER_ISSUE: i64 = 2_000;
+
+/// A comment row as the store returns it, with its issue's number for audit rows.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct CommentRow {
+    pub id: Uuid,
+    pub issue_id: Uuid,
+    pub issue_number: i32,
+    pub actor: Option<Uuid>,
+    pub body_md: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub edited_at: Option<DateTime<Utc>>,
+}
+
+const COMMENT_SELECT: &str = "SELECT t.id, t.issue_id, i.number AS issue_number, t.actor, \
+                                      t.body_md, t.created_at, t.edited_at \
+                               FROM dbt.plan_timeline t \
+                               JOIN dbt.plan_issues i \
+                                 ON i.id = t.issue_id AND i.workspace_id = t.workspace_id";
+
+async fn lock_comment(tx: &mut PgConnection, ws: Uuid, id: Uuid) -> Result<CommentRow, StoreError> {
+    let sql = format!(
+        "{COMMENT_SELECT} WHERE t.workspace_id = $1 AND t.id = $2 \
+         AND t.kind = 'comment' AND t.deleted_at IS NULL AND i.deleted_at IS NULL \
+         FOR UPDATE OF t"
+    );
+    let row = sqlx::query_as::<_, CommentRow>(sqlx::AssertSqlSafe(sql))
+        .bind(ws)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    row.ok_or(StoreError::NotFound)
+}
+
+/// Adds a comment to a live issue under the issue's row lock, so two writers cannot pass
+/// the 2,000-comment limit together. The issue may be closed. `body_md` is checked first.
+pub async fn create_comment(
+    tx: &mut PgConnection,
+    ws: Uuid,
+    by: Uuid,
+    number: i32,
+    body_md: String,
+) -> Result<CommentRow, StoreError> {
+    rules::check_comment(&body_md)?;
+    let issue: Option<(Uuid, i32)> = sqlx::query_as(
+        "SELECT id, number FROM dbt.plan_issues \
+         WHERE workspace_id = $1 AND number = $2 AND deleted_at IS NULL \
+         FOR NO KEY UPDATE",
+    )
+    .bind(ws)
+    .bind(number)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((issue_id, issue_number)) = issue else {
+        return Err(StoreError::NotFound);
+    };
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM dbt.plan_timeline \
+         WHERE workspace_id = $1 AND issue_id = $2 AND kind = 'comment'",
+    )
+    .bind(ws)
+    .bind(issue_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if count >= MAX_COMMENTS_PER_ISSUE {
+        return Err(PlanError::LimitReached.into());
+    }
+    let (id, created_at): (Uuid, DateTime<Utc>) = sqlx::query_as(
+        "INSERT INTO dbt.plan_timeline (issue_id, workspace_id, kind, actor, body_md) \
+         VALUES ($1, $2, 'comment', $3, $4) RETURNING id, created_at",
+    )
+    .bind(issue_id)
+    .bind(ws)
+    .bind(by)
+    .bind(&body_md)
+    .fetch_one(&mut *tx)
+    .await?;
+    Ok(CommentRow {
+        id,
+        issue_id,
+        issue_number,
+        actor: Some(by),
+        body_md: Some(body_md),
+        created_at,
+        edited_at: None,
+    })
+}
+
+/// Edits a live comment: only its author may. The row is locked while it is checked and written.
+pub async fn update_comment(
+    tx: &mut PgConnection,
+    ws: Uuid,
+    by: Uuid,
+    id: Uuid,
+    body_md: String,
+) -> Result<CommentRow, StoreError> {
+    rules::check_comment(&body_md)?;
+    let cur = lock_comment(&mut *tx, ws, id).await?;
+    if cur.actor != Some(by) {
+        return Err(PlanError::NotAuthor.into());
+    }
+    let edited_at: DateTime<Utc> = sqlx::query_scalar(
+        "UPDATE dbt.plan_timeline SET body_md = $3, edited_at = now() \
+         WHERE workspace_id = $1 AND id = $2 RETURNING edited_at",
+    )
+    .bind(ws)
+    .bind(id)
+    .bind(&body_md)
+    .fetch_one(&mut *tx)
+    .await?;
+    Ok(CommentRow {
+        body_md: Some(body_md),
+        edited_at: Some(edited_at),
+        ..cur
+    })
+}
+
+/// Deletes a live comment: its author or someone with `dbt:manage` (passed as `manages`).
+/// The row keeps its place; its text is removed from the database too.
+pub async fn delete_comment(
+    tx: &mut PgConnection,
+    ws: Uuid,
+    by: Uuid,
+    id: Uuid,
+    manages: bool,
+) -> Result<CommentRow, StoreError> {
+    let cur = lock_comment(&mut *tx, ws, id).await?;
+    if cur.actor != Some(by) && !manages {
+        return Err(PlanError::NotAuthor.into());
+    }
+    sqlx::query(
+        "UPDATE dbt.plan_timeline SET deleted_at = now(), body_md = NULL \
+         WHERE workspace_id = $1 AND id = $2",
+    )
+    .bind(ws)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    Ok(CommentRow {
+        body_md: None,
+        ..cur
+    })
+}
+
 /// Soft-deletes a live issue: its sub-issues become top issues (with an event on each), its
 /// parent loses a sub-issue, its links, branches, assignees, labels and milestone are
 /// removed. The row's number is not reused.

@@ -1,23 +1,26 @@
 //! Timeline, comment and people routes of the planning API (spec 9.1 operations 6 to 9 and
-//! 20). T1b stubs: permissions are checked before the path, query or body is read, then 501
-//! until T2a lands the handlers.
+//! 20). Every handler checks its permissions before it reads the path, query or body.
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use chrono::{DateTime, Utc};
 use egret_core::http::ErrorBody;
-use egret_core::WorkspacePath;
+use egret_core::{WorkspaceContext, WorkspacePath};
 use egret_dbt_api::*;
 use egret_workspace::context::WsContext;
+use uuid::Uuid;
 
-use crate::error::DbtResult;
-use crate::planning::errors::PlanError;
-use crate::planning::{need_read, need_write};
+use crate::error::{DbtApiError, DbtHttpError, DbtResult};
+use crate::planning::errors::{PlanError, StoreError};
+use crate::planning::read::{self, Reader};
+use crate::planning::{need_read, need_write, people, store};
 use crate::routes::DbtState;
+use crate::DBT_MANAGE;
 
-use super::{body, limit, not_yet, number, parse_query, uuid, value};
+use super::{body, limit, number, parse_query, uuid, value};
 
 pub(crate) fn router() -> Router<DbtState> {
     Router::new()
@@ -34,6 +37,45 @@ pub(crate) fn router() -> Router<DbtState> {
             axum::routing::patch(update_comment).delete(delete_comment),
         )
         .route("/ws/{workspace}/dbt/plan/people", get(list_people))
+}
+
+fn internal(e: sqlx::Error) -> DbtApiError {
+    StoreError::Db(e).into()
+}
+
+/// A cursor is `<created_at micros>.<uuid>`: the `(created_at, id)` ordering key of the last
+/// entry of the previous page.
+fn decode_cursor(c: &str) -> DbtResult<(DateTime<Utc>, Uuid)> {
+    let invalid = || DbtApiError::Domain(DbtHttpError::InvalidCursor);
+    let (a, b) = c.split_once('.').ok_or_else(invalid)?;
+    let micros: i64 = a.parse().map_err(|_| invalid())?;
+    let at = DateTime::from_timestamp_micros(micros).ok_or_else(invalid)?;
+    Ok((at, b.parse().map_err(|_| invalid())?))
+}
+
+fn charge_comment(st: &DbtState, ws: Uuid, user: Uuid) -> DbtResult<()> {
+    if st.planning.comments.admit(ws, user) {
+        Ok(())
+    } else {
+        Err(egret_core::Error::TooManyRequests.into())
+    }
+}
+
+fn audit_comment(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    action: &str,
+    comment: Uuid,
+    issue_number: i32,
+) {
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        action,
+        "dbt_plan_comment",
+        Some(comment.to_string()),
+        serde_json::json!({ "issue_number": issue_number }),
+    ));
 }
 
 #[utoipa::path(
@@ -64,11 +106,24 @@ pub(crate) async fn issue_timeline(
     raw: RawQuery,
 ) -> DbtResult<Json<DbtPlanningTimelinePage>> {
     need_read(&st, &ctx).await?;
-    let _n = number(&n, "issue number")?;
+    let n = number(&n, "issue number")?;
     let p = parse_query(raw);
-    let _limit = limit(&p)?;
-    let _cursor = value(&p, "cursor");
-    not_yet()
+    let limit = limit(&p)?;
+    let cursor = match value(&p, "cursor") {
+        Some(c) if !c.is_empty() => Some(decode_cursor(&c)?),
+        _ => None,
+    };
+    let reader = Reader::for_ctx(&st, &ctx).await?;
+    let page = read::load_timeline(
+        &st.planning.db,
+        ctx.workspace_id.0,
+        n,
+        &reader,
+        cursor,
+        limit,
+    )
+    .await?;
+    Ok(Json(page))
 }
 
 #[utoipa::path(
@@ -101,9 +156,24 @@ pub(crate) async fn create_comment(
     raw_body: Result<Json<DbtPlanningCreateComment>, JsonRejection>,
 ) -> DbtResult<(StatusCode, Json<DbtPlanningTimelineEntry>)> {
     need_write(&st, &ctx).await?;
-    let _n = number(&n, "issue number")?;
-    let _req = body(raw_body)?;
-    not_yet()
+    let n = number(&n, "issue number")?;
+    let req = body(raw_body)?;
+    let ws = ctx.workspace_id.0;
+    let by = ctx.principal.user_id.0;
+    charge_comment(&st, ws, by)?;
+    let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
+    let written = store::create_comment(&mut tx, ws, by, n, req.body_md).await?;
+    tx.commit().await.map_err(internal)?;
+    audit_comment(
+        &st,
+        &ctx,
+        "dbt_plan_comment:create",
+        written.id,
+        written.issue_number,
+    );
+    let reader = Reader::for_ctx(&st, &ctx).await?;
+    let entry = read::load_comment_entry(&st.planning.db, ws, written.id, &reader).await?;
+    Ok((StatusCode::CREATED, Json(entry)))
 }
 
 #[utoipa::path(
@@ -134,9 +204,23 @@ pub(crate) async fn update_comment(
     raw_body: Result<Json<DbtPlanningUpdateComment>, JsonRejection>,
 ) -> DbtResult<Json<DbtPlanningTimelineEntry>> {
     need_write(&st, &ctx).await?;
-    let _id = uuid(&comment, "comment id")?;
-    let _req = body(raw_body)?;
-    not_yet()
+    let id = uuid(&comment, "comment id")?;
+    let req = body(raw_body)?;
+    let ws = ctx.workspace_id.0;
+    let by = ctx.principal.user_id.0;
+    let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
+    let written = store::update_comment(&mut tx, ws, by, id, req.body_md).await?;
+    tx.commit().await.map_err(internal)?;
+    audit_comment(
+        &st,
+        &ctx,
+        "dbt_plan_comment:update",
+        written.id,
+        written.issue_number,
+    );
+    let reader = Reader::for_ctx(&st, &ctx).await?;
+    let entry = read::load_comment_entry(&st.planning.db, ws, written.id, &reader).await?;
+    Ok(Json(entry))
 }
 
 #[utoipa::path(
@@ -164,8 +248,23 @@ pub(crate) async fn delete_comment(
     Path((_ws, comment)): Path<(String, String)>,
 ) -> DbtResult<StatusCode> {
     need_write(&st, &ctx).await?;
-    let _id = uuid(&comment, "comment id")?;
-    not_yet()
+    let id = uuid(&comment, "comment id")?;
+    let ws = ctx.workspace_id.0;
+    let by = ctx.principal.user_id.0;
+    let manages = egret_core::authz::require(&*st.pdp, &ctx, DBT_MANAGE)
+        .await
+        .is_ok();
+    let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
+    let removed = store::delete_comment(&mut tx, ws, by, id, manages).await?;
+    tx.commit().await.map_err(internal)?;
+    audit_comment(
+        &st,
+        &ctx,
+        "dbt_plan_comment:delete",
+        removed.id,
+        removed.issue_number,
+    );
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(
@@ -193,10 +292,12 @@ pub(crate) async fn list_people(
 ) -> DbtResult<Json<DbtPlanningPersonList>> {
     need_read(&st, &ctx).await?;
     let p = parse_query(raw);
-    if let Some(q) = value(&p, "q") {
+    let q = value(&p, "q");
+    if let Some(q) = &q {
         if q.chars().count() > 100 {
             return Err(PlanError::Invalid("q must be at most 100 characters".into()).into());
         }
     }
-    not_yet()
+    let people = people::search_people(&st, ctx.workspace_id.0, q.as_deref()).await?;
+    Ok(Json(DbtPlanningPersonList { people }))
 }
