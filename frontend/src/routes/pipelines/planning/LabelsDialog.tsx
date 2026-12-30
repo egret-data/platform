@@ -135,7 +135,16 @@ export function LabelsDialog({ ws, onOpenChange }: { ws: string; onOpenChange: (
 
   return (
     <Dialog open onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent
+        className="sm:max-w-lg"
+        onEscapeKeyDown={(event) => {
+          if (editing !== null) {
+            event.preventDefault();
+            setEditing(null);
+            setRowError(null);
+          }
+        }}
+      >
         <DialogHeader>
           <DialogTitle>Labels</DialogTitle>
           <DialogDescription className="sr-only">

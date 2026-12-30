@@ -59,13 +59,13 @@ function defaults(method: string, path: string, body: unknown): unknown {
   return new ApiError(404, "not found", "not_found");
 }
 
-function renderDialog() {
+function renderDialog(onOpenChange: (open: boolean) => void = () => undefined) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } },
   });
   return render(
     <QueryClientProvider client={client}>
-      <LabelsDialog ws="acme" onOpenChange={() => undefined} />
+      <LabelsDialog ws="acme" onOpenChange={onOpenChange} />
     </QueryClientProvider>,
   );
 }
@@ -200,4 +200,17 @@ describe("Labels dialog", () => {
     await waitFor(() => expect(within(dialog).queryByText("airflow")).not.toBeInTheDocument());
   });
 
+  it("Escape while renaming a label ends only the rename", async () => {
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    renderDialog(onOpenChange);
+    const dialog = await screen.findByRole("dialog", { name: "Labels" });
+    await within(dialog).findByText("airflow");
+    await user.click(within(dialog).getByRole("button", { name: "Rename airflow" }));
+    expect(within(dialog).getByRole("textbox", { name: "Label name" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    expect(screen.getByRole("dialog", { name: "Labels" })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("textbox", { name: "Label name" })).not.toBeInTheDocument();
+  });
 });
