@@ -853,6 +853,36 @@ impl crate::wap_adopt::WapSql for TrinoEngineSql {
             .collect())
     }
 
+    async fn base_tables_in(
+        &self,
+        t: &crate::wap_adopt::WapTarget,
+        schema: &str,
+    ) -> Result<Vec<String>, String> {
+        if !plain(&t.catalog) || !plain(schema) {
+            return Err("refusing to read a schema egret did not name".into());
+        }
+        let sql = format!(
+            "SELECT table_name FROM \"{}\".information_schema.tables \
+             WHERE table_schema = '{schema}' AND table_type = 'BASE TABLE'",
+            t.catalog
+        );
+        let r = self
+            .run(
+                t.workspace,
+                t.database,
+                &t.catalog,
+                "information_schema",
+                &t.run_as,
+                sql,
+                10_000,
+            )
+            .await?;
+        Ok(r.rows
+            .iter()
+            .filter_map(|row| row.first().and_then(Value::as_str).map(str::to_lowercase))
+            .collect())
+    }
+
     async fn drop_wap_schema(
         &self,
         t: &crate::wap_adopt::WapTarget,

@@ -21,7 +21,8 @@ use uuid::Uuid;
 use crate::ci_guard::{wap_build_schema_name, wap_schema_name, CiSchemaGuard, CiSchemaRequest};
 use crate::release_store::ReleaseRepo;
 use crate::wap_adopt::{
-    adopt, create_view, ident, record_adoption, AdoptOwner, Retry, WapError, WapSql, WapTarget,
+    adopt, create_view, ident, record_adoption, save_adoption_marker, AdoptOwner, AdoptionMarker,
+    Retry, WapError, WapSql, WapTarget,
 };
 use crate::wap_gc::{collect, GcEnv};
 
@@ -85,6 +86,31 @@ pub fn manifest_macro_conflict(manifest: &[u8]) -> Option<String> {
         let pkg = m.get("package_name").and_then(|n| n.as_str());
         (name == Some("generate_schema_name") && pkg != Some("dbt")).then(|| id.clone())
     })
+}
+
+/// The relation names of the models, seeds and snapshots in a compiled `manifest.json`.
+fn manifest_relations(manifest: &[u8]) -> Result<std::collections::BTreeSet<String>, String> {
+    let v: Value = serde_json::from_slice(manifest).map_err(|_| "manifest.json is not JSON")?;
+    let nodes = v
+        .get("nodes")
+        .and_then(Value::as_object)
+        .ok_or("manifest.json has no nodes")?;
+    let mut names = std::collections::BTreeSet::new();
+    for node in nodes.values() {
+        let kind = node.get("resource_type").and_then(Value::as_str);
+        if !matches!(kind, Some("model" | "seed" | "snapshot")) {
+            continue;
+        }
+        let name = node
+            .get("alias")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| node.get("name").and_then(Value::as_str));
+        if let Some(name) = name {
+            names.insert(name.to_ascii_lowercase());
+        }
+    }
+    Ok(names)
 }
 
 impl DeployJob {
@@ -316,6 +342,23 @@ struct Machine<'a, 'b> {
     /// Who holds the deployment; every change checks it.
     claim: String,
     phase_at_start: String,
+}
+
+/// How a `create_view` failure during publish is treated: a lost claim and a database error
+/// propagate (the worker is taken up again); a refused view is a publish failure.
+#[derive(Debug, PartialEq, Eq)]
+enum ViewMoveError {
+    Lost,
+    Database(String),
+    Failed(String),
+}
+
+fn view_move_error(e: WapError) -> ViewMoveError {
+    match e {
+        WapError::Lost => ViewMoveError::Lost,
+        WapError::Database(m) => ViewMoveError::Database(m),
+        other => ViewMoveError::Failed(other.to_string()),
+    }
 }
 
 /// Why the machine stopped: the phase, the code in `error` and a line for the timeline.
@@ -640,10 +683,177 @@ impl<'a, 'b> Machine<'a, 'b> {
         self.fail(Stop {
             phase,
             error: "worker_lost",
-            kind: None,
+            kind: Some("worker_lost"),
             detail: "the worker running the deployment stopped".into(),
         })
         .await
+    }
+
+    /// The environment's unfinished adoption marker, when it has one.
+    async fn adoption_marker(&self) -> R<Option<AdoptionMarker>> {
+        let raw: Option<Value> =
+            sqlx::query_scalar("SELECT wap->'adopting' FROM dbt.environments WHERE id = $1")
+                .bind(self.job.environment)
+                .fetch_optional(self.deps.pool)
+                .await?
+                .flatten();
+        Ok(raw.and_then(|v| serde_json::from_value(v).ok()))
+    }
+
+    /// The marker for a fresh adoption, or, when the old code left tables in an earlier release
+    /// schema without a marker, the one derived from that release's manifest.
+    async fn derive_adoption(&self, target: &WapTarget) -> Result<AdoptionMarker, String> {
+        let j = &self.job;
+        let base_tables = self
+            .deps
+            .sql
+            .base_tables_in(target, &j.schema)
+            .await
+            .map_err(|e| {
+                format!(
+                    "could not read the tables of {}.{}: {e}",
+                    j.catalog, j.schema
+                )
+            })?;
+        let include_self = self.phase_at_start == "writing";
+        let earlier: Vec<(Uuid, i32)> = sqlx::query_as(
+            "SELECT DISTINCT r.id, r.number FROM dbt.deployments d \
+               JOIN dbt.releases r ON r.id = d.release_id \
+              WHERE d.environment_id = $1 AND d.project_id = $2 \
+                AND (d.id <> $3 OR $4::bool) \
+                AND d.requested_at <= \
+                    (SELECT requested_at FROM dbt.deployments WHERE id = $3) \
+              ORDER BY r.number",
+        )
+        .bind(j.environment)
+        .bind(j.project)
+        .bind(j.deployment)
+        .bind(include_self)
+        .fetch_all(self.deps.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        let mut candidates: Vec<(String, std::collections::BTreeSet<String>)> = Vec::new();
+        for (release_id, number) in earlier {
+            let schema = crate::ci_guard::wap_schema_name(&j.schema, number);
+            let raw = self
+                .deps
+                .sql
+                .base_tables_in(target, &schema)
+                .await
+                .map_err(|e| format!("could not read the tables of {}.{schema}: {e}", j.catalog))?;
+            if raw.is_empty() {
+                continue;
+            }
+            let manifest: Option<Vec<u8>> = sqlx::query_scalar(
+                "SELECT content FROM dbt.release_manifests WHERE project_id = $1 AND release_id = $2",
+            )
+            .bind(j.project)
+            .bind(release_id)
+            .fetch_optional(self.deps.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            let allowed = manifest
+                .as_deref()
+                .and_then(|m| manifest_relations(m).ok())
+                .ok_or_else(|| {
+                    format!(
+                        "cannot decide the tables moved into {}.{schema} ({}): the release's \
+                         manifest cannot be read",
+                        j.catalog,
+                        raw.join(", ")
+                    )
+                })?;
+            let moved: Vec<String> = raw
+                .iter()
+                .filter(|t| allowed.contains(*t))
+                .cloned()
+                .collect();
+            if moved.is_empty() {
+                continue;
+            }
+            let mut tables: std::collections::BTreeSet<String> = moved.into_iter().collect();
+            for b in &base_tables {
+                if allowed.contains(b) {
+                    tables.insert(b.clone());
+                }
+            }
+            candidates.push((schema, tables));
+        }
+        if candidates.len() > 1 {
+            let said: Vec<String> = candidates
+                .iter()
+                .map(|(s, t)| {
+                    format!(
+                        "{}.{s} ({})",
+                        j.catalog,
+                        t.iter().cloned().collect::<Vec<_>>().join(", ")
+                    )
+                })
+                .collect();
+            return Err(format!(
+                "cannot decide the pending adoption: tables sit in more than one release \
+                 schema: {}",
+                said.join("; ")
+            ));
+        }
+        if let Some((schema, tables)) = candidates.pop() {
+            return Ok(AdoptionMarker {
+                schema,
+                tables: tables.into_iter().collect(),
+            });
+        }
+        let mut tables: Vec<String> = base_tables;
+        tables.sort();
+        tables.dedup();
+        Ok(AdoptionMarker {
+            schema: j.adopt_schema(&j.schema),
+            tables,
+        })
+    }
+
+    /// Restores, best effort, the published views of the marker's tables that already moved into
+    /// its release schema. Returns `None` when the environment has no marker, else the names that
+    /// are still missing after trying each one on its own.
+    async fn restore_adoption_views(&self) -> R<Option<Vec<String>>> {
+        let Some(marker) = self.adoption_marker().await? else {
+            return Ok(None);
+        };
+        let j = &self.job;
+        let t = j.target();
+        let base = &j.schema;
+        let key = |name: &str| format!("{base}.{name}");
+        let Ok(catalog) = ident(&j.catalog) else {
+            return Ok(Some(marker.tables.iter().map(|n| key(n)).collect()));
+        };
+        if ident(&marker.schema).is_err() {
+            return Ok(Some(marker.tables.iter().map(|n| key(n)).collect()));
+        }
+        let have = match self.deps.sql.base_tables_in(&t, &marker.schema).await {
+            Ok(v) => v,
+            Err(_) => return Ok(Some(marker.tables.iter().map(|n| key(n)).collect())),
+        };
+        let mut missing = Vec::new();
+        for name in &marker.tables {
+            if ident(name).is_err() || !have.iter().any(|h| h == name) {
+                continue;
+            }
+            if create_view(
+                self.deps.sql,
+                &t,
+                catalog,
+                base,
+                &marker.schema,
+                name,
+                self.deps.retry,
+                Some(self),
+            )
+            .await
+            .is_err()
+            {
+                missing.push(key(name));
+            }
+        }
+        Ok(Some(missing))
     }
 
     /// Writes down what is about to move (the plan, where every view points now, and a ledger row
@@ -804,8 +1014,11 @@ impl<'a, 'b> Machine<'a, 'b> {
                     .record_published_view(j.deployment, key, schema)
                     .await
                     .map_err(|e| (true, format!("could not record the published view: {e:?}"))),
-                Err(WapError::Lost) => return Err(sqlx::Error::RowNotFound),
-                Err(e) => Err((false, e.to_string())),
+                Err(e) => match view_move_error(e) {
+                    ViewMoveError::Lost => return Err(sqlx::Error::RowNotFound),
+                    ViewMoveError::Database(m) => return Err(sqlx::Error::Protocol(m)),
+                    ViewMoveError::Failed(e) => Err((false, e)),
+                },
             };
             if let Err((view_moved, e)) = moved {
                 self.revert(&plan[..i + usize::from(view_moved)]).await?;
@@ -851,8 +1064,11 @@ impl<'a, 'b> Machine<'a, 'b> {
                             .record_published_view(j.deployment, key, old)
                             .await
                             .is_ok(),
-                        Err(WapError::Lost) => return Err(sqlx::Error::RowNotFound),
-                        Err(_) => false,
+                        Err(e) => match view_move_error(e) {
+                            ViewMoveError::Lost => return Err(sqlx::Error::RowNotFound),
+                            ViewMoveError::Database(m) => return Err(sqlx::Error::Protocol(m)),
+                            ViewMoveError::Failed(_) => false,
+                        },
                     }
                 }
                 None => match ident(&j.catalog) {
@@ -993,23 +1209,44 @@ impl<'a, 'b> Machine<'a, 'b> {
         self.phase("writing").await?;
         let target = j.target();
         if !j.adopted {
-            // First deployment of the environment: its tables move into this release's schema
-            // and the published names become views (the caller confirmed with `confirm_adopt`).
-            let tables = match d.sql.tables_in(&target, &j.schema).await {
-                Ok(t) => t,
-                Err(e) => return Ok(Err(stop("writing", "adopt_failed", e))),
+            // First deployment of the environment: its tables move into the recorded release
+            // schema and the published names become views (the caller confirmed with
+            // `confirm_adopt`). Every later deployment of the environment finishes the adoption
+            // its marker names first.
+            let existing = self.adoption_marker().await?;
+            let marker = match existing {
+                Some(m) => m,
+                None => {
+                    let m = match self.derive_adoption(&target).await {
+                        Ok(m) => m,
+                        Err(e) => {
+                            return Ok(Err(Stop {
+                                kind: Some("adopt_failed"),
+                                ..stop("writing", "adopt_failed", e)
+                            }))
+                        }
+                    };
+                    save_adoption_marker(d.pool, j.deployment, &self.claim, j.environment, &m)
+                        .await?;
+                    m
+                }
             };
-            let a = match adopt(d.sql, &target, &j.schema, j.number, &tables, d.retry, self).await {
+            let a = match adopt(d.sql, &target, &j.schema, &marker, d.retry, self).await {
                 Ok(a) => a,
                 Err(WapError::Lost) => return Err(sqlx::Error::RowNotFound),
                 // The claim could not be asked: leave the deployment be; it is taken up again
                 // when the heartbeat is old instead of being failed for a database blip.
                 Err(WapError::Database(m)) => return Err(sqlx::Error::Protocol(m)),
-                Err(e) => return Ok(Err(stop("writing", "adopt_failed", e.to_string()))),
+                Err(e) => {
+                    return Ok(Err(Stop {
+                        kind: Some("adopt_failed"),
+                        ..stop("writing", "adopt_failed", e.to_string())
+                    }))
+                }
             };
-            // Every table of the union (renamed now or resumed from the release schema) keeps
-            // its published name. The adopted flag, the views map and the ledger row are written
-            // in one transaction guarded by this worker's claim.
+            // Every recorded table (renamed now or resumed from the release schema) keeps its
+            // published name. The adopted flag, the views map and the ledger row are written
+            // in one transaction guarded by this worker's claim; the marker is removed there.
             let views: serde_json::Map<String, Value> = a
                 .renamed
                 .iter()
@@ -1323,7 +1560,22 @@ impl<'a, 'b> Machine<'a, 'b> {
         Ok(())
     }
 
-    async fn fail(&self, s: Stop) -> R<()> {
+    async fn fail(&self, mut s: Stop) -> R<()> {
+        let base = line(&s.detail);
+        s.detail = base;
+        let mut missing_now: Option<Vec<String>> = None;
+        if let Ok(Some(missing)) = self.restore_adoption_views().await {
+            if missing.is_empty() {
+                s.detail = format!("{} Every published name is readable.", s.detail);
+            } else {
+                s.detail = format!(
+                    "{} Published names still missing: {}",
+                    s.detail,
+                    missing.join(", ")
+                );
+                missing_now = Some(missing);
+            }
+        }
         let n = sqlx::query(
             "UPDATE dbt.deployments SET status = 'failed', failed_phase = $2, phase = NULL, \
              error = $3, finished_at = now(), updated_at = now() \
@@ -1341,6 +1593,15 @@ impl<'a, 'b> Machine<'a, 'b> {
         }
         if let Some(k) = s.kind {
             self.event(k, Some(s.detail.clone())).await?;
+        } else if let Some(missing) = missing_now {
+            self.event(
+                "adoption_unrestored",
+                Some(format!(
+                    "Published names still missing: {}",
+                    missing.join(", ")
+                )),
+            )
+            .await?;
         }
         self.emit(
             self.job.workspace,
@@ -1413,4 +1674,22 @@ pub(crate) fn phase_events(v: &Value) -> Vec<DbtDeploymentPhaseEvent> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_database_error_at_the_claim_check_is_neither_lost_nor_a_failed_view() {
+        assert_eq!(
+            view_move_error(WapError::Database("connection reset".into())),
+            ViewMoveError::Database("connection reset".into())
+        );
+        assert_eq!(view_move_error(WapError::Lost), ViewMoveError::Lost);
+        assert_eq!(
+            view_move_error(WapError::Engine("Table exists".into())),
+            ViewMoveError::Failed("the engine refused the statement: Table exists".into())
+        );
+    }
 }
