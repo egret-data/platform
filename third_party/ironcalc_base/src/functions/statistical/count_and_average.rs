@@ -657,11 +657,9 @@ impl<'a> Model<'a> {
         if let Some(mina) = mina {
             CalcResult::Number(mina)
         } else {
-            CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "No numeric values for MINA".to_string(),
-            }
+            // EGRET PATCH (minmaxa-empty): Microsoft's MINA page says "If the arguments contain
+            // no values, MINA returns 0"; IronCalc answered #VALUE! (EGRET_PATCHES.md).
+            CalcResult::Number(0.0)
         }
     }
 
@@ -682,11 +680,9 @@ impl<'a> Model<'a> {
         if let Some(maxa) = maxa {
             CalcResult::Number(maxa)
         } else {
-            CalcResult::Error {
-                error: Error::VALUE,
-                origin: cell,
-                message: "No numeric values for MAXA".to_string(),
-            }
+            // EGRET PATCH (minmaxa-empty): Microsoft's MAXA page says "If the arguments contain
+            // no values, MAXA returns 0"; IronCalc answered #VALUE! (EGRET_PATCHES.md).
+            CalcResult::Number(0.0)
         }
     }
 
