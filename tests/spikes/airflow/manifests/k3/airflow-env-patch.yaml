@@ -1,0 +1,14 @@
+# K-3: merged into ConfigMap airflow-env. The release bundle replaces the image's dags folder.
+data:
+  AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST: >-
+    [{"name": "egret", "classpath": "egret_spike.bundle.EgretReleaseBundle",
+      "kwargs": {"base_url": "http://fake-egret.egret-fake.svc:8000", "environment": "prod",
+                 "token_file": "/etc/egret/bundle/token", "refresh_interval": 10}}]
+  AIRFLOW__DAG_PROCESSOR__STALE_BUNDLE_CLEANUP_AGE_THRESHOLD: "60"
+  AIRFLOW__DAG_PROCESSOR__STALE_BUNDLE_CLEANUP_MIN_VERSIONS: "1"
+  AIRFLOW__DAG_PROCESSOR__STALE_BUNDLE_CLEANUP_INTERVAL: "30"
+  # A release is re-read 10 s after the pointer moved (the default waits 30 s).
+  AIRFLOW__DAG_PROCESSOR__MIN_FILE_PROCESS_INTERVAL: "10"
+  # Below the 30 s import timeout, so a slow DAG is killed silently: the case confirmation
+  # exists for.
+  AIRFLOW__DAG_PROCESSOR__DAG_FILE_PROCESSOR_TIMEOUT: "20"

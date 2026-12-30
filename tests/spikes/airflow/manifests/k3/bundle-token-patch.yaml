@@ -1,0 +1,10 @@
+# K-3: strategic merge patch for the DAG processor and the triggerer.
+spec:
+  template:
+    spec:
+      volumes:
+        - {name: bundle-token, secret: {secretName: egret-bundle-token}}
+      containers:
+        - name: __CONTAINER__
+          volumeMounts:
+            - {name: bundle-token, mountPath: /etc/egret/bundle, readOnly: true}

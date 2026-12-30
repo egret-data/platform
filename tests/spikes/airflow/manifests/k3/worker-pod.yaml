@@ -1,0 +1,30 @@
+# K-3: the worker pod template of 25-config.yaml plus the bundle credential.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: airflow-worker-pod, namespace: af-a}
+data:
+  worker.yaml: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      name: airflow-worker
+      labels: {app: airflow-worker}
+    spec:
+      serviceAccountName: airflow-worker
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      containers:
+        - name: base
+          image: egret-spike-airflow:3.4.1-cosmos1.16.1
+          imagePullPolicy: Never
+          envFrom: [{configMapRef: {name: airflow-env}}]
+          # K-3: the bundle credential, and nothing else.
+          volumeMounts:
+            - {name: bundle-token, mountPath: /etc/egret/bundle, readOnly: true}
+          # Worker pods run user code: no private key and no JWKS are mounted here. The
+          # workload token arrives in the pod's command line; the pod never signs.
+          resources:
+            requests: {memory: 512Mi}
+            limits: {memory: 512Mi, cpu: "1"}
+      volumes:
+        - {name: bundle-token, secret: {secretName: egret-bundle-token}}

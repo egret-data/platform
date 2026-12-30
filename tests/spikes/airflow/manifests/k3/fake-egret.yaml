@@ -1,0 +1,44 @@
+# K-3: the fake Egret, in its own namespace. Its releases live on the node, so they survive
+# `scale --replicas=0` (the egret_down check). k3.sh creates the script ConfigMap and the
+# token Secret, both generated or read at run time.
+apiVersion: v1
+kind: Service
+metadata: {name: fake-egret, namespace: egret-fake}
+spec:
+  selector: {app: fake-egret}
+  ports: [{port: 8000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: fake-egret, namespace: egret-fake}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: fake-egret}}
+  template:
+    metadata: {labels: {app: fake-egret}}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: fake-egret
+          image: egret-spike-airflow:3.4.1-cosmos1.16.1
+          imagePullPolicy: Never
+          command: [python3, /app/fake_egret.py, serve]
+          env:
+            - {name: FAKE_EGRET_ROOT, value: /var/egret}
+            - {name: FAKE_EGRET_TOKEN_FILE, value: /etc/egret/bundle/token}
+          securityContext: {runAsUser: 0}
+          resources:
+            requests: {memory: 128Mi}
+            limits: {memory: 512Mi, cpu: "1"}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8000}
+            periodSeconds: 2
+          volumeMounts:
+            - {name: app, mountPath: /app, readOnly: true}
+            - {name: token, mountPath: /etc/egret/bundle, readOnly: true}
+            - {name: data, mountPath: /var/egret}
+      volumes:
+        - {name: app, configMap: {name: fake-egret-app}}
+        - {name: token, secret: {secretName: egret-bundle-token}}
+        - {name: data, hostPath: {path: /var/egret-bundles, type: DirectoryOrCreate}}
