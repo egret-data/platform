@@ -12,7 +12,7 @@ export interface DbtDesignGatePolicy {
   status: string;
   /**
      * `changed` (a design file under `path` changes with status `status`) or `approved` (the
-     * change request links a design that is approved). `exists` is not supported yet.
+     * pull request links a design that is approved). `exists` is not supported yet.
      */
   require: string;
 }

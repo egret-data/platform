@@ -9,7 +9,7 @@ import type { DbtChangeRequestDto } from './dbtChangeRequestDto';
 import type { DbtCrEventPage } from './dbtCrEventPage';
 
 /**
- * A change request with the newest page of its timeline.
+ * A pull request with the newest page of its timeline.
  */
 export type DbtChangeRequestDetailDto = DbtChangeRequestDto & {
   timeline: DbtCrEventPage;

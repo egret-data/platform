@@ -416,7 +416,7 @@ pub async fn update(
     let touches_host = req.title.is_some() || req.description.is_some() || req.draft.is_some();
     // Linking a design is open to every `dbt:cr:create` holder; the rest is the author's.
     if touches_host || req.design.is_none() {
-        author_or_manage(&v, &cur, "edit this change request")?;
+        author_or_manage(&v, &cur, "edit this pull request")?;
     }
     if req.design.is_some() && cur.status != "open" {
         return Err(ApiError::Domain(DbtHttpError::ChangeRequestNotOpen));
@@ -532,9 +532,9 @@ pub async fn set_open(
         &v,
         &cur,
         if open {
-            "reopen this change request"
+            "reopen this pull request"
         } else {
-            "close this change request"
+            "close this pull request"
         },
     )?;
     if cur.status == "merged" {

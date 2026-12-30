@@ -409,7 +409,7 @@ impl ChangeRepo {
                 .await
                 .map_err(|e| match e {
                     sqlx::Error::Database(d) if d.is_unique_violation() => {
-                        Error::Conflict("an open change request exists for this branch".into())
+                        Error::Conflict("an open pull request exists for this branch".into())
                     }
                     e => internal(e),
                 })?;

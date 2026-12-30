@@ -640,24 +640,24 @@ impl DbtHttpError {
             Self::DaysOutOfRange => "days must be between 1 and 180",
             Self::FreshnessNotConfigured => "a chosen node has no freshness policy",
             Self::FreshnessCheckRunning => "a freshness check is already running here",
-            Self::DataDiffNotFound => "the change request has no data diff result yet",
+            Self::DataDiffNotFound => "the pull request has no data diff result yet",
             Self::DataDiffRunning => "the data diff is still running",
             Self::GateNotSatisfied => "the merge gate is not satisfied",
-            Self::MergeHeadChanged => "the change request has a newer commit than the one you saw; reload it",
-            Self::MergeConflict => "the host cannot merge this change request (conflicts)",
+            Self::MergeHeadChanged => "the pull request has a newer commit than the one you saw; reload it",
+            Self::MergeConflict => "the host cannot merge this pull request (conflicts)",
             Self::MergeBlockedByHost => "the git host's branch protection refused the merge",
             Self::MergeMethodNotAllowed => "this merge method is not allowed by the policy or the repository",
-            Self::MergeInProgress => "a merge of this change request is already running",
-            Self::ChangeRequestNotOpen => "the change request is merged or closed",
-            Self::ReviewHeadChanged => "the change request has a newer commit than the one you reviewed",
-            Self::SelfReview => "you cannot approve or request changes on your own change request",
+            Self::MergeInProgress => "a merge of this pull request is already running",
+            Self::ChangeRequestNotOpen => "the pull request is merged or closed",
+            Self::ReviewHeadChanged => "the pull request has a newer commit than the one you reviewed",
+            Self::SelfReview => "you cannot approve or request changes on your own pull request",
             Self::ReviewNotFound => "review not found",
             Self::OverrideDisabled => "override is off for this workspace, or you lack dbt:gate:override",
-            Self::SelfOverride => "you cannot override the gate of your own change request",
+            Self::SelfOverride => "you cannot override the gate of your own pull request",
             Self::OverrideReasonRequired => "an override needs a reason of at least 10 characters",
             Self::PolicyInvalid => "egret.yml is not valid; the last valid policy stays in force",
             Self::PolicyBelowFloor => "a value is below the workspace floor",
-            Self::FileNotInDiff => "the file is not part of this change request",
+            Self::FileNotInDiff => "the file is not part of this pull request",
             Self::ClassificationDowngrade => "a change class can be raised, not lowered",
             Self::GitHostNotConnected => "the project has no git host connection",
             Self::GitHostUnauthorized => "the git host rejected the token or it lacks permissions",
@@ -665,9 +665,9 @@ impl DbtHttpError {
             Self::GitHostError => "the git host returned an error",
             Self::BranchNotOnRemote => "the branch is not on the remote; push it first",
             Self::BaseEqualsHead => "the base and head branches are the same",
-            Self::ChangeRequestExists => "an open change request already exists for this branch",
-            Self::ChangeRequestNotFound => "change request not found",
-            Self::ChangeRequestMerged => "the change request is already merged",
+            Self::ChangeRequestExists => "an open pull request already exists for this branch",
+            Self::ChangeRequestNotFound => "pull request not found",
+            Self::ChangeRequestMerged => "the pull request is already merged",
             Self::CiNotConfigured => "the project has no CI environment",
             Self::CiInProgress => "a CI run is already queued or running on this commit",
             Self::CiNotReady => "CI has not passed on the current head yet",
@@ -1185,6 +1185,28 @@ mod tests {
         for (e, status, code) in all {
             assert_eq!(e.status().as_u16(), status);
             assert_eq!(e.code(), code);
+        }
+    }
+
+    #[test]
+    fn pull_request_messages_say_pull_request() {
+        for e in [
+            DbtHttpError::DataDiffNotFound,
+            DbtHttpError::MergeHeadChanged,
+            DbtHttpError::MergeConflict,
+            DbtHttpError::MergeInProgress,
+            DbtHttpError::ChangeRequestNotOpen,
+            DbtHttpError::ReviewHeadChanged,
+            DbtHttpError::SelfReview,
+            DbtHttpError::SelfOverride,
+            DbtHttpError::FileNotInDiff,
+            DbtHttpError::ChangeRequestExists,
+            DbtHttpError::ChangeRequestNotFound,
+            DbtHttpError::ChangeRequestMerged,
+        ] {
+            let message = e.message();
+            assert!(message.contains("pull request"), "{message}");
+            assert!(!message.contains("change request"), "{message}");
         }
     }
 }

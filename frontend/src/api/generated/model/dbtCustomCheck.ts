@@ -12,7 +12,7 @@
 export interface DbtCustomCheck {
   /** `^[a-z0-9][a-z0-9_-]{0,39}$`, never a built-in check name. */
   name: string;
-  /** The shell command, run in the checkout of the change request's head. */
+  /** The shell command, run in the checkout of the pull request's head. */
   run: string;
   /** Seconds, 1 to 900. */
   timeout_s: number;

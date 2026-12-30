@@ -43,7 +43,7 @@ pub struct DbtReleaseDto {
     pub image_digest: Option<String>,
     /// The manifest saved at creation. `null` while it is being produced.
     pub manifest_artifact_id: Option<Uuid>,
-    /// Change request numbers: P4.1 reads `#N` from the commit message, empty when there is none.
+    /// Pull request numbers: P4.1 reads `#N` from the commit message, empty when there is none.
     pub change_requests: Vec<i32>,
     /// Environments that currently pin this release.
     pub running_in: Vec<DbtReleaseEnvRef>,
@@ -382,9 +382,9 @@ pub enum DbtInboxKind {
     DeploymentApproval,
     /// A failed run of a job the caller owns.
     FailedRun,
-    /// A change request. `status` is one of `changes_requested`, `approved`,
+    /// A pull request. `status` is one of `changes_requested`, `approved`,
     /// `merge_blocked_by_host`, `needs_review`, `override_used` or `policy_invalid`; `href` opens
-    /// the change request (or the project, for `policy_invalid`).
+    /// the pull request (or the project, for `policy_invalid`).
     ChangeRequest,
     /// A pipeline whose latest run failed, for a caller with `pipeline:manage` (P4.4).
     PipelineFailed,

@@ -400,19 +400,19 @@ pub fn review_router() -> Router<DbtState> {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/reviews",
-    summary = "List reviews of a change request",
+    summary = "List reviews of a pull request",
     description = "Newest first. Stale and dismissed reviews are included, with `not_counted_reason`, so the UI can say why a review does not count toward the gate.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
     ),
     responses(
         (status = 200, description = "OK", body = DbtCrReviewList),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 404, description = "Change request not found", body = ErrorBody),
+        (status = 404, description = "Pull request not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -437,19 +437,19 @@ async fn list_reviews(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/reviews",
     summary = "Approve, request changes or comment",
-    description = "`head_sha` is required and must be the current head: 409 `review_head_changed` otherwise. `request_changes` needs a `body`. The author cannot approve or request changes on their own change request (403 `self_review`). A new review by the same person on the same head replaces the old one. 409 `change_request_not_open` once merged or closed.",
+    description = "`head_sha` is required and must be the current head: 409 `review_head_changed` otherwise. `request_changes` needs a `body`. The author cannot approve or request changes on their own pull request (403 `self_review`). A new review by the same person on the same head replaces the old one. 409 `change_request_not_open` once merged or closed.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
     ),
     request_body = DbtSubmitReviewRequest,
     responses(
         (status = 200, description = "OK", body = DbtCrReview),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read, dbt:cr:read or dbt:review, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 404, description = "Change request not found", body = ErrorBody),
+        (status = 404, description = "Pull request not found", body = ErrorBody),
         (status = 409, description = "`review_head_changed` or `change_request_not_open`", body = ErrorBody),
         (status = 400, description = "`validation`: missing body for request_changes", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -461,8 +461,8 @@ async fn submit_review(
     Path((_ws, id, n)): Path<(String, Uuid, i32)>,
     body: Result<Json<DbtSubmitReviewRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtCrReview>> {
-    need_to(&st, &ctx, DBT_REVIEW, "review change requests").await?;
-    need_to(&st, &ctx, DBT_CR_READ, "review change requests").await?;
+    need_to(&st, &ctx, DBT_REVIEW, "review pull requests").await?;
+    need_to(&st, &ctx, DBT_CR_READ, "review pull requests").await?;
     let Json(req) = body.map_err(crate::change_api::body_error)?;
     let ws = ctx.workspace_id.0;
     st.projects.get(ws, id).await?;
@@ -513,7 +513,7 @@ async fn submit_review(
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
         ("review" = Uuid, Path, description = "Review id"),
     ),
     request_body = DbtDismissReviewRequest,
@@ -521,7 +521,7 @@ async fn submit_review(
         (status = 200, description = "OK", body = DbtCrReview),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read, dbt:review (and dbt:policy:manage for another person's review), or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 404, description = "Change request or review not found (`review_not_found`)", body = ErrorBody),
+        (status = 404, description = "Pull request or review not found (`review_not_found`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -578,20 +578,20 @@ async fn dismiss_review(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/classification",
-    summary = "Raise the class of a change request",
+    summary = "Raise the class of a pull request",
     description = "Needs `dbt:policy:manage`. Only `model_extending` is accepted: a class is raised, never lowered (422 `classification_downgrade`). Audited.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
     ),
     request_body = DbtRaiseClassificationRequest,
     responses(
         (status = 200, description = "OK", body = DbtCrClassification),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read, dbt:cr:read or dbt:policy:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 404, description = "Change request not found", body = ErrorBody),
+        (status = 404, description = "Pull request not found", body = ErrorBody),
         (status = 422, description = "`classification_downgrade`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -607,16 +607,10 @@ async fn raise_classification(
         &st,
         &ctx,
         DBT_POLICY_MANAGE,
-        "raise the class of a change request",
+        "raise the class of a pull request",
     )
     .await?;
-    need_to(
-        &st,
-        &ctx,
-        DBT_CR_READ,
-        "raise the class of a change request",
-    )
-    .await?;
+    need_to(&st, &ctx, DBT_CR_READ, "raise the class of a pull request").await?;
     let body = body.map_err(crate::change_api::body_error)?;
     let ws = ctx.workspace_id.0;
     let cr = cr_of(&st, ws, id, n).await?;
@@ -656,19 +650,19 @@ async fn raise_classification(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/gate",
-    summary = "Merge gate of a change request",
-    description = "One answer to why the change request cannot be merged yet and what to do. Evaluated from the database; the changed files are loaded from the git host once per head when no snapshot exists yet, so owner rules never wait for the Files tab.",
+    summary = "Merge gate of a pull request",
+    description = "One answer to why the pull request cannot be merged yet and what to do. Evaluated from the database; the changed files are loaded from the git host once per head when no snapshot exists yet, so owner rules never wait for the Files tab.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
     ),
     responses(
         (status = 200, description = "OK", body = DbtMergeGate),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 404, description = "Change request not found", body = ErrorBody),
+        (status = 404, description = "Pull request not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -706,20 +700,20 @@ async fn get_gate(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/merge",
-    summary = "Merge a change request",
+    summary = "Merge a pull request",
     description = "Needs the gate satisfied at `head_sha`, or a valid `override`. 409 `merge_head_changed`, `gate_not_satisfied` (the body carries the gate), `merge_conflict`, `merge_blocked_by_host`, `merge_in_progress`, `change_request_not_open`; 422 `merge_method_not_allowed`; 403 `override_disabled` or `self_override`; 400 `override_reason_required`. Audited, with a snapshot of the gate.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
     ),
     request_body = DbtMergeRequest,
     responses(
         (status = 200, description = "OK", body = DbtMergeResult),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read, dbt:cr:read or dbt:merge (or `override_disabled` / `self_override`), or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 404, description = "Change request not found", body = ErrorBody),
+        (status = 404, description = "Pull request not found", body = ErrorBody),
         (status = 409, description = "`gate_not_satisfied` (body has the gate), `merge_head_changed`, `merge_conflict`, `merge_blocked_by_host`, `merge_in_progress` or `change_request_not_open`", body = DbtMergeErrorBody),
         (status = 422, description = "`merge_method_not_allowed`", body = ErrorBody),
         (status = 400, description = "`override_reason_required`", body = ErrorBody),
@@ -734,7 +728,7 @@ async fn merge_change_request(
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
     // The route's permissions are checked here, before anything is read or parsed.
-    if let Err(e) = need_to(&st, &ctx, DBT_MERGE, "merge change requests").await {
+    if let Err(e) = need_to(&st, &ctx, DBT_MERGE, "merge pull requests").await {
         return e.into_response();
     }
     let r = merge_inner(&st, &ctx, id, n, body).await;
@@ -769,7 +763,7 @@ async fn merge_inner(
     n: i32,
     body: Result<Json<DbtMergeRequest>, JsonRejection>,
 ) -> DbtResult<Result<DbtMergeResult, Box<DbtMergeGate>>> {
-    need_to(st, ctx, DBT_CR_READ, "merge change requests").await?;
+    need_to(st, ctx, DBT_CR_READ, "merge pull requests").await?;
     // A body that does not parse is refused; it is never read as "no override".
     let body = body.map_err(crate::change_api::body_error)?.0;
     // An override is a second, platform-level right on top of `dbt:merge`; without it the
@@ -958,19 +952,19 @@ async fn merge_inner(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/files",
-    summary = "Files changed by a change request",
+    summary = "Files changed by a pull request",
     description = "From the host, cached by head. At most 3000 files; beyond that `truncated` is true.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
     ),
     responses(
         (status = 200, description = "OK", body = DbtCrFiles),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 404, description = "Change request not found", body = ErrorBody),
+        (status = 404, description = "Pull request not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -1059,19 +1053,19 @@ fn file_dto(pol: &DbtProjectPolicyDoc, f: crate::gate_ops::SnapFile) -> DbtCrFil
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/diff",
     summary = "Unified diff of one file",
-    description = "At most 256 KiB per file; a binary or larger file answers `too_large` with a link to the host. 404 `file_not_in_diff` when the path is not part of the change request.",
+    description = "At most 256 KiB per file; a binary or larger file answers `too_large` with a link to the host. 404 `file_not_in_diff` when the path is not part of the pull request.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
         DbtCrDiffQuery,
     ),
     responses(
         (status = 200, description = "OK", body = DbtCrDiff),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 404, description = "Change request not found, or `file_not_in_diff`", body = ErrorBody),
+        (status = 404, description = "Pull request not found, or `file_not_in_diff`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -1148,19 +1142,19 @@ fn language_of(path: &str) -> &'static str {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/manifest-diff",
-    summary = "dbt-level diff of a change request",
+    summary = "dbt-level diff of a pull request",
     description = "Per model: columns added, removed or changed, materialization, grain, unique key, access, contract and checksum. Uses the same manifest parse as the plan; 404 `plan_not_ready` until the impact check has run.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
     ),
     responses(
         (status = 200, description = "OK", body = DbtManifestDiff),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 404, description = "Change request not found, or `plan_not_ready`", body = ErrorBody),
+        (status = 404, description = "Pull request not found, or `plan_not_ready`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -1316,7 +1310,7 @@ async fn get_policy_floor(
     put,
     path = "/api/ws/{workspace}/dbt/policy-floor",
     summary = "Set the workspace floor",
-    description = "Applies at once to every project of the workspace, never to a change request that is already merged. Audited.",
+    description = "Applies at once to every project of the workspace, never to a pull request that is already merged. Audited.",
     tag = "dbt",
     params(
         WorkspacePath,

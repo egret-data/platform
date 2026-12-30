@@ -857,7 +857,7 @@ async fn cancel_deployment(
     get,
     path = "/api/ws/{workspace}/dbt/inbox",
     summary = "Home inbox",
-    description = "What needs the caller: deployments waiting for their approval and failed runs of jobs they own (both need `dbt:release:read`), and change requests (`dbt:read`; `kind: change_request`, `status`: `changes_requested`, `approved`, `merge_blocked_by_host`, `needs_review`, `override_used`, `policy_invalid`).",
+    description = "What needs the caller: deployments waiting for their approval and failed runs of jobs they own (both need `dbt:release:read`), and pull requests (`dbt:read`; `kind: change_request`, `status`: `changes_requested`, `approved`, `merge_blocked_by_host`, `needs_review`, `override_used`, `policy_invalid`).",
     tag = "dbt",
     params(WorkspacePath),
     responses(

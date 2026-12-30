@@ -45340,7 +45340,7 @@
           "dbt"
         ],
         "summary": "Home inbox",
-        "description": "What needs the caller: deployments waiting for their approval and failed runs of jobs they own (both need `dbt:release:read`), and change requests (`dbt:read`; `kind: change_request`, `status`: `changes_requested`, `approved`, `merge_blocked_by_host`, `needs_review`, `override_used`, `policy_invalid`).",
+        "description": "What needs the caller: deployments waiting for their approval and failed runs of jobs they own (both need `dbt:release:read`), and pull requests (`dbt:read`; `kind: change_request`, `status`: `changes_requested`, `approved`, `merge_blocked_by_host`, `needs_review`, `override_used`, `policy_invalid`).",
         "operationId": "inbox",
         "parameters": [
           {
@@ -48021,7 +48021,7 @@
           "dbt"
         ],
         "summary": "Set the workspace floor",
-        "description": "Applies at once to every project of the workspace, never to a change request that is already merged. Audited.",
+        "description": "Applies at once to every project of the workspace, never to a pull request that is already merged. Audited.",
         "operationId": "put_policy_floor",
         "parameters": [
           {
@@ -51237,7 +51237,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "List change requests",
+        "summary": "List pull requests",
         "description": "Most recently updated first, cursor pagination.",
         "operationId": "list_change_requests",
         "parameters": [
@@ -51391,8 +51391,8 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Open a change request",
-        "description": "Opens a pull request on the git host from a branch that is already on the remote, stores the change request and queues CI.",
+        "summary": "Open a pull request",
+        "description": "Opens a pull request on the git host from a branch that is already on the remote, stores the pull request and queues CI.",
         "operationId": "create_change_request",
         "parameters": [
           {
@@ -51651,8 +51651,8 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Get a change request",
-        "description": "The change request with the newest page of its timeline.",
+        "summary": "Get a pull request",
+        "description": "The pull request with the newest page of its timeline.",
         "operationId": "get_change_request",
         "parameters": [
           {
@@ -51677,7 +51677,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -51758,7 +51758,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Edit a change request",
+        "summary": "Edit a pull request",
         "description": "Title, description and draft flag; the change goes to the host too. Its author, or `dbt:manage`.",
         "operationId": "update_change_request",
         "parameters": [
@@ -51784,7 +51784,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -51915,7 +51915,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -52042,7 +52042,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -52163,7 +52163,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -52221,7 +52221,7 @@
             }
           },
           "404": {
-            "description": "Change request or run not found",
+            "description": "Pull request or run not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -52282,7 +52282,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -52340,7 +52340,7 @@
             }
           },
           "404": {
-            "description": "Change request or run not found",
+            "description": "Pull request or run not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -52403,7 +52403,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -52470,7 +52470,7 @@
             }
           },
           "404": {
-            "description": "Change request, run, check or log not found",
+            "description": "Pull request, run, check or log not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -52505,7 +52505,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Raise the class of a change request",
+        "summary": "Raise the class of a pull request",
         "description": "Needs `dbt:policy:manage`. Only `model_extending` is accepted: a class is raised, never lowered (422 `classification_downgrade`). Audited.",
         "operationId": "raise_classification",
         "parameters": [
@@ -52531,7 +52531,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -52589,7 +52589,7 @@
             }
           },
           "404": {
-            "description": "Change request not found",
+            "description": "Pull request not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -52636,7 +52636,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Close a change request",
+        "summary": "Close a pull request",
         "description": "Closes the pull request on the host. Its author, or `dbt:manage`.",
         "operationId": "close_change_request",
         "parameters": [
@@ -52662,7 +52662,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -52757,7 +52757,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Data diff of a change request",
+        "summary": "Data diff of a pull request",
         "description": "Counts only, never values. The latest CI run on the head, or `run`. A column that is masked for the caller answers `null` with `masked: true`; a model with a row filter answers its row counts and schema only.",
         "operationId": "get_data_diff",
         "parameters": [
@@ -52783,7 +52783,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number",
+            "description": "Pull request number",
             "required": true,
             "schema": {
               "type": "integer",
@@ -52887,7 +52887,7 @@
           "dbt"
         ],
         "summary": "Unified diff of one file",
-        "description": "At most 256 KiB per file; a binary or larger file answers `too_large` with a link to the host. 404 `file_not_in_diff` when the path is not part of the change request.",
+        "description": "At most 256 KiB per file; a binary or larger file answers `too_large` with a link to the host. 404 `file_not_in_diff` when the path is not part of the pull request.",
         "operationId": "get_cr_diff",
         "parameters": [
           {
@@ -52912,7 +52912,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -52969,7 +52969,7 @@
             }
           },
           "404": {
-            "description": "Change request not found, or `file_not_in_diff`",
+            "description": "Pull request not found, or `file_not_in_diff`",
             "content": {
               "application/json": {
                 "schema": {
@@ -53004,7 +53004,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Files changed by a change request",
+        "summary": "Files changed by a pull request",
         "description": "From the host, cached by head. At most 3000 files; beyond that `truncated` is true.",
         "operationId": "list_cr_files",
         "parameters": [
@@ -53030,7 +53030,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -53078,7 +53078,7 @@
             }
           },
           "404": {
-            "description": "Change request not found",
+            "description": "Pull request not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -53113,8 +53113,8 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Merge gate of a change request",
-        "description": "One answer to why the change request cannot be merged yet and what to do. Evaluated from the database; the changed files are loaded from the git host once per head when no snapshot exists yet, so owner rules never wait for the Files tab.",
+        "summary": "Merge gate of a pull request",
+        "description": "One answer to why the pull request cannot be merged yet and what to do. Evaluated from the database; the changed files are loaded from the git host once per head when no snapshot exists yet, so owner rules never wait for the Files tab.",
         "operationId": "get_gate",
         "parameters": [
           {
@@ -53139,7 +53139,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -53187,7 +53187,7 @@
             }
           },
           "404": {
-            "description": "Change request not found",
+            "description": "Pull request not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -53222,7 +53222,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "dbt-level diff of a change request",
+        "summary": "dbt-level diff of a pull request",
         "description": "Per model: columns added, removed or changed, materialization, grain, unique key, access, contract and checksum. Uses the same manifest parse as the plan; 404 `plan_not_ready` until the impact check has run.",
         "operationId": "get_manifest_diff",
         "parameters": [
@@ -53248,7 +53248,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -53296,7 +53296,7 @@
             }
           },
           "404": {
-            "description": "Change request not found, or `plan_not_ready`",
+            "description": "Pull request not found, or `plan_not_ready`",
             "content": {
               "application/json": {
                 "schema": {
@@ -53331,7 +53331,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Merge a change request",
+        "summary": "Merge a pull request",
         "description": "Needs the gate satisfied at `head_sha`, or a valid `override`. 409 `merge_head_changed`, `gate_not_satisfied` (the body carries the gate), `merge_conflict`, `merge_blocked_by_host`, `merge_in_progress`, `change_request_not_open`; 422 `merge_method_not_allowed`; 403 `override_disabled` or `self_override`; 400 `override_reason_required`. Audited, with a snapshot of the gate.",
         "operationId": "merge_change_request",
         "parameters": [
@@ -53357,7 +53357,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -53425,7 +53425,7 @@
             }
           },
           "404": {
-            "description": "Change request not found",
+            "description": "Pull request not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -53482,7 +53482,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Plan of a change request",
+        "summary": "Plan of a pull request",
         "description": "What the change would rebuild, from the manifest diff of its head against the baseline. 404 `plan_not_ready` until the `impact` check has run.",
         "operationId": "change_request_plan",
         "parameters": [
@@ -53508,7 +53508,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -53617,7 +53617,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -53742,7 +53742,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Reopen a change request",
+        "summary": "Reopen a pull request",
         "description": "409 `change_request_merged` for a merged one. Its author, or `dbt:manage`.",
         "operationId": "reopen_change_request",
         "parameters": [
@@ -53768,7 +53768,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -53863,7 +53863,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "List reviews of a change request",
+        "summary": "List reviews of a pull request",
         "description": "Newest first. Stale and dismissed reviews are included, with `not_counted_reason`, so the UI can say why a review does not count toward the gate.",
         "operationId": "list_reviews",
         "parameters": [
@@ -53889,7 +53889,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -53937,7 +53937,7 @@
             }
           },
           "404": {
-            "description": "Change request not found",
+            "description": "Pull request not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -53971,7 +53971,7 @@
           "dbt"
         ],
         "summary": "Approve, request changes or comment",
-        "description": "`head_sha` is required and must be the current head: 409 `review_head_changed` otherwise. `request_changes` needs a `body`. The author cannot approve or request changes on their own change request (403 `self_review`). A new review by the same person on the same head replaces the old one. 409 `change_request_not_open` once merged or closed.",
+        "description": "`head_sha` is required and must be the current head: 409 `review_head_changed` otherwise. `request_changes` needs a `body`. The author cannot approve or request changes on their own pull request (403 `self_review`). A new review by the same person on the same head replaces the old one. 409 `change_request_not_open` once merged or closed.",
         "operationId": "submit_review",
         "parameters": [
           {
@@ -53996,7 +53996,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -54064,7 +54064,7 @@
             }
           },
           "404": {
-            "description": "Change request not found",
+            "description": "Pull request not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -54137,7 +54137,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -54205,7 +54205,7 @@
             }
           },
           "404": {
-            "description": "Change request or review not found (`review_not_found`)",
+            "description": "Pull request or review not found (`review_not_found`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -54242,7 +54242,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Sync a change request now",
+        "summary": "Sync a pull request now",
         "description": "Reads the pull request from the host and updates state, head, mergeable, title and description.",
         "operationId": "sync_change_request",
         "parameters": [
@@ -54268,7 +54268,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -54363,7 +54363,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Change request timeline",
+        "summary": "Pull request timeline",
         "description": "Newest first, cursor pagination.",
         "operationId": "change_request_timeline",
         "parameters": [
@@ -54389,7 +54389,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -55892,7 +55892,7 @@
           "dbt"
         ],
         "summary": "Delete a design",
-        "description": "Only in `draft` or `rejected`, and only while no change request links it. Revisions and comments go with it. Audited.",
+        "description": "Only in `draft` or `rejected`, and only while no pull request links it. Revisions and comments go with it. Audited.",
         "operationId": "delete_design",
         "parameters": [
           {
@@ -56520,7 +56520,7 @@
           "dbt"
         ],
         "summary": "History of a design",
-        "description": "The events (created, edited, submitted, withdrawn, approved, rejected, reopened, linked and unlinked change requests), newest first. Events about the content carry `revision` and `content_sha`.",
+        "description": "The events (created, edited, submitted, withdrawn, approved, rejected, reopened, linked and unlinked pull requests), newest first. Events about the content carry `revision` and `content_sha`.",
         "operationId": "list_design_history",
         "parameters": [
           {
@@ -56799,7 +56799,7 @@
           "dbt"
         ],
         "summary": "Reopen an approved design",
-        "description": "`approved` to `draft`, by an editor of the design. The approval is gone, so change requests that link the design no longer meet the design requirement of the merge gate (`change_requests` on the answer lists them). Audited.",
+        "description": "`approved` to `draft`, by an editor of the design. The approval is gone, so pull requests that link the design no longer meet the design requirement of the merge gate (`change_requests` on the answer lists them). Audited.",
         "operationId": "reopen_design",
         "parameters": [
           {
@@ -60907,7 +60907,7 @@
           "dbt"
         ],
         "summary": "Disconnect the git host",
-        "description": "Needs `dbt:manage`. Open change requests are kept and stop syncing (`sync.state = disconnected`).",
+        "description": "Needs `dbt:manage`. Open pull requests are kept and stop syncing (`sync.state = disconnected`).",
         "operationId": "delete_git_host",
         "parameters": [
           {
@@ -101202,11 +101202,11 @@
             }
           }
         ],
-        "description": "A change request with the newest page of its timeline."
+        "description": "A pull request with the newest page of its timeline."
       },
       "DbtChangeRequestDto": {
         "type": "object",
-        "description": "One change request: the egret view of a pull request. `description` is left out of list items.",
+        "description": "One pull request: the egret view of a pull request on the host. `description` is left out of list items.",
         "required": [
           "id",
           "number",
@@ -101325,7 +101325,7 @@
               "type": "string",
               "format": "uuid"
             },
-            "description": "Releases that contain this change request (after it merged)."
+            "description": "Releases that contain this pull request (after it merged)."
           },
           "viewer_can": {
             "$ref": "#/components/schemas/DbtCrViewerCan"
@@ -101345,7 +101345,7 @@
       },
       "DbtChangeRequestPage": {
         "type": "object",
-        "description": "One page of change requests, most recently updated first.",
+        "description": "One page of pull requests, most recently updated first.",
         "required": [
           "items"
         ],
@@ -101560,7 +101560,7 @@
       },
       "DbtCiRunDto": {
         "type": "object",
-        "description": "One CI run for one commit of a change request.",
+        "description": "One CI run for one commit of a pull request.",
         "required": [
           "id",
           "change_request",
@@ -101736,13 +101736,13 @@
           "stale_days": {
             "type": "integer",
             "format": "int32",
-            "description": "Days a change request may idle before its CI schema is dropped (default 14)."
+            "description": "Days a pull request may idle before its CI schema is dropped (default 14)."
           }
         }
       },
       "DbtCiState": {
         "type": "string",
-        "description": "Rollup of the CI runs of a change request's head commit.",
+        "description": "Rollup of the CI runs of a pull request's head commit.",
         "enum": [
           "none",
           "queued",
@@ -102021,7 +102021,7 @@
       },
       "DbtCrEvent": {
         "type": "object",
-        "description": "One entry of a change request's timeline. `kind`: `opened`, `edited`, `draft_changed`,\n`head_updated`, `ci_queued`, `ci_started`, `ci_passed`, `ci_failed`, `ci_errored`,\n`ci_cancelled`, `ci_superseded`, `status_publish_failed`, `merged`, `closed`, `reopened`,\n`sync_conflict`, `schema_dropped`, `webhook_ignored_fork`, `design_linked`, `design_unlinked`\n(`data.design` is the design's name).",
+        "description": "One entry of a pull request's timeline. `kind`: `opened`, `edited`, `draft_changed`,\n`head_updated`, `ci_queued`, `ci_started`, `ci_passed`, `ci_failed`, `ci_errored`,\n`ci_cancelled`, `ci_superseded`, `status_publish_failed`, `merged`, `closed`, `reopened`,\n`sync_conflict`, `schema_dropped`, `webhook_ignored_fork`, `design_linked`, `design_unlinked`\n(`data.design` is the design's name).",
         "required": [
           "id",
           "kind",
@@ -102253,7 +102253,7 @@
         "properties": {
           "model": {
             "type": "string",
-            "description": "Name of a model built by the change request's latest passed CI run."
+            "description": "Name of a model built by the pull request's latest passed CI run."
           },
           "limit": {
             "type": [
@@ -102393,7 +102393,7 @@
       },
       "DbtCrViewerCan": {
         "type": "object",
-        "description": "What the caller may do with a change request right now.",
+        "description": "What the caller may do with a pull request right now.",
         "required": [
           "edit",
           "close",
@@ -102943,7 +102943,7 @@
           },
           "run": {
             "type": "string",
-            "description": "The shell command, run in the checkout of the change request's head."
+            "description": "The shell command, run in the checkout of the pull request's head."
           },
           "timeout_s": {
             "type": "integer",
@@ -103244,7 +103244,7 @@
       },
       "DbtDataDiffSummary": {
         "type": "object",
-        "description": "The `data_diff_summary` block of the change request plan, for the merge box.",
+        "description": "The `data_diff_summary` block of the pull request plan, for the merge box.",
         "required": [
           "ci_run_id",
           "status",
@@ -104016,7 +104016,7 @@
       },
       "DbtDesignCrRef": {
         "type": "object",
-        "description": "A change request that links a design.",
+        "description": "A pull request that links a design.",
         "required": [
           "number",
           "title",
@@ -104144,7 +104144,7 @@
                 "items": {
                   "$ref": "#/components/schemas/DbtDesignCrRef"
                 },
-                "description": "Every change request that links this design, newest first."
+                "description": "Every pull request that links this design, newest first."
               },
               "viewer": {
                 "$ref": "#/components/schemas/DbtDesignViewer"
@@ -104212,7 +104212,7 @@
           },
           "require": {
             "type": "string",
-            "description": "`changed` (a design file under `path` changes with status `status`) or `approved` (the\nchange request links a design that is approved). `exists` is not supported yet."
+            "description": "`changed` (a design file under `path` changes with status `status`) or `approved` (the\npull request links a design that is approved). `exists` is not supported yet."
           }
         }
       },
@@ -104416,7 +104416,7 @@
       },
       "DbtDesignRefDto": {
         "type": "object",
-        "description": "A design in short, embedded in change requests and the pipeline list.",
+        "description": "A design in short, embedded in pull requests and the pipeline list.",
         "required": [
           "name",
           "title",
@@ -107658,7 +107658,7 @@
       },
       "DbtMergeGate": {
         "type": "object",
-        "description": "The merge gate of one change request at its current head. Computed from the database only; it\nwrites nothing and does not call the host.",
+        "description": "The merge gate of one pull request at its current head. Computed from the database only; it\nwrites nothing and does not call the host.",
         "required": [
           "head_sha",
           "evaluated_at",
@@ -107721,7 +107721,7 @@
       },
       "DbtMergeOverride": {
         "type": "object",
-        "description": "Override of an unmet gate. Accepted only when the workspace floor allows it and the caller\nholds `dbt:gate:override`; never for the author's own change request.",
+        "description": "Override of an unmet gate. Accepted only when the workspace floor allows it and the caller\nholds `dbt:gate:override`; never for the author's own pull request.",
         "required": [
           "reason"
         ],
@@ -109196,7 +109196,7 @@
       },
       "DbtPlanDto": {
         "type": "object",
-        "description": "What a change request would rebuild, from the manifest diff of its head against the baseline.",
+        "description": "What a pull request would rebuild, from the manifest diff of its head against the baseline.",
         "required": [
           "head_sha",
           "summary",
@@ -110327,7 +110327,7 @@
       },
       "DbtPlanningPerson": {
         "type": "object",
-        "description": "A person shown in planning screens, named as the change request pages show people today.\nA name that contains `@` is treated as no name.",
+        "description": "A person shown in planning screens, named as the pull request pages show people today.\nA name that contains `@` is treated as no name.",
         "required": [
           "id",
           "display_name",
@@ -112047,7 +112047,7 @@
               "type": "integer",
               "format": "int32"
             },
-            "description": "Change request numbers: P4.1 reads `#N` from the commit message, empty when there is none."
+            "description": "Pull request numbers: P4.1 reads `#N` from the commit message, empty when there is none."
           },
           "running_in": {
             "type": "array",
@@ -113807,7 +113807,7 @@
           },
           "head_sha": {
             "type": "string",
-            "description": "The commit the reviewer is looking at. It must be the change request's current head,\notherwise the answer is 409 `review_head_changed`."
+            "description": "The commit the reviewer is looking at. It must be the pull request's current head,\notherwise the answer is 409 `review_head_changed`."
           }
         }
       },

@@ -30,7 +30,7 @@ export interface DbtReleaseDto {
      * @nullable
      */
   manifest_artifact_id?: string | null;
-  /** Change request numbers: P4.1 reads `#N` from the commit message, empty when there is none. */
+  /** Pull request numbers: P4.1 reads `#N` from the commit message, empty when there is none. */
   change_requests: number[];
   /** Environments that currently pin this release. */
   running_in: DbtReleaseEnvRef[];

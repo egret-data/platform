@@ -1431,7 +1431,7 @@ export const getDbtInboxUrl = (workspace: string,) => {
 }
 
 /**
- * What needs the caller: deployments waiting for their approval and failed runs of jobs they own (both need `dbt:release:read`), and change requests (`dbt:read`; `kind: change_request`, `status`: `changes_requested`, `approved`, `merge_blocked_by_host`, `needs_review`, `override_used`, `policy_invalid`).
+ * What needs the caller: deployments waiting for their approval and failed runs of jobs they own (both need `dbt:release:read`), and pull requests (`dbt:read`; `kind: change_request`, `status`: `changes_requested`, `approved`, `merge_blocked_by_host`, `needs_review`, `override_used`, `policy_invalid`).
  * @summary Home inbox
  */
 export const dbtInbox = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtInboxResponse> => {
@@ -4510,7 +4510,7 @@ export const getDbtPutPolicyFloorUrl = (workspace: string,) => {
 }
 
 /**
- * Applies at once to every project of the workspace, never to a change request that is already merged. Audited.
+ * Applies at once to every project of the workspace, never to a pull request that is already merged. Audited.
  * @summary Set the workspace floor
  */
 export const dbtPutPolicyFloor = async (workspace: string,
@@ -8019,7 +8019,7 @@ export const getDbtListChangeRequestsUrl = (workspace: string,
 
 /**
  * Most recently updated first, cursor pagination.
- * @summary List change requests
+ * @summary List pull requests
  */
 export const dbtListChangeRequests = async (workspace: string,
     id: string,
@@ -8102,7 +8102,7 @@ export function useDbtListChangeRequests<TData = Awaited<ReturnType<typeof dbtLi
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary List change requests
+ * @summary List pull requests
  */
 
 export function useDbtListChangeRequests<TData = Awaited<ReturnType<typeof dbtListChangeRequests>>, TError = ErrorBody>(
@@ -8183,8 +8183,8 @@ export const getDbtCreateChangeRequestUrl = (workspace: string,
 }
 
 /**
- * Opens a pull request on the git host from a branch that is already on the remote, stores the change request and queues CI.
- * @summary Open a change request
+ * Opens a pull request on the git host from a branch that is already on the remote, stores the pull request and queues CI.
+ * @summary Open a pull request
  */
 export const dbtCreateChangeRequest = async (workspace: string,
     id: string,
@@ -8235,7 +8235,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DbtCreateChangeRequestMutationError = ErrorBody
 
     /**
- * @summary Open a change request
+ * @summary Open a pull request
  */
 export const useDbtCreateChangeRequest = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtCreateChangeRequest>>, TError,{workspace: string;id: string;data: DbtCreateChangeRequestRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -8448,8 +8448,8 @@ export const getDbtGetChangeRequestUrl = (workspace: string,
 }
 
 /**
- * The change request with the newest page of its timeline.
- * @summary Get a change request
+ * The pull request with the newest page of its timeline.
+ * @summary Get a pull request
  */
 export const dbtGetChangeRequest = async (workspace: string,
     id: string,
@@ -8532,7 +8532,7 @@ export function useDbtGetChangeRequest<TData = Awaited<ReturnType<typeof dbtGetC
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Get a change request
+ * @summary Get a pull request
  */
 
 export function useDbtGetChangeRequest<TData = Awaited<ReturnType<typeof dbtGetChangeRequest>>, TError = ErrorBody>(
@@ -8605,7 +8605,7 @@ export const getDbtUpdateChangeRequestUrl = (workspace: string,
 
 /**
  * Title, description and draft flag; the change goes to the host too. Its author, or `dbt:manage`.
- * @summary Edit a change request
+ * @summary Edit a pull request
  */
 export const dbtUpdateChangeRequest = async (workspace: string,
     id: string,
@@ -8657,7 +8657,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DbtUpdateChangeRequestMutationError = ErrorBody
 
     /**
- * @summary Edit a change request
+ * @summary Edit a pull request
  */
 export const useDbtUpdateChangeRequest = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtUpdateChangeRequest>>, TError,{workspace: string;id: string;n: number;data: DbtUpdateChangeRequestRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -9437,7 +9437,7 @@ export const getDbtRaiseClassificationUrl = (workspace: string,
 
 /**
  * Needs `dbt:policy:manage`. Only `model_extending` is accepted: a class is raised, never lowered (422 `classification_downgrade`). Audited.
- * @summary Raise the class of a change request
+ * @summary Raise the class of a pull request
  */
 export const dbtRaiseClassification = async (workspace: string,
     id: string,
@@ -9489,7 +9489,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DbtRaiseClassificationMutationError = ErrorBody
 
     /**
- * @summary Raise the class of a change request
+ * @summary Raise the class of a pull request
  */
 export const useDbtRaiseClassification = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtRaiseClassification>>, TError,{workspace: string;id: string;n: number;data: DbtRaiseClassificationRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -9552,7 +9552,7 @@ export const getDbtCloseChangeRequestUrl = (workspace: string,
 
 /**
  * Closes the pull request on the host. Its author, or `dbt:manage`.
- * @summary Close a change request
+ * @summary Close a pull request
  */
 export const dbtCloseChangeRequest = async (workspace: string,
     id: string,
@@ -9603,7 +9603,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DbtCloseChangeRequestMutationError = ErrorBody
 
     /**
- * @summary Close a change request
+ * @summary Close a pull request
  */
 export const useDbtCloseChangeRequest = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtCloseChangeRequest>>, TError,{workspace: string;id: string;n: number}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -9674,7 +9674,7 @@ export const getDbtGetDataDiffUrl = (workspace: string,
 
 /**
  * Counts only, never values. The latest CI run on the head, or `run`. A column that is masked for the caller answers `null` with `masked: true`; a model with a row filter answers its row counts and schema only.
- * @summary Data diff of a change request
+ * @summary Data diff of a pull request
  */
 export const dbtGetDataDiff = async (workspace: string,
     id: string,
@@ -9763,7 +9763,7 @@ export function useDbtGetDataDiff<TData = Awaited<ReturnType<typeof dbtGetDataDi
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Data diff of a change request
+ * @summary Data diff of a pull request
  */
 
 export function useDbtGetDataDiff<TData = Awaited<ReturnType<typeof dbtGetDataDiff>>, TError = ErrorBody>(
@@ -9839,7 +9839,7 @@ export const getDbtGetCrDiffUrl = (workspace: string,
 }
 
 /**
- * At most 256 KiB per file; a binary or larger file answers `too_large` with a link to the host. 404 `file_not_in_diff` when the path is not part of the change request.
+ * At most 256 KiB per file; a binary or larger file answers `too_large` with a link to the host. 404 `file_not_in_diff` when the path is not part of the pull request.
  * @summary Unified diff of one file
  */
 export const dbtGetCrDiff = async (workspace: string,
@@ -9998,7 +9998,7 @@ export const getDbtListCrFilesUrl = (workspace: string,
 
 /**
  * From the host, cached by head. At most 3000 files; beyond that `truncated` is true.
- * @summary Files changed by a change request
+ * @summary Files changed by a pull request
  */
 export const dbtListCrFiles = async (workspace: string,
     id: string,
@@ -10081,7 +10081,7 @@ export function useDbtListCrFiles<TData = Awaited<ReturnType<typeof dbtListCrFil
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Files changed by a change request
+ * @summary Files changed by a pull request
  */
 
 export function useDbtListCrFiles<TData = Awaited<ReturnType<typeof dbtListCrFiles>>, TError = ErrorBody>(
@@ -10148,8 +10148,8 @@ export const getDbtGetGateUrl = (workspace: string,
 }
 
 /**
- * One answer to why the change request cannot be merged yet and what to do. Evaluated from the database; the changed files are loaded from the git host once per head when no snapshot exists yet, so owner rules never wait for the Files tab.
- * @summary Merge gate of a change request
+ * One answer to why the pull request cannot be merged yet and what to do. Evaluated from the database; the changed files are loaded from the git host once per head when no snapshot exists yet, so owner rules never wait for the Files tab.
+ * @summary Merge gate of a pull request
  */
 export const dbtGetGate = async (workspace: string,
     id: string,
@@ -10232,7 +10232,7 @@ export function useDbtGetGate<TData = Awaited<ReturnType<typeof dbtGetGate>>, TE
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Merge gate of a change request
+ * @summary Merge gate of a pull request
  */
 
 export function useDbtGetGate<TData = Awaited<ReturnType<typeof dbtGetGate>>, TError = ErrorBody>(
@@ -10300,7 +10300,7 @@ export const getDbtGetManifestDiffUrl = (workspace: string,
 
 /**
  * Per model: columns added, removed or changed, materialization, grain, unique key, access, contract and checksum. Uses the same manifest parse as the plan; 404 `plan_not_ready` until the impact check has run.
- * @summary dbt-level diff of a change request
+ * @summary dbt-level diff of a pull request
  */
 export const dbtGetManifestDiff = async (workspace: string,
     id: string,
@@ -10383,7 +10383,7 @@ export function useDbtGetManifestDiff<TData = Awaited<ReturnType<typeof dbtGetMa
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary dbt-level diff of a change request
+ * @summary dbt-level diff of a pull request
  */
 
 export function useDbtGetManifestDiff<TData = Awaited<ReturnType<typeof dbtGetManifestDiff>>, TError = ErrorBody>(
@@ -10466,7 +10466,7 @@ export const getDbtMergeChangeRequestUrl = (workspace: string,
 
 /**
  * Needs the gate satisfied at `head_sha`, or a valid `override`. 409 `merge_head_changed`, `gate_not_satisfied` (the body carries the gate), `merge_conflict`, `merge_blocked_by_host`, `merge_in_progress`, `change_request_not_open`; 422 `merge_method_not_allowed`; 403 `override_disabled` or `self_override`; 400 `override_reason_required`. Audited, with a snapshot of the gate.
- * @summary Merge a change request
+ * @summary Merge a pull request
  */
 export const dbtMergeChangeRequest = async (workspace: string,
     id: string,
@@ -10518,7 +10518,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DbtMergeChangeRequestMutationError = ErrorBody | DbtMergeErrorBody
 
     /**
- * @summary Merge a change request
+ * @summary Merge a pull request
  */
 export const useDbtMergeChangeRequest = <TError = ErrorBody | DbtMergeErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtMergeChangeRequest>>, TError,{workspace: string;id: string;n: number;data: DbtMergeRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -10576,7 +10576,7 @@ export const getDbtChangeRequestPlanUrl = (workspace: string,
 
 /**
  * What the change would rebuild, from the manifest diff of its head against the baseline. 404 `plan_not_ready` until the `impact` check has run.
- * @summary Plan of a change request
+ * @summary Plan of a pull request
  */
 export const dbtChangeRequestPlan = async (workspace: string,
     id: string,
@@ -10659,7 +10659,7 @@ export function useDbtChangeRequestPlan<TData = Awaited<ReturnType<typeof dbtCha
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Plan of a change request
+ * @summary Plan of a pull request
  */
 
 export function useDbtChangeRequestPlan<TData = Awaited<ReturnType<typeof dbtChangeRequestPlan>>, TError = ErrorBody>(
@@ -10857,7 +10857,7 @@ export const getDbtReopenChangeRequestUrl = (workspace: string,
 
 /**
  * 409 `change_request_merged` for a merged one. Its author, or `dbt:manage`.
- * @summary Reopen a change request
+ * @summary Reopen a pull request
  */
 export const dbtReopenChangeRequest = async (workspace: string,
     id: string,
@@ -10908,7 +10908,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DbtReopenChangeRequestMutationError = ErrorBody
 
     /**
- * @summary Reopen a change request
+ * @summary Reopen a pull request
  */
 export const useDbtReopenChangeRequest = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtReopenChangeRequest>>, TError,{workspace: string;id: string;n: number}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -10966,7 +10966,7 @@ export const getDbtListReviewsUrl = (workspace: string,
 
 /**
  * Newest first. Stale and dismissed reviews are included, with `not_counted_reason`, so the UI can say why a review does not count toward the gate.
- * @summary List reviews of a change request
+ * @summary List reviews of a pull request
  */
 export const dbtListReviews = async (workspace: string,
     id: string,
@@ -11049,7 +11049,7 @@ export function useDbtListReviews<TData = Awaited<ReturnType<typeof dbtListRevie
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary List reviews of a change request
+ * @summary List reviews of a pull request
  */
 
 export function useDbtListReviews<TData = Awaited<ReturnType<typeof dbtListReviews>>, TError = ErrorBody>(
@@ -11126,7 +11126,7 @@ export const getDbtSubmitReviewUrl = (workspace: string,
 }
 
 /**
- * `head_sha` is required and must be the current head: 409 `review_head_changed` otherwise. `request_changes` needs a `body`. The author cannot approve or request changes on their own change request (403 `self_review`). A new review by the same person on the same head replaces the old one. 409 `change_request_not_open` once merged or closed.
+ * `head_sha` is required and must be the current head: 409 `review_head_changed` otherwise. `request_changes` needs a `body`. The author cannot approve or request changes on their own pull request (403 `self_review`). A new review by the same person on the same head replaces the old one. 409 `change_request_not_open` once merged or closed.
  * @summary Approve, request changes or comment
  */
 export const dbtSubmitReview = async (workspace: string,
@@ -11354,7 +11354,7 @@ export const getDbtSyncChangeRequestUrl = (workspace: string,
 
 /**
  * Reads the pull request from the host and updates state, head, mergeable, title and description.
- * @summary Sync a change request now
+ * @summary Sync a pull request now
  */
 export const dbtSyncChangeRequest = async (workspace: string,
     id: string,
@@ -11405,7 +11405,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DbtSyncChangeRequestMutationError = ErrorBody
 
     /**
- * @summary Sync a change request now
+ * @summary Sync a pull request now
  */
 export const useDbtSyncChangeRequest = <TError = ErrorBody,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtSyncChangeRequest>>, TError,{workspace: string;id: string;n: number}, TContext>, request?: SecondParameter<typeof customInstance>}
@@ -11471,7 +11471,7 @@ export const getDbtChangeRequestTimelineUrl = (workspace: string,
 
 /**
  * Newest first, cursor pagination.
- * @summary Change request timeline
+ * @summary Pull request timeline
  */
 export const dbtChangeRequestTimeline = async (workspace: string,
     id: string,
@@ -11560,7 +11560,7 @@ export function useDbtChangeRequestTimeline<TData = Awaited<ReturnType<typeof db
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Change request timeline
+ * @summary Pull request timeline
  */
 
 export function useDbtChangeRequestTimeline<TData = Awaited<ReturnType<typeof dbtChangeRequestTimeline>>, TError = ErrorBody>(
@@ -13114,7 +13114,7 @@ export const getDbtDeleteDesignUrl = (workspace: string,
 }
 
 /**
- * Only in `draft` or `rejected`, and only while no change request links it. Revisions and comments go with it. Audited.
+ * Only in `draft` or `rejected`, and only while no pull request links it. Revisions and comments go with it. Audited.
  * @summary Delete a design
  */
 export const dbtDeleteDesign = async (workspace: string,
@@ -13793,7 +13793,7 @@ export const getDbtListDesignHistoryUrl = (workspace: string,
 }
 
 /**
- * The events (created, edited, submitted, withdrawn, approved, rejected, reopened, linked and unlinked change requests), newest first. Events about the content carry `revision` and `content_sha`.
+ * The events (created, edited, submitted, withdrawn, approved, rejected, reopened, linked and unlinked pull requests), newest first. Events about the content carry `revision` and `content_sha`.
  * @summary History of a design
  */
 export const dbtListDesignHistory = async (workspace: string,
@@ -14081,7 +14081,7 @@ export const getDbtReopenDesignUrl = (workspace: string,
 }
 
 /**
- * `approved` to `draft`, by an editor of the design. The approval is gone, so change requests that link the design no longer meet the design requirement of the merge gate (`change_requests` on the answer lists them). Audited.
+ * `approved` to `draft`, by an editor of the design. The approval is gone, so pull requests that link the design no longer meet the design requirement of the merge gate (`change_requests` on the answer lists them). Audited.
  * @summary Reopen an approved design
  */
 export const dbtReopenDesign = async (workspace: string,
@@ -18169,7 +18169,7 @@ export const getDbtDeleteGitHostUrl = (workspace: string,
 }
 
 /**
- * Needs `dbt:manage`. Open change requests are kept and stop syncing (`sync.state = disconnected`).
+ * Needs `dbt:manage`. Open pull requests are kept and stop syncing (`sync.state = disconnected`).
  * @summary Disconnect the git host
  */
 export const dbtDeleteGitHost = async (workspace: string,

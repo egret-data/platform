@@ -7,7 +7,7 @@
  */
 
 /**
- * Rollup of the CI runs of a change request's head commit.
+ * Rollup of the CI runs of a pull request's head commit.
  */
 export type DbtCiState = typeof DbtCiState[keyof typeof DbtCiState];
 
