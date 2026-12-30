@@ -4566,6 +4566,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         // The git host calls this URL: the address people use, not the renderer's.
         public_url: config.automation.browser_base_url(),
         hooks: egret_dbt::Hooks::new(config.dbt.webhooks_enabled),
+        planning: egret_dbt::planning::Planning::new(db.clone()),
         flows: Some(std::sync::Arc::new(
             egret_workflow::managed::HiddenJobFlows::new(db.clone()),
         )),

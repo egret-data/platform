@@ -359,8 +359,8 @@ async fn each_operation_checks_permissions_first() {
         refuse_naming(&fx, op, &viewer, "dbt:read").await;
     }
 
-    // Plan read only: reads answer 501; writes are refused with `dbt:plan:write` (21.22) or
-    // `dbt:cr:read` (23).
+    // Plan read only: reads answer 501 (or the route's own answer once it has landed); writes
+    // are refused with `dbt:plan:write` (2.4) or `dbt:cr:read` (23).
     let reader = fx.member("dbt_plan_reader").await;
     for op in &ops {
         if op.write {
@@ -371,13 +371,22 @@ async fn each_operation_checks_permissions_first() {
             let (status, body) = fx
                 .send_json(op.method, &op.rest, Some(&reader), true, op.valid)
                 .await;
-            assert_eq!(
-                status,
-                StatusCode::NOT_IMPLEMENTED,
-                "{} {}: {body}",
-                op.method,
-                op.rest
-            );
+            if is_live(op.method, &op.rest) {
+                assert!(
+                    status != StatusCode::NOT_IMPLEMENTED && status != StatusCode::FORBIDDEN,
+                    "{} {}: {status} {body}",
+                    op.method,
+                    op.rest
+                );
+            } else {
+                assert_eq!(
+                    status,
+                    StatusCode::NOT_IMPLEMENTED,
+                    "{} {}: {body}",
+                    op.method,
+                    op.rest
+                );
+            }
         }
     }
 
@@ -390,22 +399,41 @@ async fn each_operation_checks_permissions_first() {
             let (status, body) = fx
                 .send_json(op.method, &op.rest, Some(&writer_nocr), true, op.valid)
                 .await;
-            assert_eq!(
-                status,
-                StatusCode::NOT_IMPLEMENTED,
-                "{} {}: {body}",
-                op.method,
-                op.rest
-            );
+            if is_live(op.method, &op.rest) {
+                assert!(
+                    status != StatusCode::NOT_IMPLEMENTED && status != StatusCode::FORBIDDEN,
+                    "{} {}: {status} {body}",
+                    op.method,
+                    op.rest
+                );
+            } else {
+                assert_eq!(
+                    status,
+                    StatusCode::NOT_IMPLEMENTED,
+                    "{} {}: {body}",
+                    op.method,
+                    op.rest
+                );
+            }
         }
     }
 
-    // With every permission: a valid request passes authorisation and meets the stub's 501.
+    // With every permission: a valid request passes authorisation and meets the route's own
+    // answer, or the stub's 501 for a route still stubbed.
     let writer = fx.member("dbt_plan_writer").await;
     for op in &ops {
         let (status, body) = fx
             .send_json(op.method, &op.rest, Some(&writer), true, op.valid)
             .await;
+        if is_live(op.method, &op.rest) {
+            assert!(
+                status != StatusCode::NOT_IMPLEMENTED && status != StatusCode::FORBIDDEN,
+                "{} {}: {status} {body}",
+                op.method,
+                op.rest
+            );
+            continue;
+        }
         assert_eq!(
             status,
             StatusCode::NOT_IMPLEMENTED,
@@ -419,6 +447,13 @@ async fn each_operation_checks_permissions_first() {
             op.method, op.rest
         );
     }
+}
+
+/// Routes whose handler has landed: create (POST /issues) and get, update and delete
+/// (`/issues/{n}`). Each later task extends this list.
+fn is_live(method: &str, rest: &str) -> bool {
+    (method == "POST" && rest == "/plan/issues")
+        || (rest == "/plan/issues/1" && matches!(method, "GET" | "PATCH" | "DELETE"))
 }
 
 #[tokio::test]

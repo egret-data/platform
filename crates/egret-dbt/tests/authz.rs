@@ -358,9 +358,16 @@ fn is_p45_stub(path: &str) -> bool {
     false
 }
 
-/// Slice A10 planning contract (T1b): the 23 routes answer 501 until T2 and T3 land their
-/// handlers. Each later task takes its routes out of this list.
-fn is_planning_stub(path: &str) -> bool {
+/// Slice A10 planning contract: the routes whose handler has not landed yet answer 501.
+/// T2a-2 landed issue create, get, update and delete; each later task takes its routes out.
+fn is_planning_stub(method: &str, path: &str) -> bool {
+    let issue_item = path == "/api/ws/{workspace}/dbt/plan/issues/{n}";
+    if issue_item && matches!(method, "GET" | "PATCH" | "DELETE") {
+        return false;
+    }
+    if path == "/api/ws/{workspace}/dbt/plan/issues" && method == "POST" {
+        return false;
+    }
     path.starts_with("/api/ws/{workspace}/dbt/plan/")
         || path.ends_with("/dbt/projects/{id}/change-requests/{cr}/issues")
 }
@@ -424,7 +431,8 @@ async fn every_documented_operation_is_mounted() {
                 // Project routes are real now: they answer with their own status, and an
                 // unmounted route would be a 404/405 with NO json error body.
                 assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED, "{method} {path}");
-                if !is_p44_stub(path) && !is_planning_stub(path) {
+                let method_upper = method.to_uppercase();
+                if !is_p44_stub(path) && !is_planning_stub(&method_upper, path) {
                     assert_ne!(status, StatusCode::NOT_IMPLEMENTED, "{method} {path}");
                 }
                 assert!(

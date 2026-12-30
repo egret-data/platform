@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use egret_dbt::planning::errors::{PlanError, StoreError};
-use egret_dbt::planning::store::{self, Actor, IssuePatch, NewIssue, Written};
+use egret_dbt::planning::store::{self, Actor, IssuePatch, NewIssue, PersonGate, Written};
 use egret_dbt::planning::tree;
 use egret_dbt::DbtApiError;
 use egret_dbt_api::{DbtPlanningCloseReason, DbtPlanningIssueType, DbtPlanningStatus};
@@ -19,6 +19,17 @@ use uuid::Uuid;
 /// Nextest runs each test in its own process and database; `cargo test` shares one database
 /// between the tests of this binary, so the forced races take turns.
 static FORCED: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+/// These tests are not about who may be assigned; assignee permission is tested on the
+/// HTTP routes (planning_people / planning_issues).
+struct AllowAll;
+
+#[async_trait::async_trait]
+impl PersonGate for AllowAll {
+    async fn may_assign(&self, _user: Uuid) -> Result<bool, StoreError> {
+        Ok(true)
+    }
+}
 
 async fn connect() -> Option<Db> {
     let url = egret_test_db::url().await?;
@@ -95,7 +106,7 @@ fn set_parent(number: Option<i32>) -> IssuePatch {
 
 async fn create_in(db: &Db, ws: Uuid, by: Uuid, new: NewIssue) -> Written {
     let mut tx = db.pool.begin().await.unwrap();
-    let w = store::create(&mut tx, ws, by, new)
+    let w = store::create(&mut tx, ws, by, new, &AllowAll)
         .await
         .expect("create issue");
     tx.commit().await.unwrap();
@@ -104,7 +115,7 @@ async fn create_in(db: &Db, ws: Uuid, by: Uuid, new: NewIssue) -> Written {
 
 async fn create_err(db: &Db, ws: Uuid, by: Uuid, new: NewIssue) -> StoreError {
     let mut tx = db.pool.begin().await.unwrap();
-    let err = store::create(&mut tx, ws, by, new)
+    let err = store::create(&mut tx, ws, by, new, &AllowAll)
         .await
         .expect_err("create must be refused");
     tx.rollback().await.ok();
@@ -119,7 +130,7 @@ async fn update_in(
     patch: IssuePatch,
 ) -> Result<Written, StoreError> {
     let mut tx = db.pool.begin().await.unwrap();
-    match store::update(&mut tx, ws, by, number, patch).await {
+    match store::update(&mut tx, ws, by, number, patch, &AllowAll).await {
         Ok(w) => {
             tx.commit().await.unwrap();
             Ok(w)
@@ -255,7 +266,7 @@ fn spawn_update(
 ) -> tokio::task::JoinHandle<Result<Written, StoreError>> {
     tokio::spawn(async move {
         let mut tx = pool.begin().await.unwrap();
-        match store::update(&mut tx, ws, by, number, patch).await {
+        match store::update(&mut tx, ws, by, number, patch, &AllowAll).await {
             Ok(w) => {
                 tx.commit().await.unwrap();
                 Ok(w)
@@ -276,7 +287,7 @@ fn spawn_create(
 ) -> tokio::task::JoinHandle<Result<Written, StoreError>> {
     tokio::spawn(async move {
         let mut tx = pool.begin().await.unwrap();
-        match store::create(&mut tx, ws, by, new).await {
+        match store::create(&mut tx, ws, by, new, &AllowAll).await {
             Ok(w) => {
                 tx.commit().await.unwrap();
                 Ok(w)
@@ -427,9 +438,9 @@ async fn cycles_are_refused() {
         parent = Some(w.number);
         chain.push(w);
     }
-    let top = chain[0];
-    let child = chain[1];
-    let level8 = chain[7];
+    let top = chain[0].clone();
+    let child = chain[1].clone();
+    let level8 = chain[7].clone();
 
     let before = events(&db, ws, top.id).await.len();
     for (target, who) in [
@@ -555,9 +566,9 @@ async fn depth_counts_the_moved_subtree() {
         parent = Some(w.number);
         chain.push(w);
     }
-    let l5 = chain[4];
-    let l6 = chain[5];
-    let l7 = chain[6];
+    let l5 = chain[4].clone();
+    let l6 = chain[5].clone();
+    let l7 = chain[6].clone();
 
     // Creating at level 8 passes; level 9 is refused, and the refused create wastes no number.
     let l8 = create_in(
@@ -651,6 +662,7 @@ async fn limits_hold_with_two_writers() {
                     parent: Some(parent.number),
                     ..new_issue(&format!("Child {i}"))
                 },
+                &AllowAll,
             )
             .await
             .unwrap();
@@ -706,7 +718,7 @@ async fn limits_hold_with_two_writers() {
         p = Some(w.number);
         chain.push(w);
     }
-    let t6 = chain[5];
+    let t6 = chain[5].clone();
     let s = create_in(&db, ws, by, new_issue("S")).await;
     let s1 = create_in(
         &db,
@@ -775,7 +787,7 @@ async fn bad_parents_have_one_answer() {
     for i in 1..=3 {
         other_issues.push(create_in(&db, other, by, new_issue(&format!("O{i}"))).await);
     }
-    let other_only = other_issues[2];
+    let other_only = other_issues[2].clone();
 
     let mut answers = Vec::new();
     for (label, parent_number) in [

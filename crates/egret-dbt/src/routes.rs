@@ -98,6 +98,8 @@ pub struct DbtState {
     pub public_url: String,
     /// The public webhook: kill switch and rate limiter.
     pub hooks: crate::webhook::Hooks,
+    /// Slice A10 planning: its database handle and per-person write rate limiters.
+    pub planning: crate::planning::Planning,
 }
 
 impl FromRef<DbtState> for SessionService {

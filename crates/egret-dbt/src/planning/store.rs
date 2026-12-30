@@ -65,11 +65,29 @@ pub struct IssuePatch {
 }
 
 /// The issue a write created or changed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Written {
     pub id: Uuid,
     pub number: i32,
+    /// The field names an update changed; empty for a create.
+    pub changed: Vec<&'static str>,
 }
+
+/// Whether a person may be added as an assignee: the handler passes a gate into [`create`]
+/// and [`update`], and only the assignees that write *adds* are checked, under the
+/// transaction's locks. Someone already assigned who lost that right stays and does not
+/// block other additions.
+#[async_trait::async_trait]
+pub trait PersonGate: Send + Sync {
+    async fn may_assign(&self, user: Uuid) -> Result<bool, StoreError>;
+}
+
+/// Assignees of one issue.
+pub const MAX_ASSIGNEES: usize = 10;
+/// Labels of one issue.
+pub const MAX_LABELS_PER_ISSUE: usize = 20;
+/// Live issues of one workspace.
+pub const MAX_ISSUES: i64 = 20_000;
 
 /// A live issue row, as the store reads it after the locks.
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -293,10 +311,38 @@ pub async fn create(
     ws: Uuid,
     by: Uuid,
     new: NewIssue,
+    gate: &dyn PersonGate,
 ) -> Result<Written, StoreError> {
     let title = rules::clean_title(&new.title)?;
     rules::check_description(&new.description)?;
+    let assignees = distinct(&new.assignees);
+    let labels = distinct(&new.labels);
+    if assignees.len() > MAX_ASSIGNEES {
+        return Err(PlanError::TooMany {
+            field: "assignees",
+            max: MAX_ASSIGNEES as u32,
+        }
+        .into());
+    }
+    if labels.len() > MAX_LABELS_PER_ISSUE {
+        return Err(PlanError::TooMany {
+            field: "labels",
+            max: MAX_LABELS_PER_ISSUE as u32,
+        }
+        .into());
+    }
     let lock = tree::lock_tree(&mut *tx, ws).await?;
+
+    let total: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM dbt.plan_issues \
+         WHERE workspace_id = $1 AND deleted_at IS NULL",
+    )
+    .bind(ws)
+    .fetch_one(&mut *tx)
+    .await?;
+    if total >= MAX_ISSUES {
+        return Err(PlanError::LimitReached.into());
+    }
 
     let parent_id = match new.parent {
         None => None,
@@ -311,7 +357,12 @@ pub async fn create(
     if let Some(mid) = new.milestone {
         ensure_milestone(&mut *tx, ws, mid).await?;
     }
-    validate_labels(&mut *tx, ws, &new.labels).await?;
+    validate_labels(&mut *tx, ws, &labels).await?;
+    for uid in &assignees {
+        if !gate.may_assign(*uid).await? {
+            return Err(PlanError::PersonNotAllowed.into());
+        }
+    }
 
     let (status, close_reason, closed_at, closed_by) = if new.status == DbtPlanningStatus::Done {
         (
@@ -353,7 +404,7 @@ pub async fn create(
     .fetch_one(&mut *tx)
     .await?;
 
-    for uid in distinct(&new.assignees) {
+    for uid in &assignees {
         sqlx::query(
             "INSERT INTO dbt.plan_assignees (issue_id, user_id, workspace_id) \
              VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
@@ -364,7 +415,7 @@ pub async fn create(
         .execute(&mut *tx)
         .await?;
     }
-    for lid in distinct(&new.labels) {
+    for lid in &labels {
         sqlx::query(
             "INSERT INTO dbt.plan_issue_labels (issue_id, label_id, workspace_id) \
              VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
@@ -386,7 +437,11 @@ pub async fn create(
         )
         .await?;
     }
-    Ok(Written { id, number })
+    Ok(Written {
+        id,
+        number,
+        changed: Vec::new(),
+    })
 }
 
 /// Changes a live issue under the tree lock: text (with `text_version`), status and reason,
@@ -397,7 +452,26 @@ pub async fn update(
     by: Uuid,
     number: i32,
     patch: IssuePatch,
+    gate: &dyn PersonGate,
 ) -> Result<Written, StoreError> {
+    if let Some(want) = &patch.assignees {
+        if distinct(want).len() > MAX_ASSIGNEES {
+            return Err(PlanError::TooMany {
+                field: "assignees",
+                max: MAX_ASSIGNEES as u32,
+            }
+            .into());
+        }
+    }
+    if let Some(want) = &patch.labels {
+        if distinct(want).len() > MAX_LABELS_PER_ISSUE {
+            return Err(PlanError::TooMany {
+                field: "labels",
+                max: MAX_LABELS_PER_ISSUE as u32,
+            }
+            .into());
+        }
+    }
     let lock = tree::lock_tree(&mut *tx, ws).await?;
     let Some(id) = issue_by_number(&mut *tx, ws, number).await? else {
         return Err(StoreError::NotFound);
@@ -546,6 +620,11 @@ pub async fn update(
         let added: Vec<Uuid> = want.iter().copied().filter(|u| !have.contains(u)).collect();
         let removed: Vec<Uuid> = have.iter().copied().filter(|u| !want.contains(u)).collect();
         if !added.is_empty() || !removed.is_empty() {
+            for uid in &added {
+                if !gate.may_assign(*uid).await? {
+                    return Err(PlanError::PersonNotAllowed.into());
+                }
+            }
             assignee_changes = Some((added, removed));
         }
     }
@@ -601,6 +680,8 @@ pub async fn update(
         .await?;
     }
 
+    let assignees_changed = assignee_changes.is_some();
+    let labels_changed = label_changes.is_some();
     if let Some((added, removed)) = assignee_changes {
         for uid in removed {
             sqlx::query(
@@ -775,9 +856,40 @@ pub async fn update(
         }
     }
 
+    let mut changed: Vec<&'static str> = Vec::new();
+    if title_changed {
+        changed.push("title");
+    }
+    if description_changed {
+        changed.push("description");
+    }
+    if type_change.is_some() {
+        changed.push("type");
+    }
+    match change {
+        rules::StateChange::None => {}
+        rules::StateChange::Move => changed.push("status"),
+        rules::StateChange::Close(_) => changed.extend(["status", "close_reason"]),
+        rules::StateChange::Reopen => changed.extend(["status", "close_reason"]),
+        rules::StateChange::Reason(_) => changed.push("close_reason"),
+    }
+    if milestone_change.is_some() {
+        changed.push("milestone");
+    }
+    if parent_change.is_some() {
+        changed.push("parent");
+    }
+    if assignees_changed {
+        changed.push("assignees");
+    }
+    if labels_changed {
+        changed.push("labels");
+    }
+
     Ok(Written {
         id: cur.id,
         number: cur.number,
+        changed,
     })
 }
 

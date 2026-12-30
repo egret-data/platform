@@ -632,6 +632,7 @@ fn mount(
         githosts: Arc::new(FakeGitHosts),
         public_url: "https://egret.example.test".into(),
         hooks: egret_dbt::Hooks::new(true),
+        planning: egret_dbt::planning::Planning::new(db.clone()),
     };
     let router = router_of(&st);
     (router, manager, st)

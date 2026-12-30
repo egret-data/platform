@@ -1,6 +1,4 @@
 //! Issue routes of the planning API (spec 9.1 operations 2 to 5): create, get, update, delete.
-//! T1b stubs: permissions are checked before the path or the body is read, then 501 until T2a
-//! lands the handlers.
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
@@ -8,15 +6,21 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use egret_core::http::ErrorBody;
-use egret_core::WorkspacePath;
+use egret_core::{WorkspaceContext, WorkspacePath};
 use egret_dbt_api::*;
 use egret_workspace::context::WsContext;
+use uuid::Uuid;
 
-use crate::error::DbtResult;
+use crate::error::{DbtApiError, DbtResult};
+use crate::planning::errors::{PlanError, StoreError};
+use crate::planning::people;
+use crate::planning::read::{self, Reader};
+use crate::planning::store::{self, IssuePatch, NewIssue};
 use crate::planning::{need_read, need_write};
 use crate::routes::DbtState;
+use crate::DBT_MANAGE;
 
-use super::{body, not_yet, number};
+use super::{body, number};
 
 pub(crate) fn router() -> Router<DbtState> {
     Router::new()
@@ -25,6 +29,36 @@ pub(crate) fn router() -> Router<DbtState> {
             "/ws/{workspace}/dbt/plan/issues/{n}",
             get(get_issue).patch(update_issue).delete(delete_issue),
         )
+}
+
+fn internal(e: sqlx::Error) -> DbtApiError {
+    StoreError::Db(e).into()
+}
+
+fn audit(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    action: &str,
+    issue: Uuid,
+    detail: serde_json::Value,
+) {
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        action,
+        "dbt_plan_issue",
+        Some(issue.to_string()),
+        detail,
+    ));
+}
+
+/// Counts this write against the person's 60 issue writes a minute.
+fn charge_write(st: &DbtState, ws: Uuid, user: Uuid) -> DbtResult<()> {
+    if st.planning.issue_writes.admit(ws, user) {
+        Ok(())
+    } else {
+        Err(egret_core::Error::TooManyRequests.into())
+    }
 }
 
 #[utoipa::path(
@@ -52,8 +86,34 @@ pub(crate) async fn create_issue(
     raw_body: Result<Json<DbtPlanningCreateIssue>, JsonRejection>,
 ) -> DbtResult<(StatusCode, Json<DbtPlanningIssueDetail>)> {
     need_write(&st, &ctx).await?;
-    let _req = body(raw_body)?;
-    not_yet()
+    let req = body(raw_body)?;
+    let ws = ctx.workspace_id.0;
+    let by = ctx.principal.user_id.0;
+    charge_write(&st, ws, by)?;
+    let new = NewIssue {
+        title: req.title,
+        description: req.description.unwrap_or_default(),
+        r#type: req.r#type,
+        status: req.status.unwrap_or(DbtPlanningStatus::Todo),
+        parent: req.parent,
+        milestone: req.milestone,
+        assignees: req.assignees.unwrap_or_default(),
+        labels: req.labels.unwrap_or_default(),
+    };
+    let gate = people::PdpGate { st: &st, ws };
+    let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
+    let written = store::create(&mut tx, ws, by, new, &gate).await?;
+    tx.commit().await.map_err(internal)?;
+    audit(
+        &st,
+        &ctx,
+        "dbt_plan_issue:create",
+        written.id,
+        serde_json::json!({ "number": written.number }),
+    );
+    let reader = Reader::for_ctx(&st, &ctx).await?;
+    let detail = read::load_detail_by_id(&st.planning.db, ws, written.id, &reader).await?;
+    Ok((StatusCode::CREATED, Json(detail)))
 }
 
 #[utoipa::path(
@@ -81,8 +141,11 @@ pub(crate) async fn get_issue(
     Path((_ws, n)): Path<(String, String)>,
 ) -> DbtResult<Json<DbtPlanningIssueDetail>> {
     need_read(&st, &ctx).await?;
-    let _n = number(&n, "issue number")?;
-    not_yet()
+    let n = number(&n, "issue number")?;
+    let reader = Reader::for_ctx(&st, &ctx).await?;
+    let detail =
+        read::load_detail_by_number(&st.planning.db, ctx.workspace_id.0, n, &reader).await?;
+    Ok(Json(detail))
 }
 
 #[utoipa::path(
@@ -115,9 +178,39 @@ pub(crate) async fn update_issue(
     raw_body: Result<Json<DbtPlanningUpdateIssue>, JsonRejection>,
 ) -> DbtResult<Json<DbtPlanningIssueDetail>> {
     need_write(&st, &ctx).await?;
-    let _n = number(&n, "issue number")?;
-    let _req = body(raw_body)?;
-    not_yet()
+    let n = number(&n, "issue number")?;
+    let req = body(raw_body)?;
+    let ws = ctx.workspace_id.0;
+    let by = ctx.principal.user_id.0;
+    charge_write(&st, ws, by)?;
+    let patch = IssuePatch {
+        title: req.title,
+        description: req.description,
+        text_version: req.text_version,
+        r#type: req.r#type,
+        status: req.status,
+        close_reason: req.close_reason,
+        parent: req.parent,
+        milestone: req.milestone,
+        assignees: req.assignees,
+        labels: req.labels,
+    };
+    let gate = people::PdpGate { st: &st, ws };
+    let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
+    let written = store::update(&mut tx, ws, by, n, patch, &gate).await?;
+    tx.commit().await.map_err(internal)?;
+    if !written.changed.is_empty() {
+        audit(
+            &st,
+            &ctx,
+            "dbt_plan_issue:update",
+            written.id,
+            serde_json::json!({ "number": written.number, "fields": written.changed }),
+        );
+    }
+    let reader = Reader::for_ctx(&st, &ctx).await?;
+    let detail = read::load_detail_by_id(&st.planning.db, ws, written.id, &reader).await?;
+    Ok(Json(detail))
 }
 
 #[utoipa::path(
@@ -145,6 +238,37 @@ pub(crate) async fn delete_issue(
     Path((_ws, n)): Path<(String, String)>,
 ) -> DbtResult<StatusCode> {
     need_write(&st, &ctx).await?;
-    let _n = number(&n, "issue number")?;
-    not_yet()
+    let n = number(&n, "issue number")?;
+    let ws = ctx.workspace_id.0;
+    let by = ctx.principal.user_id.0;
+    charge_write(&st, ws, by)?;
+    let row: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        "SELECT id, created_by FROM dbt.plan_issues \
+         WHERE workspace_id = $1 AND number = $2 AND deleted_at IS NULL",
+    )
+    .bind(ws)
+    .bind(n)
+    .fetch_optional(&st.planning.db.pool)
+    .await
+    .map_err(internal)?;
+    let Some((id, created_by)) = row else {
+        return Err(StoreError::NotFound.into());
+    };
+    let manages = egret_core::authz::require(&*st.pdp, &ctx, DBT_MANAGE)
+        .await
+        .is_ok();
+    if created_by != Some(by) && !manages {
+        return Err(PlanError::NotAuthor.into());
+    }
+    let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
+    store::delete(&mut tx, ws, by, n).await?;
+    tx.commit().await.map_err(internal)?;
+    audit(
+        &st,
+        &ctx,
+        "dbt_plan_issue:delete",
+        id,
+        serde_json::json!({ "number": n }),
+    );
+    Ok(StatusCode::NO_CONTENT)
 }
