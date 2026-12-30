@@ -272,7 +272,8 @@ async fn snapshot(pool: &PgPool) -> Snapshot {
         projects: json_rows(pool, "SELECT to_jsonb(t) FROM dbt.projects t ORDER BY t.id").await,
         change_requests: json_rows(
             pool,
-            "SELECT to_jsonb(t) - 'plan_merge_pending' FROM dbt.change_requests t ORDER BY t.id",
+            "SELECT to_jsonb(t) - 'plan_merge_pending' - 'merge_claimed_at' \
+               FROM dbt.change_requests t ORDER BY t.id",
         )
         .await,
     }
@@ -348,6 +349,19 @@ async fn applies_on_an_empty_database() {
         mark.as_deref(),
         Some("plan_merge_pending"),
         "dbt.change_requests.plan_merge_pending is missing"
+    );
+    let claimed_at: Option<String> = sqlx::query_scalar(
+        "SELECT column_name FROM information_schema.columns \
+         WHERE table_schema = 'dbt' AND table_name = 'change_requests' \
+           AND column_name = 'merge_claimed_at'",
+    )
+    .fetch_optional(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        claimed_at.as_deref(),
+        Some("merge_claimed_at"),
+        "dbt.change_requests.merge_claimed_at is missing"
     );
 }
 
@@ -440,6 +454,13 @@ async fn change_requests_get_the_mark() {
     .await
     .unwrap();
     assert_eq!(nullable, "NO", "plan_merge_pending must be NOT NULL");
+    let claimed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM dbt.change_requests WHERE merge_claimed_at IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(claimed, 0, "old rows must carry no merge claim time");
 
     let fresh_id = seed_cr(&pool, project, 4, "open").await;
     let is_false: bool =

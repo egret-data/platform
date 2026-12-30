@@ -60,26 +60,29 @@ fn same_remote(a: &str, b: &str) -> bool {
     }
 }
 
-/// Where a repository actually is: host (case-insensitive), a non-default port, and the path
-/// without a trailing slash or `.git` suffix. A different spelling of the same repository
-/// compares equal; another repository does not.
+/// A repository host: case-insensitive and without a trailing dot (a fully qualified spelling
+/// of the same host).
+fn normalise_host(raw: &str) -> String {
+    let host = raw.trim_matches(['[', ']']).to_ascii_lowercase();
+    host.strip_suffix('.').unwrap_or(&host).to_string()
+}
+
+/// Where a repository actually is: host (case-insensitive, no trailing dot), a non-default
+/// port, and the path without a trailing slash or `.git` suffix. A different spelling of the
+/// same repository compares equal; another repository does not.
 fn repository_identity(raw: &str) -> Option<(String, Option<u16>, String)> {
     let trimmed = raw.trim().trim_end_matches('/');
     let (host, port, path) = if trimmed.starts_with("https://") || trimmed.starts_with("ssh://") {
         let ssh = trimmed.starts_with("ssh://");
         let u = url::Url::parse(trimmed).ok()?;
-        let host = u.host_str()?.trim_matches(['[', ']']).to_ascii_lowercase();
+        let host = normalise_host(u.host_str()?);
         let default_port = if ssh { 22 } else { 443 };
         let port = u.port().filter(|p| *p != default_port);
         let path = u.path().trim_matches('/').to_string();
         (host, port, path)
     } else {
         let (left, path) = trimmed.split_once(':')?;
-        let host = left
-            .rsplit('@')
-            .next()?
-            .trim_matches(['[', ']'])
-            .to_ascii_lowercase();
+        let host = normalise_host(left.rsplit('@').next()?);
         (host, None, path.trim_matches('/').to_string())
     };
     let path = path.trim_end_matches('/');
@@ -95,9 +98,19 @@ fn repository_identity(raw: &str) -> Option<(String, Option<u16>, String)> {
     Some((host, port, path))
 }
 
-fn same_repository(a: &str, b: &str) -> bool {
+/// GitHub owner and repository names are case-insensitive, so for a GitHub host the path
+/// compares ignoring case; other hosts compare the path exactly.
+fn same_repository(a: &str, b: &str, github: bool) -> bool {
     match (repository_identity(a), repository_identity(b)) {
-        (Some(x), Some(y)) => x == y,
+        (Some(x), Some(y)) => {
+            x.0 == y.0
+                && x.1 == y.1
+                && if github {
+                    x.2.eq_ignore_ascii_case(&y.2)
+                } else {
+                    x.2 == y.2
+                }
+        }
         _ => false,
     }
 }
@@ -471,8 +484,12 @@ pub async fn update(
         Some(m) if target_changed => m.plan_grant_revocation(&cur).await?,
         _ => Vec::new(),
     };
-    let repo_to_other =
-        next.repo_url != cur.repo_url && !same_repository(&cur.repo_url, &next.repo_url);
+    let repo_to_other = if next.repo_url != cur.repo_url {
+        let github = st.changes.git_host(ws, id).await?.is_some();
+        !same_repository(&cur.repo_url, &next.repo_url, github)
+    } else {
+        false
+    };
     let mut tx = st
         .projects
         .db()

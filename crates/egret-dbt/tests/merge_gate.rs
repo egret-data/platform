@@ -486,7 +486,9 @@ async fn a_second_merge_while_one_runs_is_merge_in_progress() {
     let au = c.fx.member("ws_editor").await;
     let (n, head) = c.ready(&au, "feat-a").await;
     sqlx::query(
-        "UPDATE dbt.change_requests SET merge_state = 'merging', merge_attempt_id = gen_random_uuid() \
+        "UPDATE dbt.change_requests \
+         SET merge_state = 'merging', merge_attempt_id = gen_random_uuid(), \
+             merge_claimed_at = now(), updated_at = now() - interval '1 hour' \
          WHERE project_id = $1 AND number = $2",
     )
     .bind(Uuid::parse_str(&c.pid).unwrap())

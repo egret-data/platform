@@ -326,7 +326,14 @@ async fn cursor_micros_outside_years_1970_to_9999_are_invalid() {
 
 #[tokio::test]
 async fn a_search_that_runs_too_long_is_a_plain_retryable_error() {
-    let fx = setup().await;
+    // This test locks `dbt.plan_issues` for over five seconds; under plain `cargo test` every
+    // other planning_list test shares the binary's database and would wait on that lock, so it
+    // gets a database of its own.
+    let Some(private) = egret_test_db::fresh().await else {
+        return;
+    };
+    let fx = Fixture::new_on(private.url()).await;
+    fx.set_feature(true).await;
     let writer = fx.member("dbt_plan_writer").await;
     let (s, b) = create(&fx, &writer, json!({"title": "Word slow"})).await;
     assert_eq!(s, StatusCode::CREATED, "{b}");

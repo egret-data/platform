@@ -758,6 +758,182 @@ fn method_str(m: DbtMergeMethod) -> &'static str {
     }
 }
 
+/// Everything that happens after the merge attempt is claimed. It runs in its own task so
+/// that a client that disconnects does not leave the claim behind: the work finishes, ends
+/// the claim and records the result. `merged_by` is passed only to the write of the merge
+/// this task itself succeeds in; the webhook path never guesses from the claim.
+#[allow(clippy::too_many_arguments)]
+async fn merge_attempt(
+    st: DbtState,
+    ctx: egret_core::WorkspaceContext,
+    ws: Uuid,
+    project: Uuid,
+    n: i32,
+    me: Uuid,
+    cr_id: Uuid,
+    head_sha: String,
+    title: String,
+    message: String,
+    attempt: Uuid,
+    method: DbtMergeMethod,
+    method_name: &'static str,
+    override_reason: Option<String>,
+    gate: DbtMergeGate,
+    host: std::sync::Arc<dyn crate::githost::GitHost>,
+    repo: String,
+) -> DbtResult<DbtMergeResult> {
+    // The host is the truth about the pull request: a webhook may be late, and a merge asked
+    // for twice must not merge, record or audit twice. Read it before asking to merge.
+    match host.get_pr(&repo, n).await {
+        Ok(pr) => {
+            if pr.merged || pr.state != crate::githost::PrState::Open {
+                st.changes.release_merge(cr_id, attempt, "failed").await?;
+                if let Err(e) = st
+                    .apply_pr_settled(
+                        ws,
+                        project,
+                        &pr,
+                        None,
+                        None,
+                        crate::planning::links::Heard::Other,
+                        None,
+                    )
+                    .await
+                {
+                    tracing::warn!(cr = n, error = %e, "closed on the host; change request not updated");
+                }
+                return Err(ApiError::Domain(DbtHttpError::ChangeRequestNotOpen));
+            }
+            if pr.head_sha != head_sha {
+                st.changes.release_merge(cr_id, attempt, "failed").await?;
+                let _ = st
+                    .apply_pr_settled(
+                        ws,
+                        project,
+                        &pr,
+                        None,
+                        None,
+                        crate::planning::links::Heard::Other,
+                        None,
+                    )
+                    .await;
+                return Err(ApiError::Domain(DbtHttpError::MergeHeadChanged));
+            }
+        }
+        Err(e) => {
+            st.changes.release_merge(cr_id, attempt, "failed").await?;
+            return Err(crate::cr_api::host_error(e));
+        }
+    }
+    let outcome = host
+        .merge_pr(&repo, n, &head_sha, method_name, &title, &message)
+        .await;
+    use crate::githost::MergeOutcome as M;
+    let merged_sha = match outcome {
+        Ok(M::Merged { sha }) => sha,
+        Ok(M::HeadChanged) => {
+            st.changes.release_merge(cr_id, attempt, "failed").await?;
+            if let Ok(pr) = host.get_pr(&repo, n).await {
+                let _ = st
+                    .apply_pr_settled(
+                        ws,
+                        project,
+                        &pr,
+                        None,
+                        None,
+                        crate::planning::links::Heard::Other,
+                        None,
+                    )
+                    .await;
+            }
+            return Err(ApiError::Domain(DbtHttpError::MergeHeadChanged));
+        }
+        Ok(M::NotMergeable(why)) => {
+            tracing::info!(cr = n, %why, "host cannot merge");
+            st.changes.release_merge(cr_id, attempt, "failed").await?;
+            return Err(ApiError::Domain(DbtHttpError::MergeConflict));
+        }
+        Ok(M::BlockedByHost(why)) => {
+            st.changes.release_merge(cr_id, attempt, "failed").await?;
+            // Shown by the gate (`host_protection`) until the head changes.
+            st.changes
+                .put_host_block(cr_id, Some(&why), &head_sha)
+                .await?;
+            return Err(ApiError::Domain(DbtHttpError::MergeBlockedByHost));
+        }
+        Ok(M::MethodNotAllowed) => {
+            st.changes.release_merge(cr_id, attempt, "failed").await?;
+            return Err(ApiError::Domain(DbtHttpError::MergeMethodNotAllowed));
+        }
+        Err(e) => {
+            // No answer: the merge may have happened. Read the pull request before deciding.
+            st.changes.release_merge(cr_id, attempt, "unknown").await?;
+            match host.get_pr(&repo, n).await {
+                Ok(pr) if pr.merged => pr.merged_sha.clone().unwrap_or_default(),
+                _ => return Err(crate::cr_api::host_error(e)),
+            }
+        }
+    };
+    // The host's merged state goes through the same path as the webhook, so the change request,
+    // its timeline and the clean-up after a merge are the ones P4.2 has.
+    if let Ok(pr) = host.get_pr(&repo, n).await {
+        if let Err(e) = st
+            .apply_pr_settled(
+                ws,
+                project,
+                &pr,
+                None,
+                Some(me),
+                crate::planning::links::Heard::Other,
+                Some(me),
+            )
+            .await
+        {
+            tracing::warn!(cr = n, error = %e, "merged on the host; change request not updated");
+        }
+    }
+    // When the webhook's write got there first, the issues were closed without a name; this
+    // merge succeeded, so its person is the one who closed them.
+    if let Err(e) =
+        crate::planning::store::name_merger(&st.planning.db.pool, ws, project, n, me).await
+    {
+        tracing::warn!(cr = n, error = ?e, "merged on the host; merger not named on closed issues");
+    }
+    let gate_json = serde_json::to_value(&gate).unwrap_or_default();
+    st.changes
+        .finish_merge(
+            cr_id,
+            me,
+            method_name,
+            override_reason.as_deref(),
+            &serde_json::json!({
+                "gate": gate_json, "method": method_name, "sha": merged_sha,
+                "overridden": override_reason.is_some(),
+                "override_reason": override_reason,
+            }),
+        )
+        .await?;
+    audit(
+        &st,
+        &ctx,
+        if override_reason.is_some() {
+            "dbt_cr:merge_override"
+        } else {
+            "dbt_cr:merge"
+        },
+        "dbt_change_request",
+        cr_id,
+        serde_json::json!({"number": n, "head_sha": head_sha, "merged_sha": merged_sha,
+                            "method": method_name, "override_reason": override_reason,
+                            "gate": gate_json}),
+    );
+    Ok(DbtMergeResult {
+        merged_sha,
+        method,
+        overridden: override_reason.is_some(),
+    })
+}
+
 /// `Ok(Err(gate))` is the 409 `gate_not_satisfied` with the gate in the body.
 async fn merge_inner(
     st: &DbtState,
@@ -847,155 +1023,45 @@ async fn merge_inner(
             DbtHttpError::MergeInProgress
         }));
     }
-    // The host is the truth about the pull request: a webhook may be late, and a merge asked
-    // for twice must not merge, record or audit twice. Read it before asking to merge.
-    match host.get_pr(&repo, n).await {
-        Ok(pr) => {
-            if pr.merged || pr.state != crate::githost::PrState::Open {
-                st.changes.release_merge(cr.id, attempt, "failed").await?;
-                if let Err(e) = st
-                    .apply_pr_settled(
-                        ws,
-                        id,
-                        &pr,
-                        None,
-                        None,
-                        crate::planning::links::Heard::Other,
-                        None,
-                    )
-                    .await
-                {
-                    tracing::warn!(cr = n, error = %e, "closed on the host; change request not updated");
-                }
-                return Err(ApiError::Domain(DbtHttpError::ChangeRequestNotOpen));
-            }
-            if pr.head_sha != cr.head_sha {
-                st.changes.release_merge(cr.id, attempt, "failed").await?;
-                let _ = st
-                    .apply_pr_settled(
-                        ws,
-                        id,
-                        &pr,
-                        None,
-                        None,
-                        crate::planning::links::Heard::Other,
-                        None,
-                    )
-                    .await;
-                return Err(ApiError::Domain(DbtHttpError::MergeHeadChanged));
-            }
-        }
-        Err(e) => {
-            st.changes.release_merge(cr.id, attempt, "failed").await?;
-            return Err(crate::cr_api::host_error(e));
-        }
-    }
     let title = body
         .commit_title
         .clone()
         .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| format!("{} (#{n})", cr.title));
     let message = body.commit_message.clone().unwrap_or_default();
-    let outcome = host
-        .merge_pr(&repo, n, &cr.head_sha, method_str(method), &title, &message)
-        .await;
-    use crate::githost::MergeOutcome as M;
-    let merged_sha = match outcome {
-        Ok(M::Merged { sha }) => sha,
-        Ok(M::HeadChanged) => {
-            st.changes.release_merge(cr.id, attempt, "failed").await?;
-            if let Ok(pr) = host.get_pr(&repo, n).await {
-                let _ = st
-                    .apply_pr_settled(
-                        ws,
-                        id,
-                        &pr,
-                        None,
-                        None,
-                        crate::planning::links::Heard::Other,
-                        None,
-                    )
-                    .await;
-            }
-            return Err(ApiError::Domain(DbtHttpError::MergeHeadChanged));
-        }
-        Ok(M::NotMergeable(why)) => {
-            tracing::info!(cr = n, %why, "host cannot merge");
-            st.changes.release_merge(cr.id, attempt, "failed").await?;
-            return Err(ApiError::Domain(DbtHttpError::MergeConflict));
-        }
-        Ok(M::BlockedByHost(why)) => {
-            st.changes.release_merge(cr.id, attempt, "failed").await?;
-            // Shown by the gate (`host_protection`) until the head changes.
-            st.changes
-                .put_host_block(cr.id, Some(&why), &cr.head_sha)
-                .await?;
-            return Err(ApiError::Domain(DbtHttpError::MergeBlockedByHost));
-        }
-        Ok(M::MethodNotAllowed) => {
-            st.changes.release_merge(cr.id, attempt, "failed").await?;
-            return Err(ApiError::Domain(DbtHttpError::MergeMethodNotAllowed));
-        }
-        Err(e) => {
-            // No answer: the merge may have happened. Read the pull request before deciding.
-            st.changes.release_merge(cr.id, attempt, "unknown").await?;
-            match host.get_pr(&repo, n).await {
-                Ok(pr) if pr.merged => pr.merged_sha.clone().unwrap_or_default(),
-                _ => return Err(crate::cr_api::host_error(e)),
-            }
-        }
-    };
-    // The host's merged state goes through the same path as the webhook, so the change request,
-    // its timeline and the clean-up after a merge are the ones P4.2 has.
-    if let Ok(pr) = host.get_pr(&repo, n).await {
-        if let Err(e) = st
-            .apply_pr_settled(
+    let method_name = method_str(method);
+    let job = {
+        let st = st.clone();
+        let ctx = ctx.clone();
+        let cr_id = cr.id;
+        let head_sha = cr.head_sha.clone();
+        tokio::spawn(async move {
+            merge_attempt(
+                st,
+                ctx,
                 ws,
                 id,
-                &pr,
-                None,
-                Some(me),
-                crate::planning::links::Heard::Other,
-                Some(me),
+                n,
+                me,
+                cr_id,
+                head_sha,
+                title,
+                message,
+                attempt,
+                method,
+                method_name,
+                override_reason,
+                gate,
+                host,
+                repo,
             )
             .await
-        {
-            tracing::warn!(cr = n, error = %e, "merged on the host; change request not updated");
-        }
+        })
+    };
+    match job.await {
+        Ok(result) => result.map(Ok),
+        Err(e) => Err(Error::Internal(e.into()).into()),
     }
-    let gate_json = serde_json::to_value(&gate).unwrap_or_default();
-    st.changes
-        .finish_merge(
-            cr.id,
-            me,
-            method_str(method),
-            override_reason.as_deref(),
-            &serde_json::json!({
-                "gate": gate_json, "method": method_str(method), "sha": merged_sha,
-                "overridden": override_reason.is_some(),
-                "override_reason": override_reason,
-            }),
-        )
-        .await?;
-    audit(
-        st,
-        ctx,
-        if override_reason.is_some() {
-            "dbt_cr:merge_override"
-        } else {
-            "dbt_cr:merge"
-        },
-        "dbt_change_request",
-        cr.id,
-        serde_json::json!({"number": n, "head_sha": cr.head_sha, "merged_sha": merged_sha,
-                            "method": method_str(method), "override_reason": override_reason,
-                            "gate": gate_json}),
-    );
-    Ok(Ok(DbtMergeResult {
-        merged_sha,
-        method,
-        overridden: override_reason.is_some(),
-    }))
 }
 
 #[utoipa::path(

@@ -17,7 +17,6 @@ use crate::{DBT_PLAN_READ, DBT_READ};
 
 const PEOPLE_LIMIT: usize = 10;
 const SCAN_BATCH: i64 = 100;
-const SCAN_MAX: i64 = 1_000;
 
 /// The name shown for a person whose own name is blank or looks like an email.
 pub const UNNAMED_USER: &str = "Unnamed user";
@@ -96,7 +95,8 @@ struct Candidate {
 /// whom the PDP lets read plans (`dbt:read` and `dbt:plan:read`, the same rule as
 /// [`can_read_plans`]). At most 10, ordered by name and id. The match is on the display name
 /// only (a blank or email-like name shows as [`UNNAMED_USER`]); the email column is never
-/// searched. Equal display names get a hint.
+/// searched. Equal display names get a hint. Keeps scanning every matching candidate so a
+/// person behind many ineligible matches is never silently dropped.
 pub async fn search_people(
     st: &DbtState,
     ws: Uuid,
@@ -107,7 +107,7 @@ pub async fn search_people(
     let resource = Resource::Workspace(WorkspaceId(ws));
     let mut found: Vec<Candidate> = Vec::new();
     let mut offset = 0i64;
-    while found.len() < PEOPLE_LIMIT && offset < SCAN_MAX {
+    while found.len() < PEOPLE_LIMIT {
         // Active non-service members: a live allow grant in this workspace (direct or via a
         // group), or a platform_admin grant. Permissions themselves are decided by the PDP.
         let batch: Vec<Candidate> = sqlx::query_as(concat!(

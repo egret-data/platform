@@ -498,6 +498,49 @@ async fn people_offered_follow_the_same_rule_as_people_accepted() {
 }
 
 #[tokio::test]
+async fn a_person_after_a_thousand_matching_candidates_is_still_found() {
+    let fx = setup().await;
+    let caller = fx.member("dbt_plan_writer").await;
+    let tag = Uuid::new_v4().simple().to_string();
+    sqlx::query(
+        "INSERT INTO users (provider, email, name) \
+         SELECT 'local', $1::text || '-' || g::text || '@egret.test', \
+                'Maaa' || lpad(g::text, 4, '0') \
+           FROM generate_series(1, 1000) g",
+    )
+    .bind(&tag)
+    .execute(&fx.db.pool)
+    .await
+    .expect("ineligible candidates");
+    sqlx::query(
+        "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, scope_id) \
+         SELECT 'user', u.id, r.id, 'workspace', $2 FROM users u \
+           JOIN roles r ON r.scope = 'workspace' AND r.name = 'dbt_d_none' \
+          WHERE u.email LIKE $1::text || '-%'",
+    )
+    .bind(&tag)
+    .bind(fx.ws.0)
+    .execute(&fx.db.pool)
+    .await
+    .expect("candidate grants");
+    let target = person_row(
+        &fx,
+        "Maaa9999",
+        &format!("target-{tag}@egret.test"),
+        Some("dbt_plan_reader"),
+    )
+    .await;
+
+    let (status, body) = search_people(&fx, &caller, "Maaa").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        ids_of(&body),
+        vec![target.to_string()],
+        "the person after a thousand ineligible candidates is found: {body}"
+    );
+}
+
+#[tokio::test]
 async fn a_refused_assignee_changes_nothing() {
     let fx = setup().await;
     let writer = fx.member("dbt_plan_writer").await;

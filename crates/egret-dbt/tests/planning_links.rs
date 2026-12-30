@@ -1011,3 +1011,36 @@ async fn changing_repo_url_to_another_repository_removes_old_links_and_branches(
         .iter()
         .any(|(kind, _, _)| kind == "pull_request_unlinked"));
 }
+
+#[tokio::test]
+async fn github_case_and_a_trailing_dot_host_keep_links_and_branches() {
+    let c = ctx().await;
+    let i = c.issue(&c.writer, "one").await;
+    let n = c.open_pr("f", Some("Closes EG-1"), DEFAULT_BRANCH, false);
+    assert_eq!(c.opened("d1", n).await.0, StatusCode::OK);
+    c.add_branch("feat-keep", i).await;
+    let linked = vec![(i, n, "description".to_string())];
+    assert_eq!(c.links().await, linked);
+
+    let upper = format!("https://git.example.test/{}.git", c.repo.to_uppercase());
+    let dotted = format!("https://git.example.test./{}.git", c.repo.to_uppercase());
+    for variant in [upper, dotted] {
+        let (s, b) =
+            c.fx.send_json(
+                "PATCH",
+                &format!("/projects/{}", c.pid),
+                Some(&c.admin),
+                true,
+                &json!({"repo_url": variant}).to_string(),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{variant}: {b}");
+        assert_eq!(b["repo_url"], variant, "{variant}: {b}");
+        assert_eq!(c.links().await, linked, "{variant} keeps links");
+        assert_eq!(
+            c.branch_row("feat-keep").await,
+            Some(i),
+            "{variant} keeps the branch row"
+        );
+    }
+}
