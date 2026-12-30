@@ -127,6 +127,26 @@ fn ranges_typed_values_and_functions_keep_microsofts_results() {
 }
 
 #[test]
+fn an_empty_range_gives_zero_as_microsoft_documents() {
+    // Microsoft's MAXA and MINA pages: "If the arguments contain no values, MAXA/MINA returns 0".
+    let cases = [
+        ("=MINA(Z1:Z5)", "0"),
+        ("=MAXA(Z1:Z5)", "0"),
+        ("=MINA(ZZ1:ZZ100)", "0"),
+        ("=MAXA(ZZ1:ZZ100)", "0"),
+    ];
+    let formulas: Vec<&str> = cases.iter().map(|(f, _)| *f).collect();
+    let m = model(&formulas);
+    for (i, (f, want)) in cases.iter().enumerate() {
+        assert!(
+            !matches!(check(f), Verdict::ArgumentShape { .. }),
+            "{f} is not refused"
+        );
+        assert_eq!(value(&m, 10 + i as u32, 2), num(want), "{f}");
+    }
+}
+
+#[test]
 fn an_edit_into_a_single_cell_form_turns_the_cell_into_the_sentence_and_back() {
     let mut m = model(&["=MAXA(A1:A2)"]);
     assert_eq!(value(&m, 10, 2), num("1"));
