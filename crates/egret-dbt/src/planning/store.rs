@@ -973,7 +973,31 @@ pub async fn delete(
     let Some(id) = issue_by_number(&mut *tx, ws, number).await? else {
         return Err(StoreError::NotFound);
     };
-    lock_issues(&mut *tx, ws, &[id]).await?;
+    // Lock the issue, its parent and its children in ONE statement ordered by number, as
+    // `close()` locks its issues, so the two writers can never wait on each other's rows in
+    // opposite order (40P01). Under the tree lock the parent and child set cannot move.
+    let old_parent: Option<Uuid> = sqlx::query_scalar(
+        "SELECT parent_id FROM dbt.plan_issues \
+         WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL",
+    )
+    .bind(ws)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .flatten();
+    let child_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM dbt.plan_issues \
+         WHERE workspace_id = $1 AND parent_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(ws)
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut to_lock = vec![id];
+    to_lock.extend(old_parent);
+    to_lock.extend(child_ids);
+    lock_issues(&mut *tx, ws, &to_lock).await?;
+    // After waiting for the locks everything is read again in a new statement.
     let Some(cur) = read_issue(&mut *tx, ws, id).await? else {
         return Err(StoreError::NotFound);
     };
