@@ -5871,6 +5871,13 @@ impl egret_dbt::WapSql for FakeSql {
     async fn tables_in(&self, _: &egret_dbt::WapTarget, _: &str) -> Result<Vec<String>, String> {
         Ok(vec![])
     }
+    async fn base_tables_in(
+        &self,
+        t: &egret_dbt::WapTarget,
+        schema: &str,
+    ) -> Result<Vec<String>, String> {
+        self.tables_in(t, schema).await
+    }
     async fn drop_wap_schema(&self, _: &egret_dbt::WapTarget, _: &str) -> Result<(), String> {
         Ok(())
     }

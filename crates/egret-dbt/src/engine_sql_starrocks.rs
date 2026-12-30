@@ -853,6 +853,11 @@ impl WapSql for StarRocksEngineSql {
             .collect())
     }
 
+    /// Adoption is refused on StarRocks, so nothing is renamed from this list.
+    async fn base_tables_in(&self, t: &WapTarget, schema: &str) -> Result<Vec<String>, String> {
+        self.tables_in(t, schema).await
+    }
+
     async fn drop_wap_schema(&self, t: &WapTarget, schema: &str) -> Result<(), String> {
         if !plain(&t.catalog) || !is_wap_schema_name(schema) {
             return Err("refusing to drop a schema egret did not name".into());
