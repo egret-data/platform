@@ -173,7 +173,8 @@ pub use engine_sql::{
 pub use engine_sql_starrocks::{AdaptiveEngineSql, StarRocksEngineSql};
 pub use pool_store::PoolRepo;
 pub use wap_adopt::{
-    adopt as adopt_wap, record_adoption, Retry, WapAdopted, WapError, WapSql, WapTarget,
+    adopt as adopt_wap, record_adoption, save_adoption_marker, AdoptionMarker, Retry, WapAdopted,
+    WapError, WapSql, WapTarget,
 };
 pub use wap_build::{PodWapBuilder, WAP_LIMIT_S};
 pub use wap_gc::{collect as collect_wap_schemas, sweep_red_wap_schemas, GcEnv, GcOutcome};

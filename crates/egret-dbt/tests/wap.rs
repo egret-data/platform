@@ -207,6 +207,26 @@ async fn recording_an_adoption_marks_the_environment_and_keeps_one_ref_row() {
         .await
         .unwrap();
     let pool = c.fx.db.pool.clone();
+    let marker = egret_dbt::AdoptionMarker {
+        schema: "staging__r1".into(),
+        tables: vec!["orders".into()],
+    };
+    egret_dbt::save_adoption_marker(&pool, dep, "c1", env_id, &marker)
+        .await
+        .unwrap();
+    let marked: Value =
+        sqlx::query_scalar("SELECT wap->'adopting' FROM dbt.environments WHERE id = $1")
+            .bind(env_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        marked,
+        json!({"schema": "staging__r1", "tables": ["orders"]})
+    );
+    let refused_marker =
+        egret_dbt::save_adoption_marker(&pool, dep, "another", env_id, &marker).await;
+    assert!(refused_marker.is_err(), "the marker needs the claim");
     let a = egret_dbt::WapAdopted {
         schema: "staging__r1".into(),
         renamed: vec!["orders".into()],
@@ -256,6 +276,16 @@ async fn recording_an_adoption_marks_the_environment_and_keeps_one_ref_row() {
         seeded, three,
         "the views map is seeded with the adoption record"
     );
+    let marker_after: Option<Value> =
+        sqlx::query_scalar("SELECT wap->'adopting' FROM dbt.environments WHERE id = $1")
+            .bind(env_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        marker_after.is_none(),
+        "the marker was not removed: {marker_after:?}"
+    );
     // A worker whose claim is gone writes neither the environment nor the ledger.
     let refused =
         egret_dbt::record_adoption(&pool, dep, "another", env_id, rel_id, &a, &json!({})).await;
@@ -275,6 +305,46 @@ async fn recording_an_adoption_marks_the_environment_and_keeps_one_ref_row() {
     // Adopted: a new deployment no longer asks for the confirmation.
     let (s, d) = c.deploy(&env, &rel, json!({})).await;
     assert_eq!(s, StatusCode::CREATED, "{d}");
+}
+
+#[tokio::test]
+async fn switching_wap_off_and_on_keeps_the_adoption_marker() {
+    let c = setup().await;
+    let env = c.env("staging").await;
+    let rel = c.release('a').await;
+    let env_id: Uuid = env.parse().unwrap();
+    let (s, _) = c.wap(&env, &c.admin, true).await;
+    assert_eq!(s, StatusCode::OK);
+    let (code, d) = c.deploy(&env, &rel, json!({"confirm_adopt": true})).await;
+    assert_eq!(code, StatusCode::CREATED, "{d}");
+    let dep: Uuid = d["id"].as_str().unwrap().parse().unwrap();
+    sqlx::query("UPDATE dbt.deployments SET wap = wap || '{\"claim\":\"c1\"}' WHERE id = $1")
+        .bind(dep)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let marker = egret_dbt::AdoptionMarker {
+        schema: "staging__r1".into(),
+        tables: vec!["orders".into(), "customers".into()],
+    };
+    egret_dbt::save_adoption_marker(&c.fx.db.pool, dep, "c1", env_id, &marker)
+        .await
+        .unwrap();
+    for enabled in [false, true] {
+        let (s, e) = c.wap(&env, &c.admin, enabled).await;
+        assert_eq!(s, StatusCode::OK, "{e}");
+        let marked: Value =
+            sqlx::query_scalar("SELECT wap->'adopting' FROM dbt.environments WHERE id = $1")
+                .bind(env_id)
+                .fetch_one(&c.fx.db.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            serde_json::from_value::<egret_dbt::AdoptionMarker>(marked).unwrap(),
+            marker,
+            "switching enabled={enabled} dropped the marker"
+        );
+    }
 }
 
 // ---- garbage collection by reference ----------------------------------------------------------
