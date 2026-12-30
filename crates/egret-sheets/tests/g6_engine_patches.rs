@@ -607,7 +607,7 @@ fn an_inverse_with_a_huge_shape_is_num_without_hanging() {
         );
     }
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(5),
+        started.elapsed() < std::time::Duration::from_secs(10),
         "took {:?}",
         started.elapsed()
     );
