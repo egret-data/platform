@@ -242,19 +242,36 @@ dbt packages. Its checksum is stored with the release.
 | Contains the compiled manifest | Yes | Only if Egret commits build output to the customer's repository |
 | Git credential inside Airflow | None | A connection every task can read |
 | Git host down | Runs continue | New workers cannot fetch |
-| Egret down | Running tasks continue; a new worker pod cannot download its bundle and relies on Airflow's retry | New workers still fetch from Git |
+| Egret down | Running tasks continue; a new worker pod cannot download its bundle. Airflow notices only after the heartbeat timeout, about 300 seconds, shows no reason on the task and uses up a retry [K-3] | New workers still fetch from Git |
 | Code we own | A small class on a documented interface | None |
 
 **Consequence:** with one pod per task, every new pod downloads its bundle, so Egret is a run-time
-dependency of the instance. K-3 measures this. If it hurts, archives are served from the object store.
+dependency of the instance. Speed is no problem: a 52 MB archive took 0.14 seconds inside the cluster
+[K-3]. An outage is: longer than retries × (300 seconds + retry delay) and the run fails. Therefore
+archives are served from the object store, and the bundle repeats a failed download itself for a bounded
+time, writes the reason to the task log, and only then gives up.
 
-`GitDagBundle` stays the fallback if [K-3] fails. In that case Egret owns one deploy branch per
-environment. Pinning a SHA is not an option there: changing it needs a DAG processor restart [D].
+`GitDagBundle` is no longer needed as a fallback: versions, reruns, rollback and 12 pods at once work
+with the release bundle [K-3, `docs/en/spikes/2026-airflow-a0/task4-k3-findings.md`].
+
+**A release is checked before it is deployed.** A file that does not import makes its DAGs stale: from
+the moment it is parsed until the pointer moves to a good release, they accept no new run (404), and old
+versions do not take over [K-3]. So Egret imports every DAG file in the image Airflow runs, before the
+pointer moves, and refuses the release on an error or when parsing takes longer than Airflow's timeout.
 
 **A deployment is confirmed, not assumed.** After the pointer moves, Egret waits until every expected
 DAG reports a version from that release and no import error exists for the bundle. The bundle list alone
 is not enough, because a parse timeout leaves no import error [D]. If the confirmation does not come in
-time, the deployment is marked failed and the pointer returns to the previous release.
+time, the deployment is marked failed and the pointer returns to the previous release. A good release was
+confirmed in 5 to 12 seconds, so the limit is short: 60 seconds. When there is no import error, the page
+says "not confirmed in time" and shows the DAG processor's log line.
+
+**Kept releases.** Egret keeps every release on which a run may still be cleared. Airflow's own cleanup
+removed nothing on the DAG processor's disk [K-3], so that disk has a size limit and Egret's class sweeps
+releases that no environment points to.
+
+**Reruns** use the version of the run. "Run on the latest version" is not offered on single tasks, because
+one run would then hold tasks from two releases; a new run does the same job.
 
 ### 5.3 Identity of a run
 
@@ -809,7 +826,7 @@ stack, so they were not run for this document.
 |---|---|---|
 | K-1 | Idle and loaded memory, CPU and database connections of one instance and of several | Revisit instance count, or require an administrator to enable the production/non-production split |
 | K-2 | **Answered 2026-12-30: yes, with separate key sets.** Does Airflow accept REST tokens signed by Egret, with a custom auth manager? Section 5.1 holds the result; measurements in `docs/en/spikes/2026-airflow-a0/task3-k2-findings.md` | Not needed |
-| K-3 | Does a release bundle work across DAG processor, KubernetesExecutor, reruns, rollback and cleanup? | `GitDagBundle` on Egret-owned deploy branches |
+| K-3 | **Answered 2026-12-31: yes, with three limits** (section 5.2). Does a release bundle work across DAG processor, KubernetesExecutor, reruns, rollback and cleanup? | Not needed |
 | K-4 | Do pod identity, broker, secrets backend and dbt work for Trino and StarRocks, including a run longer than the token lifetime? | Per-instance secret instead of pod identity; shorter dbt invocations; StarRocks later |
 | K-5 | Can graph, groups and grid be built from v2 for a large Cosmos DAG with acceptable speed? | Simpler graph first; propose the missing fields upstream |
 | K-6 | Live and stored logs through v2 with prefix-limited, short-lived storage credentials | Egret reads stored logs from the object store itself |
