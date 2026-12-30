@@ -253,6 +253,15 @@ fn operations() -> Vec<Op> {
             cr: true,
             develop: true,
         },
+        Op {
+            method: "DELETE",
+            rest: "/plan/issues/1/branches".into(),
+            valid: r#"{"project_id":"00000000-0000-4000-8000-000000000000","name":"x"}"#,
+            has_body: true,
+            write: true,
+            cr: true,
+            develop: true,
+        },
     ]
 }
 
@@ -360,7 +369,7 @@ fn all_25_operations_are_documented() {
     .into_iter()
     .map(|(m, p): (&str, String)| (m.to_string(), p))
     .collect();
-    assert_eq!(expected.len(), 24);
+    assert_eq!(expected.len(), 25);
     assert_eq!(found, expected);
 }
 
@@ -369,7 +378,7 @@ async fn each_operation_checks_permissions_first() {
     let fx = Fixture::new().await;
     fx.set_feature(true).await;
     let ops = operations();
-    assert_eq!(ops.len(), 24);
+    assert_eq!(ops.len(), 25);
 
     // No session: 401 for every operation.
     for op in &ops {
@@ -500,7 +509,7 @@ fn is_live(method: &str, rest: &str) -> bool {
         || (method == "GET" && rest == "/plan/issues/1/timeline")
         || (method == "POST" && rest == "/plan/issues/1/comments")
         || (rest.starts_with("/plan/comments/") && matches!(method, "PATCH" | "DELETE"))
-        || (method == "POST" && rest == "/plan/issues/1/branches")
+        || (rest == "/plan/issues/1/branches" && matches!(method, "POST" | "DELETE"))
         || (method == "GET" && rest == "/plan/people")
         || (rest == "/plan/labels" && matches!(method, "GET" | "POST"))
         || (rest.starts_with("/plan/labels/") && matches!(method, "PATCH" | "DELETE"))
@@ -534,7 +543,7 @@ async fn unknown_fields_are_refused() {
     fx.set_feature(true).await;
     let writer = fx.member("dbt_brancher").await;
     let ops: Vec<Op> = operations().into_iter().filter(|o| o.has_body).collect();
-    assert_eq!(ops.len(), 10, "ten operations carry a request body");
+    assert_eq!(ops.len(), 11, "eleven operations carry a request body");
     for op in &ops {
         let mut body: Value = serde_json::from_str(op.valid).unwrap();
         body.as_object_mut()
