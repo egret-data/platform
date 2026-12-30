@@ -267,8 +267,12 @@ async fn issue_number(
 }
 
 async fn ensure_milestone(tx: &mut PgConnection, ws: Uuid, id: Uuid) -> Result<(), StoreError> {
+    // Lock the milestone row so a concurrent close or delete either happens before this read
+    // (and answers `milestone_not_found`) or waits until the issue write commits; never the
+    // FK error or a closed milestone accepted from a stale read.
     let closed_at: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
-        "SELECT closed_at FROM dbt.plan_milestones WHERE workspace_id = $1 AND id = $2",
+        "SELECT closed_at FROM dbt.plan_milestones WHERE workspace_id = $1 AND id = $2 \
+         FOR SHARE",
     )
     .bind(ws)
     .bind(id)
