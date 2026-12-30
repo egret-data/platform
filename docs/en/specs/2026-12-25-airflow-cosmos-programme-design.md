@@ -187,15 +187,39 @@ not exist. Worth another look when upstream removes that access.
 - **Egret uses `/api/v2` only.** Airflow says `/api/v2` is stable and backward compatible, while `/ui`
   is private and may break [D]. Views that only `/ui` offers are computed by Egret from v2 data
   (section 7). Egret does not add its own database-reading plugin to Airflow.
-- **Authentication.** Airflow validates REST tokens against a JWKS that may be a local file, and picks
-  the key by `kid` [D, `auth/tokens.py`]. Egret signs a short-lived token per request with its own key,
-  naming the acting user. The instance's JWKS holds Egret's public key and the instance's own.
-  Consequence: the REST and Execution APIs share these validation keys [D], so Egret's signing key
-  could also sign task tokens. That is acceptable because Egret is the control plane; the key never
-  enters an instance. [K-2]
-- **Auth manager.** A small Egret class extends `BaseAuthManager`, turns the claims into a user and
-  allows only the operation class in the token (`read` or `operate`). It is a second check, not the
-  policy. Airflow permits one auth manager per deployment and supports custom ones [D].
+- **Authentication: two key sets** [K-2, measured on Airflow 3.4.1]. The REST API accepts only Egret's
+  keys; the instance key serves only the Execution API. Each is refused on the other side. Egret signs a
+  token per request with its own private key, which never enters an instance. A token lives at most 120
+  seconds (10 seconds leeway), names the acting user, the operation class and the workspace, and is
+  refused when any claim is missing. A missing issuer, audience, workspace or key setting stops the API
+  server at start.
+- **The instance's private key** is on the API server and the scheduler, because both sign with it: the
+  API server does not start without it. The DAG processor, the triggerer and task pods do not have it.
+  The API server therefore counts as a holder of the key.
+- **Auth manager.** A small Egret class extends `BaseAuthManager` and allows only the class in the token,
+  `read` or `operate`. It never issues tokens, accepts no cookies, and refuses what it does not know.
+  `operate` is a fixed list: trigger, clear, mark, pause and backfill. It is a second check, not the
+  policy. Airflow asks it the same question for different writes, so some writes are refused **by path**
+  (task state store, DAG re-parse). The walk over all routes is repeated with every Airflow version.
+- **What a class may see.** Without further claims both classes get 403 on XCom, DAG source and every
+  view of a task instance, so an `operate` user could clear what they cannot see. Egret decides per
+  request, from its own policy, whether to add the claim for task views. Logs get a claim of their own,
+  because they may hold secrets.
+- **Changing Egret's key** needs a rolling restart: Airflow reads a local key file once, at start.
+  1. Add the new public key beside the old one and wait until the file in the pods holds both (27
+     seconds measured; allow two minutes).
+  2. Restart the API servers one after the other; then let Egret sign with the new key.
+  3. Wait 130 seconds, remove the old key, wait for the file, restart again.
+
+  A key that leaked stays valid until that last restart, about 100 seconds measured. Egret must say so on
+  the page that changes keys, and restart as soon as the file has arrived.
+- **Restarts lose a few requests.** With two API servers, 4 of 504 requests failed at connection level; with
+  a `preStop` delay of 10 seconds 0 of 503 and 1 of 503. Every instance on Kubernetes that must stay
+  available runs two API servers with that delay, and Egret repeats a failed connection for reads only. A
+  write is never repeated by itself: Egret reads the state back and tells the user.
+- **Still open for A3:** changing the instance key while tasks run; an API server with a signing key other
+  than the scheduler's; keeping the database URL, Fernet key and API secret away from the DAG processor
+  and triggerer, which load user code.
 - **Airflow's web UI is not published.** No ingress; the network policy admits only Egret and the
   instance's own pods to the API server.
 
@@ -784,7 +808,7 @@ stack, so they were not run for this document.
 | # | Question | If the answer is no |
 |---|---|---|
 | K-1 | Idle and loaded memory, CPU and database connections of one instance and of several | Revisit instance count, or require an administrator to enable the production/non-production split |
-| K-2 | Does Airflow accept REST tokens signed by Egret through a local JWKS that also holds the instance key, with a custom auth manager? | Exchange a credential at the auth manager's token endpoint |
+| K-2 | **Answered 2026-12-30: yes, with separate key sets.** Does Airflow accept REST tokens signed by Egret, with a custom auth manager? Section 5.1 holds the result; measurements in `docs/en/spikes/2026-airflow-a0/task3-k2-findings.md` | Not needed |
 | K-3 | Does a release bundle work across DAG processor, KubernetesExecutor, reruns, rollback and cleanup? | `GitDagBundle` on Egret-owned deploy branches |
 | K-4 | Do pod identity, broker, secrets backend and dbt work for Trino and StarRocks, including a run longer than the token lifetime? | Per-instance secret instead of pod identity; shorter dbt invocations; StarRocks later |
 | K-5 | Can graph, groups and grid be built from v2 for a large Cosmos DAG with acceptable speed? | Simpler graph first; propose the missing fields upstream |
