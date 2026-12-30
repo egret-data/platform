@@ -17,17 +17,24 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { errorText } from "@/lib/errorText";
-import { TYPE_LABEL, issuePath } from "./planUi";
+import { TYPE_LABEL, issuePath, planErrorMessage } from "./planUi";
 
 const NO_TYPE = "none";
 
-export function NewIssueDialog({ ws, onOpenChange }: { ws: string; onOpenChange: (open: boolean) => void }) {
+export function NewIssueDialog({
+  ws,
+  parent,
+  onOpenChange,
+}: {
+  ws: string;
+  parent?: number;
+  onOpenChange: (open: boolean) => void;
+}) {
   const navigate = useNavigate();
   const create = useCreatePlanningIssue(ws);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
-  const [type, setType] = useState<DbtPlanningIssueType | "">("");
+  const [type, setType] = useState<DbtPlanningIssueType | "">(parent !== undefined ? "task" : "");
   const [titleError, setTitleError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const busy = useRef(false);
@@ -50,13 +57,14 @@ export function NewIssueDialog({ ws, onOpenChange }: { ws: string; onOpenChange:
           title: cleanTitle,
           ...(description ? { description } : {}),
           ...(type ? { type } : {}),
+          ...(parent !== undefined ? { parent } : {}),
         },
       });
       const created = (response as { data: DbtPlanningIssueDetail }).data;
       onOpenChange(false);
       navigate(issuePath(ws, created.number));
     } catch (error) {
-      setSubmitError(errorText(error, "Could not create the issue. Try again."));
+      setSubmitError(planErrorMessage(error, "Could not create the issue. Try again."));
     } finally {
       busy.current = false;
     }
@@ -66,7 +74,7 @@ export function NewIssueDialog({ ws, onOpenChange }: { ws: string; onOpenChange:
     <Dialog open onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Create new issue</DialogTitle>
+          <DialogTitle>{parent !== undefined ? "Create sub-issue" : "Create new issue"}</DialogTitle>
           <DialogDescription className="sr-only">Write a title, an optional description and a type.</DialogDescription>
         </DialogHeader>
         <form

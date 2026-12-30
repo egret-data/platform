@@ -1,4 +1,6 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
 import type {
   DbtPlanningIssue,
@@ -6,6 +8,7 @@ import type {
   DbtPlanningLabel,
   DbtPlanningMilestone,
   DbtPlanningPerson,
+  DbtPlanningTimelineEntry,
   DbtPlanningUpdateIssue,
 } from "../../src/api/generated/model";
 import {
@@ -17,8 +20,11 @@ import {
   ago,
   issue,
   issueDetail,
+  issuePage,
   milestoneRef,
   subIssues,
+  timelineEntry,
+  timelinePage,
 } from "../../src/routes/pipelines/planning/__tests__/planData";
 import { assertNoAxeViolations } from "./axe";
 import { PlanningMock, WS, mockPlanning } from "./planningMock";
@@ -34,6 +40,13 @@ import { PlanningMock, WS, mockPlanning } from "./planningMock";
 const ENABLED = process.env.EGRET_E2E_PLANNING_MOCK === "1";
 const SHOTS = process.env.EGRET_E2E_SHOTS;
 const BASE = process.env.EGRET_E2E_BASE_URL ?? "http://localhost:5173";
+
+const TIMELINE_FIXTURE = JSON.parse(
+  readFileSync(
+    resolve(dirname(fileURLToPath(import.meta.url)), "../../../crates/egret-dbt/tests/fixtures/plan_timeline.json"),
+    "utf8",
+  ),
+) as DbtPlanningTimelineEntry[];
 
 interface Clean {
   mock: PlanningMock;
@@ -78,7 +91,7 @@ function baseDetail(over: Partial<DbtPlanningIssueDetail> = {}): DbtPlanningIssu
     comments_count: 1,
     created_at: ago(3),
     updated_at: ago(2),
-    children: ISSUES.filter((i) => [8, 9].includes(i.number)),
+    children: ISSUES.filter((i) => [8, 9, 10].includes(i.number)),
     viewer: { can_edit: true, can_delete: true, can_link: true, can_create_branch: false },
     ...over,
   });
@@ -102,7 +115,7 @@ function applyDetail(
       ...next,
       status: body.status ?? next.status,
       state: done ? "closed" : "open",
-      close_reason: done ? "completed" : null,
+      close_reason: done ? (body.close_reason ?? "completed") : null,
       closed_at: done ? ago(0) : null,
     };
   }
@@ -122,6 +135,12 @@ function applyDetail(
 
 function stateful(initial: DbtPlanningIssueDetail) {
   let detail = initial;
+  let timelineEntries: DbtPlanningTimelineEntry[] = TIMELINE_FIXTURE.map((entry) => ({
+    ...entry,
+    can_edit: false,
+    can_delete: false,
+  }));
+  let seq = 0;
   const labels = LABELS.map((l) => ({ ...l }));
   const milestones = MILESTONES.map((m) => ({ ...m }));
   const people = [PERSON.lan, PERSON.minh, PERSON.ha];
@@ -129,10 +148,70 @@ function stateful(initial: DbtPlanningIssueDetail) {
   mock.labels = labels;
   mock.milestones = milestones;
   mock.people = people;
+  mock.issues = (req) => {
+    const q = (req.query.get("q") ?? "").toLowerCase();
+    if (q.includes("rates")) return { body: issuePage([ISSUES[3]!], 6, 2) };
+    return { body: issuePage(ISSUES, 6, 2) };
+  };
   mock.issue = () => ({ body: detail });
+  mock.timeline = () => ({ body: timelinePage(timelineEntries) });
+  mock.comment = (req) => {
+    const body = (req.body ?? {}) as { body_md?: string };
+    seq += 1;
+    const entry = timelineEntry({
+      id: `new-${seq}`,
+      kind: "comment",
+      actor: PERSON.lan,
+      body_md: body.body_md ?? "",
+      created_at: ago(0),
+      can_edit: true,
+      can_delete: true,
+    });
+    timelineEntries = [...timelineEntries, entry];
+    detail = { ...detail, comments_count: detail.comments_count + 1 };
+    return { status: 201, body: entry };
+  };
+  mock.updateComment = (req) => {
+    const id = /\/comments\/([^/]+)$/.exec(req.path)?.[1];
+    const body = (req.body ?? {}) as { body_md?: string };
+    timelineEntries = timelineEntries.map((entry) =>
+      entry.id === id ? { ...entry, body_md: body.body_md ?? "", edited_at: ago(0) } : entry,
+    );
+    return { body: timelineEntries.find((entry) => entry.id === id)! };
+  };
+  mock.deleteComment = (req) => {
+    const id = /\/comments\/([^/]+)$/.exec(req.path)?.[1];
+    timelineEntries = timelineEntries.map((entry) =>
+      entry.id === id ? { ...entry, deleted: true, body_md: null, can_edit: false, can_delete: false } : entry,
+    );
+    return { status: 204 };
+  };
   mock.patch = (req) => {
-    detail = applyDetail(detail, (req.body ?? {}) as DbtPlanningUpdateIssue, labels, milestones, people);
-    return { body: detail };
+    const body = (req.body ?? {}) as DbtPlanningUpdateIssue;
+    const n = Number(/\/issues\/(\d+)$/.exec(req.path)?.[1]);
+    if (n === detail.number) {
+      detail = applyDetail(detail, body, labels, milestones, people);
+      return { body: detail };
+    }
+    if (body.parent !== undefined) {
+      const existing = detail.children.find((c) => c.number === n) ?? ISSUES.find((i) => i.number === n);
+      if (body.parent === null) {
+        detail = {
+          ...detail,
+          children: detail.children.filter((c) => c.number !== n),
+          sub_issues: { ...detail.sub_issues, total: Math.max(0, detail.sub_issues.total - 1) },
+        };
+      } else if (body.parent === detail.number && existing && !detail.children.some((c) => c.number === n)) {
+        detail = {
+          ...detail,
+          children: [...detail.children, { ...existing, parent: detail.number }],
+          sub_issues: { ...detail.sub_issues, total: detail.sub_issues.total + 1 },
+        };
+      }
+      const ref = body.parent === null ? null : parentRef(body.parent);
+      return { body: issueDetail({ ...(existing ?? issue({ number: n, key: `EG-${n}` })), parent: ref }) };
+    }
+    return { status: 404, body: { error: "not mocked", code: "not_found" } };
   };
   return {
     mock,
@@ -141,6 +220,10 @@ function stateful(initial: DbtPlanningIssueDetail) {
       detail = applyDetail(detail, body, labels, milestones, people);
       return detail;
     },
+    setTimeline: (entries: DbtPlanningTimelineEntry[]) => {
+      timelineEntries = entries;
+    },
+    timeline: () => timelineEntries,
   };
 }
 
@@ -213,7 +296,7 @@ test.describe("Issue page on the canned planning API", () => {
       "href",
       `/pipelines/${WS}/issues/EG-1`,
     );
-    await expect(page.getByRole("link", { name: "#50" })).toHaveAttribute("href", `/pipelines/${WS}/changes/p1/50`);
+    await expect(page.locator('[data-name="chip #50"]')).toHaveAttribute("href", `/pipelines/${WS}/changes/p1/50`);
     await expect(page.getByTitle("Sub-issues").filter({ hasText: "1 of 3" })).toBeVisible();
     await expect(page.getByText("minh").first()).toBeVisible();
     await expect(page.getByText(/opened 3 days ago/)).toBeVisible();
@@ -419,11 +502,20 @@ test.describe("Issue page on the canned planning API", () => {
       "Edit type",
       "Edit milestone",
       "Edit parent",
+      "Create sub-issue",
+      "Add existing issue",
+      "Comment",
+      "Close issue",
+      "Reopen issue",
+      "More actions",
+      "Edit comment",
+      "Delete comment",
     ]) {
       await expect(page.getByRole("button", { name })).toHaveCount(0);
     }
     await expect(page.getByRole("button", { name: /In progress/ })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Assign yourself" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Remove EG-/ })).toHaveCount(0);
     await assertNoAxeViolations(page, "read-only issue", "[data-page-width]");
 
     await page.goto(`/pipelines/${WS}/issues/EG-x`);
@@ -436,6 +528,224 @@ test.describe("Issue page on the canned planning API", () => {
     await expect(page.getByRole("link", { name: /Issues/i })).toHaveAttribute("href", `/pipelines/${WS}/issues`);
   });
 
+  test("sub-issues: search leaves out self, parent and descendants; remove, refusal and create", async ({ page }) => {
+    const server = stateful(baseDetail());
+    const created = issueDetail({
+      number: 11,
+      key: "EG-11",
+      title: "A new sub task",
+      description: "",
+      parent: parentRef(3),
+      type: "task",
+    });
+    server.mock.create = (req) => {
+      const body = (req.body ?? {}) as { title?: string; parent?: number; type?: string };
+      return { status: 201, body: { ...created, title: body.title ?? created.title } };
+    };
+    const originalIssue = server.mock.issue;
+    server.mock.issue = (req) => {
+      if (req.path.endsWith("/issues/11")) return { body: created };
+      return originalIssue(req);
+    };
+    const clean = await open(page, { mock: server.mock });
+    const section = page.locator('[data-name="Sub-issues"]');
+    await expect(section.getByRole("link", { name: "Change fct_revenue" })).toHaveAttribute(
+      "href",
+      `/pipelines/${WS}/issues/EG-9`,
+    );
+    await expect(section.getByTitle("Sub-issues")).toHaveText("1 of 3");
+    await expect(page.locator("header").getByTitle("Sub-issues")).toHaveText("1 / 3");
+
+    await section.getByRole("button", { name: "Remove EG-10 from sub-issues" }).click();
+    await expect(section.locator('[data-name="sub EG-10"]')).toHaveCount(0);
+
+    await section.getByRole("button", { name: "Add existing issue" }).click();
+    const search = page.getByRole("textbox", { name: "Search issues to add" });
+    await expect(page.getByRole("menuitem", { name: /Load exchange rates every day/ })).toBeVisible();
+    for (const name of [/Book refunds on the day of the order/, /Revenue figures Finance can trust/, /Change fct_revenue/]) {
+      await expect(page.getByRole("menuitem", { name })).toHaveCount(0);
+    }
+    await search.fill("rates");
+    await expect(page.getByRole("menuitem", { name: /Load exchange rates every day/ })).toBeVisible();
+    await page.getByRole("menuitem", { name: /Load exchange rates every day/ }).click();
+    await expect(section.locator('[data-name="sub EG-4"]')).toBeVisible();
+
+    const originalPatch = server.mock.patch;
+    server.mock.patch = (req) => {
+      const body = (req.body ?? {}) as DbtPlanningUpdateIssue;
+      if (body.parent !== undefined && /\/issues\/\d+$/.test(req.path) && !req.path.endsWith("/issues/3")) {
+        return { status: 409, body: { error: "", code: "plan_children_limit" } };
+      }
+      return originalPatch(req);
+    };
+    await section.getByRole("button", { name: "Add existing issue" }).click();
+    await page.getByRole("menuitem", { name: /Nightly import from the bank fails on Mondays/ }).click();
+    await expect(section.getByRole("alert")).toHaveText("An issue can have at most 100 sub-issues.");
+
+    await section.getByRole("button", { name: "Create sub-issue" }).click();
+    const dialog = page.getByRole("dialog", { name: "Create sub-issue" });
+    await expect(dialog.getByRole("combobox")).toContainText("Task");
+    await dialog.getByLabel("Add a title").fill("A new sub task");
+    await dialog.getByRole("button", { name: "Create" }).click();
+    await expect(page).toHaveURL(new RegExp(`/pipelines/${WS}/issues/EG-11$`));
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("A new sub task");
+    expect(server.current().state).toBe("open");
+
+    await assertNoAxeViolations(page, "issue with sub-issues", "[data-page-width]");
+    expect(clean.external).toEqual([]);
+    expect(clean.pageErrors).toEqual([]);
+    expect(clean.consoleErrors.filter((msg) => !msg.includes("409"))).toEqual([]);
+  });
+
+  test("timeline shows all 17 events and comments; edits and deletes an own comment; deleted keeps its place", async ({
+    page,
+  }) => {
+    const server = stateful(baseDetail());
+    server.setTimeline([
+      ...TIMELINE_FIXTURE.map((entry) => ({ ...entry, can_edit: false, can_delete: false })),
+      timelineEntry({
+        id: "own",
+        kind: "comment",
+        actor: PERSON.lan,
+        body_md: "Original **bold** text",
+        can_edit: true,
+        can_delete: true,
+      }),
+    ]);
+    const clean = await open(page, { mock: server.mock });
+    const section = page.locator('[data-name="Activity"]');
+    await expect(section.locator('[data-name^="event "]')).toHaveCount(17);
+    for (const row of await section.locator('[data-name^="event "]').all()) {
+      await expect(row.locator("svg").first()).toBeVisible();
+    }
+    await expect(section).toContainText("Minh added label urgent");
+    await expect(section).toContainText("Lan closed this as completed in #50");
+    await expect(section).toContainText("Minh created the branch 9-change-fct-revenue");
+    await expect(section).toContainText("This comment was deleted.");
+
+    const own = section.locator('[data-name="comment own"]');
+    await expect(own).toContainText("Original");
+    await own.getByRole("button", { name: "Edit comment" }).click();
+    const editor = section.getByRole("textbox", { name: "Edit comment" });
+    await editor.fill("Edited text");
+    await section.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(section.locator('[data-name="comment own"]')).toContainText("Edited text");
+
+    await section.locator('[data-name="comment own"]').getByRole("button", { name: "Delete comment" }).click();
+    const dialog = page.getByRole("alertdialog");
+    await expect(dialog).toContainText("Delete this comment?");
+    await dialog.getByRole("button", { name: "Delete" }).click();
+    await expect(section.locator('[data-name="comment deleted"]')).toHaveCount(2);
+
+    await assertNoAxeViolations(page, "issue timeline", "[data-page-width]");
+    expect(clean.external).toEqual([]);
+    expect(clean.pageErrors).toEqual([]);
+    expect(clean.consoleErrors).toEqual([]);
+  });
+
+  test("timeline loads the next page from the cursor", async ({ page }) => {
+    const server = stateful(baseDetail());
+    const first = TIMELINE_FIXTURE.slice(0, 5);
+    const second = TIMELINE_FIXTURE.slice(5, 8);
+    const cursors: string[] = [];
+    server.mock.timeline = (req) => {
+      const cursor = req.query.get("cursor");
+      if (cursor) {
+        cursors.push(cursor);
+        return { body: timelinePage(second, null) };
+      }
+      return { body: timelinePage(first, "c2") };
+    };
+    const clean = await open(page, { mock: server.mock });
+    const section = page.locator('[data-name="Activity"]');
+    await expect(section.locator('[data-name^="event "]')).toHaveCount(5);
+    await section.getByRole("button", { name: "Show more entries" }).click();
+    await expect(section.locator('[data-name^="event "]')).toHaveCount(8);
+    expect(cursors).toEqual(["c2"]);
+    expect(clean.external).toEqual([]);
+    expect(clean.pageErrors).toEqual([]);
+  });
+
+  test("comment draft survives reload, a failed send keeps text, and Ctrl+Enter sends", async ({ page }) => {
+    const server = stateful(baseDetail());
+    let fail = true;
+    const originalComment = server.mock.comment;
+    server.mock.comment = (req) => {
+      if (fail) return { status: 422, body: { error: "The comment is too long.", code: "plan_text_too_long" } };
+      return originalComment(req);
+    };
+    const clean = await open(page, { mock: server.mock });
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Book refunds");
+    await page.getByRole("textbox", { name: "Comment", exact: true }).fill("Keep this draft");
+    await page.getByRole("button", { name: "Comment", exact: true }).click();
+    await expect(page.getByRole("alert")).toContainText("The comment is too long.");
+    await expect(page.getByRole("textbox", { name: "Comment", exact: true })).toHaveValue("Keep this draft");
+    expect(await page.evaluate(() => sessionStorage.getItem("egret-plan-draft:acme:3:comment"))).toBe(
+      "Keep this draft",
+    );
+
+    await page.reload();
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Book refunds");
+    await expect(page.getByRole("textbox", { name: "Comment", exact: true })).toHaveValue("Keep this draft");
+    fail = false;
+    await page.getByRole("textbox", { name: "Comment", exact: true }).focus();
+    await page.keyboard.press("Control+Enter");
+    await expect(page.getByRole("textbox", { name: "Comment", exact: true })).toHaveValue("");
+    await expect(page.locator('[data-name="Activity"]')).toContainText("Keep this draft");
+    await assertNoAxeViolations(page, "issue after comment", "[data-page-width]");
+    expect(clean.external).toEqual([]);
+    expect(clean.pageErrors).toEqual([]);
+    expect(clean.consoleErrors.filter((msg) => !msg.includes("422"))).toEqual([]);
+  });
+
+  test("Close issue, close with a reason, close with comment and Reopen", async ({ page }) => {
+    const server = stateful(baseDetail());
+    const clean = await open(page, { mock: server.mock });
+    const badge = page.locator('[data-name="state"]');
+    await expect(badge).toHaveText("Open");
+    await page.getByRole("button", { name: "Close issue" }).click();
+    await expect(badge).toHaveText("Closed");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    // Open sub-issues are left open.
+    await expect(page.locator('[data-name="sub EG-9"]').getByRole("img", { name: "Open" })).toBeVisible();
+
+    await page.getByRole("button", { name: "Reopen issue" }).click();
+    await expect(badge).toHaveText("Open");
+
+    await page.getByRole("button", { name: "Close with a reason" }).click();
+    await expect(page.getByRole("menuitem", { name: /Completed/ })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: /Duplicate/ })).toBeVisible();
+    await page.getByRole("menuitem", { name: /Not planned/ }).click();
+    await expect(badge).toHaveText("Closed as not planned");
+
+    await page.getByRole("button", { name: "Reopen issue" }).click();
+    await page.getByLabel("Comment").fill("Closing with EG-9");
+    await page.getByRole("button", { name: "Close with comment" }).click();
+    await expect(badge).toHaveText("Closed");
+    await expect(page.locator('[data-name="Activity"]')).toContainText("Closing with EG-9");
+
+    await assertNoAxeViolations(page, "issue after close", "[data-page-width]");
+    expect(clean.external).toEqual([]);
+    expect(clean.pageErrors).toEqual([]);
+    expect(clean.consoleErrors).toEqual([]);
+  });
+
+  test("Delete issue is in More actions, says sub-issues become top issues and returns to Issues", async ({ page }) => {
+    const server = stateful(baseDetail());
+    const clean = await open(page, { mock: server.mock });
+    await page.getByRole("button", { name: "More actions" }).click();
+    await page.getByRole("menuitem", { name: "Delete issue" }).click();
+    const dialog = page.getByRole("alertdialog");
+    await expect(dialog).toContainText(/sub-issues become top issues/i);
+    await dialog.getByRole("button", { name: "Delete" }).click();
+    await expect(page).toHaveURL(new RegExp(`/pipelines/${WS}/issues(\\?.*)?$`));
+    expect(new URL(page.url()).pathname).toBe(`/pipelines/${WS}/issues`);
+    await expect(page.getByRole("heading", { name: "Issues" })).toBeVisible();
+    expect(clean.external).toEqual([]);
+    expect(clean.pageErrors).toEqual([]);
+    expect(clean.consoleErrors).toEqual([]);
+  });
+
   for (const theme of ["light", "dark"] as const) {
     for (const width of [360, 768, 1280, 1580]) {
       test(`very long word and 100 sub-issues at ${width}px ${theme}`, async ({ page }) => {
@@ -444,12 +754,22 @@ test.describe("Issue page on the canned planning API", () => {
           issue({ number: 1000 + i, key: `EG-${1000 + i}`, title: `Sub-issue ${i + 1}` }),
         );
         const detail = baseDetail({
-          title: `A title with ${longWord}`,
-          description: `A long word ${longWord} and a link EG-9.`,
+          title: `A title with ${longWord} — Sửa lỗi nhập dữ liệu ngân hàng — إصلاح استيراد البيانات المصرفية`,
+          description: `A long word ${longWord} and a link EG-9. Sửa lỗi nhập dữ liệu ngân hàng vào thứ Hai, khi ngân hàng không gửi tệp. إصلاح استيراد البيانات المصرفية في أيام الاثنين.`,
           sub_issues: subIssues(100, 37),
           children,
         });
         const server = stateful(detail);
+        server.setTimeline([
+          timelineEntry({
+            id: "viet-arabic",
+            kind: "comment",
+            actor: PERSON.lan,
+            body_md: "Sửa lỗi nhập dữ liệu ngân hàng vào thứ Hai. إصلاح استيراد البيانات المصرفية في أيام الاثنين.",
+            can_edit: false,
+            can_delete: false,
+          }),
+        ]);
         const clean = await open(page, { theme, width, mock: server.mock });
         await expect(page.getByRole("heading", { level: 1 })).toContainText("A title with");
         const sideways = await page.evaluate(
@@ -494,7 +814,15 @@ test.describe("Issue page screenshots (deviceScaleFactor 2)", () => {
         await open(page, { theme, width, height: 900, mock: server.mock });
         await expect(page.getByRole("heading", { level: 1 })).toContainText("Book refunds on the day of the order");
         await assertNoAxeViolations(page, `screenshot issue ${theme} ${width}`, "[data-page-width]");
-        await page.screenshot({ path: `${SHOTS!}/ours-issue-${theme}-${width}.png` });
+        const fullHeight = await page.evaluate(() => {
+          const main = document.querySelector("main");
+          if (!main) return document.documentElement.scrollHeight;
+          const chrome = window.innerHeight - main.clientHeight;
+          return Math.max(900, main.scrollHeight + chrome);
+        });
+        await page.setViewportSize({ width, height: fullHeight });
+        await expect(page.getByRole("heading", { level: 1 })).toContainText("Book refunds on the day of the order");
+        await page.screenshot({ path: `${SHOTS!}/ours-issue-${theme}-${width}.png`, fullPage: true });
       });
     }
   }

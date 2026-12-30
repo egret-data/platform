@@ -1,15 +1,28 @@
 import { useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
+import { MoreHorizontal } from "lucide-react";
 import { ApiError } from "@/api/client";
-import { planningKeys, usePlanningIssue, useUpdatePlanningIssue } from "@/api/planning";
+import { planningKeys, usePlanningDeleteIssue, usePlanningIssue, useUpdatePlanningIssue } from "@/api/planning";
 import type { DbtPlanningIssueDetail, DbtPlanningUpdateIssue } from "@/api/generated/model";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { PageTitle } from "@/components/layout/PageTitle";
 import { BackLink } from "@/components/layout/DetailHeader";
 import { StatePage } from "@/components/layout/StatePage";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { IconButton } from "@/components/ui/icon-button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -18,10 +31,13 @@ import { pipelinesPath } from "@/lib/pipelinesRoutes";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
+import { CommentBox } from "./CommentBox";
 import { DescriptionBox, TextConflict, clearDraft, draftKey, readDraft, writeDraft } from "./DescriptionBox";
 import { IssueSide } from "./IssueSide";
 import { IssueStateBadge, PullRequestIcon, StateIcon, SubIssueProgress } from "./IssueBadges";
 import { NewIssueDialog } from "./NewIssueDialog";
+import { SubIssues } from "./SubIssues";
+import { Timeline } from "./Timeline";
 import {
   PLAN_READ_REASON,
   issuePath,
@@ -40,15 +56,19 @@ function IssueHeader({
   issue,
   canEdit,
   canWrite,
+  canDelete,
   patch,
   onNewIssue,
+  onDelete,
 }: {
   ws: string;
   issue: DbtPlanningIssueDetail;
   canEdit: boolean;
   canWrite: boolean;
+  canDelete: boolean;
   patch: (data: DbtPlanningUpdateIssue) => Promise<unknown>;
   onNewIssue: () => void;
+  onDelete: () => void;
 }) {
   const qc = useQueryClient();
   const key = draftKey(ws, issue.number, "title");
@@ -230,6 +250,18 @@ function IssueHeader({
                 Edit
               </Button>
             ) : null}
+            {canDelete ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <IconButton aria-label="More actions">
+                    <MoreHorizontal aria-hidden="true" className="size-4" />
+                  </IconButton>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onSelect={onDelete}>Delete issue</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null}
             {canWrite ? (
               <Button type="button" size="sm" onClick={onNewIssue}>
                 New issue
@@ -248,7 +280,7 @@ function IssueHeader({
         ) : null}
         {prs ? (
           prs.map((pr) => (
-            <Link key={`${pr.project.id}-${pr.number}`} to={pr.href} className={CHIP_CLASS}>
+            <Link key={`${pr.project.id}-${pr.number}`} to={pr.href} data-name={`chip #${pr.number}`} className={CHIP_CLASS}>
               <span aria-hidden="true" className="inline-flex">
                 <PullRequestIcon state={pr.state} size={14} />
               </span>
@@ -297,13 +329,27 @@ function IssueView({
   issue: DbtPlanningIssueDetail;
   canWrite: boolean;
 }) {
+  const navigate = useNavigate();
   const [newOpen, setNewOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const update = useUpdatePlanningIssue(ws);
+  const remove = usePlanningDeleteIssue(ws);
   const patch = async (data: DbtPlanningUpdateIssue): Promise<DbtPlanningIssueDetail | undefined> => {
     const response = await update.mutateAsync({ workspace: ws, n: issue.number, data });
     return (response as { data?: DbtPlanningIssueDetail }).data;
   };
   const canEdit = issue.viewer.can_edit;
+  const removeIssue = async () => {
+    setDeleteError(null);
+    try {
+      await remove.mutateAsync({ workspace: ws, n: issue.number });
+      setDeleteOpen(false);
+      navigate(issuesPath(ws));
+    } catch (e) {
+      setDeleteError(planErrorMessage(e, "Could not delete the issue. Try again."));
+    }
+  };
   return (
     <PageContainer width="full">
       <IssueHeader
@@ -311,18 +357,53 @@ function IssueView({
         issue={issue}
         canEdit={canEdit}
         canWrite={canWrite}
+        canDelete={issue.viewer.can_delete}
         patch={patch}
         onNewIssue={() => setNewOpen(true)}
+        onDelete={() => {
+          setDeleteError(null);
+          setDeleteOpen(true);
+        }}
       />
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_256px]">
         <div className="grid min-w-0 content-start gap-4">
           <DescriptionBox key={issue.number} ws={ws} issue={issue} canEdit={canEdit} patch={patch} />
+          <SubIssues ws={ws} issue={issue} canEdit={canEdit} />
+          <section data-name="Activity" className="grid">
+            <h2 className="pb-2 text-base font-semibold">Comments</h2>
+            <Timeline ws={ws} issueNumber={issue.number} />
+            {canWrite ? <CommentBox ws={ws} issue={issue} patch={patch} /> : null}
+          </section>
         </div>
         <aside aria-label="Issue details" className="min-w-0">
           <IssueSide ws={ws} issue={issue} canEdit={canEdit} patch={patch} />
         </aside>
       </div>
       {newOpen ? <NewIssueDialog ws={ws} onOpenChange={(open) => !open && setNewOpen(false)} /> : null}
+      <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {issue.key}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This issue will be deleted. Its sub-issues become top issues in the workspace.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {deleteError ? (
+            <Alert variant="destructive">
+              <AlertDescription>{deleteError}</AlertDescription>
+            </Alert>
+          ) : null}
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={() => void removeIssue()}
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </PageContainer>
   );
 }
@@ -384,7 +465,7 @@ export default function IssuePage() {
       </StatePage>
     );
   }
-  if ((status === 501 || status === 503) && !issueQ.data) {
+  if (status === 501 && !issueQ.data) {
     return (
       <StatePage
         eyebrow="Issues"

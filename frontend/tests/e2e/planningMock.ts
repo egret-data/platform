@@ -5,6 +5,7 @@ import type {
   DbtPlanningLabel,
   DbtPlanningMilestone,
   DbtPlanningPerson,
+  DbtPlanningTimelineEntry,
 } from "../../src/api/generated/model";
 import {
   BOARD,
@@ -17,6 +18,7 @@ import {
   issueDetail,
   issuePage,
   milestoneList,
+  timelinePage,
 } from "../../src/routes/pipelines/planning/__tests__/planData";
 
 export const WS = "acme";
@@ -46,6 +48,16 @@ export interface PlanningAnswer {
   issue?: (req: PlanningRequest) => Reply;
   /** The canned answer for `PATCH …/issues/{n}`. */
   patch?: (req: PlanningRequest) => Reply;
+  /** The canned answer for `GET …/issues/{n}/timeline`. */
+  timeline?: (req: PlanningRequest) => Reply;
+  /** The canned answer for `POST …/issues/{n}/comments`. */
+  comment?: (req: PlanningRequest) => Reply;
+  /** The canned answer for `PATCH …/comments/{comment}`. */
+  updateComment?: (req: PlanningRequest) => Reply;
+  /** The canned answer for `DELETE …/comments/{comment}`. */
+  deleteComment?: (req: PlanningRequest) => Reply;
+  /** The canned answer for `DELETE …/issues/{n}`. */
+  deleteIssue?: (req: PlanningRequest) => Reply;
 }
 
 /**
@@ -92,6 +104,49 @@ export class PlanningMock implements PlanningAnswer {
     status: 404,
     body: { error: "not mocked", code: "not_found" },
   });
+  timeline: (req: PlanningRequest) => Reply = () => ({ body: timelinePage([]) });
+  comment: (req: PlanningRequest) => Reply = (req) => {
+    const body = (req.body ?? {}) as { body_md?: string };
+    const created: DbtPlanningTimelineEntry = {
+      id: `comment-${this.requests.length}`,
+      kind: "comment",
+      actor: PERSON.lan,
+      event: null,
+      data: null,
+      pull_request: null,
+      body_md: body.body_md ?? "",
+      mentions: [],
+      created_at: new Date().toISOString(),
+      edited_at: null,
+      deleted: false,
+      can_edit: true,
+      can_delete: true,
+    };
+    return { status: 201, body: created };
+  };
+  updateComment: (req: PlanningRequest) => Reply = (req) => {
+    const body = (req.body ?? {}) as { body_md?: string };
+    return {
+      status: 200,
+      body: {
+        id: /\/comments\/([^/]+)$/.exec(req.path)?.[1] ?? "comment",
+        kind: "comment",
+        actor: PERSON.lan,
+        event: null,
+        data: null,
+        pull_request: null,
+        body_md: body.body_md ?? "",
+        mentions: [],
+        created_at: new Date().toISOString(),
+        edited_at: new Date().toISOString(),
+        deleted: false,
+        can_edit: true,
+        can_delete: true,
+      },
+    };
+  };
+  deleteComment: () => Reply = () => ({ status: 204 });
+  deleteIssue: () => Reply = () => ({ status: 204 });
 
   handle(method: string, url: URL, body: unknown): Reply {
     const path = url.pathname.replace(/^\/api(?=\/)/, "");
@@ -106,12 +161,29 @@ export class PlanningMock implements PlanningAnswer {
     if (one) {
       if (method === "GET") return this.issue(req);
       if (method === "PATCH") return this.patch(req);
+      if (method === "DELETE") return this.deleteIssue(req);
+    }
+    const timeline = new RegExp(`^/ws/${WS}/dbt/plan/issues/(\\d+)/timeline$`).exec(path);
+    if (method === "GET" && timeline) return this.timeline(req);
+    const comments = new RegExp(`^/ws/${WS}/dbt/plan/issues/(\\d+)/comments$`).exec(path);
+    if (method === "POST" && comments) return this.comment(req);
+    const comment = new RegExp(`^/ws/${WS}/dbt/plan/comments/([^/]+)$`).exec(path);
+    if (comment) {
+      if (method === "PATCH") return this.updateComment(req);
+      if (method === "DELETE") return this.deleteComment(req);
     }
     if (method === "GET" && path === `/ws/${WS}/dbt/plan/labels`) return { body: { items: this.labels } };
     if (method === "GET" && path === `/ws/${WS}/dbt/plan/milestones`) {
       return { body: milestoneList(this.milestones, this.milestones.filter((m) => !m.closed).length, 0) };
     }
-    if (method === "GET" && path === `/ws/${WS}/dbt/plan/people`) return { body: { people: this.people } };
+    if (method === "GET" && path === `/ws/${WS}/dbt/plan/people`) {
+      const q = (url.searchParams.get("q") ?? "").toLowerCase();
+      const found = (q
+        ? this.people.filter((p) => p.display_name.toLowerCase().includes(q))
+        : this.people
+      ).slice(0, 10);
+      return { body: { people: found } };
+    }
     if (method === "GET" && path === `/ws/${WS}/dbt/plan/board`) return { body: BOARD };
     return { status: 404, body: { error: "not mocked", code: "not_found" } };
   }

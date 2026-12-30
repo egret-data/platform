@@ -181,10 +181,13 @@ export function IssueSide({
 
   const [error, setError] = useState<{ field: string; text: string } | null>(null);
   const [labelQuery, setLabelQuery] = useState("");
+  const [assigneeQuery, setAssigneeQuery] = useState("");
+  const foundPeople = usePlanningPeople(ws, assigneeQuery.trim(), canEdit && assigneeQuery.trim().length > 0);
 
   const labels = labelsQ.data?.items ?? [];
   const milestones = milestonesQ.data?.items ?? [];
   const people = peopleQ.data?.people ?? [];
+  const assigneeChoices = assigneeQuery.trim() ? foundPeople.data?.people ?? [] : people;
   const issueChoices = issuesQ.data?.pages.flatMap((page) => page.items) ?? [];
 
   const run = async (field: string, data: DbtPlanningUpdateIssue): Promise<boolean> => {
@@ -304,21 +307,40 @@ export function IssueSide({
         error={error?.field === "assignees" ? error.text : null}
         menu={
           canEdit ? (
-            <GearPicker label="Edit assignees">
+            <GearPicker
+              label="Edit assignees"
+              header={() => (
+                <div className="grid gap-1">
+                  <Label htmlFor="issue-assignee-search" className="sr-only">
+                    Search people
+                  </Label>
+                  <Input
+                    id="issue-assignee-search"
+                    aria-label="Search people"
+                    placeholder="Search people"
+                    value={assigneeQuery}
+                    onChange={(event) => setAssigneeQuery(event.target.value)}
+                  />
+                </div>
+              )}
+            >
               {(close) => (
                 <>
                   <p className="border-b border-border px-2 py-2 text-xs font-semibold text-muted-foreground">
                     Assign up to 10 people
                   </p>
-                  {people.length === 0 ? (
-                    <p className="px-2 py-3 text-sm text-muted-foreground">Nothing to choose</p>
+                  {assigneeChoices.length === 0 ? (
+                    <p className="px-2 py-3 text-sm text-muted-foreground">
+                      {assigneeQuery.trim() && foundPeople.isFetching ? "Searching…" : "Nothing to choose"}
+                    </p>
                   ) : (
-                    people.map((person) => (
+                    assigneeChoices.map((person) => (
                       <Option
                         key={person.id}
                         checked={assigneeIds.includes(person.id)}
                         onClick={() => {
                           toggleAssignee(person);
+                          setAssigneeQuery("");
                           close();
                         }}
                       >

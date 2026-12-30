@@ -16,7 +16,7 @@ import { personName, planErrorMessage, staleCurrent, type StaleCurrent } from ".
 
 const DRAFT_PREFIX = "egret-plan-draft";
 
-export function draftKey(ws: string, n: number, field: "title" | "description"): string {
+export function draftKey(ws: string, n: number, field: "title" | "description" | "comment"): string {
   return `${DRAFT_PREFIX}:${ws}:${n}:${field}`;
 }
 

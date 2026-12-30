@@ -1,0 +1,200 @@
+import { useRef, useState } from "react";
+import { ChevronDown, CircleDot } from "lucide-react";
+import type {
+  DbtPlanningCloseReason,
+  DbtPlanningIssueDetail,
+  DbtPlanningUpdateIssue,
+} from "@/api/generated/model";
+import { usePlanningCreateComment } from "@/api/planning";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
+import { clearDraft, draftKey, readDraft, writeDraft } from "./DescriptionBox";
+import { planErrorMessage } from "./planUi";
+
+const CLOSE_REASONS: { value: DbtPlanningCloseReason; label: string; hint: string }[] = [
+  { value: "completed", label: "Completed", hint: "Done, closed, fixed, resolved" },
+  { value: "not_planned", label: "Not planned", hint: "Won't fix, can't repro, stale" },
+  { value: "duplicate", label: "Duplicate", hint: "Duplicate of another issue" },
+];
+
+export function CommentBox({
+  ws,
+  issue,
+  patch,
+}: {
+  ws: string;
+  issue: DbtPlanningIssueDetail;
+  patch: (data: DbtPlanningUpdateIssue) => Promise<DbtPlanningIssueDetail | undefined>;
+}) {
+  const create = usePlanningCreateComment(ws);
+  const key = draftKey(ws, issue.number, "comment");
+  const [text, setText] = useState(() => readDraft(key) ?? "");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const composing = useRef(false);
+  const busy = useRef(false);
+
+  useUnsavedChangesWarning(text.trim().length > 0);
+
+  const change = (value: string) => {
+    setText(value);
+    writeDraft(key, value, "");
+  };
+
+  const sendOnly = async (): Promise<boolean> => {
+    const clean = text.trim();
+    if (!clean) return true;
+    await create.mutateAsync({ workspace: ws, n: issue.number, data: { body_md: clean } });
+    clearDraft(key);
+    setText("");
+    return true;
+  };
+
+  const comment = async () => {
+    if (busy.current) return;
+    if (!text.trim()) return;
+    busy.current = true;
+    setSaving(true);
+    setError(null);
+    try {
+      await sendOnly();
+    } catch (e) {
+      setError(planErrorMessage(e, "Could not send the comment. Try again."));
+    } finally {
+      busy.current = false;
+      setSaving(false);
+    }
+  };
+
+  const closeWith = async (reason: DbtPlanningCloseReason) => {
+    if (busy.current) return;
+    busy.current = true;
+    setSaving(true);
+    setError(null);
+    try {
+      await sendOnly();
+      await patch({ status: "done", close_reason: reason });
+    } catch (e) {
+      setError(planErrorMessage(e, "Could not close the issue. Try again."));
+    } finally {
+      busy.current = false;
+      setSaving(false);
+    }
+  };
+
+  const reopen = async () => {
+    if (busy.current) return;
+    busy.current = true;
+    setSaving(true);
+    setError(null);
+    try {
+      await patch({ status: "todo" });
+    } catch (e) {
+      setError(planErrorMessage(e, "Could not reopen the issue. Try again."));
+    } finally {
+      busy.current = false;
+      setSaving(false);
+    }
+  };
+
+  const closed = issue.state === "closed";
+  const hasText = text.trim().length > 0;
+
+  return (
+    <form
+      data-name="Comment box"
+      className="mt-3 grid gap-3 border-t border-border pt-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void comment();
+      }}
+    >
+      <h2 className="font-semibold">Add a comment</h2>
+      {error ? (
+        <Alert variant="destructive">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : null}
+      <Label htmlFor={`issue-comment-${issue.number}`} className="sr-only">
+        Comment
+      </Label>
+      <Textarea
+        id={`issue-comment-${issue.number}`}
+        aria-label="Comment"
+        placeholder="Use Markdown to format your comment"
+        rows={4}
+        value={text}
+        onChange={(event) => change(event.target.value)}
+        onCompositionStart={() => {
+          composing.current = true;
+        }}
+        onCompositionEnd={() => {
+          composing.current = false;
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+          if (event.nativeEvent.isComposing || composing.current || event.keyCode === 229) return;
+          event.preventDefault();
+          void comment();
+        }}
+      />
+      <div className="flex flex-wrap justify-end gap-2">
+        {closed ? (
+          <Button type="button" variant="outline" size="sm" disabled={saving} onClick={() => void reopen()}>
+            <CircleDot aria-hidden="true" className="size-3.5 text-success" />
+            Reopen issue
+          </Button>
+        ) : (
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={saving}
+              onClick={() => void closeWith("completed")}
+            >
+              {hasText ? "Close with comment" : "Close issue"}
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  aria-label="Close with a reason"
+                  disabled={saving}
+                  className="px-2"
+                >
+                  <ChevronDown aria-hidden="true" className="size-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-72">
+                <p className="border-b border-border px-3 py-2 text-sm font-semibold">Close as</p>
+                {CLOSE_REASONS.map((reason) => (
+                  <DropdownMenuItem key={reason.value} onSelect={() => void closeWith(reason.value)}>
+                    <span className="grid gap-0.5">
+                      <span>{reason.label}</span>
+                      <span className="text-xs text-muted-foreground">{reason.hint}</span>
+                    </span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </>
+        )}
+        <Button type="submit" size="sm" disabled={saving}>
+          Comment
+        </Button>
+      </div>
+    </form>
+  );
+}

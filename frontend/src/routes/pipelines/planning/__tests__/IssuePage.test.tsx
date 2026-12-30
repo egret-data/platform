@@ -1,5 +1,7 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +12,7 @@ import type {
   DbtPlanningLabel,
   DbtPlanningMilestone,
   DbtPlanningPerson,
+  DbtPlanningTimelineEntry,
   DbtPlanningUpdateIssue,
 } from "@/api/generated/model";
 import IssuePage from "../IssuePage";
@@ -26,7 +29,13 @@ import {
   milestoneList,
   milestoneRef,
   subIssues,
+  timelineEntry,
+  timelinePage,
 } from "./planData";
+
+const TIMELINE_FIXTURE = JSON.parse(
+  readFileSync(resolve(__dirname, "../../../../../../crates/egret-dbt/tests/fixtures/plan_timeline.json"), "utf8"),
+) as DbtPlanningTimelineEntry[];
 
 const h = vi.hoisted(() => ({
   perms: new Set<string>(),
@@ -125,7 +134,7 @@ function applyPatch(body: DbtPlanningUpdateIssue): DbtPlanningIssueDetail {
       ...current,
       status: body.status ?? current.status,
       state: body.status === "done" ? "closed" : "open",
-      close_reason: body.status === "done" ? "completed" : null,
+      close_reason: body.status === "done" ? (body.close_reason ?? "completed") : null,
       closed_at: body.status === "done" ? ago(0) : null,
     };
   }
@@ -153,6 +162,7 @@ function defaults(method: string, path: string, body: unknown): unknown {
     return { user_id: PERSON.lan.id, email: "lan@example.com", platform_roles: [], permissions: [] };
   }
   if (method === "GET" && p === "/ws/acme/dbt/plan/issues") return issuePage(ISSUES, 6, 2);
+  if (method === "GET" && /^\/ws\/acme\/dbt\/plan\/issues\/\d+\/timeline$/.test(p)) return timelinePage([]);
   const one = /^\/ws\/acme\/dbt\/plan\/issues\/(\d+)$/.exec(p);
   if (one) {
     const n = Number(one[1]);
@@ -239,8 +249,8 @@ describe("Issue page head", () => {
       "href",
       "/pipelines/acme/issues/EG-1",
     );
-    expect(screen.getByRole("link", { name: "#50" })).toHaveAttribute("href", "/pipelines/acme/changes/p1/50");
     const header = document.querySelector("header")!;
+    expect(within(header).getByRole("link", { name: "#50" })).toHaveAttribute("href", "/pipelines/acme/changes/p1/50");
     expect(within(header).getByTitle("Sub-issues")).toHaveTextContent("1 / 3");
     expect(screen.getByRole("button", { name: "New issue" })).toBeInTheDocument();
 
@@ -657,6 +667,37 @@ describe("Issue side column", () => {
     expect(rel().getByRole("link", { name: /Revenue figures Finance can trust/ })).toBeInTheDocument();
   });
 
+  it("assignees picker searches people through the API, so the 11th person can be found", async () => {
+    const user = userEvent.setup();
+    resetServer({ assignees: [] });
+    const firstTen = Array.from({ length: 10 }, (_, i) => ({
+      id: `00000000-0000-0000-0000-0000000000${String(i + 10)}`,
+      display_name: `person ${i + 1}`,
+      hint: null,
+    }));
+    const eleventh = { id: "00000000-0000-0000-0000-000000000099", display_name: "eleven", hint: null };
+    peopleData = [...firstTen, eleventh];
+    h.reply = (method, path, body) => {
+      const url = new URL(path, "http://x");
+      if (method === "GET" && url.pathname === "/ws/acme/dbt/plan/people") {
+        const q = url.searchParams.get("q") ?? "";
+        return { people: q === "eleven" ? [eleventh] : firstTen };
+      }
+      return defaults(method, url.pathname, body);
+    };
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.click(screen.getByRole("button", { name: "Edit assignees" }));
+    const search = await screen.findByRole("textbox", { name: "Search people" });
+    await user.type(search, "eleven");
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: "eleven" }));
+    await waitFor(() =>
+      expect(h.calls.some((c) => c.method === "PATCH" && c.path.endsWith("/issues/3"))).toBe(true),
+    );
+    const patch = h.calls.find((c) => c.method === "PATCH")!;
+    expect(patch.body).toMatchObject({ assignees: [eleventh.id] });
+  });
+
   it("deleted people, labels and milestones have plain words", async () => {
     resetServer({
       author: null,
@@ -669,6 +710,546 @@ describe("Issue side column", () => {
     expect(screen.getAllByText("Deleted user").length).toBeGreaterThan(0);
     expect(screen.getByText("Deleted label")).toBeInTheDocument();
     expect(screen.getByText("Deleted milestone")).toBeInTheDocument();
+  });
+});
+
+describe("Sub-issues", () => {
+  const subSection = () => document.querySelector('[data-name="Sub-issues"]') as HTMLElement;
+
+  it("lists sub-issues with state, title, key, pull request and assignee; 'of' stays in the head", async () => {
+    resetServer({
+      children: ISSUES.filter((i) => [8, 9, 10].includes(i.number)),
+      sub_issues: subIssues(3, 1),
+    });
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    const section = subSection();
+    expect(within(section).getByRole("heading", { name: /Sub-issues/ })).toBeInTheDocument();
+    expect(within(section).getByTitle("Sub-issues")).toHaveTextContent("1 of 3");
+    expect(within(section).getByRole("link", { name: "Change fct_revenue" })).toHaveAttribute(
+      "href",
+      "/pipelines/acme/issues/EG-9",
+    );
+    expect(within(section).getByText("EG-8")).toBeInTheDocument();
+    expect(within(section).getByText("EG-9")).toBeInTheDocument();
+    expect(within(section).getByText("EG-10")).toBeInTheDocument();
+    const row9 = section.querySelector('[data-name="sub EG-9"]') as HTMLElement;
+    expect(within(row9).getByRole("img", { name: "Open" })).toBeInTheDocument();
+    expect(within(row9).getByRole("link", { name: "#50" })).toHaveAttribute("href", "/pipelines/acme/changes/p1/50");
+    expect(within(row9).getByRole("img", { name: "minh" })).toBeInTheDocument();
+    const header = document.querySelector("header")!;
+    expect(within(header).getByTitle("Sub-issues")).toHaveTextContent("1 / 3");
+  });
+
+  it("Create sub-issue opens the dialog with the parent set and Task preset, creates under it and opens the child", async () => {
+    const user = userEvent.setup();
+    resetServer({ children: ISSUES.filter((i) => [8, 9, 10].includes(i.number)), sub_issues: subIssues(3, 1) });
+    let posted: unknown;
+    h.reply = (method, path, body) => {
+      if (method === "POST" && path === "/ws/acme/dbt/plan/issues") {
+        posted = body;
+        return issueDetail({ number: 11, key: "EG-11", title: "A new sub task", parent: parentOf(3) });
+      }
+      if (method === "GET" && path === "/ws/acme/dbt/plan/issues/11") {
+        return issueDetail({ number: 11, key: "EG-11", title: "A new sub task", parent: parentOf(3) });
+      }
+      return defaults(method, path, body);
+    };
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.click(within(subSection()).getByRole("button", { name: "Create sub-issue" }));
+    const dialog = await screen.findByRole("dialog", { name: "Create sub-issue" });
+    expect(within(dialog).getByRole("combobox")).toHaveTextContent("Task");
+    await user.type(within(dialog).getByLabelText("Add a title"), "A new sub task");
+    await user.click(within(dialog).getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(posted).toMatchObject({ title: "A new sub task", type: "task", parent: 3 }));
+    await waitFor(() => expect(screen.getByTestId("loc")).toHaveTextContent("/pipelines/acme/issues/EG-11"));
+    expect(patchCalls()).toHaveLength(0);
+  });
+
+  it("Add existing issue searches through the API and leaves out the issue, its parents and its descendants", async () => {
+    const user = userEvent.setup();
+    resetServer({ children: ISSUES.filter((i) => [8, 9, 10].includes(i.number)), sub_issues: subIssues(3, 1) });
+    let patched: { path: string; body: unknown } | null = null;
+    h.reply = (method, path, body) => {
+      const url = new URL(path, "http://x");
+      if (method === "GET" && url.pathname === "/ws/acme/dbt/plan/issues") {
+        if (url.searchParams.get("q") === "rates") return issuePage([ISSUES[3]!], 6, 2);
+        return issuePage(ISSUES, 6, 2);
+      }
+      if (method === "PATCH" && /^\/ws\/acme\/dbt\/plan\/issues\/\d+$/.test(url.pathname)) {
+        patched = { path: url.pathname, body };
+        return issueDetail({ number: 4, key: "EG-4", title: "Load exchange rates every day", parent: parentOf(3) });
+      }
+      return defaults(method, url.pathname, body);
+    };
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    const section = subSection();
+    await user.click(within(section).getByRole("button", { name: "Add existing issue" }));
+    const search = await screen.findByRole("textbox", { name: "Search issues to add" });
+    // The issue itself, its parent and its children are not offered.
+    expect(await screen.findByRole("menuitem", { name: /Load exchange rates every day/ })).toBeInTheDocument();
+    for (const hidden of [/Book refunds on the day of the order/, /Revenue figures Finance can trust/, /Agree on the rule with Finance/, /Change fct_revenue/]) {
+      expect(screen.queryByRole("menuitem", { name: hidden })).not.toBeInTheDocument();
+    }
+    await user.type(search, "rates");
+    await waitFor(() =>
+      expect(h.calls.some((c) => c.method === "GET" && c.path.includes("/dbt/plan/issues?") && c.path.includes("q=rates"))).toBe(
+        true,
+      ),
+    );
+    await user.click(await screen.findByRole("menuitem", { name: /Load exchange rates every day/ }));
+    await waitFor(() => expect(patched).not.toBeNull());
+    expect(patched!.path).toBe("/ws/acme/dbt/plan/issues/4");
+    expect(patched!.body).toMatchObject({ parent: 3 });
+  });
+
+  it("takes a sub-issue out by clearing its parent", async () => {
+    const user = userEvent.setup();
+    resetServer({ children: ISSUES.filter((i) => [8, 9, 10].includes(i.number)), sub_issues: subIssues(3, 1) });
+    let patched: { path: string; body: unknown } | null = null;
+    h.reply = (method, path, body) => {
+      if (method === "PATCH" && path === "/ws/acme/dbt/plan/issues/10") {
+        patched = { path, body };
+        return issueDetail({ number: 10, key: "EG-10", title: "Rebuild the last 90 days once", parent: null });
+      }
+      return defaults(method, path, body);
+    };
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.click(within(subSection()).getByRole("button", { name: "Remove EG-10 from sub-issues" }));
+    await waitFor(() => expect(patched).not.toBeNull());
+    expect(patched!.body).toMatchObject({ parent: null });
+  });
+
+  it.each([
+    ["plan_children_limit", "An issue can have at most 100 sub-issues."],
+    ["plan_depth_limit", "Sub-issues can be at most 8 levels deep."],
+    ["plan_parent_cycle", "That parent would make a cycle: this issue is already above it."],
+  ])("a refused add (%s) is said in plain words under Sub-issues", async (code, sentence) => {
+    const user = userEvent.setup();
+    resetServer({ children: [], sub_issues: subIssues(0, 0) });
+    h.reply = (method, path, body) => {
+      if (method === "PATCH" && /^\/ws\/acme\/dbt\/plan\/issues\/\d+$/.test(path)) {
+        return new ApiError(409, "", code, { error: "", code });
+      }
+      return defaults(method, path, body);
+    };
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.click(within(subSection()).getByRole("button", { name: "Add existing issue" }));
+    await user.click(await screen.findByRole("menuitem", { name: /Load exchange rates every day/ }));
+    expect(await within(subSection()).findByRole("alert")).toHaveTextContent(sentence);
+  });
+});
+
+describe("Issue timeline", () => {
+  const replyTimeline = (entries: DbtPlanningTimelineEntry[]) => {
+    h.reply = (method, path, body) => {
+      if (method === "GET" && new URL(path, "http://x").pathname === "/ws/acme/dbt/plan/issues/3/timeline") {
+        return timelinePage(entries);
+      }
+      return defaults(method, path, body);
+    };
+  };
+  const activity = () => document.querySelector('[data-name="Activity"]') as HTMLElement;
+
+  it("shows all 17 events and the comments with icon and sentence, and the deleted one keeps its place", async () => {
+    replyTimeline(TIMELINE_FIXTURE);
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    const section = activity();
+    await waitFor(() => expect(section.querySelectorAll('[data-name^="event "]')).toHaveLength(17));
+    expect(within(section).getByRole("heading", { name: "Comments" })).toBeInTheDocument();
+    for (const row of Array.from(section.querySelectorAll('[data-name^="event "]'))) {
+      expect(row.querySelector("svg"), "every event has an icon").not.toBeNull();
+    }
+    const text = section.textContent ?? "";
+    expect(text).toContain("Minh added label urgent");
+    expect(text).toContain("Minh removed label bug");
+    expect(text).toContain("Minh assigned Lan");
+    expect(text).toContain("Minh unassigned Ha");
+    expect(text).toContain("Lan changed the type from Bug to Task");
+    expect(text).toContain("Lan changed the milestone from 2027-01 to 2027-02");
+    expect(text).toContain("Minh changed the status from Todo to In progress");
+    expect(text).toContain("Lan changed the title from “Revenue figures” to “Revenue figures Finance can trust”");
+    expect(text).toContain("Minh edited the description");
+    expect(text).toContain("Lan changed the parent issue from EG-1 to EG-3");
+    expect(text).toContain("Minh added sub-issue Rebuild the last 90 days once");
+    expect(text).toContain("Minh removed sub-issue Rebuild the last 90 days once");
+    expect(text).toContain("Lan closed this as completed in #50");
+    expect(text).toContain("Lan reopened this");
+    expect(text).toContain("Minh linked a pull request that will close this issue");
+    expect(text).toContain("Minh removed a link to a pull request");
+    expect(text).toContain("Minh created the branch 9-change-fct-revenue");
+    expect(text).toContain("Finance closes the month on the 10th, so this has to be live before that.");
+    expect(text).toContain("This comment was deleted.");
+    const deleted = section.querySelector('[data-name="comment deleted"]') as HTMLElement;
+    expect(deleted).not.toBeNull();
+    expect(within(deleted).queryByRole("button", { name: "Edit comment" })).not.toBeInTheDocument();
+  });
+
+  it("says deleted people, labels and milestones in plain words; an unknown event does not break; a merge-close without cr:read says so", async () => {
+    const base = timelineEntry({ id: "x", kind: "event", body_md: null });
+    replyTimeline([
+      { ...base, id: "1", event: "unlabeled", data: { from: null, to: null, label: null, person: null, milestone_from: null, milestone_to: null, issue: null, reason: null, branch: null } },
+      { ...base, id: "2", event: "assigned", data: { from: null, to: null, label: null, person: null, milestone_from: null, milestone_to: null, issue: null, reason: null, branch: null } },
+      { ...base, id: "3", event: "milestone_changed", data: { from: null, to: null, label: null, person: null, milestone_from: null, milestone_to: null, issue: null, reason: null, branch: null } },
+      { ...base, id: "4", event: "future_event" as never, data: null },
+      { ...base, id: "5", event: "closed", actor: null, pull_request: null, data: { from: null, to: null, label: null, person: null, milestone_from: null, milestone_to: null, issue: null, reason: "completed", branch: null } },
+      { ...base, id: "6", event: "closed", pull_request: null, data: { from: null, to: null, label: null, person: null, milestone_from: null, milestone_to: null, issue: null, reason: "completed", branch: null } },
+    ]);
+    h.perms = new Set(["dbt:read", "dbt:plan:read", "dbt:plan:write"]);
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    const section = activity();
+    await waitFor(() => expect(section.querySelectorAll('[data-name^="event "]')).toHaveLength(6));
+    const text = section.textContent ?? "";
+    expect(text).toContain("minh removed a deleted label");
+    expect(text).toContain("minh assigned a deleted user");
+    expect(text).toContain("deleted milestone");
+    expect(text).toContain("minh updated this issue");
+    expect(text).toContain("Closed as completed by a pull request");
+    expect(text).toContain("minh closed this as completed");
+  });
+
+  it("does not join two events of the same person and minute", async () => {
+    const base = timelineEntry({ id: "x", kind: "event", body_md: null });
+    const at = "2026-12-29T01:00:00Z";
+    replyTimeline([
+      { ...base, id: "1", event: "labeled", created_at: at, data: { from: null, to: null, label: LABELS[0]!, person: null, milestone_from: null, milestone_to: null, issue: null, reason: null, branch: null } },
+      { ...base, id: "2", event: "unlabeled", created_at: at, data: { from: null, to: null, label: LABELS[1]!, person: null, milestone_from: null, milestone_to: null, issue: null, reason: null, branch: null } },
+    ]);
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await waitFor(() => expect(activity().querySelectorAll('[data-name^="event "]')).toHaveLength(2));
+  });
+
+  it("loads the next page from the cursor", async () => {
+    const user = userEvent.setup();
+    const first = TIMELINE_FIXTURE.slice(0, 1);
+    const second = TIMELINE_FIXTURE.slice(1, 2);
+    h.reply = (method, path, body) => {
+      const url = new URL(path, "http://x");
+      if (method === "GET" && url.pathname === "/ws/acme/dbt/plan/issues/3/timeline") {
+        if (url.searchParams.get("cursor") === "c2") return timelinePage(second, null);
+        return timelinePage(first, "c2");
+      }
+      return defaults(method, url.pathname, body);
+    };
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    const section = activity();
+    await waitFor(() => expect(section.querySelectorAll('[data-name^="event "]')).toHaveLength(1));
+    await user.click(await within(section).findByRole("button", { name: /more entries/i }));
+    await waitFor(() => expect(section.querySelectorAll('[data-name^="event "]')).toHaveLength(2));
+    expect(
+      h.calls.some((c) => c.method === "GET" && c.path.includes("/timeline?") && c.path.includes("cursor=c2")),
+    ).toBe(true);
+  });
+
+  it("a failed timeline shows its own error and Retry while the rest of the page stays", async () => {
+    const user = userEvent.setup();
+    let fail = true;
+    h.reply = (method, path, body) => {
+      if (method === "GET" && new URL(path, "http://x").pathname === "/ws/acme/dbt/plan/issues/3/timeline") {
+        if (fail) return new ApiError(400, "Timeline is unavailable.", "invalid_input");
+        return timelinePage(TIMELINE_FIXTURE.slice(0, 1));
+      }
+      return defaults(method, path, body);
+    };
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    const section = activity();
+    expect(await within(section).findByRole("alert")).toHaveTextContent("Timeline is unavailable.");
+    expect(screen.getByLabelText("Comment")).toBeInTheDocument();
+    fail = false;
+    await user.click(within(section).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(section.querySelectorAll('[data-name^="event "]')).toHaveLength(1));
+  });
+});
+
+describe("Comments", () => {
+  const commentArea = () => screen.getByLabelText("Comment") as HTMLTextAreaElement;
+
+  it("sends a comment as Markdown, shows it, and calls nothing on an empty box", async () => {
+    const user = userEvent.setup();
+    const entries: DbtPlanningTimelineEntry[] = [timelineEntry()];
+    h.reply = (method, path, body) => {
+      if (method === "GET" && new URL(path, "http://x").pathname === "/ws/acme/dbt/plan/issues/3/timeline") {
+        return timelinePage(entries);
+      }
+      if (method === "POST" && path === "/ws/acme/dbt/plan/issues/3/comments") {
+        const posted = timelineEntry({
+          id: "new-comment",
+          actor: PERSON.lan,
+          body_md: (body as { body_md: string }).body_md,
+          can_edit: true,
+          can_delete: true,
+        });
+        entries.push(posted);
+        return posted;
+      }
+      return defaults(method, path, body);
+    };
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await screen.findByRole("heading", { name: "Add a comment" });
+    await user.click(screen.getByRole("button", { name: "Comment" }));
+    expect(h.calls.filter((c) => c.method === "POST")).toHaveLength(0);
+
+    fireEvent.change(commentArea(), { target: { value: "Done; see EG-9 and [bad](javascript:alert(1))" } });
+    await user.click(screen.getByRole("button", { name: "Comment" }));
+    await waitFor(() =>
+      expect(h.calls.some((c) => c.method === "POST" && c.path.endsWith("/issues/3/comments"))).toBe(true),
+    );
+    const post = h.calls.find((c) => c.method === "POST")!;
+    expect(post.body).toEqual({ body_md: "Done; see EG-9 and [bad](javascript:alert(1))" });
+    const posted = await waitFor(() => {
+      const row = document.querySelector('[data-name="comment new-comment"]') as HTMLElement | null;
+      expect(row).not.toBeNull();
+      return row!;
+    });
+    expect(within(posted).getByRole("link", { name: "EG-9" })).toBeInTheDocument();
+    expect(within(posted).queryByRole("link", { name: "bad" })).not.toBeInTheDocument();
+    expect(commentArea()).toHaveValue("");
+    expect(sessionStorage.getItem("egret-plan-draft:acme:3:comment")).toBeNull();
+  });
+
+  it("a failed send keeps the text and the draft, and shows the server's message", async () => {
+    const user = userEvent.setup();
+    h.reply = (method, path, body) => {
+      if (method === "POST" && path === "/ws/acme/dbt/plan/issues/3/comments") {
+        return new ApiError(422, "The comment is too long.", "plan_text_too_long", {
+          error: "The comment is too long.",
+          code: "plan_text_too_long",
+        });
+      }
+      return defaults(method, path, body);
+    };
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.type(commentArea(), "Keep this comment");
+    await user.click(screen.getByRole("button", { name: "Comment" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The comment is too long.");
+    expect(commentArea()).toHaveValue("Keep this comment");
+    expect(sessionStorage.getItem("egret-plan-draft:acme:3:comment")).toBe("Keep this comment");
+  });
+
+  it("keeps a draft per workspace and issue, restores it on return and warns on reload", async () => {
+    const user = userEvent.setup();
+    const first = renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.type(commentArea(), "Unsaved comment");
+    expect(sessionStorage.getItem("egret-plan-draft:acme:3:comment")).toBe("Unsaved comment");
+    const beforeunload = new Event("beforeunload", { cancelable: true });
+    fireEvent(window, beforeunload);
+    expect(beforeunload.defaultPrevented).toBe(true);
+    first.unmount();
+
+    renderPage();
+    expect(await screen.findByLabelText("Comment")).toHaveValue("Unsaved comment");
+
+    // Another issue keeps its own empty box.
+    resetServer({ number: 4, key: "EG-4", title: "Load exchange rates every day", parent: null, children: [] });
+    cleanup();
+    renderPage("/pipelines/acme/issues/EG-4");
+    expect(await screen.findByLabelText("Comment")).toHaveValue("");
+  });
+
+  it("Ctrl+Enter sends, Enter alone does not, and an IME composition does not send", async () => {
+    const user = userEvent.setup();
+    let posts = 0;
+    h.reply = (method, path, body) => {
+      if (method === "POST" && path === "/ws/acme/dbt/plan/issues/3/comments") {
+        posts += 1;
+        return timelineEntry({ id: "posted", body_md: (body as { body_md: string }).body_md });
+      }
+      return defaults(method, path, body);
+    };
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    const area = commentArea();
+    await user.type(area, "Line one");
+    await user.keyboard("{Enter}");
+    fireEvent.compositionStart(area);
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    fireEvent.compositionEnd(area);
+    expect(posts).toBe(0);
+    fireEvent.keyDown(area, { key: "Enter", ctrlKey: true, isComposing: true });
+    expect(posts).toBe(0);
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(posts).toBe(1));
+  });
+
+  it("edits and deletes a comment by its rights, and a deleted comment keeps its place", async () => {
+    const user = userEvent.setup();
+    let entries: DbtPlanningTimelineEntry[] = [
+      timelineEntry({
+        id: "c1",
+        body_md: "Original text",
+        can_edit: true,
+        can_delete: true,
+      }),
+      timelineEntry({ id: "c2", body_md: "Other person's comment", can_edit: false, can_delete: false }),
+    ];
+    h.reply = (method, path, body) => {
+      if (method === "GET" && new URL(path, "http://x").pathname === "/ws/acme/dbt/plan/issues/3/timeline") {
+        return timelinePage(entries);
+      }
+      if (method === "PATCH" && path === "/ws/acme/dbt/plan/comments/c1") {
+        const updated = { ...entries[0]!, body_md: (body as { body_md: string }).body_md, edited_at: ago(0) };
+        entries = [updated, entries[1]!];
+        return updated;
+      }
+      if (method === "DELETE" && path === "/ws/acme/dbt/plan/comments/c1") {
+        entries = [{ ...entries[0]!, deleted: true, body_md: null, can_edit: false, can_delete: false }, entries[1]!];
+        return undefined;
+      }
+      return defaults(method, path, body);
+    };
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    const section = document.querySelector('[data-name="Activity"]') as HTMLElement;
+    expect(await within(section).findByText("Original text")).toBeInTheDocument();
+    expect(within(section).getAllByRole("button", { name: "Edit comment" })).toHaveLength(1);
+    expect(within(section).getAllByRole("button", { name: "Delete comment" })).toHaveLength(1);
+
+    await user.click(within(section).getByRole("button", { name: "Edit comment" }));
+    const editor = screen.getByRole("textbox", { name: "Edit comment" });
+    expect(editor).toHaveValue("Original text");
+    await user.clear(editor);
+    await user.type(editor, "Edited text");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(h.calls.some((c) => c.method === "PATCH" && c.path === "/ws/acme/dbt/plan/comments/c1")).toBe(true),
+    );
+    expect(h.calls.find((c) => c.method === "PATCH")!.body).toEqual({ body_md: "Edited text" });
+    expect(await within(section).findByText("Edited text")).toBeInTheDocument();
+
+    await user.click(within(section).getByRole("button", { name: "Delete comment" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("Delete this comment?");
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() =>
+      expect(h.calls.some((c) => c.method === "DELETE" && c.path === "/ws/acme/dbt/plan/comments/c1")).toBe(true),
+    );
+    expect(await within(section).findByText("This comment was deleted.")).toBeInTheDocument();
+    expect(within(section).getByText("Other person's comment")).toBeInTheDocument();
+  });
+});
+
+describe("Close and reopen", () => {
+  it("Close issue sends completed without asking about open sub-issues; the badge becomes Closed", async () => {
+    const user = userEvent.setup();
+    resetServer({ state: "open", status: "in_progress", close_reason: null, sub_issues: subIssues(3, 0) });
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.click(screen.getByRole("button", { name: "Close issue" }));
+    await waitFor(() => expect(patchCalls()).toHaveLength(1));
+    expect(patchCalls()[0]!.body).toMatchObject({ status: "done", close_reason: "completed" });
+    expect(await screen.findByText("Closed")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("the close menu offers Completed, Not planned and Duplicate", async () => {
+    const user = userEvent.setup();
+    resetServer({ state: "open", status: "in_progress", close_reason: null });
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.click(screen.getByRole("button", { name: "Close with a reason" }));
+    expect(await screen.findByRole("menuitem", { name: /Completed/ })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /Not planned/ })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /Duplicate/ })).toBeInTheDocument();
+    await user.click(screen.getByRole("menuitem", { name: /Not planned/ }));
+    await waitFor(() => expect(patchCalls()).toHaveLength(1));
+    expect(patchCalls()[0]!.body).toMatchObject({ status: "done", close_reason: "not_planned" });
+    expect(await screen.findByText("Closed as not planned")).toBeInTheDocument();
+  });
+
+  it("Close with comment sends the comment first, then closes", async () => {
+    const user = userEvent.setup();
+    resetServer({ state: "open", status: "in_progress", close_reason: null });
+    h.reply = (method, path, body) => {
+      if (method === "POST" && path === "/ws/acme/dbt/plan/issues/3/comments") {
+        return timelineEntry({ id: "closing", body_md: (body as { body_md: string }).body_md, actor: PERSON.lan });
+      }
+      return defaults(method, path, body);
+    };
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.type(screen.getByLabelText("Comment"), "Fixed by EG-9");
+    const button = screen.getByRole("button", { name: "Close with comment" });
+    await user.click(button);
+    await waitFor(() => expect(patchCalls()).toHaveLength(1));
+    const writes = h.calls.filter((c) => c.method === "POST" || c.method === "PATCH");
+    expect(writes.map((c) => c.path)).toEqual([
+      "/ws/acme/dbt/plan/issues/3/comments",
+      "/ws/acme/dbt/plan/issues/3",
+    ]);
+    expect(writes[0]!.body).toEqual({ body_md: "Fixed by EG-9" });
+    expect(writes[1]!.body).toMatchObject({ status: "done", close_reason: "completed" });
+    expect(screen.getByLabelText("Comment")).toHaveValue("");
+  });
+
+  it("a failed comment before closing keeps the text and sends no close", async () => {
+    const user = userEvent.setup();
+    resetServer({ state: "open", status: "in_progress", close_reason: null });
+    h.reply = (method, path, body) => {
+      if (method === "POST" && path === "/ws/acme/dbt/plan/issues/3/comments") {
+        return new ApiError(429, "Too many comments. Try again in a minute.", "rate_limited");
+      }
+      return defaults(method, path, body);
+    };
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.type(screen.getByLabelText("Comment"), "Keep me for later");
+    await user.click(screen.getByRole("button", { name: "Close with comment" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Too many comments. Try again in a minute.");
+    expect(patchCalls()).toHaveLength(0);
+    expect(screen.getByLabelText("Comment")).toHaveValue("Keep me for later");
+  });
+
+  it("Reopen issue sends Todo and the badge becomes Open", async () => {
+    const user = userEvent.setup();
+    resetServer({ state: "closed", status: "done", close_reason: "completed", closed_by: PERSON.lan, closed_at: ago(1) });
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.click(screen.getByRole("button", { name: "Reopen issue" }));
+    await waitFor(() => expect(patchCalls()).toHaveLength(1));
+    expect(patchCalls()[0]!.body).toMatchObject({ status: "todo" });
+    expect(await screen.findByText("Open")).toBeInTheDocument();
+  });
+});
+
+describe("Delete issue and Development", () => {
+  it("Delete is in the More actions menu, says sub-issues become top issues, and goes back to Issues", async () => {
+    const user = userEvent.setup();
+    resetServer({ viewer: { can_edit: true, can_delete: true, can_link: true, can_create_branch: false } });
+    h.reply = (method, path, body) => {
+      if (method === "DELETE" && path === "/ws/acme/dbt/plan/issues/3") return undefined;
+      return defaults(method, path, body);
+    };
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete issue" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent(/sub-issues become top issues/i);
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() =>
+      expect(h.calls.some((c) => c.method === "DELETE" && c.path === "/ws/acme/dbt/plan/issues/3")).toBe(true),
+    );
+    expect(await screen.findByText("Issues list")).toBeInTheDocument();
+  });
+
+  it("has no Development block and no empty box for it", async () => {
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    expect(document.querySelector('[data-name="Development"]')).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Development" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Create a branch/i)).not.toBeInTheDocument();
   });
 });
 
@@ -688,10 +1269,36 @@ describe("Issue page states and keys", () => {
       "Edit milestone",
       "Edit parent",
       "Assign yourself",
+      "Create sub-issue",
+      "Add existing issue",
+      "Comment",
+      "Close issue",
+      "Reopen issue",
+      "More actions",
     ]) {
       expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
     }
+    expect(screen.queryByRole("button", { name: /Remove EG-/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Todo/ })).not.toBeInTheDocument();
+  });
+
+  it("a passing 503 at issue load shows the server's message and Retry, not the unavailable page", async () => {
+    const user = userEvent.setup();
+    let busy = true;
+    h.reply = (method, path, body) => {
+      if (method === "GET" && path === "/ws/acme/dbt/plan/issues/3") {
+        if (busy) return new ApiError(503, "The server is busy.", "service_unavailable");
+        return current;
+      }
+      return defaults(method, path, body);
+    };
+    renderPage();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The server is busy.");
+    expect(screen.queryByRole("heading", { name: "Issues aren't available yet" })).not.toBeInTheDocument();
+    busy = false;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent("Book refunds");
   });
 
   it.each(["EG-x", "9", "#9", "EG-09"])("bad key %s is not found without a request", async (key) => {

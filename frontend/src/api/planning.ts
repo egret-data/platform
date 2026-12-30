@@ -1,14 +1,19 @@
 import { keepPreviousData, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  dbtIssueTimeline,
   dbtListIssues,
+  useDbtCreateComment,
   useDbtCreateIssue,
   useDbtCreateLabel,
+  useDbtDeleteComment,
+  useDbtDeleteIssue,
   useDbtGetBoard,
   useDbtGetIssue,
   useDbtListIssues,
   useDbtListLabels,
   useDbtListMilestones,
   useDbtListPeople,
+  useDbtUpdateComment,
   useDbtUpdateIssue,
 } from "@/api/generated/dbt/dbt";
 import type {
@@ -20,6 +25,7 @@ import type {
   DbtPlanningMilestoneList,
   DbtPlanningMilestoneState,
   DbtPlanningPersonList,
+  DbtPlanningTimelinePage,
 } from "@/api/generated/model";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 
@@ -160,6 +166,65 @@ export function useUpdatePlanningIssue(ws: string) {
         if (updated && typeof updated === "object" && "number" in updated) {
           qc.setQueryData(planningKeys.issue(ws, updated.number), { status: 200, data: updated });
         }
+        void qc.invalidateQueries({ queryKey: planningKeys.all(ws) });
+      },
+    },
+  });
+}
+
+/** One issue's timeline: comments and events, oldest first, page by page. */
+export function usePlanningTimeline(ws: string, n: number, enabled = true) {
+  return useInfiniteQuery({
+    queryKey: planningKeys.timeline(ws, n),
+    queryFn: async ({ pageParam, signal }) => {
+      const res = await dbtIssueTimeline(ws, n, { cursor: pageParam, limit: 25 }, { signal });
+      return (res as { data: DbtPlanningTimelinePage }).data;
+    },
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+    enabled,
+    retry: false,
+  });
+}
+
+export function usePlanningCreateComment(ws: string) {
+  const qc = useQueryClient();
+  return useDbtCreateComment({
+    mutation: {
+      onSuccess: () => {
+        void qc.invalidateQueries({ queryKey: planningKeys.all(ws) });
+      },
+    },
+  });
+}
+
+export function usePlanningUpdateComment(ws: string) {
+  const qc = useQueryClient();
+  return useDbtUpdateComment({
+    mutation: {
+      onSuccess: () => {
+        void qc.invalidateQueries({ queryKey: planningKeys.all(ws) });
+      },
+    },
+  });
+}
+
+export function usePlanningDeleteComment(ws: string) {
+  const qc = useQueryClient();
+  return useDbtDeleteComment({
+    mutation: {
+      onSuccess: () => {
+        void qc.invalidateQueries({ queryKey: planningKeys.all(ws) });
+      },
+    },
+  });
+}
+
+export function usePlanningDeleteIssue(ws: string) {
+  const qc = useQueryClient();
+  return useDbtDeleteIssue({
+    mutation: {
+      onSuccess: () => {
         void qc.invalidateQueries({ queryKey: planningKeys.all(ws) });
       },
     },
