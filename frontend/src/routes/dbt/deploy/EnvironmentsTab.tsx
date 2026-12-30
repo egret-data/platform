@@ -107,7 +107,7 @@ export function EnvironmentsTab({ ws, projectId }: { ws: string; projectId: stri
           <TableHeader>
             <TableRow>
               <TableHead>Name</TableHead>
-              <TableHead className={WIDE}>Target</TableHead>
+              <TableHead className={`${WIDE} min-w-36`}>Target</TableHead>
               <TableHead className={WIDE}>Runs as</TableHead>
               <TableHead>Release</TableHead>
               <TableHead>Safe publish</TableHead>

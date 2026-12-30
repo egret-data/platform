@@ -116,6 +116,9 @@ pub enum Verdict {
     /// Calls a published function with an argument shape IronCalc evaluates differently from
     /// Microsoft's documented result (see [`argument_shape`]); holds the sentence for `m`.
     ArgumentShape { note: &'static str },
+    /// Calls GAMMA.INV or the CHISQ.INV family with a typed shape past the solver's cap
+    /// (EGRET_PATCHES.md gamma-inv-relative); holds the sentence for `m`.
+    InverseShape { note: &'static str },
 }
 
 impl Verdict {
@@ -144,6 +147,7 @@ impl Verdict {
                 Some(("=#NUM!", crate::sheet::cost::too_costly_sentence(name)))
             }
             Verdict::ArgumentShape { note } => Some(("=#VALUE!", (*note).to_string())),
+            Verdict::InverseShape { note } => Some(("=#NUM!", (*note).to_string())),
         }
     }
 }
@@ -505,6 +509,9 @@ impl Walk<'_> {
                 if let Some(note) = argument_shape(&name, args, (row, col)) {
                     return Err(Verdict::ArgumentShape { note });
                 }
+                if let Some(verdict) = inverse_shape_verdict(&name, args) {
+                    return Err(verdict);
+                }
                 self.all(args)
             }
             Node::NamedFunctionKind { name, .. } => Err(Verdict::Unsupported(bare_upper(name))),
@@ -525,8 +532,43 @@ const COLUMNS_NOTE: &str =
     "COLUMNS takes a range, a cell or an array; a typed value is not supported yet";
 const XLOOKUP_NOTE: &str = "XLOOKUP looks up one value in a range such as A1:A5 and returns from a range; a typed array such as {1,2,3} or a typed value in place of a range is not supported yet";
 const MINA_MAXA_NOTE: &str = "MINA and MAXA here take ranges such as A1:A5, numbers and typed values; a single cell such as A1 is not supported yet";
-const TEXT_FRACTION_NOTE: &str =
+pub(crate) const TEXT_FRACTION_NOTE: &str =
     "TEXT does not support fraction formats such as \"# ?/?\" yet; use a decimal format such as \"0.00\"";
+/// The sentence of a GAMMA.INV / CHISQ.INV call whose typed shape is past the solver's cap.
+pub(crate) const INVERSE_SHAPE_NOTE: &str =
+    "GAMMA.INV and CHISQ.INV here solve a shape up to 1,000,000 (degrees of freedom up to 2,000,000); use a smaller value";
+
+/// The largest shape the inverse-gamma solver takes (`GAMMA_INVERSE_MAX_SHAPE` in
+/// third_party/ironcalc_base gamma.rs; df / 2 for the CHISQ.INV family).
+const INVERSE_SHAPE_CAP: f64 = 1e6;
+
+/// The refusal for GAMMA.INV / GAMMAINV / CHISQ.INV / CHISQ.INV.RT / CHIINV with a typed shape
+/// over the solver's cap: the engine answers #NUM! at once with no sentence. A typed probability
+/// of 0 or 1 is left to the engine, which answers the ends (0) without a search.
+fn inverse_shape_verdict(
+    name: &str,
+    args: &[ironcalc_base::expressions::parser::Node],
+) -> Option<Verdict> {
+    use ironcalc_base::expressions::parser::Node;
+    let half = match name {
+        "GAMMA.INV" | "GAMMAINV" => false,
+        "CHISQ.INV" | "CHISQ.INV.RT" | "CHIINV" => true,
+        _ => return None,
+    };
+    if let Some(Node::NumberKind(p)) = args.first() {
+        if *p == 0.0 || *p == 1.0 {
+            return None;
+        }
+    }
+    let shape = match args.get(1) {
+        Some(Node::NumberKind(v)) => *v,
+        _ => return None,
+    };
+    let shape = if half { shape.trunc() / 2.0 } else { shape };
+    (shape > INVERSE_SHAPE_CAP).then_some(Verdict::InverseShape {
+        note: INVERSE_SHAPE_NOTE,
+    })
+}
 
 /// The sentence for a call whose argument shape IronCalc 0.9.1 evaluates differently from
 /// Microsoft's documented result; `None` when the shape is safe. Checked before evaluation, on
@@ -659,10 +701,92 @@ pub fn argument_shape(
     }
 }
 
+/// The cells (`(sheet index, 0-based row, 0-based column)`) whose text a TEXT call in `input`
+/// reads as its format when that argument is a reference rather than a typed string. A typed
+/// format is checked before evaluation; a referenced cell can change later, so the model reads
+/// these again when the cell answers #VALUE!. Only a TEXT that is the formula's root or an
+/// operand of a `&` chain counts: a TEXT inside another function's argument does not own the
+/// cell's #VALUE!, so another failing call there keeps its own sentence.
+pub(crate) fn text_format_refs(input: &str, ctx: &Context<'_>) -> Vec<(u32, u32, u32)> {
+    use ironcalc_base::expressions::parser::{new_parser_english, Node};
+    use ironcalc_base::expressions::types::CellReferenceRC;
+    let Some((formula, _)) = formula_of(input) else {
+        return Vec::new();
+    };
+    if !formula.to_ascii_uppercase().contains("TEXT") {
+        return Vec::new();
+    }
+    let mut parser = new_parser_english(ctx.sheets.to_vec(), vec![], Default::default());
+    let at = CellReferenceRC {
+        sheet: ctx
+            .sheets
+            .get(ctx.sheet as usize)
+            .cloned()
+            .unwrap_or_default(),
+        row: ctx.row as i32 + 1,
+        column: ctx.col as i32 + 1,
+    };
+    let Ok(mut node) = parse_guarded(|| parser.parse(formula, &at)) else {
+        return Vec::new();
+    };
+    if matches!(node, Node::ParseErrorKind { .. }) {
+        let Ok(retry) = parse_guarded(|| parser.parse(&format!("{formula})"), &at)) else {
+            return Vec::new();
+        };
+        if !matches!(retry, Node::ParseErrorKind { .. }) {
+            node = retry;
+        }
+    }
+    let lang = ironcalc_base::language::get_default_language();
+    let mut out = Vec::new();
+    collect_text_format_refs(&node, &at, lang, &mut out);
+    out
+}
+
+fn collect_text_format_refs(
+    node: &ironcalc_base::expressions::parser::Node,
+    at: &ironcalc_base::expressions::types::CellReferenceRC,
+    lang: &ironcalc_base::language::Language,
+    out: &mut Vec<(u32, u32, u32)>,
+) {
+    use ironcalc_base::expressions::parser::Node;
+    match node {
+        Node::FunctionKind { kind, args } => {
+            if bare_upper(&kind.to_localized_name(lang)) == "TEXT" {
+                if let Some(Node::ReferenceKind {
+                    sheet_index,
+                    absolute_row,
+                    absolute_column,
+                    row,
+                    column,
+                    ..
+                }) = args.get(1)
+                {
+                    let r = i64::from(*row) + if *absolute_row { 0 } else { i64::from(at.row) };
+                    let c = i64::from(*column)
+                        + if *absolute_column {
+                            0
+                        } else {
+                            i64::from(at.column)
+                        };
+                    if let (Ok(r), Ok(c)) = (u32::try_from(r - 1), u32::try_from(c - 1)) {
+                        out.push((*sheet_index, r, c));
+                    }
+                }
+            }
+        }
+        Node::OpConcatenateKind { left, right } => {
+            collect_text_format_refs(left, at, lang, out);
+            collect_text_format_refs(right, at, lang, out);
+        }
+        _ => {}
+    }
+}
+
 /// Whether a number format has a fraction section: a `/` with a digit placeholder (`?`, `#`, `0`)
 /// or a digit on either side, spaces skipped. Quoted text, `\x` escapes and `[...]` are skipped, so
 /// dates (`dd/mm/yyyy`) and literal slashes are not fractions.
-fn is_fraction_format(format: &str) -> bool {
+pub(crate) fn is_fraction_format(format: &str) -> bool {
     let mut plain = Vec::new();
     let mut chars = format.chars();
     while let Some(c) = chars.next() {
@@ -1021,6 +1145,20 @@ mod tests {
             .0,
             Verdict::Unreadable
         );
+    }
+
+    /// The quiet hook is the only place a caught panic is counted and located: without it
+    /// `take_caught_panics` stays empty and the model's log cannot say where the panic was.
+    #[test]
+    fn a_caught_panic_is_counted_with_its_place() {
+        let _ = take_caught_panics();
+        assert_eq!(parse_guarded(|| -> Verdict { panic!("counted") }), Err(()));
+        let (count, first) = take_caught_panics();
+        assert_eq!(count, 1);
+        let place = first.expect("the panic's file and line");
+        assert!(place.contains("whitelist.rs"), "{place}");
+        assert_eq!(parse_guarded(|| Verdict::Allowed), Ok(Verdict::Allowed));
+        assert_eq!(take_caught_panics(), (0, None));
     }
 
     /// Shapes the pre-check lets through (no `!`): only the `catch_unwind` in `parse_guarded`

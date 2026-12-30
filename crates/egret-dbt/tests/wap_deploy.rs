@@ -45,6 +45,14 @@ struct Faults {
     no_published_schema: Option<&'static str>,
     /// The published-schema lookup fails this many times first, with this error.
     lookup_errors: Option<(&'static str, usize)>,
+    /// Notified as a hang is entered, so the test waits for the worker to be stuck rather
+    /// than letting a timer on a busy machine decide.
+    hung: Option<Arc<tokio::sync::Notify>>,
+    /// The build reports that it started, and finishes only once released.
+    write_started: Option<Arc<tokio::sync::Notify>>,
+    write_release: Option<Arc<tokio::sync::Notify>>,
+    /// Notified as the history copy is entered (`hang_copy`).
+    copy_started: Option<Arc<tokio::sync::Notify>>,
 }
 
 const CREATE_PUBLISHED: &str = "CREATE SCHEMA IF NOT EXISTS \"analytics\".\"mart\"";
@@ -103,6 +111,9 @@ impl WapSql for Sql {
             .filter(|l| l.contains("CREATE OR REPLACE VIEW"))
             .count();
         if view && self.faults.hang == Some("view") && views % 2 == 1 {
+            if let Some(n) = &self.faults.hung {
+                n.notify_one();
+            }
             std::future::pending::<()>().await;
         }
         self.log.push(format!("sql:{sql}"));
@@ -119,6 +130,9 @@ impl WapSql for Sql {
     ) -> Result<(), String> {
         self.log.push(format!("limit:{}", limit.as_secs()));
         if self.faults.hang_copy {
+            if let Some(n) = &self.faults.copy_started {
+                n.notify_one();
+            }
             std::future::pending::<()>().await;
         }
         self.execute(t, sql).await
@@ -221,6 +235,9 @@ impl CiSchemaGuard for Guard {
     async fn protect(&self, r: &CiSchemaRequest) -> Result<(), String> {
         self.log.push(format!("protect:{}", r.schema));
         if self.faults.hang == Some("protect") {
+            if let Some(n) = &self.faults.hung {
+                n.notify_one();
+            }
             std::future::pending::<()>().await;
         }
         self.err.clone().map_or(Ok(()), Err)
@@ -250,7 +267,16 @@ impl WapBuilder for Builder {
         before.run(&manifest, None, BUILD_LIMIT).await?;
         self.log
             .push(format!("write:{}", j.release_schema(&j.schema)));
+        if let Some(n) = &self.faults.write_started {
+            n.notify_one();
+        }
+        if let Some(n) = &self.faults.write_release {
+            n.notified().await;
+        }
         if self.faults.hang == Some("write") {
+            if let Some(n) = &self.faults.hung {
+                n.notify_one();
+            }
             std::future::pending::<()>().await;
         }
         tokio::time::sleep(self.faults.write_takes).await;
@@ -273,6 +299,9 @@ impl WapBuilder for Builder {
     async fn audit(&self, _: &DeployJob) -> Result<AuditOut, String> {
         self.log.push("audit");
         if self.faults.hang == Some("audit") {
+            if let Some(n) = &self.faults.hung {
+                n.notify_one();
+            }
             std::future::pending::<()>().await;
         }
         Ok(AuditOut {
@@ -1848,21 +1877,24 @@ async fn a_half_done_publish_taken_over_that_cannot_restore_views_warns_views_ma
     let (_env, dep) = c.rerun().await;
     let before = c.log.all().len();
     // The first worker moves one view, hangs on the next, and is taken off the deployment.
-    let hung = tokio::time::timeout(
-        Duration::from_millis(300),
-        c.drive_with(
-            dep,
-            &Faults {
-                hang: Some("view"),
-                ..Faults::default()
-            },
-        ),
-    )
-    .await;
-    assert!(
-        hung.is_err(),
-        "the first worker did not hang on the second view"
-    );
+    // Wait for the hang itself rather than for a fixed timeout to run out.
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let faults = Faults {
+        hang: Some("view"),
+        hung: Some(reached.clone()),
+        ..Faults::default()
+    };
+    let reached_wait = async {
+        tokio::time::timeout(Duration::from_secs(30), reached.notified())
+            .await
+            .expect("the first worker did not reach the second view");
+    };
+    tokio::select! {
+        _ = c.drive_with(dep, &faults) => {
+            panic!("the first worker did not hang on the second view")
+        }
+        _ = reached_wait => {}
+    }
     let moved: Vec<String> = c
         .log
         .all()
@@ -1957,17 +1989,29 @@ async fn qa_probe_2_a_schema_a_view_still_reads_is_never_swept() {
 async fn qa_probe_3_a_build_longer_than_the_lost_limit_is_not_declared_lost() {
     let c = setup().await;
     let (_env, d2) = c.rerun().await;
+    // The heartbeat is every 10 ms, so the lost limit is 300 heartbeats and the build runs
+    // longer than it. The gap is wide enough that a late heartbeat on a loaded machine does
+    // not declare the build lost; without the heartbeat it still does.
+    let lost_after = Duration::from_secs(3);
     let faults = Faults {
-        write_takes: Duration::from_millis(900),
+        write_takes: Duration::from_secs(4),
         ..Faults::default()
     };
+    let done = std::sync::atomic::AtomicBool::new(false);
     let watch = async {
-        for _ in 0..3 {
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            c.due(Duration::from_millis(200)).await;
+        while !done.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if done.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            c.due(lost_after).await;
         }
     };
-    tokio::join!(c.drive_with(d2, &faults), watch);
+    let driver = async {
+        c.drive_with(d2, &faults).await;
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+    };
+    tokio::join!(driver, watch);
     let got = c.dep(d2).await;
     assert_eq!(got["status"], "active", "{got}");
     assert_eq!(
@@ -1986,16 +2030,25 @@ async fn a_dead_workers_deployment_is_taken_up_again_in_every_phase() {
         let c = setup().await;
         let (env, d2) = c.rerun().await;
         // The worker stops dead: nothing of it runs again, the heartbeat it left stays.
+        // Wait for the hang point itself; a fixed timeout can run out before it is reached.
+        let reached = Arc::new(tokio::sync::Notify::new());
         let faults = Faults {
             hang: Some(hang),
+            hung: Some(reached.clone()),
             ..Faults::default()
         };
-        let died =
-            tokio::time::timeout(Duration::from_millis(500), c.drive_with(d2, &faults)).await;
-        assert!(died.is_err(), "{hang}");
+        let reached_wait = async {
+            tokio::time::timeout(Duration::from_secs(30), reached.notified())
+                .await
+                .unwrap_or_else(|_| panic!("{hang}: the worker never reached the hang"));
+        };
+        tokio::select! {
+            _ = c.drive_with(d2, &faults) => panic!("{hang}: the worker did not stop dead"),
+            _ = reached_wait => {}
+        }
         assert_eq!(c.dep(d2).await["status"], "deploying", "{hang}");
         let before = c.log.all().len();
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
         c.due(Duration::from_millis(50)).await;
         let got = c.dep(d2).await;
         assert_eq!(got["status"], "active", "{hang}: {got}");
@@ -2017,12 +2070,19 @@ async fn a_worker_that_lost_its_deployment_changes_nothing_more() {
     let c = setup().await;
     let (env, d2) = c.rerun().await;
     let before = c.views(env).await;
+    // Hold the build at its start, steal the claim, then let it finish: the worker must
+    // notice the claim is gone and change nothing. No sleep decides the order.
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
     let faults = Faults {
-        write_takes: Duration::from_millis(300),
+        write_started: Some(started.clone()),
+        write_release: Some(release.clone()),
         ..Faults::default()
     };
     let steal = async {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::timeout(Duration::from_secs(30), started.notified())
+            .await
+            .expect("the build never started");
         sqlx::query(
             "UPDATE dbt.deployments SET wap = wap || '{\"claim\":\"another\"}' WHERE id = $1",
         )
@@ -2030,6 +2090,7 @@ async fn a_worker_that_lost_its_deployment_changes_nothing_more() {
         .execute(&c.fx.db.pool)
         .await
         .unwrap();
+        release.notify_one();
     };
     tokio::join!(c.drive_with(d2, &faults), steal);
     assert_eq!(c.dep(d2).await["status"], "deploying");
@@ -2164,12 +2225,17 @@ async fn a_copy_stops_when_the_deployment_is_taken_from_the_worker() {
     let (c, env, dep) = promotion_with_history().await;
     let views = c.views(env).await;
     let before = c.log.all().len();
+    // Steal the claim once the copy has really started, not after a guessed delay.
+    let started = Arc::new(tokio::sync::Notify::new());
     let faults = Faults {
         hang_copy: true,
+        copy_started: Some(started.clone()),
         ..Faults::default()
     };
     let steal = async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::timeout(Duration::from_secs(30), started.notified())
+            .await
+            .expect("the copy never started");
         sqlx::query(
             "UPDATE dbt.deployments SET wap = wap || '{\"claim\":\"another\"}' WHERE id = $1",
         )
@@ -2178,7 +2244,7 @@ async fn a_copy_stops_when_the_deployment_is_taken_from_the_worker() {
         .await
         .unwrap();
     };
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         tokio::join!(c.drive_with(dep, &faults), steal)
     })
     .await

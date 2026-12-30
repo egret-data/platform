@@ -60,6 +60,29 @@ struct FakeRunner {
     catalog: String,
     hidden: Mutex<BTreeSet<String>>,
     failing: Mutex<BTreeSet<String>>,
+    /// A SLOW EXPLAIN says it started and waits for the test to release it, so the test
+    /// decides when the sweep may finish rather than sleep and hope.
+    slow_started: tokio::sync::Notify,
+    slow_release: tokio::sync::Notify,
+    slow_seen: std::sync::atomic::AtomicUsize,
+}
+
+impl FakeRunner {
+    /// Waits until the full sweep has listed its views and entered the SLOW EXPLAIN.
+    async fn wait_slow_started(&self) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        while self.slow_seen.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the full sweep never reached the SLOW EXPLAIN"
+            );
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_millis(20),
+                self.slow_started.notified(),
+            )
+            .await;
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -68,7 +91,18 @@ impl ExplainRunner for FakeRunner {
         assert_eq!(catalog, self.catalog);
         assert_eq!(schema, "s");
         if sql.contains("SLOW") {
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            // Only the first SLOW EXPLAIN is held; a later sweep that reaches it again must
+            // not wait for a release the test has already given.
+            let n = self
+                .slow_seen
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                + 1;
+            if n == 1 {
+                self.slow_started.notify_waiters();
+                self.slow_release.notified().await;
+            } else {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
         }
         if self.failing.lock().unwrap().iter().any(|m| sql.contains(m)) {
             return Err("engine trino-1: Access Denied: boom".into());
@@ -214,6 +248,9 @@ async fn env() -> Option<Env> {
         catalog: catalog.clone(),
         hidden: Mutex::default(),
         failing: Mutex::new(BTreeSet::from(["FAIL".to_string()])),
+        slow_started: tokio::sync::Notify::new(),
+        slow_release: tokio::sync::Notify::new(),
+        slow_seen: std::sync::atomic::AtomicUsize::new(0),
     });
     let raw = front_catalog_router(catalog_engine_router(state.clone()), None, None);
     let hold = ViewHold::new(db.clone(), runner.clone());
@@ -596,8 +633,9 @@ async fn a_classification_sweeps_the_views_with_no_lineage_even_behind_a_running
         let wh = env.warehouse_id;
         tokio::spawn(async move { sweep.sweep_warehouses(&[wh]).await })
     };
-    // The running sweep has listed its views and is in the slow EXPLAIN.
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    // The running sweep has listed its views and is in the slow EXPLAIN. Wait for it to
+    // get there instead of assuming a fixed wait is long enough on a loaded machine.
+    env.runner.wait_slow_started().await;
     let v = unique("v_missing");
     env.create_raw(&v, "SELECT id, ssn FROM orders").await;
     assert_eq!(env.lineage(&v).await, RecordedLineage::Missing);
@@ -621,6 +659,11 @@ async fn a_classification_sweeps_the_views_with_no_lineage_even_behind_a_running
         .assign_catalog(y, env.warehouse_id, "s", "orders", "id", None)
         .await
         .expect("classify orders");
+
+    // Keep the full sweep running longer than the scoped sweep's retry wait, so the scoped
+    // sweep meets `Busy` and must try again rather than being dropped.
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    env.runner.slow_release.notify_one();
 
     let want: BTreeSet<(Uuid, String, bool)> = ["id", "ssn"]
         .iter()

@@ -8,6 +8,7 @@ use axum::{Json, Router};
 use common::{engine, FakeTokens, Fixture};
 use egret_dbt::{EngineDirectory, TrinoEngineSql, WapSql, WapTarget};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,8 +17,22 @@ struct Trino {
     base: Arc<Mutex<String>>,
     /// Polls left before the statement finishes; `None` never finishes.
     polls_left: Arc<Mutex<Option<u32>>>,
+    /// GET `/next` requests that reached the engine.
+    polls: Arc<AtomicU32>,
     cancelled: Arc<Mutex<u32>>,
     tokens: Arc<Mutex<Vec<String>>>,
+}
+
+/// Polls `ok` until it holds, up to a limit generous enough for a busy machine.
+async fn wait_for(what: &str, limit: Duration, mut ok: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + limit;
+    while !ok() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 fn running(t: &Trino) -> Json<Value> {
@@ -32,6 +47,7 @@ async fn start(State(t): State<Trino>, headers: axum::http::HeaderMap) -> Json<V
 }
 
 async fn next(State(t): State<Trino>) -> Json<Value> {
+    t.polls.fetch_add(1, Ordering::SeqCst);
     tokio::time::sleep(Duration::from_millis(20)).await;
     let mut left = t.polls_left.lock().unwrap();
     match left.as_mut() {
@@ -83,7 +99,7 @@ async fn setup(polls_left: Option<u32>) -> (Trino, TrinoEngineSql, WapTarget) {
 async fn a_statement_longer_than_its_limit_is_cancelled_on_the_engine() {
     let (fake, sql, t) = setup(None).await;
     let out = tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(30),
         sql.execute_within(
             &t,
             "INSERT INTO a SELECT * FROM b",
@@ -99,17 +115,29 @@ async fn a_statement_longer_than_its_limit_is_cancelled_on_the_engine() {
 #[tokio::test]
 async fn a_statement_nobody_waits_for_is_cancelled_on_the_engine() {
     let (fake, sql, t) = setup(None).await;
-    let waited = tokio::time::timeout(
-        Duration::from_millis(300),
-        sql.execute_within(
-            &t,
-            "INSERT INTO a SELECT * FROM b",
-            Duration::from_secs(3600),
-        ),
+    // Start the statement and wait until it has really started (the engine took the
+    // statement and the worker is polling it), then stop waiting for it, as a dropped
+    // future does when its caller goes away.
+    let mut run = Box::pin(sql.execute_within(
+        &t,
+        "INSERT INTO a SELECT * FROM b",
+        Duration::from_secs(3600),
+    ));
+    tokio::select! {
+        out = &mut run => panic!("the statement ended by itself: {out:?}"),
+        () = wait_for("the statement to start and be polled", Duration::from_secs(30), || {
+            !fake.tokens.lock().unwrap().is_empty() && fake.polls.load(Ordering::SeqCst) >= 1
+        }) => {}
+    }
+    drop(run);
+    // The cancel travels to the engine on its own task; wait for it rather than sleeping
+    // a fixed time, so a busy machine cannot make this test wrong.
+    wait_for(
+        "the engine to cancel the statement",
+        Duration::from_secs(30),
+        || *fake.cancelled.lock().unwrap() == 1,
     )
     .await;
-    assert!(waited.is_err(), "{waited:?}");
-    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(*fake.cancelled.lock().unwrap(), 1);
 }
 

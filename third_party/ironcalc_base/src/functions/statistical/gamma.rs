@@ -185,8 +185,8 @@ impl<'a> Model<'a> {
     }
 }
 
-/// The largest shape [`gamma_inverse`] solves for (CHISQ.INV: degrees of freedom up to 2E8).
-const GAMMA_INVERSE_MAX_SHAPE: f64 = 1e8;
+/// The largest shape [`gamma_inverse`] solves for (CHISQ.INV: degrees of freedom up to 2E6).
+const GAMMA_INVERSE_MAX_SHAPE: f64 = 1e6;
 
 /// EGRET PATCH (gamma-inv-relative): the x >= 0 with P(shape, x) = `p` (or Q(shape, x) = `p` when
 /// `upper`), scale 1. statrs' `Gamma::inverse_cdf` stops on an absolute step, so it cannot go below about
@@ -219,7 +219,7 @@ pub(crate) fn gamma_inverse(shape: f64, p: f64, upper: bool) -> Option<f64> {
     }
     // EGRET PATCH (gamma-inv-relative): statrs' incomplete gamma costs about sqrt(shape) steps
     // near the root (a shape of 1E308 never finished), so past the two ends above a shape over
-    // 1E8 (about 10 ms for the whole search) is #NUM!.
+    // 1E6 (CHISQ.INV degrees of freedom over 2E6) is #NUM!.
     if shape > GAMMA_INVERSE_MAX_SHAPE {
         return None;
     }

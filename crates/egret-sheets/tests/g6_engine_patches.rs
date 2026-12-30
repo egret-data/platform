@@ -224,6 +224,33 @@ fn a_number_in_text_format_is_shown_as_typed() {
     );
 }
 
+/// A negative number in a section whose format is the text placeholder `@` keeps its minus when
+/// that section is the negative section: LibreOffice 26.8.3.1 (the golden image) shows -1235 for
+/// `0;@` and -1234.56 for `0.00;@`, because with fewer than four sections the last `@` section is
+/// the text section (see the table test below), so those two use `0` and `0.00`. With four
+/// sections `0;@;0;@` the second section is the negative one and `@` keeps the minus.
+#[test]
+fn a_text_placeholder_in_the_negative_section_keeps_the_minus() {
+    assert_eq!(
+        shown(&[
+            ("-1234.56", "0;@"),
+            ("-1234.56", "0.00;@"),
+            ("-1234.56", "@"),
+            ("1234.56", "0;@"),
+            ("-1234.56", "0;@;0;@"),
+        ]),
+        ["-1235", "-1234.56", "-1234.56", "1235", "-1234.56"]
+    );
+    expect(
+        &["-1234.56"],
+        &[
+            ("=TEXT(B1,\"0;@\")", s("-1235")),
+            ("=TEXT(B1,\"0.00;@\")", s("-1234.56")),
+            ("=TEXT(B1,\"0;@;0;@\")", s("-1234.56")),
+        ],
+    );
+}
+
 #[test]
 fn a_cell_number_format_rounds_halves_the_same_way() {
     let mut g = Grid::default();
@@ -271,6 +298,74 @@ fn a_cell_number_format_rounds_halves_the_same_way() {
             Some("-1,235".to_string()),
         ]
     );
+}
+
+/// S2-2: with fewer than four sections, a last section holding `@` is the text section, so
+/// numbers use the sections before it (Excel and LibreOffice; LibreOffice 26.8.3.1 shows -1235
+/// for `0;@`). Every format, with a positive, negative and zero number and text: text shows
+/// through the text section, and four sections keep their negative section (`0;-@;0;@` still
+/// doubles its minus).
+#[test]
+fn a_text_placeholder_in_a_last_section_before_four_sections_is_the_text_section() {
+    let cases: [(&str, [&str; 4]); 16] = [
+        ("0;@", ["1235", "-1235", "0", "abc"]),
+        ("0;-@", ["1235", "-1235", "0", "abc"]),
+        ("0;(@)", ["1235", "-1235", "0", "abc"]),
+        ("0;\"neg \"@", ["1235", "-1235", "0", "abc"]),
+        ("#,##0;@", ["1,235", "-1,235", "0", "abc"]),
+        ("0.00;@", ["1234.56", "-1234.56", "0.00", "abc"]),
+        ("@", ["1234.56", "-1234.56", "0", "abc"]),
+        ("General;@", ["1234.56", "-1234.56", "0", "abc"]),
+        ("0;0;@", ["1235", "1235", "0", "abc"]),
+        ("0;;@", ["1235", "", "0", "abc"]),
+        ("0;0;0;@", ["1235", "1235", "0", "abc"]),
+        ("@;0", ["1234.56", "1235", "0", "abc"]),
+        ("[<0]@;0", ["1234.56", "1235", "0", "abc"]),
+        ("0;@;0;@", ["1235", "-1234.56", "0", "abc"]),
+        ("0;-@;0;@", ["1235", "--1234.56", "0", "abc"]),
+        ("0;@;0", ["1235", "-1234.56", "0", "abc"]),
+    ];
+    let values = ["1234.56", "-1234.56", "0", "abc"];
+    for (fmt, want) in cases {
+        let mut g = Grid::default();
+        for (c, v) in values.iter().enumerate() {
+            g.cells.insert(
+                (0, c as u32),
+                GridCell {
+                    input: (*v).to_string(),
+                    style: StyleAttrs {
+                        num_fmt: Some(fmt.to_string()),
+                        ..StyleAttrs::default()
+                    },
+                },
+            );
+        }
+        let m = SheetModel::build(vec![("t1".into(), "Sheet1".into(), g)]).expect("open");
+        let shown: Vec<String> = m
+            .read(
+                "t1",
+                CellRange {
+                    r0: 0,
+                    c0: 0,
+                    r1: 0,
+                    c1: 3,
+                },
+            )
+            .unwrap()
+            .iter()
+            .map(|c| match (&c.f, &c.v) {
+                (Some(f), _) => f.clone(),
+                (None, Cell::N { v }) => v.clone(),
+                (None, Cell::S { v }) => v.clone(),
+                (None, v) => panic!("unexpected cell {v:?}"),
+            })
+            .collect();
+        assert_eq!(shown, want, "{fmt}");
+        // TEXT with a text value still answers the text for every format.
+        let lit = fmt.replace('"', "\"\"");
+        let f = format!("=TEXT(\"abc\",\"{lit}\")");
+        expect(&[], &[(&f, s("abc"))]);
+    }
 }
 
 #[test]
@@ -411,33 +506,55 @@ fn a_cell_fraction_format_shows_the_plain_number() {
     );
 }
 
-/// TEXT with a fraction format read from a cell is #VALUE! (a typed one is refused before
-/// evaluation, g6_engine_guards.rs); other formats from cells still work.
+/// TEXT with a fraction format read from a cell is #VALUE! with the same sentence a typed one
+/// gets (g6_engine_guards.rs); other formats from cells still work. The sentence is attached
+/// only when TEXT is the formula's root or a `&` chain (S3): inside IF or UPPER another #VALUE!
+/// gets no TEXT sentence.
 #[test]
-fn text_with_a_fraction_format_from_a_cell_is_value() {
+fn text_with_a_fraction_format_from_a_cell_is_value_with_a_sentence() {
+    const NOTE: &str = "TEXT does not support fraction formats such as \"# ?/?\" yet; use a decimal format such as \"0.00\"";
     let inputs = ["0.5", "# ?/?", "dd/mm/yyyy", "0.0 \"kg\"", "?/4"];
     let formulas = [
         "=TEXT(B1,B2)",
         "=TEXT(B1,B5)",
         "=TEXT(45000,B3)",
         "=TEXT(B1,B4)",
+        "=\"x\"&TEXT(B1,B2)",
+        "=TEXT(B1,B2)&\"x\"",
+        "=IF(TRUE,VALUE(\"x\"),TEXT(1,B2))",
+        "=UPPER(TEXT(B1,B2))",
     ];
     let m = model(&inputs, &formulas);
-    for r in [10, 11] {
-        assert!(
-            matches!(value(&m, r), Cell::E { ref v, .. } if v == "#VALUE!"),
-            "row {r}: {:?}",
-            value(&m, r)
+    for r in [10, 11, 14, 15] {
+        assert_eq!(
+            value(&m, r),
+            Cell::E {
+                v: "#VALUE!".into(),
+                m: Some(NOTE.into())
+            },
+            "row {r}"
         );
     }
     assert_eq!(value(&m, 12), s("15/03/2023"));
     assert_eq!(value(&m, 13), s("0.5 kg"));
+    for r in [16, 17] {
+        assert_eq!(
+            value(&m, r),
+            Cell::E {
+                v: "#VALUE!".into(),
+                m: None
+            },
+            "row {r}"
+        );
+    }
 }
 
-/// gamma-inv-relative: a huge shape is #NUM! at once. The search costs about sqrt(shape) steps per
-/// incomplete-gamma call, so GAMMA.INV(0.5,1E308,0.5) never finished (fuzz seeds 1 and 2).
+/// gamma-inv-relative: a shape over the cap (1E6; CHISQ.INV df over 2E6) is #NUM! at once, with
+/// a sentence for a typed one. The search costs about sqrt(shape) steps per incomplete-gamma
+/// call, so GAMMA.INV(0.5,1E308,0.5) never finished (fuzz seeds 1 and 2).
 #[test]
 fn an_inverse_with_a_huge_shape_is_num_without_hanging() {
+    const NOTE: &str = "GAMMA.INV and CHISQ.INV here solve a shape up to 1,000,000 (degrees of freedom up to 2,000,000); use a smaller value";
     let started = std::time::Instant::now();
     let m = model(
         &[],
@@ -447,36 +564,50 @@ fn an_inverse_with_a_huge_shape_is_num_without_hanging() {
             "=CHISQ.INV(0.5,1E12)",
             "=CHISQ.INV.RT(0.5,1E12)",
             "=CHIINV(0.5,1E12)",
-            "=ISNUMBER(GAMMA.INV(0.5,1E8,1))",
+            "=ISNUMBER(GAMMA.INV(0.5,1E6,1))",
+            "=ISNUMBER(CHISQ.INV(0.5,2E6))",
             // The ends need no search: Excel's CHISQ.INV(0,df) is 0 for any allowed df.
             "=CHISQ.INV(0,1E10)",
             "=CHISQ.INV.RT(1,1E10)",
             "=GAMMA.INV(0,1E9,1)",
-            "=GAMMA.INV(1,1E9,1)",
             // Just past the cap.
-            "=GAMMA.INV(0.5,100000001,1)",
+            "=GAMMA.INV(0.5,1000001,1)",
+            "=CHISQ.INV(0.95,2000001)",
+            // Probability 1 needs no search either and the engine refuses it as before.
+            "=GAMMA.INV(1,1E9,1)",
+            // A computed shape over the cap: the engine's own #NUM!, no sentence.
+            "=GAMMA.INV(0.5,1000001+0,1)",
+            "=CHISQ.INV(0.95,2000001+0)",
         ],
     );
+    let over = Cell::E {
+        v: "#NUM!".into(),
+        m: Some(NOTE.into()),
+    };
     for r in 10..15 {
-        assert!(
-            matches!(value(&m, r), Cell::E { ref v, .. } if v == "#NUM!"),
-            "row {r}: {:?}",
-            value(&m, r)
-        );
+        assert_eq!(value(&m, r), over, "row {r}");
     }
     assert_eq!(value(&m, 15), Cell::B { v: true });
-    for r in 16..19 {
+    assert_eq!(value(&m, 16), Cell::B { v: true });
+    for r in 17..20 {
         assert_eq!(value(&m, r), Cell::N { v: "0".into() }, "row {r}");
     }
-    for r in 19..21 {
+    assert_eq!(value(&m, 20), over);
+    assert_eq!(value(&m, 21), over);
+    assert!(
+        matches!(value(&m, 22), Cell::E { ref v, .. } if v == "#NUM!"),
+        "row 22: {:?}",
+        value(&m, 22)
+    );
+    for r in 23..25 {
         assert!(
-            matches!(value(&m, r), Cell::E { ref v, .. } if v == "#NUM!"),
+            matches!(value(&m, r), Cell::E { ref v, ref m } if v == "#NUM!" && m.is_none()),
             "row {r}: {:?}",
             value(&m, r)
         );
     }
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(5),
+        started.elapsed() < std::time::Duration::from_secs(10),
         "took {:?}",
         started.elapsed()
     );

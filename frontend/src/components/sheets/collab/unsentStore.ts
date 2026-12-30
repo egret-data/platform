@@ -112,14 +112,13 @@ function remove(key: string): void {
 
 /**
  * Keeps `u` for this user and workbook, replacing any earlier copy. `too_large` when it is over 1 MB or the storage
- * is full or forbidden: the copy is then not kept, and an older copy is dropped because it no longer matches.
+ * is full or forbidden: the copy is then not kept, and the older copy stays.
  */
 export function saveUnsent(user: string, wb: string, u: Unsent): "saved" | "too_large" {
   const key = keyOf(user, wb);
   const text = JSON.stringify(u);
   let result: "saved" | "too_large" = "saved";
   if (new TextEncoder().encode(text).length > UNSENT_MAX_BYTES) {
-    remove(key);
     result = "too_large";
   } else {
     try {
@@ -127,7 +126,6 @@ export function saveUnsent(user: string, wb: string, u: Unsent): "saved" | "too_
       if (s === null) result = "too_large";
       else s.setItem(key, text);
     } catch {
-      remove(key);
       result = "too_large";
     }
   }
@@ -274,6 +272,18 @@ export function saveCoeditUnsent(user: string, wb: string, tab: string, value: C
     remove(key);
     return "too_large";
   }
+}
+
+/** Drops one-editor entries copied from co-editing while it was turning off, once co-editing owns them again. */
+export function dropOffUnsent(user: string, wb: string): void {
+  const saved = loadUnsent(user, wb);
+  if (saved === null) return;
+  const entries = entriesOf(saved);
+  const kept = entries.filter(e => !e.by.startsWith("off."));
+  if (kept.length === entries.length) return;
+  const next = unsentOf(kept, aboutOf(saved));
+  if (next === null) clearUnsentWorkbook(user, wb);
+  else saveUnsent(user, wb, next);
 }
 
 /** Drops this user's one-editor kept copy of a workbook; co-editing tabs' queues stay. */

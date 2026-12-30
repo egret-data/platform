@@ -528,7 +528,10 @@ impl<'a> Model<'a> {
             0
         };
 
-        let guess = if arg_count > 5 {
+        // EGRET PATCH (rate-blank-guess): an empty sixth argument is an omitted guess (0.1),
+        // Microsoft's RATE page: "If you omit guess, it is assumed to be 10 percent"
+        // (EGRET_PATCHES.md). `get_number` turned `EmptyArgKind` into 0.0 and #NUM!.
+        let guess = if arg_count > 5 && !matches!(args[5], Node::EmptyArgKind) {
             match self.get_number(&args[5], cell) {
                 Ok(f) => f,
                 Err(s) => return s,

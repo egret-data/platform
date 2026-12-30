@@ -322,6 +322,49 @@ describe("workbook screen edited together: sheets and documents (T14)", () => {
     expect(screen.queryByRole("textbox", { name: "Formula bar" })).toBeNull();
   });
 
+  it("a draft handed to the formula bar and saved, then rows moved: text typed in the bar is about the new sheet and goes out (#1364)", async () => {
+    await openCoedit();
+    const canvas = await waitFor(() => {
+      const el = grid();
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    fireEvent.keyDown(canvas, { key: "f", keyCode: 70 });
+    const editor = (await screen.findByRole("textbox", { name: "Formula" })) as HTMLTextAreaElement;
+    fireEvent.change(editor, { target: { value: "four" } });
+    const bar = () => screen.getByRole("textbox", { name: "Formula bar" }) as HTMLTextAreaElement;
+    act(() => bar().focus());
+    await wait(50);
+    expect(screen.queryByRole("textbox", { name: "Formula" })).toBeNull();
+    expect(bar().value).toBe("four");
+    // Choose another cell: the draft in the bar is saved to the cell it came from.
+    const box = screen.getByRole("textbox", { name: "Name box" }) as HTMLInputElement;
+    fireEvent.focus(box);
+    fireEvent.change(box, { target: { value: "D8" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(cellsPosts).toHaveLength(1));
+    expect(cellsPosts[0]!.body.ops).toEqual([{ op: "set", r: 0, c: 0, input: "four" }]);
+    await waitFor(() => expect(box.value).toBe("D8"));
+    // Someone else inserts a row above: the rows on screen move under the bar.
+    const rev = server.rev + 1;
+    server.rev = rev;
+    act(() => {
+      push("edits", {
+        rev,
+        author: { id: "u2", name: "Lan" },
+        client: "c-lan",
+        steps: [{ step: "lines", tab: "s1", axis: "rows", at: 0, count: 1, insert: true }],
+        refresh_min_ms: 0,
+      });
+    });
+    await wait(100);
+    fireEvent.change(bar(), { target: { value: "later" } });
+    fireEvent.keyDown(bar(), { key: "Enter", keyCode: 13 });
+    await waitFor(() => expect(cellsPosts).toHaveLength(2));
+    expect(cellsPosts[1]!.body.ops).toEqual([{ op: "set", r: 7, c: 3, input: "later" }]);
+    expect(screen.queryByLabelText("Unsaved changes")).toBeNull();
+  });
+
   it("read access lost: no cell, kept text or person stays in the browser (T16)", async () => {
     await openCoedit();
     saveCoeditUnsent("u1", WORKBOOK, "s1", { writes: [], kept: { ops: [{ op: "set", r: 0, c: 0, input: "kept text" }], why: null } });

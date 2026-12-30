@@ -7,6 +7,7 @@ import { ThemeProvider } from "@/components/theme-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { FakeSheetsServer, WB_URL, WORKBOOK, WS } from "@/components/sheets/grid/__tests__/fakeSheetsServer";
 import { editState } from "@/components/sheets/collab/__tests__/fixtures";
+import { loadUnsent } from "@/components/sheets/collab/unsentStore";
 import { COEDIT_SENTENCES } from "@/components/sheets/coedit/overlay";
 import SheetView from "../SheetView";
 
@@ -130,13 +131,14 @@ function installSwitch() {
 
 async function open() {
   installSwitch();
-  renderScreen();
+  const view = renderScreen();
   await screen.findByRole("textbox", { name: "Workbook name" });
   await waitFor(() => expect(grid()).not.toBeNull());
   await waitFor(() => expect(streamController).not.toBeNull());
   hello();
   await wait(150);
   if (mode === "coedit") await waitFor(() => expect(document.querySelector("[data-name='presence-layer']")).not.toBeNull());
+  return view;
 }
 
 async function typeCell(text: string) {
@@ -355,5 +357,52 @@ describe("co-editing switched on or off while a sheet is open", () => {
     release();
     await wait(50);
     await waitFor(() => expect(screen.getByText("Saved")).toBeInTheDocument());
+  });
+
+  it("puts a write still on its way into the one-editor store before waiting, so a reload finds it", async () => {
+    mode = "coedit";
+    const view = await open();
+    cellHandler = () => new Promise<Response>(() => undefined);
+    await typeCell("hung");
+    await waitFor(() => expect(cellPosts).toHaveLength(1));
+    mode = "lease";
+    act(() => push("resync", { reason: "mode" }));
+    await wait(50);
+    // The answer is not here yet: one-editor mode's copy already has the text.
+    expect(loadUnsent("u1", WORKBOOK)?.ops).toEqual([expect.objectContaining({ op: "set", input: "hung" })]);
+    expect(screen.queryByText("Saved")).toBeNull();
+    // The page reloads in one-editor mode while the write still waits: the text is on its kept list.
+    view.unmount();
+    await open();
+    expect(await screen.findByRole("button", { name: "Copy all" })).toBeInTheDocument();
+    expect(screen.getByText(/hung/)).toBeInTheDocument();
+    expect(screen.queryByText("Saved")).toBeNull();
+  });
+
+  it("takes a write that landed while the setting went off out of the one-editor copy again", async () => {
+    mode = "coedit";
+    await open();
+    let land = () => {};
+    cellHandler = () =>
+      new Promise<Response>(resolve => {
+        land = () => {
+          const cell = { r: 0, c: 0, i: "lands", v: { t: "s", v: "lands" }, f: null, s: 0 };
+          sheetCells.push(cell);
+          server.rev += 1;
+          resolve(json(200, { rev: server.rev, version: server.workbook.version, changed: [cell], styles: [], inverse: [], rows: 20, cols: 10, reload: false }));
+        };
+      });
+    await typeCell("lands");
+    await waitFor(() => expect(cellPosts).toHaveLength(1));
+    // The tab is not the pane on screen any more: nothing hands its queue back to a visible list.
+    fireEvent.click(screen.getByRole("tab", { name: /Budget/ }));
+    await waitFor(() => expect(screen.getByRole("tab", { name: /Budget/ })).toHaveAttribute("aria-selected", "true"));
+    mode = "lease";
+    act(() => push("resync", { reason: "mode" }));
+    await wait(50);
+    expect(loadUnsent("u1", WORKBOOK)?.ops).toEqual([expect.objectContaining({ op: "set", input: "lands" })]);
+    land();
+    await waitFor(() => expect(loadUnsent("u1", WORKBOOK)).toBeNull());
+    expect(screen.queryByRole("button", { name: "Copy all" })).toBeNull();
   });
 });
