@@ -604,6 +604,7 @@ async fn an_issue_hides_pull_requests_without_cr_read() {
         write: false,
         cr: false,
         env: false,
+        github: false,
     };
     let items = read::load_issues(&c.fx.db, c.fx.ws.0, &who, &[info.id])
         .await
