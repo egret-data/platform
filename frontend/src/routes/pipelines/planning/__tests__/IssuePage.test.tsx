@@ -956,12 +956,12 @@ describe("Issue timeline", () => {
   };
   const activity = () => document.querySelector('[data-name="Activity"]') as HTMLElement;
 
-  it("shows all 17 events and the comments with icon and sentence, and the deleted one keeps its place", async () => {
+  it("shows all 18 events and the comments with icon and sentence, and the deleted one keeps its place", async () => {
     replyTimeline(TIMELINE_FIXTURE);
     renderPage();
     await screen.findByRole("heading", { level: 1 });
     const section = activity();
-    await waitFor(() => expect(section.querySelectorAll('[data-name^="event "]')).toHaveLength(17));
+    await waitFor(() => expect(section.querySelectorAll('[data-name^="event "]')).toHaveLength(18));
     expect(within(section).getByRole("heading", { name: "Comments" })).toBeInTheDocument();
     for (const row of Array.from(section.querySelectorAll('[data-name^="event "]'))) {
       expect(row.querySelector("svg"), "every event has an icon").not.toBeNull();
@@ -984,6 +984,7 @@ describe("Issue timeline", () => {
     expect(text).toContain("Minh linked a pull request that will close this issue");
     expect(text).toContain("Minh removed a link to a pull request");
     expect(text).toContain("Minh created the branch 9-change-fct-revenue");
+    expect(text).toContain("Minh removed the branch 9-change-fct-revenue from this issue");
     expect(text).toContain("Finance closes the month on the 10th, so this has to be live before that.");
     expect(text).toContain("This comment was deleted.");
     const deleted = section.querySelector('[data-name="comment deleted"]') as HTMLElement;
@@ -1720,7 +1721,7 @@ describe("Create a branch", () => {
     expect(posts()).toHaveLength(1);
     expect(posts()[0]!.body).toEqual({ project_id: "p1", name: NAME });
     expect(within(development()).getByText(NAME)).toBeInTheDocument();
-    expect(within(development()).queryByRole("button", { name: "Create a branch" })).not.toBeInTheDocument();
+    expect(within(development()).getByRole("button", { name: "Create a branch" })).toBeInTheDocument();
     await waitFor(() => expect(within(development()).getByRole("button", { name: `Copy git command for ${NAME}` })).toHaveFocus());
   });
 
@@ -1781,6 +1782,58 @@ describe("Create a branch", () => {
     await screen.findByRole("dialog");
     await user.keyboard("{Escape}");
     await waitFor(() => expect(trigger).toHaveFocus());
+  });
+
+  it("keeps Create a branch beside a branch and gives it the focus back on Escape", async () => {
+    await open({ branches: [branch("one")] });
+    const user = userEvent.setup();
+    const trigger = within(development()).getByRole("button", { name: "Create a branch" });
+    await user.click(trigger);
+    await screen.findByRole("dialog");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(trigger).toHaveFocus());
+  });
+
+  it("removes a branch from the issue and says it stays on GitHub", async () => {
+    let sent: unknown;
+    h.reply = (method, path, body) => {
+      if (method === "DELETE" && path === PATH) {
+        sent = body;
+        current = { ...current, branches: [] };
+        return new Response(null, { status: 204 });
+      }
+      return defaults(method, path, body);
+    };
+    await open({ branches: [branch("one")] });
+    const user = userEvent.setup();
+    expect(within(development()).getByText("Removing a branch from this issue keeps it on GitHub.")).toBeInTheDocument();
+    const remove = within(development()).getByRole("button", { name: "Remove one from this issue" });
+    expect(remove).toHaveAttribute("title", "Remove from this issue");
+    await user.click(remove);
+    await waitFor(() => expect(within(development()).queryByText("one")).not.toBeInTheDocument());
+    expect(sent).toEqual({ project_id: "p1", name: "one" });
+    await waitFor(() => expect(within(development()).getByRole("button", { name: "Create a branch" })).toHaveFocus());
+  });
+
+  it("says why a branch could not be removed", async () => {
+    h.reply = (method, path, body) =>
+      method === "DELETE" && path === PATH
+        ? new ApiError(429, "Too many writes. Try again in a minute.", "rate_limited")
+        : defaults(method, path, body);
+    await open({ branches: [branch("one")] });
+    const user = userEvent.setup();
+    await user.click(within(development()).getByRole("button", { name: "Remove one from this issue" }));
+    expect(await within(development()).findByRole("alert")).toHaveTextContent(/Too many writes|Could not remove/);
+    expect(within(development()).getByText("one")).toBeInTheDocument();
+  });
+
+  it("offers no removal to a person who may not create branches", async () => {
+    await open({
+      branches: [branch("one")],
+      viewer: { ...writer(), can_create_branch: false, branch_projects: null, branch_name: null },
+    });
+    expect(within(development()).queryByRole("button", { name: /Remove one/ })).not.toBeInTheDocument();
+    expect(within(development()).queryByText(/keeps it on GitHub/)).not.toBeInTheDocument();
   });
 
   it("copies the git command and links to the Studio only when the server gives a link", async () => {

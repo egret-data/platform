@@ -1191,8 +1191,9 @@ fn plan_timeline_fixture_is_valid() {
         Ev::PullRequestLinked,
         Ev::PullRequestUnlinked,
         Ev::BranchCreated,
+        Ev::BranchRemoved,
     ];
-    assert_eq!(all_events.len(), 17);
+    assert_eq!(all_events.len(), 18);
     let want_names: BTreeSet<String> = all_events
         .iter()
         .map(|e| {
@@ -1333,7 +1334,7 @@ fn plan_timeline_fixture_is_valid() {
                             "{ev:?} names its pull request in pull_request, not data"
                         );
                     }
-                    Ev::BranchCreated => {
+                    Ev::BranchCreated | Ev::BranchRemoved => {
                         let branch = data.branch.as_ref().expect("a branch");
                         assert_eq!(branch.project.name, "shop");
                         assert_eq!(branch.name, "9-change-fct-revenue");

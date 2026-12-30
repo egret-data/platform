@@ -105,6 +105,7 @@ pub async fn deliver_body(
         read_timeout: None,
         max_redirects: 0,
         follow_redirects: false,
+        keep_method: false,
     };
     let res = egret_egress::send(policy, resolver, &options, spec)
         .await

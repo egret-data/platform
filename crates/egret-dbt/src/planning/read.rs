@@ -626,6 +626,7 @@ fn timeline_event(name: &str) -> Option<DbtPlanningTimelineEvent> {
         "pull_request_linked" => PullRequestLinked,
         "pull_request_unlinked" => PullRequestUnlinked,
         "branch_created" => BranchCreated,
+        "branch_removed" => BranchRemoved,
         _ => return None,
     })
 }
@@ -729,11 +730,12 @@ async fn load_timeline_ctx(
             Some("closed")
             | Some("pull_request_linked")
             | Some("pull_request_unlinked")
-            | Some("branch_created") => {
+            | Some("branch_created")
+            | Some("branch_removed") => {
                 if let Some(pid) = value_uuid(data.get("project_id")) {
                     push(&mut project_ids, Some(pid));
                     match row.event.as_deref() {
-                        Some("branch_created") => {}
+                        Some("branch_created") | Some("branch_removed") => {}
                         _ => {
                             if let Some(number) = value_i64(data.get("change_request")) {
                                 let pair = (pid, number as i32);
@@ -950,7 +952,11 @@ async fn build_timeline_entries(
             by_pull_request,
             ..Default::default()
         };
-        if who.cr && ev == DbtPlanningTimelineEvent::BranchCreated {
+        let of_branch = matches!(
+            ev,
+            DbtPlanningTimelineEvent::BranchCreated | DbtPlanningTimelineEvent::BranchRemoved
+        );
+        if who.cr && of_branch {
             if let Some(pid) = project_id {
                 data.branch = ctx.projects.get(&pid).map(|name| DbtPlanningEventBranch {
                     project: DbtPlanningProjectRef {
@@ -1002,11 +1008,12 @@ async fn build_timeline_entries(
             DbtPlanningTimelineEvent::Reopened => {}
             DbtPlanningTimelineEvent::PullRequestLinked
             | DbtPlanningTimelineEvent::PullRequestUnlinked
-            | DbtPlanningTimelineEvent::BranchCreated => {}
+            | DbtPlanningTimelineEvent::BranchCreated
+            | DbtPlanningTimelineEvent::BranchRemoved => {}
         }
         if who.cr {
             if let (Some(pid), Some(number)) = (project_id, cr_number) {
-                if ev != DbtPlanningTimelineEvent::BranchCreated {
+                if !of_branch {
                     pull_request = ctx.pull_ref(pid, number);
                 }
             }
@@ -1066,7 +1073,7 @@ pub async fn load_timeline(
            AND ($3::timestamptz IS NULL OR (created_at, id) > ($3, $4)) \
            AND ($5 OR kind = 'comment' \
                 OR event NOT IN ('pull_request_linked', 'pull_request_unlinked', \
-                                 'branch_created')) \
+                                 'branch_created', 'branch_removed')) \
          ORDER BY created_at ASC, id ASC \
          LIMIT $6",
     )

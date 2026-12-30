@@ -725,7 +725,7 @@ test.describe("Issue page on the canned planning API", () => {
     expect(clean.consoleErrors.filter((msg) => !msg.includes("409"))).toEqual([]);
   });
 
-  test("timeline shows all 17 events and comments; edits and deletes an own comment; deleted keeps its place", async ({
+  test("timeline shows all 18 events and comments; edits and deletes an own comment; deleted keeps its place", async ({
     page,
   }) => {
     const server = stateful(baseDetail());
@@ -742,13 +742,14 @@ test.describe("Issue page on the canned planning API", () => {
     ]);
     const clean = await open(page, { mock: server.mock });
     const section = page.locator('[data-name="Activity"]');
-    await expect(section.locator('[data-name^="event "]')).toHaveCount(17);
+    await expect(section.locator('[data-name^="event "]')).toHaveCount(18);
     for (const row of await section.locator('[data-name^="event "]').all()) {
       await expect(row.locator("svg").first()).toBeVisible();
     }
     await expect(section).toContainText("Minh added label urgent");
     await expect(section).toContainText("Lan closed this as completed in #50");
     await expect(section).toContainText("Minh created the branch 9-change-fct-revenue");
+    await expect(section).toContainText("removed the branch");
     await expect(section).toContainText("This comment was deleted.");
 
     const own = section.locator('[data-name="comment own"]');

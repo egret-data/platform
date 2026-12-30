@@ -254,6 +254,7 @@ impl StepExecutor for HttpRequestStep {
             read_timeout: None,
             max_redirects: MAX_REDIRECTS,
             follow_redirects: true,
+            keep_method: false,
         };
         let started = Instant::now();
         let resp = match egret_egress::send(&self.policy, &*self.resolver, &options, spec).await {

@@ -697,6 +697,7 @@ export * from './dbtPlanningPersonList';
 export * from './dbtPlanningProjectRef';
 export * from './dbtPlanningPullRef';
 export * from './dbtPlanningPullState';
+export * from './dbtPlanningRemoveBranch';
 export * from './dbtPlanningStatus';
 export * from './dbtPlanningSubIssueCounts';
 export * from './dbtPlanningTimelineEntry';

@@ -1,16 +1,21 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useQueries } from "@tanstack/react-query";
 import { Check, Settings } from "lucide-react";
 import type {
   DbtChangeRequestDto,
+  DbtPlanningBranch,
   DbtPlanningIssueDetail,
   DbtPlanningPullRef,
   DbtPlanningPullState,
   DbtProjectDto,
 } from "@/api/generated/model";
 import { getDbtListChangeRequestsQueryOptions, useDbtListProjects } from "@/api/generated/dbt/dbt";
-import { usePlanningLinkPullRequest, usePlanningUnlinkPullRequest } from "@/api/planning";
+import {
+  usePlanningLinkPullRequest,
+  usePlanningRemoveBranch,
+  usePlanningUnlinkPullRequest,
+} from "@/api/planning";
 import { IconButton } from "@/components/ui/icon-button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -77,6 +82,16 @@ export function DevelopmentBlock({ ws, issue }: { ws: string; issue: DbtPlanning
   const branchProjects = issue.viewer.branch_projects;
   const [creating, setCreating] = useState(false);
   const section = useRef<HTMLElement>(null);
+  const created = useRef(false);
+  const removed = useRef<DbtPlanningBranch | null>(null);
+  const removeFromIssue = usePlanningRemoveBranch(ws);
+  // The "x" goes with its branch: once it has, the focus moves to what is left.
+  useEffect(() => {
+    const gone = removed.current;
+    if (!gone || branches.some((b) => b.name === gone.name && b.project.id === gone.project.id)) return;
+    removed.current = null;
+    section.current?.querySelector<HTMLElement>("[data-branch-copy], [data-create-branch]")?.focus();
+  });
   const projectsQ = useDbtListProjects(ws, {
     query: { retry: false, enabled: canCr && (canLink || branches.length > 0) },
   });
@@ -110,6 +125,37 @@ export function DevelopmentBlock({ ws, issue }: { ws: string; issue: DbtPlanning
       () => link.mutateAsync({ workspace: ws, n: issue.number, project: project.id, cr: cr.number }),
       "Could not link the pull request.",
     );
+
+  const removeBranch = async (branch: DbtPlanningBranch) => {
+    setError(null);
+    removed.current = branch;
+    try {
+      await removeFromIssue.mutateAsync({
+        workspace: ws,
+        n: issue.number,
+        data: { project_id: branch.project.id, name: branch.name },
+      });
+    } catch (e) {
+      removed.current = null;
+      setError(planErrorMessage(e, "Could not remove the branch from this issue."));
+    }
+  };
+
+  // A branch never stands in the way of another one; a linked pull request does.
+  const canCreate = canCr && pullRequests?.length === 0 && issue.viewer.can_create_branch;
+  const createButton = (
+    <button
+      type="button"
+      data-create-branch=""
+      onClick={() => {
+        created.current = false;
+        setCreating(true);
+      }}
+      className="justify-self-start rounded-sm text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      Create a branch
+    </button>
+  );
 
   const linkedKeys = new Set((pullRequests ?? []).map((pr) => `${pr.project.id}:${pr.number}`));
   const candidateQueries = useQueries({
@@ -246,17 +292,8 @@ export function DevelopmentBlock({ ws, issue }: { ws: string; issue: DbtPlanning
           <p className="text-muted-foreground">
             {branchProjects?.length === 0 ? NO_GIT_CONNECTION_AT_ALL : NO_GIT_CONNECTION}
           </p>
-        ) : nothingYet && issue.viewer.can_create_branch ? (
-          <p className="text-muted-foreground">
-            <button
-              type="button"
-              onClick={() => setCreating(true)}
-              className="rounded-sm text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              Create a branch
-            </button>{" "}
-            for this issue or link a pull request.
-          </p>
+        ) : nothingYet && canCreate ? (
+          <p className="text-muted-foreground">{createButton} for this issue or link a pull request.</p>
         ) : branches.length === 0 ? (
           <p className="text-muted-foreground">No linked pull requests</p>
         ) : null}
@@ -267,8 +304,11 @@ export function DevelopmentBlock({ ws, issue }: { ws: string; issue: DbtPlanning
             branches={branches}
             projects={projects}
             showProject={projects.length > 1}
+            onRemove={branchProjects ? (branch) => void removeBranch(branch) : undefined}
+            removing={removeFromIssue.isPending}
           />
         ) : null}
+        {branches.length > 0 && canCreate ? createButton : null}
         {error ? (
           <p role="alert" className="text-xs text-destructive">
             {error}
@@ -282,9 +322,13 @@ export function DevelopmentBlock({ ws, issue }: { ws: string; issue: DbtPlanning
           projects={branchProjects ?? []}
           suggestedName={issue.viewer.branch_name ?? ""}
           onClose={() => setCreating(false)}
+          onCreated={() => {
+            created.current = true;
+          }}
           onCloseAutoFocus={(event) => {
-            // After a creation the button that opened the dialog is gone: land on the new branch.
-            const made = section.current?.querySelector<HTMLElement>("[data-branch-copy]");
+            // After a creation, land on the new branch: it is the last one of the list.
+            if (!created.current) return;
+            const made = [...(section.current?.querySelectorAll<HTMLElement>("[data-branch-copy]") ?? [])].at(-1);
             if (!made) return;
             event.preventDefault();
             made.focus();

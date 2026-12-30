@@ -261,8 +261,11 @@ async fn a_branch_name_goes_as_a_value_in_the_body_and_encoded_in_the_path() {
             "/repos/acme/shop/git/refs",
             post(
                 |State(s): State<Shared>, h: HeaderMap, Json(b): Json<Value>| async move {
-                    note(&s, &h, Some(b));
-                    (StatusCode::CREATED, Json(json!({})))
+                    note(&s, &h, Some(b.clone()));
+                    (
+                        StatusCode::CREATED,
+                        Json(json!({"ref": b["ref"], "object": {"sha": b["sha"]}})),
+                    )
                 },
             ),
         )
@@ -305,6 +308,122 @@ async fn a_secondary_rate_limit_is_not_a_bad_token() {
     let e = h.create_branch("acme/shop", "x", "abc").await.unwrap_err();
     assert!(
         matches!(&e, GitHostError::Host(m) if m.starts_with("403 ") && m.contains("rate limit")),
+        "{e:?}"
+    );
+}
+
+#[tokio::test]
+async fn only_a_201_with_the_ref_and_sha_we_asked_for_is_a_created_branch() {
+    let good = json!({"ref": "refs/heads/x", "object": {"sha": "abc"}});
+    for (status, body) in [
+        (StatusCode::OK, good.clone()),
+        (StatusCode::CREATED, json!({})),
+        (
+            StatusCode::CREATED,
+            json!({"ref": "refs/heads/y", "object": {"sha": "abc"}}),
+        ),
+        (
+            StatusCode::CREATED,
+            json!({"ref": "refs/heads/x", "object": {"sha": "def"}}),
+        ),
+    ] {
+        let answer = (status, Json(body.clone()));
+        let app = Router::new().route(
+            "/repos/acme/shop/git/refs",
+            post(move || async move { answer }),
+        );
+        let h = host(&serve(app).await);
+        let got = h.create_branch("acme/shop", "x", "abc").await;
+        assert!(
+            matches!(got, Err(GitHostError::Host(_))),
+            "{status} {body} {got:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_redirected_write_is_never_followed_into_a_get() {
+    for status in [301u16, 302, 303] {
+        let seen: Shared = Default::default();
+        let moved = move || async move {
+            (
+                StatusCode::from_u16(status).unwrap(),
+                [("location", "/elsewhere")],
+            )
+        };
+        let app = Router::new()
+            .route("/repos/acme/shop/git/refs", post(moved))
+            .route("/repos/acme/shop/statuses/abc", post(moved))
+            .route(
+                "/elsewhere",
+                get(|State(s): State<Shared>, h: HeaderMap| async move {
+                    note(&s, &h, None);
+                    Json(json!({"ref": "refs/heads/x", "object": {"sha": "abc"}}))
+                }),
+            )
+            .with_state(seen.clone());
+        let h = host(&serve(app).await);
+        let branch = h.create_branch("acme/shop", "x", "abc").await;
+        assert!(
+            matches!(&branch, Err(GitHostError::Host(m)) if m.starts_with(&status.to_string())),
+            "{branch:?}"
+        );
+        let said = h
+            .set_status("acme/shop", "abc", "ci", StatusState::Success, "ok", None)
+            .await;
+        assert!(said.is_err(), "{status} {said:?}");
+        assert!(seen.lock().unwrap().auth.is_empty(), "{status}");
+    }
+}
+
+#[tokio::test]
+async fn the_documented_secondary_limit_needs_no_retry_after() {
+    let app = Router::new().route(
+        "/repos/acme/shop/git/refs",
+        post(|| async {
+            (
+                StatusCode::FORBIDDEN,
+                [("x-ratelimit-remaining", "4000")],
+                Json(json!({
+                    "message": "You have exceeded a secondary rate limit. Please wait a few minutes."
+                })),
+            )
+        }),
+    );
+    let h = host(&serve(app).await);
+    let e = h.create_branch("acme/shop", "x", "abc").await.unwrap_err();
+    assert!(
+        matches!(&e, GitHostError::Host(m) if m.starts_with("403 ") && m.contains("rate limit")),
+        "{e:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_reasons_of_a_validation_failure_are_kept() {
+    let app = Router::new().route(
+        "/repos/acme/shop/pulls",
+        post(|| async {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({
+                    "message": "Validation Failed",
+                    "errors": [{"resource": "PullRequest", "code": "custom",
+                                "message": "No commits between main and x"}]
+                })),
+            )
+        }),
+    );
+    let h = host(&serve(app).await);
+    let new = NewPr {
+        head: "x".into(),
+        base: "main".into(),
+        title: "t".into(),
+        body: None,
+        draft: false,
+    };
+    let e = h.create_pr("acme/shop", &new).await.unwrap_err();
+    assert!(
+        matches!(&e, GitHostError::Host(m) if m.starts_with("422 ") && m.contains("No commits between")),
         "{e:?}"
     );
 }

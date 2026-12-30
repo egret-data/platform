@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { Copy, GitBranch } from "lucide-react";
+import { Copy, GitBranch, X } from "lucide-react";
 import { toast } from "sonner";
 import type { DbtPlanningBranch, DbtProjectDto } from "@/api/generated/model";
 import { planningKeys } from "@/api/planning";
@@ -20,12 +20,17 @@ export function BranchList({
   branches,
   projects,
   showProject,
+  onRemove,
+  removing = false,
 }: {
   ws: string;
   issueKey: string;
   branches: DbtPlanningBranch[];
   projects: DbtProjectDto[];
   showProject: boolean;
+  /** Left out when this person may not take a branch off the issue. */
+  onRemove?: (branch: DbtPlanningBranch) => void;
+  removing?: boolean;
 }) {
   const can = useWorkspacePermission();
   const nav = useNavigate();
@@ -63,6 +68,16 @@ export function BranchList({
                   >
                     <Copy aria-hidden="true" className="size-3.5" />
                   </IconButton>
+                  {onRemove ? (
+                    <IconButton
+                      aria-label={`Remove ${branch.name} from this issue`}
+                      title="Remove from this issue"
+                      disabled={removing}
+                      onClick={() => onRemove(branch)}
+                    >
+                      <X aria-hidden="true" className="size-3.5" />
+                    </IconButton>
+                  ) : null}
                 </div>
                 {showProject ? <span className="block text-xs text-muted-foreground">{branch.project.name}</span> : null}
                 <div className="flex flex-wrap gap-x-3">
@@ -90,6 +105,9 @@ export function BranchList({
           );
         })}
       </ul>
+      {onRemove ? (
+        <p className="text-xs text-muted-foreground">Removing a branch from this issue keeps it on GitHub.</p>
+      ) : null}
       {opening && openingBase !== undefined ? (
         <CreateChangeRequestDialog
           ws={ws}

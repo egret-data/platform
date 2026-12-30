@@ -63,6 +63,7 @@ const EVENT_ICONS: Record<string, LucideIcon> = {
   pull_request_linked: GitPullRequest,
   pull_request_unlinked: GitPullRequest,
   branch_created: GitBranch,
+  branch_removed: GitBranch,
 };
 
 function typeWord(value: string | null): string {
@@ -214,6 +215,14 @@ function eventSentence(entry: DbtPlanningTimelineEntry, ws: string): ReactNode {
         <>
           created the branch{" "}
           <span className="font-mono text-xs text-foreground">{data?.branch?.name ?? "a deleted branch"}</span>
+        </>
+      );
+    case "branch_removed":
+      return (
+        <>
+          removed the branch{" "}
+          <span className="font-mono text-xs text-foreground">{data?.branch?.name ?? "a deleted branch"}</span> from
+          this issue
         </>
       );
     default:

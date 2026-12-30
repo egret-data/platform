@@ -51,8 +51,31 @@ pub fn default_name(number: i32, title: &str) -> String {
     name.trim_end_matches('-').to_string()
 }
 
-fn is_bidi_control(c: char) -> bool {
-    matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+/// Characters that show nothing, or only reorder what is around them: two names could look
+/// the same. Unicode's default-ignorable code points, the Braille blank and the interlinear
+/// annotation marks.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{34f}'
+            | '\u{61c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fffb}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
 }
 
 /// Git's rules for a ref name, plus ours: the sentence that says what is wrong.
@@ -65,9 +88,9 @@ pub fn check_name(name: &str, default_branch: &str) -> Result<(), &'static str> 
     }
     if name
         .chars()
-        .any(|c| c.is_whitespace() || c.is_control() || is_bidi_control(c))
+        .any(|c| c.is_whitespace() || c.is_control() || is_invisible(c))
     {
-        return Err("a branch name cannot contain spaces or control characters");
+        return Err("a branch name cannot contain spaces, control or invisible characters");
     }
     if name.chars().any(|c| "~^:?*[\\".contains(c)) {
         return Err("a branch name cannot contain ~ ^ : ? * [ or a backslash");
@@ -139,28 +162,31 @@ pub async fn connected_projects(
         .collect())
 }
 
-/// The branches made for an issue that no pull request has been opened from. A reservation is
-/// listed only once its creation is confirmed: the `branch_created` entry written after it is
-/// the proof, and an older entry belongs to an earlier branch of the same name.
+/// The proof that the creation behind a reservation `b` was confirmed: the `branch_created`
+/// entry written after it. An older entry belongs to an earlier branch of the same name, and a
+/// row without one was left by a request that died, or is still waiting for the host.
+pub(crate) const CONFIRMED: &str = "EXISTS (SELECT 1 FROM dbt.plan_timeline t \
+     WHERE t.workspace_id = b.workspace_id AND t.issue_id = b.issue_id \
+       AND t.event = 'branch_created' AND t.created_at >= b.created_at \
+       AND t.data->>'project_id' = b.project_id::text AND t.data->>'name' = b.name)";
+
+/// The branches made for an issue that no pull request has been opened from, once confirmed.
 pub async fn of_issue(
     db: &Db,
     ws: Uuid,
     issue: Uuid,
 ) -> Result<Vec<DbtPlanningBranch>, StoreError> {
-    let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
+    let sql = format!(
         "SELECT p.id, p.name, b.name FROM dbt.plan_branches b \
          JOIN dbt.projects p ON p.id = b.project_id AND p.workspace_id = b.workspace_id \
-         WHERE b.workspace_id = $1 AND b.issue_id = $2 \
-           AND EXISTS (SELECT 1 FROM dbt.plan_timeline t \
-             WHERE t.workspace_id = b.workspace_id AND t.issue_id = b.issue_id \
-               AND t.event = 'branch_created' AND t.created_at >= b.created_at \
-               AND t.data->>'project_id' = b.project_id::text AND t.data->>'name' = b.name) \
-         ORDER BY b.created_at, b.name",
-    )
-    .bind(ws)
-    .bind(issue)
-    .fetch_all(&db.pool)
-    .await?;
+         WHERE b.workspace_id = $1 AND b.issue_id = $2 AND {CONFIRMED} \
+         ORDER BY b.created_at, b.name"
+    );
+    let rows: Vec<(Uuid, String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(ws)
+        .bind(issue)
+        .fetch_all(&db.pool)
+        .await?;
     Ok(rows
         .into_iter()
         .map(|(id, project, name)| branch_of(DbtPlanningProjectRef { id, name: project }, name))
@@ -197,7 +223,8 @@ fn status_word(message: &str) -> u16 {
 }
 
 fn is_rate_limit(message: &str) -> bool {
-    status_word(message) == 429 || message.to_ascii_lowercase().contains("rate limit")
+    let lower = message.to_ascii_lowercase();
+    status_word(message) == 429 || lower.contains("rate limit") || lower.contains("abuse detection")
 }
 
 /// The sentence for a host that refused; the host's own text is logged, never sent.
@@ -294,9 +321,55 @@ async fn reserve(db: &Db, new: &NewBranch) -> Result<DateTime<Utc>, StoreError> 
     Ok(at)
 }
 
+/// Takes a listed branch off its issue: Egret's row only, the branch stays on the host.
+/// `NotFound` when the issue lists no such branch.
+pub async fn remove(
+    db: &Db,
+    ws: Uuid,
+    user: Uuid,
+    issue: Uuid,
+    project: Uuid,
+    name: &str,
+) -> Result<(), StoreError> {
+    // Postgres takes no NUL in text, and no branch has one.
+    if name.contains('\0') {
+        return Err(StoreError::NotFound);
+    }
+    let mut tx = db.pool.begin().await?;
+    if store::lock_issues(&mut tx, ws, &[issue]).await?.is_empty() {
+        return Err(StoreError::NotFound);
+    }
+    let sql = format!(
+        "DELETE FROM dbt.plan_branches b WHERE b.workspace_id = $1 AND b.issue_id = $2 \
+         AND b.project_id = $3 AND b.name = $4 AND {CONFIRMED}"
+    );
+    let gone = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(ws)
+        .bind(issue)
+        .bind(project)
+        .bind(name)
+        .execute(&mut *tx)
+        .await?;
+    if gone.rows_affected() == 0 {
+        return Err(StoreError::NotFound);
+    }
+    store::event(
+        &mut tx,
+        ws,
+        issue,
+        Some(user),
+        "branch_removed",
+        serde_json::json!({"project_id": project, "name": name}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Creates the branch on the host and records it. The caller runs this on its own task: a
-/// client that goes away must not stop it between the host call and the record.
-pub async fn create(db: &Db, new: NewBranch) -> Result<(), StoreError> {
+/// client that goes away must not stop it between the host call and the record. `unknown` is
+/// set when this fails and the branch may stand on the host all the same.
+pub async fn create(db: &Db, new: NewBranch, unknown: &mut bool) -> Result<(), StoreError> {
     let host = &new.host;
     let sha = match host.branch_sha(&new.repo, &new.default_branch).await {
         Ok(Some(sha)) => sha,
@@ -330,6 +403,7 @@ pub async fn create(db: &Db, new: NewBranch) -> Result<(), StoreError> {
             Ok(Some(ref at_sha)) if *at_sha == sha
         );
         if !stands {
+            *unknown = true;
             release(db, &new, at).await?;
             return Err(refusal(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -339,6 +413,7 @@ pub async fn create(db: &Db, new: NewBranch) -> Result<(), StoreError> {
             ));
         }
     }
+    *unknown = true;
     let mut tx = db.pool.begin().await?;
     if !store::lock_issues(&mut tx, new.ws, &[new.issue])
         .await?
@@ -355,6 +430,7 @@ pub async fn create(db: &Db, new: NewBranch) -> Result<(), StoreError> {
         .await?;
     }
     tx.commit().await?;
+    *unknown = false;
     Ok(())
 }
 
@@ -390,6 +466,8 @@ mod tests {
             "feat/x",
             "Fix_1.2",
             "sửa-lỗi",
+            // Look-alike letters are allowed.
+            "m\u{430}in",
             "a@b",
             "it's",
             "x.locked",
@@ -423,6 +501,20 @@ mod tests {
             "a\u{2066}b",
             "a\u{200f}b",
             "a\u{61c}b",
+            "a\u{200b}b",
+            "a\u{200c}b",
+            "a\u{200d}b",
+            "a\u{2060}b",
+            "a\u{feff}b",
+            "a\u{ad}b",
+            "a\u{34f}b",
+            "a\u{115f}b",
+            "a\u{3164}b",
+            "a\u{ffa0}b",
+            "a\u{2800}b",
+            "a\u{180e}b",
+            "a\u{fe0f}b",
+            "a\u{e0041}b",
             "-a",
             "/a",
             "a/",

@@ -229,7 +229,7 @@ async fn a_branch_is_listed_only_once_its_creation_is_confirmed() {
     assert_eq!(listed(&c, &who, n).await, ["slow"]);
 
     // What a request that died after its insert leaves behind.
-    c.add_branch("crashed", n).await;
+    c.add_unconfirmed_branch("crashed", n).await;
     assert_eq!(listed(&c, &who, n).await, ["slow"]);
 }
 
@@ -242,7 +242,7 @@ async fn an_earlier_creation_of_the_name_does_not_confirm_a_later_one() {
     assert_eq!(c.opened("d1", pr).await.0, StatusCode::OK);
     assert!(rows(&c).await.is_empty());
 
-    c.add_branch("again", n).await;
+    c.add_unconfirmed_branch("again", n).await;
     assert!(listed(&c, &who, n).await.is_empty());
     // Another issue's creation of the name is no proof either.
     let other = c.issue(&who, "other").await;
@@ -251,7 +251,7 @@ async fn an_earlier_creation_of_the_name_does_not_confirm_a_later_one() {
         .execute(&c.fx.db.pool)
         .await
         .unwrap();
-    c.add_branch("again", other).await;
+    c.add_unconfirmed_branch("again", other).await;
     assert!(listed(&c, &who, other).await.is_empty());
 }
 
@@ -359,7 +359,7 @@ async fn an_unknown_outcome_is_settled_by_asking_once() {
 async fn a_crash_after_the_insert_does_not_block_the_name() {
     let (c, who, n) = setup("x").await;
     let old = c.issue(&who, "old").await;
-    c.add_branch("left-over", old).await;
+    c.add_unconfirmed_branch("left-over", old).await;
 
     // A row this young may belong to a request that is still waiting for the host.
     let (s, b) = create(&c, &who, n, json!({"name": "left-over"})).await;
@@ -510,4 +510,166 @@ async fn branch_writes_count_against_the_writers_limit() {
         }
     }
     assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn a_row_left_by_a_crash_never_links_a_branch_pushed_by_hand() {
+    let (c, who, n) = setup("x").await;
+    c.add_unconfirmed_branch("by-hand", n).await;
+    let pr = c.open_pr("by-hand", None, DEFAULT_BRANCH, false);
+    assert_eq!(c.opened("d1", pr).await.0, StatusCode::OK);
+    assert!(c.links().await.is_empty());
+    c.merge_on_host(pr);
+    assert_eq!(c.merged_delivery("d2", pr).await.0, StatusCode::OK);
+    assert!(c.links().await.is_empty());
+    assert_eq!(c.issue_row(n).await.status, "todo");
+    assert_eq!(c.branch_row("by-hand").await, Some(n));
+    let _ = who;
+}
+
+async fn remove(c: &LinkCtx, who: &User, n: i32, body: Value) -> (StatusCode, Value) {
+    c.fx.send_json(
+        "DELETE",
+        &format!("/plan/issues/{n}/branches"),
+        Some(who),
+        true,
+        &body.to_string(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn removing_a_branch_from_the_issue_leaves_it_on_the_host() {
+    let (c, who, n) = setup("x").await;
+    let (s, b) = create(&c, &who, n, json!({"name": "gone"})).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    c.fx.drain_audit().await;
+    let body = json!({"project_id": c.pid, "name": "gone"});
+
+    let (s, b) = remove(&c, &who, n, body.clone()).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    assert!(rows(&c).await.is_empty());
+    assert!(listed(&c, &who, n).await.is_empty());
+    assert!(refs(&c.repo, |r| r.branches.contains_key("gone")));
+    let removed: Vec<Value> = c
+        .issue_events(n)
+        .await
+        .into_iter()
+        .filter(|(e, _, _)| e == "branch_removed")
+        .map(|(_, _, data)| data)
+        .collect();
+    assert_eq!(removed, vec![json!({"project_id": c.pid, "name": "gone"})]);
+    let audit: Vec<String> =
+        c.fx.drain_audit()
+            .await
+            .iter()
+            .map(|e| format!("{e:?}"))
+            .filter(|e| e.contains("dbt_plan_issue:remove_branch"))
+            .collect();
+    assert_eq!(audit.len(), 1);
+    let (_, t) = c.issue_timeline(&who, n).await;
+    let entry = t["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["event"] == "branch_removed")
+        .expect("in the timeline");
+    assert_eq!(entry["data"]["branch"]["name"], "gone");
+    let (_, t) = c.issue_timeline(&c.nocr, n).await;
+    assert!(!t.to_string().contains("gone"), "{t}");
+
+    // A second time there is nothing to remove, and a later pull request links nothing.
+    let (s, b) = remove(&c, &who, n, body).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+    let pr = c.open_pr("gone", None, DEFAULT_BRANCH, false);
+    assert_eq!(c.opened("d1", pr).await.0, StatusCode::OK);
+    assert!(c.links().await.is_empty());
+}
+
+#[tokio::test]
+async fn only_a_listed_branch_of_this_issue_can_be_removed() {
+    let (c, who, n) = setup("x").await;
+    let other = c.issue(&who, "other").await;
+    let (s, b) = create(&c, &who, n, json!({"name": "mine"})).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    c.add_unconfirmed_branch("half-made", n).await;
+    let mine = json!({"project_id": c.pid, "name": "mine"});
+    for (issue, body) in [
+        (other, mine.clone()),
+        (999, mine.clone()),
+        (n, json!({"project_id": c.pid, "name": "nope"})),
+        (n, json!({"project_id": Uuid::new_v4(), "name": "mine"})),
+        (n, json!({"project_id": c.pid, "name": "half-made"})),
+        (n, json!({"project_id": c.pid, "name": "a\u{0}b"})),
+    ] {
+        let (s, b) = remove(&c, &who, issue, body.clone()).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{issue} {body} {b}");
+    }
+    for role in [
+        "dbt_plan_writer",
+        "dbt_brancher_nowrite",
+        "dbt_brancher_nocr",
+    ] {
+        let u = c.fx.member(role).await;
+        let (s, b) = remove(&c, &u, n, mine.clone()).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{role} {b}");
+    }
+    assert_eq!(rows(&c).await, ["half-made", "mine"]);
+}
+
+#[tokio::test]
+async fn an_outcome_nobody_can_vouch_for_is_audited_as_unknown() {
+    let (c, who, n) = setup("x").await;
+    refs(&c.repo, |r| {
+        r.create_fails = Some((GitHostError::Unreachable, false))
+    });
+    let (s, b) = create(&c, &who, n, json!({"name": "maybe"})).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{b}");
+    let audit = audits(&c).await;
+    assert_eq!(audit.len(), 1, "{audit:?}");
+    assert!(audit[0].contains("unknown"), "{audit:?}");
+
+    // The branch is made and the entry cannot be written.
+    refs(&c.repo, |r| r.create_fails = None);
+    for sql in [
+        "CREATE OR REPLACE FUNCTION dbt.t_no_record() RETURNS trigger LANGUAGE plpgsql \
+         AS $$ BEGIN RAISE EXCEPTION 'no record'; END $$",
+        "CREATE OR REPLACE TRIGGER t_no_record BEFORE INSERT ON dbt.plan_timeline \
+         FOR EACH ROW WHEN (NEW.data->>'name' = 'unrecorded-branch') \
+         EXECUTE FUNCTION dbt.t_no_record()",
+    ] {
+        sqlx::query(sql).execute(&c.fx.db.pool).await.unwrap();
+    }
+    let (s, b) = create(&c, &who, n, json!({"name": "unrecorded-branch"})).await;
+    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{b}");
+    let audit = audits(&c).await;
+    assert_eq!(audit.len(), 1, "{audit:?}");
+    assert!(audit[0].contains("unknown"), "{audit:?}");
+}
+
+#[tokio::test]
+async fn a_pull_request_from_a_branch_without_commits_says_to_push_first() {
+    let (c, who, n) = setup("x").await;
+    let (s, b) = create(&c, &who, n, json!({"name": "empty"})).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    refs(&c.repo, |r| {
+        r.pr_fails = Some(GitHostError::Host(
+            "422 Validation Failed: No commits between main and empty".into(),
+        ))
+    });
+    let (s, b) =
+        c.fx.send_json(
+            "POST",
+            &format!("/projects/{}/change-requests", c.pid),
+            Some(&c.admin),
+            true,
+            &json!({"branch": "empty", "title": "t"}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+    assert_eq!(code(&b), "branch_without_commits", "{b}");
+    assert_eq!(
+        message(&b),
+        "Push a commit to this branch first, then create the pull request."
+    );
 }

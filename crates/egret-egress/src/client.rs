@@ -97,6 +97,9 @@ pub struct EgressOptions {
     pub max_redirects: u32,
     /// `false` returns a 3xx response as is (Kestra's `followRedirects`).
     pub follow_redirects: bool,
+    /// A redirect that would turn the request into a GET is returned as it is, for a write
+    /// whose answer must not be read from somewhere it was not sent.
+    pub keep_method: bool,
 }
 
 impl Default for EgressOptions {
@@ -107,6 +110,7 @@ impl Default for EgressOptions {
             read_timeout: None,
             max_redirects: DEFAULT_MAX_REDIRECTS,
             follow_redirects: true,
+            keep_method: false,
         }
     }
 }
@@ -242,7 +246,12 @@ impl Hops<'_> {
 
             let status = res.status();
             let rule = redirect_rule(status);
-            if rule == Redirect::No || !self.options.follow_redirects {
+            if rule == Redirect::No
+                || !self.options.follow_redirects
+                || (self.options.keep_method
+                    && rule == Redirect::ToGet
+                    && method_becomes_get(status, &method))
+            {
                 return Ok(res);
             }
             let Some(location) = res.headers().get(LOCATION) else {

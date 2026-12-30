@@ -15,6 +15,7 @@ export function CreateBranchDialog({
   projects,
   suggestedName,
   onClose,
+  onCreated,
   onCloseAutoFocus,
 }: {
   ws: string;
@@ -22,6 +23,7 @@ export function CreateBranchDialog({
   projects: DbtPlanningProjectRef[];
   suggestedName: string;
   onClose: () => void;
+  onCreated?: () => void;
   onCloseAutoFocus?: (event: Event) => void;
 }) {
   const create = usePlanningCreateBranch(ws);
@@ -43,6 +45,7 @@ export function CreateBranchDialog({
         n: issueNumber,
         data: { project_id: project, name: name.trim() || undefined },
       });
+      onCreated?.();
       onClose();
     } catch (failure) {
       setError(planErrorMessage(failure, "Could not create the branch."));

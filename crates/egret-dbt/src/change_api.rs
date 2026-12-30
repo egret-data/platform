@@ -348,7 +348,7 @@ async fn list_change_requests(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:cr:create, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 409, description = "`git_host_not_connected` or `change_request_exists`", body = ErrorBody),
-        (status = 422, description = "`branch_not_on_remote`, `base_equals_head` or `protected_branch`", body = ErrorBody),
+        (status = 422, description = "`branch_not_on_remote`, `base_equals_head`, `branch_without_commits` or `protected_branch`", body = ErrorBody),
         (status = 502, description = "`git_host_error` or `git_host_unreachable`", body = ErrorBody),
         (status = 404, description = "Project not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),

@@ -420,6 +420,11 @@ function branchMock(): PlanningMock {
   };
   const answer = base.answer!;
   base.answer = (req) => {
+    if (req.method === "DELETE" && req.path === "/ws/acme/dbt/plan/issues/3/branches") {
+      const { name } = req.body as { name: string };
+      made.splice(made.findIndex((b) => b.name === name), 1);
+      return { status: 204, body: null };
+    }
     if (req.method === "POST" && req.path === "/ws/acme/dbt/plan/issues/3/branches") {
       const { name } = req.body as { name: string };
       if (name === "taken") {
@@ -467,6 +472,8 @@ test.describe("Create a branch from an issue", () => {
         await page.keyboard.press("Enter");
         const copy = dev.getByRole("button", { name: `Copy git command for ${BRANCH}` });
         await expect(copy).toBeFocused();
+        await expect(dev.getByRole("button", { name: "Create a branch" })).toBeVisible();
+        await expect(dev.getByText("Removing a branch from this issue keeps it on GitHub.")).toBeVisible();
         await assertNoAxeViolations(page, `issue with a branch ${theme} ${width}`, "[data-page-width]");
         expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
         if (SHOTS) {
@@ -480,6 +487,13 @@ test.describe("Create a branch from an issue", () => {
         await expect(dev.getByRole("link", { name: "Open in Studio" })).toHaveCount(0);
         await dev.getByRole("button", { name: "Create pull request" }).click();
         await expect(page.getByRole("dialog").getByLabel("Description (optional)")).toHaveValue("Closes EG-3");
+        await page.keyboard.press("Escape");
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+
+        await dev.getByRole("button", { name: `Remove ${BRANCH} from this issue` }).focus();
+        await page.keyboard.press("Enter");
+        await expect(copy).toHaveCount(0);
+        await expect(trigger).toBeFocused();
         expect(clean.external).toEqual([]);
         expect(clean.pageErrors).toEqual([]);
         // The refused creation is the one failed request this page is meant to have.

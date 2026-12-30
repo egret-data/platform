@@ -1390,6 +1390,8 @@ pub struct FakeRefs {
     pub lookups_fail_after_create: bool,
     /// `create_branch` waits for a permit before it answers.
     pub hold: Option<Arc<tokio::sync::Semaphore>>,
+    /// `create_pr` answers this error.
+    pub pr_fails: Option<egret_dbt::githost::GitHostError>,
     /// `create_branch` calls as (name, sha).
     pub calls: Vec<(String, String)>,
 }
@@ -1489,6 +1491,9 @@ impl egret_dbt::githost::GitHost for FakeHost {
         repo: &str,
         n: &egret_dbt::githost::NewPr,
     ) -> egret_dbt::githost::GitHostResult<egret_dbt::githost::PrInfo> {
+        if let Some(e) = refs(repo, |r| r.pr_fails.clone()) {
+            return Err(e);
+        }
         let mut f = FORGE.lock().unwrap();
         let list = f.entry(repo.to_string()).or_default();
         let number = list.len() as i32 + 1;

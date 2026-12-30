@@ -114,6 +114,7 @@ pub enum DbtPlanningTimelineEvent {
     PullRequestLinked,
     PullRequestUnlinked,
     BranchCreated,
+    BranchRemoved,
 }
 
 /// The `state` query filter of `GET …/plan/milestones`; default `open`.
@@ -300,6 +301,14 @@ pub struct DbtPlanningCreateBranch {
     /// Left out: `<number>-<title>` in lower-case ASCII, at most 60 characters.
     #[serde(default)]
     pub name: Option<String>,
+}
+
+/// `DELETE …/plan/issues/{n}/branches`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DbtPlanningRemoveBranch {
+    pub project_id: Uuid,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

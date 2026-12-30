@@ -193,6 +193,7 @@ import type {
   DbtPlanningMilestone,
   DbtPlanningMilestoneList,
   DbtPlanningPersonList,
+  DbtPlanningRemoveBranch,
   DbtPlanningTimelineEntry,
   DbtPlanningTimelinePage,
   DbtPlanningUpdateBoard,
@@ -2822,6 +2823,124 @@ export const useDbtCreateBranch = <TError = ErrorBody,
         TContext
       > => {
       return useMutation(getDbtCreateBranchMutationOptions(options), queryClient);
+    }
+    export type dbtRemoveBranchResponse204 = {
+  data: void
+  status: 204
+}
+
+export type dbtRemoveBranchResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type dbtRemoveBranchResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtRemoveBranchResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtRemoveBranchResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtRemoveBranchResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
+export type dbtRemoveBranchResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtRemoveBranchResponseSuccess = (dbtRemoveBranchResponse204) & {
+  headers: Headers;
+};
+export type dbtRemoveBranchResponseError = (dbtRemoveBranchResponse400 | dbtRemoveBranchResponse401 | dbtRemoveBranchResponse403 | dbtRemoveBranchResponse404 | dbtRemoveBranchResponse429 | dbtRemoveBranchResponse500) & {
+  headers: Headers;
+};
+
+export type dbtRemoveBranchResponse = (dbtRemoveBranchResponseSuccess | dbtRemoveBranchResponseError)
+
+export const getDbtRemoveBranchUrl = (workspace: string,
+    n: number,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/plan/issues/${encodeURIComponent(n)}/branches`
+}
+
+/**
+ * Removes Egret's record that ties a listed branch to the issue, so a pull request opened from it is no longer linked. The branch on GitHub is not touched. Needs `dbt:plan:write`, `dbt:develop` and `dbt:cr:read`.
+ * @summary Remove a branch from an issue
+ */
+export const dbtRemoveBranch = async (workspace: string,
+    n: number,
+    dbtPlanningRemoveBranch: DbtPlanningRemoveBranch, options?: Parameters<typeof customInstance>[1]): Promise<dbtRemoveBranchResponse> => {
+
+  return customInstance<dbtRemoveBranchResponse>(getDbtRemoveBranchUrl(workspace,n),
+  {
+    ...options,
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dbtPlanningRemoveBranch)
+  }
+);}
+
+
+
+
+
+export const getDbtRemoveBranchMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtRemoveBranch>>, TError,{workspace: string;n: number;data: DbtPlanningRemoveBranch}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtRemoveBranch>>, TError,{workspace: string;n: number;data: DbtPlanningRemoveBranch}, TContext> => {
+
+const mutationKey = ['dbtRemoveBranch'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtRemoveBranch>>, {workspace: string;n: number;data: DbtPlanningRemoveBranch}> = (props) => {
+          const {workspace,n,data} = props ?? {};
+
+          return  dbtRemoveBranch(workspace,n,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtRemoveBranchMutationResult = NonNullable<Awaited<ReturnType<typeof dbtRemoveBranch>>>
+    export type DbtRemoveBranchMutationBody = DbtPlanningRemoveBranch
+    export type DbtRemoveBranchMutationError = ErrorBody
+
+    /**
+ * @summary Remove a branch from an issue
+ */
+export const useDbtRemoveBranch = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtRemoveBranch>>, TError,{workspace: string;n: number;data: DbtPlanningRemoveBranch}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtRemoveBranch>>,
+        TError,
+        {workspace: string;n: number;data: DbtPlanningRemoveBranch},
+        TContext
+      > => {
+      return useMutation(getDbtRemoveBranchMutationOptions(options), queryClient);
     }
     export type dbtCreateCommentResponse201 = {
   data: DbtPlanningTimelineEntry

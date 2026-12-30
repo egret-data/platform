@@ -39,6 +39,7 @@ export type DbtErrorKind =
   | "git_host_error"
   | "branch_not_on_remote"
   | "base_equals_head"
+  | "branch_without_commits"
   | "change_request_exists"
   | "change_request_not_found"
   | "change_request_merged"
@@ -155,6 +156,7 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "git_host_error":
     case "branch_not_on_remote":
     case "base_equals_head":
+    case "branch_without_commits":
     case "change_request_exists":
     case "change_request_not_found":
     case "change_request_merged":
@@ -352,6 +354,8 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
       return "The Git host answered with an error. Try again in a moment; if it keeps failing, check the host's status page.";
     case "branch_not_on_remote":
       return "This branch is not on the remote repository yet. Push it first, then create the pull request.";
+    case "branch_without_commits":
+      return "Push a commit to this branch first, then create the pull request.";
     case "base_equals_head":
       return "The branch and the base branch are the same, so there is nothing to merge. Choose a different base branch.";
     case "change_request_exists":

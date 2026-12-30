@@ -114,6 +114,7 @@ pub fn planning_router() -> Router<DbtState> {
 #[openapi(
     paths(
         branches::create_branch,
+        branches::remove_branch,
         issues::create_issue,
         issues::get_issue,
         issues::update_issue,
@@ -178,6 +179,7 @@ pub fn planning_router() -> Router<DbtState> {
         DbtPlanningIssueLinkList,
         DbtPlanningCreateIssue,
         DbtPlanningCreateBranch,
+        DbtPlanningRemoveBranch,
         DbtPlanningUpdateIssue,
         DbtPlanningCreateComment,
         DbtPlanningUpdateComment,

@@ -423,7 +423,12 @@ pub async fn create(
             },
         )
         .await
-        .map_err(host_error)?;
+        .map_err(|e| match &e {
+            GitHostError::Host(m) if m.starts_with("422 ") && m.contains("No commits between") => {
+                ApiError::Domain(DbtHttpError::BranchWithoutCommits)
+            }
+            _ => host_error(e),
+        })?;
     let user = ctx.principal.user_id.0;
     let applied = st
         .apply_pr_settled(ws, project, &pr, Some(user), Some(user), Heard::Other, None)

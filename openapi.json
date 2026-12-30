@@ -46616,6 +46616,128 @@
             "session_cookie_host": []
           }
         ]
+      },
+      "delete": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Remove a branch from an issue",
+        "description": "Removes Egret's record that ties a listed branch to the issue, so a pull request opened from it is no longer linked. The branch on GitHub is not touched. Needs `dbt:plan:write`, `dbt:develop` and `dbt:cr:read`.",
+        "operationId": "remove_branch",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Issue number (shown as EG-<n>)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtPlanningRemoveBranch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Removed from the issue"
+          },
+          "400": {
+            "description": "Invalid body (`invalid_input`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, dbt:plan:write, dbt:develop or dbt:cr:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such issue, or the issue lists no such branch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "More than 60 issue writes a minute by this person",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
       }
     },
     "/api/ws/{workspace}/dbt/plan/issues/{n}/comments": {
@@ -51676,7 +51798,7 @@
             }
           },
           "422": {
-            "description": "`branch_not_on_remote`, `base_equals_head` or `protected_branch`",
+            "description": "`branch_not_on_remote`, `base_equals_head`, `branch_without_commits` or `protected_branch`",
             "content": {
               "application/json": {
                 "schema": {
@@ -110665,6 +110787,24 @@
           "closed"
         ]
       },
+      "DbtPlanningRemoveBranch": {
+        "type": "object",
+        "description": "`DELETE …/plan/issues/{n}/branches`.",
+        "required": [
+          "project_id",
+          "name"
+        ],
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "DbtPlanningStatus": {
         "type": "string",
         "enum": [
@@ -110817,7 +110957,8 @@
           "reopened",
           "pull_request_linked",
           "pull_request_unlinked",
-          "branch_created"
+          "branch_created",
+          "branch_removed"
         ]
       },
       "DbtPlanningTimelineKind": {
