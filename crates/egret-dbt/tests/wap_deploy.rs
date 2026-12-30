@@ -5304,3 +5304,42 @@ async fn a_failed_adoption_resumes_on_the_next_release_on_a_real_trino() {
             .await;
     }
 }
+
+#[tokio::test]
+async fn the_collector_compares_each_release_schema_with_its_own_published_schema() {
+    let c = setup().await;
+    let (env, _rel, dep) = c.deployment(true).await;
+    c.run(dep, None, false, false, &[]).await;
+    let old = c.release_of('c').await;
+    let mut t = EngineTables::both(&["x_in_mart"]);
+    for (schema, table) in [
+        ("mart_staging", "x"),
+        ("mart_staging__r9", "x"),
+        ("mart_staging__r8", "only_copy"),
+        ("mart__r9", "x_in_mart"),
+        ("mart__r9", "x_in_mart__dbt_tmp"),
+        ("mart__r9", "x_in_mart__dbt_backup"),
+    ] {
+        t.schemas
+            .entry(schema.into())
+            .or_default()
+            .insert(table.into());
+    }
+    let state = Arc::new(Mutex::new(t));
+    for s in ["mart_staging__r9", "mart_staging__r8", "mart__r9"] {
+        sqlx::query(
+            "INSERT INTO dbt.release_schema_refs \
+             (release_id, environment_id, schema_name, published_view_count) VALUES ($1,$2,$3,0)",
+        )
+        .bind(old)
+        .bind(env)
+        .bind(s)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    }
+    let out = c.collect_for(env, &fake(&state)).await;
+    let mut dropped = out.dropped.clone();
+    dropped.sort();
+    assert_eq!(dropped, ["mart__r9", "mart_staging__r9"], "{out:?}");
+}
