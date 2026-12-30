@@ -4847,101 +4847,30 @@ async fn a_resumed_old_adoption_moves_published_tables_the_release_manifest_did_
     assert!(t.relations("mart__r1").contains("stg_orders"), "{t:?}");
 }
 
-/// A real Trino CLI in the container named by `EGRET_TEST_TRINO_CONTAINER`, with a catalog
-/// `iceberg` (the memory connector is enough for the schema, rename and view statements).
-struct TrinoLive {
-    container: String,
-}
-
-impl TrinoLive {
-    async fn run(&self, sql: &str) -> Result<Vec<serde_json::Map<String, Value>>, String> {
-        let container = self.container.clone();
-        let text = sql.to_string();
-        let out = tokio::task::spawn_blocking(move || {
-            std::process::Command::new("docker")
-                .args([
-                    "exec",
-                    &container,
-                    "trino",
-                    "--output-format",
-                    "JSON",
-                    "--execute",
-                    &text,
-                ])
-                .output()
-        })
+/// The production engine (`AdaptiveEngineSql`, over HTTP) against the real Trino that listens on
+/// `127.0.0.1:$EGRET_TEST_TRINO_PORT` with an Iceberg catalog named `iceberg`.
+async fn live_engine(fx: &Fixture) -> (Uuid, Arc<dyn WapSql>, WapTarget) {
+    let port = std::env::var("EGRET_TEST_TRINO_PORT")
+        .expect("EGRET_TEST_TRINO_PORT")
+        .parse()
+        .expect("a port number");
+    let database = engine(fx, fx.ws.0, "trino", Some("ranger"), port).await;
+    sqlx::query("UPDATE query.databases SET options = '{\"http_scheme\":\"http\"}' WHERE id = $1")
+        .bind(database)
+        .execute(&fx.db.pool)
         .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).into_owned());
-        }
-        Ok(String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(|l| serde_json::from_str::<serde_json::Map<String, Value>>(l).ok())
-            .collect())
-    }
-}
-
-#[async_trait::async_trait]
-impl WapSql for TrinoLive {
-    async fn execute(&self, _t: &WapTarget, sql: &str) -> Result<(), String> {
-        self.run(sql).await.map(|_| ())
-    }
-    async fn query(
-        &self,
-        _t: &WapTarget,
-        sql: &str,
-        max_rows: usize,
-    ) -> Result<egret_dbt::Selected, String> {
-        let rows = self.run(sql).await?;
-        let truncated = rows.len() > max_rows;
-        Ok(egret_dbt::Selected {
-            columns: vec![],
-            rows: rows
-                .into_iter()
-                .take(max_rows)
-                .map(|r| r.into_iter().map(|(_, v)| v).collect())
-                .collect(),
-            truncated,
-        })
-    }
-    async fn tables_in(&self, t: &WapTarget, schema: &str) -> Result<Vec<String>, String> {
-        let q = format!(
-            "SELECT table_name FROM \"{}\".information_schema.tables WHERE table_schema = '{schema}'",
-            t.catalog
-        );
-        let rows = self.run(&q).await?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|r| {
-                r.values()
-                    .next()
-                    .and_then(Value::as_str)
-                    .map(str::to_lowercase)
-            })
-            .collect())
-    }
-    async fn base_tables_in(&self, t: &WapTarget, schema: &str) -> Result<Vec<String>, String> {
-        let q = egret_dbt::trino_base_tables_sql(&t.catalog, schema);
-        let rows = self.run(&q).await?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|r| {
-                r.values()
-                    .next()
-                    .and_then(Value::as_str)
-                    .map(str::to_lowercase)
-            })
-            .collect())
-    }
-    async fn drop_wap_schema(&self, t: &WapTarget, schema: &str) -> Result<(), String> {
-        self.execute(
-            t,
-            &format!("DROP SCHEMA IF EXISTS {}.{schema} CASCADE", t.catalog),
-        )
-        .await
-    }
+        .unwrap();
+    let sql = egret_dbt::AdaptiveEngineSql::new(
+        egret_dbt::EngineDirectory::new(fx.db.clone()),
+        Arc::new(common::FakeTokens),
+    );
+    let target = WapTarget {
+        workspace: fx.ws.0,
+        database,
+        catalog: "iceberg".into(),
+        run_as: "egret".into(),
+    };
+    (database, Arc::new(sql), target)
 }
 
 struct LiveGuard;
@@ -4957,12 +4886,23 @@ impl CiSchemaGuard for LiveGuard {
 }
 
 struct FailAfterRename<'a> {
-    inner: &'a TrinoLive,
+    inner: &'a dyn WapSql,
     crashed: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait::async_trait]
 impl WapSql for FailAfterRename<'_> {
+    async fn dialect(&self, t: &WapTarget) -> Result<egret_dbt::data_diff::Dialect, String> {
+        self.inner.dialect(t).await
+    }
+    async fn execute_within(
+        &self,
+        t: &WapTarget,
+        sql: &str,
+        limit: Duration,
+    ) -> Result<(), String> {
+        self.inner.execute_within(t, sql, limit).await
+    }
     async fn execute(&self, t: &WapTarget, sql: &str) -> Result<(), String> {
         if sql.starts_with("ALTER TABLE") {
             self.inner.execute(t, sql).await?;
@@ -4993,7 +4933,7 @@ impl WapSql for FailAfterRename<'_> {
 }
 
 struct LiveBuilder {
-    sql: Arc<TrinoLive>,
+    sql: Arc<dyn WapSql>,
     models: Vec<String>,
     /// Models the manifest calls incremental: their history is carried into the build.
     incremental: Vec<String>,
@@ -5079,21 +5019,14 @@ impl WapBuilder for LiveBuilder {
     }
 }
 
-/// Live (env-gated by EGRET_TEST_TRINO_CONTAINER): a real Trino adoption whose worker dies after
+/// Live (env-gated by EGRET_TEST_TRINO_PORT): a real Trino adoption whose worker dies after
 /// the first rename leaves the marker; the next release through the deployment machine resumes
 /// it, publishes the view and stays readable.
 #[tokio::test]
-#[ignore = "live: needs EGRET_TEST_TRINO_CONTAINER (real Trino + Iceberg)"]
+#[ignore = "live: needs EGRET_TEST_TRINO_PORT (real Trino + Iceberg)"]
 async fn a_failed_adoption_resumes_on_the_next_release_on_a_real_trino() {
-    let container =
-        std::env::var("EGRET_TEST_TRINO_CONTAINER").expect("EGRET_TEST_TRINO_CONTAINER");
-    let trino = Arc::new(TrinoLive { container });
-    let t = WapTarget {
-        workspace: Uuid::nil(),
-        database: Uuid::nil(),
-        catalog: "iceberg".into(),
-        run_as: "egret".into(),
-    };
+    let fx = Fixture::new().await;
+    let (eng, trino, t) = live_engine(&fx).await;
     for schema in [
         "wap_live_next",
         "wap_live_next__r1",
@@ -5127,10 +5060,8 @@ async fn a_failed_adoption_resumes_on_the_next_release_on_a_real_trino() {
         .await
         .unwrap();
 
-    let fx = Fixture::new().await;
     fx.set_feature(true).await;
     let admin = fx.member("ws_admin").await;
-    let eng = engine(&fx, fx.ws.0, "trino", Some("ranger"), 1).await;
     let body = json!({
         "name": "Live",
         "repo_url": "https://git.example.test:1/acme/live.git",
@@ -5214,7 +5145,7 @@ async fn a_failed_adoption_resumes_on_the_next_release_on_a_real_trino() {
         incremental: vec![],
     };
     let crashed = FailAfterRename {
-        inner: &trino,
+        inner: trino.as_ref(),
         crashed: std::sync::atomic::AtomicBool::new(false),
     };
     let deps = DeployDeps {
@@ -5639,17 +5570,10 @@ async fn the_collector_compares_each_release_schema_with_its_own_published_schem
 /// Live: a first publish over a table, an incremental model's table, a view, a materialized view
 /// and a hyphenated name, whose worker dies after the first rename.
 #[tokio::test]
-#[ignore = "live: needs EGRET_TEST_TRINO_CONTAINER (real Trino + Iceberg)"]
+#[ignore = "live: needs EGRET_TEST_TRINO_PORT (real Trino + Iceberg)"]
 async fn a_mixed_schema_is_adopted_on_a_real_trino() {
-    let container =
-        std::env::var("EGRET_TEST_TRINO_CONTAINER").expect("EGRET_TEST_TRINO_CONTAINER");
-    let trino = Arc::new(TrinoLive { container });
-    let t = WapTarget {
-        workspace: Uuid::nil(),
-        database: Uuid::nil(),
-        catalog: "iceberg".into(),
-        run_as: "egret".into(),
-    };
+    let fx = Fixture::new().await;
+    let (eng, trino, t) = live_engine(&fx).await;
     let run = |sql: &'static str| {
         let (trino, t) = (trino.clone(), &t);
         async move {
@@ -5686,18 +5610,19 @@ async fn a_mixed_schema_is_adopted_on_a_real_trino() {
     println!(
         "information_schema lists: {:?}",
         trino
-            .run(
+            .query(
+                &t,
                 "SELECT table_name, table_type FROM iceberg.information_schema.tables \
-                 WHERE table_schema = 'wap_mix' ORDER BY 1"
+                 WHERE table_schema = 'wap_mix' ORDER BY 1",
+                100,
             )
             .await
             .unwrap()
+            .rows
     );
 
-    let fx = Fixture::new().await;
     fx.set_feature(true).await;
     let admin = fx.member("ws_admin").await;
-    let eng = engine(&fx, fx.ws.0, "trino", Some("ranger"), 1).await;
     let body = json!({"name": "Mix", "repo_url": "https://git.example.test:1/acme/mix.git",
         "engine_database_id": eng, "dev_catalog": "dbt_dev"});
     let (s, p) = fx
@@ -5754,7 +5679,7 @@ async fn a_mixed_schema_is_adopted_on_a_real_trino() {
         incremental: vec!["events".into()],
     };
     let crashed = FailAfterRename {
-        inner: &trino,
+        inner: trino.as_ref(),
         crashed: std::sync::atomic::AtomicBool::new(false),
     };
     let deploy = |sha: char, sql: &'static str| {
