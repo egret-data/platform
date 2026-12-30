@@ -68,7 +68,10 @@ export function usePlanningIssues(ws: string, q: string, enabled = true) {
     getNextPageParam: (last) => last.next_cursor ?? undefined,
     enabled,
     retry: false,
-    placeholderData: keepPreviousData,
+    placeholderData: (previousData, previousQuery) =>
+      previousQuery && (previousQuery.queryKey as readonly unknown[])[1] === ws
+        ? keepPreviousData(previousData)
+        : undefined,
   });
 }
 

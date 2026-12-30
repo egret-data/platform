@@ -545,7 +545,7 @@ describe("Issues list states", () => {
     expect(await screen.findByText("This module is switched off for this workspace.")).toBeInTheDocument();
   });
 
-  it.each([501, 404, 503])("says the issues API is not available on %s and does not break", async (status) => {
+  it.each([501, 404])("says the issues API is not available on %s and does not break", async (status) => {
     h.reply = (method, path) => {
       if (method === "GET" && path.startsWith("/ws/acme/dbt/plan/issues")) {
         return new ApiError(status, status === 501 ? "not implemented" : "unavailable");
@@ -556,6 +556,118 @@ describe("Issues list states", () => {
     expect(await screen.findByRole("heading", { name: "Issues aren't available yet" })).toBeInTheDocument();
     expect(screen.getByText(/does not have the issues API yet/i)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Open Pipelines" })).toHaveAttribute("href", "/pipelines/acme");
+  });
+
+  it("a passing 503 shows the server's message and Retry, not the unavailable page", async () => {
+    const user = userEvent.setup();
+    let busy = true;
+    h.reply = (method, path) => {
+      if (method === "GET" && path.startsWith("/ws/acme/dbt/plan/issues")) {
+        if (busy) return new ApiError(503, "The server is busy.", "service_unavailable");
+        return issuePage(ISSUES, 5, 3);
+      }
+      return defaults(method, path);
+    };
+    renderPage();
+    expect(await screen.findByRole("alert")).toHaveTextContent("The server is busy.");
+    expect(screen.queryByRole("heading", { name: "Issues aren't available yet" })).not.toBeInTheDocument();
+    busy = false;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("link", { name: "Nightly import from the bank fails on Mondays" })).toBeInTheDocument();
+  });
+
+  it("drops the previous workspace's rows at once when the workspace changes", async () => {
+    const user = userEvent.setup();
+    h.reply = (method, path) => {
+      if (method === "GET" && path.startsWith("/ws/other/dbt/plan/issues")) return new Promise(() => {});
+      return defaults(method, path);
+    };
+    function Switch() {
+      const navigate = useNavigate();
+      return (
+        <button type="button" onClick={() => navigate("/pipelines/other/issues")}>
+          Switch workspace
+        </button>
+      );
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={["/pipelines/acme/issues"]}>
+          <Routes>
+            <Route
+              path="/pipelines/:workspace/issues"
+              element={
+                <>
+                  <IssuesPage />
+                  <Switch />
+                </>
+              }
+            />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole("link", { name: "Nightly import from the bank fails on Mondays" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Switch workspace" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("link", { name: "Nightly import from the bank fails on Mondays" })).not.toBeInTheDocument(),
+    );
+    expect(document.querySelector('a[href="/pipelines/other/issues/EG-6"]')).toBeNull();
+  });
+
+  it("writes the person's id when their name has a quote, a comma or a space", async () => {
+    const user = userEvent.setup();
+    const quoted = person({ id: "u-quote", display_name: 'Minh "the" one' });
+    const comma = person({ id: "u-comma", display_name: "An, B" });
+    const spaced = person({ id: "u-space", display_name: "Nguyen Van A" });
+    h.reply = (method, path) => {
+      if (path.endsWith("/dbt/plan/people")) return { people: [quoted, comma, spaced] };
+      return defaults(method, path);
+    };
+    renderPage();
+    await screen.findByRole("link", { name: "Nightly import from the bank fails on Mondays" });
+    await user.click(screen.getByRole("button", { name: "Author" }));
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: /Minh "the" one/ }));
+    await waitFor(() => expect(locQ()).toBe("is:open author:u-quote"));
+
+    await user.click(screen.getByRole("button", { name: "Author" }));
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: /An, B/ }));
+    await waitFor(() => expect(locQ()).toBe("is:open author:u-comma"));
+
+    await user.click(screen.getByRole("button", { name: "Assignees" }));
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: /Nguyen Van A/ }));
+    await waitFor(() => expect(locQ()).toBe("is:open author:u-comma assignee:u-space"));
+  });
+
+  it("Author and Assignees menus search people through the API, so the 11th person can be found", async () => {
+    const user = userEvent.setup();
+    const firstTen = Array.from({ length: 10 }, (_, i) => person({ id: `u-${i}`, display_name: `person-${i + 1}` }));
+    const eleventh = person({ id: "u-11", display_name: "eleven" });
+    const peopleCalls: string[] = [];
+    h.reply = (method, path) => {
+      const url = new URL(path, "http://x");
+      if (url.pathname.endsWith("/dbt/plan/people")) {
+        peopleCalls.push(url.search);
+        const q = url.searchParams.get("q") ?? "";
+        return { people: q === "eleven" ? [eleventh] : firstTen };
+      }
+      return defaults(method, path);
+    };
+    renderPage();
+    await screen.findByRole("link", { name: "Nightly import from the bank fails on Mondays" });
+    await user.click(screen.getByRole("button", { name: "Author" }));
+    const authorSearch = await screen.findByRole("textbox", { name: "Search people" });
+    await user.type(authorSearch, "eleven");
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: "eleven" }));
+    await waitFor(() => expect(locQ()).toBe("is:open author:eleven"));
+    expect(peopleCalls.some((s) => s.includes("q=eleven"))).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: "Assignees" }));
+    const assigneeSearch = await screen.findByRole("textbox", { name: "Search people" });
+    await user.type(assigneeSearch, "eleven");
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: "eleven" }));
+    await waitFor(() => expect(locQ()).toBe("is:open author:eleven assignee:eleven"));
   });
 
   it("read only: no New issue", async () => {
