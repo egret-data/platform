@@ -19,6 +19,7 @@ use crate::{DBT_CR_READ, DBT_PLAN_READ, DBT_PLAN_WRITE};
 
 pub mod api;
 pub mod errors;
+pub mod links;
 pub mod people;
 pub mod read;
 pub mod rules;

@@ -321,6 +321,7 @@ pub(crate) async fn sync_reviews(
 
 impl DbtState {
     /// `apply_pr`, then the `egret/review` status of a new change request or a new head.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn apply_pr_settled(
         &self,
         ws: Uuid,
@@ -328,10 +329,12 @@ impl DbtState {
         pr: &crate::githost::PrInfo,
         author_user: Option<Uuid>,
         actor: Option<Uuid>,
+        heard: crate::planning::links::Heard,
+        merged_by: Option<Uuid>,
     ) -> egret_core::Result<crate::change_store::Applied> {
         let a = self
             .changes
-            .apply_pr(ws, project, pr, author_user, actor)
+            .apply_pr(ws, project, pr, author_user, actor, heard, merged_by)
             .await?;
         if pr.state == crate::githost::PrState::Open
             && a.kinds
@@ -852,14 +855,35 @@ async fn merge_inner(
         Ok(pr) => {
             if pr.merged || pr.state != crate::githost::PrState::Open {
                 st.changes.release_merge(cr.id, attempt, "failed").await?;
-                if let Err(e) = st.apply_pr_settled(ws, id, &pr, None, None).await {
+                if let Err(e) = st
+                    .apply_pr_settled(
+                        ws,
+                        id,
+                        &pr,
+                        None,
+                        None,
+                        crate::planning::links::Heard::Other,
+                        None,
+                    )
+                    .await
+                {
                     tracing::warn!(cr = n, error = %e, "closed on the host; change request not updated");
                 }
                 return Err(ApiError::Domain(DbtHttpError::ChangeRequestNotOpen));
             }
             if pr.head_sha != cr.head_sha {
                 st.changes.release_merge(cr.id, attempt, "failed").await?;
-                let _ = st.apply_pr_settled(ws, id, &pr, None, None).await;
+                let _ = st
+                    .apply_pr_settled(
+                        ws,
+                        id,
+                        &pr,
+                        None,
+                        None,
+                        crate::planning::links::Heard::Other,
+                        None,
+                    )
+                    .await;
                 return Err(ApiError::Domain(DbtHttpError::MergeHeadChanged));
             }
         }
@@ -883,7 +907,17 @@ async fn merge_inner(
         Ok(M::HeadChanged) => {
             st.changes.release_merge(cr.id, attempt, "failed").await?;
             if let Ok(pr) = host.get_pr(&repo, n).await {
-                let _ = st.apply_pr_settled(ws, id, &pr, None, None).await;
+                let _ = st
+                    .apply_pr_settled(
+                        ws,
+                        id,
+                        &pr,
+                        None,
+                        None,
+                        crate::planning::links::Heard::Other,
+                        None,
+                    )
+                    .await;
             }
             return Err(ApiError::Domain(DbtHttpError::MergeHeadChanged));
         }
@@ -916,7 +950,18 @@ async fn merge_inner(
     // The host's merged state goes through the same path as the webhook, so the change request,
     // its timeline and the clean-up after a merge are the ones P4.2 has.
     if let Ok(pr) = host.get_pr(&repo, n).await {
-        if let Err(e) = st.apply_pr_settled(ws, id, &pr, None, Some(me)).await {
+        if let Err(e) = st
+            .apply_pr_settled(
+                ws,
+                id,
+                &pr,
+                None,
+                Some(me),
+                crate::planning::links::Heard::Other,
+                Some(me),
+            )
+            .await
+        {
             tracing::warn!(cr = n, error = %e, "merged on the host; change request not updated");
         }
     }

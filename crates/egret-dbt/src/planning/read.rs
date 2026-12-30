@@ -425,6 +425,48 @@ pub async fn load_issues(
         .collect())
 }
 
+/// Issue references by number (live ones of `ws`), for enriching the pull request timeline's
+/// `issue_linked` and `issue_unlinked` events.
+pub async fn load_issue_refs(
+    db: &Db,
+    ws: Uuid,
+    numbers: &[i32],
+) -> Result<HashMap<i32, DbtPlanningIssueRef>, StoreError> {
+    if numbers.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<(i32, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT number, title, status, close_reason FROM dbt.plan_issues \
+         WHERE workspace_id = $1 AND number = ANY($2) AND deleted_at IS NULL",
+    )
+    .bind(ws)
+    .bind(numbers)
+    .fetch_all(&db.pool)
+    .await
+    .map_err(db_error)?;
+    Ok(rows
+        .into_iter()
+        .map(|(number, title, status, close_reason)| {
+            let status = status_of(&status);
+            (
+                number,
+                DbtPlanningIssueRef {
+                    number,
+                    key: format!("EG-{number}"),
+                    title,
+                    state: if status == DbtPlanningStatus::Done {
+                        DbtPlanningIssueState::Closed
+                    } else {
+                        DbtPlanningIssueState::Open
+                    },
+                    close_reason: close_reason_of(close_reason.as_deref()),
+                    status,
+                },
+            )
+        })
+        .collect())
+}
+
 fn detail_from_row(
     who: &Reader,
     row: Row,

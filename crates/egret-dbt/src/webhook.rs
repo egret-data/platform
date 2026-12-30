@@ -237,7 +237,19 @@ async fn process(
     if pr.from_fork() {
         return Ok("ignored");
     }
-    let applied = st.apply_pr_settled(ws, project, &pr, None, None).await?;
+    // The first sight of a merged pull request closes issues only through the webhook's own
+    // merge message; every other message is `Other`.
+    let heard = if !review_event
+        && action == "closed"
+        && v["pull_request"]["merged"].as_bool() == Some(true)
+    {
+        crate::planning::links::Heard::MergeDelivery
+    } else {
+        crate::planning::links::Heard::Other
+    };
+    let applied = st
+        .apply_pr_settled(ws, project, &pr, None, None, heard, None)
+        .await?;
     if review_event {
         // The payload only says that a review moved; what is stored is read back from the host.
         crate::review_api::sync_reviews(

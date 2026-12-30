@@ -8,11 +8,13 @@ use std::time::Duration;
 use egret_core::http::ApiError;
 use egret_core::{Error, WorkspaceContext};
 use egret_dbt_api::*;
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::change_store::{encode_cursor, CrFilter, CrRow, EventRow};
 use crate::error::{DbtHttpError, DbtResult};
 use crate::githost::{GitHost, GitHostError, NewPr, PrInfo, PrPatch, PrState};
+use crate::planning::links::Heard;
 use crate::projects::credential;
 use crate::routes::DbtState;
 use crate::{DBT_CI_PREVIEW, DBT_CI_RUN, DBT_MANAGE};
@@ -197,12 +199,25 @@ fn event_dto(e: EventRow) -> DbtCrEvent {
     }
 }
 
+/// Whether the caller may read plans (`dbt:plan:read`); decides what the pull request timeline
+/// shows of the issues linked to it.
+async fn can_read_plans(st: &DbtState, ctx: &WorkspaceContext) -> bool {
+    egret_core::authz::require(&*st.pdp, ctx, crate::DBT_PLAN_READ)
+        .await
+        .is_ok()
+}
+
+fn is_issue_event(kind: &str) -> bool {
+    matches!(kind, "issue_linked" | "issue_unlinked")
+}
+
 async fn timeline_page(
     st: &DbtState,
     ws: Uuid,
     cr: Uuid,
     limit: i64,
     cursor: Option<&str>,
+    plan_read: bool,
 ) -> DbtResult<DbtCrEventPage> {
     let mut rows = st.changes.events(ws, cr, limit + 1, cursor).await?;
     let next = (rows.len() as i64 > limit).then(|| {
@@ -210,6 +225,40 @@ async fn timeline_page(
         let l = rows.last().expect("limit >= 1");
         encode_cursor(l.at, l.id)
     });
+    if plan_read {
+        let numbers: Vec<i32> = rows
+            .iter()
+            .filter(|e| is_issue_event(&e.kind))
+            .filter_map(|e| e.data.get("issue").and_then(Value::as_i64))
+            .filter_map(|n| i32::try_from(n).ok())
+            .collect();
+        if !numbers.is_empty() {
+            let refs =
+                crate::planning::read::load_issue_refs(&st.planning.db, ws, &numbers).await?;
+            for e in &mut rows {
+                if is_issue_event(&e.kind) {
+                    if let Some(n) = e
+                        .data
+                        .get("issue")
+                        .and_then(Value::as_i64)
+                        .and_then(|n| i32::try_from(n).ok())
+                    {
+                        if let Some(r) = refs.get(&n) {
+                            e.data = serde_json::json!({ "issue": r });
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        for e in &mut rows {
+            if is_issue_event(&e.kind) {
+                if let Some(obj) = e.data.as_object_mut() {
+                    obj.remove("issue");
+                }
+            }
+        }
+    }
     Ok(DbtCrEventPage {
         items: rows.into_iter().map(event_dto).collect(),
         next_cursor: next,
@@ -282,9 +331,10 @@ pub async fn get(
     let r = row(st, ctx, project, n).await?;
     let id = r.id;
     let v = viewer(st, ctx).await;
+    let plan_read = can_read_plans(st, ctx).await;
     Ok(DbtChangeRequestDetailDto {
         change_request: to_dto(r, &v, true),
-        timeline: timeline_page(st, ws, id, TIMELINE_ON_DETAIL, None).await?,
+        timeline: timeline_page(st, ws, id, TIMELINE_ON_DETAIL, None, plan_read).await?,
     })
 }
 
@@ -299,7 +349,8 @@ pub async fn timeline(
     let ws = ctx.workspace_id.0;
     st.projects.get(ws, project).await?;
     let r = row(st, ctx, project, n).await?;
-    timeline_page(st, ws, r.id, limit_of(limit), cursor).await
+    let plan_read = can_read_plans(st, ctx).await;
+    timeline_page(st, ws, r.id, limit_of(limit), cursor, plan_read).await
 }
 
 pub async fn create(
@@ -374,7 +425,7 @@ pub async fn create(
         .map_err(host_error)?;
     let user = ctx.principal.user_id.0;
     let applied = st
-        .apply_pr_settled(ws, project, &pr, Some(user), Some(user))
+        .apply_pr_settled(ws, project, &pr, Some(user), Some(user), Heard::Other, None)
         .await
         .map_err(|e| match e {
             Error::Conflict(_) => ApiError::Domain(DbtHttpError::ChangeRequestExists),
@@ -465,7 +516,7 @@ pub async fn update(
             host.set_draft(&node, d).await.map_err(host_error)?;
             pr = host.get_pr(&repo, n).await.map_err(host_error)?;
         }
-        st.apply_pr_settled(ws, project, &pr, None, Some(v.user))
+        st.apply_pr_settled(ws, project, &pr, None, Some(v.user), Heard::Other, None)
             .await?;
     }
     if let Some(target) = link {
@@ -553,7 +604,7 @@ pub async fn set_open(
             )
             .await
             .map_err(host_error)?;
-        st.apply_pr_settled(ws, project, &pr, None, Some(v.user))
+        st.apply_pr_settled(ws, project, &pr, None, Some(v.user), Heard::Other, None)
             .await?;
         if !open {
             st.changes.set_closed_by(cur.id, v.user).await?;
@@ -585,7 +636,8 @@ pub async fn sync(
     let (host, repo, _) = open_host(st, ws, project).await?;
     match host.get_pr(&repo, n).await {
         Ok(pr) => {
-            st.apply_pr_settled(ws, project, &pr, None, None).await?;
+            st.apply_pr_settled(ws, project, &pr, None, None, Heard::Other, None)
+                .await?;
         }
         Err(e) => {
             st.changes.set_sync_state(project, "stale").await?;
@@ -603,7 +655,9 @@ pub async fn sync(
 // ── Reconcile ───────────────────────────────────────────────────────────────
 
 /// One project: adopts pull requests opened on the host, settles the ones that merged or closed
-/// there. A failure marks the project's open change requests stale and is retried next pass.
+/// there. One pull request that cannot be written does not stop the others: the error is logged,
+/// the pass goes on, and the project's open change requests are marked stale at the end so the
+/// next pass repeats it.
 pub async fn reconcile_project(st: &DbtState, ws: Uuid, project: Uuid) -> Result<(), String> {
     let (host, repo, _) = open_host(st, ws, project)
         .await
@@ -614,23 +668,37 @@ pub async fn reconcile_project(st: &DbtState, ws: Uuid, project: Uuid) -> Result
             .await
             .map_err(|e| format!("{e:?}"))?;
         let seen: std::collections::HashSet<i32> = open.iter().map(|p| p.number).collect();
+        let mut first_error: Option<String> = None;
         for pr in open.iter().filter(|p| !p.from_fork()) {
-            let a = st
-                .apply_pr_settled(ws, project, pr, None, None)
+            match st
+                .apply_pr_settled(ws, project, pr, None, None, Heard::Other, None)
                 .await
-                .map_err(|e| e.to_string())?;
-            // Reviews are read on every pass, so a lost webhook never leaves the gate stale.
-            crate::review_api::sync_reviews(
-                st,
-                ws,
-                project,
-                &*host,
-                &repo,
-                a.id,
-                pr.number,
-                &pr.head_sha,
-            )
-            .await;
+            {
+                Ok(a) => {
+                    // Reviews are read on every pass, so a lost webhook never leaves the gate
+                    // stale.
+                    crate::review_api::sync_reviews(
+                        st,
+                        ws,
+                        project,
+                        &*host,
+                        &repo,
+                        a.id,
+                        pr.number,
+                        &pr.head_sha,
+                    )
+                    .await;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        %project,
+                        number = pr.number,
+                        error = %e,
+                        "dbt reconcile: pull request not written; going on"
+                    );
+                    first_error.get_or_insert_with(|| e.to_string());
+                }
+            }
         }
         for n in st
             .changes
@@ -641,12 +709,36 @@ pub async fn reconcile_project(st: &DbtState, ws: Uuid, project: Uuid) -> Result
             if seen.contains(&n) {
                 continue;
             }
-            let pr: PrInfo = host.get_pr(&repo, n).await.map_err(|e| format!("{e:?}"))?;
-            st.apply_pr_settled(ws, project, &pr, None, None)
+            let pr: PrInfo = match host.get_pr(&repo, n).await {
+                Ok(pr) => pr,
+                Err(e) => {
+                    tracing::warn!(
+                        %project,
+                        number = n,
+                        error = ?e,
+                        "dbt reconcile: pull request not read; going on"
+                    );
+                    first_error.get_or_insert_with(|| format!("{e:?}"));
+                    continue;
+                }
+            };
+            if let Err(e) = st
+                .apply_pr_settled(ws, project, &pr, None, None, Heard::Other, None)
                 .await
-                .map_err(|e| e.to_string())?;
+            {
+                tracing::warn!(
+                    %project,
+                    number = n,
+                    error = %e,
+                    "dbt reconcile: pull request not written; going on"
+                );
+                first_error.get_or_insert_with(|| e.to_string());
+            }
         }
-        Ok(())
+        match first_error {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
     .await;
     if result.is_err() {

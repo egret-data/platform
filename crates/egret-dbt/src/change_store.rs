@@ -158,7 +158,20 @@ impl ChangeRepo {
 
 // ── Change requests ─────────────────────────────────────────────────────────
 
-use crate::githost::{PrInfo, PrState};
+use crate::githost::{PrInfo, PrState as HostPrState};
+use crate::planning::errors::StoreError as PlanStoreError;
+use crate::planning::links::{Heard, PrSeen, PrState};
+
+fn plan_error(e: PlanStoreError) -> Error {
+    match e {
+        PlanStoreError::Core(e) => e,
+        PlanStoreError::Db(e) => Error::Internal(e.into()),
+        PlanStoreError::NotFound => Error::NotFound("planning issue".into()),
+        PlanStoreError::Plan(p) => {
+            Error::Internal(anyhow::anyhow!("{}: {}", p.code(), p.message()))
+        }
+    }
+}
 
 #[derive(Debug, Clone, FromRow)]
 pub struct CrRow {
@@ -239,10 +252,23 @@ const CR_SELECT: &str = "SELECT cr.id, cr.project_id, cr.number, cr.title, cr.de
 
 fn status_of(p: &PrInfo) -> &'static str {
     match (p.state, p.merged) {
-        (PrState::Open, _) => "open",
-        (PrState::Closed, true) => "merged",
-        (PrState::Closed, false) => "closed",
+        (HostPrState::Open, _) => "open",
+        (HostPrState::Closed, true) => "merged",
+        (HostPrState::Closed, false) => "closed",
     }
+}
+
+/// The stored row of a change request as `apply_pr` reads it under its lock, with the fields the
+/// planning hook compares (status, description and base branch).
+#[derive(Debug, sqlx::FromRow)]
+struct PrCur {
+    id: Uuid,
+    status: String,
+    title: String,
+    description: Option<String>,
+    draft: bool,
+    head_sha: String,
+    base_branch: String,
 }
 
 /// What applying a pull request to its change request did.
@@ -345,7 +371,11 @@ impl ChangeRepo {
 
     /// Writes the host's view of a pull request into the project's change request, creating it
     /// when new, and records one timeline event per thing that changed. `actor` is the egret user
-    /// who caused it (`None` for the host, the webhook or the reconcile pass).
+    /// who caused it (`None` for the host, the webhook or the reconcile pass). `heard` says how
+    /// the merge was heard, and `merged_by` names the person who merged it in Egret, if any.
+    /// The planning hook runs in this transaction, right before the commit; an error of the hook
+    /// fails the whole write.
+    #[allow(clippy::too_many_arguments)]
     pub async fn apply_pr(
         &self,
         ws: Uuid,
@@ -353,29 +383,37 @@ impl ChangeRepo {
         pr: &PrInfo,
         author_user: Option<Uuid>,
         actor: Option<Uuid>,
+        heard: Heard,
+        merged_by: Option<Uuid>,
     ) -> Result<Applied> {
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
-        let owned: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM dbt.projects WHERE id = $1 AND workspace_id = $2 FOR SHARE",
+        let default_branch: Option<String> = sqlx::query_scalar(
+            "SELECT default_branch FROM dbt.projects WHERE id = $1 AND workspace_id = $2 FOR SHARE",
         )
         .bind(project)
         .bind(ws)
         .fetch_optional(&mut *tx)
         .await
         .map_err(internal)?;
-        if owned.is_none() {
+        let Some(default_branch) = default_branch else {
             return Err(Error::NotFound("dbt project".into()));
-        }
+        };
         let status = status_of(pr);
-        let cur: Option<(Uuid, String, String, Option<String>, bool, String)> = sqlx::query_as(
-            "SELECT id, status, title, description, draft, head_sha FROM dbt.change_requests \
-             WHERE project_id = $1 AND number = $2 FOR UPDATE",
+        let cur: Option<PrCur> = sqlx::query_as(
+            "SELECT id, status, title, description, draft, head_sha, base_branch \
+             FROM dbt.change_requests WHERE project_id = $1 AND number = $2 FOR UPDATE",
         )
         .bind(project)
         .bind(pr.number)
         .fetch_optional(&mut *tx)
         .await
         .map_err(internal)?;
+        let old_state = cur.as_ref().map(|old| PrState {
+            status: old.status.clone(),
+            body: old.description.clone(),
+            base: old.base_branch.clone(),
+        });
+        let mut effective_status = status.to_string();
         let mut kinds: Vec<&'static str> = Vec::new();
         let mut stale_from: Option<String> = None;
         let mut events: Vec<(&'static str, serde_json::Value)> = Vec::new();
@@ -417,7 +455,15 @@ impl ChangeRepo {
                 events.push(("opened", serde_json::json!({"sha": pr.head_sha})));
                 (id, true)
             }
-            Some((id, old_status, old_title, old_body, old_draft, old_sha)) => {
+            Some(PrCur {
+                id,
+                status: old_status,
+                title: old_title,
+                description: old_body,
+                draft: old_draft,
+                head_sha: old_sha,
+                ..
+            }) => {
                 if old_title != pr.title || old_body != pr.body {
                     kinds.push("edited");
                     events.push(("edited", serde_json::json!({})));
@@ -449,6 +495,7 @@ impl ChangeRepo {
                 } else {
                     status
                 };
+                effective_status = status.to_string();
                 sqlx::query(
                     "UPDATE dbt.change_requests SET title = $2, description = $3, status = $4, \
                        draft = $5, head_branch = $6, base_branch = $7, head_sha = $8, base_sha = $9, \
@@ -499,6 +546,29 @@ impl ChangeRepo {
         if stale_from.is_some() {
             crate::review_store::mark_stale(&mut tx, project, id, &pr.head_sha, actor).await?;
         }
+        // The planning hook runs in this transaction: an error of the hook fails the whole
+        // write, so the pull request never ends up merged in Egret with its effect lost.
+        crate::planning::links::on_pull_request(
+            &mut tx,
+            &PrSeen {
+                ws,
+                project,
+                cr: id,
+                number: pr.number,
+                head: &pr.head_branch,
+                default_branch: &default_branch,
+                old: old_state,
+                new: PrState {
+                    status: effective_status,
+                    body: pr.body.clone(),
+                    base: pr.base_branch.clone(),
+                },
+                heard,
+                merged_by,
+            },
+        )
+        .await
+        .map_err(plan_error)?;
         tx.commit().await.map_err(internal)?;
         // A new change request or a new head starts CI when the project has it configured
         // (`ci_not_configured`, a closed change request or a run already queued for this head
