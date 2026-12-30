@@ -234,6 +234,33 @@ describe("PlanMarkdown", () => {
       expect(planMarkdownLimit("| a | b |\n|---|---|\n| 1 | 2 |\n\n" + "`x` ".repeat(11000))).toBeNull();
     });
 
+    const quotedTable = (eol: string) =>
+      ["> " + "a|".repeat(500), "> " + "-|".repeat(500), ...Array.from({ length: 499 }, () => "> x")].join(eol);
+    const crTable = "a|".repeat(500) + "\r" + "-|".repeat(500) + "\r" + "x\r".repeat(499);
+    for (const [name, text] of [
+      ["a padded table in a quote", quotedTable("\n")],
+      ["a padded table in a quote with CR line ends", quotedTable("\r")],
+      ["a padded table with CR line ends", crTable],
+      ["a run of asterisks", "*".repeat(15000) + "a" + "*".repeat(15000)],
+      ["a run of underscores", "_".repeat(15000) + "a" + "_".repeat(15000)],
+      ["mixed emphasis marks", "_a*".repeat(19000)],
+    ] as const) {
+      it(`${name} falls back to plain text`, () => {
+        const { container } = renderMarkdown(text);
+        expect(container.querySelector("table, blockquote, em, strong")).toBeNull();
+        expect(container.querySelector("pre")).not.toBeNull();
+        expect(container.textContent).toContain("plain text.");
+      });
+    }
+
+    it("ordinary emphasis, snake_case names and rules of asterisks still render", () => {
+      const text = "**Bold** and _soft_ for `a`\n\n" + "fct_order_items_daily ".repeat(300) + "\n\n**********\n\nend";
+      expect(planMarkdownLimit(text)).toBeNull();
+      const { container } = renderMarkdown(text);
+      expect(container.querySelector("strong")).not.toBeNull();
+      expect(container.querySelector("hr")).not.toBeNull();
+    });
+
     it("a realistic 5 KB runbook with nested lists, code blocks and a 10 x 40 table renders as Markdown", () => {
       const header = `| ${Array.from({ length: 40 }, (_, c) => `h${c}`).join(" | ")} |`;
       const delimiter = `|${Array.from({ length: 40 }, () => "---").join("|")}|`;
@@ -278,6 +305,9 @@ describe("PlanMarkdown", () => {
   });
 
   it("measures limits on the parsed tree, counting padded table cells", () => {
+    const row = (cols: number) => ({ type: "tableRow", children: Array.from({ length: cols }, () => ({ type: "tableCell", children: [] })) });
+    const padded = { type: "table", align: Array.from({ length: 500 }, () => null), children: [row(500), row(1), row(1)] };
+    expect(markdownTreeLimit({ type: "root", children: [padded] })).toBe("cells");
     const cell = () => ({ type: "tableCell", children: [{ type: "text", value: "x" }] });
     const tableWith = (rows: number, cols: number) => ({
       type: "root",
