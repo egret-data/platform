@@ -68,6 +68,8 @@ struct Faults {
     statement_release: Option<Arc<tokio::sync::Notify>>,
     /// The build also writes a view model named `a_view`.
     with_view_model: bool,
+    /// The build writes these models (default `stg_orders`, `orders`).
+    models: Option<Vec<String>>,
     /// `protect` notifies the first and waits for the second before returning.
     protect_gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
@@ -523,9 +525,13 @@ impl WapBuilder for Builder {
             std::future::pending::<()>().await;
         }
         tokio::time::sleep(self.faults.write_takes).await;
-        let mut names = vec!["stg_orders", "orders"];
+        let mut names: Vec<String> = self
+            .faults
+            .models
+            .clone()
+            .unwrap_or_else(|| vec!["stg_orders".into(), "orders".into()]);
         if self.faults.with_view_model {
-            names.push("a_view");
+            names.push("a_view".into());
         }
         if let Some(state) = &self.faults.state {
             let mut tables = state.lock().unwrap();
@@ -534,18 +540,19 @@ impl WapBuilder for Builder {
                 .entry(j.release_schema(&j.schema))
                 .or_default();
             for name in &names {
-                built.insert((*name).to_string());
+                built.insert(name.clone());
             }
         }
+        let rebuilt = names.len() as i32;
         Ok(BuildOut {
             run_id: None,
-            rebuilt: 2,
+            rebuilt,
             reused: 1,
             models: names
                 .into_iter()
                 .map(|name| WapModel {
                     schema: j.schema.clone(),
-                    name: name.into(),
+                    name,
                 })
                 .collect(),
         })
@@ -4467,4 +4474,367 @@ async fn a_preexisting_view_model_stays_until_the_first_publish_replaces_it() {
         publish > audit,
         "the view was replaced before publish: {log:?}"
     );
+}
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        self.0
+    }
+    fn chance(&mut self, pct: u64) -> bool {
+        self.next() % 100 < pct
+    }
+}
+
+/// Property: random base tables over the published schema and two release schemas, with random
+/// published views. After a deployment either every old table's rows are reachable by a
+/// published name, or the deployment failed naming a conflicting table and changed nothing; the
+/// collector afterwards drops no schema holding a base table without a published name.
+#[tokio::test]
+async fn random_old_leftovers_either_become_reachable_or_fail_unchanged_and_survive_collection() {
+    let pool = ["alpha", "beta", "gamma", "lookup_hand", "orders"];
+    let mut successes = 0;
+    let mut failures = 0;
+    for seed in 0..26u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9e3779b97f4a7c15) ^ 0xabcdef);
+        let mut pub_set = std::collections::BTreeSet::new();
+        let mut r1_set = std::collections::BTreeSet::new();
+        let mut r2_set = std::collections::BTreeSet::new();
+        for name in pool {
+            if rng.chance(30) {
+                pub_set.insert(name.to_string());
+            }
+            if rng.chance(30) {
+                r1_set.insert(name.to_string());
+            }
+            if rng.chance(30) {
+                r2_set.insert(name.to_string());
+            }
+        }
+        let mut conflict: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for n in &r1_set {
+            if pub_set.contains(n) || r2_set.contains(n) {
+                conflict.insert(n.clone());
+            }
+        }
+        for n in &r2_set {
+            if pub_set.contains(n) {
+                conflict.insert(n.clone());
+            }
+        }
+
+        let c = setup().await;
+        let (env, rel1, dep1) = c.deployment(false).await;
+        c.old_half_adoption_rows(dep1, rel1).await;
+        let rel2 = c.release_of('b').await;
+        let (s, d2) = c.deploy_kind(env, rel2, "promote").await;
+        assert_eq!(s, StatusCode::CREATED, "{d2}");
+        let dep2: Uuid = d2["id"].as_str().unwrap().parse().unwrap();
+        c.old_half_adoption_rows(dep2, rel2).await;
+        let env_id: Uuid = env;
+        for (rel, schema) in [(&rel1, "mart__r1"), (&rel2, "mart__r2")] {
+            sqlx::query(
+                "INSERT INTO dbt.release_schema_refs (release_id, environment_id, schema_name) \
+                 VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+            )
+            .bind(*rel)
+            .bind(env_id)
+            .bind(schema)
+            .execute(&c.fx.db.pool)
+            .await
+            .unwrap();
+        }
+
+        let state = Arc::new(Mutex::new(EngineTables::default()));
+        let initial: Vec<(String, String)> = {
+            let mut t = state.lock().unwrap();
+            t.base = pub_set.clone();
+            if !r1_set.is_empty() {
+                t.schemas.insert("mart__r1".into(), r1_set.clone());
+            }
+            if !r2_set.is_empty() {
+                t.schemas.insert("mart__r2".into(), r2_set.clone());
+            }
+            let release_entries: Vec<(String, String)> = r1_set
+                .iter()
+                .map(|n| ("mart__r1".to_string(), n.clone()))
+                .chain(r2_set.iter().map(|n| ("mart__r2".to_string(), n.clone())))
+                .collect();
+            for (schema, name) in &release_entries {
+                if !pub_set.contains(name) && rng.chance(45) {
+                    t.views.insert(
+                        name.clone(),
+                        format!(
+                            "CREATE OR REPLACE VIEW \"analytics\".\"mart\".\"{name}\" SECURITY DEFINER AS \
+                             SELECT * FROM \"analytics\".\"{schema}\".\"{name}\""
+                        ),
+                    );
+                }
+            }
+            for i in 0..(rng.next() % 3) {
+                if release_entries.is_empty() {
+                    break;
+                }
+                let (schema, source) =
+                    &release_entries[(rng.next() as usize) % release_entries.len()];
+                let name = format!("extra_{i}");
+                if pub_set.contains(&name) || t.views.contains_key(&name) {
+                    continue;
+                }
+                t.views.insert(
+                    name.clone(),
+                    format!(
+                        "CREATE OR REPLACE VIEW \"analytics\".\"mart\".\"{name}\" SECURITY DEFINER AS \
+                         SELECT * FROM \"analytics\".\"{schema}\".\"{source}\""
+                    ),
+                );
+            }
+            let entries = pub_set
+                .iter()
+                .map(|n| ("mart".to_string(), n.clone()))
+                .chain(release_entries)
+                .collect::<Vec<_>>();
+            entries
+        };
+        let before_state = format!("{:?}", *state.lock().unwrap());
+        let next = c.next_release(env, 'c').await;
+        let before = c.log.all().len();
+        c.drive_with(
+            next,
+            &Faults {
+                state: Some(state.clone()),
+                models: Some(vec!["fresh_model".into()]),
+                ..Faults::default()
+            },
+        )
+        .await;
+        let d = c.dep(next).await;
+        if conflict.is_empty() {
+            assert_eq!(d["status"], "active", "seed {seed}: {d}");
+            successes += 1;
+            let t = state.lock().unwrap();
+            t.checked_views();
+            assert!(t.base.is_empty(), "seed {seed}: {t:?}");
+            for (_, name) in &initial {
+                let current: Vec<String> = t
+                    .schemas
+                    .iter()
+                    .filter(|(_, set)| set.contains(name))
+                    .map(|(schema, _)| schema.clone())
+                    .collect();
+                assert_eq!(current.len(), 1, "seed {seed} {name}: {t:?}");
+                let want = format!("\"analytics\".\"{}\".\"{name}\"", current[0]);
+                let view = t
+                    .views
+                    .get(name)
+                    .unwrap_or_else(|| panic!("seed {seed} {name} has no published view: {t:?}"));
+                assert!(
+                    view.contains(&want),
+                    "seed {seed} {name} is not reachable from {}: {view}",
+                    current[0]
+                );
+            }
+        } else {
+            assert_eq!(d["status"], "failed", "seed {seed}: {d}");
+            assert_eq!(d["failed_phase"], "writing", "seed {seed}: {d}");
+            assert_eq!(d["timeline"]["error"], "adopt_failed", "seed {seed}: {d}");
+            let ev = d["timeline"]["phases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|e| e["kind"] == "adopt_failed")
+                .unwrap_or_else(|| panic!("seed {seed}: {d}"));
+            let detail = ev["detail"].as_str().unwrap();
+            assert!(
+                conflict.iter().any(|n| detail.contains(n)),
+                "seed {seed}: {conflict:?}: {detail}"
+            );
+            let log = c.log.all().split_off(before);
+            assert!(
+                !log.iter().any(|l| l.starts_with("sql:")),
+                "seed {seed}: the failed deployment changed the engine: {log:?}"
+            );
+            assert_eq!(
+                format!("{:?}", *state.lock().unwrap()),
+                before_state,
+                "seed {seed}"
+            );
+            let wap = c.env_wap(env).await;
+            assert_ne!(wap["adopted"], json!(true), "seed {seed}: {wap}");
+            assert!(
+                wap.get("adopting").is_none_or(Value::is_null),
+                "seed {seed}: a marker was written: {wap}"
+            );
+            failures += 1;
+        }
+        // The collector afterwards never drops a schema holding a base table without a published
+        // name (a view or a table).
+        let out = c
+            .collect_for(
+                env,
+                &Faults {
+                    state: Some(state.clone()),
+                    ..Faults::default()
+                },
+            )
+            .await;
+        let mut dropped: Vec<String> = c
+            .log
+            .all()
+            .iter()
+            .filter_map(|l| l.strip_prefix("drop:").map(str::to_string))
+            .collect();
+        dropped.extend(out.dropped);
+        dropped.sort();
+        dropped.dedup();
+        {
+            let t = state.lock().unwrap();
+            let published: std::collections::BTreeSet<String> =
+                t.base.iter().chain(t.views.keys()).cloned().collect();
+            for schema in dropped {
+                if schema == "mart" {
+                    continue;
+                }
+                for table in t.relations(&schema) {
+                    assert!(
+                        published.contains(&table),
+                        "seed {seed}: collector dropped the only copy {schema}.{table}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(successes > 0, "no successful random deployment");
+    assert!(failures > 0, "no refused random deployment");
+}
+
+/// QA lookup_hand case on a resume: the first deployment left a marker with lookup_hand and
+/// orders in mart__r1; the next release finishes it, publishes lookup_hand from mart__r1 and
+/// keeps the schema.
+#[tokio::test]
+async fn a_resumed_old_adoption_publishes_lookup_hand_and_keeps_its_schema() {
+    let c = setup().await;
+    let (env, rel1, dep1) = c.deployment(false).await;
+    c.old_half_adoption_rows(dep1, rel1).await;
+    let state = Arc::new(Mutex::new(EngineTables::default()));
+    {
+        let mut t = state.lock().unwrap();
+        let r1 = t.schemas.entry("mart__r1".into()).or_default();
+        r1.insert("lookup_hand".into());
+        r1.insert("orders".into());
+    }
+    let second = c.next_release(env, 'b').await;
+    c.drive_with(
+        second,
+        &Faults {
+            state: Some(state.clone()),
+            fail_view: vec!["\"mart\".\"lookup_hand\""],
+            ..Faults::default()
+        },
+    )
+    .await;
+    assert_eq!(c.dep(second).await["status"], "failed");
+    assert_eq!(
+        c.env_wap(env).await["adopting"]["tables"],
+        json!([
+            {"name": "lookup_hand", "schema": "mart__r1"},
+            {"name": "orders", "schema": "mart__r1"}
+        ])
+    );
+    let third = c.next_release(env, 'c').await;
+    let before = c.log.all().len();
+    c.drive_with(
+        third,
+        &Faults {
+            state: Some(state.clone()),
+            ..Faults::default()
+        },
+    )
+    .await;
+    let done = c.dep(third).await;
+    assert_eq!(done["status"], "active", "{done}");
+    let views = c.views(env).await;
+    assert_eq!(views["mart.lookup_hand"], json!("mart__r1"), "{views}");
+    let log = c.log.all().split_off(before);
+    assert!(
+        !log.iter().any(|l| l == "drop:mart__r1"),
+        "mart__r1 was dropped while lookup_hand is published from it: {log:?}"
+    );
+    let t = state.lock().unwrap();
+    assert!(
+        t.has_base_table("mart__r1", "lookup_hand"),
+        "lookup_hand was renamed or dropped: {t:?}"
+    );
+}
+
+/// S3-A on a resume: a staged orders table in the published schema and events already in
+/// mart__r1 are in the marker; the next release moves stg_orders and publishes events.
+#[tokio::test]
+async fn a_resumed_old_adoption_moves_published_tables_the_release_manifest_did_not_name() {
+    let c = setup().await;
+    let (env, rel1, dep1) = c.deployment(false).await;
+    c.old_half_adoption_rows(dep1, rel1).await;
+    let state = Arc::new(Mutex::new(EngineTables::both(&["stg_orders"])));
+    state
+        .lock()
+        .unwrap()
+        .schemas
+        .entry("mart__r1".into())
+        .or_default()
+        .insert("events".into());
+    let second = c.next_release(env, 'b').await;
+    c.drive_with(
+        second,
+        &Faults {
+            state: Some(state.clone()),
+            fail_view: vec!["\"mart\".\"events\""],
+            ..Faults::default()
+        },
+    )
+    .await;
+    assert_eq!(c.dep(second).await["status"], "failed");
+    assert_eq!(
+        c.env_wap(env).await["adopting"]["tables"],
+        json!([
+            {"name": "events", "schema": "mart__r1"},
+            {"name": "stg_orders", "schema": "mart__r1"}
+        ])
+    );
+    let third = c.next_release(env, 'c').await;
+    let before = c.log.all().len();
+    c.drive_with(
+        third,
+        &Faults {
+            state: Some(state.clone()),
+            ..Faults::default()
+        },
+    )
+    .await;
+    let done = c.dep(third).await;
+    assert_eq!(done["status"], "active", "{done}");
+    let log = c.log.all().split_off(before);
+    assert!(
+        log.iter().any(|l| {
+            l.starts_with("sql:ALTER TABLE")
+                && l.contains("\"analytics\".\"mart\".\"stg_orders\"")
+                && l.contains("RENAME TO \"analytics\".\"mart__r1\".\"stg_orders\"")
+        }),
+        "stg_orders was not moved out of the published schema: {log:?}"
+    );
+    let views = c.views(env).await;
+    assert_eq!(views["mart.events"], json!("mart__r1"), "{views}");
+    assert!(
+        views["mart.stg_orders"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("mart__r3_")),
+        "the release publishes stg_orders from its build: {views}"
+    );
+    let t = state.lock().unwrap();
+    assert!(t.base.is_empty(), "{t:?}");
+    assert!(t.relations("mart__r1").contains("stg_orders"), "{t:?}");
 }
