@@ -325,6 +325,175 @@ describe("Pull request page", () => {
   });
 });
 
+const ALL_PLAN = [...ALL, "dbt:plan:read", "dbt:plan:write"];
+
+describe("Linked issues on a pull request", () => {
+  const planRef = (n: number, title: string, over: Record<string, unknown> = {}) => ({
+    number: n,
+    key: `EG-${n}`,
+    title,
+    state: "open",
+    close_reason: null,
+    ...over,
+  });
+
+  it("shows the development sentence, the linked issues and their links", async () => {
+    setup("changes/p1/12", ALL_PLAN, (s) => {
+      s.addPlanIssue(9, "Change fct_revenue");
+      s.seedPlanLinks(12, [{ issue: planRef(9, "Change fct_revenue") }]);
+    });
+    expect(await screen.findByText("Successfully merging this pull request may close these issues.", undefined, LONG)).toBeTruthy();
+    expect(await screen.findByRole("link", { name: /EG-9 Change fct_revenue/ })).toHaveAttribute(
+      "href",
+      "/pipelines/acme/issues/EG-9",
+    );
+  });
+
+  it("a merged pull request shows its closed issues", async () => {
+    setup("changes/p1/10", ALL_PLAN, (s) => {
+      s.addPlanIssue(7, "Test that revenue is never negative", { state: "closed", close_reason: "completed", status: "done" });
+      s.seedPlanLinks(10, [{ issue: planRef(7, "Test that revenue is never negative", { state: "closed", close_reason: "completed" }) }]);
+    });
+    const link = await screen.findByRole("link", { name: /EG-7 Test that revenue is never negative/ }, LONG);
+    expect(link).toHaveAttribute("href", "/pipelines/acme/issues/EG-7");
+    expect(await screen.findByText("These issues were closed by this pull request.", undefined, LONG)).toBeTruthy();
+    expect(screen.queryByText("Successfully merging this pull request may close these issues.")).toBeNull();
+  });
+
+  it("a merged pull request with still open issues says so, not that they were closed", async () => {
+    setup("changes/p1/10", ALL_PLAN, (s) => {
+      s.addPlanIssue(9, "Change fct_revenue");
+      s.seedPlanLinks(10, [{ issue: planRef(9, "Change fct_revenue") }]);
+    });
+    expect(await screen.findByText("These issues were not closed by this pull request.", undefined, LONG)).toBeTruthy();
+    expect(screen.queryByText("These issues were closed by this pull request.")).toBeNull();
+    expect(screen.queryByText("Successfully merging this pull request may close these issues.")).toBeNull();
+    expect(screen.getAllByText("Open").length).toBeGreaterThan(0);
+  });
+
+  it("a merged pull request with no linked issues has no closing sentence", async () => {
+    setup("changes/p1/10", ALL_PLAN, (s) => {
+      s.planLinks.delete(10);
+    });
+    expect(await screen.findByText("No linked issues.", undefined, LONG)).toBeTruthy();
+    expect(screen.queryByText("These issues were closed by this pull request.")).toBeNull();
+    expect(screen.queryByText("Successfully merging this pull request may close these issues.")).toBeNull();
+  });
+
+  it("the mock leaves issue_linked/unlinked out without dbt:plan:read and issue refs carry only five fields", () => {
+    const hidden = new FakeDbtServer({ permissions: ["dbt:read", "dbt:cr:read"] });
+    hidden.seedChangeRequests();
+    hidden.crEvents.get(12)!.push(
+      { id: "e6", kind: "issue_linked", at: "2026-12-08T07:41:00Z", data: { issue: planRef(9, "Change fct_revenue") } },
+      { id: "e7", kind: "issue_unlinked", at: "2026-12-08T07:42:00Z", data: { issue: planRef(8, "Agree on the rule with Finance") } },
+    );
+    const hiddenReply = hidden.handle("GET", `/api/ws/${WS}/dbt/projects/p1/change-requests/12`);
+    const hiddenKinds = ((hiddenReply.body as { timeline?: { items?: { kind: string }[] } }).timeline?.items ?? []).map((e) => e.kind);
+    expect(hiddenKinds).not.toContain("issue_linked");
+    expect(hiddenKinds).not.toContain("issue_unlinked");
+
+    const all = new FakeDbtServer({ permissions: ["dbt:read", "dbt:cr:read", "dbt:plan:read", "dbt:plan:write"] });
+    all.seedChangeRequests();
+    all.addPlanIssue(9, "Change fct_revenue");
+    all.seedPlanLinks(12, [{ issue: { number: 9, title: "Change fct_revenue" } }]);
+    all.crEvents.get(12)!.push({ id: "e6", kind: "issue_linked", at: "2026-12-08T07:41:00Z", data: { issue: planRef(9, "Change fct_revenue") } });
+    const allReply = all.handle("GET", `/api/ws/${WS}/dbt/projects/p1/change-requests/12`);
+    const event = (allReply.body as { timeline: { items: { kind: string; data: { issue: Record<string, unknown> } }[] } }).timeline.items.find((e) => e.kind === "issue_linked")!;
+    expect(Object.keys(event.data.issue).sort()).toEqual(["close_reason", "key", "number", "state", "title"]);
+    const linksReply = all.handle("GET", `/api/ws/${WS}/dbt/projects/p1/change-requests/12/issues`);
+    const link = (linksReply.body as { items: { issue: Record<string, unknown> }[] }).items[0]!;
+    expect(Object.keys(link.issue).sort()).toEqual(["close_reason", "key", "number", "state", "title"]);
+  });
+
+  it("a refused search filter shows the server's sentence", async () => {
+    setup("changes/p1/12", ALL_PLAN, (s) => {
+      s.addPlanIssue(9, "Change fct_revenue");
+      s.seedPlanLinks(12, [{ issue: planRef(9, "Change fct_revenue") }]);
+      s.failAlways.set("GET /api/ws/acme/dbt/plan/issues", {
+        status: 400,
+        body: { error: "Unknown search term: bogus", code: "plan_search_invalid", details: { term: "bogus" } },
+      });
+    });
+    await screen.findByText("Linked issues", undefined, LONG);
+    await userEvent.click(await screen.findByRole("button", { name: "Link an issue" }, LONG));
+    await userEvent.type(await screen.findByLabelText("Search issues"), "bogus");
+    expect(await screen.findByText("Unknown search term: bogus", undefined, LONG)).toBeTruthy();
+    expect(screen.queryByText("No issues to link")).toBeNull();
+  });
+
+  it("links an issue from the menu and unlinks it", async () => {
+    setup("changes/p1/12", ALL_PLAN, (s) => {
+      s.addPlanIssue(3, "Book refunds on the day of the order");
+    });
+    await screen.findByText("Linked issues", undefined, LONG);
+    await userEvent.click(await screen.findByRole("button", { name: "Link an issue" }, LONG));
+    await userEvent.type(await screen.findByLabelText("Search issues"), "refund");
+    await userEvent.click(await screen.findByRole("button", { name: /EG-3 Book refunds/ }));
+    await waitFor(() =>
+      expect(server.calls.some((c) => c.method === "PUT" && c.path === "/api/ws/acme/dbt/plan/issues/3/pull-requests/p1/12")).toBe(true),
+    );
+    await screen.findByRole("link", { name: /EG-3 Book refunds/ });
+    await userEvent.click(screen.getByRole("button", { name: "Unlink EG-3" }));
+    await waitFor(() =>
+      expect(server.calls.some((c) => c.method === "DELETE" && c.path === "/api/ws/acme/dbt/plan/issues/3/pull-requests/p1/12")).toBe(true),
+    );
+    await waitFor(() => expect(screen.queryByRole("link", { name: /EG-3 Book refunds/ })).toBeNull());
+  });
+
+  it("a link from the description cannot be removed here and says why", async () => {
+    setup("changes/p1/12", ALL_PLAN, (s) => {
+      s.addPlanIssue(9, "Change fct_revenue");
+      s.seedPlanLinks(12, [{ issue: planRef(9, "Change fct_revenue"), from_description: true }]);
+    });
+    await screen.findByRole("link", { name: /EG-9 Change fct_revenue/ }, LONG);
+    expect(screen.queryByRole("button", { name: "Unlink EG-9" })).toBeNull();
+    expect(screen.getByText("Linked by the description. Edit it to remove the link.")).toBeTruthy();
+  });
+
+  it("without dbt:plan:read there is no block and no timeline event", async () => {
+    setup("changes/p1/12", ALL, (s) => {
+      s.addPlanIssue(9, "Change fct_revenue");
+      s.seedPlanLinks(12, [{ issue: planRef(9, "Change fct_revenue") }]);
+      s.crEvents.get(12)!.push({
+        id: "e6",
+        kind: "issue_linked",
+        at: "2026-12-08T07:41:00Z",
+        data: { issue: planRef(9, "Change fct_revenue") },
+        actor: { id: "u2", display_name: "Minh Pham" },
+      });
+    });
+    await screen.findByText("#12 Add orders_daily model", undefined, LONG);
+    expect(screen.queryByText("Linked issues")).toBeNull();
+    expect(screen.queryByText(/linked an issue/i)).toBeNull();
+    expect(server.calls.some((c) => c.path.endsWith("/change-requests/12/issues"))).toBe(false);
+  });
+
+  it("shows issue_linked and issue_unlinked events with the issue's title and state", async () => {
+    setup("changes/p1/12", ALL_PLAN, (s) => {
+      s.addPlanIssue(9, "Change fct_revenue");
+      s.addPlanIssue(8, "Agree on the rule with Finance");
+      s.crEvents.get(12)!.push(
+        { id: "e6", kind: "issue_linked", at: "2026-12-08T07:41:00Z", data: { issue: planRef(9, "Change fct_revenue") }, actor: { id: "u2", display_name: "Minh Pham" } },
+        { id: "e7", kind: "issue_unlinked", at: "2026-12-08T07:42:00Z", data: { issue: planRef(8, "Agree on the rule with Finance", { state: "closed", close_reason: "completed", status: "done" }) }, actor: { id: "u2", display_name: "Minh Pham" } },
+      );
+    });
+    const timeline = await screen.findByTestId("cr-timeline", undefined, LONG);
+    expect(within(timeline).getByText(/Linked an issue that may be closed by this pull request/)).toBeTruthy();
+    expect(within(timeline).getByRole("link", { name: /EG-9 Change fct_revenue/ })).toHaveAttribute("href", "/pipelines/acme/issues/EG-9");
+    expect(within(timeline).getByText(/Unlinked an issue that may be closed by this pull request/)).toBeTruthy();
+    expect(within(timeline).getByRole("link", { name: /EG-8 Agree on the rule with Finance/ })).toBeTruthy();
+  });
+
+  it("the design card stays beside the new block", async () => {
+    setup("changes/p1/12", [...ALL_PLAN, "dbt:design:read"], (s) => {
+      s.changeRequests[0].design = { project_id: "p1", name: "orders-daily", title: "Orders daily", state: "approved", approved_revision: 1, approved_by: null };
+    });
+    expect(await screen.findByRole("link", { name: "Orders daily" }, LONG)).toBeTruthy();
+    expect(screen.getByTestId("cr-design-card")).toBeTruthy();
+    expect(screen.getByText("Linked issues")).toBeTruthy();
+  });
+});
+
 describe("Data diff on the Checks tab", () => {
   const checks = (path = "changes/p1/12?tab=checks") => path;
 

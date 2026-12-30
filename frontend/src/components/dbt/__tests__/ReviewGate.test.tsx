@@ -12,6 +12,7 @@ vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> 
 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
 import { SERVER_ERROR_TEXT } from "@/lib/errorText";
+import { planningKeys } from "@/api/planning";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
 import { computeGate } from "./fakeReviewGate";
 
@@ -197,6 +198,34 @@ describe("reviews", () => {
 });
 
 describe("merge", () => {
+  it("refreshes the planning issue cache after a merge", async () => {
+    server = new FakeDbtServer({ permissions: [...MERGER, "dbt:plan:read"] });
+    server.seedChangeRequests();
+    server.seedReviewGate();
+    server.rg.ownerGroup.add("u1");
+    server.installFetch((name, value) => vi.stubGlobal(name, value));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    client.setQueryData(planningKeys.issue(WS, 9), { status: 200, data: { number: 9 } });
+    render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <MemoryRouter initialEntries={[`/explore/${WS}/dbt/${crPath(13, "reviews")}`]}>
+            <Routes>
+              <Route path="/explore/:workspace/dbt/*" element={<RequireFeature feature="dbt"><DbtRoutes /></RequireFeature>} />
+            </Routes>
+          </MemoryRouter>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    await screen.findByTestId("reviews-empty", undefined, LONG);
+    await userEvent.click(within(screen.getByTestId("reviews-panel")).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(screen.getByTestId("gate-headline").textContent).toBe("Ready to merge"));
+    await userEvent.click(screen.getByTestId("merge-open"));
+    await userEvent.click(screen.getByTestId("merge-confirm"));
+    await waitFor(() => expect(cr13().status).toBe("merged"));
+    await waitFor(() => expect(client.getQueryState(planningKeys.issue(WS, 9))?.isInvalidated).toBe(true));
+  });
+
   const ready = (s: FakeDbtServer) => { s.rg.ownerGroup.add("u1"); };
 
   it("merges when the rules are met", async () => {

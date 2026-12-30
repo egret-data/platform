@@ -146,6 +146,8 @@ const EVENT_TEXT: Record<string, string> = {
   sync_conflict: "Egret and the Git host disagreed; the host's version was kept",
   schema_dropped: "CI schema dropped",
   webhook_ignored_fork: "A pull request from a fork was ignored",
+  issue_linked: "Linked an issue that may be closed by this pull request",
+  issue_unlinked: "Unlinked an issue that may be closed by this pull request",
 };
 
 export function eventText(e: Pick<DbtCrEvent, "kind" | "data">): string {

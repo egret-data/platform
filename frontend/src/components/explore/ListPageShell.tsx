@@ -33,6 +33,7 @@ export function ListPageShell({
   back,
   toolbar,
   action,
+  inlineAction = false,
   children,
 }: {
   /**
@@ -59,6 +60,12 @@ export function ListPageShell({
   back?: ReactNode;
   toolbar?: ReactNode;
   action?: ReactNode;
+  /**
+   * Let the action share the title's line on a narrow screen (Pages whose
+   * title is a single short word, such as Issues): the title block no longer
+   * claims a 20rem basis, so it wraps only when the title itself is long.
+   */
+  inlineAction?: boolean;
   children: ReactNode;
 }) {
   const alignClass = description ? "items-start" : "items-center";
@@ -69,7 +76,7 @@ export function ListPageShell({
             instead of filling the row and wrapping the action under it, which
             put a create page's primary button on the left, below the prose
             (KI-183). It still wraps once less than 20rem is left. */}
-        <div className="min-w-0 flex-[1_1_20rem]">
+        <div className={inlineAction ? "min-w-0 flex-[1_1_auto]" : "min-w-0 flex-[1_1_20rem]"}>
           {back}
           <PageTitle>{title}</PageTitle>
           {description ? (

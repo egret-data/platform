@@ -1,0 +1,260 @@
+import { useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
+import { Check, Settings } from "lucide-react";
+import type {
+  DbtChangeRequestDto,
+  DbtPlanningIssueDetail,
+  DbtPlanningPullRef,
+  DbtPlanningPullState,
+  DbtProjectDto,
+} from "@/api/generated/model";
+import { useDbtListChangeRequests, useDbtListProjects } from "@/api/generated/dbt/dbt";
+import { usePlanningLinkPullRequest, usePlanningUnlinkPullRequest } from "@/api/planning";
+import { IconButton } from "@/components/ui/icon-button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
+import { cn } from "@/lib/utils";
+import { PullRequestIcon } from "./IssueBadges";
+import { planErrorMessage } from "./planUi";
+
+const NO_GIT_CONNECTION = "No dbt project here has a GitHub connection, so no pull request can be linked.";
+const FROM_DESCRIPTION = "Linked by the description. Edit it to remove the link.";
+
+function pullStateOf(cr: DbtChangeRequestDto): DbtPlanningPullState {
+  if (cr.status === "merged") return "merged";
+  if (cr.status === "closed") return "closed";
+  return cr.draft ? "draft" : "open";
+}
+
+function Option({
+  checked,
+  disabled = false,
+  onClick,
+  children,
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      role="menuitemcheckbox"
+      aria-checked={checked}
+      disabled={disabled}
+      onClick={onClick}
+      className="flex w-full items-start gap-2 rounded-sm px-2 py-1.5 text-left text-sm enabled:hover:bg-accent disabled:opacity-70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+    >
+      <Check
+        aria-hidden="true"
+        className={cn("mt-0.5 size-3.5 shrink-0", checked ? "opacity-100" : "invisible")}
+      />
+      <span className="min-w-0 flex-1">{children}</span>
+    </button>
+  );
+}
+
+function ProjectCandidates({
+  ws,
+  project,
+  search,
+  linked,
+  busy,
+  onLink,
+}: {
+  ws: string;
+  project: DbtProjectDto;
+  search: string;
+  linked: Set<string>;
+  busy: boolean;
+  onLink: (project: DbtProjectDto, cr: DbtChangeRequestDto) => void;
+}) {
+  const q = useDbtListChangeRequests(ws, project.id, { limit: 100 }, { query: { retry: false } });
+  const page = q.data?.status === 200 ? q.data.data : undefined;
+  const term = search.trim().toLowerCase();
+  const items = (page?.items ?? [])
+    .filter((cr) => !linked.has(`${project.id}:${cr.number}`))
+    .filter((cr) => !term || `${cr.number} ${cr.title}`.toLowerCase().includes(term));
+  return (
+    <>
+      {items.length === 0 ? (
+        q.isLoading ? null : <p className="px-2 py-3 text-sm text-muted-foreground">Nothing to choose</p>
+      ) : (
+        items.map((cr) => (
+          <Option key={`${project.id}-${cr.number}`} checked={false} disabled={busy} onClick={() => onLink(project, cr)}>
+            <span className="flex min-w-0 items-center gap-1.5">
+              <PullRequestIcon state={pullStateOf(cr)} />
+              <span className="truncate">
+                #{cr.number} {cr.title}
+              </span>
+            </span>
+          </Option>
+        ))
+      )}
+    </>
+  );
+}
+
+/** Development on the issue: linked pull requests and the menu that links or unlinks one (spec 7.1, 10.6). */
+export function DevelopmentBlock({ ws, issue }: { ws: string; issue: DbtPlanningIssueDetail }) {
+  const can = useWorkspacePermission();
+  const canCr = can("dbt:cr:read");
+  const canLink = issue.viewer.can_link;
+  const canEdit = issue.viewer.can_edit;
+  const link = usePlanningLinkPullRequest(ws);
+  const unlink = usePlanningUnlinkPullRequest(ws);
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const projectsQ = useDbtListProjects(ws, { query: { retry: false, enabled: canCr && canLink } });
+  const projects = projectsQ.data?.status === 200 ? projectsQ.data.data : [];
+  const pullRequests = issue.pull_requests;
+  const multipleProjects =
+    new Set((pullRequests ?? []).map((pr) => pr.project.id)).size > 1 || projects.length > 1;
+  const noConnection = canCr && canEdit && !canLink && (pullRequests?.length ?? 0) === 0;
+  const count = issue.pull_requests_count;
+  const busy = link.isPending || unlink.isPending;
+
+  const run = async (action: () => Promise<unknown>, fallback: string) => {
+    setError(null);
+    try {
+      await action();
+      setOpen(false);
+    } catch (e) {
+      setError(planErrorMessage(e, fallback));
+    }
+  };
+
+  const remove = (pr: DbtPlanningPullRef) =>
+    void run(
+      () => unlink.mutateAsync({ workspace: ws, n: issue.number, project: pr.project.id, cr: pr.number }),
+      "Could not unlink the pull request.",
+    );
+
+  const add = (project: DbtProjectDto, cr: DbtChangeRequestDto) =>
+    void run(
+      () => link.mutateAsync({ workspace: ws, n: issue.number, project: project.id, cr: cr.number }),
+      "Could not link the pull request.",
+    );
+
+  const linkedKeys = new Set((pullRequests ?? []).map((pr) => `${pr.project.id}:${pr.number}`));
+
+  return (
+    <section data-name="Development" className="border-b border-border py-3 last:border-0">
+      <div className="flex items-center justify-between text-xs font-semibold text-muted-foreground">
+        <h2>Development</h2>
+        {canCr && canLink && pullRequests !== null ? (
+          <Popover open={open} onOpenChange={setOpen}>
+            <PopoverTrigger asChild>
+              <IconButton aria-label="Edit development">
+                <Settings aria-hidden="true" className="size-3.5" />
+              </IconButton>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-80 p-2">
+              <Label htmlFor="dev-pr-search" className="sr-only">
+                Search pull requests
+              </Label>
+              <Input
+                id="dev-pr-search"
+                aria-label="Search pull requests"
+                placeholder="Search pull requests"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+              <div role="menu" className="mt-2 max-h-72 overflow-y-auto">
+                {(pullRequests ?? []).length > 0 ? (
+                  <p className="border-b border-border px-2 py-1.5 text-xs font-semibold text-muted-foreground">
+                    Linked pull requests
+                  </p>
+                ) : null}
+                {(pullRequests ?? []).map((pr) => (
+                  <Option
+                    key={`${pr.project.id}-${pr.number}`}
+                    checked
+                    disabled={pr.from_description || busy}
+                    onClick={() => remove(pr)}
+                  >
+                    <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <PullRequestIcon state={pr.state} />
+                      <span className="min-w-0 truncate">
+                        #{pr.number} {pr.title}
+                      </span>
+                      {multipleProjects ? (
+                        <span className="text-xs text-muted-foreground">{pr.project.name}</span>
+                      ) : null}
+                    </span>
+                    {pr.from_description ? (
+                      <span className="mt-1 block text-xs text-muted-foreground">{FROM_DESCRIPTION}</span>
+                    ) : null}
+                  </Option>
+                ))}
+                <p className="border-b border-border px-2 py-1.5 text-xs font-semibold text-muted-foreground">
+                  Link a pull request
+                </p>
+                {projects.length === 0 ? (
+                  <p className="px-2 py-3 text-sm text-muted-foreground">Nothing to choose</p>
+                ) : (
+                  projects.map((project) => (
+                    <ProjectCandidates
+                      key={project.id}
+                      ws={ws}
+                      project={project}
+                      search={search}
+                      linked={linkedKeys}
+                      busy={busy}
+                      onLink={add}
+                    />
+                  ))
+                )}
+              </div>
+            </PopoverContent>
+          </Popover>
+        ) : null}
+      </div>
+      <div className="mt-2 grid gap-2 text-sm">
+        {!canCr || pullRequests === null ? (
+          count > 0 ? (
+            <span className="text-muted-foreground">
+              {count} linked pull request{count === 1 ? "" : "s"}
+            </span>
+          ) : (
+            <span className="text-muted-foreground">No linked pull requests</span>
+          )
+        ) : pullRequests.length > 0 ? (
+          <ul className="grid gap-2">
+            {pullRequests.map((pr) => (
+              <li key={`${pr.project.id}-${pr.number}`} className="flex items-start gap-2">
+                <span className="mt-0.5 inline-flex shrink-0">
+                  <PullRequestIcon state={pr.state} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <Link
+                    to={pr.href}
+                    className="block break-words font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                  >
+                    #{pr.number} {pr.title.trim() || "Untitled pull request"}
+                  </Link>
+                  {multipleProjects ? (
+                    <span className="mt-0.5 block text-xs text-muted-foreground">{pr.project.name}</span>
+                  ) : null}
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : noConnection && canEdit ? (
+          <p className="text-muted-foreground">{NO_GIT_CONNECTION}</p>
+        ) : (
+          <p className="text-muted-foreground">No linked pull requests</p>
+        )}
+        {error ? (
+          <p role="alert" className="text-xs text-destructive">
+            {error}
+          </p>
+        ) : null}
+      </div>
+    </section>
+  );
+}

@@ -2,6 +2,7 @@
 // per tab, so a sign-out in tab 2 reaches tab 1 through a broadcast channel. A tab that heard it keeps nothing more until
 // somebody signs in again, so a write that fails with 401 afterwards cannot put the old user's typing back.
 import { clearAllUnsent } from "./unsentStore";
+import { clearAllPlanDrafts } from "@/routes/pipelines/planning/planDrafts";
 
 const CHANNEL = "egret:sheets:sign-out";
 
@@ -14,6 +15,7 @@ const SELF = Math.random().toString(36).slice(2);
 function heard(): void {
   signedOut = true;
   clearAllUnsent();
+  clearAllPlanDrafts();
   for (const listener of [...listeners]) listener();
 }
 
