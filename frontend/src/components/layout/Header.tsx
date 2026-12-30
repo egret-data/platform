@@ -221,7 +221,7 @@ export function Header({ onOpenNav, menuRef }: { onOpenNav?: () => void; menuRef
             onCheckedChange={(checked) => setShortcutsOn(checked === true)}
             onSelect={(event) => event.preventDefault()}
           >
-            Keyboard shortcuts
+            Keyboard shortcuts on Plan pages
           </DropdownMenuCheckboxItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem onClick={() => logout.mutate()}>

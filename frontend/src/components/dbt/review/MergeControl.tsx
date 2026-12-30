@@ -1,3 +1,4 @@
+import { invalidatePullRequests } from "@/api/pullRequests";
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -83,6 +84,7 @@ export function MergeControl({ ws, projectId, cr, gate }: { ws: string; projectI
         qc.invalidateQueries({ queryKey: getDbtGetChangeRequestQueryKey(ws, projectId, cr.number) }),
         qc.invalidateQueries({ queryKey: getDbtGetGateQueryKey(ws, projectId, cr.number) }),
         qc.invalidateQueries({ queryKey: getDbtListChangeRequestsQueryKey(ws, projectId) }),
+        invalidatePullRequests(qc, ws),
         qc.invalidateQueries({ queryKey: ["planning", ws] }),
       ]);
     } catch (e) {

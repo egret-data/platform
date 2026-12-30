@@ -127,13 +127,13 @@ describe("the word pull request", () => {
     renderRoutes("changes");
     expect(await screen.findByRole("heading", { name: "Pull requests" }, LONG)).toBeInTheDocument();
     await screen.findByText("Add orders_daily model", undefined, LONG);
-    expect(screen.getByRole("columnheader", { name: "Pull request" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "New pull request" })).toBeInTheDocument();
     expectNoChangeRequest("the list");
 
     // The list: an empty filter.
-    await userEvent.type(screen.getByLabelText("Branch"), "no/such");
-    await userEvent.tab();
-    expect(await screen.findByText("No pull request matches these filters")).toBeInTheDocument();
+    const box = screen.getByRole("textbox", { name: "Search" });
+    await userEvent.type(box, " head:no/such{Enter}");
+    expect(await screen.findByText("No results")).toBeInTheDocument();
     expectNoChangeRequest("the list, empty");
 
     // The list: no open pull requests yet.
@@ -281,7 +281,7 @@ describe("the word pull request", () => {
     // /changes: the list.
     const list = renderRoutes("changes");
     expect(await screen.findByText("Add orders_daily model", undefined, LONG)).toBeInTheDocument();
-    expect(screen.getByTestId("where").textContent).toBe(`/pipelines/${WS}/changes`);
+    expect(screen.getByTestId("where").textContent).toBe(`/pipelines/${WS}/changes?q=is%3Aopen`);
 
     // /changes/:projectId/:n: the page.
     cleanup();

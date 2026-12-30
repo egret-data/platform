@@ -66,6 +66,23 @@ test.describe("dbt change requests on the mock API", () => {
     await expect(page.getByText(/My change/).first()).toBeVisible();
   });
 
+  test("open a new pull request from the list", async ({ page }) => {
+    const server = fresh();
+    server.remoteBranches.add("feature/new-thing");
+    server.remoteBranches.add("fix/other");
+    await mockApi(page, server);
+    await go(page, "changes");
+    await page.getByRole("button", { name: "New pull request" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Branch to merge").fill("feat");
+    await expect(dialog.getByRole("button", { name: "fix/other" })).toHaveCount(0);
+    await dialog.getByRole("button", { name: "feature/new-thing" }).click();
+    await expect(dialog.getByLabel("Title")).toHaveValue("feature new thing");
+    await page.screenshot({ path: `${SHOTS}/new-pull-request.png` });
+    await dialog.getByRole("button", { name: "Create pull request" }).click();
+    await expect(page).toHaveURL(/\/changes\/p1\/13/);
+  });
+
   test("view the five checks and a log", async ({ page }) => {
     await mockApi(page, fresh());
     await go(page, "changes/p1/11?tab=checks");
@@ -143,10 +160,9 @@ test.describe("dbt change requests on the mock API", () => {
     await expect(page.getByTestId("cr-row-12")).toBeVisible();
     await page.screenshot({ path: `${SHOTS}/ux-changes-768-${tag}.png`, fullPage: true });
     if (tag === "after") {
-      await expect(page.getByTestId("cr-meta-12")).toBeVisible();
+      await expect(page.getByTestId("cr-row-12")).toContainText("Linh Tran");
       const sideways = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
       expect(sideways, "the Pull requests list scrolls sideways at 768px").toBe(false);
-      expect(await page.getByRole("table").evaluate((t) => t.parentElement!.scrollWidth <= t.parentElement!.clientWidth + 1), "the table is cut at 768px").toBe(true);
     }
     server.previewFailure = { status: 409, code: "preview_failed", message: "engine down" };
     await go(page, "changes/p1/12?tab=preview", "light", 768);

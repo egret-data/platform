@@ -324,6 +324,10 @@ export class PlanningMock implements PlanningAnswer {
       return { body: { people: found } };
     }
     if (method === "GET" && path === `/ws/${WS}/dbt/projects`) return { body: clone(this.projects) };
+    // Route 26, as far as the menu badge needs it; the list itself is in dbt-changes-mock.
+    if (method === "GET" && path === `/ws/${WS}/dbt/change-requests`) {
+      return { body: { items: [], next_cursor: null, open: 0, closed: 0 } };
+    }
     const projectCrs = new RegExp(`^/ws/${WS}/dbt/projects/([^/]+)/change-requests$`).exec(path);
     if (method === "GET" && projectCrs) {
       return { body: { items: clone(this.projectChangeRequests[projectCrs[1]!] ?? []), next_cursor: null } };
