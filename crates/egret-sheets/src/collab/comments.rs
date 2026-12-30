@@ -255,6 +255,15 @@ struct CommentRow {
     deleted_at: Option<DateTime<Utc>>,
 }
 
+/// The wording for a live person with no usable name; never an email or a part of one.
+pub(crate) const UNNAMED_USER: &str = "Unnamed user";
+
+/// A live person's usable display name: trimmed, and blank or anything containing `@` is no name.
+pub(crate) fn shown_name(name: Option<&str>) -> Option<&str> {
+    let name = name?.trim();
+    (!name.is_empty() && !name.contains('@')).then_some(name)
+}
+
 /// The display names of `ids` that are people of `workspace` today: a live allow
 /// grant of a role in it, given to them or to a group of theirs (the test the mention
 /// candidates use). Anyone else, an author who has left included, gets no entry, so [`person`]
@@ -262,23 +271,18 @@ struct CommentRow {
 /// another workspace therefore never turns into a name here.
 ///
 /// With `email_fallback`, a person whose `users.name` is blank is named by their email's local
-/// part (comments and presence). Without it (version history), a live member or a platform admin
-/// whose `users.name` is blank or contains `@` is named `Unnamed user`, and everyone else who is
-/// gone or outside the workspace is left out, so no email or part of one is ever returned.
+/// part (comments). Without it (version history; the stored presence and edits names use
+/// [`shown_name`] too), a live member or a platform admin whose `users.name` is blank or contains
+/// `@` is named [`UNNAMED_USER`], and everyone else who is gone or outside the workspace is left
+/// out, so no email or part of one is ever returned.
 pub(crate) async fn names_of(
     conn: &mut PgConnection,
     workspace: Uuid,
     ids: Vec<Uuid>,
     email_fallback: bool,
 ) -> Result<HashMap<Uuid, String>, sqlx::Error> {
-    let rows: Vec<(Uuid, Option<String>)> = sqlx::query_as(concat!(
-        "SELECT u.id, \
-                CASE WHEN $3 THEN \
-                       CASE WHEN NULLIF(btrim(u.name), '') IS NOT NULL THEN btrim(u.name) \
-                            ELSE split_part(u.email::text, '@', 1) END \
-                     WHEN NULLIF(btrim(u.name), '') IS NULL \
-                       OR strpos(btrim(u.name), '@') > 0 THEN 'Unnamed user' \
-                     ELSE btrim(u.name) END \
+    let rows: Vec<(Uuid, Option<String>, Option<String>)> = sqlx::query_as(concat!(
+        "SELECT u.id, btrim(u.name), split_part(u.email::text, '@', 1) \
            FROM users u \
           WHERE u.id = ANY($1) \
             AND ( EXISTS ( \
@@ -303,10 +307,29 @@ pub(crate) async fn names_of(
     .bind(email_fallback)
     .fetch_all(conn)
     .await?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|(id, name)| name.map(|name| (id, name)))
-        .collect())
+    let mut names = HashMap::new();
+    for (id, name, local) in rows {
+        let shown = if email_fallback {
+            match name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+            {
+                Some(name) => Some(name.to_string()),
+                None => local,
+            }
+        } else {
+            Some(
+                shown_name(name.as_deref())
+                    .unwrap_or(UNNAMED_USER)
+                    .to_string(),
+            )
+        };
+        if let Some(shown) = shown {
+            names.insert(id, shown);
+        }
+    }
+    Ok(names)
 }
 
 pub(crate) async fn names(

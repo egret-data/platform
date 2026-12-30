@@ -263,3 +263,88 @@ describe("typed before the screen knew, and the one-editor write got no success"
     expect(hook.result.current.problem?.unsent).toHaveLength(1);
   });
 });
+
+describe("text taken over from one editor is sent on the revision it was typed on", () => {
+  const takeOver = (readRev: () => number | null = () => server.rev) => {
+    const source = newSource();
+    const bus = createCoeditBus();
+    const hook = renderHook(
+      ({ on }: { on: boolean }) =>
+        useSheetOps({ ws: "w", workbookId: "wb1", tab: "s1", session: "sess", rev: readRev(), source, onReload: vi.fn(), user: ME, gate: COEDIT_GATE, ...(on ? { coedit: { enabled: true, client: ME, bus } } : {}) }),
+      { initialProps: { on: false } },
+    );
+    return { source, bus, hook };
+  };
+  const cells = () => server.cellsOf("s1");
+
+  it("moves the text past a row inserted above and leaves the colleague's row", async () => {
+    gates.push(() => Promise.reject(new ApiError(409, "someone changed this", "version_conflict", { error: "someone changed this", code: "version_conflict", details: { current_rev: 11 } })));
+    const { hook } = takeOver();
+    await act(async () => void (await hook.result.current.submit([set(0, 0, "mine")])));
+    expect(hook.result.current.problem?.code).toBe("version_conflict");
+    server.foreign("s1", "c-lan", [{ op: "set", r: 0, c: 0, input: "theirs" }], { id: "u2", name: "Lan" });
+    server.foreign("s1", "c-lan", [{ op: "insert_rows", at: 0, count: 1 }, { op: "set", r: 0, c: 1, input: "above" }], { id: "u2", name: "Lan" });
+    hook.rerender({ on: true });
+    await waitFor(() => expect(cells().some(cell => cell.i === "mine")).toBe(true));
+    expect(server.requests.at(-1)?.body).toMatchObject({ base_rev: 10 });
+    expect(cells().find(cell => cell.r === 1 && cell.c === 0)?.i).toBe("mine");
+    expect(cells().find(cell => cell.r === 0 && cell.c === 0)).toBeUndefined();
+    expect(cells().find(cell => cell.r === 0 && cell.c === 1)?.i).toBe("above");
+  });
+
+  it("keeps the typed-on revision without a row insert, and refuses with the usual notice rather than overwriting", async () => {
+    gates.push(() => Promise.reject(new ApiError(409, "someone changed this", "version_conflict", { error: "someone changed this", code: "version_conflict", details: { current_rev: 11 } })));
+    const { hook } = takeOver();
+    await act(async () => void (await hook.result.current.submit([set(0, 0, "mine")])));
+    server.foreign("s1", "c-lan", [{ op: "set", r: 0, c: 0, input: "theirs" }], { id: "u2", name: "Lan" });
+    server.nextError = req =>
+      req.body.base_rev === 10
+        ? { status: 409, body: { error: "Lan changed this at the same time. Your change was not made.", code: "op_rejected", details: { index: 0, reason: "changed", by: { id: "u2", name: "Lan" } } } }
+        : null;
+    hook.rerender({ on: true });
+    await waitFor(() => expect(hook.result.current.refusal).toContain("Lan changed this at the same time"));
+    expect(server.requests.at(-1)?.body).toMatchObject({ base_rev: 10 });
+    expect(hook.result.current.kept?.copyText).toContain("mine");
+    expect(cells().find(cell => cell.r === 0 && cell.c === 0)?.i).toBe("theirs");
+  });
+
+  it("keeps the typed-on revision after a network failure while one editor was waiting", async () => {
+    gates.push(() => Promise.reject(new TypeError("Failed to fetch")));
+    const { hook } = takeOver();
+    await act(async () => void (await hook.result.current.submit([set(0, 0, "mine")])));
+    expect(hook.result.current.problem?.uncertain).toBe(true);
+    server.foreign("s1", "c-lan", [{ op: "set", r: 0, c: 0, input: "theirs" }], { id: "u2", name: "Lan" });
+    server.foreign("s1", "c-lan", [{ op: "insert_rows", at: 0, count: 1 }], { id: "u2", name: "Lan" });
+    hook.rerender({ on: true });
+    await waitFor(() => expect(cells().some(cell => cell.i === "mine")).toBe(true));
+    expect(server.requests.at(-1)?.body).toMatchObject({ base_rev: 10 });
+    expect(cells().find(cell => cell.r === 1 && cell.c === 0)?.i).toBe("mine");
+    expect(cells().find(cell => cell.r === 0 && cell.c === 0)).toBeUndefined();
+    expect(posts[1]!.writeId).toBe(posts[0]!.writeId);
+  });
+
+  it("puts the text on the visible list instead of sending it when the revision is not known", async () => {
+    gates.push(() => Promise.reject(new ApiError(409, "someone changed this", "version_conflict", { error: "someone changed this", code: "version_conflict", details: { current_rev: 11 } })));
+    const { hook } = takeOver(() => 0);
+    await act(async () => void (await hook.result.current.submit([set(0, 0, "unknown revision")])));
+    hook.rerender({ on: true });
+    await act(async () => sleep(20));
+    expect(posts).toHaveLength(1);
+    expect(hook.result.current.kept?.copyText).toContain("unknown revision");
+  });
+
+  it("lists the text when the server says its typed-on revision is too old and does not send it again", async () => {
+    gates.push(() => Promise.reject(new ApiError(409, "someone changed this", "version_conflict", { error: "someone changed this", code: "version_conflict", details: { current_rev: 11 } })));
+    const { hook } = takeOver();
+    await act(async () => void (await hook.result.current.submit([set(0, 0, "too old")])));
+    server.foreign("s1", "c-lan", [{ op: "set", r: 0, c: 0, input: "theirs" }], { id: "u2", name: "Lan" });
+    server.foreign("s1", "c-lan", [{ op: "insert_rows", at: 0, count: 1 }], { id: "u2", name: "Lan" });
+    server.logFloor = 11;
+    hook.rerender({ on: true });
+    await waitFor(() => expect(hook.result.current.kept?.copyText).toContain("too old"));
+    expect(hook.result.current.problem?.code).toBe("version_too_old");
+    expect(server.requests.at(-1)?.body).toMatchObject({ base_rev: 10 });
+    await act(async () => sleep(20));
+    expect(posts).toHaveLength(2);
+  });
+});

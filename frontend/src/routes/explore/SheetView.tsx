@@ -134,7 +134,7 @@ import { FORMAT_CHOICES } from "@/components/sheets/doc/formatCell";
 import { hostKey } from "@/components/sheets/doc/viewedTab";
 import { useWorkbookEditor, type SaveStatus, type WorkbookEditorCoedit } from "@/components/sheets/doc/useWorkbookEditor";
 import { forgetWorkbook } from "@/components/sheets/collab/forgetWorkbook";
-import { clearUnsent } from "@/components/sheets/collab/unsentStore";
+import { clearUnsent, loadUnsent, onUnsentChange } from "@/components/sheets/collab/unsentStore";
 import { useActiveTab } from "@/components/sheets/collab/useActiveTab";
 import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
 import { PresenceAvatars } from "@/components/sheets/coedit/PresenceAvatars";
@@ -422,6 +422,7 @@ function Workbench({
     }),
     [],
   );
+  const streamRevRef = useRef<number | null>(null);
   const editor = useWorkbookEditor({
     ws,
     workbook,
@@ -429,6 +430,7 @@ function Workbench({
     etag,
     gate: leaseGate.gate,
     coedit: coeditEditor,
+    streamRev: () => streamRevRef.current,
     openTab: linkedObject ?? askedTab,
     onSaved: () => {
       sheetOps.current?.noteSave();
@@ -460,6 +462,7 @@ function Workbench({
   const applyingDocStep = useRef(false);
   const dataOpen = useRef(false);
   const [paneCells, setPaneCells] = useState<CellsState>(null);
+  const [unsentCells, setUnsentCells] = useState(false);
   const onOps = useCallback((ops: SheetOps | null) => {
     sheetOps.current = ops;
     setSheetUndo({ canUndo: ops?.canUndo === true, canRedo: ops?.canRedo === true });
@@ -496,6 +499,7 @@ function Workbench({
     if (coeditRef.current) setEditingNow(prev => (prev === editing ? prev : editing));
   }, []);
   const reloadAllRef = useRef(() => {});
+  const refreshScheduledRef = useRef<() => Promise<"done" | "busy">>(async () => "done");
   const editorStatusRef = useRef<SaveStatus>("saved");
   const liveShown = useRef({ rev: 0, layout_rev: 0, doc_rev: 0, tabKind: "data" as "sheet" | "data" | "other" });
   /** The revision of another person's change that the cells on screen have; the editor's own moves with this person's writes and re-opens only. */
@@ -692,6 +696,7 @@ function Workbench({
     onNews,
     getShown,
     onCells: onCellsLive,
+    onRefresh: () => refreshScheduledRef.current(),
     onReopen: onReopenLive,
     onUnauthorized,
     onComments: onCommentsLive,
@@ -706,17 +711,37 @@ function Workbench({
   });
   // Edited together (`EditState.mode` is coedit): only then do presence ui, cursors and sending exist.
   const coedit = live.state?.mode === "coedit";
+  useEffect(() => {
+    streamRevRef.current = live.state?.rev ?? null;
+  }, [live.state?.rev]);
   // The co-edit controllers live above the sheet panes, one per tab for this workbook: switching sheets keeps sending.
   const coeditRegistry = useMemo(
     () => (coedit ? new CoeditRegistry({ client: clientId, bus: coeditBus, ws, workbookId: id, user: me?.user_id ?? null }) : null),
     [coedit, clientId, coeditBus, ws, id, me?.user_id],
   );
+  const coeditNow = useRef(coedit);
+  coeditNow.current = coedit;
   useEffect(() => {
     if (coeditRegistry === null) return;
     coeditRegistry.restore();
-    return () => coeditRegistry.dispose();
+    return () => {
+      if (coeditNow.current) coeditRegistry.dispose();
+      else coeditRegistry.turnOff();
+    };
   }, [coeditRegistry]);
   const coeditWorkbook = useCoeditWorkbook(coeditRegistry);
+  const userId = me?.user_id ?? null;
+  useEffect(() => {
+    if (coedit || userId === null) return;
+    const read = () => {
+      const saved = loadUnsent(userId, id);
+      setUnsentCells(saved !== null && saved.ops.length > 0);
+    };
+    read();
+    return onUnsentChange((user, wb) => {
+      if (user === userId && (wb === null || wb === id)) read();
+    });
+  }, [coedit, userId, id]);
   // Write access taken away while people type: the stream's state says so within 30 s, and every open sheet goes read-only.
   useEffect(() => {
     if (coedit && live.state?.can?.edit === false) coeditRegistry?.loseWriteAccess();
@@ -1311,8 +1336,8 @@ function Workbench({
     edit(c => ({ ...c, doc: removeTabWithDependents(c.doc, key) }));
   };
 
-  // The document's own state says nothing about the cells: "Saved" needs both.
-  const status = headerStatus(editor.status, paneCells, coeditWorkbook);
+  // The document's own state says nothing about the cells: "Saved" needs both, here and in every other sheet tab.
+  const status = headerStatus(editor.status, paneCells, coedit ? coeditWorkbook : { unsent: userId !== null && unsentCells });
   const writable = canWrite && status !== "readonly" && opsReadOnly === null && (!coedit || live.state?.can?.edit !== false);
   const maxTabs = useSheetsMaxTabs(ws);
   const exportMaxRows = useSheetsExportMaxRows(ws);
@@ -1399,11 +1424,24 @@ function Workbench({
    * Opens the sheet again, for its formulas, then its tables. A table held at a refresh point follows that point, which the sheet's open
    * tells it; one that is not (the workbook has none, or its source cannot be held at one) is read again. In this order each opens once.
    */
-  const refreshSheet = () => ownChart !== null ? refreshOwnChart() : void sheetOps.current?.reopen().then(() => {
-      setReadAgain(n => n + 1);
-      // The charts and pivots that read these tables have a session of their own on each.
-      return refreshSources(queryClient, ws, id, (tabByKey(valueRef.current.doc, activeKeyRef.current)?.objects ?? []).filter(o => o.type === "table").map(o => o.id));
-    });
+  const refreshSheet = async (): Promise<void> => {
+    if (ownChart !== null) {
+      refreshOwnChart();
+      return;
+    }
+    await sheetOps.current?.reopen();
+    setReadAgain(n => n + 1);
+    // The charts and pivots that read these tables have a session of their own on each.
+    await refreshSources(queryClient, ws, id, (tabByKey(valueRef.current.doc, activeKeyRef.current)?.objects ?? []).filter(o => o.type === "table").map(o => o.id));
+  };
+  refreshScheduledRef.current = async () => {
+    const doc = valueRef.current.doc;
+    dropIdleSources(queryClient, ws, id);
+    if (sheetTab) await refreshSheet();
+    else retry();
+    await refreshSources(queryClient, ws, id, sessionTabsOf(doc, activeKeyRef.current));
+    return "done";
+  };
   const sheetTables = sheetTab ? (tab?.objects ?? []).filter((o): o is TableObjectDoc => o.type === "table") : [];
   const selectedTable = filled?.id ?? (sheetTab && sheetGrid?.object?.type === "table" ? sheetGrid.object.id : null);
   const paneId = sidePanel.panel?.kind === "table" ? (sidePanel.panel.tabKey ?? null) : null;

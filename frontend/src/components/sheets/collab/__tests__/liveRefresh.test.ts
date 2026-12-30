@@ -40,12 +40,14 @@ describe("planRefresh (spec §6.2 table)", () => {
     expect(planRefresh(state({ rev: 11, layout_rev: 5 }), sheet)).toBe("reopen");
   });
 
-  it("refresh reopens a data tab when the refresh point is later than the one shown, and leaves a sheet tab alone", () => {
+  it("refresh reopens a data tab when the refresh point is later than the one shown, reads an open sheet tab again quietly, and leaves a chart tab alone", () => {
     const at = (t: string | null): LiveEvent => ({ event: "refresh", data: { refresh_point_at: t } });
     expect(planRefresh(at("2026-12-25T10:00:00Z"), data)).toBe("reopen");
-    expect(planRefresh(at("2026-12-25T10:00:00Z"), sheet)).toBe("none");
+    expect(planRefresh(at("2026-12-25T10:00:00Z"), sheet)).toBe("refresh");
+    expect(planRefresh(at("2026-12-25T10:00:00Z"), { ...sheet, tabKind: "other" })).toBe("none");
     expect(planRefresh(at("2026-12-25T10:00:00Z"), { ...data, refresh_point_at: "2026-12-25T10:00:00Z" })).toBe("none");
     expect(planRefresh(at("2026-12-25T09:00:00Z"), { ...data, refresh_point_at: "2026-12-25T10:00:00Z" })).toBe("none");
+    expect(planRefresh(at("2026-12-25T09:00:00Z"), { ...sheet, refresh_point_at: "2026-12-25T10:00:00Z" })).toBe("none");
     expect(planRefresh(at(null), data)).toBe("none");
   });
 

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { apiFetch } from "@/api/client";
 import { later, planRefresh, type Shown } from "./liveRefresh";
-import { createLiveConnection, type LiveMode } from "./liveStream";
+import { createLiveConnection, parseEditState, type LiveMode } from "./liveStream";
 import { createRefreshControl, type RefreshKind } from "./refreshControl";
 import type { EditsEvent as LiveEditsEvent, PresenceEvent, ResyncEvent as LiveResyncEvent } from "@/api/generated/model";
 import type { EditState, LiveEvent } from "./types";
@@ -16,6 +16,8 @@ export interface UseWorkbookLiveOptions {
   getShown: () => Pick<Shown, "rev" | "layout_rev" | "doc_rev" | "tabKind">;
   /** Re-read the visible cells of the open sheet tab; `rev` is the revision they are of then, or older. */
   onCells: (rev: number) => Promise<RefreshResult>;
+  /** Read the active sheet tab again quietly (refresh point moved), keeping scroll, selection, editor and pending text. */
+  onRefresh?: () => Promise<RefreshResult>;
   /** Load the workbook again and open the active tab again. */
   onReopen: () => Promise<RefreshResult>;
   /** The server answered 401: the person is signed out. The screen takes the app's signed-out path (the `me` query). */
@@ -77,6 +79,9 @@ export function useWorkbookLive(ws: string, id: string, client: string, options:
     let told: number | null = null;
     /** The last `EditState.mode` heard: presence events are used only while it is `coedit`. */
     let coedit = false;
+    const base = `/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}`;
+    let stateAsk = 0;
+    let askEditState: () => void = () => undefined;
     const control = createRefreshControl({
       minMs: () => minMs,
       run: async (kind: RefreshKind) => {
@@ -85,7 +90,7 @@ export function useWorkbookLive(ws: string, id: string, client: string, options:
         // The event of this person's own save can come before the save's answer, which then brings the screen to that very state.
         // Loading the workbook again would show nothing new and forget what Undo knows.
         const covered = kind === "reopen" && target.rev <= o.getShown().rev && !later(target.refresh_point_at, known.refresh_point_at);
-        const result = covered ? "done" : await (kind === "reopen" ? o.onReopen() : o.onCells(target.rev));
+        const result = covered ? "done" : await (kind === "reopen" ? o.onReopen() : kind === "refresh" ? (o.onRefresh?.() ?? o.onCells(target.rev)) : o.onCells(target.rev));
         if (gone) return;
         if (result === "busy") {
           setTimeout(() => {
@@ -102,15 +107,20 @@ export function useWorkbookLive(ws: string, id: string, client: string, options:
 
     const handle = (event: LiveEvent) => {
       if (event.event === "hello" || event.event === "state") {
+        stateAsk += 1;
         setState(event.data);
         minMs = event.data.refresh_min_ms || minMs;
         coedit = event.data.mode === "coedit";
         optionsRef.current.onPresenceMode?.(coedit);
-        if (event.event === "hello") optionsRef.current.onHello?.();
+        if (event.event === "hello" && coedit) optionsRef.current.onHello?.();
       } else if (event.event === "edits") {
         optionsRef.current.onEdits?.(event.data);
         return;
       } else if (event.event === "resync") {
+        if (event.data.reason === "mode") {
+          askEditState();
+          return;
+        }
         optionsRef.current.onResync?.(event.data);
         return;
       } else if (event.event === "rev") {
@@ -146,8 +156,22 @@ export function useWorkbookLive(ws: string, id: string, client: string, options:
       if (plan !== "none") control.request(plan);
     };
 
+    askEditState = () => {
+      const seq = ++stateAsk;
+      void (async () => {
+        try {
+          const res = await fetcher(`${base}/edit?client=${encodeURIComponent(client)}`);
+          const next = parseEditState(await res.json());
+          if (gone || seq !== stateAsk || next === null) return;
+          handle({ event: "state", data: next });
+        } catch {
+          // The stream or the poll brings the state again when the connection returns.
+        }
+      })();
+    };
+
     const connection = createLiveConnection({
-      base: `/v1/ws/${encodeURIComponent(ws)}/sheets/${encodeURIComponent(id)}`,
+      base,
       client,
       from: () => optionsRef.current.from?.() ?? null,
       fetcher,

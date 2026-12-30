@@ -99,6 +99,8 @@ export interface CoeditHost {
   read: () => Promise<number | void>;
   /** Sets the pending cells the source shows (the whole overlay). */
   setOverlay: (cells: OverlayCell[]) => void;
+  /** Pending cells that a cut moved to another sheet, by that sheet's tab. */
+  setOverlays?: (others: Record<string, OverlayCell[]>) => void;
   /** Moves the shown cells by the `lines` and `moved` steps of a write. */
   applySteps?: (steps: readonly WireStep[]) => void;
   /** The rows `read` is about to cover (inclusive). */
@@ -254,7 +256,7 @@ export class CoeditController {
   private dirty: Rows[] = [];
   /** Goes up each time the screen's layout changes: a read started before is for another layout. */
   private layoutSeq = 0;
-  private myCells: { r: number; c: number }[] = [];
+  private myCells: { r: number; c: number; tab?: string }[] = [];
   private readTimer: ReturnType<typeof setTimeout> | null = null;
   private readWanted: "answer" | "event" | "resync" | null = null;
   private readBusy = false;
@@ -271,6 +273,7 @@ export class CoeditController {
   private readOnly: { kind: "offline" | "full" | "lost"; sentence: string } | null = null;
   private persistQueued = false;
   private readonly unsubscribeSignOut: () => void;
+  private drained = false;
 
   constructor(host: CoeditHost) {
     this.host = host;
@@ -378,7 +381,7 @@ export class CoeditController {
   // --- writing -----------------------------------------------------------------------------------------------------------
 
   /** Sends `ops` as batches within the request limits, one request at a time, in order. Resolves when they are answered or refused. */
-  submit(ops: CellOp[], writeId?: string): Promise<void> {
+  submit(ops: CellOp[], writeId?: string, typedRev?: number): Promise<void> {
     if (ops.length === 0) return Promise.resolve();
     if (this.readOnly !== null) {
       // The offline backlog is full: what is typed now is listed for the person to copy, not dropped.
@@ -415,6 +418,8 @@ export class CoeditController {
       };
       chunks.forEach((chunk, i) => {
         const work = this.work("edit", chunk, settle, () => settle(), null, group);
+        // Typed before the screen knew the workbook is edited together: sent on the revision it was typed on.
+        if (typedRev !== undefined && Number.isFinite(typedRev) && typedRev > 0) work.baseRev = typedRev;
         // Sent once before, by another queue: the same id, so a write that landed is not applied twice.
         if (i === 0 && writeId !== undefined) work.requestId = writeId;
         this.queue.push(work);
@@ -1000,7 +1005,7 @@ export class CoeditController {
     // The write that made these steps already holds the places it asked for.
     const own = mine ? (this.answered.find(w => w.answerRev === rev) ?? this.queue.find(w => w.state === "inflight" || (w.requestId !== null && this.offline))) : undefined;
     for (const work of [...this.answered, ...this.queue]) if (work !== own) work.cells = remapCells(work.cells, tab, layout);
-    this.myCells = remapCells(this.myCells, tab, layout);
+    this.myCells = remapCells(this.myCells, tab, layout).filter(cell => (cell.tab ?? tab) === tab);
   }
 
   private applyShapes(): void {
@@ -1154,8 +1159,35 @@ export class CoeditController {
     if (this.readWanted !== null) this.scheduleRead();
   }
 
+  /** Stops sending and returns every unanswered write and kept text, for the one-editor kept list. */
+  drain(): { ops: CellOp[]; why: string | null } {
+    if (this.drained) return { ops: [], why: null };
+    this.drained = true;
+    const ops: CellOp[] = [];
+    for (const work of this.queue) if (work.ops.length > 0) ops.push(...work.ops);
+    ops.push(...this.keptOps);
+    const why = this.keptWhy;
+    this.queue = [];
+    this.answered = [];
+    this.keptOps = [];
+    this.keptWhy = null;
+    for (const timer of [this.readTimer, this.retryTimer, this.noticeTimer, this.eventTimer, this.offlineTimer]) if (timer !== null) clearTimeout(timer);
+    this.readTimer = this.retryTimer = this.noticeTimer = this.eventTimer = this.offlineTimer = null;
+    for (const resolve of this.waiters.splice(0)) resolve();
+    this.host.setOverlay([]);
+    this.host.setOverlays?.({});
+    return { ops, why };
+  }
+
   /** A `resync` event: the steps in between are not to be had; read the workbook again. */
   applyResync(event: ResyncEvent): void {
+    if (event.reason === "mode") {
+      // The setting changed: the page asks for the edit state again and moves to the right mode. No message, no reload.
+      this.refusal = null;
+      this.history.clear();
+      this.notify();
+      return;
+    }
     this.refusal = null;
     this.history.clear();
     this.say(resyncSentence(event.reason));
@@ -1226,12 +1258,27 @@ export class CoeditController {
   }
 
   private recomputeOverlay(): void {
-    const map = new Map<string, OverlayCell>();
+    const own = new Map<string, OverlayCell>();
+    const others = new Map<string, Map<string, OverlayCell>>();
     // Oldest first: what was typed last is what shows.
     for (const work of [...this.answered, ...this.queue]) {
-      for (const cell of work.cells) map.set(`${cell.r}:${cell.c}`, cell);
+      for (const cell of work.cells) {
+        const target = cell.tab ?? this.host.tab;
+        const bare: OverlayCell = { r: cell.r, c: cell.c, input: cell.input };
+        if (target === this.host.tab) own.set(`${cell.r}:${cell.c}`, bare);
+        else {
+          let at = others.get(target);
+          if (at === undefined) others.set(target, (at = new Map()));
+          at.set(`${cell.r}:${cell.c}`, bare);
+        }
+      }
     }
-    this.host.setOverlay([...map.values()]);
+    this.host.setOverlay([...own.values()]);
+    if (others.size > 0) {
+      const record: Record<string, OverlayCell[]> = {};
+      for (const [tab, map] of others) record[tab] = [...map.values()];
+      this.host.setOverlays?.(record);
+    } else this.host.setOverlays?.({});
   }
 
   // --- what the screen asks ----------------------------------------------------------------------------------------------
@@ -1297,6 +1344,6 @@ export class CoeditController {
 }
 
 function resyncSentence(reason: ResyncReason): string {
-  if (reason === "mode") return COEDIT_SENTENCES.coeditOff;
+  if (reason === "mode") return COEDIT_SENTENCES.modeOff;
   return COEDIT_SENTENCES.versionTooOld;
 }

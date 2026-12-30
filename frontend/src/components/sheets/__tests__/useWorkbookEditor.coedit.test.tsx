@@ -1,5 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/api/client";
 import { FakeSheetsServer, WB_URL, WS } from "@/components/sheets/grid/__tests__/fakeSheetsServer";
 import { addTab, newSheetTab, setColumnProp } from "../doc/docOps";
 import { useWorkbookEditor, type WorkbookEditorCoedit } from "../doc/useWorkbookEditor";
@@ -29,7 +30,7 @@ const emptyReply = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-function mount(options: { onDocOps?: WorkbookEditorCoedit["onDocOps"]; coedit?: boolean } = {}) {
+function mount(options: { onDocOps?: WorkbookEditorCoedit["onDocOps"]; coedit?: boolean; streamRev?: () => number | null } = {}) {
   server = new FakeSheetsServer();
   server.workbook = { ...server.workbook, doc: twoSheets() };
   server.installFetch(vi.stubGlobal);
@@ -37,7 +38,7 @@ function mount(options: { onDocOps?: WorkbookEditorCoedit["onDocOps"]; coedit?: 
   const coedit: WorkbookEditorCoedit | undefined =
     options.coedit === false ? undefined : { active: () => true, onDocOps };
   const hook = renderHook(() =>
-    useWorkbookEditor({ ws: WS, workbook: server.workbook, canWrite: true, etag: '"3"', coedit }),
+    useWorkbookEditor({ ws: WS, workbook: server.workbook, canWrite: true, etag: '"3"', coedit, streamRev: options.streamRev }),
   );
   return { hook, onDocOps };
 }
@@ -242,5 +243,58 @@ describe("useWorkbookEditor edited together: a save is the name over the server'
     await advance(3000);
     expect(server.puts).toHaveLength(1);
     expect(sheetNames(hook.result.current.value.doc)).toEqual(["Sales", "Notes"]);
+  });
+});
+
+describe("useWorkbookEditor edited together: restoring a version", () => {
+  it("sends the revision from the stream, not the older own ETag", async () => {
+    const { hook } = mount({ streamRev: () => 9 });
+    const real = globalThis.fetch;
+    let ifMatch: string | null = null;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/versions/1/restore")) ifMatch = new Headers(init?.headers).get("if-match");
+      return real(input, init);
+    });
+    server.versionDocs.set(1, twoSheets());
+    await act(async () => {
+      await hook.result.current.restoreVersion(1);
+    });
+    expect(ifMatch).toBe('"9"');
+  });
+
+  it("a conflict reads the workbook again, keeps the colleague's document, and never restores over it", async () => {
+    const { hook } = mount({ streamRev: () => 9 });
+    const real = globalThis.fetch;
+    let restorePosts = 0;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/versions/1/restore")) {
+        restorePosts += 1;
+        server.rev = 10;
+        server.workbook = {
+          ...server.workbook,
+          version: 4,
+          doc: { ...twoSheets(), tabs: [{ key: "s1", name: "Plan now", kind: "sheet" }, { key: "s2", name: "Notes", kind: "sheet" }] },
+        };
+        return new Response(JSON.stringify({ error: "The workbook changed", code: "version_conflict", details: { current_version: 10 } }), {
+          status: 409,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return real(input, init);
+    });
+    let caught: unknown = null;
+    await act(async () => {
+      try {
+        await hook.result.current.restoreVersion(1);
+      } catch (error) {
+        caught = error;
+      }
+    });
+    expect(caught).toBeInstanceOf(ApiError);
+    expect((caught as ApiError).message).toBe("The workbook changed a moment ago. Check it and restore again.");
+    expect(restorePosts).toBe(1);
+    expect(gets()).toBeGreaterThanOrEqual(1);
+    expect(hook.result.current.value.doc.tabs![0]!.name).toBe("Plan now");
+    expect(hook.result.current.version).toBe(4);
   });
 });

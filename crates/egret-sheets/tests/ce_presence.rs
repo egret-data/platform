@@ -99,6 +99,43 @@ async fn a_name_is_cut_at_a_hundred_characters() {
 }
 
 #[tokio::test]
+async fn a_blank_name_shows_unnamed_user_never_the_email() {
+    let (f, wb) = bench().await;
+    sqlx::query("UPDATE users SET name = '   ', email = 'secret.person@example.com' WHERE id = $1")
+        .bind(f.owner)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let (mut sse, _) = open(&f, wb, &f.viewer_tok, Uuid::new_v4(), "").await;
+    say(&f, wb, &f.owner_tok, at(Uuid::new_v4(), "s1", Value::Null)).await;
+    let p = heard(&mut sse).await;
+    assert_eq!(p["user"]["name"].as_str(), Some("Unnamed user"), "{p}");
+    assert!(!p.to_string().contains("secret"), "{p}");
+}
+
+#[tokio::test]
+async fn a_name_with_an_at_sign_shows_unnamed_user_never_the_email() {
+    let (f, wb) = bench().await;
+    let (mut sse, _) = open(&f, wb, &f.viewer_tok, Uuid::new_v4(), "").await;
+    for name in [
+        "secret.person@example.com",
+        "Lan <secret.person@example.com>",
+    ] {
+        sqlx::query("UPDATE users SET name = $2, email = 'other.person@example.com' WHERE id = $1")
+            .bind(f.owner)
+            .bind(name)
+            .execute(&f.db.pool)
+            .await
+            .unwrap();
+        say(&f, wb, &f.owner_tok, at(Uuid::new_v4(), "s1", Value::Null)).await;
+        let p = heard(&mut sse).await;
+        assert_eq!(p["user"]["name"].as_str(), Some("Unnamed user"), "{p}");
+        assert!(!p.to_string().contains("secret"), "{p}");
+        assert!(!p.to_string().contains("other"), "{p}");
+    }
+}
+
+#[tokio::test]
 async fn presence_never_gives_a_cell_inside_a_table_or_pivot() {
     let t = T::with(vec![], vec![pivot("p1", 5, 2)], |st| {
         st.sheets.coedit_ready = true;
