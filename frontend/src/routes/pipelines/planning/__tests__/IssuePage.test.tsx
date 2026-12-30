@@ -1008,11 +1008,11 @@ describe("Issue timeline", () => {
     expect(text).toContain("minh assigned a deleted user");
     expect(text).toContain("deleted milestone");
     expect(text).toContain("minh updated this issue");
-    expect(text).toContain("Closed as completed by a pull request");
+    expect(text).toContain("A pull request closed this issue as completed");
     expect(text).toContain("minh closed this as completed by a pull request");
     expect(text).toContain("minh closed this as completed");
     expect(text).toContain("Deleted user closed this as completed");
-    expect(text.match(/Closed as completed by a pull request/g)).toHaveLength(1);
+    expect(text.match(/A pull request closed this issue as completed/g)).toHaveLength(1);
   });
 
   it("a text link, a webhook merge and a hidden pull request merge carry no name in front", async () => {
@@ -1041,13 +1041,13 @@ describe("Issue timeline", () => {
     const section = activity();
     await waitFor(() => expect(section.querySelectorAll('[data-name^="event "]')).toHaveLength(5));
     const text = section.textContent ?? "";
-    expect(text).toContain("linked a pull request that will close this issue #50");
-    expect(text).toContain("removed a link to a pull request #50");
+    expect(text).toContain("A pull request that will close this issue was linked: #50");
+    expect(text).toContain("A pull request that will close this issue was unlinked: #50");
     expect(text).not.toContain("Deleted user linked");
     expect(text).not.toContain("Deleted user removed");
-    expect(text).toContain("Closed as completed in #50");
+    expect(text).toContain("A pull request closed this issue as completed: #50");
     expect(text).not.toContain("Deleted user closed this as completed in");
-    expect(text).toContain("Closed as completed by a pull request");
+    expect(text).toContain("A pull request closed this issue as completed");
     expect(text).toContain("Deleted user closed this as completed");
     expect(text.match(/Deleted user/g)).toHaveLength(1);
   });

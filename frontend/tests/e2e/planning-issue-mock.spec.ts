@@ -333,6 +333,96 @@ test.describe("Issue page on the canned planning API", () => {
     expect(clean.consoleErrors).toEqual([]);
   });
 
+  for (const theme of ["light", "dark"] as const) {
+    test(`Markdown blocks sit 16 px apart in the description and a comment, and task lists have no bullet (${theme})`, async ({
+      page,
+    }) => {
+      const detail = baseDetail({
+        description: [
+          "Before paragraph.",
+          "",
+          "| a | b |",
+          "|---|---|",
+          "| 1 | 2 |",
+          "",
+          "- [x] done",
+          "- [ ] open",
+          "",
+          "```",
+          "const x = 1;",
+          "```",
+          "",
+          "After paragraph.",
+        ].join("\n"),
+      });
+      const server = stateful(detail);
+      server.setTimeline([
+        timelineEntry({
+          id: "comment-blocks",
+          kind: "comment",
+          body_md: "Comment paragraph one.\n\nComment paragraph two.",
+        }),
+      ]);
+      const clean = await open(page, { mock: server.mock, theme });
+      await expect(page.locator('[data-name="Description"] table')).toBeVisible();
+      await expect(page.locator('[data-name="comment comment-blocks"]')).toContainText("Comment paragraph two.");
+      const blocks = await page.evaluate(() => {
+        const desc = document.querySelector('[data-name="Description"]')!;
+        const root = Array.from(desc.querySelectorAll("div")).find((el) => el.classList.contains("break-words"))!;
+        const rr = root.getBoundingClientRect();
+        const kids = Array.from(root.children).map((el) => {
+          const r = el.getBoundingClientRect();
+          const s = getComputedStyle(el);
+          return {
+            tag: el.tagName.toLowerCase(),
+            top: r.top,
+            bottom: r.bottom,
+            marginTop: s.marginTop,
+            marginBottom: s.marginBottom,
+          };
+        });
+        const ul = root.querySelector("ul")!;
+        const li = root.querySelector("li")!;
+        const comment = document.querySelector('[data-name="comment comment-blocks"]')!;
+        const croot = Array.from(comment.querySelectorAll("div")).find((el) => el.classList.contains("break-words"))!;
+        const crr = croot.getBoundingClientRect();
+        const ckids = Array.from(croot.children).map((el) => {
+          const r = el.getBoundingClientRect();
+          return { top: r.top, bottom: r.bottom };
+        });
+        return {
+          rootTop: rr.top,
+          rootBottom: rr.bottom,
+          kids,
+          taskListStyle: getComputedStyle(ul).listStyleType,
+          taskItemStyle: getComputedStyle(li).listStyleType,
+          commentTop: crr.top,
+          commentBottom: crr.bottom,
+          ckids,
+        };
+      });
+      expect(blocks.kids.map((k) => k.tag)).toEqual(["p", "div", "ul", "pre", "p"]);
+      expect(Math.abs(blocks.kids[0]!.top - blocks.rootTop)).toBeLessThanOrEqual(1);
+      expect(Math.abs(blocks.rootBottom - blocks.kids.at(-1)!.bottom)).toBeLessThanOrEqual(1);
+      for (let i = 1; i < blocks.kids.length; i++) {
+        const gap = blocks.kids[i]!.top - blocks.kids[i - 1]!.bottom;
+        expect(gap, `gap before ${blocks.kids[i]!.tag}`).toBeGreaterThanOrEqual(15);
+        expect(gap, `gap before ${blocks.kids[i]!.tag}`).toBeLessThanOrEqual(17);
+      }
+      expect(blocks.taskListStyle).toBe("none");
+      expect(blocks.taskItemStyle).toBe("none");
+      expect(blocks.ckids).toHaveLength(2);
+      expect(Math.abs(blocks.ckids[0]!.top - blocks.commentTop)).toBeLessThanOrEqual(1);
+      expect(Math.abs(blocks.commentBottom - blocks.ckids[1]!.bottom)).toBeLessThanOrEqual(1);
+      const commentGap = blocks.ckids[1]!.top - blocks.ckids[0]!.bottom;
+      expect(commentGap).toBeGreaterThanOrEqual(15);
+      expect(commentGap).toBeLessThanOrEqual(17);
+      expect(clean.external).toEqual([]);
+      expect(clean.pageErrors).toEqual([]);
+      expect(clean.consoleErrors).toEqual([]);
+    });
+  }
+
   test("a hostile description and comment stay plain text and Edit and Delete work", async ({ page }) => {
     const hostileDepth = "    ```\n\n" + ">".repeat(2000) + "a";
     const hostileCells = "a|".repeat(200) + "\n" + "-|".repeat(200) + "\n" + "x\n".repeat(300);

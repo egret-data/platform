@@ -77,12 +77,12 @@ function reasonWord(value: string | null): string {
   return value ? (REASON_LABEL[value as keyof typeof REASON_LABEL] ?? value) : "";
 }
 
-function prLink(entry: DbtPlanningTimelineEntry, withText: boolean): ReactNode {
+function prLink(entry: DbtPlanningTimelineEntry, prefix: string): ReactNode {
   const pr = entry.pull_request;
   if (!pr) return null;
   return (
     <>
-      {withText ? " " : null}
+      {prefix}
       <Link to={pr.href} title={pr.title} className="inline-flex items-center gap-1 font-medium text-foreground underline">
         <span aria-hidden="true" className="inline-flex">
           <PullRequestIcon state={pr.state} />
@@ -178,36 +178,36 @@ function eventSentence(entry: DbtPlanningTimelineEntry, ws: string): ReactNode {
     }
     case "closed": {
       const reason = reasonWord(data?.reason ?? null);
+      const wording = reason || "completed";
       if (entry.pull_request) {
         return entry.actor ? (
-          <>
-            closed this as {reason} in{prLink(entry, true)}
-          </>
+          <>closed this as {wording} in{prLink(entry, " ")}</>
         ) : (
-          <>
-            Closed as {reason || "completed"} in{prLink(entry, true)}
-          </>
+          <>A pull request closed this issue as {wording}{prLink(entry, ": ")}</>
         );
       }
       if (data?.by_pull_request) {
-        const wording = reason || "completed";
-        return entry.actor ? <>closed this as {wording} by a pull request</> : <>Closed as {wording} by a pull request</>;
+        return entry.actor ? (
+          <>closed this as {wording} by a pull request</>
+        ) : (
+          <>A pull request closed this issue as {wording}</>
+        );
       }
       return <>{reason ? `closed this as ${reason}` : "closed this"}</>;
     }
     case "reopened":
       return <>reopened this</>;
     case "pull_request_linked":
-      return (
-        <>
-          linked a pull request that will close this issue{prLink(entry, true)}
-        </>
+      return entry.actor === null ? (
+        <>A pull request that will close this issue was linked{prLink(entry, ": ")}</>
+      ) : (
+        <>linked a pull request that will close this issue{prLink(entry, " ")}</>
       );
     case "pull_request_unlinked":
-      return (
-        <>
-          removed a link to a pull request{prLink(entry, true)}
-        </>
+      return entry.actor === null ? (
+        <>A pull request that will close this issue was unlinked{prLink(entry, ": ")}</>
+      ) : (
+        <>removed a link to a pull request{prLink(entry, " ")}</>
       );
     case "branch_created":
       return (

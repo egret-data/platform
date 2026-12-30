@@ -54,6 +54,10 @@ function runbook(): string {
     delimiter,
     ...rows,
     "",
+    "*".repeat(100),
+    "",
+    "_".repeat(100),
+    "",
     "If the load still fails, tell the on-call engineer with the file name and the row count.",
   ].join("\n");
 }
@@ -95,6 +99,7 @@ const CASES: Case[] = [
     kind: "cells",
   },
   { name: "QA: long runs of asterisks", text: "*".repeat(29000) + "a" + "*".repeat(29000), kind: "depth" },
+  { name: "QA: long runs of tildes", text: "~~a".repeat(21666), kind: "depth" },
   { name: "QA: mixed emphasis marks", text: "_a*".repeat(19000), kind: "depth" },
   { name: "ordinary: realistic 5 KB runbook", text: runbook(), kind: "ordinary" },
 ];
@@ -117,6 +122,7 @@ async function measure(page: Page, current: { text: string; kind: Kind }): Promi
   const desc = page.locator('[data-name="Description"]');
   if (current.kind === "ordinary") {
     await expect(desc.locator("table")).toBeVisible({ timeout: 15_000 });
+    await expect(desc.locator("hr")).toHaveCount(2);
     await expect(desc).not.toContainText("shown as plain text.");
   } else {
     await expect(desc).toContainText(NOTE[current.kind], { timeout: 15_000 });

@@ -91,6 +91,25 @@ describe("PlanMarkdown", () => {
     expect(container.querySelector("pre")?.className).toContain("overflow-x-auto");
   });
 
+  it("spaces top-level blocks by 16 px and has no bullet beside a task box", () => {
+    const { container } = renderMarkdown(
+      "First paragraph.\n\nSecond paragraph.\n\n| a |\n|---|\n| 1 |\n\n- [x] done\n- [ ] open\n\n```\ncode\n```",
+    );
+    const root = container.firstElementChild as HTMLElement;
+    expect(root.className).toContain("[&>*+*]:mt-4");
+    expect(root.classList.contains("mt-4")).toBe(false);
+    expect(root.classList.contains("mb-4")).toBe(false);
+    expect(root.children).toHaveLength(5);
+    const taskList = container.querySelector("ul") as HTMLElement;
+    expect(taskList.className).toContain("contains-task-list");
+    expect(taskList.className).toContain("list-none");
+    expect(taskList.className).toContain("pl-0");
+    for (const li of Array.from(taskList.querySelectorAll("li"))) {
+      expect(li.className).toContain("task-list-item");
+      expect(li.className).toContain("list-none");
+    }
+  });
+
   it("wraps a very long word", () => {
     const { container } = renderMarkdown("word".repeat(200));
     expect(container.firstElementChild?.className).toContain("break-words");
@@ -243,6 +262,7 @@ describe("PlanMarkdown", () => {
       ["a padded table with CR line ends", crTable],
       ["a run of asterisks", "*".repeat(15000) + "a" + "*".repeat(15000)],
       ["a run of underscores", "_".repeat(15000) + "a" + "_".repeat(15000)],
+      ["a run of tildes", "~~a".repeat(21666)],
       ["mixed emphasis marks", "_a*".repeat(19000)],
     ] as const) {
       it(`${name} falls back to plain text`, () => {
@@ -259,6 +279,16 @@ describe("PlanMarkdown", () => {
       const { container } = renderMarkdown(text);
       expect(container.querySelector("strong")).not.toBeNull();
       expect(container.querySelector("hr")).not.toBeNull();
+    });
+
+    it("a separator line of 100 or more * or _ alone is an ordinary rule", () => {
+      for (const line of ["*".repeat(100), "_".repeat(100), "  " + " *".repeat(50) + "  "]) {
+        expect(planMarkdownLimit(line)).toBeNull();
+        const { container, unmount } = renderMarkdown(line);
+        expect(container.querySelector("hr")).not.toBeNull();
+        expect(container.querySelector("pre")).toBeNull();
+        unmount();
+      }
     });
 
     it("a realistic 5 KB runbook with nested lists, code blocks and a 10 x 40 table renders as Markdown", () => {

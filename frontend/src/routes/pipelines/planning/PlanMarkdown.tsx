@@ -105,7 +105,9 @@ function rowColumns(line: string): number {
 
 /** More emphasis marks than this, or a run of 100, is shown as plain text. */
 const MAX_EMPHASIS_MARKS = 8000;
-const EMPHASIS_RUN = /\*{100}|_{100}/;
+const EMPHASIS_RUN = /\*{100}|_{100}|~{100}/;
+/** A thematic break line of `*` or `_` (at least three, spaces allowed) is an ordinary rule. */
+const THEMATIC_BREAK = /^[ \t]{0,3}([*_])[ \t]*(?:\1[ \t]*){2,}[ \t]*$/;
 
 /** Columns of a GFM delimiter row such as `|---|---|`, or 0 when the line is not one. */
 function delimiterColumns(line: string): number {
@@ -125,12 +127,19 @@ function delimiterColumns(line: string): number {
  * rows (the parser pads every row to that width), and falls back when unsure.
  */
 export function planMarkdownLimit(text: string): "depth" | "cells" | null {
-  // Emphasis marks cost the parser quadratic time, before any tree exists to measure.
-  if (EMPHASIS_RUN.test(text) || (text.match(/[*_]/g)?.length ?? 0) > MAX_EMPHASIS_MARKS) return "depth";
   const lines = text.split(/\r\n|\r|\n/);
+  // Emphasis marks cost the parser quadratic time, before any tree exists to measure.
+  let emphasis = 0;
+  for (const line of lines) {
+    if (THEMATIC_BREAK.test(line)) continue;
+    if (EMPHASIS_RUN.test(line)) return "depth";
+    emphasis += line.match(/[*_~]/g)?.length ?? 0;
+    if (emphasis > MAX_EMPHASIS_MARKS) return "depth";
+  }
   let cells = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
+    if (THEMATIC_BREAK.test(line)) continue;
     if (lineDepth(line) > MAX_MARKDOWN_DEPTH) return "depth";
     const columns = delimiterColumns(line);
     if (columns === 0) continue;
@@ -265,7 +274,7 @@ export class MarkdownErrorBoundary extends Component<
 }
 
 const ROOT_CLASS =
-  "min-w-0 break-words text-sm leading-relaxed [&_a]:text-primary [&_a]:underline [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_ul]:list-disc [&_ul]:pl-5 [&_pre_code]:bg-transparent [&_pre_code]:p-0";
+  "min-w-0 break-words text-sm leading-relaxed [&>*+*]:mt-4 [&_blockquote>*+*]:mt-4 [&_li>*+*]:mt-4 [&_a]:text-primary [&_a]:underline [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_pre_code]:bg-transparent [&_pre_code]:p-0";
 
 function MarkdownBody({ text, ws }: { text: string; ws: string }) {
   const internalUrl = (url: string, key: string, node?: { properties?: Record<string, unknown> }): string | null =>
@@ -325,6 +334,15 @@ function MarkdownBody({ text, ws }: { text: string; ws: string }) {
     h5: ({ children }) => <h5 className="text-sm font-semibold">{children}</h5>,
     h6: ({ children }) => <h6 className="text-sm font-semibold">{children}</h6>,
     blockquote: ({ children }) => <blockquote className="border-l-2 pl-3">{children}</blockquote>,
+    ul: ({ children, className }) => (
+      <ul className={cn(className, className?.includes("contains-task-list") ? "list-none pl-0" : "list-disc pl-5")}>
+        {children}
+      </ul>
+    ),
+    ol: ({ children }) => <ol className="list-decimal pl-5">{children}</ol>,
+    li: ({ children, className }) => (
+      <li className={cn(className, className?.includes("task-list-item") && "list-none")}>{children}</li>
+    ),
   };
 
   return (

@@ -552,10 +552,10 @@ test.describe("Plan screens on the real backend", () => {
       await page.goto(`/pipelines/${WS}/issues/EG-${hookIssue}`);
       await expect(page.locator('[data-name="state"]')).toHaveText("Closed");
       const hookActivity = page.locator('[data-name="Activity"]');
-      await expect(hookActivity).toContainText(`Closed as completed in`);
+      await expect(hookActivity).toContainText(`A pull request closed this issue as completed`);
       await expect(hookActivity.getByRole("link", { name: `#${hookPr}` }).first()).toBeVisible();
       await expect(hookActivity).not.toContainText("Deleted user");
-      await expect(hookActivity).toContainText(`linked a pull request that will close this issue`);
+      await expect(hookActivity).toContainText(`A pull request that will close this issue was linked`);
       await expect(page.locator(`[data-name="sub EG-${hookChild}"]`).getByRole("img", { name: "Open" })).toBeVisible();
 
       // ── 9. Closes EG-… inside a code block closes nothing ─────────────────────────────────
@@ -651,7 +651,7 @@ test.describe("Plan screens on the real backend", () => {
       await expect(readerDev.getByRole("link")).toHaveCount(0);
       await expect(readerDev.getByRole("button")).toHaveCount(0);
       const readerMain = readerPage.locator("main");
-      await expect(readerMain).toContainText("Closed as completed by a pull request");
+      await expect(readerMain).toContainText("A pull request closed this issue as completed");
       await expect(readerMain).not.toContainText(`#${hookPr}`);
       await expect(readerMain).not.toContainText("Deleted user");
       await readerPage.context().close();
@@ -741,7 +741,7 @@ test.describe("Plan screens on the real backend", () => {
       };
       page.on("request", onRequest);
       await page.goto(`/pipelines/${WS}/issues/EG-${hostileIssue}`);
-      await expect(page.getByRole("heading", { level: 1 })).toContainText(`E2E hostile ${RUN}`);
+      await expect(page.locator('[data-page-title="page"]')).toContainText(`E2E hostile ${RUN}`);
       const activity = page.locator('[data-name="Activity"]');
       await expect(activity).toContainText("too many table cells to show as formatted Markdown");
       await expect(activity).toContainText("Nightly refund import runbook");
