@@ -1022,6 +1022,13 @@ impl WapSql for AdaptiveEngineSql {
         }
     }
 
+    async fn base_tables_in(&self, t: &WapTarget, schema: &str) -> Result<Vec<String>, String> {
+        match self.adapter(t.workspace, t.database).await? {
+            Adapter::StarRocks => self.starrocks.base_tables_in(t, schema).await,
+            Adapter::Trino => self.trino.base_tables_in(t, schema).await,
+        }
+    }
+
     async fn drop_wap_schema(&self, t: &WapTarget, schema: &str) -> Result<(), String> {
         match self.adapter(t.workspace, t.database).await? {
             Adapter::StarRocks => self.starrocks.drop_wap_schema(t, schema).await,
