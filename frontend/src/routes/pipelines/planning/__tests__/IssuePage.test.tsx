@@ -1153,6 +1153,27 @@ describe("Close and reopen", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("a closed completed sub-issue has a purple check, not green", async () => {
+    resetServer({ children: ISSUES.filter((i) => [7, 8, 9].includes(i.number)) });
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    const row = document.querySelector('[data-name="sub EG-7"]') as HTMLElement;
+    const icon = within(row).getByRole("img", { name: "Closed" });
+    expect(icon.querySelector("svg")?.getAttribute("class")).toContain("text-issue-closed");
+  });
+
+  it("Close issue and its arrow are one joined split button", async () => {
+    resetServer({ state: "open", status: "in_progress", close_reason: null });
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    const close = screen.getByRole("button", { name: "Close issue" });
+    const arrow = screen.getByRole("button", { name: "Close with a reason" });
+    expect(close.parentElement).toBe(arrow.parentElement);
+    expect(close.parentElement?.className).toContain("inline-flex");
+    expect(close.className).toContain("rounded-r-none");
+    expect(arrow.className).toContain("rounded-l-none");
+  });
+
   it("the close menu offers Completed, Not planned and Duplicate", async () => {
     const user = userEvent.setup();
     resetServer({ state: "open", status: "in_progress", close_reason: null });

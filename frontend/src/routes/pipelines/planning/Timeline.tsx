@@ -405,8 +405,8 @@ export function Timeline({ ws, issueNumber }: { ws: string; issueNumber: number 
   }
 
   return (
-    <div className="grid gap-1">
-      <ol className="grid gap-1">
+    <div className="grid">
+      <ol className="grid">
         {entries.map((entry) =>
           entry.kind === "comment" ? (
             <CommentItem key={entry.id} ws={ws} entry={entry} />

@@ -22,7 +22,7 @@ export function StateIcon({ issue, size = 16 }: { issue: Pick<DbtPlanningIssue, 
         aria-hidden="true"
         width={size}
         height={size}
-        className={!closed ? "text-success" : completed ? "text-primary" : "text-muted-foreground"}
+        className={!closed ? "text-success" : completed ? "text-issue-closed" : "text-muted-foreground"}
       />
     </span>
   );

@@ -154,12 +154,13 @@ export function CommentBox({
             Reopen issue
           </Button>
         ) : (
-          <>
+          <span className="inline-flex">
             <Button
               type="button"
               variant="outline"
               size="sm"
               disabled={saving}
+              className="rounded-r-none"
               onClick={() => void closeWith("completed")}
             >
               {hasText ? "Close with comment" : "Close issue"}
@@ -172,7 +173,7 @@ export function CommentBox({
                   size="sm"
                   aria-label="Close with a reason"
                   disabled={saving}
-                  className="px-2"
+                  className="rounded-l-none border-l-0 px-2"
                 >
                   <ChevronDown aria-hidden="true" className="size-3.5" />
                 </Button>
@@ -189,7 +190,7 @@ export function CommentBox({
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>
-          </>
+          </span>
         )}
         <Button type="submit" size="sm" disabled={saving}>
           Comment

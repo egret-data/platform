@@ -643,6 +643,23 @@ test.describe("Issue page on the canned planning API", () => {
     expect(clean.consoleErrors).toEqual([]);
   });
 
+  test("timeline events sit with the mock's spacing", async ({ page }) => {
+    const server = stateful(baseDetail());
+    const events = TIMELINE_FIXTURE.filter((entry) => entry.kind === "event");
+    server.setTimeline(events);
+    await open(page, { mock: server.mock });
+    const section = page.locator('[data-name="Activity"]');
+    const rows = section.locator('[data-name^="event "]');
+    await expect(rows).toHaveCount(events.length);
+    await rows.first().waitFor();
+    const gaps = await section.evaluate((el) => {
+      const items = [...el.querySelectorAll<HTMLElement>('[data-name^="event "]')];
+      return items.slice(1).map((item, i) => Math.round(item.getBoundingClientRect().top - items[i]!.getBoundingClientRect().bottom));
+    });
+    expect(gaps.length).toBeGreaterThan(0);
+    expect(gaps.every((gap) => Math.abs(gap) <= 1)).toBe(true);
+  });
+
   test("timeline loads the next page from the cursor", async ({ page }) => {
     const server = stateful(baseDetail());
     const first = TIMELINE_FIXTURE.slice(0, 5);
