@@ -333,6 +333,36 @@ describe("Issue page head", () => {
 });
 
 describe("Description box", () => {
+  it("text typed while the description is being saved is kept in the editor, with the saved version", async () => {
+    const user = userEvent.setup();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    h.reply = async (method, path, body) => {
+      if (method === "PATCH" && path.endsWith("/dbt/plan/issues/3")) {
+        await gate;
+        return applyPatch((body ?? {}) as DbtPlanningUpdateIssue);
+      }
+      return defaults(method, path, body);
+    };
+    renderPage();
+    await screen.findByText(/Refunds are booked/);
+    await user.click(screen.getByRole("button", { name: "Edit description" }));
+    await user.clear(screen.getByLabelText("Description"));
+    await user.type(screen.getByLabelText("Description"), "First");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(patchCalls()).toHaveLength(1));
+    await user.type(screen.getByLabelText("Description"), " more");
+    expect(screen.getByLabelText("Description")).toHaveValue("First more");
+    release();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
+    expect(screen.getByLabelText("Description")).toHaveValue("First more");
+    const key = Object.keys(sessionStorage).find((k) => k.endsWith(":acme:3:description"));
+    expect(key).toBeDefined();
+    expect(JSON.parse(sessionStorage.getItem(key!)!)).toEqual({ text: "First more", version: 6 });
+  });
+
   it("Resume draft keeps the version it started on: a colleague's newer description shows the conflict view", async () => {
     const user = userEvent.setup();
     const first = renderPage();
@@ -1096,6 +1126,34 @@ describe("Comments", () => {
     const commentKey = Object.keys(sessionStorage).find((k) => k.endsWith(":acme:3:comment"));
     expect(commentKey).toBeDefined();
     expect(sessionStorage.getItem(commentKey!)).toBe("Keep this comment");
+  });
+
+  it("text typed while a comment is being sent is kept", async () => {
+    const user = userEvent.setup();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    h.reply = async (method, path, body) => {
+      if (method === "POST" && path === "/ws/acme/dbt/plan/issues/3/comments") {
+        await gate;
+        return timelineEntry({ id: "sent", body_md: (body as { body_md: string }).body_md });
+      }
+      return defaults(method, path, body);
+    };
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.type(commentArea(), "First line");
+    await user.click(screen.getByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(h.calls.filter((c) => c.method === "POST")).toHaveLength(1));
+    await user.type(commentArea(), " plus more");
+    expect(commentArea()).toHaveValue("First line plus more");
+    release();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Comment" })).toBeEnabled());
+    expect(commentArea()).toHaveValue(" plus more");
+    const key = Object.keys(sessionStorage).find((k) => k.endsWith(":acme:3:comment"));
+    expect(key).toBeDefined();
+    expect(sessionStorage.getItem(key!)).toBe(" plus more");
   });
 
   it("keeps a draft per workspace and issue, restores it on return and warns on reload", async () => {

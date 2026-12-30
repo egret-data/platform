@@ -88,6 +88,7 @@ export function DescriptionBox({
   const [saving, setSaving] = useState(false);
   const [storedDraft, setStoredDraft] = useState<PlanDraft | null>(null);
   const composing = useRef(false);
+  const draftRef = useRef(issue.description);
 
   useEffect(() => {
     if (!key) {
@@ -100,9 +101,14 @@ export function DescriptionBox({
 
   useUnsavedChangesWarning(editing && draft !== issue.description);
 
+  const applyDraft = (value: string) => {
+    draftRef.current = value;
+    setDraft(value);
+  };
+
   const startEdit = (initial = issue.description, startVersion = issue.text_version) => {
     setEditing(true);
-    setDraft(initial);
+    applyDraft(initial);
     setBaseVersion(startVersion);
     setError(null);
     setConflict(null);
@@ -114,7 +120,7 @@ export function DescriptionBox({
     const version = storedDraft.version ?? issue.text_version;
     if (version !== issue.text_version) {
       setEditing(true);
-      setDraft(storedDraft.text);
+      applyDraft(storedDraft.text);
       setBaseVersion(version);
       setError(null);
       setConflict({ title: issue.title, description: issue.description, version: issue.text_version });
@@ -125,7 +131,7 @@ export function DescriptionBox({
   };
 
   const change = (value: string) => {
-    setDraft(value);
+    applyDraft(value);
     if (key) writePlanDraft(key, value, issue.description, baseVersion);
     setStoredDraft(value !== issue.description ? { text: value, version: baseVersion } : null);
   };
@@ -136,7 +142,7 @@ export function DescriptionBox({
     setEditing(false);
     setConflict(null);
     setError(null);
-    setDraft(issue.description);
+    applyDraft(issue.description);
   };
 
   const discardStored = () => {
@@ -149,11 +155,20 @@ export function DescriptionBox({
     setSaving(true);
     setError(null);
     try {
-      await patch({ description: text, text_version: version });
-      if (key) clearPlanDraft(key);
-      setStoredDraft(null);
-      setEditing(false);
-      setConflict(null);
+      const saved = (await patch({ description: text, text_version: version })) as DbtPlanningIssueDetail | undefined;
+      const savedText = saved?.description ?? text;
+      const nextVersion = saved?.text_version ?? version + 1;
+      if (draftRef.current === text) {
+        if (key) clearPlanDraft(key);
+        setStoredDraft(null);
+        setEditing(false);
+        setConflict(null);
+      } else {
+        setBaseVersion(nextVersion);
+        if (key) writePlanDraft(key, draftRef.current, savedText, nextVersion);
+        setStoredDraft({ text: draftRef.current, version: nextVersion });
+        setConflict(null);
+      }
     } catch (e) {
       const current = staleCurrent(e);
       if (current) {
@@ -182,7 +197,7 @@ export function DescriptionBox({
     setEditing(false);
     setConflict(null);
     setError(null);
-    setDraft(conflict.description);
+    applyDraft(conflict.description);
   };
 
   const editConflict = () => {

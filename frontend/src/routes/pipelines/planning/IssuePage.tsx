@@ -83,6 +83,7 @@ function IssueHeader({
   const [saving, setSaving] = useState(false);
   const [storedDraft, setStoredDraft] = useState<PlanDraft | null>(null);
   const composing = useRef(false);
+  const draftRef = useRef(issue.title);
 
   useEffect(() => {
     if (!key) {
@@ -95,9 +96,14 @@ function IssueHeader({
 
   useUnsavedChangesWarning(editing && draft.trim() !== issue.title);
 
+  const applyTitle = (value: string) => {
+    draftRef.current = value;
+    setDraft(value);
+  };
+
   const startTitle = (initial = issue.title, startVersion = issue.text_version) => {
     setEditing(true);
-    setDraft(initial);
+    applyTitle(initial);
     setBaseVersion(startVersion);
     setError(null);
     setConflict(null);
@@ -109,7 +115,7 @@ function IssueHeader({
     const version = storedDraft.version ?? issue.text_version;
     if (version !== issue.text_version) {
       setEditing(true);
-      setDraft(storedDraft.text);
+      applyTitle(storedDraft.text);
       setBaseVersion(version);
       setError(null);
       setConflict({ title: issue.title, description: issue.description, version: issue.text_version });
@@ -120,7 +126,7 @@ function IssueHeader({
   };
 
   const change = (value: string) => {
-    setDraft(value);
+    applyTitle(value);
     if (key) writePlanDraft(key, value, issue.title, baseVersion);
     setStoredDraft(value !== issue.title ? { text: value, version: baseVersion } : null);
   };
@@ -131,7 +137,7 @@ function IssueHeader({
     setEditing(false);
     setConflict(null);
     setError(null);
-    setDraft(issue.title);
+    applyTitle(issue.title);
   };
 
   const save = async (text = draft, version = baseVersion) => {
@@ -144,11 +150,19 @@ function IssueHeader({
     setSaving(true);
     setError(null);
     try {
-      await patch({ title: clean, text_version: version });
-      if (key) clearPlanDraft(key);
-      setStoredDraft(null);
-      setEditing(false);
-      setConflict(null);
+      const saved = (await patch({ title: clean, text_version: version })) as DbtPlanningIssueDetail | undefined;
+      const nextVersion = saved?.text_version ?? version + 1;
+      if (draftRef.current === text) {
+        if (key) clearPlanDraft(key);
+        setStoredDraft(null);
+        setEditing(false);
+        setConflict(null);
+      } else {
+        setBaseVersion(nextVersion);
+        if (key) writePlanDraft(key, draftRef.current, saved?.title ?? clean, nextVersion);
+        setStoredDraft({ text: draftRef.current, version: nextVersion });
+        setConflict(null);
+      }
     } catch (e) {
       const current = staleCurrent(e);
       if (current) {
@@ -177,7 +191,7 @@ function IssueHeader({
     setEditing(false);
     setConflict(null);
     setError(null);
-    setDraft(conflict.title);
+    applyTitle(conflict.title);
   };
 
   const editConflict = () => {

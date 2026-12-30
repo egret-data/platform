@@ -44,26 +44,41 @@ export function CommentBox({
   const [saving, setSaving] = useState(false);
   const composing = useRef(false);
   const busy = useRef(false);
+  const latestText = useRef("");
 
   useEffect(() => {
     if (!key) return;
     const stored = readPlanDraft(key);
-    if (stored?.text) setText((current) => (current === "" ? stored.text : current));
+    if (stored?.text) {
+      latestText.current = stored.text;
+      setText((current) => (current === "" ? stored.text : current));
+    }
   }, [key]);
 
   useUnsavedChangesWarning(text.trim().length > 0);
 
   const change = (value: string) => {
+    latestText.current = value;
     setText(value);
     if (key) writePlanDraft(key, value, "", null);
   };
 
   const sendOnly = async (): Promise<boolean> => {
-    const clean = text.trim();
+    const sent = text;
+    const clean = sent.trim();
     if (!clean) return true;
     await create.mutateAsync({ workspace: ws, n: issue.number, data: { body_md: clean } });
-    if (key) clearPlanDraft(key);
-    setText("");
+    const current = latestText.current;
+    if (current === sent) {
+      if (key) clearPlanDraft(key);
+      latestText.current = "";
+      setText("");
+    } else {
+      const rest = current.startsWith(sent) ? current.slice(sent.length) : current;
+      latestText.current = rest;
+      setText(rest);
+      if (key) writePlanDraft(key, rest, "", null);
+    }
     return true;
   };
 
