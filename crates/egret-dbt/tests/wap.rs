@@ -355,6 +355,10 @@ use std::sync::Mutex;
 struct Engine {
     dropped: Mutex<Vec<String>>,
     fail: Mutex<Vec<String>>,
+    /// Base tables per schema (`base_tables_in`).
+    base: Mutex<std::collections::BTreeMap<String, Vec<String>>>,
+    /// Every relation (tables and views) per schema (`tables_in`).
+    relations: Mutex<std::collections::BTreeMap<String, Vec<String>>>,
 }
 
 #[async_trait::async_trait]
@@ -374,8 +378,27 @@ impl egret_dbt::WapSql for Engine {
             truncated: false,
         })
     }
-    async fn tables_in(&self, _: &egret_dbt::WapTarget, _: &str) -> Result<Vec<String>, String> {
-        Ok(vec![])
+    async fn tables_in(&self, _: &egret_dbt::WapTarget, s: &str) -> Result<Vec<String>, String> {
+        Ok(self
+            .relations
+            .lock()
+            .unwrap()
+            .get(s)
+            .cloned()
+            .unwrap_or_default())
+    }
+    async fn base_tables_in(
+        &self,
+        _: &egret_dbt::WapTarget,
+        s: &str,
+    ) -> Result<Vec<String>, String> {
+        Ok(self
+            .base
+            .lock()
+            .unwrap()
+            .get(s)
+            .cloned()
+            .unwrap_or_default())
     }
     async fn drop_wap_schema(&self, _: &egret_dbt::WapTarget, s: &str) -> Result<(), String> {
         if self.fail.lock().unwrap().iter().any(|f| f == s) {
@@ -497,6 +520,106 @@ async fn gc_keeps_the_active_release_and_the_two_before_it_and_drops_the_rest() 
     // Idempotent.
     let again = w.run(&e, &g).await;
     assert!(again.dropped.is_empty());
+}
+
+#[tokio::test]
+async fn gc_keeps_a_release_schema_with_base_tables_that_have_no_published_name() {
+    let c = setup().await;
+    let env = c.env("mart").await;
+    let env_id: Uuid = env.parse().unwrap();
+    let rel = c.release('a').await;
+    let rel_id: Uuid = rel.parse().unwrap();
+    sqlx::query(
+        "INSERT INTO dbt.release_schema_refs (release_id, environment_id, schema_name) \
+         VALUES ($1, $2, 'mart__r1')",
+    )
+    .bind(rel_id)
+    .bind(env_id)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let e = Engine::default();
+    e.base.lock().unwrap().insert(
+        "mart__r1".into(),
+        vec!["lookup_hand".into(), "orders".into()],
+    );
+    let g = Guard::default();
+    let out = egret_dbt::collect_wap_schemas(
+        &c.fx.db.pool,
+        &e,
+        &g,
+        Some(&c.fx.audit_sink()),
+        &egret_dbt::GcEnv {
+            workspace: c.fx.ws.0,
+            project: c.project,
+            environment: env_id,
+            database: Uuid::new_v4(),
+            catalog: "analytics".into(),
+            run_as: "svc_dbt_ws_mart".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(out.dropped.is_empty(), "{out:?}");
+    assert!(e.dropped.lock().unwrap().is_empty());
+    assert!(
+        g.0.lock().unwrap().is_empty(),
+        "no revoke for a kept schema"
+    );
+    assert_eq!(out.failed.len(), 1, "{out:?}");
+    assert_eq!(out.failed[0].0, "mart__r1", "{out:?}");
+    let why = &out.failed[0].1;
+    assert!(why.contains("lookup_hand"), "{why}");
+    assert!(why.contains("orders"), "{why}");
+
+    // A published view for lookup_hand still leaves orders unreachable.
+    e.relations
+        .lock()
+        .unwrap()
+        .insert("mart".into(), vec!["lookup_hand".into()]);
+    let out = egret_dbt::collect_wap_schemas(
+        &c.fx.db.pool,
+        &e,
+        &g,
+        Some(&c.fx.audit_sink()),
+        &egret_dbt::GcEnv {
+            workspace: c.fx.ws.0,
+            project: c.project,
+            environment: env_id,
+            database: Uuid::new_v4(),
+            catalog: "analytics".into(),
+            run_as: "svc_dbt_ws_mart".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(out.dropped.is_empty(), "{out:?}");
+    assert!(out.failed[0].1.contains("orders"), "{out:?}");
+    assert!(!out.failed[0].1.contains("lookup_hand"), "{out:?}");
+
+    // Once both names are published, the schema can go.
+    e.relations
+        .lock()
+        .unwrap()
+        .insert("mart".into(), vec!["lookup_hand".into(), "orders".into()]);
+    let out = egret_dbt::collect_wap_schemas(
+        &c.fx.db.pool,
+        &e,
+        &g,
+        Some(&c.fx.audit_sink()),
+        &egret_dbt::GcEnv {
+            workspace: c.fx.ws.0,
+            project: c.project,
+            environment: env_id,
+            database: Uuid::new_v4(),
+            catalog: "analytics".into(),
+            run_as: "svc_dbt_ws_mart".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.dropped, ["mart__r1"], "{out:?}");
+    assert!(out.failed.is_empty(), "{out:?}");
 }
 
 #[tokio::test]
