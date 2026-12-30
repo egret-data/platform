@@ -362,6 +362,20 @@ fn is_p45_stub(path: &str) -> bool {
 /// T2a-2 landed issue create, get, update and delete; T2a-3 landed the timeline, comments
 /// and people; each later task takes its routes out.
 fn is_planning_stub(method: &str, path: &str) -> bool {
+    if (path == "/api/ws/{workspace}/dbt/plan/issues" && method == "GET")
+        || (path == "/api/ws/{workspace}/dbt/plan/board" && matches!(method, "GET" | "PATCH"))
+    {
+        return false;
+    }
+    if (path == "/api/ws/{workspace}/dbt/plan/labels" && matches!(method, "GET" | "POST"))
+        || (path == "/api/ws/{workspace}/dbt/plan/labels/{label}"
+            && matches!(method, "PATCH" | "DELETE"))
+        || (path == "/api/ws/{workspace}/dbt/plan/milestones" && matches!(method, "GET" | "POST"))
+        || (path == "/api/ws/{workspace}/dbt/plan/milestones/{milestone}"
+            && matches!(method, "PATCH" | "DELETE"))
+    {
+        return false;
+    }
     let issue_item = path == "/api/ws/{workspace}/dbt/plan/issues/{n}";
     if issue_item && matches!(method, "GET" | "PATCH" | "DELETE") {
         return false;

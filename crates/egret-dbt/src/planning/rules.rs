@@ -12,15 +12,55 @@ pub const TITLE_MAX: u32 = 200;
 pub const DESCRIPTION_MAX: u32 = 60_000;
 /// The longest comment.
 pub const COMMENT_MAX: u32 = 10_000;
+/// A label name.
+pub const LABEL_NAME_MAX: u32 = 50;
+/// A milestone title.
+pub const MILESTONE_TITLE_MAX: u32 = 100;
+/// A milestone description.
+pub const MILESTONE_DESCRIPTION_MAX: u32 = 5000;
 
 /// Characters never allowed in a title, label name or milestone title: control characters
-/// (newlines, NUL, ...) and the bidirectional overrides and isolates.
-fn is_forbidden(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+/// (newlines, NUL, ...), the bidirectional overrides and isolates, and the invisible format
+/// characters (zero-width space, soft hyphen, byte-order mark, ...).
+fn is_hidden_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
 }
 
-/// Trims one single-line text and checks it: 1 to `max` characters, no control or
-/// bidirectional override characters. `field` names it in `plan_text_too_long` details.
+fn is_forbidden(c: char) -> bool {
+    c.is_control() || is_hidden_format(c)
+}
+
+/// Trims one single-line text and checks it: 1 to `max` characters, no control or hidden
+/// format characters. `field` names it in `plan_text_too_long` details.
 pub fn clean_text(s: &str, field: &'static str, max: u32) -> Result<String, PlanError> {
     let trimmed = s.trim();
     if trimmed.is_empty() {
@@ -32,7 +72,7 @@ pub fn clean_text(s: &str, field: &'static str, max: u32) -> Result<String, Plan
     }
     if trimmed.chars().any(is_forbidden) {
         return Err(PlanError::Invalid(format!(
-            "{field} must not contain control characters or bidirectional overrides"
+            "{field} must not contain control characters or hidden characters"
         )));
     }
     Ok(trimmed.to_string())
@@ -41,6 +81,36 @@ pub fn clean_text(s: &str, field: &'static str, max: u32) -> Result<String, Plan
 /// An issue title: trimmed, 1 to 200 characters.
 pub fn clean_title(s: &str) -> Result<String, PlanError> {
     clean_text(s, "title", TITLE_MAX)
+}
+
+/// A label or milestone text used in the `label:` and `milestone:` search terms: a comma or a
+/// double quote would break them, so both are refused on create and rename.
+fn check_search_safe(s: &str, what: &str) -> Result<(), PlanError> {
+    if s.contains(',') || s.contains('"') {
+        return Err(PlanError::Invalid(format!(
+            "{what} must not contain a comma or a double quote"
+        )));
+    }
+    Ok(())
+}
+
+/// A label name: trimmed, 1 to 50 characters, no invisible characters, no comma or quote.
+pub fn clean_label_name(s: &str) -> Result<String, PlanError> {
+    let name = clean_text(s, "name", LABEL_NAME_MAX)?;
+    check_search_safe(&name, "a label name")?;
+    Ok(name)
+}
+
+/// A milestone title: trimmed, 1 to 100 characters, no invisible characters, no comma or quote.
+pub fn clean_milestone_title(s: &str) -> Result<String, PlanError> {
+    let title = clean_text(s, "title", MILESTONE_TITLE_MAX)?;
+    check_search_safe(&title, "a milestone title")?;
+    Ok(title)
+}
+
+/// A milestone description: markdown, at most 5,000 characters, no NUL.
+pub fn check_milestone_description(s: &str) -> Result<(), PlanError> {
+    check_markdown(s, "description", MILESTONE_DESCRIPTION_MAX)
 }
 
 /// A description: markdown, newlines allowed, at most 60,000 characters. NUL is refused:

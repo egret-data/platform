@@ -1,6 +1,4 @@
 //! List and board routes of the planning API (spec 9.1 operations 1, 10 and 11).
-//! T1b stubs: permissions are checked before the query or the body is read, then 501 until
-//! T2b lands the handlers.
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{RawQuery, State};
@@ -12,10 +10,13 @@ use egret_dbt_api::*;
 use egret_workspace::context::WsContext;
 
 use crate::error::DbtResult;
+use crate::planning::errors::StoreError;
+use crate::planning::read::Reader;
+use crate::planning::search;
 use crate::planning::{need_read, need_write};
 use crate::routes::DbtState;
 
-use super::{body, limit, not_yet, parse_query, value};
+use super::{body, limit, parse_query, value};
 
 pub(crate) fn router() -> Router<DbtState> {
     Router::new()
@@ -53,10 +54,17 @@ pub(crate) async fn list_issues(
 ) -> DbtResult<Json<DbtPlanningIssuePage>> {
     need_read(&st, &ctx).await?;
     let p = parse_query(raw);
-    let _limit = limit(&p)?;
-    let _cursor = value(&p, "cursor");
-    let _q = value(&p, "q");
-    not_yet()
+    let limit = limit(&p)?;
+    let q = value(&p, "q").unwrap_or_default();
+    let search = search::parse(&q)?;
+    let ws = ctx.workspace_id.0;
+    let cursor = match value(&p, "cursor") {
+        Some(c) if !c.is_empty() => Some(search::decode_cursor(ws, &search, &c)?),
+        _ => None,
+    };
+    let reader = Reader::for_ctx(&st, &ctx).await?;
+    let page = search::list_issues(&st.planning.db, ws, &reader, &search, cursor, limit).await?;
+    Ok(Json(page))
 }
 
 #[utoipa::path(
@@ -84,8 +92,11 @@ pub(crate) async fn get_board(
 ) -> DbtResult<Json<DbtPlanningBoard>> {
     need_read(&st, &ctx).await?;
     let p = parse_query(raw);
-    let _q = value(&p, "q");
-    not_yet()
+    let q = value(&p, "q").unwrap_or_default();
+    let search = search::parse(&q)?;
+    let reader = Reader::for_ctx(&st, &ctx).await?;
+    let board = search::board(&st.planning.db, ctx.workspace_id.0, &reader, &search).await?;
+    Ok(Json(board))
 }
 
 #[utoipa::path(
@@ -111,6 +122,33 @@ pub(crate) async fn update_board(
     raw_body: Result<Json<DbtPlanningUpdateBoard>, JsonRejection>,
 ) -> DbtResult<Json<DbtPlanningBoardName>> {
     need_write(&st, &ctx).await?;
-    let _req = body(raw_body)?;
-    not_yet()
+    let req = body(raw_body)?;
+    let ws = ctx.workspace_id.0;
+    let name = match &req.name {
+        Some(raw) => Some(crate::planning::rules::clean_text(
+            raw,
+            "name",
+            search::BOARD_NAME_MAX,
+        )?),
+        None => None,
+    };
+    sqlx::query(
+        "INSERT INTO dbt.plan_workspaces (workspace_id, board_name) VALUES ($1, $2) \
+         ON CONFLICT (workspace_id) DO UPDATE SET board_name = EXCLUDED.board_name",
+    )
+    .bind(ws)
+    .bind(name.as_deref())
+    .execute(&st.planning.db.pool)
+    .await
+    .map_err(StoreError::Db)?;
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ws),
+        "dbt_plan_board:update",
+        "dbt_plan_board",
+        Some(ws.to_string()),
+        serde_json::json!({"fields": ["name"]}),
+    ));
+    let name = search::board_name(&st.planning.db, ws).await?;
+    Ok(Json(DbtPlanningBoardName { name }))
 }

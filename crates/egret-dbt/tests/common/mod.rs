@@ -276,6 +276,10 @@ async fn seed_roles(db: &Db) {
         // Slice A10 (planning): read, write, and write without `dbt:cr:read`.
         ("dbt_plan_reader".into(), vec!["dbt:read", "dbt:plan:read"]),
         (
+            "dbt_plan_reader_cr".into(),
+            vec!["dbt:read", "dbt:plan:read", "dbt:cr:read"],
+        ),
+        (
             "dbt_plan_writer".into(),
             vec!["dbt:read", "dbt:plan:read", "dbt:plan:write", "dbt:cr:read"],
         ),
@@ -992,6 +996,53 @@ impl Fixture {
         .execute(&self.db.pool)
         .await
         .expect("set feature");
+    }
+
+    /// A dbt project of this workspace with a GitHub connection.
+    #[allow(dead_code)]
+    pub async fn connect_github(&self) -> Uuid {
+        let db_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO query.databases (name, engine, host, port, workspace_id) \
+             VALUES ($1, 'trino', '127.0.0.1', 1, $2) RETURNING id",
+        )
+        .bind(format!("db-{}", Uuid::new_v4().simple()))
+        .bind(self.ws.0)
+        .fetch_one(&self.db.pool)
+        .await
+        .expect("database");
+        let project: Uuid = sqlx::query_scalar(
+            "INSERT INTO dbt.projects (workspace_id, name, repo_url, engine_database_id, dev_catalog) \
+             VALUES ($1, $2, 'https://git.example.test/acme/shop.git', $3, 'dev') RETURNING id",
+        )
+        .bind(self.ws.0)
+        .bind(format!("shop-{}", Uuid::new_v4().simple()))
+        .bind(db_id)
+        .fetch_one(&self.db.pool)
+        .await
+        .expect("project");
+        let token: Uuid = self
+            .secrets
+            .create_typed(
+                Some(self.ws.0),
+                &format!("gh-{}", Uuid::new_v4().simple()),
+                None,
+                "kubernetes.io/basic-auth",
+                &[("username", "bot"), ("password", "tok")]
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .into(),
+            )
+            .await
+            .expect("secret");
+        sqlx::query(
+            "INSERT INTO dbt.git_hosts (project_id, kind, token_secret_id) \
+             VALUES ($1, 'github', $2)",
+        )
+        .bind(project)
+        .bind(token)
+        .execute(&self.db.pool)
+        .await
+        .expect("git host");
+        project
     }
 
     pub async fn send(

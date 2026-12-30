@@ -1,6 +1,4 @@
 //! Label routes of the planning API (spec 9.1 operations 12 to 15).
-//! T1b stubs: permissions are checked before the path or the body is read, then 501 until T2c
-//! lands the handlers.
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
@@ -8,15 +6,18 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 use egret_core::http::ErrorBody;
-use egret_core::WorkspacePath;
+use egret_core::{WorkspaceContext, WorkspacePath};
 use egret_dbt_api::*;
 use egret_workspace::context::WsContext;
+use uuid::Uuid;
 
-use crate::error::DbtResult;
+use crate::error::{DbtApiError, DbtResult};
+use crate::planning::errors::StoreError;
+use crate::planning::labels::{self, LabelPatch};
 use crate::planning::{need_read, need_write};
 use crate::routes::DbtState;
 
-use super::{body, not_yet, uuid};
+use super::{body, uuid};
 
 pub(crate) fn router() -> Router<DbtState> {
     Router::new()
@@ -28,6 +29,21 @@ pub(crate) fn router() -> Router<DbtState> {
             "/ws/{workspace}/dbt/plan/labels/{label}",
             axum::routing::patch(update_label).delete(delete_label),
         )
+}
+
+fn internal(e: sqlx::Error) -> DbtApiError {
+    StoreError::Db(e).into()
+}
+
+fn audit(st: &DbtState, ctx: &WorkspaceContext, action: &str, id: Uuid, detail: serde_json::Value) {
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        action,
+        "dbt_plan_label",
+        Some(id.to_string()),
+        detail,
+    ));
 }
 
 #[utoipa::path(
@@ -49,7 +65,8 @@ pub(crate) async fn list_labels(
     WsContext(ctx): WsContext,
 ) -> DbtResult<Json<DbtPlanningLabelList>> {
     need_read(&st, &ctx).await?;
-    not_yet()
+    let items = labels::list(&st.planning.db, ctx.workspace_id.0).await?;
+    Ok(Json(DbtPlanningLabelList { items }))
 }
 
 #[utoipa::path(
@@ -76,8 +93,19 @@ pub(crate) async fn create_label(
     raw_body: Result<Json<DbtPlanningCreateLabel>, JsonRejection>,
 ) -> DbtResult<(StatusCode, Json<DbtPlanningLabel>)> {
     need_write(&st, &ctx).await?;
-    let _req = body(raw_body)?;
-    not_yet()
+    let req = body(raw_body)?;
+    let ws = ctx.workspace_id.0;
+    let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
+    let label = labels::create(&mut tx, ws, &req.name, req.color).await?;
+    tx.commit().await.map_err(internal)?;
+    audit(
+        &st,
+        &ctx,
+        "dbt_plan_label:create",
+        label.id,
+        serde_json::json!({"fields": ["name", "color"]}),
+    );
+    Ok((StatusCode::CREATED, Json(label)))
 }
 
 #[utoipa::path(
@@ -109,9 +137,31 @@ pub(crate) async fn update_label(
     raw_body: Result<Json<DbtPlanningUpdateLabel>, JsonRejection>,
 ) -> DbtResult<Json<DbtPlanningLabel>> {
     need_write(&st, &ctx).await?;
-    let _id = uuid(&label, "label id")?;
-    let _req = body(raw_body)?;
-    not_yet()
+    let id = uuid(&label, "label id")?;
+    let req = body(raw_body)?;
+    let ws = ctx.workspace_id.0;
+    let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
+    let (label, changed) = labels::update(
+        &mut tx,
+        ws,
+        id,
+        LabelPatch {
+            name: req.name,
+            color: req.color,
+        },
+    )
+    .await?;
+    tx.commit().await.map_err(internal)?;
+    if !changed.is_empty() {
+        audit(
+            &st,
+            &ctx,
+            "dbt_plan_label:update",
+            id,
+            serde_json::json!({"fields": changed}),
+        );
+    }
+    Ok(Json(label))
 }
 
 #[utoipa::path(
@@ -139,6 +189,18 @@ pub(crate) async fn delete_label(
     Path((_ws, label)): Path<(String, String)>,
 ) -> DbtResult<StatusCode> {
     need_write(&st, &ctx).await?;
-    let _id = uuid(&label, "label id")?;
-    not_yet()
+    let id = uuid(&label, "label id")?;
+    let ws = ctx.workspace_id.0;
+    let by = ctx.principal.user_id.0;
+    let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
+    labels::delete(&mut tx, ws, by, id).await?;
+    tx.commit().await.map_err(internal)?;
+    audit(
+        &st,
+        &ctx,
+        "dbt_plan_label:delete",
+        id,
+        serde_json::json!({}),
+    );
+    Ok(StatusCode::NO_CONTENT)
 }

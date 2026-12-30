@@ -236,7 +236,7 @@ async fn create_defaults() {
     assert_eq!(one["author"]["hint"], Value::Null);
     assert_eq!(one["viewer"]["can_edit"], true);
     assert_eq!(one["viewer"]["can_delete"], true);
-    assert_eq!(one["viewer"]["can_link"], true);
+    assert_eq!(one["viewer"]["can_link"], false);
     assert_eq!(one["viewer"]["can_create_branch"], false);
 
     let (status, two) = create(&fx, &writer, json!({"title": "Second"})).await;
@@ -1060,6 +1060,13 @@ async fn viewer_flags() {
 
     let (_, v) = get(&fx, &reader, n).await;
     assert_eq!(flags(&v), (false, false, false, false), "reader");
+    let (_, v) = get(&fx, &creator, n).await;
+    assert_eq!(
+        flags(&v),
+        (true, true, false, false),
+        "creator without a GitHub connection"
+    );
+    fx.connect_github().await;
     let (_, v) = get(&fx, &creator, n).await;
     assert_eq!(flags(&v), (true, true, true, false), "creator");
     let (_, v) = get(&fx, &other_writer, n).await;

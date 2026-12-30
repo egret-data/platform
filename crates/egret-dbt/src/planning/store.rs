@@ -285,14 +285,18 @@ async fn validate_labels(
         return Ok(());
     }
     let want = ids.len() as i64;
-    let found: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM dbt.plan_labels WHERE workspace_id = $1 AND id = ANY($2)",
+    // Lock the label rows (after the issues, in the lock order of spec 4.3): a concurrent
+    // delete either happens before this read (and answers `label_not_found`) or waits until
+    // the issue write commits; never the FK error or a dangling link.
+    let found: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM dbt.plan_labels WHERE workspace_id = $1 AND id = ANY($2) \
+         ORDER BY id FOR SHARE",
     )
     .bind(ws)
     .bind(ids)
-    .fetch_one(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
-    if found != want {
+    if found.len() as i64 != want {
         return Err(PlanError::LabelNotFound.into());
     }
     Ok(())
