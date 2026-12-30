@@ -157,6 +157,20 @@ describe("co-editing T14: undo and redo", () => {
     expect(h.controller.getSnapshot().notice).toBe("2 cells were kept because Lan changed them.");
   });
 
+  it("an undo that leaves one cell of another person says one cell was kept", async () => {
+    const h = harness({ server: new CoeditMockServer([{ key: "s1", rows: 40, cols: 26, cells: [cell(2, 0, "old")] }]) });
+    await h.controller.submit([set(0, 0, "mine"), set(1, 0, "mine2")]);
+    await flush();
+    const foreign = h.server.foreign("s1", "c-lan", [{ op: "set", r: 0, c: 0, input: "theirs" }]);
+    h.controller.applyEdits(foreign.event);
+    await flush();
+    await h.controller.undo();
+    await flush();
+    expect(h.cells().get("0:0")).toBe("theirs");
+    expect(h.cells().get("1:0") ?? "").toBe("");
+    expect(h.controller.getSnapshot().notice).toBe("1 cell was kept because Lan changed them.");
+  });
+
   it("a refused or too-old undo leaves the stack with a message and the next undo works", async () => {
     const h = harness();
     await h.controller.submit([set(0, 0, "one")]);
