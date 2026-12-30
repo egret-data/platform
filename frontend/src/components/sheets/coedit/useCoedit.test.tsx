@@ -187,6 +187,31 @@ describe("co-edit in useSheetOps", () => {
     registry.dispose();
   });
 
+  it("drops off. entries after the write is replayed and lands", async () => {
+    sessionStorage.clear();
+    saveCoeditUnsent(ME, "wb1", "s1", { writes: [{ ops: [set(0, 1, "hung")], baseRev: 7, writeId: "w-replay" }] });
+    let releaseHung!: () => void;
+    holds.push(new Promise<void>(resolve => (releaseHung = resolve)));
+    const bus1 = createCoeditBus();
+    const first = new CoeditRegistry({ client: ME, bus: bus1, ws: "w", workbookId: "wb1", user: ME });
+    first.restore();
+    await waitFor(() => expect(calls.filter(c => c.path.endsWith("/cells"))).toHaveLength(1));
+    const off = first.turnOff();
+    await waitFor(() => expect(loadUnsent(ME, "wb1")).not.toBeNull());
+    expect(loadUnsent(ME, "wb1")!.ops).toEqual([{ ...set(0, 1, "hung"), tab: "s1" }]);
+
+    const bus2 = createCoeditBus();
+    const second = new CoeditRegistry({ client: ME, bus: bus2, ws: "w", workbookId: "wb1", user: ME });
+    second.restore();
+    await waitFor(() => expect(calls.filter(c => c.path.endsWith("/cells"))).toHaveLength(2));
+    await waitFor(() => expect(server.cellsOf("s1").map(c => c.i)).toContain("hung"));
+    await waitFor(() => expect(loadUnsent(ME, "wb1")).toBeNull());
+    releaseHung();
+    await off;
+    first.dispose();
+    second.dispose();
+  });
+
   it("CoeditRegistry carries a closed sheet's trimmed-storage warning at workbook level", async () => {
     sessionStorage.clear();
     saveCoeditUnsent(ME, "wb1", "s2", { writes: [{ ops: [set(0, 0, "typed")], baseRev: server.rev, writeId: "w-s2" }] });

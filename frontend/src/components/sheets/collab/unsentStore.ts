@@ -276,6 +276,18 @@ export function saveCoeditUnsent(user: string, wb: string, tab: string, value: C
   }
 }
 
+/** Drops one-editor entries copied from co-editing while it was turning off, once co-editing owns them again. */
+export function dropOffUnsent(user: string, wb: string): void {
+  const saved = loadUnsent(user, wb);
+  if (saved === null) return;
+  const entries = entriesOf(saved);
+  const kept = entries.filter(e => !e.by.startsWith("off."));
+  if (kept.length === entries.length) return;
+  const next = unsentOf(kept, aboutOf(saved));
+  if (next === null) clearUnsentWorkbook(user, wb);
+  else saveUnsent(user, wb, next);
+}
+
 /** Drops this user's one-editor kept copy of a workbook; co-editing tabs' queues stay. */
 export function clearUnsentWorkbook(user: string, wb: string): void {
   remove(keyOf(user, wb));

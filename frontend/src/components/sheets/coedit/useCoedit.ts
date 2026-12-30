@@ -8,7 +8,7 @@ import { apiFetch } from "@/api/client";
 import type { EditsEvent, ResyncEvent } from "@/api/generated/model";
 import { describeOps } from "../collab/reapply";
 import { isSignedOut, onSignOut } from "../collab/signOutSync";
-import { aboutOf, clearUnsentWorkbook, entriesOf, listCoeditUnsentTabs, loadCoeditUnsent, loadUnsent, saveCoeditUnsent, saveUnsent, unsentOf, type UnsentEntry } from "../collab/unsentStore";
+import { aboutOf, clearUnsentWorkbook, dropOffUnsent, entriesOf, listCoeditUnsentTabs, loadCoeditUnsent, loadUnsent, saveCoeditUnsent, saveUnsent, unsentOf, type UnsentEntry } from "../collab/unsentStore";
 import { cellsOf } from "../grid/sheet/cellsOf";
 import { readsTable, tabOf } from "../grid/sheet/opTab";
 import type { ApplyOpsResponse, CellOp } from "../grid/sheet/types";
@@ -282,10 +282,15 @@ export class CoeditRegistry {
   private restoreStored(): void {
     const { user, workbookId, ws } = this;
     if (user == null || user === "" || workbookId == null || workbookId === "" || ws == null || ws === "") return;
+    let restored = false;
     for (const tab of listCoeditUnsentTabs(user, workbookId)) {
       const entry = this.entry(tab);
-      if (entry.controller === null && !entry.creating && !entry.disposed) this.start(entry);
+      if (entry.controller === null && !entry.creating && !entry.disposed) {
+        this.start(entry);
+        restored = true;
+      }
     }
+    if (restored) dropOffUnsent(user, workbookId);
   }
 
   /** Signing out drops the kept text of every tab, as with one editor at a time. */
@@ -787,6 +792,11 @@ export class CoeditRegistry {
         const targetTab = tab ?? o?.tab ?? entry.tab;
         const path = `/v1/ws/${encodeURIComponent(wsOf())}/sheets/${encodeURIComponent(workbookOf())}/tabs/${encodeURIComponent(targetTab)}/cells`;
         const res = await apiFetch(path, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
+        if (res.ok) {
+          const user = o?.user ?? fallbackUser;
+          const wb = o?.workbookId ?? this.workbookId;
+          if (user != null && user !== "" && wb != null && wb !== "") dropOffUnsent(user, wb);
+        }
         return (await res.json()) as ApplyOpsResponse;
       },
       read: async () => {
