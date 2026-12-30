@@ -262,6 +262,19 @@ impl LinkCtx {
             .expect("project name")
     }
 
+    /// Changes the project's default branch setting directly (the host branch already exists).
+    pub async fn set_default_branch(&self, branch: &str) {
+        sqlx::query(
+            "UPDATE dbt.projects SET default_branch = $3 WHERE id = $1 AND workspace_id = $2",
+        )
+        .bind(self.pid)
+        .bind(self.fx.ws.0)
+        .bind(branch)
+        .execute(&self.fx.db.pool)
+        .await
+        .expect("set default branch");
+    }
+
     pub async fn pending(&self, n: i32) -> bool {
         sqlx::query_scalar(
             "SELECT cr.plan_merge_pending FROM dbt.change_requests cr \

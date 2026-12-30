@@ -150,13 +150,16 @@ pub async fn on_pull_request(tx: &mut PgConnection, seen: &PrSeen<'_>) -> Result
         Some(_) => {}
     }
 
-    // 2. Text links are read again when the row is new or its body or base changed.
+    // 2. Text links are read again when the row is new, merging now, or its body or base
+    // changed. Merging now recomputes after a default-branch change or rename.
+    let base_is_default = seen.new.base == seen.default_branch;
+    let merging_now = seen.new.status == "merged" && base_is_default;
     let recompute = as_new
+        || merging_now
         || seen
             .old
             .as_ref()
             .is_some_and(|old| old.body != seen.new.body || old.base != seen.new.base);
-    let base_is_default = seen.new.base == seen.default_branch;
     let wanted_order: Vec<Uuid> = if recompute && base_is_default {
         let numbers = seen
             .new
@@ -204,8 +207,6 @@ pub async fn on_pull_request(tx: &mut PgConnection, seen: &PrSeen<'_>) -> Result
     } else {
         None
     };
-
-    let merging_now = seen.new.status == "merged" && base_is_default;
 
     // 3. If nothing is wanted, removed or merged: stop, without a lock.
     let initial_links = load_links(&mut *tx, seen.ws, seen.cr).await?;

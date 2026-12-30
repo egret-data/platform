@@ -746,3 +746,52 @@ async fn link_after_merge_closes_nothing() {
     assert_eq!(row.close_reason, None);
     assert!(closed_events(&c, i).await.is_empty());
 }
+
+#[tokio::test]
+async fn default_branch_changed_before_merge_closes_the_issue() {
+    let c = ctx().await;
+    let i = c.issue(&c.writer, "one").await;
+    // The pull request is already into `trunk`, but the setting still names `main`.
+    let n = c.open_pr("f", Some("Closes EG-1"), "trunk", false);
+    assert_eq!(c.opened("d1", n).await.0, StatusCode::OK);
+    assert!(c.links().await.is_empty());
+    assert_eq!(c.issue_row(i).await.status, "todo");
+
+    c.set_default_branch("trunk").await;
+    c.merge_on_host(n);
+    assert_eq!(c.merged_delivery("d2", n).await.0, StatusCode::OK);
+    assert_eq!(c.issue_row(i).await.status, "done");
+    assert_eq!(
+        c.links().await,
+        vec![(i, n, "description".into())],
+        "the links are recomputed before closing"
+    );
+    assert_eq!(closed_events(&c, i).await.len(), 1);
+}
+
+#[tokio::test]
+async fn default_branch_renamed_and_retargeted_before_merge_still_closes_and_links() {
+    let c = ctx().await;
+    let i = c.issue(&c.writer, "one").await;
+    let n = c.open_pr("f", Some("Closes EG-1"), DEFAULT_BRANCH, false);
+    assert_eq!(c.opened("d1", n).await.0, StatusCode::OK);
+    assert_eq!(c.links().await, vec![(i, n, "description".into())]);
+
+    // The host renames the default branch to trunk and retargets the pull request; the setting
+    // still names main, so the link is recomputed away.
+    c.pr_edit(n, |pr| pr.base_branch = "trunk".into());
+    assert_eq!(c.edited("d2", n).await.0, StatusCode::OK);
+    assert!(c.links().await.is_empty());
+    assert_eq!(c.issue_row(i).await.status, "todo");
+
+    c.set_default_branch("trunk").await;
+    c.merge_on_host(n);
+    assert_eq!(c.merged_delivery("d3", n).await.0, StatusCode::OK);
+    assert_eq!(c.issue_row(i).await.status, "done");
+    assert_eq!(
+        c.links().await,
+        vec![(i, n, "description".into())],
+        "the link comes back and closes the issue"
+    );
+    assert_eq!(closed_events(&c, i).await.len(), 1);
+}
