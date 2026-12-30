@@ -306,6 +306,7 @@ pub async fn adopt(
         .into_iter()
         .map(|t| t.to_ascii_lowercase())
         .collect();
+    let mut colliding: Vec<(&str, String)> = Vec::new();
     for schema in &schemas {
         let Some(found) = have.get(schema) else {
             continue;
@@ -316,11 +317,18 @@ pub async fn adopt(
             .filter(|t| published.contains(t))
             .collect();
         names.sort();
-        if let Some(name) = names.first() {
-            return Err(WapError::Conflict(collision_message(
-                catalog, base, schema, name,
-            )));
+        colliding.extend(names.into_iter().map(|n| (schema.as_str(), n)));
+    }
+    if let Some(((schema, name), more)) = colliding.split_first() {
+        let mut why = collision_message(catalog, base, schema, name);
+        if !more.is_empty() {
+            let names: Vec<String> = more
+                .iter()
+                .map(|(_, n)| format!("{catalog}.{base}.{n}"))
+                .collect();
+            why = format!("{why}; the same holds for {}", names.join(", "));
         }
+        return Err(WapError::Conflict(why));
     }
     let mut out = WapAdopted {
         schemas: schemas.clone(),
