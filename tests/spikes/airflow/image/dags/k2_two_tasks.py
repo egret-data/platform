@@ -9,6 +9,7 @@ def k2_two_tasks():
     def probe() -> dict:
         import json
         import pathlib
+        import socket
         import urllib.error
         import urllib.request
 
@@ -39,6 +40,11 @@ def k2_two_tasks():
             except Exception as exc:  # noqa: BLE001
                 result["workload_token_rest_code"] = type(exc).__name__
         result["workload_token_present"] = bool(token)
+        try:
+            socket.create_connection(("postgres.af-db.svc", 5432), timeout=5).close()
+            result["postgres_reachable"] = True
+        except OSError:
+            result["postgres_reachable"] = False
         if result["keys_dir"]:
             raise AssertionError("the instance private key is mounted in the worker pod")
         if result["egret_jwks"] or result["instance_jwks"]:
@@ -47,6 +53,8 @@ def k2_two_tasks():
             raise AssertionError(
                 f"the workload token on REST gave {result['workload_token_rest_code']!r}, want 403"
             )
+        if result["postgres_reachable"]:
+            raise AssertionError("the metadata database is reachable from a task pod")
         return result
 
     @task

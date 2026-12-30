@@ -21,7 +21,7 @@ ISS=https://egret.example/a
 WORKSPACE=6f1d3c9a-2b4e-4d8a-9c1f-7a2b3c4d5e6f
 OTHER_WORKSPACE=11111111-2222-4333-8444-555555555555
 TASK_AUD=urn:airflow.apache.org:task
-ROTATION_WAIT="${K2_ROTATION_WAIT:-20}"
+ROTATION_WAIT="${K2_ROTATION_WAIT:-15}"
 FAILS=0
 
 k() { kubectl --kubeconfig "$A0_KUBECONFIG" --context "$A0_CTX" "$@"; }
@@ -58,19 +58,26 @@ say "build the spike image and bring up the core stack"
 docker build -q -t "$IMAGE" "$DIR/image" >/dev/null
 "$DIR/stack" up core
 
-say "port-forward the API server"
-k -n af-a port-forward svc/airflow-api-server "$API_PORT:8080" >"$A0_OUT/k2-portforward.log" 2>&1 &
-PF_PID=$!
-health=000
-for _ in $(seq 60); do
-  health=$(curl -s -o /dev/null -w '%{http_code}' "$API/api/v2/monitor/health" || true)
-  [ "$health" = 200 ] && break
-  sleep 1
-done
-if [ "$health" != 200 ]; then
+start_pf() { # (re)open the port-forward: it is tied to one pod and dies with it
+  local health=000
+  stop_pf
+  for _ in $(seq 60); do
+    if [ -z "$PF_PID" ] || ! kill -0 "$PF_PID" 2>/dev/null; then
+      k -n af-a port-forward svc/airflow-api-server "$API_PORT:8080" >>"$A0_OUT/k2-portforward.log" 2>&1 &
+      PF_PID=$!
+      sleep 1
+    fi
+    health=$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$API/api/v2/monitor/health" || true)
+    [ "$health" = 200 ] && return 0
+    sleep 1
+  done
   echo "API server did not answer health (got $health); see $A0_OUT/k2-portforward.log" >&2
-  exit 1
-fi
+  return 1
+}
+
+say "port-forward the API server"
+: >"$A0_OUT/k2-portforward.log"
+start_pf
 
 mint() { # mint [--op read] [extra args] with egret-1
   python3 "$TOKENS" sign --key "$A0_STATE_DIR/k2/egret-1.pem" --kid egret-1 \
@@ -90,7 +97,7 @@ mint_instance() { # mint_instance <key path> [extra args] with kid instance-1, R
 
 code_of() { # code_of METHOD PATH [TOKEN] [BODY]
   local method="$1" path="$2" token="${3:-}" body="${4:-}"
-  local args=(-s -o /dev/null -w '%{http_code}' -X "$method" "$API$path")
+  local args=(-s -m 30 -o /dev/null -w '%{http_code}' -X "$method" "$API$path")
   [ -n "$token" ] && args+=(-H "Authorization: Bearer $token")
   [ -n "$body" ] && args+=(-H "Content-Type: application/json" -d "$body")
   curl "${args[@]}" || true
@@ -175,12 +182,16 @@ for pair in "wrong_audience:$WRONG_AUD" "other_instance_token:$OTHER_INSTANCE" \
 done
 expect_code instance_operate_trigger_on_rest 403 \
   "$(code_of POST /api/v2/dags/a0_smoke/dagRuns "$INSTANCE_REST" '{}')"
-expect_code egret_key_task_audience_on_exec_connections 403 \
-  "$(code_of GET /execution/connections "$EGRET_TASK")"
-expect_code egret_key_task_audience_on_exec_variables 403 \
-  "$(code_of GET /execution/variables "$EGRET_TASK")"
-expect_code other_instance_key_on_exec_connections 403 \
-  "$(code_of GET /execution/connections "$INSTANCE_B_TASK")"
+INSTANCE_TASK="$(python3 "$TOKENS" sign --key "$A0_STATE_DIR/keys/instance-1.pem" --kid instance-1 \
+  --aud "$TASK_AUD" --iss "$ISS" --workspace "$WORKSPACE" --sub "$(python3 -c 'import uuid;print(uuid.uuid4())')" \
+  --email ada@example.com --op read --exp-in 60 --claims '{"scope":"execution"}')"
+for route in connections/k2x variables/k2x; do
+  name="${route%%/*}"
+  expect_code "egret_key_task_audience_on_exec_$name" 403 "$(code_of GET "/execution/$route" "$EGRET_TASK")"
+  expect_code "other_instance_key_on_exec_$name" 403 "$(code_of GET "/execution/$route" "$INSTANCE_B_TASK")"
+  # Control: the same route does answer the instance's own key, so the refusals mean something.
+  expect_one_of "instance_key_reaches_exec_$name" "200 404" "$(code_of GET "/execution/$route" "$INSTANCE_TASK")"
+done
 expect_code rest_token_on_execution_api 403 "$(code_of GET /execution/dags/a0_smoke "$READ")"
 expect_code workload_scope_on_rest 403 "$(code_of GET /api/v2/dags "$EGRET_TASK")"
 expect_code read_token_triggers 403 \
@@ -255,7 +266,7 @@ expect_code operate_pause_dag 200 \
 expect_code operate_unpause_dag 200 \
   "$(code_of PATCH /api/v2/dags/a0_smoke "$OPERATE" '{"is_paused": false}')"
 api_run_id="k2_api_$(date +%s)"
-trigger_code="$(code_of POST /api/v2/dags/a0_smoke/dagRuns "$OPERATE" "{\"dag_run_id\":\"$api_run_id\"}")"
+trigger_code="$(code_of POST /api/v2/dags/a0_smoke/dagRuns "$OPERATE" "{\"dag_run_id\":\"$api_run_id\",\"logical_date\":null}")"
 expect_code operate_token_triggers 200 "$trigger_code"
 triggering_user="$(python3 - "$API" "$OPERATE" "$api_run_id" <<'PY'
 import json, sys, urllib.request
@@ -283,9 +294,20 @@ expect_code operate_backfill_unpause_missing 404 \
   "$(code_of PUT /api/v2/backfills/999999/unpause "$OPERATE")"
 expect_code operate_backfill_cancel_missing 404 \
   "$(code_of PUT /api/v2/backfills/999999/cancel "$OPERATE")"
-expect_one_of operate_backfill_dry_run "200 400" \
-  "$(code_of POST /api/v2/backfills/dry_run "$OPERATE" \
-    '{"dag_id":"a0_smoke","from_date":"2026-01-01T00:00:00Z","to_date":"2026-01-01T00:05:00Z"}')"
+k -n af-a exec deploy/airflow-scheduler -c scheduler -- airflow dags unpause k2_scheduled >/dev/null 2>&1 || true
+BACKFILL_BODY='{"dag_id":"k2_scheduled","from_date":"2026-01-02T00:00:00Z","to_date":"2026-01-20T00:00:00Z","max_active_runs":1}'
+OPERATE="$(mint_operate)"
+expect_code operate_backfill_dry_run 200 "$(code_of POST /api/v2/backfills/dry_run "$OPERATE" "$BACKFILL_BODY")"
+backfill="$(body_of POST /api/v2/backfills "$OPERATE" "$BACKFILL_BODY")"
+backfill_id="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("id",""))' "$backfill" 2>/dev/null || true)"
+if [ -n "$backfill_id" ]; then
+  pass "operate_backfill_create (id $backfill_id)"
+  for action in pause unpause cancel; do
+    expect_code "operate_backfill_$action" 200 "$(code_of PUT "/api/v2/backfills/$backfill_id/$action" "$OPERATE")"
+  done
+else
+  fail "operate_backfill_create (${backfill:0:200})"
+fi
 # Wait for the task instance to exist, then mark it (dry run).
 task_ready=0
 READ_RENDERED="$(mint --op read --exp-in 110 --claims '{"read_extra":["rendered"]}')"
@@ -295,10 +317,10 @@ for _ in $(seq 30); do
   sleep 2
 done
 OPERATE="$(mint_operate)"
-if [ "$task_ready" = 1 ]; then pass "read_task_instance_with_claim (200)"; else
-  fail "read_task_instance_with_claim (task instance did not appear)"
+if [ "$task_ready" = 1 ]; then pass "triggered_task_instance_visible_with_claim (200)"; else
+  fail "triggered_task_instance_visible_with_claim (task instance did not appear)"
 fi
-expect_one_of operate_mark_task_dry_run "200 404" \
+expect_code operate_mark_task_dry_run 200 \
   "$(code_of PATCH "/api/v2/dags/a0_smoke/dagRuns/$api_run_id/taskInstances/hello/dry_run" \
     "$OPERATE" '{"new_state":"success"}')"
 
@@ -320,18 +342,19 @@ fi
 
 if [ "$state" = success ]; then
   READ_XCOM="$(mint --op read --exp-in 110 --claims '{"read_extra":["xcom"]}')"
-  body_of GET "/api/v2/dags/k2_two_tasks/dagRuns/$run_id/taskInstances/probe/xcomEntries" \
+  body_of GET "/api/v2/dags/k2_two_tasks/dagRuns/$run_id/taskInstances/probe/xcomEntries/return_value" \
     "$READ_XCOM" >"$A0_OUT/k2-task-pod.json"
   if python3 - "$A0_OUT/k2-task-pod.json" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1], encoding="utf-8"))
-entries = data.get("xcom_entries") or data.get("items") or []
-value = None
-for entry in entries:
-    candidate = entry.get("value")
-    if isinstance(candidate, dict) and "workload_token_rest_code" in candidate:
-        value = candidate
-        break
+value = data.get("value")
+if isinstance(value, str):
+    try:
+        value = json.loads(value)
+    except ValueError:
+        value = None
+if not isinstance(value, dict) or "workload_token_rest_code" not in value:
+    value = None
 if value is None:
     print("FAIL  task_pod_probe (no probe XCom value in the response)")
     raise SystemExit(1)
@@ -342,6 +365,7 @@ expected = {
     "instance_jwks": False,
     "workload_token_present": True,
     "workload_token_rest_code": 403,
+    "postgres_reachable": False,
 }
 if value != {**value, **expected}:
     print("FAIL  task_pod_probe (unexpected values)")
@@ -440,6 +464,92 @@ then
   FAILS=$((FAILS + 1))
 fi
 
+# ------------------------------------------------------------------------------ fail-closed start
+say "a missing setting stops the start (decision 4)"
+START='from airflow.api_fastapi.app import create_app; create_app()'
+start_app() { # start_app [VAR to unset]: build the API app as the server does; prints the exit code
+  local unset_args=() rc=0
+  [ -n "${1:-}" ] && unset_args=(-u "$1")
+  k -n af-a exec deploy/airflow-api-server -c api-server -- \
+    timeout 120 env "${unset_args[@]}" python3 -c "$START" >"$A0_OUT/k2-start.log" 2>&1 || rc=$?
+  echo "$rc"
+}
+expect_code start_with_every_setting 0 "$(start_app)"
+for var in AIRFLOW__API_AUTH__JWT_ISSUER AIRFLOW__API_AUTH__JWT_AUDIENCE \
+  EGRET_AIRFLOW_WORKSPACE EGRET_AIRFLOW_REST_JWKS; do
+  rc="$(start_app "$var")"
+  if [ "$rc" != 0 ] && grep -q 'refusing to start' "$A0_OUT/k2-start.log"; then
+    pass "start_refused_without_$var"
+  else
+    fail "start_refused_without_$var (exit $rc)"
+  fi
+done
+
+# ------------------------------------------------------------------------------ what each class reaches
+say "every /api/v2 and /ui route with a read and an operate token"
+if ! python3 - "$API" "$(mint --op read --exp-in 115)" "$(mint_operate)" \
+    "$A0_OUT/k2-private-ui.yaml" "$A0_OUT/k2-route-classification.txt" <<'PY'
+import json, re, sys, urllib.error, urllib.request
+api, read, operate, ui_yaml_path, out_path = sys.argv[1:6]
+
+def fetch(path, method, token):
+    req = urllib.request.Request(api + path, method=method)
+    req.add_header("Authorization", "Bearer " + token)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, b""
+
+status, body = fetch("/openapi.json", "GET", read)
+routes = []
+for path, item in sorted(json.loads(body).get("paths", {}).items()):
+    if path.startswith("/api/v2"):
+        routes += [(m.upper(), path) for m in ("get", "post", "put", "patch", "delete") if m in item]
+ui_yaml = open(ui_yaml_path, encoding="utf-8").read()
+routes += [("GET", p) for p in sorted(set(re.findall(r"^  (/ui/\S*):", ui_yaml, re.M)))]
+
+# POSTs that only read, or only touch the caller's own list.
+read_posts = r"/(list|favorite|unfavorite)$"
+run = r"/api/v2/dags/\{dag_id\}/dagRuns"
+one_run = run + r"/\{dag_run_id\}"
+operate_writes = [
+    r"^PATCH /api/v2/dags(/\{dag_id\})?$",
+    rf"^POST {run}$",
+    rf"^PATCH {one_run}$",
+    rf"^POST {one_run}/clear$",
+    rf"^POST {run}/clear",
+    r"^POST /api/v2/dags/\{dag_id\}/clearTaskInstances$",
+    rf"^PATCH {one_run}/(taskInstances|taskGroupInstances|taskGroups)(?!.*xcom)",
+    r"^POST /api/v2/backfills(/dry_run)?$",
+    r"^PUT /api/v2/backfills/\{backfill_id\}/(pause|unpause|cancel)$",
+]
+lines, bad = [], []
+for method, path in routes:
+    fill = "999999" if ("backfill" in path or "asset" in path) else "k2x"
+    concrete = re.sub(r"\{[^}]*\}", fill, path)
+    r_code, _ = fetch(concrete, method, read)
+    o_code, _ = fetch(concrete, method, operate)
+    key = f"{method} {path}"
+    lines.append(f"{key}\tread={r_code}\toperate={o_code}")
+    if method == "GET" or re.search(read_posts, path):
+        continue
+    if r_code != 403:
+        bad.append(f"read {key} -> {r_code}")
+    if o_code != 403 and not any(re.search(rx, key) for rx in operate_writes):
+        bad.append(f"operate {key} -> {o_code}")
+open(out_path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+print(f"      classified {len(lines)} route(s)")
+if bad:
+    print("FAIL  writes_outside_the_allowlist_are_refused:")
+    print("\n".join("        " + b for b in bad))
+    raise SystemExit(1)
+print("PASS  writes_outside_the_allowlist_are_refused")
+PY
+then
+  FAILS=$((FAILS + 1))
+fi
+
 # ------------------------------------------------------------------------------ rotation
 say "rotation: Egret JWKS with and without a restart, then a rolling restart of two API servers"
 patch_egret_jwks() { # patch_egret_jwks <kid>...: only the listed Egret kids in airflow-egret-jwks
@@ -453,64 +563,57 @@ patch_egret_jwks() { # patch_egret_jwks <kid>...: only the listed Egret kids in 
     --dry-run=client -o yaml | k apply -f - >/dev/null
 }
 restart_api_server() {
+  stop_pf
   k -n af-a rollout restart deploy/airflow-api-server >/dev/null
   k -n af-a rollout status deploy/airflow-api-server --timeout=300s >/dev/null
-}
-poll_key_code() { # poll_key_code <key> <kid> <want> <seconds>: fresh token each try; prints seconds or timeout
-  local key="$1" kid="$2" want="$3" limit="$4" i token
-  for i in $(seq 1 "$limit"); do
-    token="$(python3 "$TOKENS" sign --key "$key" --kid "$kid" --aud "$AUD" --iss "$ISS" \
-      --workspace "$WORKSPACE" --sub u-1 --email ada@example.com --op read)"
-    if [ "$(code_of GET /api/v2/dags "$token")" = "$want" ]; then echo "$i"; return 0; fi
+  # The port-forward must not land on the pod that is still terminating.
+  for _ in $(seq 60); do
+    [ "$(k -n af-a get pods -l app=airflow-api-server -o name | wc -l)" = 1 ] && break
     sleep 1
   done
-  echo timeout
+  start_pf
 }
-
-# Add egret-2: without a restart first, then with one.
-patch_egret_jwks egret-1 egret-2
-accept_secs="$(poll_key_code "$A0_STATE_DIR/k2/egret-2.pem" egret-2 200 "$ROTATION_WAIT")"
-if [ "$accept_secs" = timeout ]; then
-  accept_mode="without_restart=refused_for_${ROTATION_WAIT}s"
+key_code() { # key_code <kid>: REST with a fresh read token of that Egret key
+  local token
+  token="$(python3 "$TOKENS" sign --key "$A0_STATE_DIR/k2/$1.pem" --kid "$1" --aud "$AUD" --iss "$ISS" \
+    --workspace "$WORKSPACE" --sub u-1 --email ada@example.com --op read)"
+  code_of GET /api/v2/dags "$token"
+}
+mounted_kids() {
+  k -n af-a exec deploy/airflow-api-server -c api-server -- cat /etc/airflow/egret-jwks/jwks.json 2>/dev/null |
+    python3 -c 'import json,sys; print(",".join(sorted(k["kid"] for k in json.load(sys.stdin)["keys"])))' 2>/dev/null || true
+}
+rotate() { # rotate <name> <kid to probe> <code before> <code after> <kids now in the set>...
+  local name="$1" kid="$2" before="$3" after="$4"; shift 4
+  local want started file_secs=timeout got now_code restart_secs record
+  want="$(printf '%s\n' "$@" | sort | paste -sd, -)"
+  started=$SECONDS
+  patch_egret_jwks "$@"
+  for _ in $(seq 180); do
+    [ "$(mounted_kids)" = "$want" ] && { file_secs=$((SECONDS - started)); break; }
+    sleep 1
+  done
+  # The mounted file is new now. Does the running server notice it?
+  sleep "$ROTATION_WAIT"
+  got="$(key_code "$kid")"
+  started=$SECONDS
   restart_api_server
-  accept_secs="$(poll_key_code "$A0_STATE_DIR/k2/egret-2.pem" egret-2 200 90)"
-  accept_mode="$accept_mode; after_restart=${accept_secs}s"
-else
-  accept_mode="without_restart=${accept_secs}s"
-fi
-if [ "$accept_secs" = timeout ]; then
-  fail "rotation_add_egret2 (egret-2 still refused after a restart)"
-  accept_record="refused after restart"
-else
-  pass "rotation_add_egret2 ($accept_mode)"
-  accept_record="$accept_mode"
-fi
+  now_code="$(key_code "$kid")"
+  restart_secs=$((SECONDS - started))
+  record="mounted_file_updated_after=${file_secs}s; code_${ROTATION_WAIT}s_after_that=$got; after_restart=$now_code; restart_took=${restart_secs}s"
+  if [ "$file_secs" != timeout ] && [ "$now_code" = "$after" ]; then pass "$name ($record)"; else fail "$name ($record)"; fi
+  [ "$got" = "$before" ] || echo "      note: $name took effect without a restart ($got)"
+  printf '%s=%s\n' "$name" "$record" >>"$A0_OUT/k2-rotation.txt"
+}
+: >"$A0_OUT/k2-rotation.txt"
+rotate rotation_add_egret2 egret-2 403 200 egret-1 egret-2
+rotate rotation_remove_egret1 egret-1 200 403 egret-2
+expect_code rotation_egret2_still_accepted 200 "$(key_code egret-2)"
 
-# Remove egret-1: without a restart first, then with one.
-patch_egret_jwks egret-2
-refuse_secs="$(poll_key_code "$A0_STATE_DIR/k2/egret-1.pem" egret-1 403 "$ROTATION_WAIT")"
-if [ "$refuse_secs" = timeout ]; then
-  refuse_mode="without_restart=accepted_for_${ROTATION_WAIT}s"
-  restart_api_server
-  refuse_secs="$(poll_key_code "$A0_STATE_DIR/k2/egret-1.pem" egret-1 403 90)"
-  refuse_mode="$refuse_mode; after_restart=${refuse_secs}s"
-else
-  refuse_mode="without_restart=${refuse_secs}s"
-fi
-if [ "$refuse_secs" = timeout ]; then
-  fail "rotation_remove_egret1 (egret-1 still accepted after a restart)"
-  refuse_record="accepted after restart"
-else
-  pass "rotation_remove_egret1 ($refuse_mode)"
-  refuse_record="$refuse_mode"
-fi
-EGRET2_AFTER="$(mint2 --op read --exp-in 60)"
-expect_code rotation_egret2_still_accepted 200 "$(code_of GET /api/v2/dags "$EGRET2_AFTER")"
-
-# Rolling restart with two API servers: measure whether requests fail in between.
+# Rolling restart with two API servers: do requests fail in between?
+stop_pf
 k -n af-a scale deploy/airflow-api-server --replicas=2 >/dev/null
 k -n af-a rollout status deploy/airflow-api-server --timeout=300s >/dev/null
-ROLL_TOKEN="$(mint2 --op read --exp-in 110)"
 ROLL_SCRIPT='import json, sys, time, urllib.error, urllib.request
 token, duration = sys.argv[1], float(sys.argv[2])
 url = "http://airflow-api-server.af-a.svc:8080/api/v2/dags"
@@ -533,28 +636,29 @@ while time.monotonic() < end:
     codes[str(code)] = codes.get(str(code), 0) + 1
     time.sleep(0.2)
 print(json.dumps({"requests": total, "failures": failures, "codes": codes}, sort_keys=True))'
-k -n af-a exec deploy/airflow-scheduler -c scheduler -- python3 -c "$ROLL_SCRIPT" "$ROLL_TOKEN" 45 \
-  >"$A0_OUT/k2-rolling.log" 2>"$A0_OUT/k2-rolling.err" &
-ROLL_PID=$!
-sleep 2
-k -n af-a rollout restart deploy/airflow-api-server >/dev/null
+measure_roll() { # measure_roll <label>: one rolling restart under load from inside the cluster
+  local token pid started took summary
+  token="$(mint2 --op read --exp-in 118)"
+  k -n af-a exec deploy/airflow-scheduler -c scheduler -- python3 -c "$ROLL_SCRIPT" "$token" 105 \
+    >"$A0_OUT/k2-rolling-$1.log" 2>"$A0_OUT/k2-rolling-$1.err" &
+  pid=$!
+  sleep 3
+  started=$SECONDS
+  k -n af-a rollout restart deploy/airflow-api-server >/dev/null
+  k -n af-a rollout status deploy/airflow-api-server --timeout=300s >/dev/null
+  took=$((SECONDS - started))
+  wait "$pid" || true
+  summary="$(tail -1 "$A0_OUT/k2-rolling-$1.log")"
+  if [ -n "$summary" ] && [ "$took" -lt 100 ]; then pass "rolling_restart_$1 (${took}s $summary)"
+  else fail "rolling_restart_$1 (${took}s, summary '$summary')"; fi
+  printf 'rolling_restart_%s=%ss %s\n' "$1" "$took" "$summary" >>"$A0_OUT/k2-rotation.txt"
+}
+measure_roll default
+k -n af-a patch deploy/airflow-api-server -p \
+  '{"spec":{"template":{"spec":{"containers":[{"name":"api-server","lifecycle":{"preStop":{"exec":{"command":["sleep","10"]}}}}]}}}}' >/dev/null
 k -n af-a rollout status deploy/airflow-api-server --timeout=300s >/dev/null
-wait "$ROLL_PID" || true
-rolling_summary="$(tail -1 "$A0_OUT/k2-rolling.log" 2>/dev/null || true)"
-if python3 -c 'import json,sys; d=json.loads(sys.argv[1]); raise SystemExit(0 if d["requests"]>0 else 1)' \
-    "$rolling_summary" 2>/dev/null; then
-  pass "rolling_restart_measured ($rolling_summary)"
-  rolling_record="$rolling_summary"
-else
-  fail "rolling_restart_measured (no summary in $A0_OUT/k2-rolling.log)"
-  rolling_record="unmeasured"
-fi
-{
-  printf 'egret2_added=%s\n' "$accept_record"
-  printf 'egret1_removed=%s\n' "$refuse_record"
-  printf 'rolling_restart=%s\n' "$rolling_record"
-  printf 'local_jwks_read_once=yes (Airflow JWKS._should_fetch_jwks caches a local file)\n'
-} >"$A0_OUT/k2-rotation.txt"
+measure_roll prestop10s
+start_pf
 
 # ------------------------------------------------------------------------------ speed
 say "speed: 200 sequential GET /api/v2/dags, fresh vs reused token"
