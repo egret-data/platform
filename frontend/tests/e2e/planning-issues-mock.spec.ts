@@ -129,6 +129,7 @@ test.describe("Issues list on the canned planning API", () => {
     await page.getByRole("menuitemcheckbox", { name: "2027-01" }).click();
     const withMilestone = "is:open label:airflow type:feature author:minh assignee:ha milestone:2027-01";
     await expect.poll(() => qParam(page)).toBe(withMilestone);
+    await expect.poll(() => mock.issueRequests().at(-1)?.query.get("q")).toBe(withMilestone);
     await expect(searchBox(page)).toHaveValue(withMilestone);
 
     await page.goBack();
