@@ -367,32 +367,32 @@ fn cost_arithmetic_saturates_instead_of_overflowing() {
 
 #[test]
 fn inverse_gamma_and_chisq_inverses_are_guarded() {
-    // Measured 2026-12-30, release build, one evaluation at the shape cap: GAMMA.INV(0.5,1E8,1)
-    // 4.4 ms and CHISQ.INV(0.5,2E8) 4.5 ms; a lower tail took 2.2 ms. The search brackets within a
-    // factor of two, calls the incomplete gamma once there and bisects at most 200 times, each
-    // call costing about sqrt(shape) turns; the bracket walk is the fixed 5,000.
+    // Measured 2026-12-30, release build, one evaluation at the shape cap: GAMMA.INV(0.5,1E6,1)
+    // 0.5 ms and CHISQ.INV(0.5,2E6) 0.5 ms. The search brackets within a factor of two, calls
+    // the incomplete gamma once there and bisects at most 200 times, each call costing about
+    // sqrt(shape) turns; the bracket walk is the fixed 5,000.
     let w = cost::worst_case_steps;
     let gamma = w(
         "GAMMA.INV",
-        &[Arg::Number(0.5), Arg::Number(1e8), Arg::Number(1.0)],
+        &[Arg::Number(0.5), Arg::Number(1e6), Arg::Number(1.0)],
     );
-    let chi = w("CHISQ.INV", &[Arg::Number(0.5), Arg::Number(2e8)]);
-    assert!(gamma > 500_000 && gamma < 700_000, "{gamma}");
-    assert!(chi > 500_000 && chi < 700_000, "{chi}");
+    let chi = w("CHISQ.INV", &[Arg::Number(0.5), Arg::Number(2e6)]);
+    assert_eq!(gamma, 65_000);
+    assert_eq!(chi, 65_000);
     for (name, f) in [
-        ("GAMMAINV", "=GAMMAINV(0.5,1E8,1)"),
-        ("CHISQ.INV.RT", "=CHISQ.INV.RT(0.5,2E8)"),
-        ("CHIINV", "=CHIINV(0.5,2E8)"),
+        ("GAMMAINV", "=GAMMAINV(0.5,1E6,1)"),
+        ("CHISQ.INV.RT", "=CHISQ.INV.RT(0.5,2E6)"),
+        ("CHIINV", "=CHIINV(0.5,2E6)"),
     ] {
         let p = parsed(f, 0);
         assert_eq!(p.calls.len(), 1, "{name}");
         assert_eq!(p.calls[0].name, name);
-        assert!(w(name, &p.calls[0].args) > 500_000, "{name}");
+        assert_eq!(w(name, &p.calls[0].args), 65_000, "{name}");
     }
-    // Fewer copies fit than the roughly 1,000 cells issue #1335 saw pass the 2 s ceiling.
-    let copies = |n: u32| (0..n).map(|r| parsed("=GAMMA.INV(0.5,1E8,1)", r));
+    // 769 copies fit the 50 million step budget instead of about 80.
+    let copies = |n: u32| (0..n).map(|r| parsed("=GAMMA.INV(0.5,1E6,1)", r));
     let fits = (MAX_LOOP_STEPS / gamma) as u32;
-    assert!(fits < 1_000, "{fits}");
+    assert_eq!(fits, 769, "{fits}");
     assert!(cost::check_workbook(copies(fits)).is_ok());
     assert!(cost::check_workbook(copies(fits + 1)).is_err());
     // The two ends, an invalid shape and a shape over the cap do no loop.
@@ -401,17 +401,85 @@ fn inverse_gamma_and_chisq_inverses_are_guarded() {
     assert_eq!(
         w(
             "GAMMA.INV",
-            &[Arg::Number(0.5), Arg::Number(1e8 + 1.0), Arg::Number(1.0)]
+            &[Arg::Number(0.5), Arg::Number(1e6 + 1.0), Arg::Number(1.0)]
         ),
         0
     );
     // A computed shape counts as the cap and never as nothing.
-    assert!(
+    assert_eq!(
         w(
             "GAMMA.INV",
             &[Arg::Number(0.5), Arg::Computed(1), Arg::Number(1.0)]
-        ) > 500_000
+        ),
+        65_000
     );
+}
+
+/// S2-1: a shape or df that is computed counts as the solver's cap in the cost guard, so 500
+/// inverse cells fit one workbook each; a shape over the cap is #NUM! with a sentence.
+#[test]
+fn computed_shapes_and_dfs_fit_the_inverse_gamma_cost_guard() {
+    const SHAPE_NOTE: &str = "GAMMA.INV and CHISQ.INV here solve a shape up to 1,000,000 (degrees of freedom up to 2,000,000); use a smaller value";
+    // 500 cells of =CHISQ.INV(0.95,$B$2-1) with B2 = 11: df = 10.
+    let mut cells: Vec<(u32, u32, String)> = (0..500)
+        .map(|r| (r, 0, "=CHISQ.INV(0.95,$B$2-1)".to_string()))
+        .collect();
+    cells.push((1, 1, "11".into()));
+    let m = SheetModel::build(vec![("t1".into(), "Sheet1".into(), grid(&cells))]).unwrap();
+    for r in 0..500u32 {
+        assert_eq!(
+            value(&m, "t1", r, 0),
+            Cell::N {
+                v: "18.307038053275132".into()
+            },
+            "row {r}"
+        );
+    }
+    // 500 cells of =GAMMA.INV(0.5,$B$1,1) with B1 = =1+1.
+    let mut cells: Vec<(u32, u32, String)> = (0..500)
+        .map(|r| (r, 0, "=GAMMA.INV(0.5,$B$1,1)".to_string()))
+        .collect();
+    cells.push((0, 1, "=1+1".into()));
+    let m = SheetModel::build(vec![("t1".into(), "Sheet1".into(), grid(&cells))]).unwrap();
+    for r in 0..500u32 {
+        assert!(
+            matches!(value(&m, "t1", r, 0), Cell::N { .. }),
+            "row {r}: {:?}",
+            value(&m, "t1", r, 0)
+        );
+    }
+    // Over the cap: #NUM! with a sentence. At the cap: a number.
+    let m = one_tab(&[
+        (0, 0, "=GAMMA.INV(0.5,1000001,1)"),
+        (1, 0, "=GAMMA.INV(0.5,1000000,1)"),
+        (2, 0, "=CHISQ.INV(0.95,2000002)"),
+        (3, 0, "=CHISQ.INV(0.95,2000000)"),
+    ]);
+    let over = Cell::E {
+        v: "#NUM!".into(),
+        m: Some(SHAPE_NOTE.into()),
+    };
+    assert_eq!(value(&m, "t1", 0, 0), over);
+    assert!(matches!(value(&m, "t1", 1, 0), Cell::N { .. }));
+    assert_eq!(value(&m, "t1", 2, 0), over);
+    assert!(matches!(value(&m, "t1", 3, 0), Cell::N { .. }));
+    // The worst workbook the guard still admits: 769 cells at the cap (50M steps), under 2 s.
+    let mut cells: Vec<(u32, u32, String)> = (0..769)
+        .map(|r| (r, 0, "=GAMMA.INV(0.5,$B$1,1)".to_string()))
+        .collect();
+    cells.push((0, 1, "1000000".into()));
+    let started = Instant::now();
+    let m = SheetModel::build(vec![("t1".into(), "Sheet1".into(), grid(&cells))]).unwrap();
+    let took = started.elapsed();
+    eprintln!("769 cells at the cap: opened in {took:?}");
+    for r in 0..769u32 {
+        let v = value(&m, "t1", r, 0);
+        assert!(!refused(&m, "t1", r, 0), "row {r}");
+        assert!(matches!(v, Cell::N { .. }), "row {r}: {v:?}");
+    }
+    if !cfg!(debug_assertions) {
+        assert!(took < Duration::from_secs(2), "{took:?}");
+    }
 }
 
 #[test]
@@ -834,26 +902,26 @@ fn measure_loop_costs() {
         ("RATE", "=RATE(1E6,-1,100)", 50.0, vec![]),
         (
             "GAMMA.INV cap",
-            "=GAMMA.INV(0.5,1E8,1)",
-            60.0 * (1e8f64).sqrt() + 5000.0,
+            "=GAMMA.INV(0.5,1E6,1)",
+            60.0 * (1e6f64).sqrt() + 5000.0,
             vec![],
         ),
         (
             "CHISQ.INV cap",
-            "=CHISQ.INV(0.5,2E8)",
-            60.0 * (1e8f64).sqrt() + 5000.0,
+            "=CHISQ.INV(0.5,2E6)",
+            60.0 * (1e6f64).sqrt() + 5000.0,
             vec![],
         ),
         (
             "CHISQ.INV.RT cap",
-            "=CHISQ.INV.RT(0.5,2E8)",
-            60.0 * (1e8f64).sqrt() + 5000.0,
+            "=CHISQ.INV.RT(0.5,2E6)",
+            60.0 * (1e6f64).sqrt() + 5000.0,
             vec![],
         ),
         (
             "CHISQ.INV low p",
-            "=CHISQ.INV(1E-12,2E8)",
-            60.0 * (1e8f64).sqrt() + 5000.0,
+            "=CHISQ.INV(1E-12,2E6)",
+            60.0 * (1e6f64).sqrt() + 5000.0,
             vec![],
         ),
         ("COUPNUM", "=COUPNUM(1,2958000,4)", 8100.0 * 12.0, vec![]),

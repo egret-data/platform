@@ -462,10 +462,12 @@ fn text_with_a_fraction_format_from_a_cell_is_value_with_a_sentence() {
     assert_eq!(value(&m, 13), s("0.5 kg"));
 }
 
-/// gamma-inv-relative: a huge shape is #NUM! at once. The search costs about sqrt(shape) steps per
-/// incomplete-gamma call, so GAMMA.INV(0.5,1E308,0.5) never finished (fuzz seeds 1 and 2).
+/// gamma-inv-relative: a shape over the cap (1E6; CHISQ.INV df over 2E6) is #NUM! at once, with
+/// a sentence for a typed one. The search costs about sqrt(shape) steps per incomplete-gamma
+/// call, so GAMMA.INV(0.5,1E308,0.5) never finished (fuzz seeds 1 and 2).
 #[test]
 fn an_inverse_with_a_huge_shape_is_num_without_hanging() {
+    const NOTE: &str = "GAMMA.INV and CHISQ.INV here solve a shape up to 1,000,000 (degrees of freedom up to 2,000,000); use a smaller value";
     let started = std::time::Instant::now();
     let m = model(
         &[],
@@ -475,30 +477,44 @@ fn an_inverse_with_a_huge_shape_is_num_without_hanging() {
             "=CHISQ.INV(0.5,1E12)",
             "=CHISQ.INV.RT(0.5,1E12)",
             "=CHIINV(0.5,1E12)",
-            "=ISNUMBER(GAMMA.INV(0.5,1E8,1))",
+            "=ISNUMBER(GAMMA.INV(0.5,1E6,1))",
+            "=ISNUMBER(CHISQ.INV(0.5,2E6))",
             // The ends need no search: Excel's CHISQ.INV(0,df) is 0 for any allowed df.
             "=CHISQ.INV(0,1E10)",
             "=CHISQ.INV.RT(1,1E10)",
             "=GAMMA.INV(0,1E9,1)",
-            "=GAMMA.INV(1,1E9,1)",
             // Just past the cap.
-            "=GAMMA.INV(0.5,100000001,1)",
+            "=GAMMA.INV(0.5,1000001,1)",
+            "=CHISQ.INV(0.95,2000001)",
+            // Probability 1 needs no search either and the engine refuses it as before.
+            "=GAMMA.INV(1,1E9,1)",
+            // A computed shape over the cap: the engine's own #NUM!, no sentence.
+            "=GAMMA.INV(0.5,1000001+0,1)",
+            "=CHISQ.INV(0.95,2000001+0)",
         ],
     );
+    let over = Cell::E {
+        v: "#NUM!".into(),
+        m: Some(NOTE.into()),
+    };
     for r in 10..15 {
-        assert!(
-            matches!(value(&m, r), Cell::E { ref v, .. } if v == "#NUM!"),
-            "row {r}: {:?}",
-            value(&m, r)
-        );
+        assert_eq!(value(&m, r), over, "row {r}");
     }
     assert_eq!(value(&m, 15), Cell::B { v: true });
-    for r in 16..19 {
+    assert_eq!(value(&m, 16), Cell::B { v: true });
+    for r in 17..20 {
         assert_eq!(value(&m, r), Cell::N { v: "0".into() }, "row {r}");
     }
-    for r in 19..21 {
+    assert_eq!(value(&m, 20), over);
+    assert_eq!(value(&m, 21), over);
+    assert!(
+        matches!(value(&m, 22), Cell::E { ref v, .. } if v == "#NUM!"),
+        "row 22: {:?}",
+        value(&m, 22)
+    );
+    for r in 23..25 {
         assert!(
-            matches!(value(&m, r), Cell::E { ref v, .. } if v == "#NUM!"),
+            matches!(value(&m, r), Cell::E { ref v, ref m } if v == "#NUM!" && m.is_none()),
             "row {r}: {:?}",
             value(&m, r)
         );

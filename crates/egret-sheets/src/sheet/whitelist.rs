@@ -116,6 +116,9 @@ pub enum Verdict {
     /// Calls a published function with an argument shape IronCalc evaluates differently from
     /// Microsoft's documented result (see [`argument_shape`]); holds the sentence for `m`.
     ArgumentShape { note: &'static str },
+    /// Calls GAMMA.INV or the CHISQ.INV family with a typed shape past the solver's cap
+    /// (EGRET_PATCHES.md gamma-inv-relative); holds the sentence for `m`.
+    InverseShape { note: &'static str },
 }
 
 impl Verdict {
@@ -144,6 +147,7 @@ impl Verdict {
                 Some(("=#NUM!", crate::sheet::cost::too_costly_sentence(name)))
             }
             Verdict::ArgumentShape { note } => Some(("=#VALUE!", (*note).to_string())),
+            Verdict::InverseShape { note } => Some(("=#NUM!", (*note).to_string())),
         }
     }
 }
@@ -505,6 +509,9 @@ impl Walk<'_> {
                 if let Some(note) = argument_shape(&name, args, (row, col)) {
                     return Err(Verdict::ArgumentShape { note });
                 }
+                if let Some(verdict) = inverse_shape_verdict(&name, args) {
+                    return Err(verdict);
+                }
                 self.all(args)
             }
             Node::NamedFunctionKind { name, .. } => Err(Verdict::Unsupported(bare_upper(name))),
@@ -527,6 +534,41 @@ const XLOOKUP_NOTE: &str = "XLOOKUP looks up one value in a range such as A1:A5 
 const MINA_MAXA_NOTE: &str = "MINA and MAXA here take ranges such as A1:A5, numbers and typed values; a single cell such as A1 is not supported yet";
 pub(crate) const TEXT_FRACTION_NOTE: &str =
     "TEXT does not support fraction formats such as \"# ?/?\" yet; use a decimal format such as \"0.00\"";
+/// The sentence of a GAMMA.INV / CHISQ.INV call whose typed shape is past the solver's cap.
+pub(crate) const INVERSE_SHAPE_NOTE: &str =
+    "GAMMA.INV and CHISQ.INV here solve a shape up to 1,000,000 (degrees of freedom up to 2,000,000); use a smaller value";
+
+/// The largest shape the inverse-gamma solver takes (`GAMMA_INVERSE_MAX_SHAPE` in
+/// third_party/ironcalc_base gamma.rs; df / 2 for the CHISQ.INV family).
+const INVERSE_SHAPE_CAP: f64 = 1e6;
+
+/// The refusal for GAMMA.INV / GAMMAINV / CHISQ.INV / CHISQ.INV.RT / CHIINV with a typed shape
+/// over the solver's cap: the engine answers #NUM! at once with no sentence. A typed probability
+/// of 0 or 1 is left to the engine, which answers the ends (0) without a search.
+fn inverse_shape_verdict(
+    name: &str,
+    args: &[ironcalc_base::expressions::parser::Node],
+) -> Option<Verdict> {
+    use ironcalc_base::expressions::parser::Node;
+    let half = match name {
+        "GAMMA.INV" | "GAMMAINV" => false,
+        "CHISQ.INV" | "CHISQ.INV.RT" | "CHIINV" => true,
+        _ => return None,
+    };
+    if let Some(Node::NumberKind(p)) = args.first() {
+        if *p == 0.0 || *p == 1.0 {
+            return None;
+        }
+    }
+    let shape = match args.get(1) {
+        Some(Node::NumberKind(v)) => *v,
+        _ => return None,
+    };
+    let shape = if half { shape.trunc() / 2.0 } else { shape };
+    (shape > INVERSE_SHAPE_CAP).then_some(Verdict::InverseShape {
+        note: INVERSE_SHAPE_NOTE,
+    })
+}
 
 /// The sentence for a call whose argument shape IronCalc 0.9.1 evaluates differently from
 /// Microsoft's documented result; `None` when the shape is safe. Checked before evaluation, on

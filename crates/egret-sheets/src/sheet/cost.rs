@@ -34,6 +34,10 @@ const COUPON_WALK_MAX: u64 = 1_100_000;
 /// The largest `i32` order the Bessel functions take.
 const BESSEL_ORDER_MAX: u64 = i32::MAX as u64;
 
+/// The largest shape the inverse-gamma solver solves for: `GAMMA_INVERSE_MAX_SHAPE` in
+/// third_party/ironcalc_base gamma.rs. A larger shape is #NUM! at once, without a loop.
+const INVERSE_GAMMA_MAX_SHAPE: f64 = 1e6;
+
 /// One argument as the cost reads it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Arg {
@@ -160,7 +164,7 @@ fn weight_of(name: &str) -> Option<(Shape, u64)> {
         "MIRR" => (PerCell(1), 1),
         // RATE(1E6,-1,100): 8.3 µs = 166 ns per counted turn.
         "RATE" => (Fixed(50), 17),
-        // GAMMA.INV(0.5,1E8,1) 4.4 ms and CHISQ.INV(0.5,2E8) 4.5 ms: 60 * sqrt(shape) + 5,000
+        // GAMMA.INV(0.5,1E6,1) 0.5 ms and CHISQ.INV(0.5,2E6) 0.5 ms: 60 * sqrt(shape) + 5,000
         // turns of 10 ns (shape is alpha for GAMMA.INV, df / 2 for the CHISQ.INV family).
         "GAMMA.INV" | "GAMMAINV" => (
             InverseGamma {
@@ -351,12 +355,12 @@ pub fn worst_case_steps(name: &str, args: &[Arg]) -> u64 {
             let shape = match num(args, shape) {
                 Some(v) => {
                     let s = if half { v.trunc() / 2.0 } else { v };
-                    if s <= 0.0 || s.is_nan() || s > 1e8 {
+                    if s <= 0.0 || s.is_nan() || s > INVERSE_GAMMA_MAX_SHAPE {
                         return 0;
                     }
                     s
                 }
-                None => 1e8,
+                None => INVERSE_GAMMA_MAX_SHAPE,
             };
             (60.0 * shape.sqrt() + 5000.0).floor() as u64
         }
