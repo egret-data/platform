@@ -921,6 +921,14 @@ impl<'a, 'b> Machine<'a, 'b> {
                 missing.push(key(&table.name));
             }
         }
+        // A name that exists in the published schema is not missing, whatever failed above.
+        if !missing.is_empty() {
+            if let Ok(have) = self.deps.sql.tables_in(&t, base).await {
+                let have: std::collections::BTreeSet<String> =
+                    have.iter().map(|n| key(&n.to_ascii_lowercase())).collect();
+                missing.retain(|m| !have.contains(m));
+            }
+        }
         missing.sort();
         missing.dedup();
         Ok(Some(missing))

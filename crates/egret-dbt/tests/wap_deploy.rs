@@ -5316,6 +5316,20 @@ fn fake(state: &Arc<Mutex<EngineTables>>) -> Faults {
 }
 
 #[tokio::test]
+async fn a_collision_does_not_report_a_table_that_exists_as_missing() {
+    let c = setup().await;
+    let (_env, _rel, dep) = c.deployment(false).await;
+    let (state, _h) = crash_after_rename_of(&c, dep, "orders").await;
+    state.lock().unwrap().base.insert("orders".into());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    c.due_with(&fake(&state)).await;
+    let d = c.dep(dep).await;
+    assert_eq!(d["status"], "failed", "{d}");
+    let timeline = d["timeline"].to_string();
+    assert!(!timeline.contains("still missing"), "{timeline}");
+}
+
+#[tokio::test]
 async fn restoring_a_published_name_never_replaces_an_existing_view() {
     let c = setup().await;
     let (env, _rel, dep) = c.deployment(false).await;
