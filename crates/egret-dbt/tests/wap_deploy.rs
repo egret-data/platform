@@ -4838,3 +4838,473 @@ async fn a_resumed_old_adoption_moves_published_tables_the_release_manifest_did_
     assert!(t.base.is_empty(), "{t:?}");
     assert!(t.relations("mart__r1").contains("stg_orders"), "{t:?}");
 }
+
+/// A real Trino CLI in the container named by `EGRET_TEST_TRINO_CONTAINER`, with a catalog
+/// `iceberg` (the memory connector is enough for the schema, rename and view statements).
+struct TrinoLive {
+    container: String,
+}
+
+impl TrinoLive {
+    async fn run(&self, sql: &str) -> Result<Vec<serde_json::Map<String, Value>>, String> {
+        let container = self.container.clone();
+        let text = sql.to_string();
+        let out = tokio::task::spawn_blocking(move || {
+            std::process::Command::new("docker")
+                .args([
+                    "exec",
+                    &container,
+                    "trino",
+                    "--output-format",
+                    "JSON",
+                    "--execute",
+                    &text,
+                ])
+                .output()
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Map<String, Value>>(l).ok())
+            .collect())
+    }
+}
+
+#[async_trait::async_trait]
+impl WapSql for TrinoLive {
+    async fn execute(&self, _t: &WapTarget, sql: &str) -> Result<(), String> {
+        self.run(sql).await.map(|_| ())
+    }
+    async fn query(
+        &self,
+        _t: &WapTarget,
+        sql: &str,
+        max_rows: usize,
+    ) -> Result<egret_dbt::Selected, String> {
+        let rows = self.run(sql).await?;
+        let truncated = rows.len() > max_rows;
+        Ok(egret_dbt::Selected {
+            columns: vec![],
+            rows: rows
+                .into_iter()
+                .take(max_rows)
+                .map(|r| r.into_iter().map(|(_, v)| v).collect())
+                .collect(),
+            truncated,
+        })
+    }
+    async fn tables_in(&self, t: &WapTarget, schema: &str) -> Result<Vec<String>, String> {
+        let q = format!(
+            "SELECT table_name FROM \"{}\".information_schema.tables WHERE table_schema = '{schema}'",
+            t.catalog
+        );
+        let rows = self.run(&q).await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                r.values()
+                    .next()
+                    .and_then(Value::as_str)
+                    .map(str::to_lowercase)
+            })
+            .collect())
+    }
+    async fn base_tables_in(&self, t: &WapTarget, schema: &str) -> Result<Vec<String>, String> {
+        let q = format!(
+            "SELECT table_name FROM \"{}\".information_schema.tables \
+             WHERE table_schema = '{schema}' AND table_type = 'BASE TABLE'",
+            t.catalog
+        );
+        let rows = self.run(&q).await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                r.values()
+                    .next()
+                    .and_then(Value::as_str)
+                    .map(str::to_lowercase)
+            })
+            .collect())
+    }
+    async fn drop_wap_schema(&self, t: &WapTarget, schema: &str) -> Result<(), String> {
+        self.execute(
+            t,
+            &format!("DROP SCHEMA IF EXISTS {}.{schema} CASCADE", t.catalog),
+        )
+        .await
+    }
+}
+
+struct LiveGuard;
+
+#[async_trait::async_trait]
+impl CiSchemaGuard for LiveGuard {
+    async fn protect(&self, _: &CiSchemaRequest) -> Result<(), String> {
+        Ok(())
+    }
+    async fn release(&self, _: &CiSchemaRequest) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+struct FailAfterRename<'a> {
+    inner: &'a TrinoLive,
+    crashed: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl WapSql for FailAfterRename<'_> {
+    async fn execute(&self, t: &WapTarget, sql: &str) -> Result<(), String> {
+        if sql.starts_with("ALTER TABLE") {
+            self.inner.execute(t, sql).await?;
+            if !self.crashed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return Err("the worker died after the rename".into());
+            }
+            return Ok(());
+        }
+        self.inner.execute(t, sql).await
+    }
+    async fn query(
+        &self,
+        t: &WapTarget,
+        sql: &str,
+        max_rows: usize,
+    ) -> Result<egret_dbt::Selected, String> {
+        self.inner.query(t, sql, max_rows).await
+    }
+    async fn tables_in(&self, t: &WapTarget, schema: &str) -> Result<Vec<String>, String> {
+        self.inner.tables_in(t, schema).await
+    }
+    async fn base_tables_in(&self, t: &WapTarget, schema: &str) -> Result<Vec<String>, String> {
+        self.inner.base_tables_in(t, schema).await
+    }
+    async fn drop_wap_schema(&self, t: &WapTarget, schema: &str) -> Result<(), String> {
+        self.inner.drop_wap_schema(t, schema).await
+    }
+}
+
+struct LiveBuilder {
+    sql: Arc<TrinoLive>,
+    models: Vec<String>,
+}
+
+#[async_trait::async_trait]
+impl WapBuilder for LiveBuilder {
+    async fn schemas(&self, j: &DeployJob) -> Result<Vec<String>, String> {
+        Ok(vec![j.schema.clone()])
+    }
+    async fn write(&self, j: &DeployJob, before: &dyn BeforeBuild) -> Result<BuildOut, String> {
+        before
+            .run(b"{\"nodes\":{}}", None, Duration::from_secs(60))
+            .await?;
+        let target = WapTarget {
+            workspace: j.workspace,
+            database: j.database,
+            catalog: j.catalog.clone(),
+            run_as: j.run_as.clone(),
+        };
+        let schema = j.release_schema(&j.schema);
+        self.sql
+            .execute(
+                &target,
+                &format!("CREATE SCHEMA IF NOT EXISTS \"iceberg\".\"{schema}\""),
+            )
+            .await?;
+        for name in &self.models {
+            self.sql
+                .execute(
+                    &target,
+                    &format!(
+                        "CREATE TABLE \"iceberg\".\"{schema}\".\"{name}\" (id bigint, note varchar)"
+                    ),
+                )
+                .await?;
+            self.sql
+                .execute(
+                    &target,
+                    &format!("INSERT INTO \"iceberg\".\"{schema}\".\"{name}\" VALUES (7, 'fresh')"),
+                )
+                .await?;
+        }
+        Ok(BuildOut {
+            run_id: None,
+            rebuilt: self.models.len() as i32,
+            reused: 0,
+            models: self
+                .models
+                .iter()
+                .map(|name| WapModel {
+                    schema: j.schema.clone(),
+                    name: name.clone(),
+                })
+                .collect(),
+        })
+    }
+    async fn audit(&self, _: &DeployJob) -> Result<AuditOut, String> {
+        Ok(AuditOut {
+            tests: vec![AuditTest {
+                name: "not_null_fresh_id".into(),
+                status: "pass".into(),
+                model: Some("fresh_orders".into()),
+            }],
+        })
+    }
+}
+
+/// Live (env-gated by EGRET_TEST_TRINO_CONTAINER): a real Trino adoption whose worker dies after
+/// the first rename leaves the marker; the next release through the deployment machine resumes
+/// it, publishes the view and stays readable.
+#[tokio::test]
+#[ignore = "live: needs EGRET_TEST_TRINO_CONTAINER (real Trino + Iceberg)"]
+async fn a_failed_adoption_resumes_on_the_next_release_on_a_real_trino() {
+    let container =
+        std::env::var("EGRET_TEST_TRINO_CONTAINER").expect("EGRET_TEST_TRINO_CONTAINER");
+    let trino = Arc::new(TrinoLive { container });
+    let t = WapTarget {
+        workspace: Uuid::nil(),
+        database: Uuid::nil(),
+        catalog: "iceberg".into(),
+        run_as: "egret".into(),
+    };
+    for schema in [
+        "wap_live_next",
+        "wap_live_next__r1",
+        "wap_live_next__r1_1",
+        "wap_live_next__r2",
+        "wap_live_next__r2_1",
+    ] {
+        let _ = trino
+            .execute(
+                &t,
+                &format!("DROP SCHEMA IF EXISTS iceberg.{schema} CASCADE"),
+            )
+            .await;
+    }
+    trino
+        .execute(&t, "CREATE SCHEMA iceberg.wap_live_next")
+        .await
+        .unwrap();
+    trino
+        .execute(
+            &t,
+            "CREATE TABLE iceberg.wap_live_next.orders (id bigint, note varchar)",
+        )
+        .await
+        .unwrap();
+    trino
+        .execute(
+            &t,
+            "INSERT INTO iceberg.wap_live_next.orders VALUES (1, 'a'), (2, 'b')",
+        )
+        .await
+        .unwrap();
+
+    let fx = Fixture::new().await;
+    fx.set_feature(true).await;
+    let admin = fx.member("ws_admin").await;
+    let eng = engine(&fx, fx.ws.0, "trino", Some("ranger"), 1).await;
+    let body = json!({
+        "name": "Live",
+        "repo_url": "https://git.example.test:1/acme/live.git",
+        "engine_database_id": eng,
+        "dev_catalog": "dbt_dev",
+    });
+    let (s, p) = fx
+        .send_json("POST", "/projects", Some(&admin), true, &body.to_string())
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    let project: Uuid = p["id"].as_str().unwrap().parse().unwrap();
+    let cat: Uuid = sqlx::query_scalar(
+        "INSERT INTO registry.catalogs (name, kind, config) VALUES ('iceberg','iceberg','{}'::jsonb) \
+         ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id",
+    )
+    .fetch_one(&fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO registry.engine_catalog_attachments (engine_id, catalog_id) \
+         SELECT d.engine_id, $2 FROM dbt.projects p JOIN query.databases d \
+           ON d.id = p.engine_database_id WHERE p.id = $1 ON CONFLICT DO NOTHING",
+    )
+    .bind(project)
+    .bind(cat)
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+    let base = format!("/projects/{project}");
+    let (s, e) = fx
+        .send_json(
+            "POST",
+            &format!("{base}/environments"),
+            Some(&admin),
+            true,
+            &json!({"name": "live", "deployment_type": "staging",
+                    "target_catalog": "iceberg", "target_schema": "wap_live_next"})
+            .to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{e}");
+    let env: Uuid = e["id"].as_str().unwrap().parse().unwrap();
+    let (s, b) = fx
+        .send_json(
+            "PUT",
+            &format!("{base}/environments/{env}/wap"),
+            Some(&admin),
+            true,
+            &json!({"enabled": true}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let release_sha = |c: char| c.to_string().repeat(40);
+
+    let (s, r1) = fx
+        .send_json(
+            "POST",
+            &format!("{base}/releases"),
+            Some(&admin),
+            true,
+            &json!({"sha": release_sha('a')}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{r1}");
+    let r1: Uuid = r1["id"].as_str().unwrap().parse().unwrap();
+    let (s, d1) = fx
+        .send_json(
+            "POST",
+            &format!("{base}/environments/{env}/deployments"),
+            Some(&admin),
+            true,
+            &json!({"release_id": r1, "kind": "promote", "confirm_adopt": true}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{d1}");
+    let d1: Uuid = d1["id"].as_str().unwrap().parse().unwrap();
+    let guard = LiveGuard;
+    let builder = LiveBuilder {
+        sql: trino.clone(),
+        models: vec!["fresh_orders".into()],
+    };
+    let crashed = FailAfterRename {
+        inner: &trino,
+        crashed: std::sync::atomic::AtomicBool::new(false),
+    };
+    let deps = DeployDeps {
+        pool: &fx.db.pool,
+        sql: &crashed,
+        guard: &guard,
+        builder: &builder,
+        audit: None,
+        retry: Retry {
+            attempts: 2,
+            wait: Duration::from_millis(50),
+        },
+        beat: Duration::from_secs(5),
+    };
+    drive(&deps, d1).await.unwrap();
+    let (status, error): (String, Option<String>) =
+        sqlx::query_as("SELECT status, error FROM dbt.deployments WHERE id = $1")
+            .bind(d1)
+            .fetch_one(&fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "failed", "{error:?}");
+    assert_eq!(error.as_deref(), Some("adopt_failed"));
+    let marker: Value =
+        sqlx::query_scalar("SELECT wap->'adopting' FROM dbt.environments WHERE id = $1")
+            .bind(env)
+            .fetch_one(&fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        marker,
+        json!({"tables": [{"name": "orders", "schema": "wap_live_next__r1"}]})
+    );
+
+    let (s, r2) = fx
+        .send_json(
+            "POST",
+            &format!("{base}/releases"),
+            Some(&admin),
+            true,
+            &json!({"sha": release_sha('b')}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{r2}");
+    let r2: Uuid = r2["id"].as_str().unwrap().parse().unwrap();
+    let (s, d2) = fx
+        .send_json(
+            "POST",
+            &format!("{base}/environments/{env}/deployments"),
+            Some(&admin),
+            true,
+            &json!({"release_id": r2, "kind": "promote", "confirm_adopt": true}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{d2}");
+    let d2: Uuid = d2["id"].as_str().unwrap().parse().unwrap();
+    let deps = DeployDeps {
+        pool: &fx.db.pool,
+        sql: trino.as_ref(),
+        guard: &guard,
+        builder: &builder,
+        audit: None,
+        retry: Retry {
+            attempts: 2,
+            wait: Duration::from_millis(50),
+        },
+        beat: Duration::from_secs(5),
+    };
+    drive(&deps, d2).await.unwrap();
+    let (status, error): (String, Option<String>) =
+        sqlx::query_as("SELECT status, error FROM dbt.deployments WHERE id = $1")
+            .bind(d2)
+            .fetch_one(&fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "active", "{error:?}");
+    let views: Value =
+        sqlx::query_scalar("SELECT wap->'views' FROM dbt.environments WHERE id = $1")
+            .bind(env)
+            .fetch_one(&fx.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        views["wap_live_next.orders"],
+        json!("wap_live_next__r1"),
+        "{views}"
+    );
+    let rows = trino
+        .query(
+            &t,
+            "SELECT id FROM iceberg.wap_live_next.orders ORDER BY id",
+            10,
+        )
+        .await
+        .unwrap();
+    let ids: Vec<i64> = rows
+        .rows
+        .iter()
+        .filter_map(|r| r.first().and_then(|v| v.as_i64()))
+        .collect();
+    assert_eq!(ids, [1, 2]);
+
+    for schema in [
+        "wap_live_next",
+        "wap_live_next__r1",
+        "wap_live_next__r1_1",
+        "wap_live_next__r2",
+        "wap_live_next__r2_1",
+    ] {
+        let _ = trino
+            .execute(
+                &t,
+                &format!("DROP SCHEMA IF EXISTS iceberg.{schema} CASCADE"),
+            )
+            .await;
+    }
+}
