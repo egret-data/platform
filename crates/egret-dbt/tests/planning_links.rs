@@ -912,3 +912,102 @@ async fn deleting_the_issue_during_the_first_sight_of_its_branch_never_deadlocks
     .unwrap();
     assert_eq!(left, 0, "the branch row is gone");
 }
+
+#[tokio::test]
+async fn changing_repo_url_to_another_repository_removes_old_links_and_branches() {
+    let c = ctx().await;
+    let i_open_desc = c.issue(&c.writer, "by description").await;
+    let i_open_person = c.issue(&c.writer, "by person").await;
+    let i_branch = c.issue(&c.writer, "by branch").await;
+    let i_merged = c.issue(&c.writer, "merged one").await;
+    let i_closed = c.issue(&c.writer, "closed one").await;
+
+    // Not merged: description and person links stay until the repository changes.
+    let n_open = c.open_pr("open-branch", Some("Closes EG-1"), DEFAULT_BRANCH, false);
+    assert_eq!(c.opened("d1", n_open).await.0, StatusCode::OK);
+    c.link(n_open, i_open_person, c.writer.id).await.unwrap();
+    // A branch waiting for its first pull request.
+    c.add_branch("feat-old", i_branch).await;
+    // Closed without merging is also not merged.
+    let n_closed = c.open_pr("closed-branch", Some("Closes EG-5"), DEFAULT_BRANCH, false);
+    assert_eq!(c.opened("d2", n_closed).await.0, StatusCode::OK);
+    c.pr_edit(n_closed, |pr| {
+        pr.state = egret_dbt::githost::PrState::Closed
+    });
+    assert_eq!(
+        c.hook("pull_request", "d3", "closed", n_closed, false)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    // A merged pull request keeps its links.
+    let n_merged = c.open_pr("merged-branch", Some("Closes EG-4"), DEFAULT_BRANCH, false);
+    assert_eq!(c.opened("d4", n_merged).await.0, StatusCode::OK);
+    c.merge_on_host(n_merged);
+    assert_eq!(c.merged_delivery("d5", n_merged).await.0, StatusCode::OK);
+    assert_eq!(c.links().await.len(), 4);
+
+    // Another spelling of the same repository keeps them.
+    for variant in [
+        format!("https://git.example.test/{}/", c.repo),
+        format!("https://GIT.EXAMPLE.TEST/{}.git/", c.repo),
+    ] {
+        let (s, b) =
+            c.fx.send_json(
+                "PATCH",
+                &format!("/projects/{}", c.pid),
+                Some(&c.admin),
+                true,
+                &json!({"repo_url": variant}).to_string(),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{variant}: {b}");
+        assert_eq!(b["repo_url"], variant, "{b}");
+        assert_eq!(c.links().await.len(), 4, "{variant} keeps links");
+        assert_eq!(c.branch_row("feat-old").await, Some(i_branch));
+    }
+
+    // Another repository removes the links of not-merged pull requests and all branches, with
+    // unlink events on both sides.
+    let other = format!(
+        "https://git.example.test/acme/other-{}.git",
+        Uuid::new_v4().simple()
+    );
+    let (s, b) =
+        c.fx.send_json(
+            "PATCH",
+            &format!("/projects/{}", c.pid),
+            Some(&c.admin),
+            true,
+            &json!({"repo_url": other}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(
+        c.links().await,
+        vec![(i_merged, n_merged, "description".into())],
+        "only the merged pull request keeps its link"
+    );
+    assert_eq!(c.branch_row("feat-old").await, None);
+    for issue in [i_open_desc, i_open_person, i_closed] {
+        let events = c.issue_events(issue).await;
+        assert!(
+            events
+                .iter()
+                .any(|(kind, _, _)| kind == "pull_request_unlinked"),
+            "issue {issue} has an unlink event: {events:?}"
+        );
+    }
+    for n in [n_open, n_closed] {
+        let events = c.cr_events(n).await;
+        assert!(
+            events.iter().any(|(kind, _, _)| kind == "issue_unlinked"),
+            "pull request {n} has an unlink event: {events:?}"
+        );
+    }
+    assert!(!c
+        .issue_events(i_merged)
+        .await
+        .iter()
+        .any(|(kind, _, _)| kind == "pull_request_unlinked"));
+}

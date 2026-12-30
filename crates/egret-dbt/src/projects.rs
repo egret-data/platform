@@ -60,6 +60,48 @@ fn same_remote(a: &str, b: &str) -> bool {
     }
 }
 
+/// Where a repository actually is: host (case-insensitive), a non-default port, and the path
+/// without a trailing slash or `.git` suffix. A different spelling of the same repository
+/// compares equal; another repository does not.
+fn repository_identity(raw: &str) -> Option<(String, Option<u16>, String)> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let (host, port, path) = if trimmed.starts_with("https://") || trimmed.starts_with("ssh://") {
+        let ssh = trimmed.starts_with("ssh://");
+        let u = url::Url::parse(trimmed).ok()?;
+        let host = u.host_str()?.trim_matches(['[', ']']).to_ascii_lowercase();
+        let default_port = if ssh { 22 } else { 443 };
+        let port = u.port().filter(|p| *p != default_port);
+        let path = u.path().trim_matches('/').to_string();
+        (host, port, path)
+    } else {
+        let (left, path) = trimmed.split_once(':')?;
+        let host = left
+            .rsplit('@')
+            .next()?
+            .trim_matches(['[', ']'])
+            .to_ascii_lowercase();
+        (host, None, path.trim_matches('/').to_string())
+    };
+    let path = path.trim_end_matches('/');
+    let path = if path.len() >= 4 && path[path.len() - 4..].eq_ignore_ascii_case(".git") {
+        &path[..path.len() - 4]
+    } else {
+        path
+    };
+    let path = path.trim_end_matches('/').to_string();
+    if host.is_empty() || path.is_empty() {
+        return None;
+    }
+    Some((host, port, path))
+}
+
+fn same_repository(a: &str, b: &str) -> bool {
+    match (repository_identity(a), repository_identity(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => false,
+    }
+}
+
 /// The repository host must not be internal address space (operator allow-list applies).
 pub(crate) async fn check_repo_host(st: &DbtState, url: &str) -> DbtResult<()> {
     match git::vet_remote(url, &st.egress_policy, &*st.resolver).await {
@@ -429,7 +471,23 @@ pub async fn update(
         Some(m) if target_changed => m.plan_grant_revocation(&cur).await?,
         _ => Vec::new(),
     };
-    let updated = st.projects.update(ws, id, &next).await?;
+    let repo_to_other =
+        next.repo_url != cur.repo_url && !same_repository(&cur.repo_url, &next.repo_url);
+    let mut tx = st
+        .projects
+        .db()
+        .pool
+        .begin()
+        .await
+        .map_err(|e| DbtApiError::from(Error::Internal(e.into())))?;
+    let updated = st.projects.update(&mut tx, ws, id, &next).await?;
+    if repo_to_other {
+        crate::planning::links::detach_project_repository(&mut tx, ws, id, ctx.principal.user_id.0)
+            .await?;
+    }
+    tx.commit()
+        .await
+        .map_err(|e| DbtApiError::from(Error::Internal(e.into())))?;
     // A live session holds a clone of the OLD repo/branch/subdirectory (and was handed the
     // OLD credential); keeping it would show one thing and push another.
     let session_inputs = [
