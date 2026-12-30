@@ -58,3 +58,35 @@ async fn nul_in_a_description_is_refused() {
     assert_eq!(now["description"], "", "the description is unchanged");
     assert_eq!(now["text_version"], 1);
 }
+
+#[tokio::test]
+async fn issue_titles_allow_joined_emoji_and_persian_and_refuse_control_or_bidi() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+    let emoji = "👩‍💻 ships the fix";
+    let persian = "کار\u{200C}بر را بررسی کن";
+    let flag = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F} flag";
+    for title in [emoji, persian, flag] {
+        let (status, body) = create(&fx, &writer, json!({"title": title})).await;
+        assert_eq!(status, 201, "{title:?}: {body}");
+        assert_eq!(body["title"], title, "{body}");
+    }
+    // The same check applies to a title edit.
+    let (status, body) = patch(&fx, &writer, 1, json!({"title": emoji, "text_version": 1})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["title"], emoji);
+
+    for bad in [
+        "two\nlines",
+        "two\rlines",
+        "nul\0byte",
+        "right\u{202E}to left",
+        "iso\u{2066}late",
+        "iso\u{2069}late",
+        "mark \u{061C} here",
+    ] {
+        let (status, body) = create(&fx, &writer, json!({"title": bad})).await;
+        assert_eq!(status, 400, "{bad:?}: {body}");
+        assert_eq!(body["code"], "invalid_input", "{bad:?}: {body}");
+    }
+}

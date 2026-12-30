@@ -62,6 +62,15 @@ fn is_forbidden(c: char) -> bool {
     c.is_control() || is_hidden_format(c)
 }
 
+/// Bidi controls refused in an issue title (spec section 14): overrides, isolates and the
+/// directional marks; zero-width non-joiner and joiner are not here.
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
 /// Trims one single-line text and checks it: 1 to `max` characters, no control or hidden
 /// format characters. `field` names it in `plan_text_too_long` details.
 pub fn clean_text(s: &str, field: &'static str, max: u32) -> Result<String, PlanError> {
@@ -138,9 +147,29 @@ fn clean_name(s: &str, field: &'static str, max: u32) -> Result<String, PlanErro
     Ok(out)
 }
 
-/// An issue title: trimmed, 1 to 200 characters.
+/// An issue title: trimmed, 1 to 200 characters. Only control and bidi control characters are
+/// refused (spec section 14); joined emoji and Persian text pass.
 pub fn clean_title(s: &str) -> Result<String, PlanError> {
-    clean_text(s, "title", TITLE_MAX)
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Err(PlanError::Invalid("title must not be empty".into()));
+    }
+    let count = trimmed.chars().count() as u32;
+    if count > TITLE_MAX {
+        return Err(PlanError::TextTooLong {
+            field: "title",
+            max: TITLE_MAX,
+        });
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || is_bidi_control(c))
+    {
+        return Err(PlanError::Invalid(
+            "title must not contain control characters or bidi override characters".into(),
+        ));
+    }
+    Ok(trimmed.to_string())
 }
 
 /// A label or milestone text used in the `label:` and `milestone:` search terms: a comma or a
