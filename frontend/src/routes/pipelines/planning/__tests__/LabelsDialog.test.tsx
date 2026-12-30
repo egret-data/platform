@@ -169,4 +169,35 @@ describe("Labels dialog", () => {
     );
     await waitFor(() => expect(within(dialog).queryByText("airflow")).not.toBeInTheDocument());
   });
+
+  it("a refused delete shows the error, stays open and disables Delete while pending, and closes on success", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    const dialog = await screen.findByRole("dialog", { name: "Labels" });
+    await within(dialog).findByText("airflow");
+    await user.click(within(dialog).getByRole("button", { name: "Delete airflow" }));
+    const confirm = await screen.findByRole("alertdialog");
+    let fail: (error: unknown) => void = () => undefined;
+    h.reply = (method, path, body) => {
+      const p = new URL(path, "http://x").pathname;
+      if (method === "DELETE" && p === "/ws/acme/dbt/plan/labels/label-airflow") {
+        return new Promise((_resolve, reject) => {
+          fail = reject;
+        });
+      }
+      return defaults(method, path, body);
+    };
+    const action = within(confirm).getByRole("button", { name: "Delete" });
+    await user.click(action);
+    expect(action).toBeDisabled();
+    fail(new ApiError(409, "This label is used by a saved filter.", "plan_label_in_use", { error: "This label is used by a saved filter.", code: "plan_label_in_use" }));
+    expect(await within(confirm).findByRole("alert")).toHaveTextContent("This label is used by a saved filter.");
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    expect(within(confirm).getByRole("button", { name: "Delete" })).not.toBeDisabled();
+    h.reply = (method, path, body) => defaults(method, path, body);
+    await user.click(within(confirm).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(within(dialog).queryByText("airflow")).not.toBeInTheDocument());
+  });
+
 });

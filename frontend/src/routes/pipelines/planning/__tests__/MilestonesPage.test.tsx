@@ -298,6 +298,37 @@ describe("Milestones", () => {
     expect(screen.getByRole("dialog", { name: "New milestone" })).toBeInTheDocument();
   });
 
+  it("a refused delete shows the error, stays open and disables Delete while pending, and closes on success", async () => {
+    const user = userEvent.setup();
+    milestones = [milestone({ id: "m-2027-01", title: "Ship v2", open_issues: 1, closed_issues: 0 })];
+    renderPage();
+    await screen.findByRole("link", { name: "Ship v2" });
+    await user.click(screen.getByRole("button", { name: "More actions for Ship v2" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    const confirm = await screen.findByRole("alertdialog");
+    let fail: (error: unknown) => void = () => undefined;
+    h.reply = (method, path, body) => {
+      const p = new URL(path, "http://x").pathname;
+      if (method === "DELETE" && p === "/ws/acme/dbt/plan/milestones/m-2027-01") {
+        return new Promise((_resolve, reject) => {
+          fail = reject;
+        });
+      }
+      return defaults(method, path, body);
+    };
+    const action = within(confirm).getByRole("button", { name: "Delete" });
+    await user.click(action);
+    expect(action).toBeDisabled();
+    fail(new ApiError(409, "This milestone is used by a saved filter.", "plan_milestone_in_use", { error: "This milestone is used by a saved filter.", code: "plan_milestone_in_use" }));
+    expect(await within(confirm).findByRole("alert")).toHaveTextContent("This milestone is used by a saved filter.");
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    expect(within(confirm).getByRole("button", { name: "Delete" })).not.toBeDisabled();
+    h.reply = (method, path, body) => defaults(method, path, body);
+    await user.click(within(confirm).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Ship v2" })).not.toBeInTheDocument());
+  });
+
   it("read only, no permission, 501 and 503 as on the list", async () => {
     const user = userEvent.setup();
     h.perms = new Set(["dbt:read", "dbt:plan:read"]);

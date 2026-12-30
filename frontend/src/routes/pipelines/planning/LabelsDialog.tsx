@@ -74,6 +74,7 @@ export function LabelsDialog({ ws, onOpenChange }: { ws: string; onOpenChange: (
   const [rowError, setRowError] = useState<{ id: string; text: string } | null>(null);
   const [deleting, setDeleting] = useState<DbtPlanningLabel | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const composing = useRef(false);
   const labels = labelsQ.data?.items ?? [];
@@ -119,13 +120,16 @@ export function LabelsDialog({ ws, onOpenChange }: { ws: string; onOpenChange: (
   };
 
   const confirmDelete = async () => {
-    if (!deleting) return;
+    if (!deleting || deleteBusy) return;
     setDeleteError(null);
+    setDeleteBusy(true);
     try {
       await remove.mutateAsync({ workspace: ws, label: deleting.id });
       setDeleting(null);
     } catch (e) {
       setDeleteError(planErrorMessage(e, "Could not delete the label. Try again."));
+    } finally {
+      setDeleteBusy(false);
     }
   };
 
@@ -316,7 +320,11 @@ export function LabelsDialog({ ws, onOpenChange }: { ws: string; onOpenChange: (
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-              onClick={() => void confirmDelete()}
+              disabled={deleteBusy}
+              onClick={(event) => {
+                event.preventDefault();
+                void confirmDelete();
+              }}
             >
               Delete
             </AlertDialogAction>

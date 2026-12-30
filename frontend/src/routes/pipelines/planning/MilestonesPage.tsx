@@ -110,6 +110,7 @@ export default function MilestonesPage() {
   const [dialog, setDialog] = useState<{ milestone?: DbtPlanningMilestone } | null>(null);
   const [deleting, setDeleting] = useState<DbtPlanningMilestone | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   if (!canRead) return <Forbidden reason={PLAN_READ_REASON} />;
@@ -158,13 +159,16 @@ export default function MilestonesPage() {
   };
 
   const confirmDelete = async () => {
-    if (!deleting) return;
+    if (!deleting || deleteBusy) return;
     setDeleteError(null);
+    setDeleteBusy(true);
     try {
       await remove.mutateAsync({ workspace: ws, milestone: deleting.id });
       setDeleting(null);
     } catch (e) {
       setDeleteError(planErrorMessage(e, "Could not delete the milestone. Try again."));
+    } finally {
+      setDeleteBusy(false);
     }
   };
 
@@ -327,7 +331,11 @@ export default function MilestonesPage() {
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-              onClick={() => void confirmDelete()}
+              disabled={deleteBusy}
+              onClick={(event) => {
+                event.preventDefault();
+                void confirmDelete();
+              }}
             >
               Delete
             </AlertDialogAction>
