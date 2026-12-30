@@ -185,8 +185,8 @@ function eventSentence(entry: DbtPlanningTimelineEntry, ws: string): ReactNode {
           </>
         );
       }
-      if (!entry.actor && (data?.reason ?? null) === "completed") {
-        return <>Closed as completed by a pull request</>;
+      if (data?.by_pull_request) {
+        return entry.actor ? <>closed this as completed by a pull request</> : <>Closed as completed by a pull request</>;
       }
       return <>{reason ? `closed this as ${reason}` : "closed this"}</>;
     }
@@ -459,7 +459,7 @@ function TimelineEvent({ entry, ws }: { entry: DbtPlanningTimelineEntry; ws: str
       </span>
       <div className="min-w-0 flex-1 break-words">
         <span className="inline-flex flex-wrap items-center gap-1.5">
-          {entry.actor === null && event === "closed" && entry.pull_request === null && (entry.data?.reason ?? null) === "completed" ? null : (
+          {entry.actor === null && event === "closed" && entry.pull_request === null && entry.data?.by_pull_request === true ? null : (
             <>
               <strong className="font-semibold text-foreground">{actor}</strong>{" "}
             </>
