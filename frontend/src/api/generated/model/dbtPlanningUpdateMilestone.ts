@@ -10,7 +10,11 @@
  * Fields that are absent stay unchanged; an explicit `null` on `due_date` clears it.
  */
 export interface DbtPlanningUpdateMilestone {
-  /** @nullable */
+  /**
+     * 1 to 100 characters after trimming; no control or bidirectional override characters;
+     * `,` and `"` are refused (they would break the search terms).
+     * @nullable
+     */
   title?: string | null;
   /** @nullable */
   description?: string | null;

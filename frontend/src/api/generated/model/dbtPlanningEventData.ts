@@ -17,7 +17,9 @@ import type { DbtPlanningPerson } from './dbtPlanningPerson';
  * when the event does not name it. A deleted label or milestone is `null`, so the screen can
  * say "a deleted label"; `from` and `to` are the values the event changed (a title, a status,
  * a version number, a key such as `EG-1`). Pull request fields live on the entry's
- * `pull_request`, not here.
+ * `pull_request`, not here, except `by_pull_request`: it is always written and is true only
+ * on a `closed` event that a merge caused. Without `dbt:cr:read` `pull_request` is `null`,
+ * and `by_pull_request` still tells a close by a merge from one by hand.
  */
 export interface DbtPlanningEventData {
   /** @nullable */
@@ -31,4 +33,9 @@ export interface DbtPlanningEventData {
   issue: null | DbtPlanningIssueRef;
   reason: null | DbtPlanningCloseReason;
   branch: null | DbtPlanningEventBranch;
+  /**
+     * `true` only on a `closed` event that a merge caused; always written, also for a reader
+     * without `dbt:cr:read` (whose `pull_request` is `null`).
+     */
+  by_pull_request: boolean;
 }

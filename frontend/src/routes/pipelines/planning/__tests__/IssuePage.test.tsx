@@ -893,33 +893,38 @@ describe("Issue timeline", () => {
   it("says deleted people, labels and milestones in plain words; an unknown event does not break; a merge-close without cr:read says so", async () => {
     const base = timelineEntry({ id: "x", kind: "event", body_md: null });
     replyTimeline([
-      { ...base, id: "1", event: "unlabeled", data: { from: null, to: null, label: null, person: null, milestone_from: null, milestone_to: null, issue: null, reason: null, branch: null } },
-      { ...base, id: "2", event: "assigned", data: { from: null, to: null, label: null, person: null, milestone_from: null, milestone_to: null, issue: null, reason: null, branch: null } },
-      { ...base, id: "3", event: "milestone_changed", data: { from: null, to: null, label: null, person: null, milestone_from: null, milestone_to: null, issue: null, reason: null, branch: null } },
+      { ...base, id: "1", event: "unlabeled", data: { from: null, to: null, label: null, person: null, milestone_from: null, milestone_to: null, issue: null, reason: null, branch: null, by_pull_request: false } },
+      { ...base, id: "2", event: "assigned", data: { from: null, to: null, label: null, person: null, milestone_from: null, milestone_to: null, issue: null, reason: null, branch: null, by_pull_request: false } },
+      { ...base, id: "3", event: "milestone_changed", data: { from: null, to: null, label: null, person: null, milestone_from: null, milestone_to: null, issue: null, reason: null, branch: null, by_pull_request: false } },
       { ...base, id: "4", event: "future_event" as never, data: null },
-      { ...base, id: "5", event: "closed", actor: null, pull_request: null, data: { from: null, to: null, label: null, person: null, milestone_from: null, milestone_to: null, issue: null, reason: "completed", branch: null } },
-      { ...base, id: "6", event: "closed", pull_request: null, data: { from: null, to: null, label: null, person: null, milestone_from: null, milestone_to: null, issue: null, reason: "completed", branch: null } },
+      { ...base, id: "5", event: "closed", actor: null, pull_request: null, data: { from: null, to: null, label: null, person: null, milestone_from: null, milestone_to: null, issue: null, reason: "completed", branch: null, by_pull_request: true } },
+      { ...base, id: "6", event: "closed", pull_request: null, data: { from: null, to: null, label: null, person: null, milestone_from: null, milestone_to: null, issue: null, reason: "completed", branch: null, by_pull_request: false } },
+      { ...base, id: "7", event: "closed", pull_request: null, data: { from: null, to: null, label: null, person: null, milestone_from: null, milestone_to: null, issue: null, reason: "completed", branch: null, by_pull_request: true } },
+      { ...base, id: "8", event: "closed", actor: null, pull_request: null, data: { from: null, to: null, label: null, person: null, milestone_from: null, milestone_to: null, issue: null, reason: "completed", branch: null, by_pull_request: false } },
     ]);
     h.perms = new Set(["dbt:read", "dbt:plan:read", "dbt:plan:write"]);
     renderPage();
     await screen.findByRole("heading", { level: 1 });
     const section = activity();
-    await waitFor(() => expect(section.querySelectorAll('[data-name^="event "]')).toHaveLength(6));
+    await waitFor(() => expect(section.querySelectorAll('[data-name^="event "]')).toHaveLength(8));
     const text = section.textContent ?? "";
     expect(text).toContain("minh removed a deleted label");
     expect(text).toContain("minh assigned a deleted user");
     expect(text).toContain("deleted milestone");
     expect(text).toContain("minh updated this issue");
     expect(text).toContain("Closed as completed by a pull request");
+    expect(text).toContain("minh closed this as completed by a pull request");
     expect(text).toContain("minh closed this as completed");
+    expect(text).toContain("Deleted user closed this as completed");
+    expect(text.match(/Closed as completed by a pull request/g)).toHaveLength(1);
   });
 
   it("does not join two events of the same person and minute", async () => {
     const base = timelineEntry({ id: "x", kind: "event", body_md: null });
     const at = "2026-12-29T01:00:00Z";
     replyTimeline([
-      { ...base, id: "1", event: "labeled", created_at: at, data: { from: null, to: null, label: LABELS[0]!, person: null, milestone_from: null, milestone_to: null, issue: null, reason: null, branch: null } },
-      { ...base, id: "2", event: "unlabeled", created_at: at, data: { from: null, to: null, label: LABELS[1]!, person: null, milestone_from: null, milestone_to: null, issue: null, reason: null, branch: null } },
+      { ...base, id: "1", event: "labeled", created_at: at, data: { from: null, to: null, label: LABELS[0]!, person: null, milestone_from: null, milestone_to: null, issue: null, reason: null, branch: null, by_pull_request: false } },
+      { ...base, id: "2", event: "unlabeled", created_at: at, data: { from: null, to: null, label: LABELS[1]!, person: null, milestone_from: null, milestone_to: null, issue: null, reason: null, branch: null, by_pull_request: false } },
     ]);
     renderPage();
     await screen.findByRole("heading", { level: 1 });

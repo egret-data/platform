@@ -109679,7 +109679,8 @@
         ],
         "properties": {
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "1 to 50 characters after trimming; no control or bidirectional override characters;\n`,` and `\"` are refused (they would break the search terms)."
           },
           "color": {
             "oneOf": [
@@ -109701,7 +109702,8 @@
         ],
         "properties": {
           "title": {
-            "type": "string"
+            "type": "string",
+            "description": "1 to 100 characters after trimming; no control or bidirectional override characters;\n`,` and `\"` are refused (they would break the search terms)."
           },
           "description": {
             "type": [
@@ -109748,7 +109750,7 @@
       },
       "DbtPlanningEventData": {
         "type": "object",
-        "description": "The data of an issue timeline event. Every field is written on every event and is `null`\nwhen the event does not name it. A deleted label or milestone is `null`, so the screen can\nsay \"a deleted label\"; `from` and `to` are the values the event changed (a title, a status,\na version number, a key such as `EG-1`). Pull request fields live on the entry's\n`pull_request`, not here.",
+        "description": "The data of an issue timeline event. Every field is written on every event and is `null`\nwhen the event does not name it. A deleted label or milestone is `null`, so the screen can\nsay \"a deleted label\"; `from` and `to` are the values the event changed (a title, a status,\na version number, a key such as `EG-1`). Pull request fields live on the entry's\n`pull_request`, not here, except `by_pull_request`: it is always written and is true only\non a `closed` event that a merge caused. Without `dbt:cr:read` `pull_request` is `null`,\nand `by_pull_request` still tells a close by a merge from one by hand.",
         "required": [
           "from",
           "to",
@@ -109758,7 +109760,8 @@
           "milestone_to",
           "issue",
           "reason",
-          "branch"
+          "branch",
+          "by_pull_request"
         ],
         "properties": {
           "from": {
@@ -109842,6 +109845,10 @@
                 "$ref": "#/components/schemas/DbtPlanningEventBranch"
               }
             ]
+          },
+          "by_pull_request": {
+            "type": "boolean",
+            "description": "`true` only on a `closed` event that a merge caused; always written, also for a reader\nwithout `dbt:cr:read` (whose `pull_request` is `null`)."
           }
         }
       },
@@ -110183,7 +110190,8 @@
             "format": "uuid"
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "Trimmed, 1 to 50 characters, no control or bidirectional override characters. A label\nname refuses `,` and `\"` because they would break the search terms (`label:\"a,b\"`)."
           },
           "color": {
             "$ref": "#/components/schemas/DbtPlanningLabelColor"
@@ -110286,7 +110294,8 @@
             "format": "uuid"
           },
           "title": {
-            "type": "string"
+            "type": "string",
+            "description": "Trimmed, 1 to 100 characters, no control or bidirectional override characters. A\nmilestone title refuses `,` and `\"` because they would break the search terms."
           },
           "due_date": {
             "type": [
@@ -110756,7 +110765,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "1 to 50 characters after trimming; no control or bidirectional override characters;\n`,` and `\"` are refused (they would break the search terms)."
           },
           "color": {
             "oneOf": [
@@ -110779,7 +110789,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "1 to 100 characters after trimming; no control or bidirectional override characters;\n`,` and `\"` are refused (they would break the search terms)."
           },
           "description": {
             "type": [

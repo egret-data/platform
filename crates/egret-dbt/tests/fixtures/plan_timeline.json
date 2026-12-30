@@ -21,7 +21,8 @@
       "milestone_to": null,
       "issue": null,
       "reason": null,
-      "branch": null
+      "branch": null,
+      "by_pull_request": false
     },
     "pull_request": null,
     "body_md": null,
@@ -54,7 +55,8 @@
       "milestone_to": null,
       "issue": null,
       "reason": null,
-      "branch": null
+      "branch": null,
+      "by_pull_request": false
     },
     "pull_request": null,
     "body_md": null,
@@ -87,7 +89,8 @@
       "milestone_to": null,
       "issue": null,
       "reason": null,
-      "branch": null
+      "branch": null,
+      "by_pull_request": false
     },
     "pull_request": null,
     "body_md": null,
@@ -120,7 +123,8 @@
       "milestone_to": null,
       "issue": null,
       "reason": null,
-      "branch": null
+      "branch": null,
+      "by_pull_request": false
     },
     "pull_request": null,
     "body_md": null,
@@ -149,7 +153,8 @@
       "milestone_to": null,
       "issue": null,
       "reason": null,
-      "branch": null
+      "branch": null,
+      "by_pull_request": false
     },
     "pull_request": null,
     "body_md": null,
@@ -186,7 +191,8 @@
       },
       "issue": null,
       "reason": null,
-      "branch": null
+      "branch": null,
+      "by_pull_request": false
     },
     "pull_request": null,
     "body_md": null,
@@ -215,7 +221,8 @@
       "milestone_to": null,
       "issue": null,
       "reason": null,
-      "branch": null
+      "branch": null,
+      "by_pull_request": false
     },
     "pull_request": null,
     "body_md": null,
@@ -244,7 +251,8 @@
       "milestone_to": null,
       "issue": null,
       "reason": null,
-      "branch": null
+      "branch": null,
+      "by_pull_request": false
     },
     "pull_request": null,
     "body_md": null,
@@ -273,7 +281,8 @@
       "milestone_to": null,
       "issue": null,
       "reason": null,
-      "branch": null
+      "branch": null,
+      "by_pull_request": false
     },
     "pull_request": null,
     "body_md": null,
@@ -302,7 +311,8 @@
       "milestone_to": null,
       "issue": null,
       "reason": null,
-      "branch": null
+      "branch": null,
+      "by_pull_request": false
     },
     "pull_request": null,
     "body_md": null,
@@ -338,7 +348,8 @@
         "status": "todo"
       },
       "reason": null,
-      "branch": null
+      "branch": null,
+      "by_pull_request": false
     },
     "pull_request": null,
     "body_md": null,
@@ -374,7 +385,8 @@
         "status": "done"
       },
       "reason": null,
-      "branch": null
+      "branch": null,
+      "by_pull_request": false
     },
     "pull_request": null,
     "body_md": null,
@@ -403,7 +415,8 @@
       "milestone_to": null,
       "issue": null,
       "reason": "completed",
-      "branch": null
+      "branch": null,
+      "by_pull_request": true
     },
     "pull_request": {
       "project": {
@@ -444,7 +457,8 @@
       "milestone_to": null,
       "issue": null,
       "reason": null,
-      "branch": null
+      "branch": null,
+      "by_pull_request": false
     },
     "pull_request": null,
     "body_md": null,
@@ -473,7 +487,8 @@
       "milestone_to": null,
       "issue": null,
       "reason": null,
-      "branch": null
+      "branch": null,
+      "by_pull_request": false
     },
     "pull_request": {
       "project": {
@@ -514,7 +529,8 @@
       "milestone_to": null,
       "issue": null,
       "reason": null,
-      "branch": null
+      "branch": null,
+      "by_pull_request": false
     },
     "pull_request": {
       "project": {
@@ -561,7 +577,8 @@
           "name": "shop"
         },
         "name": "9-change-fct-revenue"
-      }
+      },
+      "by_pull_request": false
     },
     "pull_request": null,
     "body_md": null,

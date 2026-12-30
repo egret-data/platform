@@ -8,7 +8,11 @@
 import type { DbtPlanningLabelColor } from './dbtPlanningLabelColor';
 
 export interface DbtPlanningUpdateLabel {
-  /** @nullable */
+  /**
+     * 1 to 50 characters after trimming; no control or bidirectional override characters;
+     * `,` and `"` are refused (they would break the search terms).
+     * @nullable
+     */
   name?: string | null;
   color?: null | DbtPlanningLabelColor;
 }
