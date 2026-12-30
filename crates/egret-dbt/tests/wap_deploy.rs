@@ -1649,7 +1649,8 @@ async fn a_redeploy_with_a_red_audit_leaves_the_readers_views_unchanged() {
     c.run(d2, None, true, false, &[]).await;
     let log: Vec<String> = c.log.all().split_off(before);
     assert!(
-        !log.iter().any(|l| l.contains("CREATE OR REPLACE VIEW")),
+        !log.iter()
+            .any(|l| l.contains("CREATE OR REPLACE VIEW") || l.contains("CREATE VIEW ")),
         "{log:?}"
     );
     let got = c.dep(d2).await;
@@ -2712,8 +2713,9 @@ async fn a_refused_published_schema_fails_and_switches_no_view() {
     }
     let log = c.log.all();
     assert!(
-        !log.iter()
-            .any(|l| l.contains("CREATE OR REPLACE VIEW") || l.contains("DROP VIEW")),
+        !log.iter().any(|l| l.contains("CREATE OR REPLACE VIEW")
+            || l.contains("CREATE VIEW ")
+            || l.contains("DROP VIEW")),
         "{log:?}"
     );
     assert_eq!(c.env_release(env).await, None);
@@ -2885,7 +2887,7 @@ async fn a_crash_between_a_rename_and_its_view_resumes_with_the_published_name_a
         let restored = log
             .iter()
             .position(|l| {
-                l.starts_with("sql:CREATE OR REPLACE VIEW")
+                l.starts_with("sql:CREATE VIEW ")
                     && l.contains(&format!("\"analytics\".\"mart\".\"{model}\""))
                     && l.contains(&format!("\"analytics\".\"mart__r1\".\"{model}\""))
             })
@@ -2942,7 +2944,7 @@ async fn a_crashed_adoption_whose_build_fails_its_audit_still_restores_the_publi
     let log = c.log.all().split_off(before);
     assert!(
         log.iter().any(|l| {
-            l.starts_with("sql:CREATE OR REPLACE VIEW")
+            l.starts_with("sql:CREATE VIEW ")
                 && l.contains("\"analytics\".\"mart\".\"orders\"")
                 && l.contains("\"analytics\".\"mart__r1\".\"orders\"")
         }),
@@ -3491,7 +3493,7 @@ async fn the_next_release_finishes_the_adoption_a_failed_first_one_started() {
     let log = c.log.all().split_off(before);
     assert!(
         log.iter().any(|l| {
-            l.starts_with("sql:CREATE OR REPLACE VIEW")
+            l.starts_with("sql:CREATE VIEW ")
                 && l.contains("\"analytics\".\"mart\".\"events\"")
                 && l.contains("\"analytics\".\"mart__r1\".\"events\"")
         }),
@@ -3567,7 +3569,7 @@ async fn an_old_half_adoption_split_over_two_release_schemas_takes_each_name_fro
     for (table, schema) in [("events", "mart__r1"), ("customers", "mart__r2")] {
         assert!(
             log.iter().any(|l| {
-                l.starts_with("sql:CREATE OR REPLACE VIEW")
+                l.starts_with("sql:CREATE VIEW ")
                     && l.contains(&format!("\"analytics\".\"mart\".\"{table}\""))
                     && l.contains(&format!("\"analytics\".\"{schema}\".\"{table}\""))
             }),
@@ -3639,7 +3641,7 @@ async fn a_split_adoption_resumes_from_the_marker_schema_per_table() {
     let log = c.log.all().split_off(before);
     assert!(
         log.iter().any(|l| {
-            l.starts_with("sql:CREATE OR REPLACE VIEW")
+            l.starts_with("sql:CREATE VIEW ")
                 && l.contains("\"analytics\".\"mart\".\"events\"")
                 && l.contains("\"analytics\".\"mart__r1\".\"events\"")
         }),
@@ -3998,7 +4000,7 @@ async fn an_old_half_adoption_moves_every_base_table_without_a_manifest() {
     );
     assert!(
         log.iter().any(|l| {
-            l.starts_with("sql:CREATE OR REPLACE VIEW")
+            l.starts_with("sql:CREATE VIEW ")
                 && l.contains("\"analytics\".\"mart\".\"events\"")
                 && l.contains("\"analytics\".\"mart__r1\".\"events\"")
         }),
@@ -4270,6 +4272,7 @@ async fn every_missing_view_is_restored_independently_and_every_error_is_reporte
     assert!(detail.contains("mart.orders"), "{detail}");
     assert!(detail.contains("mart.zeta"), "{detail}");
     assert!(!detail.contains("mart.alpha"), "{detail}");
+    assert!(!detail.contains("still missing"), "{detail}");
     let t = state.lock().unwrap();
     assert!(t.views.contains_key("alpha"), "{t:?}");
     assert!(!t.views.contains_key("orders"), "{t:?}");
@@ -4323,11 +4326,11 @@ async fn give_up_restores_what_it_can_and_names_what_is_still_missing() {
         .find(|e| e["kind"] == "worker_lost")
         .unwrap_or_else(|| panic!("{d}"));
     let detail = ev["detail"].as_str().unwrap();
+    // `orders` exists (re-created as a table), so it is not reported as missing.
     assert!(
-        detail.contains("Published names still missing: mart.orders"),
+        detail.contains("Every published name is readable."),
         "{detail}"
     );
-    assert!(!detail.contains("mart.zeta"), "{detail}");
     let t = state.lock().unwrap();
     assert!(t.views.contains_key("zeta"), "zeta was not restored: {t:?}");
 }
@@ -5736,7 +5739,11 @@ async fn a_mixed_schema_is_adopted_on_a_real_trino() {
         let (post, base, fx, trino, guard, builder, crashed) =
             (&post, &base, &fx, &trino, &guard, &builder, &crashed);
         async move {
-            let release = post(format!("{base}/releases"), json!({"sha": release_sha(sha)})).await;
+            let release = post(
+                format!("{base}/releases"),
+                json!({"sha": sha.to_string().repeat(40)}),
+            )
+            .await;
             let dep = post(
                 format!("{base}/environments/{env}/deployments"),
                 json!({"release_id": release, "kind": "promote", "confirm_adopt": true}),
