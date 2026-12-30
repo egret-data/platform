@@ -175,4 +175,11 @@ describe("planning codes", () => {
       "engine_database_id: dbt supports Trino and StarRocks, not postgres",
     );
   });
+  it("invalid_cursor keeps the old text on the existing pages", () => {
+    expect(dbtErrorMessage(new ApiError(400, "invalid cursor", "invalid_cursor"), "f")).toBe("invalid cursor");
+  });
+  it("plan_not_author names comments and issues, and plan_limit_reached names comments", () => {
+    expect(dbtErrorMessage(new ApiError(403, "", "plan_not_author"), "f")).toMatch(/comment or issue/);
+    expect(dbtErrorMessage(new ApiError(409, "", "plan_limit_reached"), "f")).toMatch(/comments/);
+  });
 });

@@ -113,12 +113,15 @@ impl PlanError {
                 "a milestone with this title already exists in this workspace".into()
             }
             Self::BranchExists => "a branch with this name already exists for this issue".into(),
-            Self::LimitReached => "a limit of the planning data was reached".into(),
+            Self::LimitReached => {
+                "a limit of issues, comments, labels, milestones or links was reached".into()
+            }
             Self::LinkFromDescription => {
                 "this link comes from the pull request's description; edit the description to remove it".into()
             }
             Self::NotAuthor => {
-                "only the author of this comment, or someone with dbt:manage, can do that".into()
+                "only the author of this comment or issue, or someone with dbt:manage, can do that"
+                    .into()
             }
             Self::ParentNotFound => "the parent issue was not found".into(),
             Self::LabelNotFound => "the label was not found".into(),

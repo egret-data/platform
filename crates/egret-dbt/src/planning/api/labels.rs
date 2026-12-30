@@ -62,11 +62,11 @@ pub(crate) async fn list_labels(
     request_body = DbtPlanningCreateLabel,
     responses(
         (status = 201, description = "Created", body = DbtPlanningLabel),
-        (status = 400, description = "Invalid body (`invalid_input`)", body = ErrorBody),
+        (status = 400, description = "Invalid body (`invalid_input`), including an unknown colour", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:plan:write, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 409, description = "`plan_label_exists` or `plan_limit_reached`", body = ErrorBody),
-        (status = 422, description = "`plan_text_too_long` (`details.field`, `details.max`) or `invalid_input` (colour)", body = ErrorBody),
+        (status = 422, description = "`plan_text_too_long` (`details.field`, `details.max`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
