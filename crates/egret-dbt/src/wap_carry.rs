@@ -275,17 +275,57 @@ mod tests {
         }
         async fn tables_in(
             &self,
-            _: &crate::wap_adopt::WapTarget,
-            _: &str,
+            t: &crate::wap_adopt::WapTarget,
+            schema: &str,
         ) -> Result<Vec<String>, String> {
-            Ok(Vec::new())
+            self.list_tables(t, schema, false).await
+        }
+        async fn base_tables_in(
+            &self,
+            t: &crate::wap_adopt::WapTarget,
+            schema: &str,
+        ) -> Result<Vec<String>, String> {
+            self.list_tables(t, schema, true).await
         }
         async fn drop_wap_schema(
             &self,
-            _: &crate::wap_adopt::WapTarget,
-            _: &str,
+            t: &crate::wap_adopt::WapTarget,
+            schema: &str,
         ) -> Result<(), String> {
-            Ok(())
+            let catalog = crate::wap_adopt::ident(&t.catalog).map_err(|e| e.to_string())?;
+            let schema = crate::wap_adopt::ident(schema).map_err(|e| e.to_string())?;
+            self.execute(
+                t,
+                &format!("DROP SCHEMA IF EXISTS {catalog}.{schema} CASCADE"),
+            )
+            .await
+        }
+    }
+
+    impl Cli {
+        async fn list_tables(
+            &self,
+            t: &crate::wap_adopt::WapTarget,
+            schema: &str,
+            base_only: bool,
+        ) -> Result<Vec<String>, String> {
+            let catalog = crate::wap_adopt::ident(&t.catalog).map_err(|e| e.to_string())?;
+            let schema = crate::wap_adopt::ident(schema).map_err(|e| e.to_string())?;
+            let filter = if base_only {
+                " AND table_type = 'BASE TABLE'"
+            } else {
+                ""
+            };
+            let sql = format!(
+                "SELECT table_name FROM {catalog}.information_schema.tables \
+                 WHERE table_schema = '{schema}'{filter}"
+            );
+            let got = self.query(t, &sql, 10_000).await?;
+            Ok(got
+                .rows
+                .iter()
+                .filter_map(|r| r.first().and_then(Value::as_str).map(str::to_lowercase))
+                .collect())
         }
     }
 
@@ -315,5 +355,149 @@ mod tests {
             .await;
             assert_eq!(copied, Ok(true), "{table}");
         }
+    }
+
+    struct AlwaysOwned;
+
+    #[async_trait::async_trait]
+    impl crate::wap_adopt::AdoptOwner for AlwaysOwned {
+        async fn held(&self) -> Result<bool, sqlx::Error> {
+            Ok(true)
+        }
+    }
+
+    struct CrashAfterRename<'a> {
+        cli: &'a Cli,
+        crashed: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::wap_adopt::WapSql for CrashAfterRename<'_> {
+        async fn execute(&self, t: &crate::wap_adopt::WapTarget, sql: &str) -> Result<(), String> {
+            if sql.starts_with("ALTER TABLE") {
+                self.cli.execute(t, sql).await?;
+                if !self.crashed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    return Err("the worker died after the rename".into());
+                }
+                return Ok(());
+            }
+            self.cli.execute(t, sql).await
+        }
+        async fn tables_in(
+            &self,
+            t: &crate::wap_adopt::WapTarget,
+            schema: &str,
+        ) -> Result<Vec<String>, String> {
+            self.cli.tables_in(t, schema).await
+        }
+        async fn base_tables_in(
+            &self,
+            t: &crate::wap_adopt::WapTarget,
+            schema: &str,
+        ) -> Result<Vec<String>, String> {
+            self.cli.base_tables_in(t, schema).await
+        }
+        async fn drop_wap_schema(
+            &self,
+            t: &crate::wap_adopt::WapTarget,
+            schema: &str,
+        ) -> Result<(), String> {
+            self.cli.drop_wap_schema(t, schema).await
+        }
+    }
+
+    /// A published schema with one table (holding history) and one view model: the adoption dies
+    /// right after the first RENAME, the resume restores the view, and the next release carries
+    /// the rows while every reader's select still works.
+    #[tokio::test]
+    #[ignore = "live: needs EGRET_TEST_TRINO_CONTAINER (real Trino + Iceberg)"]
+    async fn adopt_twice_on_a_real_trino() {
+        let sql =
+            Cli(std::env::var("EGRET_TEST_TRINO_CONTAINER").expect("EGRET_TEST_TRINO_CONTAINER"));
+        let t = crate::wap_adopt::WapTarget {
+            workspace: uuid::Uuid::nil(),
+            database: uuid::Uuid::nil(),
+            catalog: "iceberg".into(),
+            run_as: "egret".into(),
+        };
+        let q = |s: String| {
+            let sql = &sql;
+            let t = t.clone();
+            async move { sql.query(&t, &s, 100).await.unwrap() }
+        };
+        for schema in ["wap_live", "wap_live__r1", "wap_live__r2"] {
+            let _ = q(format!("DROP SCHEMA IF EXISTS iceberg.{schema} CASCADE")).await;
+        }
+        q("CREATE SCHEMA iceberg.wap_live".into()).await;
+        q("CREATE TABLE iceberg.wap_live.orders (id bigint, note varchar)".into()).await;
+        q("INSERT INTO iceberg.wap_live.orders VALUES (1, 'a'), (2, 'b')".into()).await;
+        q("CREATE VIEW iceberg.wap_live.orders_view AS \
+           SELECT id, note FROM iceberg.wap_live.orders"
+            .into())
+        .await;
+        let marker = crate::wap_adopt::AdoptionMarker {
+            schema: "wap_live__r1".into(),
+            tables: vec!["orders".into()],
+        };
+        let retry = crate::wap_adopt::Retry {
+            attempts: 2,
+            wait: Duration::from_millis(100),
+        };
+        let crashed = CrashAfterRename {
+            cli: &sql,
+            crashed: std::sync::atomic::AtomicBool::new(false),
+        };
+        let e = crate::wap_adopt::adopt(&crashed, &t, "wap_live", &marker, retry, &AlwaysOwned)
+            .await
+            .unwrap_err();
+        assert!(matches!(e, crate::wap_adopt::WapError::Engine(_)), "{e}");
+        assert_eq!(
+            sql.base_tables_in(&t, "wap_live__r1").await.unwrap(),
+            ["orders"]
+        );
+        assert!(sql.base_tables_in(&t, "wap_live").await.unwrap().is_empty());
+
+        let resumed = crate::wap_adopt::adopt(&sql, &t, "wap_live", &marker, retry, &AlwaysOwned)
+            .await
+            .unwrap();
+        assert_eq!(resumed.resumed, ["orders"]);
+        assert_eq!(resumed.views, 1);
+        let ids = |got: &crate::engine_sql::Selected| -> Vec<i64> {
+            got.rows
+                .iter()
+                .map(|r| {
+                    r[0].as_i64()
+                        .or_else(|| r[0].as_str().and_then(|s| s.parse().ok()))
+                        .unwrap()
+                })
+                .collect()
+        };
+        let read = q("SELECT id FROM iceberg.wap_live.orders ORDER BY id".into()).await;
+        assert_eq!(ids(&read), [1, 2]);
+        let view_read = q("SELECT id FROM iceberg.wap_live.orders_view ORDER BY id".into()).await;
+        assert_eq!(ids(&view_read), [1, 2]);
+
+        let copied = copy_table(
+            &sql,
+            &t,
+            "iceberg",
+            "wap_live__r1",
+            "wap_live__r2",
+            "orders",
+            Duration::from_secs(120),
+        )
+        .await;
+        assert_eq!(copied, Ok(true), "the history table was not carried");
+        q("INSERT INTO iceberg.wap_live__r2.orders VALUES (3, 'c')".into()).await;
+        q(
+            "CREATE OR REPLACE VIEW iceberg.wap_live.orders SECURITY DEFINER AS \
+           SELECT * FROM iceberg.wap_live__r2.orders"
+                .into(),
+        )
+        .await;
+        let after = q("SELECT id FROM iceberg.wap_live.orders ORDER BY id".into()).await;
+        assert_eq!(ids(&after), [1, 2, 3]);
+        let after_view = q("SELECT id FROM iceberg.wap_live.orders_view ORDER BY id".into()).await;
+        assert_eq!(ids(&after_view), [1, 2, 3]);
     }
 }
