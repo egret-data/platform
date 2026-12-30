@@ -281,6 +281,13 @@ describe("PlanMarkdown", () => {
       expect(container.querySelector("hr")).not.toBeNull();
     });
 
+    it("a rule followed by a long run of spaces and a letter is measured in linear time", () => {
+      const line = `***${" ".repeat(200_000)}x`;
+      const started = performance.now();
+      expect(planMarkdownLimit(line)).toBeNull();
+      expect(performance.now() - started).toBeLessThan(2000);
+    });
+
     it("a separator line of 100 or more * or _ alone is an ordinary rule", () => {
       for (const line of ["*".repeat(100), "_".repeat(100), "  " + " *".repeat(50) + "  "]) {
         expect(planMarkdownLimit(line)).toBeNull();

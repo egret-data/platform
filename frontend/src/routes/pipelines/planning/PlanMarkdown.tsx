@@ -106,8 +106,9 @@ function rowColumns(line: string): number {
 /** More emphasis marks than this, or a run of 100, is shown as plain text. */
 const MAX_EMPHASIS_MARKS = 8000;
 const EMPHASIS_RUN = /\*{100}|_{100}|~{100}/;
-/** A thematic break line of `*` or `_` (at least three, spaces allowed) is an ordinary rule. */
-const THEMATIC_BREAK = /^[ \t]{0,3}([*_])[ \t]*(?:\1[ \t]*){2,}[ \t]*$/;
+/** A thematic break line of `*` or `_` (at least three, spaces allowed) is an ordinary rule.
+ *  Spaces are matched in one place only: two neighbouring runs of them cost quadratic time. */
+const THEMATIC_BREAK = /^[ \t]{0,3}([*_])(?:[ \t]*\1){2,}[ \t]*$/;
 
 /** Columns of a GFM delimiter row such as `|---|---|`, or 0 when the line is not one. */
 function delimiterColumns(line: string): number {
