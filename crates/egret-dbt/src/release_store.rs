@@ -893,6 +893,15 @@ impl ReleaseRepo {
     ) -> DbtResult<Vec<AuditNote>> {
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
         lock_project(&mut tx, ws, project).await?;
+        // Same lock order as record_adoption and delete_environment: every deployment row
+        // before the environment row.
+        let _deployment_locks: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM dbt.deployments WHERE environment_id = $1 ORDER BY id FOR UPDATE",
+        )
+        .bind(env)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(internal)?;
         let cur = env_lite(&mut tx, project, env).await?;
         if enabled {
             self.refuse_unsupported_wap_engine(&mut tx, project).await?;
