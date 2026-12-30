@@ -704,7 +704,9 @@ pub fn argument_shape(
 /// The cells (`(sheet index, 0-based row, 0-based column)`) whose text a TEXT call in `input`
 /// reads as its format when that argument is a reference rather than a typed string. A typed
 /// format is checked before evaluation; a referenced cell can change later, so the model reads
-/// these again when the cell answers #VALUE!.
+/// these again when the cell answers #VALUE!. Only a TEXT that is the formula's root or an
+/// operand of a `&` chain counts: a TEXT inside another function's argument does not own the
+/// cell's #VALUE!, so another failing call there keeps its own sentence.
 pub(crate) fn text_format_refs(input: &str, ctx: &Context<'_>) -> Vec<(u32, u32, u32)> {
     use ironcalc_base::expressions::parser::{new_parser_english, Node};
     use ironcalc_base::expressions::types::CellReferenceRC;
@@ -737,38 +739,48 @@ pub(crate) fn text_format_refs(input: &str, ctx: &Context<'_>) -> Vec<(u32, u32,
     }
     let lang = ironcalc_base::language::get_default_language();
     let mut out = Vec::new();
-    let mut stack = vec![&node];
-    while let Some(n) = stack.pop() {
-        match n {
-            Node::FunctionKind { kind, args } => {
-                if bare_upper(&kind.to_localized_name(lang)) == "TEXT" {
-                    if let Some(Node::ReferenceKind {
-                        sheet_index,
-                        absolute_row,
-                        absolute_column,
-                        row,
-                        column,
-                        ..
-                    }) = args.get(1)
-                    {
-                        let r = i64::from(*row) + if *absolute_row { 0 } else { i64::from(at.row) };
-                        let c = i64::from(*column)
-                            + if *absolute_column {
-                                0
-                            } else {
-                                i64::from(at.column)
-                            };
-                        if let (Ok(r), Ok(c)) = (u32::try_from(r - 1), u32::try_from(c - 1)) {
-                            out.push((*sheet_index, r, c));
-                        }
+    collect_text_format_refs(&node, &at, lang, &mut out);
+    out
+}
+
+fn collect_text_format_refs(
+    node: &ironcalc_base::expressions::parser::Node,
+    at: &ironcalc_base::expressions::types::CellReferenceRC,
+    lang: &ironcalc_base::language::Language,
+    out: &mut Vec<(u32, u32, u32)>,
+) {
+    use ironcalc_base::expressions::parser::Node;
+    match node {
+        Node::FunctionKind { kind, args } => {
+            if bare_upper(&kind.to_localized_name(lang)) == "TEXT" {
+                if let Some(Node::ReferenceKind {
+                    sheet_index,
+                    absolute_row,
+                    absolute_column,
+                    row,
+                    column,
+                    ..
+                }) = args.get(1)
+                {
+                    let r = i64::from(*row) + if *absolute_row { 0 } else { i64::from(at.row) };
+                    let c = i64::from(*column)
+                        + if *absolute_column {
+                            0
+                        } else {
+                            i64::from(at.column)
+                        };
+                    if let (Ok(r), Ok(c)) = (u32::try_from(r - 1), u32::try_from(c - 1)) {
+                        out.push((*sheet_index, r, c));
                     }
                 }
-                stack.extend(args.iter());
             }
-            other => crate::sheet::cost::children(other, &mut stack),
         }
+        Node::OpConcatenateKind { left, right } => {
+            collect_text_format_refs(left, at, lang, out);
+            collect_text_format_refs(right, at, lang, out);
+        }
+        _ => {}
     }
-    out
 }
 
 /// Whether a number format has a fraction section: a `/` with a digit placeholder (`?`, `#`, `0`)

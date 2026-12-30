@@ -507,7 +507,9 @@ fn a_cell_fraction_format_shows_the_plain_number() {
 }
 
 /// TEXT with a fraction format read from a cell is #VALUE! with the same sentence a typed one
-/// gets (g6_engine_guards.rs); other formats from cells still work.
+/// gets (g6_engine_guards.rs); other formats from cells still work. The sentence is attached
+/// only when TEXT is the formula's root or a `&` chain (S3): inside IF or UPPER another #VALUE!
+/// gets no TEXT sentence.
 #[test]
 fn text_with_a_fraction_format_from_a_cell_is_value_with_a_sentence() {
     const NOTE: &str = "TEXT does not support fraction formats such as \"# ?/?\" yet; use a decimal format such as \"0.00\"";
@@ -517,9 +519,13 @@ fn text_with_a_fraction_format_from_a_cell_is_value_with_a_sentence() {
         "=TEXT(B1,B5)",
         "=TEXT(45000,B3)",
         "=TEXT(B1,B4)",
+        "=\"x\"&TEXT(B1,B2)",
+        "=TEXT(B1,B2)&\"x\"",
+        "=IF(TRUE,VALUE(\"x\"),TEXT(1,B2))",
+        "=UPPER(TEXT(B1,B2))",
     ];
     let m = model(&inputs, &formulas);
-    for r in [10, 11] {
+    for r in [10, 11, 14, 15] {
         assert_eq!(
             value(&m, r),
             Cell::E {
@@ -531,6 +537,16 @@ fn text_with_a_fraction_format_from_a_cell_is_value_with_a_sentence() {
     }
     assert_eq!(value(&m, 12), s("15/03/2023"));
     assert_eq!(value(&m, 13), s("0.5 kg"));
+    for r in [16, 17] {
+        assert_eq!(
+            value(&m, r),
+            Cell::E {
+                v: "#VALUE!".into(),
+                m: None
+            },
+            "row {r}"
+        );
+    }
 }
 
 /// gamma-inv-relative: a shape over the cap (1E6; CHISQ.INV df over 2E6) is #NUM! at once, with
