@@ -16,7 +16,8 @@ export function SheetOpsBanner({ ops }: { ops: SheetOps }) {
   const copyText = kept?.copyText ?? null;
   useEffect(() => setCopied("no"), [copyText]);
   const [asking, setAsking] = useState(false);
-  if (problem === null && kept === null && !keepFailed) return null;
+  const notice = ops.notice ?? null;
+  if (problem === null && kept === null && !keepFailed && notice === null) return null;
   const unsent = problem === null ? 0 : problem.unsent.reduce((n, batch) => n + batch.length, 0);
   return (
     <div data-name="sheet-ops-banner" className="absolute inset-x-0 top-0 z-30 flex flex-col gap-1 p-2">
@@ -32,6 +33,14 @@ export function SheetOpsBanner({ ops }: { ops: SheetOps }) {
             </Button>
           )}
           <Button type="button" size="sm" variant="ghost" onClick={ops.dismissProblem}>
+            Dismiss
+          </Button>
+        </div>
+      )}
+      {notice !== null && (
+        <div role="status" className="flex items-center gap-2 rounded-md border bg-background p-2 text-sm shadow">
+          <span className="flex-1">{notice}</span>
+          <Button type="button" size="sm" variant="ghost" onClick={ops.dismissNotice}>
             Dismiss
           </Button>
         </div>

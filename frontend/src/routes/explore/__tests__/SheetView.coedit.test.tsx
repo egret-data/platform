@@ -22,6 +22,7 @@ let server: FakeSheetsServer;
 let cellsPosts: { path: string; body: { ops: Record<string, unknown>[]; base_rev?: number; client?: string; undo?: boolean }; headers: Headers }[] = [];
 let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
 let failCells = 0;
+let cellGate: (() => Promise<void>) | null = null;
 let sheetCells: { r: number; c: number; i: string | null; v: { t: string; v?: string }; f: null; s: number }[] = [];
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
@@ -85,6 +86,7 @@ function installCoedit() {
       return json(200, { cells });
     }
     if (/\/tabs\/[^/]+\/cells$/.test(path) && method === "POST") {
+      await cellGate?.();
       const body = JSON.parse(String(init?.body)) as { ops: Record<string, unknown>[]; base_rev?: number; client?: string; undo?: boolean };
       cellsPosts.push({ path, body, headers: new Headers(init?.headers) });
       const tab = path.match(/\/tabs\/([^/]+)\/cells$/)?.[1] ?? "";
@@ -149,6 +151,7 @@ beforeEach(() => {
   h.perms = new Set(["sheet:read", "sheet:write", "sheet:manage"]);
   cellsPosts = [];
   failCells = 0;
+  cellGate = null;
   sheetCells = [];
   streamController = null;
   sessionStorage.clear();
@@ -168,6 +171,58 @@ describe("workbook screen edited together: sheets and documents (T14)", () => {
     await wait(600);
     expect(server.puts).toEqual([]);
     expect(cellsPosts).toEqual([]);
+  });
+
+  it("a cut that moves my unanswered cell to another sheet shows the text there at once", async () => {
+    await openCoedit();
+    let release = () => {};
+    let entered = false;
+    cellGate = () =>
+      new Promise<void>((resolve) => {
+        entered = true;
+        release = resolve;
+      });
+    const canvas = await waitFor(() => {
+      const el = grid();
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    fireEvent.keyDown(canvas, { key: "m", keyCode: 77 });
+    const editor = (await screen.findByRole("textbox", {
+      name: "Formula",
+    })) as HTMLTextAreaElement;
+    fireEvent.change(editor, { target: { value: "moved" } });
+    fireEvent.keyDown(editor, { key: "Enter", keyCode: 13 });
+    await waitFor(() => expect(entered).toBe(true));
+    await wait(100);
+    const rev = server.rev + 1;
+    server.rev = rev;
+    act(() => {
+      push("edits", {
+        rev,
+        author: { id: "u2", name: "Lan" },
+        client: "c-lan",
+        steps: [
+          {
+            step: "moved",
+            from: "s1",
+            src: { r0: 0, c0: 0, r1: 0, c1: 0 },
+            to: "s2",
+            dst: { r: 0, c: 0 },
+          },
+        ],
+        refresh_min_ms: 0,
+      });
+    });
+    await wait(100);
+    fireEvent.click(screen.getByRole("tab", { name: /Budget/ }));
+    await wait(600);
+    const bar = (await screen.findByRole("textbox", {
+      name: "Formula bar",
+    })) as HTMLTextAreaElement;
+    expect(bar.value).toBe("moved");
+    release();
+    await wait(100);
   });
 
   it("the open sheet is deleted by someone else: the next one opens, with a message", async () => {

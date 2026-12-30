@@ -232,6 +232,7 @@ fn rule_step(tab: &str, object: Option<&str>, id: &str, action: RuleAction) -> S
         action,
         at: 0,
         len: 1,
+        ranges: Vec::new(),
     }
 }
 

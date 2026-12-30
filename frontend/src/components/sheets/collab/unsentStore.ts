@@ -79,6 +79,21 @@ const userPrefix = (user: string) => `${PREFIX}${encodeURIComponent(user)}:`;
 const keyOf = (user: string, wb: string) => `${userPrefix(user)}${encodeURIComponent(wb)}`;
 const coeditKeyOf = (user: string, wb: string, tab: string) => `${keyOf(user, wb)}:coedit:${encodeURIComponent(tab)}`;
 
+type UnsentChange = (user: string, wb: string | null) => void;
+const changeListeners = new Set<UnsentChange>();
+
+/** Called when a workbook's kept copy is saved or cleared: the header reads it for tabs no pane shows. */
+export function onUnsentChange(listener: UnsentChange): () => void {
+  changeListeners.add(listener);
+  return () => {
+    changeListeners.delete(listener);
+  };
+}
+
+function announce(user: string, wb: string | null): void {
+  for (const listener of [...changeListeners]) listener(user, wb);
+}
+
 function storage(): Storage | null {
   try {
     return window.sessionStorage;
@@ -102,19 +117,22 @@ function remove(key: string): void {
 export function saveUnsent(user: string, wb: string, u: Unsent): "saved" | "too_large" {
   const key = keyOf(user, wb);
   const text = JSON.stringify(u);
+  let result: "saved" | "too_large" = "saved";
   if (new TextEncoder().encode(text).length > UNSENT_MAX_BYTES) {
     remove(key);
-    return "too_large";
+    result = "too_large";
+  } else {
+    try {
+      const s = storage();
+      if (s === null) result = "too_large";
+      else s.setItem(key, text);
+    } catch {
+      remove(key);
+      result = "too_large";
+    }
   }
-  try {
-    const s = storage();
-    if (s === null) return "too_large";
-    s.setItem(key, text);
-    return "saved";
-  } catch {
-    remove(key);
-    return "too_large";
-  }
+  announce(user, wb);
+  return result;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -258,6 +276,12 @@ export function saveCoeditUnsent(user: string, wb: string, tab: string, value: C
   }
 }
 
+/** Drops this user's one-editor kept copy of a workbook; co-editing tabs' queues stay. */
+export function clearUnsentWorkbook(user: string, wb: string): void {
+  remove(keyOf(user, wb));
+  announce(user, wb);
+}
+
 /** Drops this user's copy for one workbook, or every copy of this user when `wb` is left out (sign-out). */
 export function clearUnsent(user: string, wb?: string): void {
   if (wb !== undefined) {
@@ -265,7 +289,10 @@ export function clearUnsent(user: string, wb?: string): void {
     const prefix = keyOf(user, wb);
     try {
       const s = storage();
-      if (s === null) return;
+      if (s === null) {
+        announce(user, wb);
+        return;
+      }
       const mine: string[] = [];
       for (let i = 0; i < s.length; i++) {
         const key = s.key(i);
@@ -275,6 +302,7 @@ export function clearUnsent(user: string, wb?: string): void {
     } catch {
       // As in remove().
     }
+    announce(user, wb);
     return;
   }
   try {
@@ -290,6 +318,7 @@ export function clearUnsent(user: string, wb?: string): void {
   } catch {
     // As in remove().
   }
+  announce(user, null);
 }
 
 function removeWhere(drop: (key: string) => boolean): void {

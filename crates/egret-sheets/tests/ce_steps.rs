@@ -99,6 +99,11 @@ fn rule(tab: &str, object: Option<&str>, id: &str, action: RuleAction, at: u32, 
         action,
         at,
         len,
+        ranges: if object.is_none() {
+            vec![rng(0, 0, 0, 0)]
+        } else {
+            Vec::new()
+        },
     }
 }
 
