@@ -300,6 +300,30 @@ impl LinkCtx {
         .expect("cr status")
     }
 
+    pub async fn cr_id(&self, n: i32) -> Uuid {
+        sqlx::query_scalar(
+            "SELECT id FROM dbt.change_requests WHERE project_id = $1 AND number = $2",
+        )
+        .bind(self.pid)
+        .bind(n)
+        .fetch_one(&self.fx.db.pool)
+        .await
+        .expect("cr id")
+    }
+
+    /// `(merge_state, merge_claimed_at, merged_by)`.
+    pub async fn merge_row(&self, n: i32) -> (String, Option<DateTime<Utc>>, Option<Uuid>) {
+        sqlx::query_as(
+            "SELECT merge_state, merge_claimed_at, merged_by FROM dbt.change_requests \
+             WHERE project_id = $1 AND number = $2",
+        )
+        .bind(self.pid)
+        .bind(n)
+        .fetch_one(&self.fx.db.pool)
+        .await
+        .expect("cr merge row")
+    }
+
     pub async fn cr_count(&self, n: i32) -> i64 {
         sqlx::query_scalar(
             "SELECT count(*) FROM dbt.change_requests WHERE project_id = $1 AND number = $2",

@@ -845,56 +845,299 @@ async fn two_first_sights_at_once_close_the_issue() {
     assert!(!c.pending(n).await, "the pending mark is cleared");
 }
 
+fn spawn_merge(
+    c: &LinkCtx,
+    who: &common::User,
+    n: i32,
+    head: &str,
+) -> tokio::task::JoinHandle<(StatusCode, Value)> {
+    use tower::ServiceExt;
+    let router = c.fx.router.clone();
+    let token = who.token.clone();
+    let slug = c.fx.slug.clone();
+    let pid = c.pid;
+    let head = head.to_string();
+    tokio::task::spawn(async move {
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri(format!(
+                "/api/ws/{slug}/dbt/projects/{pid}/change-requests/{n}/merge"
+            ))
+            .header("Cookie", format!("egret_session={token}; egret_csrf=c1"))
+            .header("x-egret-csrf", "c1")
+            .header("Content-Type", "application/json")
+            .body(axum::body::Body::from(
+                json!({"head_sha": head}).to_string(),
+            ))
+            .unwrap();
+        let resp = router.oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+        )
+    })
+}
+
 #[tokio::test]
-async fn webhook_closing_during_an_open_merge_attempt_names_the_merger() {
+async fn an_old_claim_then_an_edit_then_a_merge_on_the_host_names_nobody() {
     let c = ctx().await;
     let merger = c.fx.member("ws_editor").await;
     let i = c.issue(&c.writer, "one").await;
     let n = c.open_pr("f", Some("Closes EG-1"), DEFAULT_BRANCH, false);
     assert_eq!(c.opened("d1", n).await.0, StatusCode::OK);
-    c.merge_on_host(n);
-    // An Egret merge attempt for this head recorded the merger (as claim_merge does).
+    let cr_id = c.cr_id(n).await;
+    let head = c.head_sha(n).await;
+    assert!(c
+        .fx
+        .state
+        .changes
+        .claim_merge(cr_id, &head, Uuid::new_v4(), merger.id)
+        .await
+        .unwrap());
     sqlx::query(
-        "UPDATE dbt.change_requests SET merge_state = 'merging', \
-           merge_attempt_id = gen_random_uuid(), merged_by = $3 \
-         WHERE project_id = $1 AND number = $2",
+        "UPDATE dbt.change_requests \
+         SET merge_claimed_at = now() - interval '1 hour', \
+             updated_at = now() - interval '1 hour' WHERE id = $1",
     )
-    .bind(c.pid)
-    .bind(n)
-    .bind(merger.id)
+    .bind(cr_id)
     .execute(&c.fx.db.pool)
     .await
     .unwrap();
-    // The webhook's write comes first; it uses the open attempt's merger.
+
+    // An edit on the host bumps updated_at; the claim is still old.
+    c.pr_edit(n, |pr| pr.body = Some("Closes EG-1, edited".into()));
+    assert_eq!(c.edited("d2", n).await.0, StatusCode::OK);
+    c.merge_on_host(n);
+    assert_eq!(c.merged_delivery("d3", n).await.0, StatusCode::OK);
+
+    let row = c.issue_row(i).await;
+    assert_eq!(row.status, "done");
+    assert_eq!(row.closed_by, None, "an old claim names nobody");
+    let evs = closed_events(&c, i).await;
+    assert_eq!(evs.len(), 1);
+    assert_eq!(evs[0].0, None);
+}
+
+#[tokio::test]
+async fn a_webhook_during_an_open_attempt_names_nobody() {
+    let c = ctx().await;
+    let merger = c.fx.member("ws_editor").await;
+    let i = c.issue(&c.writer, "one").await;
+    let n = c.open_pr("f", Some("Closes EG-1"), DEFAULT_BRANCH, false);
+    assert_eq!(c.opened("d1", n).await.0, StatusCode::OK);
+    let cr_id = c.cr_id(n).await;
+    let head = c.head_sha(n).await;
+    // A's attempt is in flight (claimed) when B merges the pull request on GitHub.
+    assert!(c
+        .fx
+        .state
+        .changes
+        .claim_merge(cr_id, &head, Uuid::new_v4(), merger.id)
+        .await
+        .unwrap());
+    c.merge_on_host(n);
     assert_eq!(c.merged_delivery("d2", n).await.0, StatusCode::OK);
+
     let row = c.issue_row(i).await;
     assert_eq!(row.status, "done");
     assert_eq!(
+        row.closed_by, None,
+        "the in-flight attempt's person is not named"
+    );
+    let evs = closed_events(&c, i).await;
+    assert_eq!(evs.len(), 1);
+    assert_eq!(evs[0].0, None);
+}
+
+#[tokio::test]
+async fn the_claim_window_starts_at_the_claim_and_no_other_write_touches_it() {
+    let c = ctx().await;
+    let first = c.fx.member("ws_editor").await;
+    let second = c.fx.member("ws_editor").await;
+    let n = c.open_egret(&first, "f-claim", "t", None).await;
+    let head = c.head_sha(n).await;
+    let cr_id = c.cr_id(n).await;
+    let attempt = Uuid::new_v4();
+    assert!(c
+        .fx
+        .state
+        .changes
+        .claim_merge(cr_id, &head, attempt, first.id)
+        .await
+        .unwrap());
+    let (state, claimed, _) = c.merge_row(n).await;
+    assert_eq!(state, "merging");
+    let claimed = claimed.expect("claim_merge records when the attempt was claimed");
+
+    // An edit bumps updated_at, not merge_claimed_at: the attempt stays open.
+    sqlx::query("UPDATE dbt.change_requests SET updated_at = now() WHERE id = $1")
+        .bind(cr_id)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    assert!(
+        !c.fx
+            .state
+            .changes
+            .claim_merge(cr_id, &head, Uuid::new_v4(), second.id)
+            .await
+            .unwrap(),
+        "a recent claim is still open after an edit bumps updated_at"
+    );
+
+    // Once the claim itself is older than five minutes, another attempt may take over.
+    sqlx::query("UPDATE dbt.change_requests SET merge_claimed_at = now() - interval '6 minutes' WHERE id = $1")
+        .bind(cr_id)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let second_attempt = Uuid::new_v4();
+    assert!(
+        c.fx.state
+            .changes
+            .claim_merge(cr_id, &head, second_attempt, second.id)
+            .await
+            .unwrap(),
+        "an old claim can be claimed again"
+    );
+    let (_, claimed_before_release, _) = c.merge_row(n).await;
+    let claimed_before_release = claimed_before_release.expect("a takeover records its claim time");
+    assert_ne!(claimed_before_release, claimed);
+    c.fx.state
+        .changes
+        .release_merge(cr_id, second_attempt, "failed")
+        .await
+        .unwrap();
+    let (state, claimed_after_release, _) = c.merge_row(n).await;
+    assert_eq!(state, "failed");
+    assert_eq!(
+        claimed_after_release,
+        Some(claimed_before_release),
+        "release_merge does not touch merge_claimed_at"
+    );
+}
+
+#[tokio::test]
+async fn a_client_that_disconnects_leaves_no_claim_behind() {
+    let c = ctx().await;
+    let author = c.fx.member("ws_editor").await;
+    let merger = c.fx.member("ws_editor").await;
+    let i = c.issue(&c.writer, "one").await;
+    let n = c
+        .open_egret(&author, "f-gone", "t", Some("Closes EG-1"))
+        .await;
+    let head = c.make_mergeable(n).await;
+    let name = Uuid::new_v4().simple().to_string();
+    let func = format!("dbt_test_slow_close_{name}");
+    let trig = format!("dbt_test_trig_slow_close_{name}");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE OR REPLACE FUNCTION {func}() RETURNS trigger AS $$ \
+         BEGIN PERFORM pg_sleep(0.8); RETURN NEW; END $$ LANGUAGE plpgsql"
+    )))
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE TRIGGER {trig} BEFORE UPDATE ON dbt.plan_issues FOR EACH ROW \
+         WHEN (OLD.status <> 'done' AND NEW.status = 'done') EXECUTE FUNCTION {func}()"
+    )))
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+
+    let task = spawn_merge(&c, &merger, n, &head);
+    let mut saw_claim = false;
+    for _ in 0..200 {
+        if c.merge_row(n).await.0 == "merging" {
+            saw_claim = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    assert!(saw_claim, "the merge attempt was claimed");
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    // The client goes away in the middle of the merge.
+    task.abort();
+    let _ = task.await;
+
+    let mut final_state = String::new();
+    for _ in 0..300 {
+        final_state = c.merge_row(n).await.0;
+        if final_state != "merging" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP TRIGGER IF EXISTS {trig} ON dbt.plan_issues"
+    )))
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP FUNCTION IF EXISTS {func}()"
+    )))
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+
+    assert_eq!(
+        final_state, "merged",
+        "the merge finished and ended the claim after the client left"
+    );
+    let row = c.issue_row(i).await;
+    assert_eq!(row.status, "done");
+    assert_eq!(row.closed_by, Some(merger.id));
+    let evs = closed_events(&c, i).await;
+    assert_eq!(evs.len(), 1);
+    assert_eq!(evs[0].0, Some(merger.id));
+}
+
+#[tokio::test]
+async fn an_egret_merge_names_the_merger_when_the_webhook_was_first() {
+    let c = ctx().await;
+    let author = c.fx.member("ws_editor").await;
+    let merger = c.fx.member("ws_editor").await;
+    let i = c.issue(&c.writer, "one").await;
+    let n = c
+        .open_egret(&author, "f-web-first", "t", Some("Closes EG-1"))
+        .await;
+    let head = c.make_mergeable(n).await;
+    let (entered, release) = common::forge_pause_merge(&c.repo);
+    let task = spawn_merge(&c, &merger, n, &head);
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .expect("the merge reached the host");
+
+    // The host has merged; the webhook lands before the route's own write.
+    let (s, b) = c.merged_delivery("d-web", n).await;
+    assert_eq!(
+        (s, b["outcome"].as_str()),
+        (StatusCode::OK, Some("accepted")),
+        "{b}"
+    );
+    let row = c.issue_row(i).await;
+    assert_eq!(row.status, "done");
+    assert_eq!(
+        row.closed_by, None,
+        "the webhook path never guesses the merger"
+    );
+    assert_eq!(closed_events(&c, i).await[0].0, None);
+
+    release.notify_one();
+    let (s, b) = task.await.unwrap();
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let row = c.issue_row(i).await;
+    assert_eq!(
         row.closed_by,
         Some(merger.id),
-        "the open attempt names them"
+        "the successful merge names the merger"
     );
     let evs = closed_events(&c, i).await;
     assert_eq!(evs.len(), 1);
     assert_eq!(evs[0].0, Some(merger.id));
-
-    // A merge made on GitHub has no attempt open, and is never named after anybody.
-    let i2 = c.issue(&c.writer, "two").await;
-    let n2 = c.open_pr("f2", Some("Closes EG-2"), DEFAULT_BRANCH, false);
-    assert_eq!(c.opened("d3", n2).await.0, StatusCode::OK);
-    c.merge_on_host(n2);
-    sqlx::query(
-        "UPDATE dbt.change_requests SET merge_state = 'failed', merged_by = $3 \
-         WHERE project_id = $1 AND number = $2",
-    )
-    .bind(c.pid)
-    .bind(n2)
-    .bind(merger.id)
-    .execute(&c.fx.db.pool)
-    .await
-    .unwrap();
-    assert_eq!(c.merged_delivery("d4", n2).await.0, StatusCode::OK);
-    let row2 = c.issue_row(i2).await;
-    assert_eq!(row2.status, "done");
-    assert_eq!(row2.closed_by, None, "a closed attempt names nobody");
 }

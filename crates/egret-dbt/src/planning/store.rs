@@ -962,6 +962,71 @@ pub async fn close(
     Ok(closed)
 }
 
+/// Names the person whose Egret merge succeeded on the issues that merge already closed
+/// without a name (the webhook's write came first): fills the empty actor of their `closed`
+/// event and `closed_by`. Issues already named are untouched, so running it after a merge
+/// that named them is a no-op.
+pub async fn name_merger(
+    pool: &sqlx::PgPool,
+    ws: Uuid,
+    project: Uuid,
+    number: i32,
+    by: Uuid,
+) -> Result<(), StoreError> {
+    let mut tx = pool.begin().await?;
+    let project = project.to_string();
+    let number = number.to_string();
+    let rows: Vec<(Uuid, i32)> = sqlx::query_as(
+        "SELECT DISTINCT i.id, i.number FROM dbt.plan_timeline t \
+           JOIN dbt.plan_issues i \
+             ON i.id = t.issue_id AND i.workspace_id = t.workspace_id \
+          WHERE t.workspace_id = $1 AND t.kind = 'event' AND t.event = 'closed' \
+            AND t.actor IS NULL \
+            AND t.data->>'project_id' = $2 AND t.data->>'change_request' = $3 \
+            AND i.deleted_at IS NULL AND i.status = 'done' AND i.closed_by IS NULL \
+          ORDER BY i.number",
+    )
+    .bind(ws)
+    .bind(&project)
+    .bind(&number)
+    .fetch_all(&mut *tx)
+    .await?;
+    let ids: Vec<Uuid> = rows.into_iter().map(|(id, _)| id).collect();
+    if ids.is_empty() {
+        tx.commit().await?;
+        return Ok(());
+    }
+    lock_issues(&mut tx, ws, &ids).await?;
+    sqlx::query(
+        "UPDATE dbt.plan_timeline t SET actor = $4 \
+           FROM dbt.plan_issues i \
+          WHERE t.issue_id = i.id AND t.workspace_id = i.workspace_id \
+            AND i.workspace_id = $1 AND i.id = ANY($5) \
+            AND i.deleted_at IS NULL AND i.status = 'done' AND i.closed_by IS NULL \
+            AND t.kind = 'event' AND t.event = 'closed' AND t.actor IS NULL \
+            AND t.data->>'project_id' = $2 AND t.data->>'change_request' = $3",
+    )
+    .bind(ws)
+    .bind(&project)
+    .bind(&number)
+    .bind(by)
+    .bind(&ids)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE dbt.plan_issues SET closed_by = $3 \
+          WHERE workspace_id = $1 AND id = ANY($2) AND deleted_at IS NULL \
+            AND status = 'done' AND closed_by IS NULL",
+    )
+    .bind(ws)
+    .bind(&ids)
+    .bind(by)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Comments of one issue (every row, deleted tombstones included).
 pub const MAX_COMMENTS_PER_ISSUE: i64 = 2_000;
 

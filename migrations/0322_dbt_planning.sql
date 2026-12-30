@@ -133,6 +133,10 @@ CREATE INDEX dbt_plan_timeline_issue ON dbt.plan_timeline (issue_id, created_at,
 -- default does not rewrite the table and takes only a short lock.
 ALTER TABLE dbt.change_requests ADD COLUMN plan_merge_pending boolean NOT NULL DEFAULT false;
 
+-- When an Egret merge attempt was claimed. Only `claim_merge` writes it, so another write that
+-- bumps `updated_at` cannot reopen a stale attempt's five-minute window.
+ALTER TABLE dbt.change_requests ADD COLUMN merge_claimed_at timestamptz;
+
 -- Permissions (declared in `egret-core::rbac`); both also need `dbt:read`. Who gets what follows
 -- the design permissions in 0290: reading goes with `dbt:read` and writing with `dbt:develop`;
 -- `ws_admin` gets both. Viewers do not hold `dbt:read` (0249), so they get neither.

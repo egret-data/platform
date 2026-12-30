@@ -1254,6 +1254,26 @@ type Forge = std::collections::HashMap<String, Vec<egret_dbt::githost::PrInfo>>;
 static FORGE: std::sync::LazyLock<std::sync::Mutex<Forge>> =
     std::sync::LazyLock::new(Default::default);
 
+pub type MergePause = std::sync::Arc<tokio::sync::Notify>;
+type MergePauses = std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, (MergePause, MergePause)>>,
+>;
+static MERGE_PAUSE: MergePauses = std::sync::LazyLock::new(Default::default);
+
+/// Pauses the next successful `merge_pr` of `repo` after the host has applied the merge and
+/// before it answers: returns `(entered, release)`. The test waits on `entered`, lets a
+/// webhook land first, then notifies `release`.
+#[allow(dead_code)]
+pub fn forge_pause_merge(repo: &str) -> (MergePause, MergePause) {
+    let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    MERGE_PAUSE
+        .lock()
+        .unwrap()
+        .insert(repo.to_string(), (entered.clone(), release.clone()));
+    (entered, release)
+}
+
 fn forge_get(repo: &str, n: i32) -> Option<egret_dbt::githost::PrInfo> {
     FORGE
         .lock()
@@ -1507,6 +1527,11 @@ impl egret_dbt::githost::GitHost for FakeHost {
             pr.merged = true;
             pr.merged_sha = Some(sha.clone());
         });
+        let pause = MERGE_PAUSE.lock().unwrap().remove(repo);
+        if let Some((entered, release)) = pause {
+            entered.notify_one();
+            release.notified().await;
+        }
         Ok(M::Merged { sha })
     }
     async fn set_status(

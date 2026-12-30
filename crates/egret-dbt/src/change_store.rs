@@ -269,10 +269,6 @@ struct PrCur {
     draft: bool,
     head_sha: String,
     base_branch: String,
-    /// The user who started the Egret merge attempt (written by `claim_merge`).
-    merged_by: Option<Uuid>,
-    /// `merge_state = 'merging'` with an attempt for the current head, not stale.
-    merge_open: bool,
 }
 
 /// What applying a pull request to its change request did.
@@ -429,9 +425,7 @@ impl ChangeRepo {
         };
         let status = status_of(pr);
         let cur: Option<PrCur> = sqlx::query_as(
-            "SELECT id, status, title, description, draft, head_sha, base_branch, merged_by, \
-                    (merge_state = 'merging' AND merge_attempt_id IS NOT NULL \
-                     AND updated_at >= now() - interval '5 minutes') AS merge_open \
+            "SELECT id, status, title, description, draft, head_sha, base_branch \
              FROM dbt.change_requests WHERE project_id = $1 AND number = $2 FOR UPDATE",
         )
         .bind(project)
@@ -439,14 +433,6 @@ impl ChangeRepo {
         .fetch_optional(&mut *tx)
         .await
         .map_err(internal)?;
-        // While an Egret merge attempt for this head is open, its user is the one who merged
-        // even if the webhook's write reaches the row first. A merge made on GitHub has none.
-        let attempt_by = cur.as_ref().and_then(|old| {
-            (old.merge_open && old.head_sha == pr.head_sha)
-                .then_some(old.merged_by)
-                .flatten()
-        });
-        let merged_by = merged_by.or(attempt_by);
         let old_state = cur.as_ref().map(|old| PrState {
             status: old.status.clone(),
             body: old.description.clone(),
