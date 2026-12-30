@@ -1,6 +1,5 @@
 import type { DbtPlanningIssue, DbtPlanningIssueType, DbtPlanningLabel, DbtPlanningLabelColor, DbtPlanningPerson, DbtPlanningPullState, DbtPlanningSubIssueCounts } from "@/api/generated/model";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { StatusBadge } from "@/components/ui/status-badge";
 import { cn } from "@/lib/utils";
 import { CircleCheck, CircleDot, CircleSlash, GitMerge, GitPullRequest } from "lucide-react";
 import { REASON_LABEL, TYPE_LABEL, labelName, personName } from "./planUi";
@@ -29,7 +28,7 @@ export function StateIcon({ issue, size = 16 }: { issue: Pick<DbtPlanningIssue, 
   );
 }
 
-/** The issue's state as a `StatusBadge` (FE-VISUAL-8): green open, purple/primary closed as completed. */
+/** The issue's state as GitHub and the mock draw it: a solid green Open, purple Closed, neutral other. */
 export function IssueStateBadge({
   issue,
   className,
@@ -41,14 +40,21 @@ export function IssueStateBadge({
   const completed = closed && (!issue.close_reason || issue.close_reason === "completed");
   const Icon = !closed ? CircleDot : completed ? CircleCheck : CircleSlash;
   return (
-    <StatusBadge
+    <span
       data-name="state"
-      tone={!closed ? "success" : completed ? "primary" : "inactive"}
-      icon={Icon}
-      className={cn("px-3 py-0.5 text-sm font-semibold", className)}
+      className={cn(
+        "inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-sm font-semibold",
+        !closed
+          ? "bg-issue-open text-issue-open-foreground"
+          : completed
+            ? "bg-issue-closed text-issue-closed-foreground"
+            : "bg-issue-neutral text-issue-neutral-foreground",
+        className,
+      )}
     >
+      <Icon aria-hidden="true" className="size-4" />
       {issueStateText(issue)}
-    </StatusBadge>
+    </span>
   );
 }
 

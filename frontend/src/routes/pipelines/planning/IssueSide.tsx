@@ -498,7 +498,6 @@ export function IssueSide({
                       width={10}
                       height={10}
                       strokeWidth={3}
-                      fill="currentColor"
                       className={STATUS_DOT[issue.status]}
                     />
                     {STATUS_LABEL[issue.status]}
@@ -526,7 +525,6 @@ export function IssueSide({
                           width={10}
                           height={10}
                           strokeWidth={3}
-                          fill="currentColor"
                           className={STATUS_DOT[status]}
                         />
                         {STATUS_LABEL[status]}
@@ -542,7 +540,6 @@ export function IssueSide({
                   width={10}
                   height={10}
                   strokeWidth={3}
-                  fill="currentColor"
                   className={STATUS_DOT[issue.status]}
                 />
                 {STATUS_LABEL[issue.status]}

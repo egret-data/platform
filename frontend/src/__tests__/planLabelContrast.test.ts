@@ -51,6 +51,19 @@ function token(block: string, name: string): [number, number, number] {
   return oklchToSrgb(L!, C!, H!);
 }
 
+describe("plan issue state colours", () => {
+  for (const theme of ["light", "dark"] as const) {
+    test(`open, closed and neutral solids are readable at 4.5:1 in ${theme}`, () => {
+      const block = themeBlock(theme);
+      for (const state of ["open", "closed", "neutral"]) {
+        const bg = token(block, `issue-${state}`);
+        const ink = token(block, `issue-${state}-foreground`);
+        expect(ratio(bg, ink), `${theme} issue ${state}`).toBeGreaterThanOrEqual(4.5);
+      }
+    });
+  }
+});
+
 describe("plan label colours", () => {
   for (const theme of ["light", "dark"] as const) {
     test(`each of the eight label pairs is readable at 4.5:1 in ${theme}`, () => {

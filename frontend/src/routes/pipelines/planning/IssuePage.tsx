@@ -260,7 +260,7 @@ function IssueHeader({
             {issue.pull_requests_count} linked pull request{issue.pull_requests_count === 1 ? "" : "s"}
           </span>
         ) : null}
-        <SubIssueProgress counts={issue.sub_issues} variant="of" />
+        <SubIssueProgress counts={issue.sub_issues} />
       </div>
       {!editing && storedDraft !== null ? (
         <div

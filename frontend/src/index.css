@@ -143,6 +143,15 @@
   --success: oklch(0.55 0.14 155);
   --success-foreground: oklch(0.99 0 0);
 
+  /* Issue state solids of the issue page and list (spec 10.3): white ink at 4.5:1 in both
+     themes; pinned by planLabelContrast.test.ts. */
+  --issue-open: oklch(0.46 0.15 152);
+  --issue-open-foreground: oklch(0.99 0 0);
+  --issue-closed: oklch(0.46 0.19 300);
+  --issue-closed-foreground: oklch(0.99 0 0);
+  --issue-neutral: oklch(0.42 0.02 286);
+  --issue-neutral-foreground: oklch(0.99 0 0);
+
   /* Presence of other people on a sheet: 8 fixed colours by person (server index 0..7), and the ink on a name tag.
      Every colour is at least 3:1 against the page and the ink at least 4.5:1 on every colour, in light and dark;
      pinned by presenceStore.test.ts. */
@@ -222,6 +231,14 @@
   --success: oklch(0.72 0.14 155);
   --success-foreground: oklch(0.18 0.04 155);
 
+  /* Issue state solids in dark mode. */
+  --issue-open: oklch(0.5 0.15 152);
+  --issue-open-foreground: oklch(0.99 0 0);
+  --issue-closed: oklch(0.5 0.17 300);
+  --issue-closed-foreground: oklch(0.99 0 0);
+  --issue-neutral: oklch(0.48 0.02 286);
+  --issue-neutral-foreground: oklch(0.99 0 0);
+
   /* Presence of other people on a sheet: brighter colours on the dark page, with dark ink on the name tags. */
   --presence-0: oklch(0.78 0.14 255);
   --presence-1: oklch(0.74 0.16 25);
@@ -284,6 +301,12 @@
   --color-highlight-foreground: var(--highlight-foreground);
   --color-success: var(--success);
   --color-success-foreground: var(--success-foreground);
+  --color-issue-open: var(--issue-open);
+  --color-issue-open-foreground: var(--issue-open-foreground);
+  --color-issue-closed: var(--issue-closed);
+  --color-issue-closed-foreground: var(--issue-closed-foreground);
+  --color-issue-neutral: var(--issue-neutral);
+  --color-issue-neutral-foreground: var(--issue-neutral-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);

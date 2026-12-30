@@ -240,7 +240,8 @@ describe("Issue page head", () => {
       "/pipelines/acme/issues/EG-1",
     );
     expect(screen.getByRole("link", { name: "#50" })).toHaveAttribute("href", "/pipelines/acme/changes/p1/50");
-    expect(screen.getAllByTitle("Sub-issues").map((el) => el.textContent)).toContain("1 of 3");
+    const header = document.querySelector("header")!;
+    expect(within(header).getByTitle("Sub-issues")).toHaveTextContent("1 / 3");
     expect(screen.getByRole("button", { name: "New issue" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Edit" }));
@@ -284,14 +285,18 @@ describe("Issue page head", () => {
   });
 
   it.each([
-    ["open", "open", null, "Open"],
-    ["closed", "closed", "completed", "Closed"],
-    ["closed", "closed", "not_planned", "Closed as not planned"],
-    ["closed", "closed", "duplicate", "Closed as duplicate"],
-  ] as const)("state badge for %s / %s", async (_label, state, closeReason, text) => {
+    ["open", "open", null, "Open", "bg-issue-open", "text-issue-open-foreground"],
+    ["closed", "closed", "completed", "Closed", "bg-issue-closed", "text-issue-closed-foreground"],
+    ["closed", "closed", "not_planned", "Closed as not planned", "bg-issue-neutral", "text-issue-neutral-foreground"],
+    ["closed", "closed", "duplicate", "Closed as duplicate", "bg-issue-neutral", "text-issue-neutral-foreground"],
+  ] as const)("state badge for %s / %s", async (_label, state, closeReason, text, bgClass, inkClass) => {
     resetServer({ state, status: state === "closed" ? "done" : "in_progress", close_reason: closeReason });
     renderPage();
     expect(await screen.findByText(text)).toBeInTheDocument();
+    const badge = document.querySelector('[data-name="state"]') as HTMLElement;
+    expect(badge.className).toContain("rounded-full");
+    expect(badge.className).toContain(bgClass);
+    expect(badge.className).toContain(inkClass);
   });
 });
 
@@ -582,10 +587,14 @@ describe("Issue side column", () => {
       "href",
       "/pipelines/acme/board",
     );
-    expect(screen.getByRole("button", { name: /Todo/ })).toBeInTheDocument();
+    const status = screen.getByRole("button", { name: /Todo/ });
+    expect(status).toBeInTheDocument();
+    expect(status.querySelector("svg")?.getAttribute("fill")).toBe("none");
 
-    await user.click(screen.getByRole("button", { name: /Todo/ }));
-    await user.click(await screen.findByRole("menuitemradio", { name: "Done" }));
+    await user.click(status);
+    const done = await screen.findByRole("menuitemradio", { name: "Done" });
+    expect(done.querySelector("svg")?.getAttribute("fill")).toBe("none");
+    await user.click(done);
     await waitFor(() => expect(patchCalls()).toHaveLength(1));
     expect(patchCalls()[0]!.body).toMatchObject({ status: "done" });
     expect(await screen.findByText("Closed")).toBeInTheDocument();
