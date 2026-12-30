@@ -304,7 +304,7 @@ async fn refuse_naming(fx: &Fixture, op: &Op, who: &common::User, key: &str) {
 }
 
 #[test]
-fn all_24_operations_are_documented() {
+fn all_25_operations_are_documented() {
     let doc = serde_json::to_value(egret_dbt::openapi()).unwrap();
     let mut found = BTreeSet::new();
     for (path, item) in doc["paths"].as_object().unwrap() {
@@ -341,6 +341,7 @@ fn all_24_operations_are_documented() {
         ("POST", format!("{w}/dbt/plan/milestones")),
         ("PATCH", format!("{w}/dbt/plan/milestones/{{milestone}}")),
         ("DELETE", format!("{w}/dbt/plan/milestones/{{milestone}}")),
+        ("DELETE", format!("{w}/dbt/plan/issues/{{n}}/branches")),
         ("GET", format!("{w}/dbt/plan/people")),
         (
             "PUT",
