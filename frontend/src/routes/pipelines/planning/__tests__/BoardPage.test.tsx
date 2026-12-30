@@ -231,6 +231,22 @@ describe("Board", () => {
     expect(todoCol).toBeVisible();
   });
 
+  it("the card itself is draggable, the move menu sits in its first row beside people, and In review is blue", async () => {
+    renderBoard();
+    await screen.findByRole("heading", { level: 1, name: "Data platform" });
+    const box = screen.getByRole("textbox", { name: "Search" });
+    expect(box).toHaveAttribute("placeholder", "Filter by keyword or by field");
+    const c = card("EG-4");
+    expect(within(c).queryByRole("button", { name: /^Drag / })).not.toBeInTheDocument();
+    expect(c.tabIndex).toBe(0);
+    expect(c).toHaveAttribute("aria-roledescription", "draggable");
+    const head = c.querySelector("[data-card-head]") as HTMLElement | null;
+    expect(head).not.toBeNull();
+    expect(within(head!).getByRole("button", { name: "Move EG-4" })).toBeInTheDocument();
+    const dot = column("In review").querySelector("h2 svg");
+    expect(dot?.getAttribute("class")).toContain("text-issue-review");
+  });
+
   it("the board is never called a dbt project; rename and reset", async () => {
     const user = userEvent.setup();
     renderBoard();
@@ -489,7 +505,7 @@ describe("Board", () => {
     expect(document.activeElement).toBe(reviewInput);
   });
 
-  it("read only: no handle, no Add item, no move menu and no rename", async () => {
+  it("read only: no move menu, no Add item and no rename", async () => {
     h.perms = new Set(["dbt:read", "dbt:plan:read"]);
     renderBoard();
     await screen.findByRole("heading", { level: 1, name: "Data platform" });

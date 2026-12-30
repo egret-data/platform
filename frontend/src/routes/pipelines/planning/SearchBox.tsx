@@ -12,12 +12,14 @@ export function SearchBox({
   onSubmit,
   onClear,
   error,
+  placeholder,
 }: {
   value: string;
   onChange: (value: string) => void;
   onSubmit: () => void;
   onClear: () => void;
   error?: string | null;
+  placeholder?: string;
 }) {
   const errorId = "issues-search-error";
   return (
@@ -32,6 +34,7 @@ export function SearchBox({
       >
         <Input
           aria-label="Search"
+          placeholder={placeholder}
           value={value}
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={(event) => {

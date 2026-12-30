@@ -10,7 +10,7 @@ import { STATUS_LABEL, STATUS_SEARCH, issuesPath } from "./planUi";
 const STATUS_DOT: Record<DbtPlanningStatus, string> = {
   todo: "text-success",
   in_progress: "text-highlight",
-  in_review: "text-primary",
+  in_review: "text-issue-review",
   done: "text-issue-closed",
 };
 

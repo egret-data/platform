@@ -62,13 +62,13 @@ const columnLocator = (page: Page, label: string) => page.locator(`[data-name="c
 const cardLocator = (page: Page, key: string) => page.locator(`[data-name="card ${key}"]`);
 
 async function dragCardTo(page: Page, key: string, label: string) {
-  const handle = page.getByRole("button", { name: `Drag ${key}` });
-  await handle.scrollIntoViewIfNeeded();
-  const box = await handle.boundingBox();
+  const card = cardLocator(page, key);
+  await card.scrollIntoViewIfNeeded();
+  const box = await card.boundingBox();
   const target = await columnLocator(page, label).boundingBox();
   if (!box || !target) throw new Error("drag boxes missing");
-  const startX = box.x + box.width / 2;
-  const startY = box.y + box.height / 2;
+  const startX = box.x + Math.min(24, box.width / 2);
+  const startY = box.y + Math.min(18, box.height / 2);
   await page.mouse.move(startX, startY);
   await page.mouse.down();
   await page.mouse.move(startX + 12, startY + 4, { steps: 5 });
@@ -280,6 +280,32 @@ test.describe("Projects board on the canned planning API", () => {
     expect(clean.consoleErrors).toEqual([]);
   });
 
+  test("the card's menu shows on hover and on focus, and is hidden otherwise", async ({ page }) => {
+    await open(page);
+    const card = cardLocator(page, "EG-4");
+    const wrap = card.getByRole("button", { name: "Move EG-4" }).locator("xpath=..");
+    const opacity = () => wrap.evaluate((el) => getComputedStyle(el).opacity);
+    await expect.poll(opacity).toBe("0");
+    await card.hover();
+    await expect.poll(opacity).toBe("1");
+    await page.mouse.move(0, 0);
+    await expect.poll(opacity).toBe("0");
+    await card.focus();
+    await expect.poll(opacity).toBe("1");
+  });
+
+  test("on a touch screen the card's menu is always shown", async ({ browser }) => {
+    const context = await browser.newContext({ baseURL: BASE, hasTouch: true, viewport: { width: 360, height: 800 } });
+    const page = await context.newPage();
+    try {
+      await open(page, { width: 360, height: 800 });
+      const wrap = cardLocator(page, "EG-4").getByRole("button", { name: "Move EG-4" }).locator("xpath=..");
+      await expect.poll(() => wrap.evaluate((el) => getComputedStyle(el).opacity)).toBe("1");
+    } finally {
+      await context.close();
+    }
+  });
+
   test("drag with a real mouse moves the card and announces it", async ({ page }) => {
     const clean = await open(page);
     await expect(page.getByRole("heading", { level: 1, name: "Data platform" })).toBeVisible();
@@ -297,8 +323,8 @@ test.describe("Projects board on the canned planning API", () => {
   test("keyboard drag with announcements; Escape and its own column send nothing", async ({ page }) => {
     const clean = await open(page);
     await expect(page.getByRole("heading", { level: 1, name: "Data platform" })).toBeVisible();
-    const handle = page.getByRole("button", { name: "Drag EG-10" });
-    await handle.focus();
+    const dragCard = cardLocator(page, "EG-10");
+    await dragCard.focus();
     await page.keyboard.press("Space");
     await page.waitForTimeout(150);
     await page.keyboard.press("ArrowRight");
@@ -312,7 +338,7 @@ test.describe("Projects board on the canned planning API", () => {
     await expect.poll(() => cardLocator(page, "EG-10").evaluate((el) => el.contains(document.activeElement))).toBe(true);
     const moves = boardPatches(clean.server).length;
 
-    const escape = page.getByRole("button", { name: "Drag EG-4" });
+    const escape = cardLocator(page, "EG-4");
     await escape.focus();
     await page.keyboard.press("Space");
     await page.waitForTimeout(150);

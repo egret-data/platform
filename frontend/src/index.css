@@ -151,6 +151,7 @@
   --issue-closed-foreground: oklch(0.99 0 0);
   --issue-neutral: oklch(0.42 0.02 286);
   --issue-neutral-foreground: oklch(0.99 0 0);
+  --issue-review: oklch(0.52 0.19 260);
 
   /* Presence of other people on a sheet: 8 fixed colours by person (server index 0..7), and the ink on a name tag.
      Every colour is at least 3:1 against the page and the ink at least 4.5:1 on every colour, in light and dark;
@@ -238,6 +239,7 @@
   --issue-closed-foreground: oklch(0.99 0 0);
   --issue-neutral: oklch(0.48 0.02 286);
   --issue-neutral-foreground: oklch(0.99 0 0);
+  --issue-review: oklch(0.7 0.16 258);
 
   /* Presence of other people on a sheet: brighter colours on the dark page, with dark ink on the name tags. */
   --presence-0: oklch(0.78 0.14 255);
@@ -307,6 +309,7 @@
   --color-issue-closed-foreground: var(--issue-closed-foreground);
   --color-issue-neutral: var(--issue-neutral);
   --color-issue-neutral-foreground: var(--issue-neutral-foreground);
+  --color-issue-review: var(--issue-review);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);

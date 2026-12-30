@@ -143,8 +143,7 @@ export default function BoardPage() {
     if (!focusRequest) return;
     const card = document.querySelector<HTMLElement>(`[data-name="card ${keyOf(viewRef.current, focusRequest.number)}"]`);
     const target =
-      card?.querySelector<HTMLElement>('[aria-label^="Drag "]') ??
-      card?.querySelector<HTMLElement>("[data-card-focus]");
+      card && card.tabIndex >= 0 ? card : card?.querySelector<HTMLElement>("[data-card-focus]");
     target?.focus();
   }, [focusRequest]);
 
@@ -303,6 +302,7 @@ export default function BoardPage() {
           <SearchBox
             value={text}
             onChange={setText}
+            placeholder="Filter by keyword or by field"
             onSubmit={() => commit(text)}
             onClear={() => {
               setText("");
