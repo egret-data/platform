@@ -3262,7 +3262,10 @@ async fn a_release_rolled_back_in_between_keeps_the_marker_and_its_schema() {
     let marker = c.env_wap(env).await;
     assert_eq!(
         marker["adopting"],
-        json!({"schema": "mart__r3", "tables": ["events", "orders"]}),
+        json!({"tables": [
+            {"name": "events", "schema": "mart__r3"},
+            {"name": "orders", "schema": "mart__r3"}
+        ]}),
         "{marker}"
     );
     // The rollback in between.
@@ -3422,7 +3425,10 @@ async fn the_next_release_finishes_the_adoption_a_failed_first_one_started() {
     let wap = c.env_wap(env).await;
     assert_eq!(
         wap["adopting"],
-        json!({"schema": "mart__r1", "tables": ["events", "orders"]}),
+        json!({"tables": [
+            {"name": "events", "schema": "mart__r1"},
+            {"name": "orders", "schema": "mart__r1"}
+        ]}),
         "{wap}"
     );
     let ev = d["timeline"]["phases"]
@@ -3495,6 +3501,200 @@ async fn the_next_release_finishes_the_adoption_a_failed_first_one_started() {
     assert!(
         r1.contains("events") && r1.contains("orders") && r1.contains("private_scratch"),
         "{tables:?}"
+    );
+}
+
+/// S3-C: an old split half adoption with disjoint tables in two release schemas takes each name
+/// from its own schema on the next release.
+#[tokio::test]
+async fn an_old_half_adoption_split_over_two_release_schemas_takes_each_name_from_its_own_schema() {
+    let c = setup().await;
+    let (env, rel1, dep1) = c.deployment(false).await;
+    c.old_half_adoption_rows(dep1, rel1).await;
+    let rel2 = c.release_of('b').await;
+    let (s, d2) = c.deploy_kind(env, rel2, "promote").await;
+    assert_eq!(s, StatusCode::CREATED, "{d2}");
+    let dep2: Uuid = d2["id"].as_str().unwrap().parse().unwrap();
+    c.old_half_adoption_rows(dep2, rel2).await;
+    let state = Arc::new(Mutex::new(EngineTables::default()));
+    {
+        let mut t = state.lock().unwrap();
+        t.schemas
+            .entry("mart__r1".into())
+            .or_default()
+            .insert("events".into());
+        t.schemas
+            .entry("mart__r2".into())
+            .or_default()
+            .insert("customers".into());
+    }
+    let next = c.next_release(env, 'c').await;
+    let before = c.log.all().len();
+    c.drive_with(
+        next,
+        &Faults {
+            state: Some(state.clone()),
+            ..Faults::default()
+        },
+    )
+    .await;
+    let done = c.dep(next).await;
+    assert_eq!(done["status"], "active", "{done}");
+    let views = c.views(env).await;
+    assert_eq!(
+        views["mart.events"],
+        json!("mart__r1"),
+        "events must come from its own schema: {views}"
+    );
+    assert_eq!(
+        views["mart.customers"],
+        json!("mart__r2"),
+        "customers must come from its own schema: {views}"
+    );
+    let log = c.log.all().split_off(before);
+    for (table, schema) in [("events", "mart__r1"), ("customers", "mart__r2")] {
+        assert!(
+            log.iter().any(|l| {
+                l.starts_with("sql:CREATE OR REPLACE VIEW")
+                    && l.contains(&format!("\"analytics\".\"mart\".\"{table}\""))
+                    && l.contains(&format!("\"analytics\".\"{schema}\".\"{table}\""))
+            }),
+            "{table} was not restored from {schema}: {log:?}"
+        );
+    }
+}
+
+/// S3-C with a resume: a split adoption whose first deployment fails after saving the per-table
+/// marker is finished by the next release from the marker's own schema per name.
+#[tokio::test]
+async fn a_split_adoption_resumes_from_the_marker_schema_per_table() {
+    let c = setup().await;
+    let (env, rel1, dep1) = c.deployment(false).await;
+    c.old_half_adoption_rows(dep1, rel1).await;
+    let rel2 = c.release_of('b').await;
+    let (s, d2) = c.deploy_kind(env, rel2, "promote").await;
+    assert_eq!(s, StatusCode::CREATED, "{d2}");
+    let dep2: Uuid = d2["id"].as_str().unwrap().parse().unwrap();
+    c.old_half_adoption_rows(dep2, rel2).await;
+    let state = Arc::new(Mutex::new(EngineTables::default()));
+    {
+        let mut t = state.lock().unwrap();
+        t.schemas
+            .entry("mart__r1".into())
+            .or_default()
+            .insert("events".into());
+        t.schemas
+            .entry("mart__r2".into())
+            .or_default()
+            .insert("customers".into());
+    }
+    let third = c.next_release(env, 'c').await;
+    c.drive_with(
+        third,
+        &Faults {
+            state: Some(state.clone()),
+            fail_view: vec!["\"mart\".\"events\""],
+            ..Faults::default()
+        },
+    )
+    .await;
+    let failed = c.dep(third).await;
+    assert_eq!(failed["status"], "failed", "{failed}");
+    let marker = c.env_wap(env).await["adopting"].clone();
+    assert_eq!(
+        marker,
+        json!({"tables": [
+            {"name": "customers", "schema": "mart__r2"},
+            {"name": "events", "schema": "mart__r1"}
+        ]}),
+        "{marker}"
+    );
+    let next = c.next_release(env, '1').await;
+    let before = c.log.all().len();
+    c.drive_with(
+        next,
+        &Faults {
+            state: Some(state.clone()),
+            ..Faults::default()
+        },
+    )
+    .await;
+    let done = c.dep(next).await;
+    assert_eq!(done["status"], "active", "{done}");
+    let views = c.views(env).await;
+    assert_eq!(views["mart.events"], json!("mart__r1"), "{views}");
+    assert_eq!(views["mart.customers"], json!("mart__r2"), "{views}");
+    let log = c.log.all().split_off(before);
+    assert!(
+        log.iter().any(|l| {
+            l.starts_with("sql:CREATE OR REPLACE VIEW")
+                && l.contains("\"analytics\".\"mart\".\"events\"")
+                && l.contains("\"analytics\".\"mart__r1\".\"events\"")
+        }),
+        "{log:?}"
+    );
+}
+
+/// S3-C: the same name in two release schemas is refused, both tables are named and nothing
+/// changes.
+#[tokio::test]
+async fn the_same_name_in_two_release_schemas_is_refused_naming_both_and_changes_nothing() {
+    let c = setup().await;
+    let (env, rel1, dep1) = c.deployment(false).await;
+    c.old_half_adoption_rows(dep1, rel1).await;
+    let rel2 = c.release_of('b').await;
+    let (s, d2) = c.deploy_kind(env, rel2, "promote").await;
+    assert_eq!(s, StatusCode::CREATED, "{d2}");
+    let dep2: Uuid = d2["id"].as_str().unwrap().parse().unwrap();
+    c.old_half_adoption_rows(dep2, rel2).await;
+    let state = Arc::new(Mutex::new(EngineTables::default()));
+    {
+        let mut t = state.lock().unwrap();
+        t.schemas
+            .entry("mart__r1".into())
+            .or_default()
+            .insert("events".into());
+        t.schemas
+            .entry("mart__r2".into())
+            .or_default()
+            .insert("events".into());
+    }
+    let before_state = format!("{:?}", *state.lock().unwrap());
+    let next = c.next_release(env, 'c').await;
+    let before = c.log.all().len();
+    c.drive_with(
+        next,
+        &Faults {
+            state: Some(state.clone()),
+            ..Faults::default()
+        },
+    )
+    .await;
+    let d = c.dep(next).await;
+    assert_eq!(d["status"], "failed", "{d}");
+    assert_eq!(d["timeline"]["error"], "adopt_failed", "{d}");
+    let ev = d["timeline"]["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e["kind"] == "adopt_failed")
+        .unwrap_or_else(|| panic!("{d}"));
+    let detail = ev["detail"].as_str().unwrap();
+    for part in ["events", "mart__r1", "mart__r2"] {
+        assert!(detail.contains(part), "{part}: {detail}");
+    }
+    let log = c.log.all().split_off(before);
+    assert!(
+        !log.iter().any(|l| l.starts_with("sql:")),
+        "the engine was changed: {log:?}"
+    );
+    assert_eq!(format!("{:?}", *state.lock().unwrap()), before_state);
+    let wap = c.env_wap(env).await;
+    assert_ne!(wap["adopted"], json!(true), "{wap}");
+    assert!(
+        wap.get("adopting").is_none_or(Value::is_null),
+        "a marker was written although the name is in two schemas: {wap}"
     );
 }
 
@@ -3699,8 +3899,11 @@ async fn three_worker_deaths_then_a_new_release_still_finishes_the_adoption() {
     let (f, hung) = dead(2);
     c.drive_dead(dep, &f, hung).await;
     assert_eq!(
-        c.env_wap(env).await["adopting"]["schema"],
-        json!("mart__r1")
+        c.env_wap(env).await["adopting"]["tables"],
+        json!([
+            {"name": "events", "schema": "mart__r1"},
+            {"name": "orders", "schema": "mart__r1"}
+        ]),
     );
     assert!(
         !state.lock().unwrap().views.contains_key("events"),
@@ -3746,7 +3949,14 @@ async fn three_worker_deaths_then_a_new_release_still_finishes_the_adoption() {
         "{detail}"
     );
     let wap = c.env_wap(env).await;
-    assert_eq!(wap["adopting"]["schema"], json!("mart__r1"), "{wap}");
+    assert_eq!(
+        wap["adopting"]["tables"],
+        json!([
+            {"name": "events", "schema": "mart__r1"},
+            {"name": "orders", "schema": "mart__r1"}
+        ]),
+        "{wap}"
+    );
     assert_ne!(wap["adopted"], json!(true), "{wap}");
 
     let next = c.next_release(env, 'b').await;

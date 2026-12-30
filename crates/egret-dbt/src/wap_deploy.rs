@@ -22,7 +22,7 @@ use crate::ci_guard::{wap_build_schema_name, wap_schema_name, CiSchemaGuard, CiS
 use crate::release_store::ReleaseRepo;
 use crate::wap_adopt::{
     adopt, create_view, ident, record_adoption, save_adoption_marker, AdoptOwner, AdoptionMarker,
-    Retry, WapError, WapSql, WapTarget,
+    AdoptionTable, Retry, WapError, WapSql, WapTarget,
 };
 use crate::wap_gc::{collect, GcEnv};
 
@@ -725,42 +725,63 @@ impl<'a, 'b> Machine<'a, 'b> {
                 .or_default()
                 .extend(raw.into_iter().map(|t| t.to_ascii_lowercase()));
         }
-        if candidates.len() > 1 {
-            let said: Vec<String> = candidates
-                .iter()
-                .map(|(s, t)| {
-                    format!(
-                        "{}.{s} ({})",
-                        j.catalog,
-                        t.iter().cloned().collect::<Vec<_>>().join(", ")
-                    )
-                })
-                .collect();
-            return Err(format!(
-                "cannot decide the pending adoption: tables sit in more than one release \
-                 schema: {}",
-                said.join("; ")
-            ));
+        let mut name_schemas: std::collections::BTreeMap<String, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for (schema, tables) in &candidates {
+            for name in tables {
+                name_schemas
+                    .entry(name.clone())
+                    .or_default()
+                    .push(schema.clone());
+            }
         }
-        if let Some((schema, mut tables)) = candidates.into_iter().next() {
-            tables.extend(base_tables);
-            return Ok(AdoptionMarker {
-                schema,
-                tables: tables.into_iter().collect(),
-            });
+        for (name, schemas) in &name_schemas {
+            if schemas.len() > 1 {
+                let said: Vec<String> = schemas
+                    .iter()
+                    .map(|s| format!("{}.{s}.{name}", j.catalog))
+                    .collect();
+                return Err(format!(
+                    "cannot decide the pending adoption: the table {}.{} sits in more than one \
+                     release schema: {}",
+                    j.catalog,
+                    name,
+                    said.join(" and ")
+                ));
+            }
         }
-        let mut tables: Vec<String> = base_tables;
-        tables.sort();
-        tables.dedup();
-        Ok(AdoptionMarker {
-            schema: j.adopt_schema(&j.schema),
-            tables,
-        })
+        let default_schema = if candidates.len() == 1 {
+            candidates.keys().next().cloned().unwrap_or_default()
+        } else {
+            j.adopt_schema(&j.schema)
+        };
+        let mut entries: Vec<AdoptionTable> = Vec::new();
+        for (schema, tables) in &candidates {
+            for name in tables {
+                entries.push(AdoptionTable {
+                    name: name.clone(),
+                    schema: schema.clone(),
+                });
+            }
+        }
+        let candidate_names: std::collections::BTreeSet<String> =
+            name_schemas.into_keys().collect();
+        for b in base_tables {
+            let b = b.to_ascii_lowercase();
+            if !candidate_names.contains(&b) {
+                entries.push(AdoptionTable {
+                    name: b,
+                    schema: default_schema.clone(),
+                });
+            }
+        }
+        entries.sort_by(|a, b| a.name.cmp(&b.name).then(a.schema.cmp(&b.schema)));
+        Ok(AdoptionMarker { tables: entries })
     }
 
     /// Restores, best effort, the published views of the marker's tables that already moved into
-    /// its release schema. Returns `None` when the environment has no marker, else the names that
-    /// are still missing after trying each one on its own.
+    /// their release schema. Returns `None` when the environment has no marker, else the names
+    /// that are still missing after trying each one on its own.
     async fn restore_adoption_views(&self) -> R<Option<Vec<String>>> {
         let Some(marker) = self.adoption_marker().await? else {
             return Ok(None);
@@ -769,19 +790,49 @@ impl<'a, 'b> Machine<'a, 'b> {
         let t = j.target();
         let base = &j.schema;
         let key = |name: &str| format!("{base}.{name}");
+        let all_missing = || {
+            let mut v: Vec<String> = marker.tables.iter().map(|x| key(&x.name)).collect();
+            v.sort();
+            v.dedup();
+            v
+        };
         let Ok(catalog) = ident(&j.catalog) else {
-            return Ok(Some(marker.tables.iter().map(|n| key(n)).collect()));
+            return Ok(Some(all_missing()));
         };
-        if ident(&marker.schema).is_err() {
-            return Ok(Some(marker.tables.iter().map(|n| key(n)).collect()));
+        let mut have: std::collections::BTreeMap<String, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for schema in marker
+            .tables
+            .iter()
+            .map(|x| x.schema.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+        {
+            if ident(&schema).is_err() {
+                continue;
+            }
+            if let Ok(found) = self.deps.sql.base_tables_in(&t, &schema).await {
+                have.insert(schema, found);
+            }
         }
-        let have = match self.deps.sql.base_tables_in(&t, &marker.schema).await {
-            Ok(v) => v,
-            Err(_) => return Ok(Some(marker.tables.iter().map(|n| key(n)).collect())),
-        };
+        let mut counts: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        for table in &marker.tables {
+            *counts.entry(table.name.clone()).or_insert(0) += 1;
+        }
         let mut missing = Vec::new();
-        for name in &marker.tables {
-            if ident(name).is_err() || !have.iter().any(|h| h == name) {
+        for table in &marker.tables {
+            if counts.get(&table.name).copied().unwrap_or(0) > 1 {
+                missing.push(key(&table.name));
+                continue;
+            }
+            if ident(&table.name).is_err() {
+                continue;
+            }
+            let Some(found) = have.get(&table.schema) else {
+                missing.push(key(&table.name));
+                continue;
+            };
+            if !found.iter().any(|h| h == &table.name) {
                 continue;
             }
             if create_view(
@@ -789,17 +840,19 @@ impl<'a, 'b> Machine<'a, 'b> {
                 &t,
                 catalog,
                 base,
-                &marker.schema,
-                name,
+                &table.schema,
+                &table.name,
                 self.deps.retry,
                 Some(self),
             )
             .await
             .is_err()
             {
-                missing.push(key(name));
+                missing.push(key(&table.name));
             }
         }
+        missing.sort();
+        missing.dedup();
         Ok(Some(missing))
     }
 
@@ -1198,7 +1251,12 @@ impl<'a, 'b> Machine<'a, 'b> {
                 .renamed
                 .iter()
                 .chain(a.resumed.iter())
-                .map(|t| (format!("{}.{t}", j.schema), Value::String(a.schema.clone())))
+                .map(|t| {
+                    (
+                        format!("{}.{}", j.schema, t.name),
+                        Value::String(t.schema.clone()),
+                    )
+                })
                 .collect();
             record_adoption(
                 d.pool,
