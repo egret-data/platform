@@ -1156,7 +1156,7 @@ async fn the_gate_follows_the_linked_design() {
     assert_eq!(r["status"], "unmet", "{r}");
     assert_eq!(
         r["summary"],
-        "Link an approved design to this change request."
+        "Link an approved design to this pull request."
     );
     assert_eq!(r["fix"]["action"]["kind"], "link_design");
     assert_eq!(r["fix"]["action"]["target"], Value::Null);

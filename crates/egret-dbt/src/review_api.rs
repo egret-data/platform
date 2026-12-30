@@ -321,6 +321,7 @@ pub(crate) async fn sync_reviews(
 
 impl DbtState {
     /// `apply_pr`, then the `egret/review` status of a new change request or a new head.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn apply_pr_settled(
         &self,
         ws: Uuid,
@@ -328,10 +329,12 @@ impl DbtState {
         pr: &crate::githost::PrInfo,
         author_user: Option<Uuid>,
         actor: Option<Uuid>,
+        heard: crate::planning::links::Heard,
+        merged_by: Option<Uuid>,
     ) -> egret_core::Result<crate::change_store::Applied> {
         let a = self
             .changes
-            .apply_pr(ws, project, pr, author_user, actor)
+            .apply_pr(ws, project, pr, author_user, actor, heard, merged_by)
             .await?;
         if pr.state == crate::githost::PrState::Open
             && a.kinds
@@ -400,19 +403,19 @@ pub fn review_router() -> Router<DbtState> {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/reviews",
-    summary = "List reviews of a change request",
+    summary = "List reviews of a pull request",
     description = "Newest first. Stale and dismissed reviews are included, with `not_counted_reason`, so the UI can say why a review does not count toward the gate.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
     ),
     responses(
         (status = 200, description = "OK", body = DbtCrReviewList),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 404, description = "Change request not found", body = ErrorBody),
+        (status = 404, description = "Pull request not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -437,19 +440,19 @@ async fn list_reviews(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/reviews",
     summary = "Approve, request changes or comment",
-    description = "`head_sha` is required and must be the current head: 409 `review_head_changed` otherwise. `request_changes` needs a `body`. The author cannot approve or request changes on their own change request (403 `self_review`). A new review by the same person on the same head replaces the old one. 409 `change_request_not_open` once merged or closed.",
+    description = "`head_sha` is required and must be the current head: 409 `review_head_changed` otherwise. `request_changes` needs a `body`. The author cannot approve or request changes on their own pull request (403 `self_review`). A new review by the same person on the same head replaces the old one. 409 `change_request_not_open` once merged or closed.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
     ),
     request_body = DbtSubmitReviewRequest,
     responses(
         (status = 200, description = "OK", body = DbtCrReview),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read, dbt:cr:read or dbt:review, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 404, description = "Change request not found", body = ErrorBody),
+        (status = 404, description = "Pull request not found", body = ErrorBody),
         (status = 409, description = "`review_head_changed` or `change_request_not_open`", body = ErrorBody),
         (status = 400, description = "`validation`: missing body for request_changes", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -461,8 +464,8 @@ async fn submit_review(
     Path((_ws, id, n)): Path<(String, Uuid, i32)>,
     body: Result<Json<DbtSubmitReviewRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtCrReview>> {
-    need_to(&st, &ctx, DBT_REVIEW, "review change requests").await?;
-    need_to(&st, &ctx, DBT_CR_READ, "review change requests").await?;
+    need_to(&st, &ctx, DBT_REVIEW, "review pull requests").await?;
+    need_to(&st, &ctx, DBT_CR_READ, "review pull requests").await?;
     let Json(req) = body.map_err(crate::change_api::body_error)?;
     let ws = ctx.workspace_id.0;
     st.projects.get(ws, id).await?;
@@ -513,7 +516,7 @@ async fn submit_review(
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
         ("review" = Uuid, Path, description = "Review id"),
     ),
     request_body = DbtDismissReviewRequest,
@@ -521,7 +524,7 @@ async fn submit_review(
         (status = 200, description = "OK", body = DbtCrReview),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read, dbt:review (and dbt:policy:manage for another person's review), or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 404, description = "Change request or review not found (`review_not_found`)", body = ErrorBody),
+        (status = 404, description = "Pull request or review not found (`review_not_found`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -578,20 +581,20 @@ async fn dismiss_review(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/classification",
-    summary = "Raise the class of a change request",
+    summary = "Raise the class of a pull request",
     description = "Needs `dbt:policy:manage`. Only `model_extending` is accepted: a class is raised, never lowered (422 `classification_downgrade`). Audited.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
     ),
     request_body = DbtRaiseClassificationRequest,
     responses(
         (status = 200, description = "OK", body = DbtCrClassification),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read, dbt:cr:read or dbt:policy:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 404, description = "Change request not found", body = ErrorBody),
+        (status = 404, description = "Pull request not found", body = ErrorBody),
         (status = 422, description = "`classification_downgrade`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -607,16 +610,10 @@ async fn raise_classification(
         &st,
         &ctx,
         DBT_POLICY_MANAGE,
-        "raise the class of a change request",
+        "raise the class of a pull request",
     )
     .await?;
-    need_to(
-        &st,
-        &ctx,
-        DBT_CR_READ,
-        "raise the class of a change request",
-    )
-    .await?;
+    need_to(&st, &ctx, DBT_CR_READ, "raise the class of a pull request").await?;
     let body = body.map_err(crate::change_api::body_error)?;
     let ws = ctx.workspace_id.0;
     let cr = cr_of(&st, ws, id, n).await?;
@@ -656,19 +653,19 @@ async fn raise_classification(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/gate",
-    summary = "Merge gate of a change request",
-    description = "One answer to why the change request cannot be merged yet and what to do. Evaluated from the database; the changed files are loaded from the git host once per head when no snapshot exists yet, so owner rules never wait for the Files tab.",
+    summary = "Merge gate of a pull request",
+    description = "One answer to why the pull request cannot be merged yet and what to do. Evaluated from the database; the changed files are loaded from the git host once per head when no snapshot exists yet, so owner rules never wait for the Files tab.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
     ),
     responses(
         (status = 200, description = "OK", body = DbtMergeGate),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 404, description = "Change request not found", body = ErrorBody),
+        (status = 404, description = "Pull request not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -706,20 +703,20 @@ async fn get_gate(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/merge",
-    summary = "Merge a change request",
+    summary = "Merge a pull request",
     description = "Needs the gate satisfied at `head_sha`, or a valid `override`. 409 `merge_head_changed`, `gate_not_satisfied` (the body carries the gate), `merge_conflict`, `merge_blocked_by_host`, `merge_in_progress`, `change_request_not_open`; 422 `merge_method_not_allowed`; 403 `override_disabled` or `self_override`; 400 `override_reason_required`. Audited, with a snapshot of the gate.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
     ),
     request_body = DbtMergeRequest,
     responses(
         (status = 200, description = "OK", body = DbtMergeResult),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read, dbt:cr:read or dbt:merge (or `override_disabled` / `self_override`), or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 404, description = "Change request not found", body = ErrorBody),
+        (status = 404, description = "Pull request not found", body = ErrorBody),
         (status = 409, description = "`gate_not_satisfied` (body has the gate), `merge_head_changed`, `merge_conflict`, `merge_blocked_by_host`, `merge_in_progress` or `change_request_not_open`", body = DbtMergeErrorBody),
         (status = 422, description = "`merge_method_not_allowed`", body = ErrorBody),
         (status = 400, description = "`override_reason_required`", body = ErrorBody),
@@ -734,7 +731,7 @@ async fn merge_change_request(
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
     // The route's permissions are checked here, before anything is read or parsed.
-    if let Err(e) = need_to(&st, &ctx, DBT_MERGE, "merge change requests").await {
+    if let Err(e) = need_to(&st, &ctx, DBT_MERGE, "merge pull requests").await {
         return e.into_response();
     }
     let r = merge_inner(&st, &ctx, id, n, body).await;
@@ -761,6 +758,182 @@ fn method_str(m: DbtMergeMethod) -> &'static str {
     }
 }
 
+/// Everything that happens after the merge attempt is claimed. It runs in its own task so
+/// that a client that disconnects does not leave the claim behind: the work finishes, ends
+/// the claim and records the result. `merged_by` is passed only to the write of the merge
+/// this task itself succeeds in; the webhook path never guesses from the claim.
+#[allow(clippy::too_many_arguments)]
+async fn merge_attempt(
+    st: DbtState,
+    ctx: egret_core::WorkspaceContext,
+    ws: Uuid,
+    project: Uuid,
+    n: i32,
+    me: Uuid,
+    cr_id: Uuid,
+    head_sha: String,
+    title: String,
+    message: String,
+    attempt: Uuid,
+    method: DbtMergeMethod,
+    method_name: &'static str,
+    override_reason: Option<String>,
+    gate: DbtMergeGate,
+    host: std::sync::Arc<dyn crate::githost::GitHost>,
+    repo: String,
+) -> DbtResult<DbtMergeResult> {
+    // The host is the truth about the pull request: a webhook may be late, and a merge asked
+    // for twice must not merge, record or audit twice. Read it before asking to merge.
+    match host.get_pr(&repo, n).await {
+        Ok(pr) => {
+            if pr.merged || pr.state != crate::githost::PrState::Open {
+                st.changes.release_merge(cr_id, attempt, "failed").await?;
+                if let Err(e) = st
+                    .apply_pr_settled(
+                        ws,
+                        project,
+                        &pr,
+                        None,
+                        None,
+                        crate::planning::links::Heard::Other,
+                        None,
+                    )
+                    .await
+                {
+                    tracing::warn!(cr = n, error = %e, "closed on the host; change request not updated");
+                }
+                return Err(ApiError::Domain(DbtHttpError::ChangeRequestNotOpen));
+            }
+            if pr.head_sha != head_sha {
+                st.changes.release_merge(cr_id, attempt, "failed").await?;
+                let _ = st
+                    .apply_pr_settled(
+                        ws,
+                        project,
+                        &pr,
+                        None,
+                        None,
+                        crate::planning::links::Heard::Other,
+                        None,
+                    )
+                    .await;
+                return Err(ApiError::Domain(DbtHttpError::MergeHeadChanged));
+            }
+        }
+        Err(e) => {
+            st.changes.release_merge(cr_id, attempt, "failed").await?;
+            return Err(crate::cr_api::host_error(e));
+        }
+    }
+    let outcome = host
+        .merge_pr(&repo, n, &head_sha, method_name, &title, &message)
+        .await;
+    use crate::githost::MergeOutcome as M;
+    let merged_sha = match outcome {
+        Ok(M::Merged { sha }) => sha,
+        Ok(M::HeadChanged) => {
+            st.changes.release_merge(cr_id, attempt, "failed").await?;
+            if let Ok(pr) = host.get_pr(&repo, n).await {
+                let _ = st
+                    .apply_pr_settled(
+                        ws,
+                        project,
+                        &pr,
+                        None,
+                        None,
+                        crate::planning::links::Heard::Other,
+                        None,
+                    )
+                    .await;
+            }
+            return Err(ApiError::Domain(DbtHttpError::MergeHeadChanged));
+        }
+        Ok(M::NotMergeable(why)) => {
+            tracing::info!(cr = n, %why, "host cannot merge");
+            st.changes.release_merge(cr_id, attempt, "failed").await?;
+            return Err(ApiError::Domain(DbtHttpError::MergeConflict));
+        }
+        Ok(M::BlockedByHost(why)) => {
+            st.changes.release_merge(cr_id, attempt, "failed").await?;
+            // Shown by the gate (`host_protection`) until the head changes.
+            st.changes
+                .put_host_block(cr_id, Some(&why), &head_sha)
+                .await?;
+            return Err(ApiError::Domain(DbtHttpError::MergeBlockedByHost));
+        }
+        Ok(M::MethodNotAllowed) => {
+            st.changes.release_merge(cr_id, attempt, "failed").await?;
+            return Err(ApiError::Domain(DbtHttpError::MergeMethodNotAllowed));
+        }
+        Err(e) => {
+            // No answer: the merge may have happened. Read the pull request before deciding.
+            st.changes.release_merge(cr_id, attempt, "unknown").await?;
+            match host.get_pr(&repo, n).await {
+                Ok(pr) if pr.merged => pr.merged_sha.clone().unwrap_or_default(),
+                _ => return Err(crate::cr_api::host_error(e)),
+            }
+        }
+    };
+    // The host's merged state goes through the same path as the webhook, so the change request,
+    // its timeline and the clean-up after a merge are the ones P4.2 has.
+    if let Ok(pr) = host.get_pr(&repo, n).await {
+        if let Err(e) = st
+            .apply_pr_settled(
+                ws,
+                project,
+                &pr,
+                None,
+                Some(me),
+                crate::planning::links::Heard::Other,
+                Some(me),
+            )
+            .await
+        {
+            tracing::warn!(cr = n, error = %e, "merged on the host; change request not updated");
+        }
+    }
+    // When the webhook's write got there first, the issues were closed without a name; this
+    // merge succeeded, so its person is the one who closed them.
+    if let Err(e) =
+        crate::planning::store::name_merger(&st.planning.db.pool, ws, project, n, me).await
+    {
+        tracing::warn!(cr = n, error = ?e, "merged on the host; merger not named on closed issues");
+    }
+    let gate_json = serde_json::to_value(&gate).unwrap_or_default();
+    st.changes
+        .finish_merge(
+            cr_id,
+            me,
+            method_name,
+            override_reason.as_deref(),
+            &serde_json::json!({
+                "gate": gate_json, "method": method_name, "sha": merged_sha,
+                "overridden": override_reason.is_some(),
+                "override_reason": override_reason,
+            }),
+        )
+        .await?;
+    audit(
+        &st,
+        &ctx,
+        if override_reason.is_some() {
+            "dbt_cr:merge_override"
+        } else {
+            "dbt_cr:merge"
+        },
+        "dbt_change_request",
+        cr_id,
+        serde_json::json!({"number": n, "head_sha": head_sha, "merged_sha": merged_sha,
+                            "method": method_name, "override_reason": override_reason,
+                            "gate": gate_json}),
+    );
+    Ok(DbtMergeResult {
+        merged_sha,
+        method,
+        overridden: override_reason.is_some(),
+    })
+}
+
 /// `Ok(Err(gate))` is the 409 `gate_not_satisfied` with the gate in the body.
 async fn merge_inner(
     st: &DbtState,
@@ -769,7 +942,7 @@ async fn merge_inner(
     n: i32,
     body: Result<Json<DbtMergeRequest>, JsonRejection>,
 ) -> DbtResult<Result<DbtMergeResult, Box<DbtMergeGate>>> {
-    need_to(st, ctx, DBT_CR_READ, "merge change requests").await?;
+    need_to(st, ctx, DBT_CR_READ, "merge pull requests").await?;
     // A body that does not parse is refused; it is never read as "no override".
     let body = body.map_err(crate::change_api::body_error)?.0;
     // An override is a second, platform-level right on top of `dbt:merge`; without it the
@@ -835,7 +1008,11 @@ async fn merge_inner(
         override_reason = Some(reason.to_string());
     }
     let attempt = Uuid::new_v4();
-    if !st.changes.claim_merge(cr.id, &cr.head_sha, attempt).await? {
+    if !st
+        .changes
+        .claim_merge(cr.id, &cr.head_sha, attempt, me)
+        .await?
+    {
         // Someone else is merging, or the head moved since the check above.
         let now = cr_of(st, ws, id, n).await?;
         return Err(ApiError::Domain(if now.status != "open" {
@@ -846,131 +1023,63 @@ async fn merge_inner(
             DbtHttpError::MergeInProgress
         }));
     }
-    // The host is the truth about the pull request: a webhook may be late, and a merge asked
-    // for twice must not merge, record or audit twice. Read it before asking to merge.
-    match host.get_pr(&repo, n).await {
-        Ok(pr) => {
-            if pr.merged || pr.state != crate::githost::PrState::Open {
-                st.changes.release_merge(cr.id, attempt, "failed").await?;
-                if let Err(e) = st.apply_pr_settled(ws, id, &pr, None, None).await {
-                    tracing::warn!(cr = n, error = %e, "closed on the host; change request not updated");
-                }
-                return Err(ApiError::Domain(DbtHttpError::ChangeRequestNotOpen));
-            }
-            if pr.head_sha != cr.head_sha {
-                st.changes.release_merge(cr.id, attempt, "failed").await?;
-                let _ = st.apply_pr_settled(ws, id, &pr, None, None).await;
-                return Err(ApiError::Domain(DbtHttpError::MergeHeadChanged));
-            }
-        }
-        Err(e) => {
-            st.changes.release_merge(cr.id, attempt, "failed").await?;
-            return Err(crate::cr_api::host_error(e));
-        }
-    }
     let title = body
         .commit_title
         .clone()
         .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| format!("{} (#{n})", cr.title));
     let message = body.commit_message.clone().unwrap_or_default();
-    let outcome = host
-        .merge_pr(&repo, n, &cr.head_sha, method_str(method), &title, &message)
-        .await;
-    use crate::githost::MergeOutcome as M;
-    let merged_sha = match outcome {
-        Ok(M::Merged { sha }) => sha,
-        Ok(M::HeadChanged) => {
-            st.changes.release_merge(cr.id, attempt, "failed").await?;
-            if let Ok(pr) = host.get_pr(&repo, n).await {
-                let _ = st.apply_pr_settled(ws, id, &pr, None, None).await;
-            }
-            return Err(ApiError::Domain(DbtHttpError::MergeHeadChanged));
-        }
-        Ok(M::NotMergeable(why)) => {
-            tracing::info!(cr = n, %why, "host cannot merge");
-            st.changes.release_merge(cr.id, attempt, "failed").await?;
-            return Err(ApiError::Domain(DbtHttpError::MergeConflict));
-        }
-        Ok(M::BlockedByHost(why)) => {
-            st.changes.release_merge(cr.id, attempt, "failed").await?;
-            // Shown by the gate (`host_protection`) until the head changes.
-            st.changes
-                .put_host_block(cr.id, Some(&why), &cr.head_sha)
-                .await?;
-            return Err(ApiError::Domain(DbtHttpError::MergeBlockedByHost));
-        }
-        Ok(M::MethodNotAllowed) => {
-            st.changes.release_merge(cr.id, attempt, "failed").await?;
-            return Err(ApiError::Domain(DbtHttpError::MergeMethodNotAllowed));
-        }
-        Err(e) => {
-            // No answer: the merge may have happened. Read the pull request before deciding.
-            st.changes.release_merge(cr.id, attempt, "unknown").await?;
-            match host.get_pr(&repo, n).await {
-                Ok(pr) if pr.merged => pr.merged_sha.clone().unwrap_or_default(),
-                _ => return Err(crate::cr_api::host_error(e)),
-            }
-        }
+    let method_name = method_str(method);
+    let job = {
+        let st = st.clone();
+        let ctx = ctx.clone();
+        let cr_id = cr.id;
+        let head_sha = cr.head_sha.clone();
+        tokio::spawn(async move {
+            merge_attempt(
+                st,
+                ctx,
+                ws,
+                id,
+                n,
+                me,
+                cr_id,
+                head_sha,
+                title,
+                message,
+                attempt,
+                method,
+                method_name,
+                override_reason,
+                gate,
+                host,
+                repo,
+            )
+            .await
+        })
     };
-    // The host's merged state goes through the same path as the webhook, so the change request,
-    // its timeline and the clean-up after a merge are the ones P4.2 has.
-    if let Ok(pr) = host.get_pr(&repo, n).await {
-        if let Err(e) = st.apply_pr_settled(ws, id, &pr, None, Some(me)).await {
-            tracing::warn!(cr = n, error = %e, "merged on the host; change request not updated");
-        }
+    match job.await {
+        Ok(result) => result.map(Ok),
+        Err(e) => Err(Error::Internal(e.into()).into()),
     }
-    let gate_json = serde_json::to_value(&gate).unwrap_or_default();
-    st.changes
-        .finish_merge(
-            cr.id,
-            me,
-            method_str(method),
-            override_reason.as_deref(),
-            &serde_json::json!({
-                "gate": gate_json, "method": method_str(method), "sha": merged_sha,
-                "overridden": override_reason.is_some(),
-                "override_reason": override_reason,
-            }),
-        )
-        .await?;
-    audit(
-        st,
-        ctx,
-        if override_reason.is_some() {
-            "dbt_cr:merge_override"
-        } else {
-            "dbt_cr:merge"
-        },
-        "dbt_change_request",
-        cr.id,
-        serde_json::json!({"number": n, "head_sha": cr.head_sha, "merged_sha": merged_sha,
-                            "method": method_str(method), "override_reason": override_reason,
-                            "gate": gate_json}),
-    );
-    Ok(Ok(DbtMergeResult {
-        merged_sha,
-        method,
-        overridden: override_reason.is_some(),
-    }))
 }
 
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/files",
-    summary = "Files changed by a change request",
+    summary = "Files changed by a pull request",
     description = "From the host, cached by head. At most 3000 files; beyond that `truncated` is true.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
     ),
     responses(
         (status = 200, description = "OK", body = DbtCrFiles),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 404, description = "Change request not found", body = ErrorBody),
+        (status = 404, description = "Pull request not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -1059,19 +1168,19 @@ fn file_dto(pol: &DbtProjectPolicyDoc, f: crate::gate_ops::SnapFile) -> DbtCrFil
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/diff",
     summary = "Unified diff of one file",
-    description = "At most 256 KiB per file; a binary or larger file answers `too_large` with a link to the host. 404 `file_not_in_diff` when the path is not part of the change request.",
+    description = "At most 256 KiB per file; a binary or larger file answers `too_large` with a link to the host. 404 `file_not_in_diff` when the path is not part of the pull request.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
         DbtCrDiffQuery,
     ),
     responses(
         (status = 200, description = "OK", body = DbtCrDiff),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 404, description = "Change request not found, or `file_not_in_diff`", body = ErrorBody),
+        (status = 404, description = "Pull request not found, or `file_not_in_diff`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -1148,19 +1257,19 @@ fn language_of(path: &str) -> &'static str {
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/manifest-diff",
-    summary = "dbt-level diff of a change request",
+    summary = "dbt-level diff of a pull request",
     description = "Per model: columns added, removed or changed, materialization, grain, unique key, access, contract and checksum. Uses the same manifest parse as the plan; 404 `plan_not_ready` until the impact check has run.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
     ),
     responses(
         (status = 200, description = "OK", body = DbtManifestDiff),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 404, description = "Change request not found, or `plan_not_ready`", body = ErrorBody),
+        (status = 404, description = "Pull request not found, or `plan_not_ready`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -1316,7 +1425,7 @@ async fn get_policy_floor(
     put,
     path = "/api/ws/{workspace}/dbt/policy-floor",
     summary = "Set the workspace floor",
-    description = "Applies at once to every project of the workspace, never to a change request that is already merged. Audited.",
+    description = "Applies at once to every project of the workspace, never to a pull request that is already merged. Audited.",
     tag = "dbt",
     params(
         WorkspacePath,

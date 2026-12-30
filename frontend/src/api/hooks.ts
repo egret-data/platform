@@ -3,6 +3,7 @@ import { apiFetch, apiJson } from "./client";
 import { clearUserScopedCache } from "./queryClient";
 import { announceSignOut, noteSignedIn } from "@/components/sheets/collab/signOutSync";
 import { clearAllUnsent, clearUnsentExcept } from "@/components/sheets/collab/unsentStore";
+import { clearAllPlanDrafts, clearPlanDraftsExcept } from "@/routes/pipelines/planning/planDrafts";
 
 export interface Me {
   user_id: string;
@@ -51,6 +52,7 @@ async function fetchMe(): Promise<Me | null> {
   // same person signing in again can still reapply theirs.
   noteSignedIn();
   clearUnsentExcept(me.user_id);
+  clearPlanDraftsExcept(me.user_id);
   return me;
 }
 
@@ -65,8 +67,13 @@ export function useMe() {
 async function adoptIdentityForKeptEdits(qc: ReturnType<typeof useQueryClient>): Promise<void> {
   noteSignedIn();
   const me = await qc.fetchQuery({ queryKey: ["me"], queryFn: fetchMe, staleTime: 5000 });
-  if (me === null) clearAllUnsent();
-  else clearUnsentExcept(me.user_id);
+  if (me === null) {
+    clearAllUnsent();
+    clearAllPlanDrafts();
+  } else {
+    clearUnsentExcept(me.user_id);
+    clearPlanDraftsExcept(me.user_id);
+  }
 }
 
 export function useAuthConfig() {

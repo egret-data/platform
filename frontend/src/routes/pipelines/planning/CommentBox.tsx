@@ -1,0 +1,224 @@
+import { useEffect, useRef, useState } from "react";
+import { ChevronDown, CircleDot } from "lucide-react";
+import { useMe } from "@/api/hooks";
+import type {
+  DbtPlanningCloseReason,
+  DbtPlanningIssueDetail,
+  DbtPlanningUpdateIssue,
+} from "@/api/generated/model";
+import { usePlanningCreateComment } from "@/api/planning";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
+import { clearPlanDraft, planDraftKey, readPlanDraft, writePlanDraft } from "./planDrafts";
+import { planErrorMessage } from "./planUi";
+
+const CLOSE_REASONS: { value: DbtPlanningCloseReason; label: string; hint: string }[] = [
+  { value: "completed", label: "Completed", hint: "Done, closed, fixed, resolved" },
+  { value: "not_planned", label: "Not planned", hint: "Won't fix, can't repro, stale" },
+  { value: "duplicate", label: "Duplicate", hint: "Duplicate of another issue" },
+];
+
+export function CommentBox({
+  ws,
+  issue,
+  patch,
+}: {
+  ws: string;
+  issue: DbtPlanningIssueDetail;
+  patch: (data: DbtPlanningUpdateIssue) => Promise<DbtPlanningIssueDetail | undefined>;
+}) {
+  const create = usePlanningCreateComment(ws);
+  const me = useMe();
+  const key = me.data?.user_id ? planDraftKey(me.data.user_id, ws, issue.number, "comment") : null;
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const composing = useRef(false);
+  const busy = useRef(false);
+  const latestText = useRef("");
+
+  useEffect(() => {
+    if (!key) return;
+    const stored = readPlanDraft(key);
+    if (stored?.text) {
+      latestText.current = stored.text;
+      setText((current) => (current === "" ? stored.text : current));
+    }
+  }, [key]);
+
+  useUnsavedChangesWarning(text.trim().length > 0);
+
+  const change = (value: string) => {
+    latestText.current = value;
+    setText(value);
+    if (key) writePlanDraft(key, value, "", null);
+  };
+
+  const sendOnly = async (): Promise<boolean> => {
+    const sent = text;
+    const clean = sent.trim();
+    if (!clean) return true;
+    await create.mutateAsync({ workspace: ws, n: issue.number, data: { body_md: clean } });
+    const current = latestText.current;
+    if (current === sent) {
+      if (key) clearPlanDraft(key);
+      latestText.current = "";
+      setText("");
+    } else {
+      const rest = current.startsWith(sent) ? current.slice(sent.length) : current;
+      latestText.current = rest;
+      setText(rest);
+      if (key) writePlanDraft(key, rest, "", null);
+    }
+    return true;
+  };
+
+  const comment = async () => {
+    if (busy.current) return;
+    if (!text.trim()) return;
+    busy.current = true;
+    setSaving(true);
+    setError(null);
+    try {
+      await sendOnly();
+    } catch (e) {
+      setError(planErrorMessage(e, "Could not send the comment. Try again."));
+    } finally {
+      busy.current = false;
+      setSaving(false);
+    }
+  };
+
+  const closeWith = async (reason: DbtPlanningCloseReason) => {
+    if (busy.current) return;
+    busy.current = true;
+    setSaving(true);
+    setError(null);
+    try {
+      await sendOnly();
+      await patch({ status: "done", close_reason: reason });
+    } catch (e) {
+      setError(planErrorMessage(e, "Could not close the issue. Try again."));
+    } finally {
+      busy.current = false;
+      setSaving(false);
+    }
+  };
+
+  const reopen = async () => {
+    if (busy.current) return;
+    busy.current = true;
+    setSaving(true);
+    setError(null);
+    try {
+      await patch({ status: "todo" });
+    } catch (e) {
+      setError(planErrorMessage(e, "Could not reopen the issue. Try again."));
+    } finally {
+      busy.current = false;
+      setSaving(false);
+    }
+  };
+
+  const closed = issue.state === "closed";
+  const hasText = text.trim().length > 0;
+
+  return (
+    <form
+      data-name="Comment box"
+      className="mt-3 grid gap-3 border-t border-border pt-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void comment();
+      }}
+    >
+      <h2 className="font-semibold">Add a comment</h2>
+      {error ? (
+        <Alert variant="destructive">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : null}
+      <Label htmlFor={`issue-comment-${issue.number}`} className="sr-only">
+        Comment
+      </Label>
+      <Textarea
+        id={`issue-comment-${issue.number}`}
+        aria-label="Comment"
+        placeholder="Use Markdown to format your comment"
+        rows={4}
+        value={text}
+        onChange={(event) => change(event.target.value)}
+        onCompositionStart={() => {
+          composing.current = true;
+        }}
+        onCompositionEnd={() => {
+          composing.current = false;
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+          if (event.nativeEvent.isComposing || composing.current || event.keyCode === 229) return;
+          event.preventDefault();
+          void comment();
+        }}
+      />
+      <div className="flex flex-wrap justify-end gap-2">
+        {closed ? (
+          <Button type="button" variant="outline" size="sm" disabled={saving} onClick={() => void reopen()}>
+            <CircleDot aria-hidden="true" className="size-3.5 text-success" />
+            Reopen issue
+          </Button>
+        ) : (
+          <span className="inline-flex">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={saving}
+              className="rounded-r-none"
+              onClick={() => void closeWith("completed")}
+            >
+              {hasText ? "Close with comment" : "Close issue"}
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  aria-label="Close with a reason"
+                  disabled={saving}
+                  className="rounded-l-none border-l-0 px-2"
+                >
+                  <ChevronDown aria-hidden="true" className="size-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-72">
+                <p className="border-b border-border px-3 py-2 text-sm font-semibold">Close as</p>
+                {CLOSE_REASONS.map((reason) => (
+                  <DropdownMenuItem key={reason.value} onSelect={() => void closeWith(reason.value)}>
+                    <span className="grid gap-0.5">
+                      <span>{reason.label}</span>
+                      <span className="text-xs text-muted-foreground">{reason.hint}</span>
+                    </span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </span>
+        )}
+        <Button type="submit" size="sm" disabled={saving}>
+          Comment
+        </Button>
+      </div>
+    </form>
+  );
+}

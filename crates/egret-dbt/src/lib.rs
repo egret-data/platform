@@ -1,4 +1,5 @@
-//! `egret-dbt`: the dbt Studio router (every route is real; none answers 501).
+//! `egret-dbt`: the dbt Studio router (every route is real; none answers 501 except the
+//! planning contract stubs declared in slice A10 T1).
 //!
 //! Gating, in the order a request meets it:
 //! 1. session authentication (`WsContext`);
@@ -57,6 +58,7 @@ pub mod pipeline_state;
 pub mod pipeline_store;
 pub mod pipeline_template;
 pub mod pipeline_wait;
+pub mod planning;
 mod policy;
 mod review_api;
 mod review_store;
@@ -252,6 +254,8 @@ pub const DBT_GATE_FLOOR: &str = "dbt:gate:floor";
 pub const DBT_DESIGN_READ: &str = "dbt:design:read";
 pub const DBT_DESIGN_WRITE: &str = "dbt:design:write";
 pub const DBT_DESIGN_APPROVE: &str = "dbt:design:approve";
+pub const DBT_PLAN_READ: &str = "dbt:plan:read";
+pub const DBT_PLAN_WRITE: &str = "dbt:plan:write";
 pub const DBT_PIPELINE_MANAGE: &str = "pipeline:manage";
 pub const DBT_PIPELINE_BACKFILL: &str = "pipeline:backfill";
 pub const DBT_PIPELINE_SCRIPT: &str = "pipeline:script";

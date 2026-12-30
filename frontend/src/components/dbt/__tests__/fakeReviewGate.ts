@@ -81,7 +81,7 @@ export function computeGate(s: FakeDbtServer, c: Rec): Rec {
     id, title, status, summary, fix, waiting_on, evidence: { from: [], ...evidence },
   });
   const reqs: Rec[] = [];
-  reqs.push(req("open", "Open", c.status === "open" ? "met" : "unmet", c.status === "open" ? "The change request is open." : `The change request is ${c.status}.`));
+  reqs.push(req("open", "Open", c.status === "open" ? "met" : "unmet", c.status === "open" ? "The pull request is open." : `The pull request is ${c.status}.`));
   reqs.push(req("not_draft", "Ready for review", c.draft ? "unmet" : "met", c.draft ? "This is still a draft." : "Not a draft.", c.draft ? { text: "Mark it ready for review on the Git host.", action: { kind: "undraft", label: "Mark ready", target: null } } : null));
   reqs.push(req("mergeable", "No conflicts", c.host.mergeable === false ? "blocked" : "met", c.host.mergeable === false ? `The branch conflicts with ${c.base_branch}.` : `No conflicts with ${c.base_branch}.`, c.host.mergeable === false ? { text: "Resolve the conflicts on the Git host.", action: { kind: "open_conflicts", label: "Open on GitHub", target: null } } : null));
   const checkStatus = ci === "passed" ? "met" : ci === "queued" || ci === "running" ? "pending" : "unmet";
@@ -211,7 +211,7 @@ export function handleReviewGate(s: FakeDbtServer, method: string, rel: string, 
   if (!m) return null;
   const n = Number(m[1]);
   const c = crOf(s, n);
-  if (!c) return err(404, "change_request_not_found", "change request not found");
+  if (!c) return err(404, "change_request_not_found", "pull request not found");
   const what = m[2];
 
   if (what === "gate" && method === "GET") {
@@ -222,7 +222,7 @@ export function handleReviewGate(s: FakeDbtServer, method: string, rel: string, 
   if (what === "diff" && method === "GET") {
     const path = query.get("path") ?? "";
     const file = (st.files.get(n) ?? []).find((x) => x.path === path);
-    if (!file) return err(404, "file_not_in_diff", "That file is not part of this change request.");
+    if (!file) return err(404, "file_not_in_diff", "That file is not part of this pull request.");
     const lang = path.endsWith(".sql") ? "sql" : path.endsWith(".yml") ? "yaml" : "text";
     if (/(^|\/)profiles\.yml$/.test(path)) return { status: 200, body: { path, language: "redacted", patch: null, truncated: false, too_large: false, host_url: null, base_sha: "ffee0011", head_sha: c.head_sha } };
     if (file.too_large) return { status: 200, body: { path, language: lang, patch: null, truncated: false, too_large: true, host_url: `${c.host.url}/files`, base_sha: "ffee0011", head_sha: c.head_sha } };
@@ -236,7 +236,7 @@ export function handleReviewGate(s: FakeDbtServer, method: string, rel: string, 
   if (what === "reviews" && method === "POST") {
     const d = need("dbt:review");
     if (d) return d;
-    if (c.status !== "open") return err(409, "change_request_not_open", "This change request is merged or closed.");
+    if (c.status !== "open") return err(409, "change_request_not_open", "This pull request is merged or closed.");
     if (b.head_sha !== c.head_sha) return err(409, "review_head_changed", "The branch has new commits.");
     if (b.verdict !== "comment" && c.author.user?.id === s.userId) return err(403, "self_review", "You wrote this change.");
     if (b.verdict === "request_changes" && !String(b.body ?? "").trim()) return err(400, "validation", "Say what should change.");
@@ -252,7 +252,7 @@ export function handleReviewGate(s: FakeDbtServer, method: string, rel: string, 
   if (what === "merge" && method === "POST") {
     const d = need("dbt:merge");
     if (d) return d;
-    if (c.status !== "open") return err(409, "change_request_not_open", "This change request is merged or closed.");
+    if (c.status !== "open") return err(409, "change_request_not_open", "This pull request is merged or closed.");
     if (b.head_sha !== c.head_sha) return err(409, "merge_head_changed", "The head changed.");
     const method2 = b.method ?? st.methods[0];
     if (!st.methods.includes(method2)) return err(422, "merge_method_not_allowed", "That merge method is not allowed.");
@@ -261,7 +261,7 @@ export function handleReviewGate(s: FakeDbtServer, method: string, rel: string, 
     if (!gate.can_merge) {
       if (!b.override) return err(409, "gate_not_satisfied", "The merge gate is not satisfied.", { gate });
       if (String(b.override.reason ?? "").trim().length < 10) return err(400, "override_reason_required", "Give a reason of at least 10 characters.");
-      if (c.author.user?.id === s.userId) return err(403, "self_override", "You cannot override your own change request.");
+      if (c.author.user?.id === s.userId) return err(403, "self_override", "You cannot override your own pull request.");
       if (!st.allowOverride || !s.platformPermissions.includes("dbt:gate:override")) return err(403, "override_disabled", "Override is off.");
       overridden = true;
     }

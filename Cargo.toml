@@ -115,6 +115,10 @@ chrono = { version = "0.4", features = ["serde"] }
 # SQL parser for the Data Apps read-only gate (egret-apps). Pinned: the gate matches
 # on AST variants, so an upgrade must re-run egret-apps' readonly tests.
 sqlparser = { version = "=0.63.0", features = ["visitor"] }
+# CommonMark parser for closing keywords in pull request descriptions (A10). No default
+# features (no CLI/simd); the same options the issue page's Markdown uses: tables and
+# strikethrough.
+pulldown-cmark = { version = "0.13.6", default-features = false }
 # Cron parsing for automation schedules (P1). `croner` speaks the standard
 # 5-field crontab users type (and that Superset accepts); the older `cron` crate
 # requires a leading seconds field, which would silently reinterpret every

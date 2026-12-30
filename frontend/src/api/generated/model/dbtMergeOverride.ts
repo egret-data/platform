@@ -8,7 +8,7 @@
 
 /**
  * Override of an unmet gate. Accepted only when the workspace floor allows it and the caller
- * holds `dbt:gate:override`; never for the author's own change request.
+ * holds `dbt:gate:override`; never for the author's own pull request.
  */
 export interface DbtMergeOverride {
   /** At least 10 characters. */

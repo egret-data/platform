@@ -34,6 +34,14 @@ pub enum DbtHttpError {
         message: String,
         details: Option<serde_json::Value>,
     },
+    /// Planning (slice A10): the status, `code`, text and `details` are chosen where the rule
+    /// is checked; the codes are listed in `egret_dbt_api::codes`.
+    Plan {
+        status: StatusCode,
+        code: &'static str,
+        message: String,
+        details: Option<serde_json::Value>,
+    },
     /// 409: the project has no CI environment.
     CiNotConfigured,
     /// 409: a CI run is already active on this head.
@@ -294,6 +302,7 @@ impl DbtHttpError {
             | Self::MissingPermission(_) => StatusCode::FORBIDDEN,
             Self::Validation(_) => StatusCode::BAD_REQUEST,
             Self::Design { status, .. } => *status,
+            Self::Plan { status, .. } => *status,
             Self::FreezeWindow => StatusCode::LOCKED,
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
             Self::NotConfigured | Self::SessionTlsFailed => StatusCode::SERVICE_UNAVAILABLE,
@@ -411,6 +420,7 @@ impl DbtHttpError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Design { code, .. } => code,
+            Self::Plan { code, .. } => code,
             Self::GitSecretBindForbidden => codes::GIT_SECRET_BIND_FORBIDDEN,
             Self::GitHostChangeRequiresBind => codes::GIT_HOST_CHANGE_REQUIRES_BIND,
             Self::NotImplemented => codes::NOT_IMPLEMENTED,
@@ -564,6 +574,7 @@ impl DbtHttpError {
             Self::MissingPermission(msg) => msg.clone(),
             Self::DbtVersionUnavailable(v) => egret_config::DbtPodConfig::unavailable_message(v),
             Self::Design { message, .. } => message.clone(),
+            Self::Plan { message, .. } => message.clone(),
             Self::DeployNotAllowedInEnv(env) => format!("You need deploy access to {env}"),
             other => other.fixed_message().to_string(),
         }
@@ -629,24 +640,24 @@ impl DbtHttpError {
             Self::DaysOutOfRange => "days must be between 1 and 180",
             Self::FreshnessNotConfigured => "a chosen node has no freshness policy",
             Self::FreshnessCheckRunning => "a freshness check is already running here",
-            Self::DataDiffNotFound => "the change request has no data diff result yet",
+            Self::DataDiffNotFound => "the pull request has no data diff result yet",
             Self::DataDiffRunning => "the data diff is still running",
             Self::GateNotSatisfied => "the merge gate is not satisfied",
-            Self::MergeHeadChanged => "the change request has a newer commit than the one you saw; reload it",
-            Self::MergeConflict => "the host cannot merge this change request (conflicts)",
+            Self::MergeHeadChanged => "the pull request has a newer commit than the one you saw; reload it",
+            Self::MergeConflict => "the host cannot merge this pull request (conflicts)",
             Self::MergeBlockedByHost => "the git host's branch protection refused the merge",
             Self::MergeMethodNotAllowed => "this merge method is not allowed by the policy or the repository",
-            Self::MergeInProgress => "a merge of this change request is already running",
-            Self::ChangeRequestNotOpen => "the change request is merged or closed",
-            Self::ReviewHeadChanged => "the change request has a newer commit than the one you reviewed",
-            Self::SelfReview => "you cannot approve or request changes on your own change request",
+            Self::MergeInProgress => "a merge of this pull request is already running",
+            Self::ChangeRequestNotOpen => "the pull request is merged or closed",
+            Self::ReviewHeadChanged => "the pull request has a newer commit than the one you reviewed",
+            Self::SelfReview => "you cannot approve or request changes on your own pull request",
             Self::ReviewNotFound => "review not found",
             Self::OverrideDisabled => "override is off for this workspace, or you lack dbt:gate:override",
-            Self::SelfOverride => "you cannot override the gate of your own change request",
+            Self::SelfOverride => "you cannot override the gate of your own pull request",
             Self::OverrideReasonRequired => "an override needs a reason of at least 10 characters",
             Self::PolicyInvalid => "egret.yml is not valid; the last valid policy stays in force",
             Self::PolicyBelowFloor => "a value is below the workspace floor",
-            Self::FileNotInDiff => "the file is not part of this change request",
+            Self::FileNotInDiff => "the file is not part of this pull request",
             Self::ClassificationDowngrade => "a change class can be raised, not lowered",
             Self::GitHostNotConnected => "the project has no git host connection",
             Self::GitHostUnauthorized => "the git host rejected the token or it lacks permissions",
@@ -654,9 +665,9 @@ impl DbtHttpError {
             Self::GitHostError => "the git host returned an error",
             Self::BranchNotOnRemote => "the branch is not on the remote; push it first",
             Self::BaseEqualsHead => "the base and head branches are the same",
-            Self::ChangeRequestExists => "an open change request already exists for this branch",
-            Self::ChangeRequestNotFound => "change request not found",
-            Self::ChangeRequestMerged => "the change request is already merged",
+            Self::ChangeRequestExists => "an open pull request already exists for this branch",
+            Self::ChangeRequestNotFound => "pull request not found",
+            Self::ChangeRequestMerged => "the pull request is already merged",
             Self::CiNotConfigured => "the project has no CI environment",
             Self::CiInProgress => "a CI run is already queued or running on this commit",
             Self::CiNotReady => "CI has not passed on the current head yet",
@@ -737,6 +748,7 @@ impl DbtHttpError {
             | Self::Validation(_)
             | Self::MissingPermission(_)
             | Self::Design { .. }
+            | Self::Plan { .. }
             | Self::DeployNotAllowedInEnv(_)
             | Self::DbtVersionUnavailable(_)
             | Self::CloneFailed(_) => unreachable!("see message()"),
@@ -771,6 +783,7 @@ impl DbtHttpError {
                 "build_select": build_select(m),
             })),
             Self::Design { details, .. } => details.clone(),
+            Self::Plan { details, .. } => details.clone(),
             _ => None,
         }
     }
@@ -1158,10 +1171,42 @@ mod tests {
                 422,
                 "design_deadline_invalid",
             ),
+            (
+                DbtHttpError::Plan {
+                    status: StatusCode::CONFLICT,
+                    code: egret_dbt_api::codes::PLAN_ISSUE_STALE,
+                    message: "stale".into(),
+                    details: Some(serde_json::json!({ "current": {} })),
+                },
+                409,
+                "plan_issue_stale",
+            ),
         ];
         for (e, status, code) in all {
             assert_eq!(e.status().as_u16(), status);
             assert_eq!(e.code(), code);
+        }
+    }
+
+    #[test]
+    fn pull_request_messages_say_pull_request() {
+        for e in [
+            DbtHttpError::DataDiffNotFound,
+            DbtHttpError::MergeHeadChanged,
+            DbtHttpError::MergeConflict,
+            DbtHttpError::MergeInProgress,
+            DbtHttpError::ChangeRequestNotOpen,
+            DbtHttpError::ReviewHeadChanged,
+            DbtHttpError::SelfReview,
+            DbtHttpError::SelfOverride,
+            DbtHttpError::FileNotInDiff,
+            DbtHttpError::ChangeRequestExists,
+            DbtHttpError::ChangeRequestNotFound,
+            DbtHttpError::ChangeRequestMerged,
+        ] {
+            let message = e.message();
+            assert!(message.contains("pull request"), "{message}");
+            assert!(!message.contains("change request"), "{message}");
         }
     }
 }

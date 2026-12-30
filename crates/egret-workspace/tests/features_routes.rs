@@ -755,6 +755,8 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
             "dbt:develop".to_string(),
             "dbt:environment:read".to_string(),
             "dbt:job:read".to_string(),
+            "dbt:plan:read".to_string(),
+            "dbt:plan:write".to_string(),
             "dbt:read".to_string(),
             "dbt:run:read".to_string(),
             "query:run".to_string(),

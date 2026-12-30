@@ -8,6 +8,7 @@
 //! who may call a route (`dbt:read` / `dbt:develop` / `dbt:manage`), that the `dbt` feature is
 //! off by default, and that the router and the OpenAPI document declare the same routes.
 
+pub mod planning_links;
 pub mod pod;
 pub mod rig;
 
@@ -271,6 +272,20 @@ async fn seed_roles(db: &Db) {
         (
             "dbt_d_blind".into(),
             vec!["dbt:read", "dbt:cr:read", "dbt:cr:create"],
+        ),
+        // Slice A10 (planning): read, write, and write without `dbt:cr:read`.
+        ("dbt_plan_reader".into(), vec!["dbt:read", "dbt:plan:read"]),
+        (
+            "dbt_plan_reader_cr".into(),
+            vec!["dbt:read", "dbt:plan:read", "dbt:cr:read"],
+        ),
+        (
+            "dbt_plan_writer".into(),
+            vec!["dbt:read", "dbt:plan:read", "dbt:plan:write", "dbt:cr:read"],
+        ),
+        (
+            "dbt_plan_writer_nocr".into(),
+            vec!["dbt:read", "dbt:plan:read", "dbt:plan:write"],
         ),
     ];
     // R1.5 PR3: may validate a pipeline file, with and without the right to run queries.
@@ -622,6 +637,7 @@ fn mount(
         githosts: Arc::new(FakeGitHosts),
         public_url: "https://egret.example.test".into(),
         hooks: egret_dbt::Hooks::new(true),
+        planning: egret_dbt::planning::Planning::new(db.clone()),
     };
     let router = router_of(&st);
     (router, manager, st)
@@ -645,6 +661,13 @@ pub struct Studio {
 impl Fixture {
     pub async fn new() -> Self {
         Self::with_studio(None).await
+    }
+
+    /// A fixture on `url` instead of the database this test binary shares: for a test whose
+    /// work locks a table the binary's other tests also read (`egret_test_db::fresh` gives one).
+    #[allow(dead_code)]
+    pub async fn new_on(url: &str) -> Self {
+        Self::build_on(url, None, None, None, None).await
     }
 
     pub async fn with_studio(studio: Option<Studio>) -> Self {
@@ -719,7 +742,17 @@ impl Fixture {
         let url = egret_test_db::url()
             .await
             .expect("test database (DATABASE_URL)");
-        let db = Db::connect(&url, 5).await.expect("connect");
+        Self::build_on(&url, studio, exec, flows, pipeline_flows).await
+    }
+
+    async fn build_on(
+        url: &str,
+        studio: Option<Studio>,
+        exec: Option<Arc<dyn egret_dbt::JobExecutor>>,
+        flows: Option<Arc<dyn egret_dbt_api::ports::JobFlowPort>>,
+        pipeline_flows: Option<Arc<dyn egret_dbt_api::ports::PipelineFlowPort>>,
+    ) -> Self {
+        let db = Db::connect(url, 5).await.expect("connect");
         let tag = Uuid::new_v4().simple().to_string();
         let owner = UserRepo::new(db.clone())
             .insert_local(&format!("dbt-owner-{tag}@egret.test"), "Owner", "x")
@@ -982,6 +1015,53 @@ impl Fixture {
         .expect("set feature");
     }
 
+    /// A dbt project of this workspace with a GitHub connection.
+    #[allow(dead_code)]
+    pub async fn connect_github(&self) -> Uuid {
+        let db_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO query.databases (name, engine, host, port, workspace_id) \
+             VALUES ($1, 'trino', '127.0.0.1', 1, $2) RETURNING id",
+        )
+        .bind(format!("db-{}", Uuid::new_v4().simple()))
+        .bind(self.ws.0)
+        .fetch_one(&self.db.pool)
+        .await
+        .expect("database");
+        let project: Uuid = sqlx::query_scalar(
+            "INSERT INTO dbt.projects (workspace_id, name, repo_url, engine_database_id, dev_catalog) \
+             VALUES ($1, $2, 'https://git.example.test/acme/shop.git', $3, 'dev') RETURNING id",
+        )
+        .bind(self.ws.0)
+        .bind(format!("shop-{}", Uuid::new_v4().simple()))
+        .bind(db_id)
+        .fetch_one(&self.db.pool)
+        .await
+        .expect("project");
+        let token: Uuid = self
+            .secrets
+            .create_typed(
+                Some(self.ws.0),
+                &format!("gh-{}", Uuid::new_v4().simple()),
+                None,
+                "kubernetes.io/basic-auth",
+                &[("username", "bot"), ("password", "tok")]
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .into(),
+            )
+            .await
+            .expect("secret");
+        sqlx::query(
+            "INSERT INTO dbt.git_hosts (project_id, kind, token_secret_id) \
+             VALUES ($1, 'github', $2)",
+        )
+        .bind(project)
+        .bind(token)
+        .execute(&self.db.pool)
+        .await
+        .expect("git host");
+        project
+    }
+
     pub async fn send(
         &self,
         method: &str,
@@ -1190,6 +1270,26 @@ pub fn disable_principal(name: &str) {
 type Forge = std::collections::HashMap<String, Vec<egret_dbt::githost::PrInfo>>;
 static FORGE: std::sync::LazyLock<std::sync::Mutex<Forge>> =
     std::sync::LazyLock::new(Default::default);
+
+pub type MergePause = std::sync::Arc<tokio::sync::Notify>;
+type MergePauses = std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, (MergePause, MergePause)>>,
+>;
+static MERGE_PAUSE: MergePauses = std::sync::LazyLock::new(Default::default);
+
+/// Pauses the next successful `merge_pr` of `repo` after the host has applied the merge and
+/// before it answers: returns `(entered, release)`. The test waits on `entered`, lets a
+/// webhook land first, then notifies `release`.
+#[allow(dead_code)]
+pub fn forge_pause_merge(repo: &str) -> (MergePause, MergePause) {
+    let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    MERGE_PAUSE
+        .lock()
+        .unwrap()
+        .insert(repo.to_string(), (entered.clone(), release.clone()));
+    (entered, release)
+}
 
 fn forge_get(repo: &str, n: i32) -> Option<egret_dbt::githost::PrInfo> {
     FORGE
@@ -1444,6 +1544,11 @@ impl egret_dbt::githost::GitHost for FakeHost {
             pr.merged = true;
             pr.merged_sha = Some(sha.clone());
         });
+        let pause = MERGE_PAUSE.lock().unwrap().remove(repo);
+        if let Some((entered, release)) = pause {
+            entered.notify_one();
+            release.notified().await;
+        }
         Ok(M::Merged { sha })
     }
     async fn set_status(

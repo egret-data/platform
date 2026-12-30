@@ -8,7 +8,7 @@
 import type { DbtChangeRequestStatus } from './dbtChangeRequestStatus';
 
 /**
- * A change request that links a design.
+ * A pull request that links a design.
  */
 export interface DbtDesignCrRef {
   number: number;

@@ -10,7 +10,7 @@
  * Body of `POST .../change-requests/{n}/preview`.
  */
 export interface DbtCrPreviewRequest {
-  /** Name of a model built by the change request's latest passed CI run. */
+  /** Name of a model built by the pull request's latest passed CI run. */
   model: string;
   /**
      * 1 to 100 (default 20).

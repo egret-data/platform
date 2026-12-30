@@ -613,6 +613,95 @@ fn an_inverse_with_a_huge_shape_is_num_without_hanging() {
     );
 }
 
+/// S3 P-1: a typed inverse shape over the cap is the function's #NUM!, so the formula around it
+/// (IFERROR, IF, IFNA, SUM) goes on instead of the whole cell being replaced. The sentence stays
+/// only where the call is the formula's root or a `&` chain (the rule of TEXT's fraction
+/// sentence); inside another function the engine's #NUM! flows through without it.
+#[test]
+fn an_inverse_over_the_cap_inside_another_function_flows_its_num() {
+    const NOTE: &str = "GAMMA.INV and CHISQ.INV here solve a shape up to 1,000,000 (degrees of freedom up to 2,000,000); use a smaller value";
+    let num = Cell::E {
+        v: "#NUM!".into(),
+        m: None,
+    };
+    let over = Cell::E {
+        v: "#NUM!".into(),
+        m: Some(NOTE.into()),
+    };
+    let m = model(
+        &[],
+        &[
+            // IFERROR catches the engine's #NUM! for all five functions.
+            "=IFERROR(GAMMA.INV(0.5,2000000,1),0)",
+            "=IFERROR(CHISQ.INV(0.5,3000000),\"fallback\")",
+            "=IFERROR(GAMMAINV(0.5,2000000,1),0)",
+            "=IFERROR(CHISQ.INV.RT(0.5,3000000),0)",
+            "=IFERROR(CHIINV(0.5,3000000),0)",
+            // IF: the branch not taken is not evaluated; the branch taken is the plain #NUM!.
+            "=IF(FALSE,GAMMA.INV(0.5,2000000,1),5)",
+            "=IF(TRUE,7,GAMMA.INV(0.5,2000000,1))",
+            "=IF(TRUE,GAMMA.INV(0.5,2000000,1),5)",
+            // IFNA only catches #N/A: #NUM! flows out, without a sentence.
+            "=IFNA(GAMMA.INV(0.5,2000000,1),\"fallback\")",
+            "=IFNA(CHISQ.INV(0.5,3000000),0)",
+            // At the formula's root the sentence stays, for all five functions and in a `&` chain.
+            "=GAMMA.INV(0.5,2000000,1)",
+            "=GAMMAINV(0.5,2000000,1)",
+            "=CHISQ.INV(0.5,3000000)",
+            "=CHISQ.INV.RT(0.5,3000000)",
+            "=CHIINV(0.5,3000000)",
+            "=\"x\"&GAMMA.INV(0.5,2000000,1)",
+            // At the cap a number; a computed shape over the cap is the engine's plain #NUM!.
+            "=GAMMA.INV(0.5,1000000,1)",
+            "=GAMMA.INV(0.5,1000001+0,1)",
+        ],
+    );
+    for r in [10, 12, 13, 14] {
+        assert_eq!(value(&m, r), n("0"), "row {r}");
+    }
+    assert_eq!(value(&m, 11), s("fallback"));
+    assert_eq!(value(&m, 15), n("5"));
+    assert_eq!(value(&m, 16), n("7"));
+    assert_eq!(value(&m, 17), num, "row 17");
+    for r in [18, 19] {
+        assert_eq!(value(&m, r), num, "row {r}");
+    }
+    for r in 20..26 {
+        assert_eq!(value(&m, r), over, "row {r}");
+    }
+    assert!(
+        matches!(value(&m, 26), Cell::N { .. }),
+        "at the cap: {:?}",
+        value(&m, 26)
+    );
+    assert_eq!(value(&m, 27), num);
+
+    // A SUM over the cells holding the over-cap formulas propagates #NUM! without a sentence.
+    let mut g = Grid::default();
+    for (r, f) in [
+        "=GAMMA.INV(0.5,2000000,1)",
+        "=CHISQ.INV(0.5,3000000)",
+        "=SUM(A1:A2)",
+        "=SUM(A1,1)",
+    ]
+    .iter()
+    .enumerate()
+    {
+        g.cells.insert(
+            (r as u32, 0),
+            GridCell {
+                input: (*f).to_string(),
+                style: StyleAttrs::default(),
+            },
+        );
+    }
+    let m = SheetModel::build(vec![("t1".into(), "Sheet1".into(), g)]).expect("open");
+    assert_eq!(value(&m, 0), over);
+    assert_eq!(value(&m, 1), over);
+    assert_eq!(value(&m, 2), num);
+    assert_eq!(value(&m, 3), num);
+}
+
 /// Patch `time-round`: `minute / 1440` is rarely an exact double, and cutting it down showed
 /// 646 of the day's 1,440 minutes one minute early (00:13 as 0:12).
 #[test]

@@ -266,6 +266,70 @@ export class FakeDbtServer {
   }
   /** Timeline events of a change request by number. */
   crEvents = new Map<number, Record<string, any>[]>();
+  /** Planning issues served by `GET .../dbt/plan/issues` for the link-to-issue menu. */
+  planIssues: Record<string, any>[] = [];
+  /** Issue links of each change request number: `{ issue: IssueRef, from_description }`. */
+  planLinks = new Map<number, Record<string, any>[]>();
+  /** `false` = no dbt project has a Git host: the issue's Development menu offers no link. */
+  planCanLink = true;
+
+  /** Server rule: issue_linked and issue_unlinked are only sent to readers with dbt:plan:read. */
+  private crTimeline(n: number) {
+    const items = this.crEvents.get(n) ?? [];
+    return this.permissions.includes("dbt:plan:read")
+      ? items
+      : items.filter((e) => e.kind !== "issue_linked" && e.kind !== "issue_unlinked");
+  }
+
+  /** Adds one planning issue for the link menu and returns it. */
+  addPlanIssue(n: number, title: string, over: Record<string, any> = {}) {
+    const issue = {
+      number: n,
+      key: `EG-${n}`,
+      title,
+      state: "open",
+      close_reason: null,
+      status: "todo",
+      type: null,
+      sub_issues: { total: 0, closed: 0 },
+      assignees: [],
+      labels: [],
+      milestone: null,
+      parent: null,
+      author: { id: this.userId, display_name: "You", hint: null },
+      closed_by: null,
+      closed_at: null,
+      pull_requests: [],
+      pull_requests_count: 0,
+      comments_count: 0,
+      created_at: "2026-12-08T08:00:00Z",
+      updated_at: "2026-12-08T08:00:00Z",
+      ...over,
+    };
+    this.planIssues.push(issue);
+    return issue;
+  }
+
+  /** Seed issue links of a pull request: each `{ issue, from_description? }`. */
+  seedPlanLinks(cr: number, links: Record<string, any>[]) {
+    this.planLinks.set(
+      cr,
+      links.map((link) => {
+        const issue = link.issue as Record<string, any>;
+        const base = this.planIssues.find((i) => i.number === issue.number) ?? this.addPlanIssue(issue.number, String(issue.title));
+        return {
+          issue: {
+            number: base.number,
+            key: base.key,
+            title: issue.title ?? base.title,
+            state: issue.state ?? base.state,
+            close_reason: issue.close_reason ?? base.close_reason,
+          },
+          from_description: !!link.from_description,
+        };
+      }),
+    );
+  }
   /** `null` = the project has no Git host (409 git_host_not_connected on every CR route). */
   gitHost: Record<string, any> | null = null;
   /** Branches the Git host knows: creating a change request from any other answers 422 branch_not_on_remote. */
@@ -740,7 +804,106 @@ export class FakeDbtServer {
     this.inbox = [...this.inbox, { kind: "freshness_late", title: "raw.shop.orders is 7 h late", status: "error", waiting_on: null, updated_at: "2026-12-08T07:50:00Z", href: `/explore/${WS}/dbt/catalog/${PROJECT}/${encodeURIComponent("source.shop.raw.orders")}?tab=freshness` }];
   }
 
-  /** The P4.2 routes: Git host, change requests, CI runs, plan and preview. `null` when `rel` is none of them. */
+  private planPullRefs(issueNumber: number) {
+    const refs: Record<string, any>[] = [];
+    for (const [cr, links] of this.planLinks) {
+      if (!links.some((link) => link.issue?.number === issueNumber)) continue;
+      const c = this.changeRequests.find((x) => x.number === cr);
+      if (!c) continue;
+      const state = c.status === "merged" ? "merged" : c.status === "closed" ? "closed" : c.draft ? "draft" : "open";
+      refs.push({
+        project: { id: PROJECT, name: this.project().name },
+        number: c.number,
+        title: c.title,
+        state,
+        delivery: null,
+        reverted_by: null,
+        from_description: !!links.find((link) => link.issue?.number === issueNumber)?.from_description,
+        href: `/pipelines/${WS}/changes/${PROJECT}/${c.number}`,
+      });
+    }
+    return refs;
+  }
+
+  private planIssueDetail(n: number) {
+    const base = this.planIssues.find((i) => i.number === n);
+    if (!base) return null;
+    const pull_requests = this.planPullRefs(n);
+    return {
+      description: "",
+      text_version: 1,
+      parent: null,
+      children: [],
+      branches: [],
+      mentions: [],
+      viewer: { can_edit: true, can_delete: true, can_link: this.planCanLink, can_create_branch: false },
+      ...base,
+      pull_requests,
+      pull_requests_count: pull_requests.length,
+    };
+  }
+
+  /** `/api/ws/{ws}/dbt/plan/...` routes the planning screens read; `null` for anything else. */
+  private plan(method: string, path: string, query: URLSearchParams, b: Record<string, any>): Reply | null {
+    const base = `/api/ws/${WS}/dbt/plan`;
+    if (!path.startsWith(base)) return null;
+    const rel = path.slice(base.length);
+    const need = (perm: string): Reply | null =>
+      this.permissions.includes(perm) ? null : err(403, "forbidden", `You need the ${perm} permission.`);
+    if (rel === "/issues" && method === "GET") {
+      const denied = need("dbt:plan:read");
+      if (denied) return denied;
+      const q = (query.get("q") ?? "").toLowerCase().trim();
+      const words = q.split(/\s+/).filter((w) => w && !w.includes(":"));
+      const items = this.planIssues
+        .filter((i) => words.every((w) => `${i.key} ${i.title}`.toLowerCase().includes(w)))
+        .map((i) => ({ ...i, pull_requests: this.planPullRefs(i.number), pull_requests_count: this.planPullRefs(i.number).length }));
+      return { status: 200, body: { items, next_cursor: null, open: items.length, closed: 0 } };
+    }
+    const one = /^\/issues\/(\d+)$/.exec(rel);
+    if (one && method === "GET") {
+      const denied = need("dbt:plan:read");
+      if (denied) return denied;
+      const detail = this.planIssueDetail(Number(one[1]));
+      return detail ? { status: 200, body: detail } : err(404, "not_found", "issue not found");
+    }
+    const link = /^\/issues\/(\d+)\/pull-requests\/([^/]+)\/(\d+)$/.exec(rel);
+    if (link) {
+      const denied = need("dbt:plan:read") ?? need("dbt:plan:write") ?? need("dbt:cr:read");
+      if (denied) return denied;
+      const n = Number(link[1]);
+      const cr = Number(link[3]);
+      const issue = this.planIssues.find((i) => i.number === n);
+      const c = this.changeRequests.find((x) => x.number === cr);
+      if (!issue || !c) return err(404, "not_found", "not found");
+      if (method === "PUT") {
+        const links = this.planLinks.get(cr) ?? [];
+        if (!links.some((item) => item.issue?.number === n)) {
+          links.push({
+            issue: { number: issue.number, key: issue.key, title: issue.title, state: issue.state, close_reason: issue.close_reason },
+            from_description: false,
+          });
+          this.planLinks.set(cr, links);
+        }
+        return { status: 200, body: this.planIssueDetail(n) };
+      }
+      if (method === "DELETE") {
+        const links = this.planLinks.get(cr) ?? [];
+        const existing = links.find((item) => item.issue?.number === n);
+        if (existing?.from_description) {
+          return err(409, "plan_link_from_description", "This link comes from the description. Edit it to remove the link.");
+        }
+        const rest = links.filter((item) => item.issue?.number !== n);
+        if (rest.length === 0) this.planLinks.delete(cr);
+        else this.planLinks.set(cr, rest);
+        return { status: 204 };
+      }
+    }
+    void b;
+    return null;
+  }
+
+  /** The P4.2 routes: Git host, change requests, ci runs, plan and preview. `null` when `rel` is none of them. */
   private cr(method: string, rel: string, query: URLSearchParams, b: Record<string, any>): Reply | null {
     const need = (perm: string): Reply | null =>
       this.permissions.includes(perm) ? null : err(403, "forbidden", `You need the ${perm} permission.`);
@@ -789,7 +952,7 @@ export class FakeDbtServer {
       const base = String(b.base ?? this.defaultBranch);
       if (b.branch === base) return err(422, "base_equals_head", "The branch is the base branch.");
       if (!this.remoteBranches.has(String(b.branch))) return err(422, "branch_not_on_remote", "The branch is not on the Git host. Push it first.");
-      if (this.changeRequests.some((c) => c.head_branch === b.branch && c.status === "open")) return err(409, "change_request_exists", "This branch already has an open change request.");
+      if (this.changeRequests.some((c) => c.head_branch === b.branch && c.status === "open")) return err(409, "change_request_exists", "This branch already has an open pull request.");
       const n = Math.max(0, ...this.changeRequests.map((c) => c.number)) + 1;
       const created = { id: `cr${n}`, number: n, title: b.title, description: b.description ?? null, status: "open", draft: !!b.draft, head_branch: b.branch, base_branch: base, head_sha: "c0ffee0123456789abcdef0123456789abcdef01", host: { kind: "github", url: `https://github.com/acme/shop/pull/${n}`, mergeable: true }, author: { user: { id: this.userId, display_name: "You" }, host_login: "you" }, created_at: "2026-12-08T08:00:00Z", updated_at: "2026-12-08T08:00:00Z", ci: { state: "queued", run_id: `run${n}a`, head_sha: null, finished_at: null }, schema: { name: null, state: "none" }, sync: { state: "ok", last_synced_at: "2026-12-08T08:00:00Z" } };
       this.changeRequests.unshift(created);
@@ -801,20 +964,25 @@ export class FakeDbtServer {
     if (!m) return null;
     const n = Number(m[1]);
     const c = this.changeRequests.find((x) => x.number === n);
-    if (!c) return err(404, "change_request_not_found", "change request not found");
+    if (!c) return err(404, "change_request_not_found", "pull request not found");
     const sub = m[2] ?? "";
-    if (sub === "" && method === "GET") return { status: 200, body: { ...this.crDto(c), timeline: { items: this.crEvents.get(n) ?? [], next_cursor: null } } };
+    if (sub === "issues" && method === "GET") {
+      const d = need("dbt:plan:read");
+      if (d) return d;
+      return { status: 200, body: { items: this.planLinks.get(n) ?? [], can_edit: this.permissions.includes("dbt:plan:write") } };
+    }
+    if (sub === "" && method === "GET") return { status: 200, body: { ...this.crDto(c), timeline: { items: this.crTimeline(n), next_cursor: null } } };
     if (sub === "" && method === "PATCH") {
       const d = crPerm();
       if (d) return d;
       Object.assign(c, Object.fromEntries(Object.entries(b).filter(([, v]) => v !== undefined && v !== null)));
       return { status: 200, body: this.crDto(c) };
     }
-    if (sub === "timeline" && method === "GET") return { status: 200, body: { items: this.crEvents.get(n) ?? [], next_cursor: null } };
+    if (sub === "timeline" && method === "GET") return { status: 200, body: { items: this.crTimeline(n), next_cursor: null } };
     if (sub === "close" || sub === "reopen" || sub === "sync") {
       const d = crPerm();
       if (d) return d;
-      if (c.status === "merged") return err(409, "change_request_merged", "The change request is merged.");
+      if (c.status === "merged") return err(409, "change_request_merged", "The pull request is merged.");
       if (sub === "close") Object.assign(c, { status: "closed", closed_at: "2026-12-08T08:05:00Z" });
       if (sub === "reopen") Object.assign(c, { status: "open", closed_at: null });
       return { status: 200, body: this.crDto(c) };
@@ -848,7 +1016,7 @@ export class FakeDbtServer {
       const d = need("dbt:ci:run");
       if (d) return d;
       if (!this.ciSettings.environment_id) return err(409, "ci_not_configured", "CI has no environment to run in.");
-      if (c.status !== "open") return err(409, "change_request_merged", "Only an open change request can run CI.");
+      if (c.status !== "open") return err(409, "change_request_merged", "Only an open pull request can run CI.");
       if (this.ciRuns.some((r) => r.change_request === n && (r.status === "queued" || r.status === "running"))) return err(409, "ci_in_progress", "A CI run is already in progress.");
       const run = { id: `run${n}${this.nextId++}`, change_request: n, head_sha: c.head_sha, base_sha: null, trigger: "manual", status: "queued", queued_at: "2026-12-08T08:10:00Z", started_at: null, finished_at: null, schema: `ci_cr${n}`, baseline: null, status_publish: "unknown", error: null, checks: [] };
       this.ciRuns.unshift(run);
@@ -1332,6 +1500,11 @@ export class FakeDbtServer {
     }
     const obsWs = handleObsWorkspace(this, method, path, query);
     if (obsWs) return obsWs;
+    if (path === `/api/ws/${WS}/dbt/designs` && method === "GET") {
+      return { status: 200, body: { items: [], total: 0, next_cursor: null } };
+    }
+    const planReply = this.plan(method, path, query, b);
+    if (planReply) return planReply;
     const rel = path.startsWith(BASE) ? path.slice(BASE.length) : null;
     if (rel === null) return { status: 404, body: { error: "not found" } };
 

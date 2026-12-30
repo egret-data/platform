@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useParams, useSearchParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ExternalLink, RefreshCw } from "lucide-react";
@@ -38,6 +38,8 @@ import { ReviewsPanel } from "@/components/dbt/review/ReviewsPanel";
 import { PreviewPanel } from "@/components/dbt/changes/PreviewPanel";
 import { supportsPreview } from "@/components/dbt/engineSupport";
 import { CrDesignCard } from "@/routes/pipelines/designs/CrDesignCard";
+import { IssuesOfPullRequest } from "@/routes/pipelines/planning/IssuesOfPullRequest";
+import { issuePath } from "@/routes/pipelines/planning/planUi";
 import { personName } from "@/routes/dbt/deploy/deployStatus";
 import {
   CI_STATE_LABEL,
@@ -57,23 +59,55 @@ import {
 
 const TABS: readonly CrTab[] = ["overview", "files", "impact", "reviews", "checks", "plan", "preview"];
 
-function Timeline({ cr }: { cr: DbtChangeRequestDetailDto }) {
-  const events = cr.timeline.items;
+function Timeline({ cr, ws, showIssues }: { cr: DbtChangeRequestDetailDto; ws: string; showIssues: boolean }) {
+  const events = showIssues
+    ? cr.timeline.items
+    : cr.timeline.items.filter((e) => e.kind !== "issue_linked" && e.kind !== "issue_unlinked");
   if (events.length === 0) return <p className="text-sm text-muted-foreground">Nothing has happened yet.</p>;
   return (
     <ol className="space-y-3 border-l pl-4" data-testid="cr-timeline">
-      {events.map((e) => (
-        <li key={e.id} className="relative text-sm">
-          <span aria-hidden className="absolute -left-[1.3rem] top-1.5 h-2 w-2 rounded-full bg-border" />
-          <p>
-            {eventText(e)}
-            {e.actor ? <span className="text-muted-foreground"> by {personName(e.actor)}</span> : null}
-          </p>
-          <p className="text-xs text-muted-foreground">
-            <RelativeTime iso={e.at} />
-          </p>
-        </li>
-      ))}
+      {events.map((e) => {
+        const data = (e.data ?? {}) as Record<string, unknown>;
+        const rawIssue = data.issue;
+        const linkedIssue =
+          (e.kind === "issue_linked" || e.kind === "issue_unlinked") && rawIssue && typeof rawIssue === "object"
+            ? (rawIssue as { number?: unknown; key?: unknown; title?: unknown; state?: unknown; close_reason?: unknown })
+            : null;
+        const hasIssue = linkedIssue && typeof linkedIssue.number === "number" && typeof linkedIssue.title === "string";
+        return (
+          <li key={e.id} className="relative text-sm">
+            <span aria-hidden className="absolute -left-[1.6rem] top-1.5 h-2 w-2 rounded-full bg-border" />
+            <p>
+              {eventText(e)}
+              {hasIssue ? (
+                <>
+                  {": "}
+                  <Link
+                    to={issuePath(ws, linkedIssue.number as number)}
+                    className="underline hover:text-primary"
+                  >
+                    {typeof linkedIssue.key === "string" ? linkedIssue.key : `EG-${linkedIssue.number}`} {String(linkedIssue.title)}
+                  </Link>
+                  {typeof linkedIssue.state === "string" ? (
+                    <span className="text-muted-foreground">
+                      {" "}
+                      ({linkedIssue.state === "closed"
+                        ? linkedIssue.close_reason === "completed" || !linkedIssue.close_reason
+                          ? "Closed"
+                          : `Closed as ${String(linkedIssue.close_reason).replace("_", " ")}`
+                        : "Open"})
+                    </span>
+                  ) : null}
+                </>
+              ) : null}
+              {e.actor ? <span className="text-muted-foreground"> by {personName(e.actor)}</span> : null}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              <RelativeTime iso={e.at} />
+            </p>
+          </li>
+        );
+      })}
     </ol>
   );
 }
@@ -117,7 +151,7 @@ export default function ChangeRequestPage() {
   const plan = planQuery.data?.status === 200 ? planQuery.data.data : undefined;
   const projectQuery = useDbtGetProject(ws, projectId, { query: { retry: false } });
   const project = projectQuery.data?.status === 200 ? projectQuery.data.data : undefined;
-  const back = { to: changesPath(ws, projectId), label: "Changes" };
+  const back = { to: changesPath(ws, projectId), label: "Pull requests" };
 
   async function act(fn: () => Promise<unknown>, done: string, fallback: string) {
     setError(null);
@@ -134,7 +168,7 @@ export default function ChangeRequestPage() {
   }
 
   if (!can("dbt:cr:read") || (query.isError && isForbidden(query.error))) {
-    return <Forbidden reason={query.error ? refusalReason(query.error, "You need the dbt:cr:read permission to see change requests.") : "You need the dbt:cr:read permission to see change requests."} />;
+    return <Forbidden reason={query.error ? refusalReason(query.error, "You need the dbt:cr:read permission to see pull requests.") : "You need the dbt:cr:read permission to see pull requests."} />;
   }
   if (query.isLoading) {
     return (
@@ -147,9 +181,9 @@ export default function ChangeRequestPage() {
     const gone = dbtErrorKind(query.error) === "change_request_not_found" || dbtErrorKind(query.error) === "not_found";
     return (
       <PageContainer>
-        <DetailHeader back={back} title="Change request" />
+        <DetailHeader back={back} title="Pull request" />
         <Alert variant="destructive">
-          <AlertDescription>{gone ? "This change request does not exist." : dbtErrorMessage(query.error, "Could not load the change request.")}</AlertDescription>
+          <AlertDescription>{gone ? "This pull request does not exist." : dbtErrorMessage(query.error, "Could not load the pull request.")}</AlertDescription>
         </Alert>
       </PageContainer>
     );
@@ -192,7 +226,7 @@ export default function ChangeRequestPage() {
               </Button>
             ) : null}
             {actions.reopen ? (
-              <Button size="sm" disabled={reopen.isPending} onClick={() => void act(() => reopen.mutateAsync({ workspace: ws, id: projectId, n }), "Change request reopened", "Could not reopen the change request.")}>
+              <Button size="sm" disabled={reopen.isPending} onClick={() => void act(() => reopen.mutateAsync({ workspace: ws, id: projectId, n }), "Pull request reopened", "Could not reopen the pull request.")}>
                 Reopen
               </Button>
             ) : null}
@@ -229,7 +263,7 @@ export default function ChangeRequestPage() {
 
       <Tabs value={tab === "preview" && !showPreview ? "overview" : tab} onValueChange={setTab}>
         <div className="flex items-center gap-x-4 border-b">
-        <TabsList variant="underline" aria-label="Change request sections" className="min-w-0 flex-1 border-b-0">
+        <TabsList variant="underline" aria-label="Pull request sections" className="min-w-0 flex-1 border-b-0">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="files">Files</TabsTrigger>
           <TabsTrigger value="impact">Impact</TabsTrigger>
@@ -270,12 +304,13 @@ export default function ChangeRequestPage() {
               </>
             ) : null}
           </dl>
+          <IssuesOfPullRequest ws={ws} projectId={projectId} crNumber={n} merged={cr.status === "merged"} />
           <CrDesignCard ws={ws} projectId={projectId} n={n} design={cr.design} pickerOpen={linkOpen} onPickerOpenChange={setLinkOpen} />
           <section aria-labelledby="cr-timeline" className="space-y-3">
             <h2 id="cr-timeline" className="text-base font-semibold">
               Timeline
             </h2>
-            <Timeline cr={cr as DbtChangeRequestDetailDto} />
+            <Timeline cr={cr as DbtChangeRequestDetailDto} ws={ws} showIssues={can("dbt:plan:read")} />
           </section>
         </TabsContent>
         <TabsContent value="files" className="pt-4">
@@ -305,8 +340,8 @@ export default function ChangeRequestPage() {
         onOpenChange={setClosing}
         title={`Close ${crLabel(cr.number)}?`}
         description="The pull request is closed on the Git host and its CI schema is dropped. You can reopen it later."
-        confirmLabel="Close change request"
-        onConfirm={() => void act(() => close.mutateAsync({ workspace: ws, id: projectId, n }), "Change request closed", "Could not close the change request.")}
+        confirmLabel="Close pull request"
+        onConfirm={() => void act(() => close.mutateAsync({ workspace: ws, id: projectId, n }), "Pull request closed", "Could not close the pull request.")}
       />
     </PageContainer>
   );

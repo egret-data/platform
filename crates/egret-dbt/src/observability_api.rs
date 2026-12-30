@@ -438,13 +438,13 @@ async fn freshness_snippet(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/data-diff",
-    summary = "Data diff of a change request",
+    summary = "Data diff of a pull request",
     description = "Counts only, never values. The latest CI run on the head, or `run`. A column that is masked for the caller answers `null` with `masked: true`; a model with a row filter answers its row counts and schema only.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number"),
+        ("n" = i32, Path, description = "Pull request number"),
         ("run" = Option<Uuid>, Query, description = "CI run id; default the latest on the head"),
     ),
     responses(

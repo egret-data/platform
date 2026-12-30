@@ -98,6 +98,8 @@ pub struct DbtState {
     pub public_url: String,
     /// The public webhook: kill switch and rate limiter.
     pub hooks: crate::webhook::Hooks,
+    /// Slice A10 planning: its database handle and per-person write rate limiters.
+    pub planning: crate::planning::Planning,
 }
 
 impl FromRef<DbtState> for SessionService {
@@ -159,6 +161,7 @@ pub fn dbt_router() -> Router<DbtState> {
         .merge(crate::pipeline_api::pipeline_router())
         .merge(crate::external_asset_api::external_asset_router())
         .merge(crate::observability_api::observability_router())
+        .merge(crate::planning::api::planning_router())
         .merge(project_router())
 }
 
@@ -1744,5 +1747,6 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     api.merge(crate::pipeline_api::PipelineApi::openapi());
     api.merge(crate::external_asset_api::ExternalAssetApi::openapi());
     api.merge(crate::observability_api::ObservabilityApi::openapi());
+    api.merge(crate::planning::api::openapi());
     api
 }

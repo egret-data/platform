@@ -10,7 +10,7 @@ type Step = { key: string; label: string; to?: string; perm?: string; soon?: boo
 const STEPS: Step[] = [
   { key: "design", label: "Design", to: "designs", perm: "dbt:design:read", soon: true },
   { key: "develop", label: "Develop", to: "projects", perm: "dbt:read" },
-  { key: "changes", label: "Changes", to: "changes", perm: "dbt:cr:read" },
+  { key: "changes", label: "Pull requests", to: "changes", perm: "dbt:cr:read" },
   { key: "deploy", label: "Deploy", to: "deploy", perm: "dbt:release:read" },
   { key: "operate", label: "Operate", to: "", perm: "dbt:read" },
 ];

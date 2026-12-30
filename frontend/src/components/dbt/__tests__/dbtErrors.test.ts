@@ -137,3 +137,49 @@ describe("selectorPreviewProblem", () => {
     expect(selectorPreviewProblem(new ApiError(502, "x"), other)).toEqual({ where: "line", text: "fallback" });
   });
 });
+
+describe("planning codes", () => {
+  const codes = [
+    [400, "invalid_input"],
+    [400, "invalid_cursor"],
+    [400, "plan_search_invalid"],
+    [403, "plan_not_author"],
+    [409, "plan_issue_stale"],
+    [409, "plan_parent_cycle"],
+    [409, "plan_depth_limit"],
+    [409, "plan_children_limit"],
+    [409, "plan_label_exists"],
+    [409, "plan_milestone_exists"],
+    [409, "plan_branch_exists"],
+    [409, "plan_limit_reached"],
+    [409, "plan_link_from_description"],
+    [422, "plan_parent_not_found"],
+    [422, "plan_label_not_found"],
+    [422, "plan_milestone_not_found"],
+    [422, "plan_person_not_allowed"],
+    [422, "plan_no_git_host"],
+    [422, "plan_text_too_long"],
+    [422, "plan_too_many"],
+  ] as const;
+  it("reads every planning code as itself and says what to do next", () => {
+    for (const [status, code] of codes) {
+      const error = new ApiError(status, "", code);
+      expect(dbtErrorKind(error)).toBe(code);
+      const sentence = dbtErrorMessage(error, "fallback");
+      expect(sentence.length, code).toBeGreaterThan(20);
+      expect(sentence, code).not.toBe("fallback");
+    }
+  });
+  it("invalid_input keeps the server's own sentence when it has one", () => {
+    expect(dbtErrorMessage(new ApiError(400, "engine_database_id: dbt supports Trino and StarRocks, not postgres", "invalid_input"), "f")).toBe(
+      "engine_database_id: dbt supports Trino and StarRocks, not postgres",
+    );
+  });
+  it("invalid_cursor keeps the old text on the existing pages", () => {
+    expect(dbtErrorMessage(new ApiError(400, "invalid cursor", "invalid_cursor"), "f")).toBe("invalid cursor");
+  });
+  it("plan_not_author names comments and issues, and plan_limit_reached names comments", () => {
+    expect(dbtErrorMessage(new ApiError(403, "", "plan_not_author"), "f")).toMatch(/comment or issue/);
+    expect(dbtErrorMessage(new ApiError(409, "", "plan_limit_reached"), "f")).toMatch(/comments/);
+  });
+});

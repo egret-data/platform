@@ -45340,7 +45340,7 @@
           "dbt"
         ],
         "summary": "Home inbox",
-        "description": "What needs the caller: deployments waiting for their approval and failed runs of jobs they own (both need `dbt:release:read`), and change requests (`dbt:read`; `kind: change_request`, `status`: `changes_requested`, `approved`, `merge_blocked_by_host`, `needs_review`, `override_used`, `policy_invalid`).",
+        "description": "What needs the caller: deployments waiting for their approval and failed runs of jobs they own (both need `dbt:release:read`), and pull requests (`dbt:read`; `kind: change_request`, `status`: `changes_requested`, `approved`, `merge_blocked_by_host`, `needs_review`, `override_used`, `policy_invalid`).",
         "operationId": "inbox",
         "parameters": [
           {
@@ -45384,6 +45384,2551 @@
           },
           "403": {
             "description": "Missing dbt:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/plan/board": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Get the board",
+        "description": "The workspace's board: its name (the workspace's name until changed) and four columns in status order, each with its total and the 50 cards by last change. `is:` in `q` is ignored here. At most 20 different search words and terms after removing duplicates; a search that runs over 5 s answers 503 `plan_search_timeout`.",
+        "operationId": "get_board",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Search text; `is:` is ignored",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPlanningBoard"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_input` or `plan_search_invalid` (`details.term`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:plan:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`plan_search_timeout`: the search took too long; try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Rename the board",
+        "description": "`name: null` resets the board's name to the workspace's name. 1 to 80 characters.",
+        "operationId": "update_board",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtPlanningUpdateBoard"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPlanningBoardName"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body (`invalid_input`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:plan:write, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`plan_text_too_long` (`details.field`, `details.max`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/plan/comments/{comment}": {
+      "delete": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Delete a comment",
+        "description": "The author or someone with `dbt:manage`; anyone else is 403 `plan_not_author`. The comment keeps its place without text.",
+        "operationId": "delete_comment",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "comment",
+            "in": "path",
+            "description": "Comment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "400": {
+            "description": "Invalid comment id (`invalid_input`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:plan:write, or 403 `plan_not_author`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such comment in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Edit a comment",
+        "description": "Only the author may edit a comment; anyone else is 403 `plan_not_author`.",
+        "operationId": "update_comment",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "comment",
+            "in": "path",
+            "description": "Comment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtPlanningUpdateComment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPlanningTimelineEntry"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body (`invalid_input`) or comment id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:plan:write, or 403 `plan_not_author`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such comment in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`plan_text_too_long` (`details.field`, `details.max`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/plan/issues": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "List issues by search text",
+        "description": "`q` is the search text of spec 9.3 (at most 500 characters): plain words match title or key (`EG-9`, any case); qualifiers `is:`, `label:`, `assignee:`, `author:`, `milestone:`, `type:`, `status:`, `reason:`, `parent:`, `no:` and `sort:` filter, and the last of a single-value qualifier counts. At most 20 different words and terms after removing duplicates. An empty `q` means every issue. `open` and `closed` ignore `is:`, `status:` and `reason:`. Pages of 25 by default (`limit` 1 to 100). A search that runs over 5 s answers 503 `plan_search_timeout`.",
+        "operationId": "list_issues",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Search text (at most 500 characters); empty means every issue",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` of the previous page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size, 1 to 100 (default 25)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPlanningIssuePage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_input`, `invalid_cursor` or `plan_search_invalid` (`details.term`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:plan:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`plan_search_timeout`: the search took too long; try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Create an issue",
+        "description": "Creates an issue numbered `EG-<n>`; the title is the only required field. `status: \"done\"` creates a closed issue (as \"Add item\" in the Done column does). A sub-issue starts at level 1 below its parent; the parent keeps its status.",
+        "operationId": "create_issue",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtPlanningCreateIssue"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPlanningIssueDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body (`invalid_input`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:plan:write, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`plan_parent_cycle`, `plan_depth_limit`, `plan_children_limit` or `plan_limit_reached`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`plan_parent_not_found`, `plan_label_not_found`, `plan_milestone_not_found`, `plan_person_not_allowed`, `plan_text_too_long` or `plan_too_many` (`details.field`, `details.max`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "More than 60 issue writes a minute by this person",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/plan/issues/{n}": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Get an issue",
+        "description": "The issue, its description, parent, children and viewer flags. Unknown, deleted and in another workspace are the same 404. `pull_requests` is `null` for a reader without `dbt:cr:read` (`pull_requests_count` stays); `branches` is empty and pull request events are left out.",
+        "operationId": "get_issue",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Issue number (shown as EG-<n>)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPlanningIssueDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid issue number (`invalid_input`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:plan:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such issue in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Delete an issue",
+        "description": "Soft delete; the sub-issues become top issues, with an event on each. Only the creator or someone with `dbt:manage`. A deleted issue answers 404 on every route and its number is not used again.",
+        "operationId": "delete_issue",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Issue number (shown as EG-<n>)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "400": {
+            "description": "Invalid issue number (`invalid_input`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:plan:write, or 403 `plan_not_author`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such issue in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Update an issue",
+        "description": "Fields that are absent stay unchanged; `type`, `parent` and `milestone` given as `null` are cleared. `assignees` and `labels` replace the whole set. `text_version` is required with `title` or `description`; an old one is 409 `plan_issue_stale` with `details.current`. `status: \"done\"` without `close_reason` closes as completed; a status other than done on a closed issue reopens it.",
+        "operationId": "update_issue",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Issue number (shown as EG-<n>)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtPlanningUpdateIssue"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPlanningIssueDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body (`invalid_input`) or issue number",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:plan:write, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such issue in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`plan_issue_stale` (`details.current` has title, description and version), `plan_parent_cycle`, `plan_depth_limit`, `plan_children_limit` or `plan_limit_reached`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`plan_parent_not_found`, `plan_label_not_found`, `plan_milestone_not_found`, `plan_person_not_allowed`, `plan_text_too_long` or `plan_too_many` (`details.field`, `details.max`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "More than 60 issue writes a minute by this person",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/plan/issues/{n}/comments": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Comment on an issue",
+        "description": "Adds a comment; at most 10,000 characters, at most 2,000 comments per issue and 30 comments a minute by this person. Allowed on a closed issue.",
+        "operationId": "create_comment",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Issue number (shown as EG-<n>)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtPlanningCreateComment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPlanningTimelineEntry"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body (`invalid_input`) or issue number",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:plan:write, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such issue in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`plan_limit_reached` (2,000 comments on the issue)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`plan_text_too_long` (`details.field`, `details.max`) or `plan_person_not_allowed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "More than 30 comments a minute by this person",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/plan/issues/{n}/pull-requests/{project}/{cr}": {
+      "put": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Link a pull request to an issue",
+        "description": "Links a pull request of a dbt project of this workspace to an issue; merging the pull request into its default branch then closes the issue. Needs `dbt:plan:write` and `dbt:cr:read`. A link made by a keyword in the description stays and cannot be removed here.",
+        "operationId": "link_pull_request",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Issue number (shown as EG-<n>)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "project",
+            "in": "path",
+            "description": "dbt project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "cr",
+            "in": "path",
+            "description": "Pull request number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPlanningIssueDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid issue number, project id or pull request number (`invalid_input`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, dbt:plan:write or dbt:cr:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such issue or pull request in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`plan_limit_reached` (10 pull requests per issue)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Unlink a pull request from an issue",
+        "description": "Removes a link made by a person or a branch. A link that the description makes is 409 `plan_link_from_description` and changes nothing; edit the description instead.",
+        "operationId": "unlink_pull_request",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Issue number (shown as EG-<n>)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "project",
+            "in": "path",
+            "description": "dbt project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "cr",
+            "in": "path",
+            "description": "Pull request number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Unlinked"
+          },
+          "400": {
+            "description": "Invalid issue number, project id or pull request number (`invalid_input`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, dbt:plan:write or dbt:cr:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such issue, pull request or link in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`plan_link_from_description`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/plan/issues/{n}/timeline": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "List an issue's timeline",
+        "description": "Comments and events, oldest first. For a reader without `dbt:cr:read` the events naming a pull request or branch are left out and `closed` carries `reason` only. A deleted comment keeps its place without text; a deleted user shows as `actor: null`.",
+        "operationId": "issue_timeline",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Issue number (shown as EG-<n>)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` of the previous page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size, 1 to 100 (default 25)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPlanningTimelinePage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_input` or `invalid_cursor`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:plan:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such issue in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/plan/labels": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "List labels",
+        "description": "Labels of the workspace, by name.",
+        "operationId": "list_labels",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPlanningLabelList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:plan:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Create a label",
+        "description": "A label name of 1 to 50 characters, unique in the workspace (any case); the default colour is `gray`. Hidden characters anywhere in the name are refused. At most 200 labels per workspace.",
+        "operationId": "create_label",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtPlanningCreateLabel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPlanningLabel"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body (`invalid_input`), including an unknown colour",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:plan:write, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`plan_label_exists` or `plan_limit_reached`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`plan_text_too_long` (`details.field`, `details.max`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/plan/labels/{label}": {
+      "delete": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Delete a label",
+        "description": "Removes the label from every issue, with an event on each.",
+        "operationId": "delete_label",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "label",
+            "in": "path",
+            "description": "Label id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "400": {
+            "description": "Invalid label id (`invalid_input`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:plan:write, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such label in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Edit a label",
+        "description": "Renames or recolours a label; a name equal to another label's in any case is 409 `plan_label_exists`, its own name in another case passes.",
+        "operationId": "update_label",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "label",
+            "in": "path",
+            "description": "Label id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtPlanningUpdateLabel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPlanningLabel"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body (`invalid_input`) or label id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:plan:write, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such label in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`plan_label_exists`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`plan_text_too_long` (`details.field`, `details.max`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/plan/milestones": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "List milestones",
+        "description": "Ordered by due date, those without one last, then by title. `state` is `open` (default), `closed` or `all`.",
+        "operationId": "list_milestones",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "open (default), closed or all",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/DbtPlanningMilestoneState"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPlanningMilestoneList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_input` (state)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:plan:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Create a milestone",
+        "description": "A title of 1 to 100 characters, unique in the workspace (any case). A due date in the past passes. At most 200 milestones per workspace.",
+        "operationId": "create_milestone",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtPlanningCreateMilestone"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPlanningMilestone"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body (`invalid_input`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:plan:write, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`plan_milestone_exists` or `plan_limit_reached`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`plan_text_too_long` (`details.field`, `details.max`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/plan/milestones/{milestone}": {
+      "delete": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Delete a milestone",
+        "description": "Its issues stay, without a milestone, with an event on each.",
+        "operationId": "delete_milestone",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "milestone",
+            "in": "path",
+            "description": "Milestone id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "400": {
+            "description": "Invalid milestone id (`invalid_input`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:plan:write, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such milestone in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Edit a milestone",
+        "description": "Fields that are absent stay unchanged; `due_date: null` clears it. Closing a milestone keeps its issues and takes it out of the picker.",
+        "operationId": "update_milestone",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "milestone",
+            "in": "path",
+            "description": "Milestone id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtPlanningUpdateMilestone"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPlanningMilestone"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body (`invalid_input`) or milestone id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:plan:write, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such milestone in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`plan_milestone_exists`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`plan_text_too_long` (`details.field`, `details.max`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/plan/people": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Search people to assign or mention",
+        "description": "People who can read plans of the workspace: members through a group, not inactive or service accounts. A name matches everybody called that; at most 10 people. `q` is at most 100 characters. An equal display name gets a `hint`, never the email.",
+        "operationId": "list_people",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Search text (at most 100 characters)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPlanningPersonList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_input` (search text over 100 characters)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:plan:read, or the dbt module is disabled for this workspace",
             "content": {
               "application/json": {
                 "schema": {
@@ -45496,7 +48041,7 @@
           "dbt"
         ],
         "summary": "Set the workspace floor",
-        "description": "Applies at once to every project of the workspace, never to a change request that is already merged. Audited.",
+        "description": "Applies at once to every project of the workspace, never to a pull request that is already merged. Audited.",
         "operationId": "put_policy_floor",
         "parameters": [
           {
@@ -48712,7 +51257,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "List change requests",
+        "summary": "List pull requests",
         "description": "Most recently updated first, cursor pagination.",
         "operationId": "list_change_requests",
         "parameters": [
@@ -48866,8 +51411,8 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Open a change request",
-        "description": "Opens a pull request on the git host from a branch that is already on the remote, stores the change request and queues CI.",
+        "summary": "Open a pull request",
+        "description": "Opens a pull request on the git host from a branch that is already on the remote, stores the pull request and queues CI.",
         "operationId": "create_change_request",
         "parameters": [
           {
@@ -49002,13 +51547,132 @@
         ]
       }
     },
+    "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{cr}/issues": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "List the issues a pull request links",
+        "description": "The issues linked to a pull request of this dbt project, each with whether its link comes from the description (which cannot be unticked). `can_edit` says whether the caller may link or unlink from here. Needs `dbt:plan:read` and `dbt:cr:read`.",
+        "operationId": "issues_of_pull_request",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "dbt project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "cr",
+            "in": "path",
+            "description": "Pull request number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPlanningIssueLinkList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid project id or pull request number (`invalid_input`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, dbt:plan:read or dbt:cr:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such pull request in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}": {
       "get": {
         "tags": [
           "dbt"
         ],
-        "summary": "Get a change request",
-        "description": "The change request with the newest page of its timeline.",
+        "summary": "Get a pull request",
+        "description": "The pull request with the newest page of its timeline.",
         "operationId": "get_change_request",
         "parameters": [
           {
@@ -49033,7 +51697,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -49114,7 +51778,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Edit a change request",
+        "summary": "Edit a pull request",
         "description": "Title, description and draft flag; the change goes to the host too. Its author, or `dbt:manage`.",
         "operationId": "update_change_request",
         "parameters": [
@@ -49140,7 +51804,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -49271,7 +51935,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -49398,7 +52062,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -49519,7 +52183,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -49577,7 +52241,7 @@
             }
           },
           "404": {
-            "description": "Change request or run not found",
+            "description": "Pull request or run not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -49638,7 +52302,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -49696,7 +52360,7 @@
             }
           },
           "404": {
-            "description": "Change request or run not found",
+            "description": "Pull request or run not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -49759,7 +52423,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -49826,7 +52490,7 @@
             }
           },
           "404": {
-            "description": "Change request, run, check or log not found",
+            "description": "Pull request, run, check or log not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -49861,7 +52525,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Raise the class of a change request",
+        "summary": "Raise the class of a pull request",
         "description": "Needs `dbt:policy:manage`. Only `model_extending` is accepted: a class is raised, never lowered (422 `classification_downgrade`). Audited.",
         "operationId": "raise_classification",
         "parameters": [
@@ -49887,7 +52551,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -49945,7 +52609,7 @@
             }
           },
           "404": {
-            "description": "Change request not found",
+            "description": "Pull request not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -49992,7 +52656,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Close a change request",
+        "summary": "Close a pull request",
         "description": "Closes the pull request on the host. Its author, or `dbt:manage`.",
         "operationId": "close_change_request",
         "parameters": [
@@ -50018,7 +52682,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -50113,7 +52777,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Data diff of a change request",
+        "summary": "Data diff of a pull request",
         "description": "Counts only, never values. The latest CI run on the head, or `run`. A column that is masked for the caller answers `null` with `masked: true`; a model with a row filter answers its row counts and schema only.",
         "operationId": "get_data_diff",
         "parameters": [
@@ -50139,7 +52803,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number",
+            "description": "Pull request number",
             "required": true,
             "schema": {
               "type": "integer",
@@ -50243,7 +52907,7 @@
           "dbt"
         ],
         "summary": "Unified diff of one file",
-        "description": "At most 256 KiB per file; a binary or larger file answers `too_large` with a link to the host. 404 `file_not_in_diff` when the path is not part of the change request.",
+        "description": "At most 256 KiB per file; a binary or larger file answers `too_large` with a link to the host. 404 `file_not_in_diff` when the path is not part of the pull request.",
         "operationId": "get_cr_diff",
         "parameters": [
           {
@@ -50268,7 +52932,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -50325,7 +52989,7 @@
             }
           },
           "404": {
-            "description": "Change request not found, or `file_not_in_diff`",
+            "description": "Pull request not found, or `file_not_in_diff`",
             "content": {
               "application/json": {
                 "schema": {
@@ -50360,7 +53024,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Files changed by a change request",
+        "summary": "Files changed by a pull request",
         "description": "From the host, cached by head. At most 3000 files; beyond that `truncated` is true.",
         "operationId": "list_cr_files",
         "parameters": [
@@ -50386,7 +53050,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -50434,7 +53098,7 @@
             }
           },
           "404": {
-            "description": "Change request not found",
+            "description": "Pull request not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -50469,8 +53133,8 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Merge gate of a change request",
-        "description": "One answer to why the change request cannot be merged yet and what to do. Evaluated from the database; the changed files are loaded from the git host once per head when no snapshot exists yet, so owner rules never wait for the Files tab.",
+        "summary": "Merge gate of a pull request",
+        "description": "One answer to why the pull request cannot be merged yet and what to do. Evaluated from the database; the changed files are loaded from the git host once per head when no snapshot exists yet, so owner rules never wait for the Files tab.",
         "operationId": "get_gate",
         "parameters": [
           {
@@ -50495,7 +53159,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -50543,7 +53207,7 @@
             }
           },
           "404": {
-            "description": "Change request not found",
+            "description": "Pull request not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -50578,7 +53242,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "dbt-level diff of a change request",
+        "summary": "dbt-level diff of a pull request",
         "description": "Per model: columns added, removed or changed, materialization, grain, unique key, access, contract and checksum. Uses the same manifest parse as the plan; 404 `plan_not_ready` until the impact check has run.",
         "operationId": "get_manifest_diff",
         "parameters": [
@@ -50604,7 +53268,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -50652,7 +53316,7 @@
             }
           },
           "404": {
-            "description": "Change request not found, or `plan_not_ready`",
+            "description": "Pull request not found, or `plan_not_ready`",
             "content": {
               "application/json": {
                 "schema": {
@@ -50687,7 +53351,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Merge a change request",
+        "summary": "Merge a pull request",
         "description": "Needs the gate satisfied at `head_sha`, or a valid `override`. 409 `merge_head_changed`, `gate_not_satisfied` (the body carries the gate), `merge_conflict`, `merge_blocked_by_host`, `merge_in_progress`, `change_request_not_open`; 422 `merge_method_not_allowed`; 403 `override_disabled` or `self_override`; 400 `override_reason_required`. Audited, with a snapshot of the gate.",
         "operationId": "merge_change_request",
         "parameters": [
@@ -50713,7 +53377,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -50781,7 +53445,7 @@
             }
           },
           "404": {
-            "description": "Change request not found",
+            "description": "Pull request not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -50838,7 +53502,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Plan of a change request",
+        "summary": "Plan of a pull request",
         "description": "What the change would rebuild, from the manifest diff of its head against the baseline. 404 `plan_not_ready` until the `impact` check has run.",
         "operationId": "change_request_plan",
         "parameters": [
@@ -50864,7 +53528,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -50973,7 +53637,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -51098,7 +53762,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Reopen a change request",
+        "summary": "Reopen a pull request",
         "description": "409 `change_request_merged` for a merged one. Its author, or `dbt:manage`.",
         "operationId": "reopen_change_request",
         "parameters": [
@@ -51124,7 +53788,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -51219,7 +53883,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "List reviews of a change request",
+        "summary": "List reviews of a pull request",
         "description": "Newest first. Stale and dismissed reviews are included, with `not_counted_reason`, so the UI can say why a review does not count toward the gate.",
         "operationId": "list_reviews",
         "parameters": [
@@ -51245,7 +53909,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -51293,7 +53957,7 @@
             }
           },
           "404": {
-            "description": "Change request not found",
+            "description": "Pull request not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -51327,7 +53991,7 @@
           "dbt"
         ],
         "summary": "Approve, request changes or comment",
-        "description": "`head_sha` is required and must be the current head: 409 `review_head_changed` otherwise. `request_changes` needs a `body`. The author cannot approve or request changes on their own change request (403 `self_review`). A new review by the same person on the same head replaces the old one. 409 `change_request_not_open` once merged or closed.",
+        "description": "`head_sha` is required and must be the current head: 409 `review_head_changed` otherwise. `request_changes` needs a `body`. The author cannot approve or request changes on their own pull request (403 `self_review`). A new review by the same person on the same head replaces the old one. 409 `change_request_not_open` once merged or closed.",
         "operationId": "submit_review",
         "parameters": [
           {
@@ -51352,7 +54016,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -51420,7 +54084,7 @@
             }
           },
           "404": {
-            "description": "Change request not found",
+            "description": "Pull request not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -51493,7 +54157,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -51561,7 +54225,7 @@
             }
           },
           "404": {
-            "description": "Change request or review not found (`review_not_found`)",
+            "description": "Pull request or review not found (`review_not_found`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -51598,7 +54262,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Sync a change request now",
+        "summary": "Sync a pull request now",
         "description": "Reads the pull request from the host and updates state, head, mergeable, title and description.",
         "operationId": "sync_change_request",
         "parameters": [
@@ -51624,7 +54288,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -51719,7 +54383,7 @@
         "tags": [
           "dbt"
         ],
-        "summary": "Change request timeline",
+        "summary": "Pull request timeline",
         "description": "Newest first, cursor pagination.",
         "operationId": "change_request_timeline",
         "parameters": [
@@ -51745,7 +54409,7 @@
           {
             "name": "n",
             "in": "path",
-            "description": "Change request number (the pull request number on the host)",
+            "description": "Pull request number (the number on the host)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -53248,7 +55912,7 @@
           "dbt"
         ],
         "summary": "Delete a design",
-        "description": "Only in `draft` or `rejected`, and only while no change request links it. Revisions and comments go with it. Audited.",
+        "description": "Only in `draft` or `rejected`, and only while no pull request links it. Revisions and comments go with it. Audited.",
         "operationId": "delete_design",
         "parameters": [
           {
@@ -53876,7 +56540,7 @@
           "dbt"
         ],
         "summary": "History of a design",
-        "description": "The events (created, edited, submitted, withdrawn, approved, rejected, reopened, linked and unlinked change requests), newest first. Events about the content carry `revision` and `content_sha`.",
+        "description": "The events (created, edited, submitted, withdrawn, approved, rejected, reopened, linked and unlinked pull requests), newest first. Events about the content carry `revision` and `content_sha`.",
         "operationId": "list_design_history",
         "parameters": [
           {
@@ -54155,7 +56819,7 @@
           "dbt"
         ],
         "summary": "Reopen an approved design",
-        "description": "`approved` to `draft`, by an editor of the design. The approval is gone, so change requests that link the design no longer meet the design requirement of the merge gate (`change_requests` on the answer lists them). Audited.",
+        "description": "`approved` to `draft`, by an editor of the design. The approval is gone, so pull requests that link the design no longer meet the design requirement of the merge gate (`change_requests` on the answer lists them). Audited.",
         "operationId": "reopen_design",
         "parameters": [
           {
@@ -58263,7 +60927,7 @@
           "dbt"
         ],
         "summary": "Disconnect the git host",
-        "description": "Needs `dbt:manage`. Open change requests are kept and stop syncing (`sync.state = disconnected`).",
+        "description": "Needs `dbt:manage`. Open pull requests are kept and stop syncing (`sync.state = disconnected`).",
         "operationId": "delete_git_host",
         "parameters": [
           {
@@ -98558,11 +101222,11 @@
             }
           }
         ],
-        "description": "A change request with the newest page of its timeline."
+        "description": "A pull request with the newest page of its timeline."
       },
       "DbtChangeRequestDto": {
         "type": "object",
-        "description": "One change request: the egret view of a pull request. `description` is left out of list items.",
+        "description": "One pull request: the egret view of a pull request on the host. `description` is left out of list items.",
         "required": [
           "id",
           "number",
@@ -98681,7 +101345,7 @@
               "type": "string",
               "format": "uuid"
             },
-            "description": "Releases that contain this change request (after it merged)."
+            "description": "Releases that contain this pull request (after it merged)."
           },
           "viewer_can": {
             "$ref": "#/components/schemas/DbtCrViewerCan"
@@ -98701,7 +101365,7 @@
       },
       "DbtChangeRequestPage": {
         "type": "object",
-        "description": "One page of change requests, most recently updated first.",
+        "description": "One page of pull requests, most recently updated first.",
         "required": [
           "items"
         ],
@@ -98916,7 +101580,7 @@
       },
       "DbtCiRunDto": {
         "type": "object",
-        "description": "One CI run for one commit of a change request.",
+        "description": "One CI run for one commit of a pull request.",
         "required": [
           "id",
           "change_request",
@@ -99092,13 +101756,13 @@
           "stale_days": {
             "type": "integer",
             "format": "int32",
-            "description": "Days a change request may idle before its CI schema is dropped (default 14)."
+            "description": "Days a pull request may idle before its CI schema is dropped (default 14)."
           }
         }
       },
       "DbtCiState": {
         "type": "string",
-        "description": "Rollup of the CI runs of a change request's head commit.",
+        "description": "Rollup of the CI runs of a pull request's head commit.",
         "enum": [
           "none",
           "queued",
@@ -99377,7 +102041,7 @@
       },
       "DbtCrEvent": {
         "type": "object",
-        "description": "One entry of a change request's timeline. `kind`: `opened`, `edited`, `draft_changed`,\n`head_updated`, `ci_queued`, `ci_started`, `ci_passed`, `ci_failed`, `ci_errored`,\n`ci_cancelled`, `ci_superseded`, `status_publish_failed`, `merged`, `closed`, `reopened`,\n`sync_conflict`, `schema_dropped`, `webhook_ignored_fork`, `design_linked`, `design_unlinked`\n(`data.design` is the design's name).",
+        "description": "One entry of a pull request's timeline. `kind`: `opened`, `edited`, `draft_changed`,\n`head_updated`, `ci_queued`, `ci_started`, `ci_passed`, `ci_failed`, `ci_errored`,\n`ci_cancelled`, `ci_superseded`, `status_publish_failed`, `merged`, `closed`, `reopened`,\n`sync_conflict`, `schema_dropped`, `webhook_ignored_fork`, `design_linked`, `design_unlinked`\n(`data.design` is the design's name).",
         "required": [
           "id",
           "kind",
@@ -99609,7 +102273,7 @@
         "properties": {
           "model": {
             "type": "string",
-            "description": "Name of a model built by the change request's latest passed CI run."
+            "description": "Name of a model built by the pull request's latest passed CI run."
           },
           "limit": {
             "type": [
@@ -99749,7 +102413,7 @@
       },
       "DbtCrViewerCan": {
         "type": "object",
-        "description": "What the caller may do with a change request right now.",
+        "description": "What the caller may do with a pull request right now.",
         "required": [
           "edit",
           "close",
@@ -100299,7 +102963,7 @@
           },
           "run": {
             "type": "string",
-            "description": "The shell command, run in the checkout of the change request's head."
+            "description": "The shell command, run in the checkout of the pull request's head."
           },
           "timeout_s": {
             "type": "integer",
@@ -100600,7 +103264,7 @@
       },
       "DbtDataDiffSummary": {
         "type": "object",
-        "description": "The `data_diff_summary` block of the change request plan, for the merge box.",
+        "description": "The `data_diff_summary` block of the pull request plan, for the merge box.",
         "required": [
           "ci_run_id",
           "status",
@@ -101372,7 +104036,7 @@
       },
       "DbtDesignCrRef": {
         "type": "object",
-        "description": "A change request that links a design.",
+        "description": "A pull request that links a design.",
         "required": [
           "number",
           "title",
@@ -101500,7 +104164,7 @@
                 "items": {
                   "$ref": "#/components/schemas/DbtDesignCrRef"
                 },
-                "description": "Every change request that links this design, newest first."
+                "description": "Every pull request that links this design, newest first."
               },
               "viewer": {
                 "$ref": "#/components/schemas/DbtDesignViewer"
@@ -101568,7 +104232,7 @@
           },
           "require": {
             "type": "string",
-            "description": "`changed` (a design file under `path` changes with status `status`) or `approved` (the\nchange request links a design that is approved). `exists` is not supported yet."
+            "description": "`changed` (a design file under `path` changes with status `status`) or `approved` (the\npull request links a design that is approved). `exists` is not supported yet."
           }
         }
       },
@@ -101772,7 +104436,7 @@
       },
       "DbtDesignRefDto": {
         "type": "object",
-        "description": "A design in short, embedded in change requests and the pipeline list.",
+        "description": "A design in short, embedded in pull requests and the pipeline list.",
         "required": [
           "name",
           "title",
@@ -105014,7 +107678,7 @@
       },
       "DbtMergeGate": {
         "type": "object",
-        "description": "The merge gate of one change request at its current head. Computed from the database only; it\nwrites nothing and does not call the host.",
+        "description": "The merge gate of one pull request at its current head. Computed from the database only; it\nwrites nothing and does not call the host.",
         "required": [
           "head_sha",
           "evaluated_at",
@@ -105077,7 +107741,7 @@
       },
       "DbtMergeOverride": {
         "type": "object",
-        "description": "Override of an unmet gate. Accepted only when the workspace floor allows it and the caller\nholds `dbt:gate:override`; never for the author's own change request.",
+        "description": "Override of an unmet gate. Accepted only when the workspace floor allows it and the caller\nholds `dbt:gate:override`; never for the author's own pull request.",
         "required": [
           "reason"
         ],
@@ -106552,7 +109216,7 @@
       },
       "DbtPlanDto": {
         "type": "object",
-        "description": "What a change request would rebuild, from the manifest diff of its head against the baseline.",
+        "description": "What a pull request would rebuild, from the manifest diff of its head against the baseline.",
         "required": [
           "head_sha",
           "summary",
@@ -106850,6 +109514,1348 @@
           },
           "message": {
             "type": "string"
+          }
+        }
+      },
+      "DbtPlanningBoard": {
+        "type": "object",
+        "required": [
+          "name",
+          "columns"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPlanningBoardColumn"
+            },
+            "description": "Four columns, in status order."
+          }
+        }
+      },
+      "DbtPlanningBoardColumn": {
+        "type": "object",
+        "required": [
+          "status",
+          "total",
+          "items"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/DbtPlanningStatus"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPlanningIssue"
+            },
+            "description": "The 50 cards by last change."
+          }
+        }
+      },
+      "DbtPlanningBoardName": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "DbtPlanningBranch": {
+        "type": "object",
+        "description": "A branch made for an issue. `branches` is empty before T7 and for a reader without\n`dbt:cr:read` (no branch name or dbt project is sent).",
+        "required": [
+          "project",
+          "name",
+          "git_command",
+          "studio_href"
+        ],
+        "properties": {
+          "project": {
+            "$ref": "#/components/schemas/DbtPlanningProjectRef"
+          },
+          "name": {
+            "type": "string"
+          },
+          "git_command": {
+            "type": "string"
+          },
+          "studio_href": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DbtPlanningCloseReason": {
+        "type": "string",
+        "enum": [
+          "completed",
+          "not_planned",
+          "duplicate"
+        ]
+      },
+      "DbtPlanningCreateComment": {
+        "type": "object",
+        "required": [
+          "body_md"
+        ],
+        "properties": {
+          "body_md": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DbtPlanningCreateIssue": {
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanningIssueType"
+              }
+            ]
+          },
+          "status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanningStatus",
+                "description": "Default `todo`. `done` creates a closed issue, as \"Add item\" in the Done column does."
+              }
+            ]
+          },
+          "parent": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The number of the parent issue."
+          },
+          "milestone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "assignees": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "labels": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "DbtPlanningCreateLabel": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "1 to 50 characters after trimming; no control or bidirectional override characters;\n`,` and `\"` are refused (they would break the search terms)."
+          },
+          "color": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanningLabelColor"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "DbtPlanningCreateMilestone": {
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "1 to 100 characters after trimming; no control or bidirectional override characters;\n`,` and `\"` are refused (they would break the search terms)."
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DbtPlanningDelivery": {
+        "type": "string",
+        "description": "The delivery stage of a pull request; `null` before T5.",
+        "enum": [
+          "production",
+          "staging",
+          "merged",
+          "reverted",
+          "pending"
+        ]
+      },
+      "DbtPlanningEventBranch": {
+        "type": "object",
+        "description": "The branch of `branch_created`.",
+        "required": [
+          "project",
+          "name"
+        ],
+        "properties": {
+          "project": {
+            "$ref": "#/components/schemas/DbtPlanningProjectRef"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "DbtPlanningEventData": {
+        "type": "object",
+        "description": "The data of an issue timeline event. Every field is written on every event and is `null`\nwhen the event does not name it. A deleted label or milestone is `null`, so the screen can\nsay \"a deleted label\"; `from` and `to` are the values the event changed (a title, a status,\na version number, a key such as `EG-1`). Pull request fields live on the entry's\n`pull_request`, not here, except `by_pull_request`: it is always written and is true only\non a `closed` event that a merge caused. Without `dbt:cr:read` `pull_request` is `null`,\nand `by_pull_request` still tells a close by a merge from one by hand.",
+        "required": [
+          "from",
+          "to",
+          "label",
+          "person",
+          "milestone_from",
+          "milestone_to",
+          "issue",
+          "reason",
+          "branch",
+          "by_pull_request"
+        ],
+        "properties": {
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanningLabel"
+              }
+            ]
+          },
+          "person": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanningPerson"
+              }
+            ]
+          },
+          "milestone_from": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanningMilestoneRef"
+              }
+            ]
+          },
+          "milestone_to": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanningMilestoneRef"
+              }
+            ]
+          },
+          "issue": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanningIssueRef"
+              }
+            ]
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanningCloseReason"
+              }
+            ]
+          },
+          "branch": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanningEventBranch"
+              }
+            ]
+          },
+          "by_pull_request": {
+            "type": "boolean",
+            "description": "`true` only on a `closed` event that a merge caused; always written, also for a reader\nwithout `dbt:cr:read` (whose `pull_request` is `null`)."
+          }
+        }
+      },
+      "DbtPlanningIssue": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/DbtPlanningIssueBase"
+          },
+          {
+            "type": "object",
+            "required": [
+              "parent"
+            ],
+            "properties": {
+              "parent": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "The parent issue's number; `null` for a top-level issue. Lets the pickers leave out\nan issue's descendants."
+              }
+            }
+          }
+        ]
+      },
+      "DbtPlanningIssueBase": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/DbtPlanningIssueRef"
+          },
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "sub_issues",
+              "assignees",
+              "labels",
+              "milestone",
+              "author",
+              "closed_by",
+              "closed_at",
+              "pull_requests",
+              "pull_requests_count",
+              "comments_count",
+              "created_at",
+              "updated_at"
+            ],
+            "properties": {
+              "type": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DbtPlanningIssueType"
+                  }
+                ]
+              },
+              "sub_issues": {
+                "$ref": "#/components/schemas/DbtPlanningSubIssueCounts"
+              },
+              "assignees": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/DbtPlanningPerson"
+                }
+              },
+              "labels": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/DbtPlanningLabel"
+                }
+              },
+              "milestone": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DbtPlanningMilestoneRef"
+                  }
+                ]
+              },
+              "author": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DbtPlanningPerson",
+                    "description": "`null` once the account is deleted."
+                  }
+                ]
+              },
+              "closed_by": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DbtPlanningPerson",
+                    "description": "`null` once the account is deleted."
+                  }
+                ]
+              },
+              "closed_at": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              },
+              "pull_requests": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "$ref": "#/components/schemas/DbtPlanningPullRef"
+                },
+                "description": "The linked pull requests. `null` for a reader without `dbt:cr:read`: no pull request\nnumber, title, branch or dbt project is sent; `pull_requests_count` stays."
+              },
+              "pull_requests_count": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Kept when `pull_requests` is `null`."
+              },
+              "comments_count": {
+                "type": "integer",
+                "format": "int32"
+              },
+              "created_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "updated_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          }
+        ],
+        "description": "The fields an issue shares between a list item and an issue detail. The detail replaces\nthe list item's `parent` number with a `parent` reference that carries the same number."
+      },
+      "DbtPlanningIssueDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/DbtPlanningIssueBase"
+          },
+          {
+            "type": "object",
+            "required": [
+              "description",
+              "text_version",
+              "parent",
+              "children",
+              "branches",
+              "mentions",
+              "viewer"
+            ],
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "text_version": {
+                "type": "integer",
+                "format": "int32",
+                "description": "The `title` and `description` version; a save with an older one is `plan_issue_stale`."
+              },
+              "parent": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DbtPlanningParentRef"
+                  }
+                ]
+              },
+              "children": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/DbtPlanningIssue"
+                },
+                "description": "By number, at most 100."
+              },
+              "branches": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/DbtPlanningBranch"
+                },
+                "description": "Empty before T7 and for a reader without `dbt:cr:read`."
+              },
+              "mentions": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/DbtPlanningPerson"
+                },
+                "description": "People named in the description; empty before T6."
+              },
+              "viewer": {
+                "$ref": "#/components/schemas/DbtPlanningViewer"
+              }
+            }
+          }
+        ]
+      },
+      "DbtPlanningIssueLink": {
+        "type": "object",
+        "required": [
+          "issue",
+          "from_description"
+        ],
+        "properties": {
+          "issue": {
+            "$ref": "#/components/schemas/DbtPlanningIssueRef"
+          },
+          "from_description": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DbtPlanningIssueLinkList": {
+        "type": "object",
+        "required": [
+          "items",
+          "can_edit"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPlanningIssueLink"
+            }
+          },
+          "can_edit": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DbtPlanningIssuePage": {
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor",
+          "open",
+          "closed"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPlanningIssue"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "open": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "closed": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "DbtPlanningIssueRef": {
+        "type": "object",
+        "required": [
+          "number",
+          "key",
+          "title",
+          "state",
+          "close_reason",
+          "status"
+        ],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "key": {
+            "type": "string",
+            "description": "`EG-<number>`. `#<number>` is GitHub's number and is never read or written as this."
+          },
+          "title": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DbtPlanningIssueState"
+          },
+          "close_reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanningCloseReason"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/DbtPlanningStatus"
+          }
+        }
+      },
+      "DbtPlanningIssueState": {
+        "type": "string",
+        "description": "Derived from `status`: `closed` is `status = \"done\"`.",
+        "enum": [
+          "open",
+          "closed"
+        ]
+      },
+      "DbtPlanningIssueType": {
+        "type": "string",
+        "enum": [
+          "bug",
+          "feature",
+          "task"
+        ]
+      },
+      "DbtPlanningLabel": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "color"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "Trimmed, 1 to 50 characters, no control or bidirectional override characters. A label\nname refuses `,` and `\"` because they would break the search terms (`label:\"a,b\"`)."
+          },
+          "color": {
+            "$ref": "#/components/schemas/DbtPlanningLabelColor"
+          }
+        }
+      },
+      "DbtPlanningLabelColor": {
+        "type": "string",
+        "enum": [
+          "gray",
+          "red",
+          "orange",
+          "yellow",
+          "green",
+          "teal",
+          "blue",
+          "purple"
+        ]
+      },
+      "DbtPlanningLabelList": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPlanningLabel"
+            }
+          }
+        }
+      },
+      "DbtPlanningMilestone": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/DbtPlanningMilestoneRef"
+          },
+          {
+            "type": "object",
+            "required": [
+              "description",
+              "closed",
+              "open_issues",
+              "closed_issues"
+            ],
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "closed": {
+                "type": "boolean"
+              },
+              "open_issues": {
+                "type": "integer",
+                "format": "int32"
+              },
+              "closed_issues": {
+                "type": "integer",
+                "format": "int32"
+              }
+            }
+          }
+        ]
+      },
+      "DbtPlanningMilestoneList": {
+        "type": "object",
+        "required": [
+          "items",
+          "open",
+          "closed"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPlanningMilestone"
+            }
+          },
+          "open": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "closed": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "DbtPlanningMilestoneRef": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "due_date"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string",
+            "description": "Trimmed, 1 to 100 characters, no control or bidirectional override characters. A\nmilestone title refuses `,` and `\"` because they would break the search terms."
+          },
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          }
+        }
+      },
+      "DbtPlanningMilestoneState": {
+        "type": "string",
+        "description": "The `state` query filter of `GET …/plan/milestones`; default `open`.",
+        "enum": [
+          "open",
+          "closed",
+          "all"
+        ]
+      },
+      "DbtPlanningParentRef": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/DbtPlanningIssueRef"
+          },
+          {
+            "type": "object",
+            "required": [
+              "sub_issues"
+            ],
+            "properties": {
+              "sub_issues": {
+                "$ref": "#/components/schemas/DbtPlanningSubIssueCounts"
+              }
+            }
+          }
+        ],
+        "description": "The parent of an issue: its reference and its own sub-issue counts."
+      },
+      "DbtPlanningPerson": {
+        "type": "object",
+        "description": "A person shown in planning screens, named as the pull request pages show people today.\nA name that contains `@` is treated as no name.",
+        "required": [
+          "id",
+          "display_name",
+          "hint"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "hint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only when two people share a display name; never the full email."
+          }
+        }
+      },
+      "DbtPlanningPersonList": {
+        "type": "object",
+        "required": [
+          "people"
+        ],
+        "properties": {
+          "people": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPlanningPerson"
+            }
+          }
+        }
+      },
+      "DbtPlanningProjectRef": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "DbtPlanningPullRef": {
+        "type": "object",
+        "description": "A pull request linked to an issue. Hidden (the list is `null`) for a reader without\n`dbt:cr:read`, so no pull request number, title, branch or dbt project reaches them.",
+        "required": [
+          "project",
+          "number",
+          "title",
+          "state",
+          "delivery",
+          "reverted_by",
+          "from_description",
+          "href"
+        ],
+        "properties": {
+          "project": {
+            "$ref": "#/components/schemas/DbtPlanningProjectRef"
+          },
+          "number": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "title": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DbtPlanningPullState"
+          },
+          "delivery": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanningDelivery",
+                "description": "`null` before T5 and for a reader without `dbt:cr:read`."
+              }
+            ]
+          },
+          "reverted_by": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "`null` before T5."
+          },
+          "from_description": {
+            "type": "boolean"
+          },
+          "href": {
+            "type": "string"
+          }
+        }
+      },
+      "DbtPlanningPullState": {
+        "type": "string",
+        "enum": [
+          "open",
+          "draft",
+          "merged",
+          "closed"
+        ]
+      },
+      "DbtPlanningStatus": {
+        "type": "string",
+        "enum": [
+          "todo",
+          "in_progress",
+          "in_review",
+          "done"
+        ]
+      },
+      "DbtPlanningSubIssueCounts": {
+        "type": "object",
+        "required": [
+          "total",
+          "closed"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "closed": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "DbtPlanningTimelineEntry": {
+        "type": "object",
+        "description": "One entry of an issue's timeline: a comment or an event. For a reader without `dbt:cr:read`\nthe `pull_request_linked`, `pull_request_unlinked` and `branch_created` events are left\nout, and `closed` carries `reason` only (no pull request number or dbt project).",
+        "required": [
+          "id",
+          "kind",
+          "actor",
+          "event",
+          "data",
+          "pull_request",
+          "body_md",
+          "mentions",
+          "created_at",
+          "edited_at",
+          "deleted",
+          "can_edit",
+          "can_delete"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DbtPlanningTimelineKind"
+          },
+          "actor": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanningPerson",
+                "description": "`null` once the account is deleted; a deleted user shows as \"Deleted user\"."
+              }
+            ]
+          },
+          "event": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanningTimelineEvent",
+                "description": "The event name; `null` for a comment."
+              }
+            ]
+          },
+          "data": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanningEventData",
+                "description": "`null` for a comment; an event always writes every field of [`DbtPlanningEventData`]."
+              }
+            ]
+          },
+          "pull_request": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanningPullRef",
+                "description": "The pull request an event names (`pull_request_linked`, `pull_request_unlinked` and\n`closed` by a merge); `null` for other events and for a reader without `dbt:cr:read`."
+              }
+            ]
+          },
+          "body_md": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mentions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPlanningPerson"
+            },
+            "description": "People named in the comment; empty before T6."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "edited_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "deleted": {
+            "type": "boolean",
+            "description": "A deleted comment keeps its place without text."
+          },
+          "can_edit": {
+            "type": "boolean"
+          },
+          "can_delete": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DbtPlanningTimelineEvent": {
+        "type": "string",
+        "description": "The events of an issue's own timeline (spec 9.2). A comment has `event: null`.\n`issue_linked` and `issue_unlinked` belong to the pull request's timeline, not this one.",
+        "enum": [
+          "labeled",
+          "unlabeled",
+          "assigned",
+          "unassigned",
+          "type_changed",
+          "milestone_changed",
+          "status_changed",
+          "renamed",
+          "description_edited",
+          "parent_changed",
+          "sub_issue_added",
+          "sub_issue_removed",
+          "closed",
+          "reopened",
+          "pull_request_linked",
+          "pull_request_unlinked",
+          "branch_created"
+        ]
+      },
+      "DbtPlanningTimelineKind": {
+        "type": "string",
+        "enum": [
+          "comment",
+          "event"
+        ]
+      },
+      "DbtPlanningTimelinePage": {
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPlanningTimelineEntry"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DbtPlanningUpdateBoard": {
+        "type": "object",
+        "description": "`null` resets the board's name to the workspace's name.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "DbtPlanningUpdateComment": {
+        "type": "object",
+        "required": [
+          "body_md"
+        ],
+        "properties": {
+          "body_md": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DbtPlanningUpdateIssue": {
+        "type": "object",
+        "description": "Fields that are absent stay unchanged; an explicit `null` on `type`, `parent` and\n`milestone` clears it.",
+        "properties": {
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`text_version` is required with `title` or `description`."
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "type": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanningIssueType"
+              }
+            ]
+          },
+          "status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanningStatus"
+              }
+            ]
+          },
+          "close_reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanningCloseReason",
+                "description": "Needs `status` \"done\", sent or already set."
+              }
+            ]
+          },
+          "parent": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The number of the new parent; `null` removes the parent."
+          },
+          "milestone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "assignees": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Replaces the whole set, at most 10."
+          },
+          "labels": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Replaces the whole set, at most 20."
+          }
+        },
+        "additionalProperties": false
+      },
+      "DbtPlanningUpdateLabel": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "1 to 50 characters after trimming; no control or bidirectional override characters;\n`,` and `\"` are refused (they would break the search terms)."
+          },
+          "color": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtPlanningLabelColor"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "DbtPlanningUpdateMilestone": {
+        "type": "object",
+        "description": "Fields that are absent stay unchanged; an explicit `null` on `due_date` clears it.",
+        "properties": {
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "1 to 100 characters after trimming; no control or bidirectional override characters;\n`,` and `\"` are refused (they would break the search terms)."
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "closed": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "DbtPlanningViewer": {
+        "type": "object",
+        "description": "What the caller may do with an issue right now; `false` means the control is not shown.",
+        "required": [
+          "can_edit",
+          "can_delete",
+          "can_link",
+          "can_create_branch"
+        ],
+        "properties": {
+          "can_edit": {
+            "type": "boolean"
+          },
+          "can_delete": {
+            "type": "boolean"
+          },
+          "can_link": {
+            "type": "boolean"
+          },
+          "can_create_branch": {
+            "type": "boolean",
+            "description": "`false` before T7."
           }
         }
       },
@@ -108072,7 +112078,7 @@
               "type": "integer",
               "format": "int32"
             },
-            "description": "Change request numbers: P4.1 reads `#N` from the commit message, empty when there is none."
+            "description": "Pull request numbers: P4.1 reads `#N` from the commit message, empty when there is none."
           },
           "running_in": {
             "type": "array",
@@ -109832,7 +113838,7 @@
           },
           "head_sha": {
             "type": "string",
-            "description": "The commit the reviewer is looking at. It must be the change request's current head,\notherwise the answer is 409 `review_head_changed`."
+            "description": "The commit the reviewer is looking at. It must be the pull request's current head,\notherwise the answer is 409 `review_head_changed`."
           }
         }
       },

@@ -59,7 +59,7 @@ export default function DesignsListPage() {
   return (
     <ListPageShell
       title="Designs"
-      description="Plan a pipeline before building it. A reviewer approves the design, then change requests link to it."
+      description="Plan a pipeline before building it. A reviewer approves the design, then pull requests link to it."
       action={
         canWrite ? (
           <Button onClick={() => setCreating(true)}>New design</Button>
@@ -123,7 +123,7 @@ export default function DesignsListPage() {
                 <TableHead>Project</TableHead>
                 <TableHead>Owners</TableHead>
                 <TableHead>Deadline</TableHead>
-                <TableHead>Change requests</TableHead>
+                <TableHead>Pull requests</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>

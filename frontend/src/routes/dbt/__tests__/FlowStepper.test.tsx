@@ -33,9 +33,9 @@ describe("FlowStepper", () => {
     held.perms = new Set(["dbt:read", "dbt:cr:read", "dbt:release:read"]);
     renderStepper();
     const items = screen.getAllByRole("listitem").map((li) => li.textContent);
-    expect(items.map((t) => t?.replace(/^\d/, "").replace("(soon)", ""))).toEqual(["Design", "Develop", "Changes", "Deploy", "Operate"]);
+    expect(items.map((t) => t?.replace(/^\d/, "").replace("(soon)", ""))).toEqual(["Design", "Develop", "Pull requests", "Deploy", "Operate"]);
     expect(screen.getByRole("link", { name: /Develop/ })).toHaveAttribute("href", "/pipelines/acme/projects");
-    expect(screen.getByRole("link", { name: /Changes/ })).toHaveAttribute("href", "/pipelines/acme/changes");
+    expect(screen.getByRole("link", { name: /Pull requests/ })).toHaveAttribute("href", "/pipelines/acme/changes");
     expect(screen.getByRole("link", { name: /Deploy/ })).toHaveAttribute("href", "/pipelines/acme/deploy");
     expect(screen.getByRole("link", { name: /Operate/ })).toHaveAttribute("href", "/pipelines/acme");
   });
@@ -67,7 +67,7 @@ describe("FlowStepper", () => {
   it("does not link a step whose permission the reader lacks", () => {
     held.perms = new Set(["dbt:read"]);
     renderStepper();
-    expect(screen.queryByRole("link", { name: /Changes/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Pull requests/ })).toBeNull();
     expect(screen.queryByRole("link", { name: /Deploy/ })).toBeNull();
     expect(screen.getByRole("link", { name: /Develop/ })).toBeInTheDocument();
   });

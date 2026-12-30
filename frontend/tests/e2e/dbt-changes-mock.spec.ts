@@ -59,7 +59,7 @@ test.describe("dbt change requests on the mock API", () => {
     // The session is on a branch with no request; the status bar offers to open one.
     await page.getByTestId("dbt-status-create-cr").click();
     await page.getByLabel("Title").fill("My change");
-    await page.getByRole("button", { name: "Create change request" }).click();
+    await page.getByRole("button", { name: "Create pull request" }).click();
     await expect(page.getByText("This branch is not on the remote repository yet.")).toBeVisible();
     await page.getByRole("button", { name: "Push branch and create" }).click();
     await expect(page).toHaveURL(/\/pipelines\/acme\/changes\/p1\/\d+/);
@@ -145,7 +145,7 @@ test.describe("dbt change requests on the mock API", () => {
     if (tag === "after") {
       await expect(page.getByTestId("cr-meta-12")).toBeVisible();
       const sideways = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
-      expect(sideways, "the Changes list scrolls sideways at 768px").toBe(false);
+      expect(sideways, "the Pull requests list scrolls sideways at 768px").toBe(false);
       expect(await page.getByRole("table").evaluate((t) => t.parentElement!.scrollWidth <= t.parentElement!.clientWidth + 1), "the table is cut at 768px").toBe(true);
     }
     server.previewFailure = { status: 409, code: "preview_failed", message: "engine down" };

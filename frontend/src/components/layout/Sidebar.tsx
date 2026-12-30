@@ -2,8 +2,8 @@ import { useDbtListChangeRequests, useDbtListProjects } from "@/api/generated/db
 import { forwardRef, useState } from "react";
 import { NavLink, type NavLinkProps, useLocation, useParams } from "react-router-dom";
 import {
-  Activity, HeartPulse, Bot, ChevronDown, ChevronRight, Compass, Database, GitPullRequest, Home, Rocket,
-  FolderKanban, Gauge, HardDrive, History, KeyRound, Library, ListChecks, type LucideIcon,
+  Activity, HeartPulse, Bot, ChevronDown, ChevronRight, CircleDot, Columns3, Compass, Database, GitPullRequest, Home, Rocket,
+  FolderKanban, Gauge, HardDrive, History, KeyRound, Library, ListChecks, type LucideIcon, Milestone,
   PanelLeftClose, PanelLeftOpen, PencilRuler, Plug, ScrollText, Server, Settings, Share2, ShieldCheck,
   Archive, Cable, Table2, Tags, TerminalSquare, UserCog, Users, UsersRound, Workflow,
 } from "lucide-react";
@@ -17,6 +17,7 @@ import { appForPath, isSharedWorkspace, SHARED_WORKSPACE_FEATURE } from "@/auth/
 import { useWorkspaceFeatures, useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { useMyWorkspaces } from "@/api/hooks";
 import { useDesignsAvailable } from "@/api/designs";
+import { usePlanningAvailable } from "@/api/planning";
 import { EXPLORE_MODULES } from "@/lib/exploreModules";
 import { CONNECTIONS_PERMS } from "@/lib/pipelinesRoutes";
 
@@ -42,9 +43,9 @@ type NavItem = {
   /** The backend for this item does not exist yet: it shows, muted and unlinked, with this reason. */
   disabledReason?: string;
   /** `disabledReason` lifts (and `to`/`section` apply) once the server answers the Designs API. */
-  liveWhen?: "designs";
+  liveWhen?: "designs" | "planning";
 };
-type PipelinesSection = "home" | "develop" | "changes" | "deploy" | "pipelines" | "runs" | "health" | "catalog" | "connections" | "designs" | "settings";
+type PipelinesSection = "issues" | "board" | "milestones" | "home" | "develop" | "changes" | "deploy" | "pipelines" | "runs" | "health" | "catalog" | "connections" | "designs" | "settings";
 
 /**
  * Which one Pipelines sidebar item a path belongs to, so a route lights exactly one. Under
@@ -59,6 +60,9 @@ export function pipelinesSection(pathname: string, base: string): PipelinesSecti
   const [first] = parts;
   if (first === undefined) return "pipelines";
   switch (first) {
+    case "issues":
+    case "board":
+    case "milestones":
     case "home":
     case "changes":
     case "deploy":
@@ -135,11 +139,22 @@ const EXPLORE_GROUPS: NavGroup[] = [
 ];
 
 // Pipelines = where data engineers work; its own app (`/pipelines/:workspace`), not an Explore
-// module. A Pipelines overview heading (Home) plus three groups in the order the work flows: Build
-// (Develop -> Changes -> Deploy), Operate (what runs), Setup. Headings are distinct from every other app's (the collapsed-group key is shared).
-// Gated by the `dbt` entitlement and the page's `dbt:*` permission, as the dbt group was. Designs has
-// no page yet: it is listed disabled with its reason.
+// module. Plan comes first (issues, pull requests, the board and milestones), then the Pipelines
+// overview (Home) and the groups in the order the work flows: Build (Designs -> Develop ->
+// Deploy), Operate (what runs), Setup. Headings are distinct from every other app's (the
+// collapsed-group key is shared). Gated by the `dbt` entitlement and the page's `dbt:*`
+// permission, as the dbt group was. Designs has no page yet: it is listed disabled with its
+// reason. The Plan items are hidden until the planning API answers (`usePlanningAvailable`).
 const PIPELINES_GROUPS: NavGroup[] = [
+  {
+    heading: "Plan",
+    items: [
+      { label: "Issues", icon: CircleDot, to: "issues", section: "issues", feature: "dbt", wsPerm: "dbt:plan:read", liveWhen: "planning" },
+      { label: "Pull requests", icon: GitPullRequest, to: "changes", section: "changes", feature: "dbt", wsPerm: "dbt:cr:read" },
+      { label: "Projects", icon: Columns3, to: "board", section: "board", feature: "dbt", wsPerm: "dbt:plan:read", liveWhen: "planning" },
+      { label: "Milestones", icon: Milestone, to: "milestones", section: "milestones", feature: "dbt", wsPerm: "dbt:plan:read", liveWhen: "planning" },
+    ],
+  },
   {
     heading: "Pipelines",
     items: [{ label: "Home", icon: Home, to: "home", section: "home", feature: "dbt", wsPerm: "dbt:read" }],
@@ -149,7 +164,6 @@ const PIPELINES_GROUPS: NavGroup[] = [
     items: [
       { label: "Designs", icon: PencilRuler, to: "designs", section: "designs", feature: "dbt", wsPerm: "dbt:read", disabledReason: "Designs are not available yet.", liveWhen: "designs" },
       { label: "Develop", icon: TerminalSquare, to: "projects", section: "develop", feature: "dbt", wsPerm: "dbt:read" },
-      { label: "Changes", icon: GitPullRequest, to: "changes", section: "changes", feature: "dbt", wsPerm: "dbt:cr:read" },
       { label: "Deploy", icon: Rocket, to: "deploy", section: "deploy", feature: "dbt", wsPerm: "dbt:release:read" },
     ],
   },
@@ -295,6 +309,7 @@ export function useNavGroups() {
   const holdsInWorkspace = useWorkspacePermission();
   const { data: myWorkspaces } = useMyWorkspaces(true);
   const designsLive = useDesignsAvailable(workspace, app === "pipelines");
+  const planningLive = usePlanningAvailable(workspace, app === "pipelines");
   // A workspace the reader is not a member of (the refusal `RequireWorkspace`
   // renders inside the shell) gets no Explore nav: every entry would point
   // into that workspace and be refused again. Known only once the list loads.
@@ -329,7 +344,8 @@ export function useNavGroups() {
               (item) =>
                 (!sharedOnly || item.feature === SHARED_WORKSPACE_FEATURE) &&
                 (!item.feature || enabledFeatures.includes(item.feature)) &&
-                holdsInWorkspace(item.wsPerm),
+                holdsInWorkspace(item.wsPerm) &&
+                (item.liveWhen !== "planning" || planningLive),
             )
             .map((item) => (item.liveWhen === "designs" && designsLive ? { ...item, disabledReason: undefined } : item)),
         })).filter((group) => group.items.length > 0);

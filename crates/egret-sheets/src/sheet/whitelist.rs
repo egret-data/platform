@@ -116,8 +116,9 @@ pub enum Verdict {
     /// Calls a published function with an argument shape IronCalc evaluates differently from
     /// Microsoft's documented result (see [`argument_shape`]); holds the sentence for `m`.
     ArgumentShape { note: &'static str },
-    /// Calls GAMMA.INV or the CHISQ.INV family with a typed shape past the solver's cap
-    /// (EGRET_PATCHES.md gamma-inv-relative); holds the sentence for `m`.
+    /// Calls GAMMA.INV or the CHISQ.INV family with a typed shape past the solver's cap, as the
+    /// formula's result (its root or a `&` chain; EGRET_PATCHES.md gamma-inv-relative); holds
+    /// the sentence for `m`.
     InverseShape { note: &'static str },
 }
 
@@ -380,8 +381,16 @@ fn check_parsed(
     };
     match walk.node(&node) {
         Err(v) => (v, Vec::new()),
-        Ok(()) if walk.cells > MAX_RANGE_CELLS => (Verdict::RangeTooLarge, Vec::new()),
         Ok(()) => {
+            // The inverse-shape refusal is the cell's result only (the root or a `&` chain, as
+            // for TEXT's fraction sentence); the engine answers #NUM! for a call inside another
+            // function, so IFERROR and IF see the error and go on.
+            if let Some(verdict) = inverse_shape_verdict_at_result(&node) {
+                return (verdict, Vec::new());
+            }
+            if walk.cells > MAX_RANGE_CELLS {
+                return (Verdict::RangeTooLarge, Vec::new());
+            }
             let mut calls = Vec::new();
             crate::sheet::cost::collect(&node, at.row, at.column, &mut calls);
             read(&node, at.row, at.column);
@@ -509,9 +518,6 @@ impl Walk<'_> {
                 if let Some(note) = argument_shape(&name, args, (row, col)) {
                     return Err(Verdict::ArgumentShape { note });
                 }
-                if let Some(verdict) = inverse_shape_verdict(&name, args) {
-                    return Err(verdict);
-                }
                 self.all(args)
             }
             Node::NamedFunctionKind { name, .. } => Err(Verdict::Unsupported(bare_upper(name))),
@@ -568,6 +574,26 @@ fn inverse_shape_verdict(
     (shape > INVERSE_SHAPE_CAP).then_some(Verdict::InverseShape {
         note: INVERSE_SHAPE_NOTE,
     })
+}
+
+/// [`inverse_shape_verdict`] for a call that is the cell's result: the formula's root or an
+/// operand of a `&` chain (the same rule as TEXT's fraction sentence,
+/// [`text_format_refs`]). Inside another function the engine's #NUM! flows through IFERROR, IF
+/// and the rest, as in Excel.
+fn inverse_shape_verdict_at_result(
+    node: &ironcalc_base::expressions::parser::Node,
+) -> Option<Verdict> {
+    use ironcalc_base::expressions::parser::Node;
+    match node {
+        Node::FunctionKind { kind, args } => {
+            let lang = ironcalc_base::language::get_default_language();
+            inverse_shape_verdict(&kind.to_localized_name(lang), args)
+        }
+        Node::OpConcatenateKind { left, right } => {
+            inverse_shape_verdict_at_result(left).or_else(|| inverse_shape_verdict_at_result(right))
+        }
+        _ => None,
+    }
 }
 
 /// The sentence for a call whose argument shape IronCalc 0.9.1 evaluates differently from
@@ -1159,6 +1185,42 @@ mod tests {
         assert!(place.contains("whitelist.rs"), "{place}");
         assert_eq!(parse_guarded(|| Verdict::Allowed), Ok(Verdict::Allowed));
         assert_eq!(take_caught_panics(), (0, None));
+    }
+
+    /// S3 P-1: the inverse-shape refusal holds for the cell's result only (the formula's root or
+    /// a `&` chain, as for TEXT's fraction sentence); inside another function the engine's #NUM!
+    /// flows through.
+    #[test]
+    fn an_inverse_shape_over_the_cap_is_refused_only_at_the_result() {
+        for input in [
+            "=GAMMA.INV(0.5,2000001,1)",
+            "=GAMMAINV(0.5,2000001,1)",
+            "=CHISQ.INV(0.5,2000002)",
+            "=CHISQ.INV.RT(0.5,2000002)",
+            "=CHIINV(0.5,2000002)",
+            "=\"x\"&GAMMA.INV(0.5,2000001,1)",
+        ] {
+            assert_eq!(
+                check(input),
+                Verdict::InverseShape {
+                    note: INVERSE_SHAPE_NOTE
+                },
+                "{input}"
+            );
+            let (sub, note) = check(input).substitute().unwrap();
+            assert_eq!(sub, "=#NUM!");
+            assert_eq!(note, INVERSE_SHAPE_NOTE);
+        }
+        for input in [
+            "=IFERROR(GAMMA.INV(0.5,2000001,1),0)",
+            "=IF(FALSE,CHISQ.INV(0.5,2000002),5)",
+            "=IFNA(GAMMAINV(0.5,2000001,1),\"x\")",
+            "=SUM(CHISQ.INV.RT(0.5,2000002),1)",
+            "=UPPER(CHIINV(0.5,2000002))",
+            "=GAMMA.INV(0.5,1000000,1)",
+        ] {
+            assert_eq!(check(input), Verdict::Allowed, "{input}");
+        }
     }
 
     /// Shapes the pre-check lets through (no `!`): only the `catch_unwind` in `parse_guarded`

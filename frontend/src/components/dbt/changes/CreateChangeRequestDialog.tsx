@@ -48,7 +48,7 @@ export function CreateChangeRequestDialog({
 
   const needsPush = dbtErrorKind(error) === "branch_not_on_remote";
   const busy = create.isPending || push.isPending;
-  const titleProblem = title.trim() === "" ? "Give the change request a title." : null;
+  const titleProblem = title.trim() === "" ? "Give the pull request a title." : null;
 
   async function submit() {
     setError(null);
@@ -60,7 +60,7 @@ export function CreateChangeRequestDialog({
       });
       if (r.status !== 201) throw new Error("Unexpected answer from the server.");
       await qc.invalidateQueries({ queryKey: getDbtListChangeRequestsQueryKey(ws, projectId) });
-      toast.success(`Change request #${r.data.number} created`);
+      toast.success(`Pull request #${r.data.number} created`);
       onCreated(r.data);
     } catch (e) {
       setError(e);
@@ -89,7 +89,7 @@ export function CreateChangeRequestDialog({
       <DialogContent>
         <form onSubmit={onSubmit} className="space-y-4">
           <DialogHeader>
-            <DialogTitle>Create change request</DialogTitle>
+            <DialogTitle>Open a pull request</DialogTitle>
             <DialogDescription>
               Opens a pull request for <span className="font-mono">{branch}</span> on the Git host and starts CI on it.
             </DialogDescription>
@@ -115,7 +115,7 @@ export function CreateChangeRequestDialog({
           {error ? (
             <Alert variant="destructive" role="alert">
               <AlertDescription>
-                {dbtErrorMessage(error, "Could not create the change request.")}
+                {dbtErrorMessage(error, "Could not create the pull request.")}
                 {needsPush && !canPush ? " Push it from the Studio's Git panel." : null}
               </AlertDescription>
             </Alert>
@@ -130,7 +130,7 @@ export function CreateChangeRequestDialog({
               </Button>
             ) : (
               <Button type="submit" disabled={busy || titleProblem !== null} title={titleProblem ?? undefined}>
-                {create.isPending ? "Creating…" : "Create change request"}
+                {create.isPending ? "Creating…" : "Create pull request"}
               </Button>
             )}
           </DialogFooter>

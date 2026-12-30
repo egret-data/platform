@@ -56,7 +56,7 @@ pub enum DbtPipelineStage {
     Failing,
 }
 
-/// A design in short, embedded in change requests and the pipeline list.
+/// A design in short, embedded in pull requests and the pipeline list.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtDesignRefDto {
     pub name: String,
@@ -71,7 +71,7 @@ pub struct DbtDesignRefDto {
     pub approved_at: Option<DateTime<Utc>>,
 }
 
-/// A change request that links a design.
+/// A pull request that links a design.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtDesignCrRef {
     pub number: i32,
@@ -153,7 +153,7 @@ pub struct DbtDesignDetailDto {
     pub rejected_by: Option<DbtUserRef>,
     #[schema(required = true)]
     pub rejected_at: Option<DateTime<Utc>>,
-    /// Every change request that links this design, newest first.
+    /// Every pull request that links this design, newest first.
     pub change_requests: Vec<DbtDesignCrRef>,
     pub viewer: DbtDesignViewer,
 }

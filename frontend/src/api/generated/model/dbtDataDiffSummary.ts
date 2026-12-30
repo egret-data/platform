@@ -8,7 +8,7 @@
 import type { DbtCheckStatus } from './dbtCheckStatus';
 
 /**
- * The `data_diff_summary` block of the change request plan, for the merge box.
+ * The `data_diff_summary` block of the pull request plan, for the merge box.
  */
 export interface DbtDataDiffSummary {
   ci_run_id: string;

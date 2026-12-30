@@ -14,7 +14,7 @@ import type { DbtPlanModel } from './dbtPlanModel';
 import type { DbtPlanSummary } from './dbtPlanSummary';
 
 /**
- * What a change request would rebuild, from the manifest diff of its head against the baseline.
+ * What a pull request would rebuild, from the manifest diff of its head against the baseline.
  */
 export interface DbtPlanDto {
   head_sha: string;

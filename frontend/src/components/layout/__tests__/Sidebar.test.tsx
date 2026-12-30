@@ -104,7 +104,7 @@ describe("Sidebar – workspace zones", () => {
     );
     // There is no Workflows group, and Pipelines is not an Explore group any more: it is its own app.
     expect(screen.queryByRole("link", { name: "Workflows" })).not.toBeInTheDocument();
-    for (const label of ["Pipelines", "Changes", "Deploy", "Runs", "Develop", "Designs"]) {
+    for (const label of ["Pipelines", "Pull requests", "Deploy", "Runs", "Develop", "Designs"]) {
       expect(screen.queryByRole("link", { name: label })).not.toBeInTheDocument();
     }
   });
@@ -570,12 +570,17 @@ describe("Sidebar – Governance app", () => {
     const governance = headingsAt("/governance");
     const controlPlane = headingsAt("/control-plane/workspaces");
     const explore = headingsAt("/explore/ws1/sql");
+    const pipelines = headingsAt("/pipelines/eng");
     expect(governance).toEqual(["Governance"]);
     expect(controlPlane).toContain("Overview");
+    expect(pipelines[0]).toBe("Plan");
     for (const [a, b] of [
       [governance, controlPlane],
       [governance, explore],
       [controlPlane, explore],
+      [pipelines, governance],
+      [pipelines, controlPlane],
+      [pipelines, explore],
     ]) {
       expect(a.filter((h) => b.includes(h))).toEqual([]);
     }
@@ -823,13 +828,16 @@ describe("Sidebar – workspace feature entitlements", () => {
 });
 
 describe("Sidebar – Pipelines app", () => {
-  const LABELS = ["Home", "Develop", "Changes", "Deploy", "Pipelines", "Runs", "Health", "Assets & catalog", "Connections", "Settings"];
+  const LABELS = ["Home", "Develop", "Pull requests", "Deploy", "Pipelines", "Runs", "Health", "Assets & catalog", "Connections", "Settings"];
   const current = () => LABELS.filter((l) => screen.getByRole("link", { name: l }).className.split(" ").includes("bg-accent"));
 
   it("has three groups in the flow order, each item under /pipelines/:ws", () => {
     renderSidebar("/pipelines/eng");
     const headings = screen.getAllByRole("button", { expanded: true }).map((b) => b.textContent);
     expect(headings.filter((h) => ["Build", "Operate", "Setup"].includes(h ?? ""))).toEqual(["Build", "Operate", "Setup"]);
+    expect(headings[0]).toBe("Plan");
+    expect(headings.indexOf("Pipelines")).toBeGreaterThan(0);
+    expect(headings.indexOf("Build")).toBeGreaterThan(headings.indexOf("Pipelines"));
     const hrefs = LABELS.map((l) => screen.getByRole("link", { name: l }).getAttribute("href"));
     expect(hrefs).toEqual([
       "/pipelines/eng/home",
@@ -843,12 +851,131 @@ describe("Sidebar – Pipelines app", () => {
       "/pipelines/eng/connections",
       "/pipelines/eng/settings",
     ]);
-    // Order in the DOM: Develop, Changes, Deploy, then Operate.
+    // Order in the DOM: Plan (Pull requests), then Home, Build (Develop, Deploy), Operate, Setup.
     const text = screen.getByTestId("app-sidebar").textContent ?? "";
-    expect(text.indexOf("Develop")).toBeLessThan(text.indexOf("Changes"));
-    expect(text.indexOf("Changes")).toBeLessThan(text.indexOf("Deploy"));
+    expect(text.indexOf("Pull requests")).toBeLessThan(text.indexOf("Home"));
+    expect(text.indexOf("Home")).toBeLessThan(text.indexOf("Develop"));
+    expect(text.indexOf("Develop")).toBeLessThan(text.indexOf("Deploy"));
     expect(text.indexOf("Deploy")).toBeLessThan(text.indexOf("Operate"));
     expect(text.indexOf("Operate")).toBeLessThan(text.indexOf("Setup"));
+  });
+
+  const groupOf = (heading: string) =>
+    screen.getByRole("button", { name: new RegExp(`^${heading}$`, "i") }).parentElement!;
+
+  const planningFetch =
+    (options: { plan?: number; ws?: { features: string[]; permissions: string[] } } = {}) =>
+    (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/me/workspaces") && options.ws) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify([{ id: "1", slug: "eng", name: "Engineering", ...options.ws }]),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+        );
+      }
+      if (url.includes("/dbt/plan/issues")) {
+        const status = options.plan ?? 200;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify(
+              status === 200
+                ? { items: [], open: 0, closed: 0, next_cursor: null }
+                : { error: "not implemented", code: "not_implemented" },
+            ),
+            { status, headers: { "content-type": "application/json" } },
+          ),
+        );
+      }
+      return new Promise<Response>(() => {});
+    };
+
+  it("leads with Plan: Issues, Pull requests, Projects and Milestones; Build keeps no Pull requests", async () => {
+    renderSidebar("/pipelines/eng", ADMIN_ME, planningFetch());
+    const plan = groupOf("Plan");
+    for (const [label, href] of [
+      ["Issues", "/pipelines/eng/issues"],
+      ["Pull requests", "/pipelines/eng/changes"],
+      ["Projects", "/pipelines/eng/board"],
+      ["Milestones", "/pipelines/eng/milestones"],
+    ] as const) {
+      await waitFor(() =>
+        expect(within(plan).getByRole("link", { name: label })).toHaveAttribute("href", href),
+      );
+    }
+    const order = ["Issues", "Pull requests", "Projects", "Milestones"].map((label) =>
+      plan.textContent!.indexOf(label),
+    );
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    const build = groupOf("Build");
+    expect(within(build).queryByRole("link", { name: "Pull requests" })).not.toBeInTheDocument();
+    expect(within(build).getByRole("link", { name: "Develop" })).toBeInTheDocument();
+  });
+
+  it("without dbt:plan:read only Pull requests is left in Plan", async () => {
+    renderSidebar(
+      "/pipelines/eng",
+      ADMIN_ME,
+      planningFetch({ ws: { features: ["dbt"], permissions: ["dbt:read", "dbt:cr:read"] } }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Pull requests" })).toHaveAttribute("href", "/pipelines/eng/changes"),
+    );
+    const plan = groupOf("Plan");
+    expect(within(plan).getByRole("link", { name: "Pull requests" })).toBeInTheDocument();
+    for (const label of ["Issues", "Projects", "Milestones"]) {
+      expect(screen.queryByRole("link", { name: label })).not.toBeInTheDocument();
+    }
+  });
+
+  it.each([501, 404, 503])("shows only Pull requests in Plan when the planning API answers %i", async (status) => {
+    renderSidebar("/pipelines/eng", ADMIN_ME, planningFetch({ plan: status }));
+    await new Promise((r) => setTimeout(r, 30));
+    const plan = groupOf("Plan");
+    expect(within(plan).getByRole("link", { name: "Pull requests" })).toBeInTheDocument();
+    for (const label of ["Issues", "Projects", "Milestones"]) {
+      expect(screen.queryByRole("link", { name: label })).not.toBeInTheDocument();
+    }
+  });
+
+  it("without dbt:cr:read Pull requests is left out; with no plan permission either the group is gone", async () => {
+    renderSidebar(
+      "/pipelines/eng",
+      ADMIN_ME,
+      planningFetch({ ws: { features: ["dbt"], permissions: ["dbt:read", "dbt:plan:read"] } }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Issues" })).toHaveAttribute("href", "/pipelines/eng/issues"),
+    );
+    expect(screen.queryByRole("link", { name: "Pull requests" })).not.toBeInTheDocument();
+    expect(within(groupOf("Plan")).getByRole("link", { name: "Projects" })).toBeInTheDocument();
+    expect(within(groupOf("Plan")).getByRole("link", { name: "Milestones" })).toBeInTheDocument();
+    cleanup();
+    renderSidebar(
+      "/pipelines/eng",
+      ADMIN_ME,
+      planningFetch({ plan: 501, ws: { features: ["dbt"], permissions: ["dbt:read", "dbt:plan:read"] } }),
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByRole("button", { name: /^Plan$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Pull requests" })).not.toBeInTheDocument();
+  });
+
+  it("lights Plan items on their own pages", async () => {
+    renderSidebar("/pipelines/eng/issues/EG-9", ADMIN_ME, planningFetch());
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Issues" })).toHaveAttribute("href", "/pipelines/eng/issues"),
+    );
+    expect(screen.getByRole("link", { name: "Issues" }).className.split(" ")).toContain("bg-accent");
+    expect(screen.getByRole("link", { name: "Pull requests" }).className.split(" ")).not.toContain("bg-accent");
+    cleanup();
+    renderSidebar("/pipelines/eng/board", ADMIN_ME, planningFetch());
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Projects" })).toHaveAttribute("href", "/pipelines/eng/board"),
+    );
+    expect(screen.getByRole("link", { name: "Projects" }).className.split(" ")).toContain("bg-accent");
+    expect(screen.getByRole("link", { name: "Issues" }).className.split(" ")).not.toContain("bg-accent");
   });
 
   it("lists Designs disabled with its reason, never a link", () => {
@@ -886,8 +1013,8 @@ describe("Sidebar – Pipelines app", () => {
     ["/pipelines/eng/projects", ["Develop"]],
     ["/pipelines/eng/projects/p1/studio", ["Develop"]],
     ["/pipelines/eng/deploy", ["Deploy"]],
-    ["/pipelines/eng/changes", ["Changes"]],
-    ["/pipelines/eng/changes/p1/12", ["Changes"]],
+    ["/pipelines/eng/changes", ["Pull requests"]],
+    ["/pipelines/eng/changes/p1/12", ["Pull requests"]],
     ["/pipelines/eng/deploy/p1/deployments/d1", ["Deploy"]],
     ["/pipelines/eng/runs", ["Runs"]],
     ["/pipelines/eng/runs/p1/r1", ["Runs"]],
@@ -908,6 +1035,12 @@ describe("Sidebar – Pipelines app", () => {
     expect(pipelinesSection(`${base}/runs/p1/r1`, base)).toBe("runs");
     expect(pipelinesSection(`${base}/projects/p1`, base)).toBe("develop");
     expect(pipelinesSection(`${base}/p1/nightly`, base)).toBe("pipelines");
+    expect(pipelinesSection(`${base}/issues`, base)).toBe("issues");
+    expect(pipelinesSection(`${base}/issues/EG-9`, base)).toBe("issues");
+    expect(pipelinesSection(`${base}/board`, base)).toBe("board");
+    expect(pipelinesSection(`${base}/milestones`, base)).toBe("milestones");
+    expect(pipelinesSection(`${base}/changes`, base)).toBe("changes");
+    expect(pipelinesSection(`${base}/changes/p1/12`, base)).toBe("changes");
     expect(pipelinesSection("/explore/eng/datasets", base)).toBeNull();
     expect(pipelinesSection("/pipelines/engineering", base)).toBeNull();
   });

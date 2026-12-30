@@ -80,6 +80,9 @@ const STATIC_PAGES = new Set([
   "catalog",
   "connections",
   "designs",
+  "issues",
+  "board",
+  "milestones",
   "settings",
   "settings/projects",
 ]);

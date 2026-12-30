@@ -238,7 +238,7 @@ async fn put_git_host(
     delete,
     path = "/api/ws/{workspace}/dbt/projects/{id}/git-host",
     summary = "Disconnect the git host",
-    description = "Needs `dbt:manage`. Open change requests are kept and stop syncing (`sync.state = disconnected`).",
+    description = "Needs `dbt:manage`. Open pull requests are kept and stop syncing (`sync.state = disconnected`).",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -294,7 +294,7 @@ async fn rotate_webhook_secret(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests",
-    summary = "List change requests",
+    summary = "List pull requests",
     description = "Most recently updated first, cursor pagination.",
     tag = "dbt",
     params(
@@ -321,7 +321,7 @@ async fn list_change_requests(
     Path((_ws, id)): Path<(String, Uuid)>,
     Query(q): Query<ListCrQuery>,
 ) -> DbtResult<Json<DbtChangeRequestPage>> {
-    need_to(&st, &ctx, DBT_CR_READ, "list change requests").await?;
+    need_to(&st, &ctx, DBT_CR_READ, "list pull requests").await?;
     let filter = crate::cr_api::ListQuery {
         status: q.status,
         branch: q.branch.as_deref(),
@@ -335,8 +335,8 @@ async fn list_change_requests(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests",
-    summary = "Open a change request",
-    description = "Opens a pull request on the git host from a branch that is already on the remote, stores the change request and queues CI.",
+    summary = "Open a pull request",
+    description = "Opens a pull request on the git host from a branch that is already on the remote, stores the pull request and queues CI.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -360,7 +360,7 @@ async fn create_change_request(
     Path((_ws, id)): Path<(String, Uuid)>,
     body: Result<Json<DbtCreateChangeRequestRequest>, JsonRejection>,
 ) -> DbtResult<(StatusCode, Json<DbtChangeRequestDto>)> {
-    need_to(&st, &ctx, DBT_CR_CREATE, "open change requests").await?;
+    need_to(&st, &ctx, DBT_CR_CREATE, "open pull requests").await?;
     let Json(req) = body.map_err(body_error)?;
     Ok((
         StatusCode::CREATED,
@@ -371,13 +371,13 @@ async fn create_change_request(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}",
-    summary = "Get a change request",
-    description = "The change request with the newest page of its timeline.",
+    summary = "Get a pull request",
+    description = "The pull request with the newest page of its timeline.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
     ),
     responses(
         (status = 200, description = "OK", body = DbtChangeRequestDetailDto),
@@ -392,20 +392,20 @@ async fn get_change_request(
     WsContext(ctx): WsContext,
     Path((_ws, id, n)): Path<(String, Uuid, i32)>,
 ) -> DbtResult<Json<DbtChangeRequestDetailDto>> {
-    need_to(&st, &ctx, DBT_CR_READ, "read change requests").await?;
+    need_to(&st, &ctx, DBT_CR_READ, "read pull requests").await?;
     Ok(Json(crate::cr_api::get(&st, &ctx, id, n).await?))
 }
 
 #[utoipa::path(
     patch,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}",
-    summary = "Edit a change request",
+    summary = "Edit a pull request",
     description = "Title, description and draft flag; the change goes to the host too. Its author, or `dbt:manage`.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
     ),
     request_body = DbtUpdateChangeRequestRequest,
     responses(
@@ -423,7 +423,7 @@ async fn update_change_request(
     Path((_ws, id, n)): Path<(String, Uuid, i32)>,
     body: Result<Json<DbtUpdateChangeRequestRequest>, JsonRejection>,
 ) -> DbtResult<Json<DbtChangeRequestDto>> {
-    need_to(&st, &ctx, DBT_CR_CREATE, "edit change requests").await?;
+    need_to(&st, &ctx, DBT_CR_CREATE, "edit pull requests").await?;
     let Json(req) = body.map_err(body_error)?;
     Ok(Json(crate::cr_api::update(&st, &ctx, id, n, req).await?))
 }
@@ -431,13 +431,13 @@ async fn update_change_request(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/close",
-    summary = "Close a change request",
+    summary = "Close a pull request",
     description = "Closes the pull request on the host. Its author, or `dbt:manage`.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
     ),
     responses(
         (status = 200, description = "OK", body = DbtChangeRequestDto),
@@ -453,7 +453,7 @@ async fn close_change_request(
     WsContext(ctx): WsContext,
     Path((_ws, id, n)): Path<(String, Uuid, i32)>,
 ) -> DbtResult<Json<DbtChangeRequestDto>> {
-    need_to(&st, &ctx, DBT_CR_CREATE, "close change requests").await?;
+    need_to(&st, &ctx, DBT_CR_CREATE, "close pull requests").await?;
     Ok(Json(
         crate::cr_api::set_open(&st, &ctx, id, n, false).await?,
     ))
@@ -462,13 +462,13 @@ async fn close_change_request(
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/reopen",
-    summary = "Reopen a change request",
+    summary = "Reopen a pull request",
     description = "409 `change_request_merged` for a merged one. Its author, or `dbt:manage`.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
     ),
     responses(
         (status = 200, description = "OK", body = DbtChangeRequestDto),
@@ -484,20 +484,20 @@ async fn reopen_change_request(
     WsContext(ctx): WsContext,
     Path((_ws, id, n)): Path<(String, Uuid, i32)>,
 ) -> DbtResult<Json<DbtChangeRequestDto>> {
-    need_to(&st, &ctx, DBT_CR_CREATE, "reopen change requests").await?;
+    need_to(&st, &ctx, DBT_CR_CREATE, "reopen pull requests").await?;
     Ok(Json(crate::cr_api::set_open(&st, &ctx, id, n, true).await?))
 }
 
 #[utoipa::path(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/sync",
-    summary = "Sync a change request now",
+    summary = "Sync a pull request now",
     description = "Reads the pull request from the host and updates state, head, mergeable, title and description.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
     ),
     responses(
         (status = 200, description = "OK", body = DbtChangeRequestDto),
@@ -513,20 +513,20 @@ async fn sync_change_request(
     WsContext(ctx): WsContext,
     Path((_ws, id, n)): Path<(String, Uuid, i32)>,
 ) -> DbtResult<Json<DbtChangeRequestDto>> {
-    need_to(&st, &ctx, DBT_CR_READ, "sync change requests").await?;
+    need_to(&st, &ctx, DBT_CR_READ, "sync pull requests").await?;
     Ok(Json(crate::cr_api::sync(&st, &ctx, id, n).await?))
 }
 
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/timeline",
-    summary = "Change request timeline",
+    summary = "Pull request timeline",
     description = "Newest first, cursor pagination.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
         ("limit" = Option<u32>, Query, description = "Page size, 1 to 100 (default 25)"),
         ("cursor" = Option<String>, Query, description = "`next_cursor` of the previous page"),
     ),
@@ -544,7 +544,7 @@ async fn change_request_timeline(
     Path((_ws, id, n)): Path<(String, Uuid, i32)>,
     Query(q): Query<PageQuery>,
 ) -> DbtResult<Json<DbtCrEventPage>> {
-    need_to(&st, &ctx, DBT_CR_READ, "read change requests").await?;
+    need_to(&st, &ctx, DBT_CR_READ, "read pull requests").await?;
     Ok(Json(
         crate::cr_api::timeline(&st, &ctx, id, n, q.limit, q.cursor.as_deref()).await?,
     ))
@@ -559,7 +559,7 @@ async fn change_request_timeline(
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
         ("limit" = Option<u32>, Query, description = "Page size, 1 to 100 (default 25)"),
         ("cursor" = Option<String>, Query, description = "`next_cursor` of the previous page"),
     ),
@@ -592,14 +592,14 @@ async fn list_ci_runs(
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
         ("run" = Uuid, Path, description = "CI run id"),
     ),
     responses(
         (status = 200, description = "OK", body = DbtCiRunDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 404, description = "Change request or run not found", body = ErrorBody),
+        (status = 404, description = "Pull request or run not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -621,7 +621,7 @@ async fn get_ci_run(
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
     ),
     responses(
         (status = 202, description = "OK", body = DbtCiRunDto),
@@ -653,14 +653,14 @@ async fn create_ci_run(
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
         ("run" = Uuid, Path, description = "CI run id"),
     ),
     responses(
         (status = 200, description = "OK", body = DbtCiRunDto),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:ci:run, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 404, description = "Change request or run not found", body = ErrorBody),
+        (status = 404, description = "Pull request or run not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -684,7 +684,7 @@ async fn cancel_ci_run(
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
         ("run" = Uuid, Path, description = "CI run id"),
         ("check" = String, Path, description = "Check name: parse, lint, impact, slim-build or tests"),
     ),
@@ -692,7 +692,7 @@ async fn cancel_ci_run(
         (status = 200, description = "OK", body = String, content_type = "text/plain"),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 404, description = "Change request, run, check or log not found", body = ErrorBody),
+        (status = 404, description = "Pull request, run, check or log not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -766,13 +766,13 @@ async fn put_ci_settings(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/plan",
-    summary = "Plan of a change request",
+    summary = "Plan of a pull request",
     description = "What the change would rebuild, from the manifest diff of its head against the baseline. 404 `plan_not_ready` until the `impact` check has run.",
     tag = "dbt",
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
     ),
     responses(
         (status = 200, description = "OK", body = DbtPlanDto),
@@ -800,7 +800,7 @@ async fn change_request_plan(
     params(
         WorkspacePath,
         ("id" = Uuid, Path, description = "Project id"),
-        ("n" = i32, Path, description = "Change request number (the pull request number on the host)"),
+        ("n" = i32, Path, description = "Pull request number (the number on the host)"),
     ),
     request_body = DbtCrPreviewRequest,
     responses(

@@ -358,6 +358,57 @@ fn is_p45_stub(path: &str) -> bool {
     false
 }
 
+/// Slice A10 planning contract: the routes whose handler has not landed yet answer 501.
+/// T2a-2 landed issue create, get, update and delete; T2a-3 landed the timeline, comments
+/// and people; each later task takes its routes out.
+fn is_planning_stub(method: &str, path: &str) -> bool {
+    if (path == "/api/ws/{workspace}/dbt/plan/issues" && method == "GET")
+        || (path == "/api/ws/{workspace}/dbt/plan/board" && matches!(method, "GET" | "PATCH"))
+    {
+        return false;
+    }
+    if (path == "/api/ws/{workspace}/dbt/plan/labels" && matches!(method, "GET" | "POST"))
+        || (path == "/api/ws/{workspace}/dbt/plan/labels/{label}"
+            && matches!(method, "PATCH" | "DELETE"))
+        || (path == "/api/ws/{workspace}/dbt/plan/milestones" && matches!(method, "GET" | "POST"))
+        || (path == "/api/ws/{workspace}/dbt/plan/milestones/{milestone}"
+            && matches!(method, "PATCH" | "DELETE"))
+    {
+        return false;
+    }
+    let issue_item = path == "/api/ws/{workspace}/dbt/plan/issues/{n}";
+    if issue_item && matches!(method, "GET" | "PATCH" | "DELETE") {
+        return false;
+    }
+    if path == "/api/ws/{workspace}/dbt/plan/issues" && method == "POST" {
+        return false;
+    }
+    if path == "/api/ws/{workspace}/dbt/plan/issues/{n}/timeline" && method == "GET" {
+        return false;
+    }
+    if path == "/api/ws/{workspace}/dbt/plan/issues/{n}/comments" && method == "POST" {
+        return false;
+    }
+    if path == "/api/ws/{workspace}/dbt/plan/comments/{comment}"
+        && matches!(method, "PATCH" | "DELETE")
+    {
+        return false;
+    }
+    if path == "/api/ws/{workspace}/dbt/plan/people" && method == "GET" {
+        return false;
+    }
+    if path == "/api/ws/{workspace}/dbt/plan/issues/{n}/pull-requests/{project}/{cr}"
+        && matches!(method, "PUT" | "DELETE")
+    {
+        return false;
+    }
+    if path.ends_with("/dbt/projects/{id}/change-requests/{cr}/issues") && method == "GET" {
+        return false;
+    }
+    path.starts_with("/api/ws/{workspace}/dbt/plan/")
+        || path.ends_with("/dbt/projects/{id}/change-requests/{cr}/issues")
+}
+
 /// The router and the OpenAPI fragment declare the same routes: every documented operation
 /// is mounted (answers for an admin (501 for session routes), never an unmounted 404/405), so a route cannot be added to one
 /// and forgotten in the other.
@@ -393,7 +444,12 @@ async fn every_documented_operation_is_mounted() {
             .replace("{flow}", &Uuid::new_v4().to_string())
             .replace("{key}", "2026-01-01")
             .replace("{node}", "model.shop.orders")
-            .replace("{name}", "manifest.json");
+            .replace("{name}", "manifest.json")
+            .replace("{comment}", &Uuid::new_v4().to_string())
+            .replace("{label}", &Uuid::new_v4().to_string())
+            .replace("{milestone}", &Uuid::new_v4().to_string())
+            .replace("{project}", &Uuid::new_v4().to_string())
+            .replace("{cr}", "1");
         for method in item.as_object().unwrap().keys() {
             let (status, body) = fx
                 .send(&method.to_uppercase(), &rest, Some(&admin), true)
@@ -412,7 +468,8 @@ async fn every_documented_operation_is_mounted() {
                 // Project routes are real now: they answer with their own status, and an
                 // unmounted route would be a 404/405 with NO json error body.
                 assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED, "{method} {path}");
-                if !is_p44_stub(path) {
+                let method_upper = method.to_uppercase();
+                if !is_p44_stub(path) && !is_planning_stub(&method_upper, path) {
                     assert_ne!(status, StatusCode::NOT_IMPLEMENTED, "{method} {path}");
                 }
                 assert!(
@@ -424,7 +481,7 @@ async fn every_documented_operation_is_mounted() {
         }
     }
     assert_eq!(
-        checked, 179,
-        "the contract declares 179 operations (110 + 27 P4.4 stubs + 13 P4.5 + build-upstream + 15 designs + 2 legacy flows + 5 G2 external assets + redeploy + 4 scheduled rerun)"
+        checked, 202,
+        "the contract declares 202 operations (179 + 23 slice A10 planning)"
     );
 }

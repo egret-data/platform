@@ -351,37 +351,37 @@ pub static PERMISSIONS: &[Permission] = &[
     perm!(
         "dbt:cr:read",
         "dbt Studio",
-        "View change requests, CI runs and plans",
+        "View pull requests, CI runs and plans",
         Scope::Workspace
     ),
     perm!(
         "dbt:cr:create",
         "dbt Studio",
-        "Open, edit, close and reopen change requests",
+        "Open, edit, close and reopen pull requests",
         Scope::Workspace
     ),
     perm!(
         "dbt:ci:run",
         "dbt Studio",
-        "Run and cancel CI for a change request",
+        "Run and cancel CI for a pull request",
         Scope::Workspace
     ),
     perm!(
         "dbt:ci:preview",
         "dbt Studio",
-        "Preview model data from a change request's CI schema",
+        "Preview model data from a pull request's CI schema",
         Scope::Workspace
     ),
     perm!(
         "dbt:review",
         "dbt Studio",
-        "Approve, request changes on and comment on change requests",
+        "Approve, request changes on and comment on pull requests",
         Scope::Workspace
     ),
     perm!(
         "dbt:merge",
         "dbt Studio",
-        "Merge a change request whose gate is satisfied",
+        "Merge a pull request whose gate is satisfied",
         Scope::Workspace
     ),
     perm!(
@@ -412,6 +412,18 @@ pub static PERMISSIONS: &[Permission] = &[
         "dbt:design:approve",
         "dbt Studio",
         "Approve or request changes on designs",
+        Scope::Workspace
+    ),
+    perm!(
+        "dbt:plan:read",
+        "dbt Studio",
+        "View issues, the board and milestones",
+        Scope::Workspace
+    ),
+    perm!(
+        "dbt:plan:write",
+        "dbt Studio",
+        "Create, edit, close, link and comment on issues; manage labels and milestones",
         Scope::Workspace
     ),
     perm!(
@@ -909,5 +921,27 @@ mod tests {
         assert!(at_scope(Scope::Platform)
             .iter()
             .any(|p| p.key == "engine:create"));
+    }
+    #[test]
+    fn pull_request_permissions_say_pull_request() {
+        for key in [
+            "dbt:cr:read",
+            "dbt:cr:create",
+            "dbt:ci:run",
+            "dbt:ci:preview",
+            "dbt:review",
+            "dbt:merge",
+        ] {
+            let p = PERMISSIONS
+                .iter()
+                .find(|p| p.key == key)
+                .unwrap_or_else(|| panic!("{key} is in the catalog"));
+            assert!(p.description.contains("pull request"), "{}", p.description);
+            assert!(
+                !p.description.contains("change request"),
+                "{}",
+                p.description
+            );
+        }
     }
 }

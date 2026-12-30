@@ -12,6 +12,7 @@ vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> 
 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
 import { SERVER_ERROR_TEXT } from "@/lib/errorText";
+import { planningKeys } from "@/api/planning";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
 import { computeGate } from "./fakeReviewGate";
 
@@ -197,6 +198,34 @@ describe("reviews", () => {
 });
 
 describe("merge", () => {
+  it("refreshes the planning issue cache after a merge", async () => {
+    server = new FakeDbtServer({ permissions: [...MERGER, "dbt:plan:read"] });
+    server.seedChangeRequests();
+    server.seedReviewGate();
+    server.rg.ownerGroup.add("u1");
+    server.installFetch((name, value) => vi.stubGlobal(name, value));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    client.setQueryData(planningKeys.issue(WS, 9), { status: 200, data: { number: 9 } });
+    render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <MemoryRouter initialEntries={[`/explore/${WS}/dbt/${crPath(13, "reviews")}`]}>
+            <Routes>
+              <Route path="/explore/:workspace/dbt/*" element={<RequireFeature feature="dbt"><DbtRoutes /></RequireFeature>} />
+            </Routes>
+          </MemoryRouter>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    await screen.findByTestId("reviews-empty", undefined, LONG);
+    await userEvent.click(within(screen.getByTestId("reviews-panel")).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(screen.getByTestId("gate-headline").textContent).toBe("Ready to merge"));
+    await userEvent.click(screen.getByTestId("merge-open"));
+    await userEvent.click(screen.getByTestId("merge-confirm"));
+    await waitFor(() => expect(cr13().status).toBe("merged"));
+    await waitFor(() => expect(client.getQueryState(planningKeys.issue(WS, 9))?.isInvalidated).toBe(true));
+  });
+
   const ready = (s: FakeDbtServer) => { s.rg.ownerGroup.add("u1"); };
 
   it("merges when the rules are met", async () => {
@@ -218,7 +247,7 @@ describe("merge", () => {
     await screen.findByTestId("reviews-empty", undefined, LONG);
     await userEvent.click(within(screen.getByTestId("reviews-panel")).getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(screen.getByTestId("gate-headline").textContent).toBe("Ready to merge"));
-    // A check turns red after the page loaded: the button is still "Merge" for the loaded gate.
+    // A check turns red after the page loaded: the button is still "Merge pull request" for the loaded gate.
     cr13().ci = { ...cr13().ci, state: "failed" };
     await userEvent.click(screen.getByTestId("merge-open"));
     await userEvent.click(screen.getByTestId("merge-confirm"));
@@ -284,7 +313,7 @@ describe("merge", () => {
   it("shows a disabled Merge with the reason for a viewer without dbt:merge", async () => {
     setup(crPath(13), READ);
     const box = await screen.findByTestId("merge-disabled", undefined, LONG);
-    expect((within(box).getByRole("button", { name: "Merge" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(box).getByRole("button", { name: "Merge pull request" }) as HTMLButtonElement).disabled).toBe(true);
     expect(box.textContent).toContain("You need the dbt:merge permission to merge.");
   });
 
@@ -295,14 +324,14 @@ describe("merge", () => {
     expect(box.textContent).toContain("The merge rules are not met yet.");
   });
 
-  it("shows no merge control on a merged change request", async () => {
+  it("shows no merge control on a merged pull request", async () => {
     setup(crPath(12), MERGER, (s) => { s.changeRequests.find((c) => c.number === 12)!.status = "merged"; });
     expect((await screen.findByTestId("gate-headline", undefined, LONG)).textContent).toBe("Merged");
     expect(screen.queryByTestId("merge-open")).toBeNull();
     expect(screen.queryByTestId("merge-disabled")).toBeNull();
   });
 
-  it("keeps the rules of a merged change request behind the fold, with no fix buttons (guard: settled)", async () => {
+  it("keeps the rules of a merged pull request behind the fold, with no fix buttons (guard: settled)", async () => {
     setup(crPath(13), MERGER, (s) => { s.changeRequests.find((c) => c.number === 13)!.status = "merged"; });
     expect((await screen.findByTestId("gate-headline", undefined, LONG)).textContent).toBe("Merged");
     const rules = screen.getByTestId("met-rules") as HTMLDetailsElement;
@@ -312,7 +341,7 @@ describe("merge", () => {
     expect(screen.queryByRole("button", { name: "Rerun CI" })).toBeNull();
   });
 
-  it("says no access when the user cannot read change requests", async () => {
+  it("says no access when the user cannot read pull requests", async () => {
     setup(crPath(13), ["dbt:read"]);
     expect(await screen.findByText(/dbt:cr:read/, undefined, LONG)).toBeTruthy();
   });

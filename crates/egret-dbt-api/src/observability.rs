@@ -599,7 +599,7 @@ pub struct DbtDataDiff {
     pub models: Vec<DbtDataDiffModel>,
 }
 
-/// The `data_diff_summary` block of the change request plan, for the merge box.
+/// The `data_diff_summary` block of the pull request plan, for the merge box.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtDataDiffSummary {
     pub ci_run_id: Uuid,

@@ -8,7 +8,7 @@
 import type { DbtChangeRequestDto } from './dbtChangeRequestDto';
 
 /**
- * One page of change requests, most recently updated first.
+ * One page of pull requests, most recently updated first.
  */
 export interface DbtChangeRequestPage {
   items: DbtChangeRequestDto[];

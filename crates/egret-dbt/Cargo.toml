@@ -50,6 +50,8 @@ chrono-tz.workspace = true
 egret-config.workspace = true
 rcgen = { workspace = true, features = ["x509-parser"] }
 time = "0.3"
+pulldown-cmark.workspace = true
+unicode-normalization = "0.1"
 # Only to recognise a TLS failure in a reqwest error chain (`tls::is_tls_failure`); the same
 # rustls reqwest links.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }

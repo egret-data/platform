@@ -221,10 +221,10 @@ pub fn evaluate_merge_gate(i: &GateInput) -> DbtMergeGate {
     let mut rs: Vec<DbtGateRequirement> = Vec::new();
 
     // open
-    let mut r = req("open", "Change request is open", Met, "Open.");
+    let mut r = req("open", "Pull request is open", Met, "Open.");
     if i.cr.status != "open" {
         r.status = Unmet;
-        r.summary = format!("The change request is {}.", i.cr.status);
+        r.summary = format!("The pull request is {}.", i.cr.status);
     }
     rs.push(r);
 
@@ -232,7 +232,7 @@ pub fn evaluate_merge_gate(i: &GateInput) -> DbtMergeGate {
     let mut r = req("not_draft", "Ready for review", Met, "Not a draft.");
     if i.cr.draft {
         r.status = Unmet;
-        r.summary = "The change request is a draft.".into();
+        r.summary = "The pull request is a draft.".into();
         r.fix = fix(
             "Mark it ready for review.",
             action(DbtGateActionKind::Undraft, "Ready for review", None),
@@ -273,7 +273,7 @@ pub fn evaluate_merge_gate(i: &GateInput) -> DbtMergeGate {
     );
     if i.cr.head_sha != i.head_sha {
         r.status = Unmet;
-        r.summary = "The branch moved; reload the change request.".into();
+        r.summary = "The branch moved; reload the pull request.".into();
     }
     rs.push(r);
 
@@ -535,7 +535,7 @@ pub fn evaluate_merge_gate(i: &GateInput) -> DbtMergeGate {
                 }
                 None => {
                     r.status = Unmet;
-                    r.summary = "Link an approved design to this change request.".into();
+                    r.summary = "Link an approved design to this pull request.".into();
                     r.fix = fix(
                         "Link an approved design.",
                         action(DbtGateActionKind::LinkDesign, "Link a design", None),
@@ -1076,7 +1076,7 @@ mod tests {
         let g = evaluate_merge_gate(&i);
         let r = requirement(&g, "design_record");
         assert_eq!(r.status, DbtRequirementStatus::Unmet);
-        assert_eq!(r.summary, "Link an approved design to this change request.");
+        assert_eq!(r.summary, "Link an approved design to this pull request.");
         let a = &r.fix.as_ref().unwrap().action;
         assert_eq!(a.kind, DbtGateActionKind::LinkDesign);
         assert_eq!(a.target, None);

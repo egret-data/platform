@@ -232,7 +232,13 @@ impl ProjectRepo {
     }
 
     /// Replace every mutable column with `p` (the handler merges the patch over the current row).
-    pub async fn update(&self, ws: Uuid, id: Uuid, p: &NewProject) -> Result<DbtProjectDto> {
+    pub async fn update(
+        &self,
+        tx: &mut sqlx::PgConnection,
+        ws: Uuid,
+        id: Uuid,
+        p: &NewProject,
+    ) -> Result<DbtProjectDto> {
         let row: Option<Row> = sqlx::query_as(concat!(
             "UPDATE dbt.projects p SET name=$3, repo_url=$4, default_branch=$5, subdirectory=$6, \
              git_secret_id=$7, engine_database_id=$8, dev_catalog=$9, dbt_version=$10, \
@@ -252,7 +258,7 @@ impl ProjectRepo {
         .bind(p.engine_database_id)
         .bind(&p.dev_catalog)
         .bind(&p.dbt_version)
-        .fetch_optional(&self.db.pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| conflict_or(e, "a dbt project with this name"))?;
         row.map(DbtProjectDto::try_from)
