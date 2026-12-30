@@ -100,6 +100,71 @@ impl Ctx {
 }
 
 #[tokio::test]
+async fn switching_safe_publish_off_and_on_takes_the_deployment_lock_before_the_environment() {
+    for to in [true, false] {
+        let c = setup().await;
+        let env = c.env("staging").await;
+        let env_id: Uuid = env.parse().unwrap();
+        let rel = c.release('a').await;
+        if !to {
+            let (s, _) = c.wap(&env, true).await;
+            assert_eq!(s, StatusCode::OK);
+        }
+        let (code, d) = c
+            .call(
+                "POST",
+                &format!("/environments/{env}/deployments"),
+                &c.admin,
+                json!({"release_id": rel, "kind": "promote", "confirm_adopt": true}),
+            )
+            .await;
+        assert_eq!(code, StatusCode::CREATED, "{d}");
+        let dep: Uuid = d["id"].as_str().unwrap().parse().unwrap();
+        let mut tx = c.fx.db.pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM dbt.deployments WHERE id = $1 FOR UPDATE")
+            .bind(dep)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        let switching = c.wap(&env, to);
+        let coordinator = async {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                let waiting: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
+                     AND wait_event_type = 'Lock' \
+                     AND query ILIKE '%SELECT id FROM dbt.deployments WHERE environment_id%'",
+                )
+                .fetch_one(&c.fx.db.pool)
+                .await
+                .unwrap();
+                if waiting > 0 {
+                    break;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "set_wap(enabled={to}) never waited on the deployment lock"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            sqlx::query("SET LOCAL lock_timeout = '500ms'")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE dbt.environments SET updated_at = now() WHERE id = $1")
+                .bind(env_id)
+                .execute(&mut *tx)
+                .await
+                .expect("the environment was locked before the deployment");
+            tx.commit().await.unwrap();
+        };
+        let ((status, body), ()) = tokio::join!(switching, coordinator);
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["wap"]["enabled"], json!(to), "{body}");
+    }
+}
+
+#[tokio::test]
 async fn delete_environment_takes_the_deployment_lock_before_the_environment() {
     let c = setup().await;
     let env = c.env("staging").await;
