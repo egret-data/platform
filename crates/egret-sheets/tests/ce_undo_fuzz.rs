@@ -597,8 +597,15 @@ impl NonText {
                     self.merges
                         .retain(|(m, _, _)| !removed.iter().any(|r| r == m));
                     for r in added {
-                        if !self.merges.iter().any(|(m, _, _)| m == r) {
-                            self.merges.push((*r, who, seq));
+                        match self.merges.iter_mut().find(|(m, _, _)| m == r) {
+                            Some(existing) => {
+                                // Whoever else merged it stays until the merge goes.
+                                if existing.1 != Who::Other {
+                                    existing.1 = who;
+                                    existing.2 = seq;
+                                }
+                            }
+                            None => self.merges.push((*r, who, seq)),
                         }
                     }
                 }
@@ -609,8 +616,17 @@ impl NonText {
                 Step::Band {
                     id, action, range, ..
                 } => {
-                    self.bands
-                        .insert(id.clone(), (*range, who, *action == BandAction::Set, seq));
+                    let set = *action == BandAction::Set;
+                    match self.bands.get(id).copied() {
+                        // Another person's band stays theirs through the writer's own steps,
+                        // until it is deleted and set again.
+                        Some((_, Who::Other, true, s)) if set => {
+                            self.bands.insert(id.clone(), (*range, Who::Other, true, s));
+                        }
+                        _ => {
+                            self.bands.insert(id.clone(), (*range, who, set, seq));
+                        }
+                    }
                 }
                 Step::Rule {
                     object,
@@ -619,13 +635,22 @@ impl NonText {
                     ranges,
                     ..
                 } => {
+                    let key = (object.clone(), id.clone());
+                    let alive_before = self.rules.get(&key).is_some_and(|e| e.2);
+                    let kept = self.rules.get(&key).is_some_and(|e| e.1 == Who::Other);
+                    let deleted = *action == RuleAction::Deleted;
+                    let (w, s) = if !deleted && alive_before && kept {
+                        (Who::Other, self.rules[&key].3)
+                    } else {
+                        (who, seq)
+                    };
                     let e = self
                         .rules
-                        .entry((object.clone(), id.clone()))
-                        .or_insert_with(|| (Vec::new(), who, true, seq));
-                    e.1 = who;
-                    e.2 = *action != RuleAction::Deleted;
-                    e.3 = seq;
+                        .entry(key)
+                        .or_insert_with(|| (Vec::new(), w, !deleted, s));
+                    e.1 = w;
+                    e.2 = !deleted;
+                    e.3 = s;
                     if !ranges.is_empty() {
                         e.0 = ranges.clone();
                     }
@@ -634,13 +659,32 @@ impl NonText {
                     rows, cols, frozen, ..
                 } => {
                     for r in rows {
-                        self.sizes.insert((LineAxis::Rows, *r), (who, seq));
+                        let key = (LineAxis::Rows, *r);
+                        match self.sizes.get(&key).copied() {
+                            Some((Who::Other, s)) => {
+                                self.sizes.insert(key, (Who::Other, s));
+                            }
+                            _ => {
+                                self.sizes.insert(key, (who, seq));
+                            }
+                        }
                     }
                     for c in cols {
-                        self.sizes.insert((LineAxis::Cols, *c), (who, seq));
+                        let key = (LineAxis::Cols, *c);
+                        match self.sizes.get(&key).copied() {
+                            Some((Who::Other, s)) => {
+                                self.sizes.insert(key, (Who::Other, s));
+                            }
+                            _ => {
+                                self.sizes.insert(key, (who, seq));
+                            }
+                        }
                     }
                     if let Some(f) = frozen {
-                        self.frozen = Some((who, f.rows, f.columns, seq));
+                        let kept = self.frozen.is_some_and(|(w, _, _, _)| w == Who::Other);
+                        if !kept {
+                            self.frozen = Some((who, f.rows, f.columns, seq));
+                        }
                     }
                 }
                 _ => {}

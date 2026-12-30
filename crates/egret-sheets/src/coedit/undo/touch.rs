@@ -15,16 +15,62 @@ use crate::sheet::content::{MAX_COLS, MAX_ROWS};
 
 use super::{deleted, inserted as inserted_range, overlap, to_base, Held, Undoer, MOST_LOOKS};
 
-/// Whose touch it is: another author's, or the writer's own later change.
+/// Whose touch it is: another author's, or the writer's own later change. Every other author
+/// who touched the thing stays recorded until the thing is deleted or that author takes it
+/// back; the writer's own later steps never clear them.
 #[derive(Debug, Clone, Default)]
 struct By {
+    /// The most recent other author who touched it, for the refusal message.
     by: Option<Person>,
+    /// Every other author who touched it since it was created.
+    others: Vec<Person>,
     other: bool,
 }
 
 impl By {
     fn of(author: Option<Person>, other: bool) -> Self {
-        Self { by: author, other }
+        if other {
+            Self {
+                others: author.iter().cloned().collect(),
+                by: author,
+                other: true,
+            }
+        } else {
+            Self {
+                by: author,
+                others: Vec::new(),
+                other: false,
+            }
+        }
+    }
+
+    /// This touch after a later step: another author's stays, the writer's own never clears it.
+    fn then(&self, step: &By) -> Self {
+        if step.other {
+            let mut next = self.clone();
+            next.other = true;
+            next.by = step.by.clone();
+            for p in &step.others {
+                if !next.others.iter().any(|q| q.id == p.id) {
+                    next.others.push(p.clone());
+                }
+            }
+            next
+        } else if self.other {
+            self.clone()
+        } else {
+            step.clone()
+        }
+    }
+}
+
+/// Records `who`'s touch in `map`: another author's stays, the writer's own does not clear it.
+fn keep<K: Ord + Clone>(map: &mut BTreeMap<K, By>, key: K, who: &By) {
+    match map.get_mut(&key) {
+        Some(by) => *by = by.then(who),
+        None => {
+            map.insert(key, who.clone());
+        }
     }
 }
 
@@ -64,6 +110,9 @@ struct ObjTouch {
     kind: ObjectKind,
     touch: By,
     alive: bool,
+    /// Another author changed more than the anchor (size, fields, order, toggle): a resize of
+    /// it is then theirs to keep. A move alone leaves the size free to put back.
+    changed_other: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -163,13 +212,19 @@ impl Touches {
                 }
             }
         }
-        // Where the other author's things are at the base, for the ops that name positions.
+        // Where the other author's things are at the base, for the ops that name positions. A
+        // cut carries a merge with it, so this follows cuts.
+        let moves = log
+            .iter()
+            .flat_map(|e| &e.steps)
+            .filter(|s| matches!(s, Step::Move { .. }))
+            .count();
         for m in &t.merges {
             if !m.touch.other {
                 continue;
             }
             let held = Held::pin(&m.tab, m.range, m.touch.by.clone(), None);
-            let base = to_base(log, vec![held], None, &mut looks)?;
+            let base = to_base(log, vec![held], Some(moves), &mut looks)?;
             for h in base {
                 t.merges_base.push(MergeTouch {
                     tab: h.tab,
@@ -267,11 +322,18 @@ impl Touches {
                     self.merges.retain(|m| !(m.tab == *tab && m.range == *r));
                 }
                 for r in added {
-                    self.merges.push(MergeTouch {
-                        tab: tab.clone(),
-                        range: *r,
-                        touch: who.clone(),
-                    });
+                    match self
+                        .merges
+                        .iter_mut()
+                        .find(|m| m.tab == *tab && m.range == *r)
+                    {
+                        Some(existing) => existing.touch = existing.touch.then(who),
+                        None => self.merges.push(MergeTouch {
+                            tab: tab.clone(),
+                            range: *r,
+                            touch: who.clone(),
+                        }),
+                    }
                 }
             }
             Step::Unmerged { tab, ranges } => {
@@ -286,15 +348,13 @@ impl Touches {
                 frozen,
             } => {
                 for r in rows {
-                    self.sizes
-                        .insert((tab.clone(), LineAxis::Rows, *r), who.clone());
+                    keep(&mut self.sizes, (tab.clone(), LineAxis::Rows, *r), who);
                 }
                 for c in cols {
-                    self.sizes
-                        .insert((tab.clone(), LineAxis::Cols, *c), who.clone());
+                    keep(&mut self.sizes, (tab.clone(), LineAxis::Cols, *c), who);
                 }
                 if frozen.is_some() {
-                    self.frozen.insert(tab.clone(), who.clone());
+                    keep(&mut self.frozen, tab.clone(), who);
                 }
             }
             Step::Object {
@@ -302,48 +362,70 @@ impl Touches {
                 id,
                 kind,
                 action,
-                from_tab,
                 from,
                 to,
                 ..
             } => {
-                if *action != ObjectAction::Deleted {
+                if *action == ObjectAction::Deleted {
                     self.object_rules.remove(id);
+                    self.renames.remove(&("table".into(), id.clone()));
+                    self.renames.remove(&("column".into(), id.clone()));
                 }
                 let rec = self.objects.entry(id.clone()).or_insert_with(|| ObjTouch {
                     tab: tab.clone(),
                     anchor: to.or(*from).unwrap_or(Anchor { r: 0, c: 0 }),
                     kind: *kind,
-                    touch: who.clone(),
-                    alive: true,
+                    touch: By::default(),
+                    alive: false,
+                    changed_other: false,
                 });
+                let alive_before = rec.alive;
+                let other = who.other;
                 match action {
                     ObjectAction::Inserted => {
+                        let touch = if alive_before {
+                            rec.touch.then(who)
+                        } else {
+                            who.clone()
+                        };
                         *rec = ObjTouch {
                             tab: tab.clone(),
                             anchor: to.unwrap_or(Anchor { r: 0, c: 0 }),
                             kind: *kind,
-                            touch: who.clone(),
+                            touch,
                             alive: true,
+                            changed_other: (alive_before && rec.changed_other) || other,
                         };
                     }
                     ObjectAction::Moved => {
-                        rec.tab = from_tab.clone().unwrap_or_else(|| tab.clone());
+                        // The anchor is on the destination sheet.
+                        rec.tab = tab.clone();
                         rec.anchor = to.unwrap_or(rec.anchor);
                         rec.alive = true;
-                        rec.touch = who.clone();
+                        rec.kind = *kind;
+                        rec.touch = if alive_before {
+                            rec.touch.then(who)
+                        } else {
+                            who.clone()
+                        };
                     }
                     ObjectAction::Deleted => {
                         rec.alive = false;
                         rec.tab = tab.clone();
                         rec.anchor = from.unwrap_or(rec.anchor);
                         rec.touch = who.clone();
+                        rec.changed_other = false;
                     }
                     _ => {
                         rec.kind = *kind;
                         rec.anchor = to.unwrap_or(rec.anchor);
+                        rec.touch = if alive_before {
+                            rec.touch.then(who)
+                        } else {
+                            who.clone()
+                        };
+                        rec.changed_other = (alive_before && rec.changed_other) || other;
                         rec.alive = true;
-                        rec.touch = who.clone();
                     }
                 }
             }
@@ -357,17 +439,22 @@ impl Touches {
             } => {
                 let key = (tab.clone(), object.clone(), id.clone());
                 let thing = self.rules.entry(key).or_default();
-                thing.touch = who.clone();
                 if *action == RuleAction::Deleted {
+                    thing.touch = who.clone();
                     thing.alive = false;
                 } else {
+                    thing.touch = if thing.alive {
+                        thing.touch.then(who)
+                    } else {
+                        who.clone()
+                    };
                     thing.alive = true;
                     if !ranges.is_empty() {
                         thing.ranges = ranges.clone();
                     }
                 }
                 if let Some(obj) = object {
-                    self.object_rules.insert(obj.clone(), who.clone());
+                    keep(&mut self.object_rules, obj.clone(), who);
                 }
             }
             Step::Band {
@@ -377,9 +464,14 @@ impl Touches {
                 range,
             } => {
                 let band = self.bands.entry((tab.clone(), id.clone())).or_default();
-                band.touch = who.clone();
+                let set = *action == BandAction::Set;
+                band.touch = if set && band.alive {
+                    band.touch.then(who)
+                } else {
+                    who.clone()
+                };
                 band.range = *range;
-                band.alive = *action == BandAction::Set;
+                band.alive = set;
             }
             Step::Link {
                 tab,
@@ -393,13 +485,19 @@ impl Touches {
                     tab: tab.clone(),
                     object: object.clone(),
                     range: *range,
-                    touch: who.clone(),
-                    alive: true,
+                    touch: By::default(),
+                    alive: false,
                 });
+                let alive_before = link.alive;
+                let fresh = *action == LinkAction::Removed || !alive_before;
                 link.tab = tab.clone();
                 link.object = object.clone();
                 link.range = *range;
-                link.touch = who.clone();
+                link.touch = if alive_before && !fresh {
+                    link.touch.then(who)
+                } else {
+                    who.clone()
+                };
                 link.alive = *action != LinkAction::Removed;
             }
             Step::Renamed {
@@ -415,13 +513,11 @@ impl Touches {
                     RenameKind::Column => "column",
                 };
                 if let Some(id) = object {
-                    self.renames
-                        .insert((kind_name.into(), id.clone()), who.clone());
+                    keep(&mut self.renames, (kind_name.into(), id.clone()), who);
                 }
                 if let (RenameKind::Tab, Some(key)) = (kind, tab) {
-                    self.renames
-                        .insert(("tab".into(), key.clone()), who.clone());
-                    self.tab_renamed.insert(key.clone(), who.clone());
+                    keep(&mut self.renames, ("tab".into(), key.clone()), who);
+                    keep(&mut self.tab_renamed, key.clone(), who);
                 }
             }
             Step::Tab {
@@ -448,7 +544,7 @@ impl Touches {
                     self.tab_moved.remove(&t.key);
                 }
                 if let Some(m) = moved {
-                    self.tab_moved.insert(m.key.clone(), who.clone());
+                    keep(&mut self.tab_moved, m.key.clone(), who);
                 }
                 if let Some(c) = chart_own {
                     self.clear_tab(&c.tab);
@@ -735,10 +831,24 @@ impl Touches {
                 }
                 CellOp::ObjectMove { id, .. }
                 | CellOp::ObjectOrder { id, .. }
-                | CellOp::ObjectResize { id, .. }
                 | CellOp::ObjectDelete { id, .. }
                 | CellOp::PivotToggle { id, .. } => {
                     if let Some(by) = self.object_touch(id, true) {
+                        return Err(reject(index, &by));
+                    }
+                }
+                CellOp::ObjectResize { id, .. } => {
+                    // Another person's move only changed the anchor: putting the size back keeps
+                    // their move, so the undo goes on. Anything else they changed is theirs.
+                    let moved_only = self
+                        .objects
+                        .get(id)
+                        .is_some_and(|o| o.alive && o.touch.other && !o.changed_other);
+                    if !moved_only {
+                        if let Some(by) = self.object_touch(id, true) {
+                            return Err(reject(index, &by));
+                        }
+                    } else if let Some(by) = self.object_changed_by_other(id) {
                         return Err(reject(index, &by));
                     }
                 }
@@ -868,6 +978,11 @@ impl Touches {
                 return Some(o.touch.clone());
             }
         }
+        self.object_changed_by_other(id)
+    }
+
+    /// Another author's touch of the object other than its plain move: its rules or a rename.
+    fn object_changed_by_other(&self, id: &str) -> Option<By> {
         if let Some(by) = self.object_rules.get(id) {
             if by.other {
                 return Some(by.clone());

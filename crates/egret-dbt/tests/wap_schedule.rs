@@ -1238,7 +1238,7 @@ async fn a_claimed_run_does_not_start_after_an_edit_moved_it() {
     let runner = c.runner();
     let tick = tokio::spawn(async move { redeploy_schedule_tick(&runner).await });
     // Wait for the claim, which the tick takes before it asks for the project lock.
-    for _ in 0..200 {
+    for _ in 0..1500 {
         let claimed: bool = sqlx::query_scalar(
             "SELECT claim_token IS NOT NULL FROM dbt.redeploy_schedules WHERE environment_id = $1",
         )

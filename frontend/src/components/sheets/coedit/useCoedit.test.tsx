@@ -8,7 +8,7 @@ import { SheetCellSource } from "../grid/sheet/SheetCellSource";
 import { useSheetOps } from "../grid/sheet/useSheetOps";
 import { CoeditMockServer } from "./__tests__/coeditServer";
 import { CoeditRegistry, createCoeditBus, useCoeditWorkbook } from "./useCoedit";
-import { saveCoeditUnsent } from "../collab/unsentStore";
+import { loadUnsent, saveCoeditUnsent } from "../collab/unsentStore";
 
 const ME = "0b6f4f3e-7d1a-4c55-9b0e-2a4f6c1d8e90";
 
@@ -124,6 +124,117 @@ describe("co-edit in useSheetOps", () => {
     expect(hook.result.current.kept[0]!.name).toBe("Old name");
     act(() => registry.noteTabNames(["s2"], ["Sales"]));
     await waitFor(() => expect(hook.result.current.kept[0]!.name).toBe("Sales"));
+    registry.dispose();
+  });
+
+  it("moving a hung write to the one-editor store marks it sent so Reapply warns", async () => {
+    sessionStorage.clear();
+    const moveOp: CellOp = {
+      op: "move",
+      src: { tab: "s1", range: { r0: 0, c0: 0, r1: 0, c1: 0 } },
+      dst: { r: 4, c: 4 },
+    };
+    saveCoeditUnsent(ME, "wb1", "s1", { writes: [{ ops: [moveOp], baseRev: 7, writeId: "w-hung" }] });
+    let release!: () => void;
+    holds.push(new Promise<void>(resolve => (release = resolve)));
+    const bus = createCoeditBus();
+    const registry = new CoeditRegistry({ client: ME, bus, ws: "w", workbookId: "wb1", user: ME });
+    registry.restore();
+    await waitFor(() => expect(calls.filter(c => c.path.endsWith("/cells"))).toHaveLength(1));
+    const off = registry.turnOff();
+    await waitFor(() => expect(loadUnsent(ME, "wb1")).not.toBeNull());
+    const moved = loadUnsent(ME, "wb1")!;
+    expect(moved.sent).toEqual([0]);
+    const oneEditor = setup([], false, ME);
+    await waitFor(() => expect(oneEditor.hook.result.current.kept?.rows).toHaveLength(1));
+    expect(oneEditor.hook.result.current.kept?.canReapply).toBe(false);
+    expect(oneEditor.hook.result.current.kept?.why).toMatch(/may already/i);
+    release();
+    await off;
+    oneEditor.hook.unmount();
+    registry.dispose();
+  });
+
+  it("the copied write's baseRev is kept in the one-editor store", async () => {
+    sessionStorage.clear();
+    saveCoeditUnsent(ME, "wb1", "s1", { writes: [{ ops: [set(0, 1, "x")], baseRev: 7, writeId: "w-b3" }] });
+    let release!: () => void;
+    holds.push(new Promise<void>(resolve => (release = resolve)));
+    const bus = createCoeditBus();
+    const registry = new CoeditRegistry({ client: ME, bus, ws: "w", workbookId: "wb1", user: ME });
+    registry.restore();
+    await waitFor(() => expect(calls.filter(c => c.path.endsWith("/cells"))).toHaveLength(1));
+    const off = registry.turnOff();
+    await waitFor(() => expect(loadUnsent(ME, "wb1")).not.toBeNull());
+    expect(loadUnsent(ME, "wb1")!.baseRev).toBe(7);
+    release();
+    await off;
+    registry.dispose();
+  });
+
+  it("an unmounted tab's drained write keeps the copy's baseRev in the one-editor store", async () => {
+    sessionStorage.clear();
+    saveCoeditUnsent(ME, "wb1", "s2", { writes: [{ ops: [set(0, 0, "on budget")], baseRev: 9, writeId: "w-s2" }] });
+    holds.push(Promise.reject(new TypeError("Failed to fetch")));
+    const bus = createCoeditBus();
+    const registry = new CoeditRegistry({ client: ME, bus, ws: "w", workbookId: "wb1", user: ME });
+    registry.restore();
+    await waitFor(() => expect(calls.filter(c => c.path.endsWith("/cells"))).toHaveLength(1));
+    await sleep(10);
+    await registry.turnOff();
+    expect(loadUnsent(ME, "wb1")?.baseRev).toBe(9);
+    expect(loadUnsent(ME, "wb1")?.ops).toEqual([{ ...set(0, 0, "on budget"), tab: "s2" }]);
+    registry.dispose();
+  });
+
+  it("drops off. entries after the write is replayed and lands", async () => {
+    sessionStorage.clear();
+    saveCoeditUnsent(ME, "wb1", "s1", { writes: [{ ops: [set(0, 1, "hung")], baseRev: 7, writeId: "w-replay" }] });
+    let releaseHung!: () => void;
+    holds.push(new Promise<void>(resolve => (releaseHung = resolve)));
+    const bus1 = createCoeditBus();
+    const first = new CoeditRegistry({ client: ME, bus: bus1, ws: "w", workbookId: "wb1", user: ME });
+    first.restore();
+    await waitFor(() => expect(calls.filter(c => c.path.endsWith("/cells"))).toHaveLength(1));
+    const off = first.turnOff();
+    await waitFor(() => expect(loadUnsent(ME, "wb1")).not.toBeNull());
+    expect(loadUnsent(ME, "wb1")!.ops).toEqual([{ ...set(0, 1, "hung"), tab: "s1" }]);
+
+    const bus2 = createCoeditBus();
+    const second = new CoeditRegistry({ client: ME, bus: bus2, ws: "w", workbookId: "wb1", user: ME });
+    second.restore();
+    await waitFor(() => expect(calls.filter(c => c.path.endsWith("/cells"))).toHaveLength(2));
+    await waitFor(() => expect(server.cellsOf("s1").map(c => c.i)).toContain("hung"));
+    await waitFor(() => expect(loadUnsent(ME, "wb1")).toBeNull());
+    releaseHung();
+    await off;
+    first.dispose();
+    second.dispose();
+  });
+
+  it("a write that lands on one sheet leaves another sheet's hung text in the one-editor store", async () => {
+    sessionStorage.clear();
+    saveCoeditUnsent(ME, "wb1", "s1", { writes: [{ ops: [set(0, 1, "one")], baseRev: 7, writeId: "w-one" }] });
+    saveCoeditUnsent(ME, "wb1", "s2", { writes: [{ ops: [set(0, 2, "two")], baseRev: 7, writeId: "w-two" }] });
+    const release: (() => void)[] = [];
+    for (let i = 0; i < 2; i++) holds.push(new Promise<void>(resolve => release.push(resolve)));
+    const registry = new CoeditRegistry({ client: ME, bus: createCoeditBus(), ws: "w", workbookId: "wb1", user: ME });
+    registry.restore();
+    const sent = () => calls.filter(c => c.path.endsWith("/cells"));
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    const off = registry.turnOff();
+    const kept = () => loadUnsent(ME, "wb1")?.ops ?? [];
+    await waitFor(() => expect(kept()).toHaveLength(2));
+
+    const first = sent().findIndex(c => c.path.includes("/tabs/s1/"));
+    release[first]!();
+    await waitFor(() => expect(server.cellsOf("s1").map(c => c.i)).toContain("one"));
+    await sleep(30);
+    expect(kept()).toContainEqual({ ...set(0, 2, "two"), tab: "s2" });
+
+    release[1 - first]!();
+    await off;
+    expect(loadUnsent(ME, "wb1")).toBeNull();
     registry.dispose();
   });
 
