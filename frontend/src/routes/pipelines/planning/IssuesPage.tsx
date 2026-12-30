@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { CircleDot, MessageSquare, Search, User } from "lucide-react";
 import { ApiError } from "@/api/client";
@@ -33,6 +33,7 @@ import { LabelsDialog } from "./LabelsDialog";
 import { NewIssueDialog } from "./NewIssueDialog";
 import { SearchBox } from "./SearchBox";
 import { hasTerm, toggleTerm } from "./searchTerms";
+import { usePlanShortcuts } from "./usePlanShortcuts";
 import { useSearch } from "./useSearch";
 import { PLAN_READ_REASON, REASON_LABEL, issuePath } from "./planUi";
 
@@ -56,6 +57,11 @@ export default function IssuesPage() {
   const peopleQ = usePlanningPeople(ws, "", canRead);
   const [newOpen, setNewOpen] = useState(false);
   const [labelsOpen, setLabelsOpen] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+  usePlanShortcuts({
+    newIssue: canRead && canWrite ? () => setNewOpen(true) : undefined,
+    search: canRead ? () => searchRef.current?.focus() : undefined,
+  });
   // Keep the last list on screen when a newer search is refused (spec 10.8).
   const [lastPages, setLastPages] = useState<{ ws: string; pages: DbtPlanningIssuePage[] } | null>(null);
   const currentPages = list.data?.pages;
@@ -150,6 +156,7 @@ export default function IssuesPage() {
     >
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <SearchBox
+          inputRef={searchRef}
           value={text}
           onChange={setText}
           onSubmit={() => commit(text)}

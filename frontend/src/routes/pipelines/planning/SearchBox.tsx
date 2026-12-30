@@ -1,3 +1,4 @@
+import type { Ref } from "react";
 import { Search, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 
@@ -13,6 +14,7 @@ export function SearchBox({
   onClear,
   error,
   placeholder,
+  inputRef,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -20,6 +22,7 @@ export function SearchBox({
   onClear: () => void;
   error?: string | null;
   placeholder?: string;
+  inputRef?: Ref<HTMLInputElement>;
 }) {
   const errorId = "issues-search-error";
   return (
@@ -33,6 +36,7 @@ export function SearchBox({
         }}
       >
         <Input
+          ref={inputRef}
           aria-label="Search"
           placeholder={placeholder}
           value={value}

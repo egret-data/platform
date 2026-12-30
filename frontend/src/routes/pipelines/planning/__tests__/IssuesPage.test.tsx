@@ -711,4 +711,33 @@ describe("Issues list states", () => {
     expect(within(dialog).getByText("airflow")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Rename airflow" })).toBeInTheDocument();
   });
+
+  it("c opens New issue and / focuses the search box; inside the field they do nothing", async () => {
+    localStorage.clear();
+    renderPage();
+    await screen.findByRole("link", { name: "Nightly import from the bank fails on Mondays" });
+    fireEvent.keyDown(window, { key: "c" });
+    const dialog = await screen.findByRole("dialog", { name: "Create new issue" });
+    expect(dialog).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "c" });
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    fireEvent.keyDown(window, { key: "/" });
+    const search = searchBox();
+    expect(search).toHaveFocus();
+    fireEvent.keyDown(search, { key: "c" });
+    expect(screen.queryByRole("dialog", { name: "Create new issue" })).not.toBeInTheDocument();
+  });
+
+  it("a read-only reader can focus the search but cannot open New issue with c", async () => {
+    localStorage.clear();
+    h.perms = new Set(["dbt:read", "dbt:plan:read"]);
+    renderPage();
+    await screen.findByRole("link", { name: "Nightly import from the bank fails on Mondays" });
+    fireEvent.keyDown(window, { key: "c" });
+    expect(screen.queryByRole("dialog", { name: "Create new issue" })).not.toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "/" });
+    expect(searchBox()).toHaveFocus();
+  });
 });

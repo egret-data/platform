@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -12,6 +13,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useTheme } from "@/components/theme-provider";
+import { usePlanShortcutsPreference } from "@/routes/pipelines/planning/usePlanShortcuts";
 import { useAuth } from "@/auth/useAuth";
 import {
   type AppArea,
@@ -45,6 +47,7 @@ export function Header({ onOpenNav, menuRef }: { onOpenNav?: () => void; menuRef
   const { me } = useAuth();
   const logout = useLogout();
   const { theme, setTheme } = useTheme();
+  const [shortcutsOn, setShortcutsOn] = usePlanShortcutsPreference();
   const location = useLocation();
   const navigate = useNavigate();
   const { workspace } = useParams<{ workspace?: string }>();
@@ -212,6 +215,14 @@ export function Header({ onOpenNav, menuRef }: { onOpenNav?: () => void; menuRef
             </span>
             <span className="truncate text-sm font-medium">{me?.email}</span>
           </DropdownMenuLabel>
+          <DropdownMenuSeparator />
+          <DropdownMenuCheckboxItem
+            checked={shortcutsOn}
+            onCheckedChange={(checked) => setShortcutsOn(checked === true)}
+            onSelect={(event) => event.preventDefault()}
+          >
+            Keyboard shortcuts
+          </DropdownMenuCheckboxItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem onClick={() => logout.mutate()}>
             <LogOut className="mr-2 h-4 w-4" />

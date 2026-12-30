@@ -33,8 +33,10 @@ import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { BoardColumn } from "./BoardColumn";
 import { IssueCardPreview } from "./IssueCard";
+import { NewIssueDialog } from "./NewIssueDialog";
 import { SearchBox } from "./SearchBox";
 import { applyBoardMoves, useBoardMove } from "./useBoardMove";
+import { usePlanShortcuts } from "./usePlanShortcuts";
 import { useSearch } from "./useSearch";
 import { PLAN_READ_REASON, STATUS_LABEL, planErrorMessage, planSearchError } from "./planUi";
 
@@ -114,6 +116,12 @@ export default function BoardPage() {
   const createIssue = useCreatePlanningIssue(ws);
   const [lastBoard, setLastBoard] = useState<{ ws: string; data: DbtPlanningBoard } | null>(null);
   const [rename, setRename] = useState<{ ws: string; draft: string; error: string | null } | null>(null);
+  const [newOpen, setNewOpen] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+  usePlanShortcuts({
+    newIssue: canRead && canWrite ? () => setNewOpen(true) : undefined,
+    search: canRead ? () => searchRef.current?.focus() : undefined,
+  });
   const renaming = rename !== null && rename.ws === ws;
   const nameDraft = renaming ? rename.draft : "";
   const nameError = renaming ? rename.error : null;
@@ -303,6 +311,7 @@ export default function BoardPage() {
         )}
         <div className="flex flex-wrap items-center gap-2">
           <SearchBox
+            inputRef={searchRef}
             value={text}
             onChange={setText}
             placeholder="Filter by keyword or by field"
@@ -385,6 +394,7 @@ export default function BoardPage() {
           <DragOverlay>{activeIssue ? <IssueCardPreview ws={ws} issue={activeIssue} /> : null}</DragOverlay>
         </DndContext>
       )}
+      {newOpen ? <NewIssueDialog ws={ws} onOpenChange={(open) => !open && setNewOpen(false)} /> : null}
     </PageContainer>
   );
 }

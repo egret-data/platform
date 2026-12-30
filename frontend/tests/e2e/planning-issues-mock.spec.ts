@@ -308,6 +308,25 @@ test.describe("Issues list on the canned planning API", () => {
     await expect.poll(() => qParam(page)).toBe("is:open type:feature");
   });
 
+  test("keyboard: c opens New issue and / focuses the search; inside a field neither fires", async ({ page }) => {
+    const clean = await open(page);
+    await expect(page.getByRole("link", { name: "Nightly import from the bank fails on Mondays" })).toBeVisible();
+    await page.keyboard.press("c");
+    const dialog = page.getByRole("dialog", { name: "Create new issue" });
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("c");
+    await expect(page.getByRole("dialog")).toHaveCount(1);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toHaveCount(0);
+    await page.keyboard.press("/");
+    const search = searchBox(page);
+    await expect(search).toBeFocused();
+    await page.keyboard.press("c");
+    await expect(page.getByRole("dialog", { name: "Create new issue" })).toHaveCount(0);
+    expect(clean.pageErrors).toEqual([]);
+    expect(clean.consoleErrors).toEqual([]);
+  });
+
   for (const theme of ["light", "dark"] as const) {
     for (const width of [360, 768, 1280, 1440, 1580]) {
       test(`long titles, 20 labels and 10 assignees at ${width}px ${theme}`, async ({ page }) => {

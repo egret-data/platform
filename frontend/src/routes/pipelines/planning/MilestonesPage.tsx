@@ -39,7 +39,9 @@ import { cn } from "@/lib/utils";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { MilestoneDialog } from "./MilestoneDialog";
+import { NewIssueDialog } from "./NewIssueDialog";
 import { toggleTerm } from "./searchTerms";
+import { usePlanShortcuts } from "./usePlanShortcuts";
 import {
   PLAN_READ_REASON,
   issuesPath,
@@ -112,6 +114,8 @@ export default function MilestonesPage() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [newIssueOpen, setNewIssueOpen] = useState(false);
+  usePlanShortcuts({ newIssue: canRead && canWrite ? () => setNewIssueOpen(true) : undefined });
 
   if (!canRead) return <Forbidden reason={PLAN_READ_REASON} />;
 
@@ -307,6 +311,7 @@ export default function MilestonesPage() {
           onOpenChange={(open) => !open && setDialog(null)}
         />
       ) : null}
+      {newIssueOpen ? <NewIssueDialog ws={ws} onOpenChange={(open) => !open && setNewIssueOpen(false)} /> : null}
 
       <AlertDialog
         open={deleting !== null}

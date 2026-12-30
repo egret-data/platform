@@ -40,6 +40,7 @@ import { IssueStateBadge, PullRequestIcon, StateIcon, SubIssueProgress } from ".
 import { NewIssueDialog } from "./NewIssueDialog";
 import { SubIssues } from "./SubIssues";
 import { Timeline } from "./Timeline";
+import { usePlanShortcuts } from "./usePlanShortcuts";
 import {
   PLAN_READ_REASON,
   issuePath,
@@ -377,6 +378,7 @@ function IssueView({
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const update = useUpdatePlanningIssue(ws);
   const remove = usePlanningDeleteIssue(ws);
+  usePlanShortcuts({ newIssue: canWrite ? () => setNewOpen(true) : undefined });
   const patch = async (data: DbtPlanningUpdateIssue): Promise<DbtPlanningIssueDetail | undefined> => {
     const response = await update.mutateAsync({ workspace: ws, n: issue.number, data });
     return (response as { data?: DbtPlanningIssueDetail }).data;
