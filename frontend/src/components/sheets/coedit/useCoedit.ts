@@ -8,7 +8,7 @@ import { apiFetch } from "@/api/client";
 import type { EditsEvent, ResyncEvent } from "@/api/generated/model";
 import { describeOps } from "../collab/reapply";
 import { isSignedOut, onSignOut } from "../collab/signOutSync";
-import { aboutOf, entriesOf, listCoeditUnsentTabs, loadCoeditUnsent, loadUnsent, saveCoeditUnsent, saveUnsent, unsentOf } from "../collab/unsentStore";
+import { aboutOf, clearUnsent, entriesOf, listCoeditUnsentTabs, loadCoeditUnsent, loadUnsent, saveCoeditUnsent, saveUnsent, unsentOf, type UnsentEntry } from "../collab/unsentStore";
 import { cellsOf } from "../grid/sheet/cellsOf";
 import { readsTable, tabOf } from "../grid/sheet/opTab";
 import type { ApplyOpsResponse, CellOp } from "../grid/sheet/types";
@@ -517,10 +517,56 @@ export class CoeditRegistry {
     if (next !== null) saveUnsent(user, wb, next);
   }
 
+  /** Puts what each co-edit copy still holds into the workbook's one-editor store, tagged `by`. */
+  private moveCoeditToOneEditor(by: string): { user: string; wb: string }[] {
+    if (isSignedOut()) return [];
+    const keys = new Map<string, { user: string; wb: string }>();
+    for (const entry of this.entries.values()) {
+      const key = this.storeKey(entry);
+      if (key !== null) keys.set(`${key.user}\u0000${key.wb}`, key);
+    }
+    for (const key of keys.values()) {
+      const saved = loadUnsent(key.user, key.wb);
+      const added: UnsentEntry[] = [];
+      for (const entry of this.entries.values()) {
+        const k = this.storeKey(entry);
+        if (k === null || k.user !== key.user || k.wb !== key.wb) continue;
+        const copy = loadCoeditUnsent(key.user, key.wb, entry.tab);
+        if (copy === null) continue;
+        const tag = (op: CellOp): CellOp => (tabOf(op) == null && !readsTable(op) ? ({ ...op, tab: entry.tab } as CellOp) : op);
+        for (const op of [...copy.writes.flatMap(w => w.ops), ...(copy.kept?.ops ?? [])]) added.push({ op: tag(op), sent: false, by });
+      }
+      if (added.length === 0) continue;
+      const next = unsentOf([...entriesOf(saved), ...added], saved !== null ? aboutOf(saved) : { baseRev: 0 });
+      if (next !== null) saveUnsent(key.user, key.wb, next);
+    }
+    return [...keys.values()];
+  }
+
+  /** Takes the entries `moveCoeditToOneEditor` added out again once drain knows what did not land. */
+  private dropFromOneEditor(by: string, keys: { user: string; wb: string }[]): void {
+    for (const key of keys) {
+      const saved = loadUnsent(key.user, key.wb);
+      if (saved === null) continue;
+      const entries = entriesOf(saved);
+      if (!entries.some(e => e.by === by)) continue;
+      const next = unsentOf(
+        entries.filter(e => e.by !== by),
+        aboutOf(saved),
+      );
+      if (next === null) clearUnsent(key.user, key.wb);
+      else saveUnsent(key.user, key.wb, next);
+    }
+  }
+
   /** The setting went off while the sheet is open: every unanswered write goes to the visible kept list. */
   async turnOff(): Promise<void> {
     if (this.disposed) return;
     const entries = [...this.entries.values()];
+    // A write may hang as long as its request does: put what the co-edit copies hold into the
+    // one-editor store before waiting, so a reload while drain() still waits finds it there.
+    const movedBy = `off.${newWriteId()}`;
+    const movedKeys = this.moveCoeditToOneEditor(movedBy);
     const drained: { tab: string; ops: CellOp[]; why: string | null }[] = [];
     const pending = entries.map(async entry => {
       if (entry.controller !== null) {
@@ -536,6 +582,9 @@ export class CoeditRegistry {
       return { tab: entry.tab, ops, why };
     });
     drained.push(...(await Promise.all(pending)));
+    // Drain answered what did not land; a write that landed meanwhile is taken out again
+    // and the rest is handed to the one-editor list below.
+    this.dropFromOneEditor(movedBy, movedKeys);
     // Unmounted tabs first write into the workbook's one-editor list; mounted panes then compose their own list beside it.
     for (const d of drained) {
       const entry = this.entries.get(d.tab);
