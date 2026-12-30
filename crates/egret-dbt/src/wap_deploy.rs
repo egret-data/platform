@@ -366,6 +366,17 @@ fn rights_refused(e: &str) -> bool {
     e.contains("access denied") || e.contains("permission denied") || e.contains("not authorized")
 }
 
+/// The refusal for the first table of `marker` whose name egret would not put in a statement:
+/// such a name must never be recorded, or no later deployment could finish the adoption.
+fn unusable_name(catalog: &str, base: &str, marker: &AdoptionMarker) -> Option<String> {
+    let table = marker.tables.iter().find(|t| ident(&t.name).is_err())?;
+    Some(format!(
+        "rename the table {catalog}.{base}.{} and deploy again: safe publish only takes names of \
+         a-z, 0-9 and _, at most 63 characters",
+        table.name
+    ))
+}
+
 /// The refusal when a release schema cannot be shown to be this environment's own.
 fn shared_schema_message(catalog: &str, base: &str, schema: &str) -> String {
     format!(
@@ -1292,40 +1303,63 @@ impl<'a, 'b> Machine<'a, 'b> {
             // `confirm_adopt`). Every later deployment of the environment finishes the adoption
             // its marker names first.
             let existing = self.adoption_marker().await?;
+            let refused = |detail: String| Stop {
+                kind: Some("adopt_failed"),
+                ..stop("writing", "adopt_failed", detail)
+            };
             let marker = match existing {
                 Some(mut m) => {
-                    // Tables a direct run made in the published schema while the marker existed
-                    // belong to this adoption too: add them to the list and record them.
-                    let published = match d.sql.base_tables_in(&target, &j.schema).await {
-                        Ok(v) => v,
-                        Err(e) => {
-                            return Ok(Err(Stop {
-                                kind: Some("adopt_failed"),
-                                ..stop(
-                                    "writing",
-                                    "adopt_failed",
-                                    format!(
-                                        "could not read the tables of {}.{}: {e}",
-                                        j.catalog, j.schema
-                                    ),
-                                )
-                            }))
-                        }
+                    // The published schema is listed before the release schemas, so a table
+                    // renamed in between is still seen in one of them. A listing that fails
+                    // stops here: an engine error never means a table is gone.
+                    let unread = |schema: &str, e: String| {
+                        refused(format!(
+                            "could not read the tables of {}.{schema}: {e}",
+                            j.catalog
+                        ))
                     };
-                    let mut known: std::collections::BTreeSet<String> =
-                        m.tables.iter().map(|t| t.name.clone()).collect();
-                    let mut schemas: Vec<String> =
-                        m.tables.iter().map(|t| t.schema.clone()).collect();
+                    let published: std::collections::BTreeSet<String> =
+                        match d.sql.base_tables_in(&target, &j.schema).await {
+                            Ok(v) => v.into_iter().map(|b| b.to_ascii_lowercase()).collect(),
+                            Err(e) => return Ok(Err(unread(&j.schema, e))),
+                        };
+                    let mut released: std::collections::BTreeMap<String, Vec<String>> =
+                        std::collections::BTreeMap::new();
+                    for t in &m.tables {
+                        if released.contains_key(&t.schema) {
+                            continue;
+                        }
+                        match d.sql.base_tables_in(&target, &t.schema).await {
+                            Ok(v) => released.insert(t.schema.clone(), v),
+                            Err(e) => return Ok(Err(unread(&t.schema, e))),
+                        };
+                    }
+                    let mut schemas: Vec<String> = released.keys().cloned().collect();
                     schemas.sort();
-                    schemas.dedup();
                     let chosen = if schemas.len() == 1 {
                         schemas[0].clone()
                     } else {
                         j.adopt_schema(&j.schema)
                     };
+                    // A recorded table that is in neither schema was dropped or renamed: it
+                    // leaves the adoption (a new name joins it below as an ordinary table).
+                    let mut gone: Vec<String> = Vec::new();
+                    m.tables.retain(|t| {
+                        let there = published.contains(&t.name)
+                            || released
+                                .get(&t.schema)
+                                .is_some_and(|h| h.iter().any(|n| n.eq_ignore_ascii_case(&t.name)));
+                        if !there {
+                            gone.push(t.name.clone());
+                        }
+                        there
+                    });
+                    // Tables a direct run made in the published schema while the marker existed
+                    // belong to this adoption too: add them to the list and record them.
+                    let mut known: std::collections::BTreeSet<String> =
+                        m.tables.iter().map(|t| t.name.clone()).collect();
                     let mut added = false;
                     for b in published {
-                        let b = b.to_ascii_lowercase();
                         if known.insert(b.clone()) {
                             m.tables.push(AdoptionTable {
                                 name: b,
@@ -1334,24 +1368,36 @@ impl<'a, 'b> Machine<'a, 'b> {
                             added = true;
                         }
                     }
-                    if added {
+                    if let Some(why) = unusable_name(&j.catalog, &j.schema, &m) {
+                        return Ok(Err(refused(why)));
+                    }
+                    if added || !gone.is_empty() {
                         m.tables
                             .sort_by(|a, b| a.name.cmp(&b.name).then(a.schema.cmp(&b.schema)));
                         save_adoption_marker(d.pool, j.deployment, &self.claim, j.environment, &m)
                             .await?;
+                    }
+                    for name in gone {
+                        self.event(
+                            "adoption_table_gone",
+                            Some(line(&format!(
+                                "{}.{}.{name} no longer exists as a table: removed from the \
+                                 adoption",
+                                j.catalog, j.schema
+                            ))),
+                        )
+                        .await?;
                     }
                     m
                 }
                 None => {
                     let m = match self.derive_adoption(&target).await {
                         Ok(m) => m,
-                        Err(e) => {
-                            return Ok(Err(Stop {
-                                kind: Some("adopt_failed"),
-                                ..stop("writing", "adopt_failed", e)
-                            }))
-                        }
+                        Err(e) => return Ok(Err(refused(e))),
                     };
+                    if let Some(why) = unusable_name(&j.catalog, &j.schema, &m) {
+                        return Ok(Err(refused(why)));
+                    }
                     save_adoption_marker(d.pool, j.deployment, &self.claim, j.environment, &m)
                         .await?;
                     m
