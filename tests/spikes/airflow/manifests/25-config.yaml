@@ -14,6 +14,17 @@ data:
   AIRFLOW__KUBERNETES_EXECUTOR__DELETE_WORKER_PODS: "True"
   AIRFLOW__KUBERNETES_EXECUTOR__POD_TEMPLATE_FILE: /etc/airflow/pod/worker.yaml
   AIRFLOW__COSMOS__ENABLE_TELEMETRY: "False"
+  # K-2: REST tokens signed by Egret, validated against a local JWKS that also holds the
+  # instance's own public key. JWT_ALGORITHM is set explicitly: Airflow 3.4.1's key helpers
+  # only handle RSA and Ed25519 (ES256 is the EC P-256 algorithm the spike uses).
+  AIRFLOW__API_AUTH__TRUSTED_JWKS_URL: /etc/airflow/jwks/jwks.json
+  AIRFLOW__API_AUTH__JWT_PRIVATE_KEY_PATH: /etc/airflow/keys/instance-1.pem
+  AIRFLOW__API_AUTH__JWT_KID: instance-1
+  AIRFLOW__API_AUTH__JWT_ALGORITHM: ES256
+  AIRFLOW__API_AUTH__JWT_AUDIENCE: egret-airflow-a
+  AIRFLOW__API_AUTH__JWT_ISSUER: https://egret.example/a
+  AIRFLOW__CORE__AUTH_MANAGER: egret_spike.auth.EgretAuthManager
+  EGRET_AIRFLOW_WORKSPACE: shop
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -34,6 +45,14 @@ data:
           image: egret-spike-airflow:3.4.1-cosmos1.16.1
           imagePullPolicy: Never
           envFrom: [{configMapRef: {name: airflow-env}}]
+          volumeMounts:
+            - {name: jwks, mountPath: /etc/airflow/jwks, readOnly: true}
+            - {name: keys, mountPath: /etc/airflow/keys, readOnly: true}
           resources:
             requests: {memory: 512Mi}
             limits: {memory: 512Mi, cpu: "1"}
+      volumes:
+        - name: jwks
+          configMap: {name: airflow-jwks}
+        - name: keys
+          secret: {secretName: airflow-instance-key}

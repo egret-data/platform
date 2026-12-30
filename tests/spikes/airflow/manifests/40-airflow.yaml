@@ -33,6 +33,12 @@ spec:
             httpGet: {path: /api/v2/monitor/health, port: 8080}
             periodSeconds: 5
             failureThreshold: 60
+          volumeMounts:
+            - {name: jwks, mountPath: /etc/airflow/jwks, readOnly: true}
+            - {name: keys, mountPath: /etc/airflow/keys, readOnly: true}
+      volumes:
+        - {name: jwks, configMap: {name: airflow-jwks}}
+        - {name: keys, secret: {secretName: airflow-instance-key}}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -56,8 +62,14 @@ spec:
           resources:
             requests: {memory: 512Mi}
             limits: {memory: 1536Mi}
-          volumeMounts: [{name: pod-template, mountPath: /etc/airflow/pod}]
-      volumes: [{name: pod-template, configMap: {name: airflow-worker-pod}}]
+          volumeMounts:
+            - {name: pod-template, mountPath: /etc/airflow/pod}
+            - {name: jwks, mountPath: /etc/airflow/jwks, readOnly: true}
+            - {name: keys, mountPath: /etc/airflow/keys, readOnly: true}
+      volumes:
+        - {name: pod-template, configMap: {name: airflow-worker-pod}}
+        - {name: jwks, configMap: {name: airflow-jwks}}
+        - {name: keys, secret: {secretName: airflow-instance-key}}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -81,6 +93,12 @@ spec:
           resources:
             requests: {memory: 384Mi}
             limits: {memory: 1Gi}
+          volumeMounts:
+            - {name: jwks, mountPath: /etc/airflow/jwks, readOnly: true}
+            - {name: keys, mountPath: /etc/airflow/keys, readOnly: true}
+      volumes:
+        - {name: jwks, configMap: {name: airflow-jwks}}
+        - {name: keys, secret: {secretName: airflow-instance-key}}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -104,3 +122,9 @@ spec:
           resources:
             requests: {memory: 384Mi}
             limits: {memory: 1Gi}
+          volumeMounts:
+            - {name: jwks, mountPath: /etc/airflow/jwks, readOnly: true}
+            - {name: keys, mountPath: /etc/airflow/keys, readOnly: true}
+      volumes:
+        - {name: jwks, configMap: {name: airflow-jwks}}
+        - {name: keys, secret: {secretName: airflow-instance-key}}

@@ -116,11 +116,34 @@ airflow_up() {
       printf 'AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:%s@postgres.af-db.svc:5432/airflow\n' "$pg"
       printf 'AIRFLOW__CORE__FERNET_KEY=%s\n' "$(openssl rand -base64 32 | tr '+/' '-_')"
       printf 'AIRFLOW__API__SECRET_KEY=%s\n' "$(openssl rand -hex 32)"
-      printf 'AIRFLOW__API_AUTH__JWT_SECRET=%s\n' "$(openssl rand -hex 32)"
     } >"$A0_STATE_DIR/airflow.env"
   )
   k -n af-db create secret generic postgres --from-env-file="$A0_STATE_DIR/postgres.env"
   k -n af-a create secret generic airflow-secrets --from-env-file="$A0_STATE_DIR/airflow.env"
+
+  # K-2: the instance's own EC key and the local JWKS (the instance key plus any public keys a
+  # spike wrote into jwks-keys/<kid>.pem before `stack up`; Egret's private keys never enter).
+  say "instance key and JWKS"
+  mkdir -p "$A0_STATE_DIR/keys" "$A0_STATE_DIR/jwks-keys"
+  chmod 700 "$A0_STATE_DIR/keys"
+  if [ ! -s "$A0_STATE_DIR/keys/instance-1.pem" ]; then
+    openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
+      -out "$A0_STATE_DIR/keys/instance-1.pem"
+    chmod 600 "$A0_STATE_DIR/keys/instance-1.pem"
+  fi
+  local jwks_args=(--out "$A0_STATE_DIR/keys/jwks.json" --key "instance-1=$A0_STATE_DIR/keys/instance-1.pem")
+  local pub
+  for pub in "$A0_STATE_DIR/jwks-keys"/*.pem; do
+    [ -s "$pub" ] || continue
+    jwks_args+=(--key "$(basename "$pub" .pem)=$pub")
+  done
+  python3 "$DIR/lib/egret_tokens.py" jwks "${jwks_args[@]}"
+  k -n af-a create configmap airflow-jwks --from-file=jwks.json="$A0_STATE_DIR/keys/jwks.json" \
+    --dry-run=client -o yaml | k apply -f -
+  k -n af-a create secret generic airflow-instance-key \
+    --from-file=instance-1.pem="$A0_STATE_DIR/keys/instance-1.pem" \
+    --dry-run=client -o yaml | k apply -f -
+
   for f in 10-postgres 20-rbac 25-config 30-network; do k apply -f "$DIR/manifests/$f.yaml"; done
   k -n af-db rollout status deploy/postgres --timeout=180s
   checkpoint

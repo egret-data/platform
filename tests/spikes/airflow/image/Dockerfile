@@ -8,4 +8,6 @@ RUN pip install --no-cache-dir \
     "dbt-core==1.10.23" \
     "dbt-trino==1.10.6" \
     "dbt-starrocks==1.12.3"
-COPY dags/ /opt/airflow/dags/
+COPY --chown=airflow:root dags/ /opt/airflow/dags/
+COPY --chown=airflow:root egret_spike/ /opt/airflow/egret_spike/
+ENV PYTHONPATH=/opt/airflow:/opt/airflow/dags
