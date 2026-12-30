@@ -4915,11 +4915,7 @@ impl WapSql for TrinoLive {
             .collect())
     }
     async fn base_tables_in(&self, t: &WapTarget, schema: &str) -> Result<Vec<String>, String> {
-        let q = format!(
-            "SELECT table_name FROM \"{}\".information_schema.tables \
-             WHERE table_schema = '{schema}' AND table_type = 'BASE TABLE'",
-            t.catalog
-        );
+        let q = egret_dbt::trino_base_tables_sql(&t.catalog, schema);
         let rows = self.run(&q).await?;
         Ok(rows
             .into_iter()

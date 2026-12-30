@@ -722,6 +722,17 @@ impl EngineSql for TrinoEngineSql {
     }
 }
 
+/// The base tables of one schema. Trino lists a materialized view as `BASE TABLE`, and one must
+/// never be renamed, so those are left out. Both names are identifiers the caller checked.
+pub fn trino_base_tables_sql(catalog: &str, schema: &str) -> String {
+    format!(
+        "SELECT table_name FROM \"{catalog}\".information_schema.tables \
+         WHERE table_schema = '{schema}' AND table_type = 'BASE TABLE' \
+         AND table_name NOT IN (SELECT name FROM system.metadata.materialized_views \
+         WHERE catalog_name = '{catalog}' AND schema_name = '{schema}')"
+    )
+}
+
 #[async_trait::async_trait]
 impl crate::wap_adopt::WapSql for TrinoEngineSql {
     async fn execute(&self, t: &crate::wap_adopt::WapTarget, sql: &str) -> Result<(), String> {
@@ -861,11 +872,7 @@ impl crate::wap_adopt::WapSql for TrinoEngineSql {
         if !plain(&t.catalog) || !plain(schema) {
             return Err("refusing to read a schema egret did not name".into());
         }
-        let sql = format!(
-            "SELECT table_name FROM \"{}\".information_schema.tables \
-             WHERE table_schema = '{schema}' AND table_type = 'BASE TABLE'",
-            t.catalog
-        );
+        let sql = trino_base_tables_sql(&t.catalog, schema);
         let r = self
             .run(
                 t.workspace,
@@ -877,6 +884,10 @@ impl crate::wap_adopt::WapSql for TrinoEngineSql {
                 10_000,
             )
             .await?;
+        // A cut list would read as tables that are gone.
+        if r.truncated {
+            return Err("too many tables in one schema to list".into());
+        }
         Ok(r.rows
             .iter()
             .filter_map(|row| row.first().and_then(Value::as_str).map(str::to_lowercase))
