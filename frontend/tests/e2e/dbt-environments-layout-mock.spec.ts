@@ -93,6 +93,20 @@ test.describe("#1350 dbt Environments and Jobs layout, mock API", () => {
     });
   }
 
+  test("environments: a short Target does not break by one letter next to a long one, 1280px", async ({ page }) => {
+    const server = serverFor("trino");
+    server.environments[0]!.target_catalog = "analytics_warehouse_production_southeast_asia";
+    server.environments[0]!.target_schema = "marts_finance_consolidated_reporting_daily";
+    await openTab(page, server, "environments", "light", 1280);
+    const table = page.getByTestId("environments-table");
+    await expect(table).toBeVisible({ timeout: 60_000 });
+    const row = table.getByRole("row", { name: /staging/ });
+    const short = row.locator("td").nth(1).getByText("analytics.staging", { exact: true });
+    await expect(short).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/environments-short-target-1280.png` });
+    expect(await lines(short), "the short Target stays on one line").toBe(1);
+  });
+
   for (const theme of THEMES) for (const width of [390, 768, 1280]) {
     test(`environment form: the last hint is above the buttons, the error points the right way, ${width}px ${theme}`, async ({ page }) => {
       const server = serverFor("trino");
