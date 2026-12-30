@@ -380,6 +380,31 @@ describe("Linked issues on a pull request", () => {
     expect(screen.queryByText("Successfully merging this pull request may close these issues.")).toBeNull();
   });
 
+  it("the mock leaves issue_linked/unlinked out without dbt:plan:read and issue refs carry only five fields", () => {
+    const hidden = new FakeDbtServer({ permissions: ["dbt:read", "dbt:cr:read"] });
+    hidden.seedChangeRequests();
+    hidden.crEvents.get(12)!.push(
+      { id: "e6", kind: "issue_linked", at: "2026-12-08T07:41:00Z", data: { issue: planRef(9, "Change fct_revenue") } },
+      { id: "e7", kind: "issue_unlinked", at: "2026-12-08T07:42:00Z", data: { issue: planRef(8, "Agree on the rule with Finance") } },
+    );
+    const hiddenReply = hidden.handle("GET", `/api/ws/${WS}/dbt/projects/p1/change-requests/12`);
+    const hiddenKinds = ((hiddenReply.body as { timeline?: { items?: { kind: string }[] } }).timeline?.items ?? []).map((e) => e.kind);
+    expect(hiddenKinds).not.toContain("issue_linked");
+    expect(hiddenKinds).not.toContain("issue_unlinked");
+
+    const all = new FakeDbtServer({ permissions: ["dbt:read", "dbt:cr:read", "dbt:plan:read", "dbt:plan:write"] });
+    all.seedChangeRequests();
+    all.addPlanIssue(9, "Change fct_revenue");
+    all.seedPlanLinks(12, [{ issue: { number: 9, title: "Change fct_revenue" } }]);
+    all.crEvents.get(12)!.push({ id: "e6", kind: "issue_linked", at: "2026-12-08T07:41:00Z", data: { issue: planRef(9, "Change fct_revenue") } });
+    const allReply = all.handle("GET", `/api/ws/${WS}/dbt/projects/p1/change-requests/12`);
+    const event = (allReply.body as { timeline: { items: { kind: string; data: { issue: Record<string, unknown> } }[] } }).timeline.items.find((e) => e.kind === "issue_linked")!;
+    expect(Object.keys(event.data.issue).sort()).toEqual(["close_reason", "key", "number", "state", "title"]);
+    const linksReply = all.handle("GET", `/api/ws/${WS}/dbt/projects/p1/change-requests/12/issues`);
+    const link = (linksReply.body as { items: { issue: Record<string, unknown> }[] }).items[0]!;
+    expect(Object.keys(link.issue).sort()).toEqual(["close_reason", "key", "number", "state", "title"]);
+  });
+
   it("a refused search filter shows the server's sentence", async () => {
     setup("changes/p1/12", ALL_PLAN, (s) => {
       s.addPlanIssue(9, "Change fct_revenue");

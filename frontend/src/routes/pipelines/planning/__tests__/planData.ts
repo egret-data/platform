@@ -385,15 +385,15 @@ export const changeRequest = (over: Partial<DbtChangeRequestDto> = {}): DbtChang
   ...over,
 });
 
-export const issueLink = (over: Partial<DbtPlanningIssueLink> = {}): DbtPlanningIssueLink => ({
-  issue: {
+export const issueLink = (
+  over: Partial<{ issue: Partial<Omit<DbtPlanningIssueLink["issue"], "status">>; from_description: boolean }> = {},
+): { issue: Omit<DbtPlanningIssueLink["issue"], "status">; from_description: boolean } => {
+  const base: Omit<DbtPlanningIssueLink["issue"], "status"> = {
     number: 9,
     key: "EG-9",
     title: "Change fct_revenue",
     state: "open",
     close_reason: null,
-    status: "in_review",
-  },
-  from_description: false,
-  ...over,
-});
+  };
+  return { issue: { ...base, ...over.issue }, from_description: over.from_description ?? false };
+};

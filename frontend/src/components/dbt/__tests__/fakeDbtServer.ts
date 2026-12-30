@@ -273,6 +273,14 @@ export class FakeDbtServer {
   /** `false` = no dbt project has a Git host: the issue's Development menu offers no link. */
   planCanLink = true;
 
+  /** Server rule: issue_linked and issue_unlinked are only sent to readers with dbt:plan:read. */
+  private crTimeline(n: number) {
+    const items = this.crEvents.get(n) ?? [];
+    return this.permissions.includes("dbt:plan:read")
+      ? items
+      : items.filter((e) => e.kind !== "issue_linked" && e.kind !== "issue_unlinked");
+  }
+
   /** Adds one planning issue for the link menu and returns it. */
   addPlanIssue(n: number, title: string, over: Record<string, any> = {}) {
     const issue = {
@@ -316,7 +324,6 @@ export class FakeDbtServer {
             title: issue.title ?? base.title,
             state: issue.state ?? base.state,
             close_reason: issue.close_reason ?? base.close_reason,
-            status: issue.status ?? base.status,
           },
           from_description: !!link.from_description,
         };
@@ -873,7 +880,7 @@ export class FakeDbtServer {
         const links = this.planLinks.get(cr) ?? [];
         if (!links.some((item) => item.issue?.number === n)) {
           links.push({
-            issue: { number: issue.number, key: issue.key, title: issue.title, state: issue.state, close_reason: issue.close_reason, status: issue.status },
+            issue: { number: issue.number, key: issue.key, title: issue.title, state: issue.state, close_reason: issue.close_reason },
             from_description: false,
           });
           this.planLinks.set(cr, links);
@@ -964,14 +971,14 @@ export class FakeDbtServer {
       if (d) return d;
       return { status: 200, body: { items: this.planLinks.get(n) ?? [], can_edit: this.permissions.includes("dbt:plan:write") } };
     }
-    if (sub === "" && method === "GET") return { status: 200, body: { ...this.crDto(c), timeline: { items: this.crEvents.get(n) ?? [], next_cursor: null } } };
+    if (sub === "" && method === "GET") return { status: 200, body: { ...this.crDto(c), timeline: { items: this.crTimeline(n), next_cursor: null } } };
     if (sub === "" && method === "PATCH") {
       const d = crPerm();
       if (d) return d;
       Object.assign(c, Object.fromEntries(Object.entries(b).filter(([, v]) => v !== undefined && v !== null)));
       return { status: 200, body: this.crDto(c) };
     }
-    if (sub === "timeline" && method === "GET") return { status: 200, body: { items: this.crEvents.get(n) ?? [], next_cursor: null } };
+    if (sub === "timeline" && method === "GET") return { status: 200, body: { items: this.crTimeline(n), next_cursor: null } };
     if (sub === "close" || sub === "reopen" || sub === "sync") {
       const d = crPerm();
       if (d) return d;
