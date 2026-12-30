@@ -27,7 +27,7 @@ export const COEDIT_SENTENCES = {
   opRejected: (who: string) => `${who} changed this at the same time. Your change was not made.`,
   deletedRows: (who: string, n: number) => `${who} deleted those rows, so ${n} of your changes had no place.`,
   mergedCells: (who: string, n: number) => `${who} merged those cells, so ${n} of your changes had no place.`,
-  keptByOther: (n: number, who: string) => `${n} cells were kept because ${who} changed them.`,
+  keptByOther: (n: number, who: string) => `${n} ${n === 1 ? "cell was" : "cells were"} kept because ${who} changed them.`,
   changedCell: (who: string, cell: string) => `${who} changed ${cell}`,
 } as const;
 

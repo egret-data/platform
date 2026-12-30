@@ -276,6 +276,12 @@ export function saveCoeditUnsent(user: string, wb: string, tab: string, value: C
   }
 }
 
+/** Drops this user's one-editor kept copy of a workbook; co-editing tabs' queues stay. */
+export function clearUnsentWorkbook(user: string, wb: string): void {
+  remove(keyOf(user, wb));
+  announce(user, wb);
+}
+
 /** Drops this user's copy for one workbook, or every copy of this user when `wb` is left out (sign-out). */
 export function clearUnsent(user: string, wb?: string): void {
   if (wb !== undefined) {
