@@ -126,7 +126,7 @@ fn is_fraction_part(tokens: &[TextToken]) -> bool {
 pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Formatted {
     let mut parser = Parser::new(format);
     parser.parse();
-    let parts = parser.parts;
+    let mut parts = parser.parts;
     if parts
         .iter()
         .any(|p| matches!(p, ParsePart::Number(n) if is_fraction_part(&n.tokens)))
@@ -136,6 +136,14 @@ pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Form
             color: None,
             error: Some("Fraction formats are not supported".to_owned()),
         };
+    }
+    // EGRET PATCH (text-last-section): with fewer than four sections, a last section holding `@`
+    // is the text section, so numbers use the sections before it (EGRET_PATCHES.md).
+    if (2..4).contains(&parts.len())
+        && matches!(parts.last(), Some(ParsePart::Number(n))
+            if n.tokens.iter().any(|t| matches!(t, TextToken::Raw)))
+    {
+        parts.pop();
     }
     // There are four parts:
     // 1) Positive numbers

@@ -224,10 +224,11 @@ fn a_number_in_text_format_is_shown_as_typed() {
     );
 }
 
-/// A negative number in a section whose format is the text placeholder `@` keeps its minus:
-/// LibreOffice 26.8.3.1 (the golden image) shows -1235 for `0;@` and -1234.56 for `0.00;@`,
-/// and Microsoft's section order puts negative numbers in the second section; only the
-/// placeholder applies. A positive number still uses the first section's format.
+/// A negative number in a section whose format is the text placeholder `@` keeps its minus when
+/// that section is the negative section: LibreOffice 26.8.3.1 (the golden image) shows -1235 for
+/// `0;@` and -1234.56 for `0.00;@`, because with fewer than four sections the last `@` section is
+/// the text section (see the table test below), so those two use `0` and `0.00`. With four
+/// sections `0;@;0;@` the second section is the negative one and `@` keeps the minus.
 #[test]
 fn a_text_placeholder_in_the_negative_section_keeps_the_minus() {
     assert_eq!(
@@ -236,14 +237,16 @@ fn a_text_placeholder_in_the_negative_section_keeps_the_minus() {
             ("-1234.56", "0.00;@"),
             ("-1234.56", "@"),
             ("1234.56", "0;@"),
+            ("-1234.56", "0;@;0;@"),
         ]),
-        ["-1234.56", "-1234.56", "-1234.56", "1235"]
+        ["-1235", "-1234.56", "-1234.56", "1235", "-1234.56"]
     );
     expect(
         &["-1234.56"],
         &[
-            ("=TEXT(B1,\"0;@\")", s("-1234.56")),
+            ("=TEXT(B1,\"0;@\")", s("-1235")),
             ("=TEXT(B1,\"0.00;@\")", s("-1234.56")),
+            ("=TEXT(B1,\"0;@;0;@\")", s("-1234.56")),
         ],
     );
 }
@@ -295,6 +298,74 @@ fn a_cell_number_format_rounds_halves_the_same_way() {
             Some("-1,235".to_string()),
         ]
     );
+}
+
+/// S2-2: with fewer than four sections, a last section holding `@` is the text section, so
+/// numbers use the sections before it (Excel and LibreOffice; LibreOffice 26.8.3.1 shows -1235
+/// for `0;@`). Every format, with a positive, negative and zero number and text: text shows
+/// through the text section, and four sections keep their negative section (`0;-@;0;@` still
+/// doubles its minus).
+#[test]
+fn a_text_placeholder_in_a_last_section_before_four_sections_is_the_text_section() {
+    let cases: [(&str, [&str; 4]); 16] = [
+        ("0;@", ["1235", "-1235", "0", "abc"]),
+        ("0;-@", ["1235", "-1235", "0", "abc"]),
+        ("0;(@)", ["1235", "-1235", "0", "abc"]),
+        ("0;\"neg \"@", ["1235", "-1235", "0", "abc"]),
+        ("#,##0;@", ["1,235", "-1,235", "0", "abc"]),
+        ("0.00;@", ["1234.56", "-1234.56", "0.00", "abc"]),
+        ("@", ["1234.56", "-1234.56", "0", "abc"]),
+        ("General;@", ["1234.56", "-1234.56", "0", "abc"]),
+        ("0;0;@", ["1235", "1235", "0", "abc"]),
+        ("0;;@", ["1235", "", "0", "abc"]),
+        ("0;0;0;@", ["1235", "1235", "0", "abc"]),
+        ("@;0", ["1234.56", "1235", "0", "abc"]),
+        ("[<0]@;0", ["1234.56", "1235", "0", "abc"]),
+        ("0;@;0;@", ["1235", "-1234.56", "0", "abc"]),
+        ("0;-@;0;@", ["1235", "--1234.56", "0", "abc"]),
+        ("0;@;0", ["1235", "-1234.56", "0", "abc"]),
+    ];
+    let values = ["1234.56", "-1234.56", "0", "abc"];
+    for (fmt, want) in cases {
+        let mut g = Grid::default();
+        for (c, v) in values.iter().enumerate() {
+            g.cells.insert(
+                (0, c as u32),
+                GridCell {
+                    input: (*v).to_string(),
+                    style: StyleAttrs {
+                        num_fmt: Some(fmt.to_string()),
+                        ..StyleAttrs::default()
+                    },
+                },
+            );
+        }
+        let m = SheetModel::build(vec![("t1".into(), "Sheet1".into(), g)]).expect("open");
+        let shown: Vec<String> = m
+            .read(
+                "t1",
+                CellRange {
+                    r0: 0,
+                    c0: 0,
+                    r1: 0,
+                    c1: 3,
+                },
+            )
+            .unwrap()
+            .iter()
+            .map(|c| match (&c.f, &c.v) {
+                (Some(f), _) => f.clone(),
+                (None, Cell::N { v }) => v.clone(),
+                (None, Cell::S { v }) => v.clone(),
+                (None, v) => panic!("unexpected cell {v:?}"),
+            })
+            .collect();
+        assert_eq!(shown, want, "{fmt}");
+        // TEXT with a text value still answers the text for every format.
+        let lit = fmt.replace('"', "\"\"");
+        let f = format!("=TEXT(\"abc\",\"{lit}\")");
+        expect(&[], &[(&f, s("abc"))]);
+    }
 }
 
 #[test]
