@@ -6,7 +6,7 @@ use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use egret_core::http::ErrorBody;
 use egret_core::{WorkspaceContext, WorkspacePath};
 use egret_dbt_api::*;
@@ -50,6 +50,9 @@ fn decode_cursor(c: &str) -> DbtResult<(DateTime<Utc>, Uuid)> {
     let (a, b) = c.split_once('.').ok_or_else(invalid)?;
     let micros: i64 = a.parse().map_err(|_| invalid())?;
     let at = DateTime::from_timestamp_micros(micros).ok_or_else(invalid)?;
+    if !(1970..=9999).contains(&at.year()) {
+        return Err(invalid());
+    }
     Ok((at, b.parse().map_err(|_| invalid())?))
 }
 
@@ -208,6 +211,7 @@ pub(crate) async fn update_comment(
     let req = body(raw_body)?;
     let ws = ctx.workspace_id.0;
     let by = ctx.principal.user_id.0;
+    charge_comment(&st, ws, by)?;
     let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
     let written = store::update_comment(&mut tx, ws, by, id, req.body_md).await?;
     tx.commit().await.map_err(internal)?;
@@ -296,6 +300,9 @@ pub(crate) async fn list_people(
     if let Some(q) = &q {
         if q.chars().count() > 100 {
             return Err(PlanError::Invalid("q must be at most 100 characters".into()).into());
+        }
+        if q.contains('\0') {
+            return Err(PlanError::Invalid("q must not contain a NUL character".into()).into());
         }
     }
     let people = people::search_people(&st, ctx.workspace_id.0, q.as_deref()).await?;

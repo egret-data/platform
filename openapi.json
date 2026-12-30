@@ -45419,7 +45419,7 @@
           "dbt"
         ],
         "summary": "Get the board",
-        "description": "The workspace's board: its name (the workspace's name until changed) and four columns in status order, each with its total and the 50 cards by last change. `is:` in `q` is ignored here.",
+        "description": "The workspace's board: its name (the workspace's name until changed) and four columns in status order, each with its total and the 50 cards by last change. `is:` in `q` is ignored here. At most 20 different search words and terms after removing duplicates; a search that runs over 5 s answers 503 `plan_search_timeout`.",
         "operationId": "get_board",
         "parameters": [
           {
@@ -45484,6 +45484,16 @@
           },
           "500": {
             "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`plan_search_timeout`: the search took too long; try again",
             "content": {
               "application/json": {
                 "schema": {
@@ -45843,7 +45853,7 @@
           "dbt"
         ],
         "summary": "List issues by search text",
-        "description": "`q` is the search text of spec 9.3 (at most 500 characters): plain words match title or key (`EG-9`, any case); qualifiers `is:`, `label:`, `assignee:`, `author:`, `milestone:`, `type:`, `status:`, `reason:`, `parent:`, `no:` and `sort:` filter, and the last of a single-value qualifier counts. An empty `q` means every issue. `open` and `closed` ignore `is:`, `status:` and `reason:`. Pages of 25 by default (`limit` 1 to 100).",
+        "description": "`q` is the search text of spec 9.3 (at most 500 characters): plain words match title or key (`EG-9`, any case); qualifiers `is:`, `label:`, `assignee:`, `author:`, `milestone:`, `type:`, `status:`, `reason:`, `parent:`, `no:` and `sort:` filter, and the last of a single-value qualifier counts. At most 20 different words and terms after removing duplicates. An empty `q` means every issue. `open` and `closed` ignore `is:`, `status:` and `reason:`. Pages of 25 by default (`limit` 1 to 100). A search that runs over 5 s answers 503 `plan_search_timeout`.",
         "operationId": "list_issues",
         "parameters": [
           {
@@ -45927,6 +45937,16 @@
           },
           "500": {
             "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`plan_search_timeout`: the search took too long; try again",
             "content": {
               "application/json": {
                 "schema": {

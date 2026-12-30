@@ -566,6 +566,13 @@ async fn every_plan_error_has_its_status_and_code() {
             Some(json!({ "term": "is:banana" })),
         ),
         (
+            PlanError::SearchTooMany { term: "w21".into() },
+            400,
+            "plan_search_invalid",
+            Some(json!({ "term": "w21" })),
+        ),
+        (PlanError::SearchTimeout, 503, "plan_search_timeout", None),
+        (
             PlanError::Stale {
                 current: json!({ "title": "T", "description": "D", "version": 3 }),
             },
@@ -633,8 +640,8 @@ async fn every_plan_error_has_its_status_and_code() {
     ];
     assert_eq!(
         cases.len(),
-        19,
-        "every plan code of spec 9.4 is in the table"
+        21,
+        "every plan code of spec 9.4 and the search timeout are in the table"
     );
     for (err, want_status, want_code, want_details) in cases {
         let api: DbtApiError = err.into();

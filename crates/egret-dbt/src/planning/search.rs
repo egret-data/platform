@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use egret_dbt_api::*;
 use egret_metastore::Db;
 use serde::{Serialize, Serializer};
@@ -21,6 +21,10 @@ use crate::planning::read::{self, Reader};
 
 /// The longest search text, in characters.
 pub const MAX_QUERY_CHARS: usize = 500;
+/// The most different words and terms one search can have.
+pub const MAX_DIFFERENT_TERMS: usize = 20;
+/// The statement limit of the list and board search queries, in milliseconds.
+pub const SEARCH_TIMEOUT_MS: u64 = 5_000;
 /// The longest board name, in characters (the same limit as the table's check).
 pub const BOARD_NAME_MAX: u32 = 80;
 /// Most cards of one board column.
@@ -127,9 +131,72 @@ fn invalid(term: &str) -> PlanError {
     }
 }
 
+fn push_word(words: &mut Vec<String>, word: &str) {
+    let lower = word.to_lowercase();
+    if !words.iter().any(|w| w.to_lowercase() == lower) {
+        words.push(word.to_string());
+    }
+}
+
+fn missing_str(missing: Missing) -> &'static str {
+    match missing {
+        Missing::Label => "label",
+        Missing::Assignee => "assignee",
+        Missing::Milestone => "milestone",
+        Missing::Type => "type",
+        Missing::Parent => "parent",
+    }
+}
+
+fn check_term_count(out: &Search) -> Result<(), PlanError> {
+    let mut terms: Vec<String> = out.words.clone();
+    if let Some(key) = out.key {
+        terms.push(format!("EG-{key}"));
+    }
+    for group in &out.labels {
+        terms.push(format!("label:{}", group.join(",")));
+    }
+    for missing in &out.no {
+        terms.push(format!("no:{}", missing_str(*missing)));
+    }
+    if out.open.is_some() {
+        terms.push("is".into());
+    }
+    if out.assignee.is_some() {
+        terms.push("assignee".into());
+    }
+    if out.author.is_some() {
+        terms.push("author".into());
+    }
+    if out.milestone.is_some() {
+        terms.push("milestone".into());
+    }
+    if out.issue_type.is_some() {
+        terms.push("type".into());
+    }
+    if out.status.is_some() {
+        terms.push("status".into());
+    }
+    if out.reason.is_some() {
+        terms.push("reason".into());
+    }
+    if out.parent.is_some() {
+        terms.push("parent".into());
+    }
+    if terms.len() > MAX_DIFFERENT_TERMS {
+        return Err(PlanError::SearchTooMany {
+            term: terms[MAX_DIFFERENT_TERMS].clone(),
+        });
+    }
+    Ok(())
+}
+
 /// Parses a search text (spec 9.3) in one pass over characters. `Err` carries the bad term as
 /// written; the whole text is the term when it is longer than 500 characters.
 pub fn parse(q: &str) -> Result<Search, PlanError> {
+    if q.contains('\0') {
+        return Err(invalid(q));
+    }
     if q.chars().count() > MAX_QUERY_CHARS {
         return Err(invalid(q));
     }
@@ -180,11 +247,15 @@ pub fn parse(q: &str) -> Result<Search, PlanError> {
         let Some(qualifier) = qualifier else {
             if !quoted {
                 if let Some(n) = parse_key(&whole) {
-                    out.key = Some(n);
+                    match out.key {
+                        None => out.key = Some(n),
+                        Some(existing) if existing == n => {}
+                        Some(_) => push_word(&mut out.words, &whole),
+                    }
                     continue;
                 }
             }
-            out.words.push(whole);
+            push_word(&mut out.words, &whole);
             continue;
         };
         match qualifier.to_ascii_lowercase().as_str() {
@@ -194,16 +265,26 @@ pub fn parse(q: &str) -> Result<Search, PlanError> {
                 _ => return Err(invalid(&raw)),
             },
             "label" => {
-                let parts: Vec<String> = value
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .collect();
+                let mut parts: Vec<String> = Vec::new();
+                for part in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    let lower = part.to_lowercase();
+                    if !parts.iter().any(|p| p.to_lowercase() == lower) {
+                        parts.push(part.to_string());
+                    }
+                }
                 if parts.is_empty() {
                     return Err(invalid(&raw));
                 }
-                out.labels.push(parts);
+                let mut canonical: Vec<String> = parts.iter().map(|p| p.to_lowercase()).collect();
+                canonical.sort();
+                let duplicate = out.labels.iter().any(|group| {
+                    let mut other: Vec<String> = group.iter().map(|p| p.to_lowercase()).collect();
+                    other.sort();
+                    other == canonical
+                });
+                if !duplicate {
+                    out.labels.push(parts);
+                }
             }
             "assignee" => out.assignee = Some(who_of(&value)),
             "author" => out.author = Some(who_of(&value)),
@@ -242,14 +323,17 @@ pub fn parse(q: &str) -> Result<Search, PlanError> {
                 None => return Err(invalid(&raw)),
             },
             "no" => {
-                out.no.push(match value.to_ascii_lowercase().as_str() {
+                let missing = match value.to_ascii_lowercase().as_str() {
                     "label" => Missing::Label,
                     "assignee" => Missing::Assignee,
                     "milestone" => Missing::Milestone,
                     "type" => Missing::Type,
                     "parent" => Missing::Parent,
                     _ => return Err(invalid(&raw)),
-                });
+                };
+                if !out.no.contains(&missing) {
+                    out.no.push(missing);
+                }
             }
             "sort" => {
                 out.sort = match value.to_ascii_lowercase().as_str() {
@@ -260,9 +344,10 @@ pub fn parse(q: &str) -> Result<Search, PlanError> {
                     _ => return Err(invalid(&raw)),
                 };
             }
-            _ => out.words.push(whole),
+            _ => push_word(&mut out.words, &whole),
         }
     }
+    check_term_count(&out)?;
     Ok(out)
 }
 
@@ -344,13 +429,24 @@ fn where_of(ws: Uuid, s: &Search) -> Where {
     w.plain("i.deleted_at IS NULL");
     for word in &s.words {
         let pattern = format!("%{}%", escape_like(word));
-        w.numbered(
-            |n| format!("i.title ILIKE ${n} ESCAPE '\\'"),
-            vec![Bind::Str(pattern)],
-        );
+        if let Some(number) = parse_key(word) {
+            w.numbered(
+                |n| format!("(i.title ILIKE ${n} ESCAPE '\\' OR i.number = ${})", n + 1),
+                vec![Bind::Str(pattern), Bind::I32(number)],
+            );
+        } else {
+            w.numbered(
+                |n| format!("i.title ILIKE ${n} ESCAPE '\\'"),
+                vec![Bind::Str(pattern)],
+            );
+        }
     }
     if let Some(key) = s.key {
-        w.numbered(|n| format!("i.number = ${n}"), vec![Bind::I32(key)]);
+        let pattern = format!("%EG-{key}%");
+        w.numbered(
+            |n| format!("(i.number = ${} OR i.title ILIKE ${n} ESCAPE '\\')", n + 1),
+            vec![Bind::Str(pattern), Bind::I32(key)],
+        );
     }
     if let Some(open) = s.open {
         w.plain(if open {
@@ -533,16 +629,39 @@ pub fn decode_cursor(
     }
     let micros: i64 = micros.parse().map_err(|_| bad())?;
     let at = DateTime::from_timestamp_micros(micros).ok_or_else(bad)?;
+    if !(1970..=9999).contains(&at.year()) {
+        return Err(bad());
+    }
     Ok((at, Uuid::parse_str(id).map_err(|_| bad())?))
 }
 
+fn is_statement_timeout(e: &sqlx::Error) -> bool {
+    matches!(e, sqlx::Error::Database(db) if db.code().as_deref() == Some("57014"))
+}
+
 fn sql_error(e: sqlx::Error) -> DbtApiError {
-    StoreError::Db(e).into()
+    if is_statement_timeout(&e) {
+        PlanError::SearchTimeout.into()
+    } else {
+        StoreError::Db(e).into()
+    }
+}
+
+/// Begins a transaction for one search query, with the 5 s statement timeout.
+async fn begin_search(db: &Db) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, DbtApiError> {
+    let mut tx = db.pool.begin().await.map_err(sql_error)?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SET LOCAL statement_timeout = '{SEARCH_TIMEOUT_MS}ms'"
+    )))
+    .execute(&mut *tx)
+    .await
+    .map_err(sql_error)?;
+    Ok(tx)
 }
 
 /// Runs a page query with its bound values.
 async fn fetch_rows(
-    db: &Db,
+    conn: &mut sqlx::PgConnection,
     sql: String,
     binds: Vec<Bind>,
 ) -> Result<Vec<(Uuid, i32, DateTime<Utc>)>, DbtApiError> {
@@ -557,10 +676,14 @@ async fn fetch_rows(
             Bind::At(v) => q.bind(v),
         };
     }
-    q.fetch_all(&db.pool).await.map_err(sql_error)
+    q.fetch_all(&mut *conn).await.map_err(sql_error)
 }
 
-async fn fetch_pairs<T>(db: &Db, sql: String, binds: Vec<Bind>) -> Result<Vec<T>, DbtApiError>
+async fn fetch_pairs<T>(
+    conn: &mut sqlx::PgConnection,
+    sql: String,
+    binds: Vec<Bind>,
+) -> Result<Vec<T>, DbtApiError>
 where
     T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
 {
@@ -575,7 +698,7 @@ where
             Bind::At(v) => q.bind(v),
         };
     }
-    q.fetch_all(&db.pool).await.map_err(sql_error)
+    q.fetch_all(&mut *conn).await.map_err(sql_error)
 }
 
 fn sort_column(sort: Sort) -> (&'static str, &'static str, &'static str) {
@@ -624,7 +747,8 @@ pub async fn list_issues(
             binds,
         )
     };
-    let mut rows = fetch_rows(db, page_sql, page_binds).await?;
+    let mut tx = begin_search(db).await?;
+    let mut rows = fetch_rows(&mut tx, page_sql, page_binds).await?;
     let has_more = rows.len() as i64 > limit;
     if has_more {
         rows.truncate(limit as usize);
@@ -649,8 +773,8 @@ pub async fn list_issues(
         open: i32,
         closed: i32,
     }
-    let counts: CountsRow = fetch_pairs(
-        db,
+    let counts: CountsRow = fetch_pairs::<CountsRow>(
+        &mut tx,
         format!(
             "SELECT count(*) FILTER (WHERE i.status <> 'done')::int4 AS open, \
                     count(*) FILTER (WHERE i.status = 'done')::int4 AS closed \
@@ -663,6 +787,7 @@ pub async fn list_issues(
     .into_iter()
     .next()
     .unwrap_or(CountsRow { open: 0, closed: 0 });
+    tx.commit().await.map_err(sql_error)?;
 
     let ids: Vec<Uuid> = rows.iter().map(|(id, _, _)| *id).collect();
     let loaded = read::load_issues(db, ws, who, &ids).await?;
@@ -727,8 +852,9 @@ pub async fn board(
         status: String,
         total: i32,
     }
+    let mut tx = begin_search(db).await?;
     let totals: HashMap<String, i32> = fetch_pairs::<TotalRow>(
-        db,
+        &mut tx,
         format!(
             "SELECT i.status, count(*)::int4 AS total \
              FROM dbt.plan_issues i WHERE {where_sql} GROUP BY i.status"
@@ -741,7 +867,7 @@ pub async fn board(
     .collect();
 
     let cards: Vec<CardRow> = fetch_pairs(
-        db,
+        &mut tx,
         format!(
             "SELECT t.id, t.number, t.status FROM ( \
                SELECT i.id, i.number, i.status, \
@@ -753,6 +879,7 @@ pub async fn board(
         w.binds,
     )
     .await?;
+    tx.commit().await.map_err(sql_error)?;
 
     let ids: Vec<Uuid> = cards.iter().map(|c| c.id).collect();
     let loaded = read::load_issues(db, ws, who, &ids).await?;

@@ -5,6 +5,8 @@
 
 use std::collections::HashMap;
 
+use egret_core::authz::{Resource, Subject};
+use egret_core::ids::{GroupId, UserId, WorkspaceId};
 use egret_dbt_api::DbtPlanningPerson;
 use egret_workspace::context::ContextError;
 use uuid::Uuid;
@@ -12,6 +14,10 @@ use uuid::Uuid;
 use crate::planning::errors::StoreError;
 use crate::routes::DbtState;
 use crate::{DBT_PLAN_READ, DBT_READ};
+
+const PEOPLE_LIMIT: usize = 10;
+const SCAN_BATCH: i64 = 100;
+const SCAN_MAX: i64 = 1_000;
 
 /// The name shown for a person whose own name is blank or looks like an email.
 pub const UNNAMED_USER: &str = "Unnamed user";
@@ -79,10 +85,18 @@ fn hint_of(id: Uuid) -> String {
     id.simple().to_string()[..8].to_string()
 }
 
-/// Searches the people who may be assigned or mentioned: active non-service people of `ws`
-/// who hold `dbt:read` and `dbt:plan:read`, directly or through a group. At most 10, ordered
-/// by name and id. The match is on the display name only (a blank or email-like name shows
-/// as [`UNNAMED_USER`]); the email column is never searched. Equal display names get a hint.
+#[derive(Debug, sqlx::FromRow)]
+struct Candidate {
+    id: Uuid,
+    display_name: String,
+    groups: Vec<Uuid>,
+}
+
+/// Searches the people who may be assigned or mentioned: active non-service members of `ws`
+/// whom the PDP lets read plans (`dbt:read` and `dbt:plan:read`, the same rule as
+/// [`can_read_plans`]). At most 10, ordered by name and id. The match is on the display name
+/// only (a blank or email-like name shows as [`UNNAMED_USER`]); the email column is never
+/// searched. Equal display names get a hint.
 pub async fn search_people(
     st: &DbtState,
     ws: Uuid,
@@ -90,61 +104,106 @@ pub async fn search_people(
 ) -> Result<Vec<DbtPlanningPerson>, StoreError> {
     let q = q.map(str::trim).filter(|s| !s.is_empty());
     let pattern = q.map(like_escape);
-    let rows: Vec<(Uuid, String)> = sqlx::query_as(
-        "WITH eligible AS ( \
-           SELECT u.id, \
-                  CASE WHEN btrim(u.name) = '' OR u.name LIKE '%@%' THEN $3::text \
-                       ELSE btrim(u.name) END AS display_name \
-           FROM users u \
-           WHERE u.status = 'active' AND u.provider <> 'service' \
-             AND NOT EXISTS (SELECT 1 FROM service_accounts sa WHERE sa.user_id = u.id) \
-             AND EXISTS ( \
-               SELECT 1 FROM access_grants g \
-               JOIN role_permissions rp ON rp.role_id = g.role_id \
-                                            AND rp.permission = 'dbt:read' \
-               WHERE g.scope_type = 'workspace' AND g.scope_id = $1 AND g.effect = 'allow' \
-                 AND (g.expires_at IS NULL OR g.expires_at > now()) \
-                 AND ((g.principal_type = 'user' AND g.principal_id = u.id) \
-                   OR (g.principal_type = 'group' AND g.principal_id IN ( \
-                         SELECT ug.group_id FROM user_groups ug WHERE ug.user_id = u.id))) \
+    let resource = Resource::Workspace(WorkspaceId(ws));
+    let mut found: Vec<Candidate> = Vec::new();
+    let mut offset = 0i64;
+    while found.len() < PEOPLE_LIMIT && offset < SCAN_MAX {
+        // Active non-service members: a live allow grant in this workspace (direct or via a
+        // group), or a platform_admin grant. Permissions themselves are decided by the PDP.
+        let batch: Vec<Candidate> = sqlx::query_as(concat!(
+            "WITH candidates AS ( \
+               SELECT u.id, \
+                      CASE WHEN btrim(u.name) = '' OR u.name LIKE '%@%' THEN $3::text \
+                           ELSE btrim(u.name) END AS display_name, \
+                      COALESCE((SELECT array_agg(g.group_id) FROM user_groups g \
+                                 WHERE g.user_id = u.id), '{}'::uuid[]) AS groups \
+                 FROM users u \
+                WHERE u.status = 'active' AND u.provider <> 'service' \
+                  AND NOT EXISTS (SELECT 1 FROM service_accounts sa WHERE sa.user_id = u.id) \
+                  AND ( \
+                    EXISTS ( \
+                      SELECT 1 FROM access_grants ag \
+                       WHERE ag.scope_type = 'workspace' AND ag.scope_id = $1 \
+                         AND ",
+            egret_auth::live_allow_grant!("ag"),
+            " AND ((ag.principal_type = 'user' AND ag.principal_id = u.id) \
+                            OR (ag.principal_type = 'group' AND ag.principal_id IN ( \
+                                  SELECT ug.group_id FROM user_groups ug WHERE ug.user_id = u.id))) \
+                    ) \
+                    OR EXISTS ( \
+                      SELECT 1 FROM access_grants ag JOIN roles r ON r.id = ag.role_id \
+                       WHERE ag.scope_type = 'platform' AND r.name = 'platform_admin' \
+                         AND ",
+            egret_auth::live_allow_grant!("ag"),
+            " AND ((ag.principal_type = 'user' AND ag.principal_id = u.id) \
+                            OR (ag.principal_type = 'group' AND ag.principal_id IN ( \
+                                  SELECT ug.group_id FROM user_groups ug WHERE ug.user_id = u.id))) \
+                    ) \
+                  ) \
              ) \
-             AND EXISTS ( \
-               SELECT 1 FROM access_grants g \
-               JOIN role_permissions rp ON rp.role_id = g.role_id \
-                                            AND rp.permission = 'dbt:plan:read' \
-               WHERE g.scope_type = 'workspace' AND g.scope_id = $1 AND g.effect = 'allow' \
-                 AND (g.expires_at IS NULL OR g.expires_at > now()) \
-                 AND ((g.principal_type = 'user' AND g.principal_id = u.id) \
-                   OR (g.principal_type = 'group' AND g.principal_id IN ( \
-                         SELECT ug.group_id FROM user_groups ug WHERE ug.user_id = u.id))) \
-             ) \
-         ) \
-         SELECT id, display_name FROM eligible \
-         WHERE $2::text IS NULL OR display_name ILIKE '%' || $2 || '%' ESCAPE '\\' \
-         ORDER BY lower(display_name), id \
-         LIMIT 10",
-    )
-    .bind(ws)
-    .bind(&pattern)
-    .bind(UNNAMED_USER)
-    .fetch_all(&st.planning.db.pool)
-    .await?;
+             SELECT id, display_name, groups FROM candidates \
+             WHERE $2::text IS NULL OR display_name ILIKE '%' || $2 || '%' ESCAPE '\\' \
+             ORDER BY lower(display_name), id \
+             LIMIT $4 OFFSET $5"
+        ))
+        .bind(ws)
+        .bind(&pattern)
+        .bind(UNNAMED_USER)
+        .bind(SCAN_BATCH)
+        .bind(offset)
+        .fetch_all(&st.planning.db.pool)
+        .await?;
+        if batch.is_empty() {
+            break;
+        }
+        let last = (batch.len() as i64) < SCAN_BATCH;
+        let subjects: Vec<Subject> = batch
+            .iter()
+            .map(|r| Subject {
+                user_id: UserId(r.id),
+                group_ids: r.groups.iter().map(|g| GroupId(*g)).collect(),
+                impersonator: None,
+            })
+            .collect();
+        let read = st
+            .pdp
+            .probe_many(&subjects, DBT_READ, &resource)
+            .await
+            .map_err(StoreError::Core)?;
+        let plan = st
+            .pdp
+            .probe_many(&subjects, DBT_PLAN_READ, &resource)
+            .await
+            .map_err(StoreError::Core)?;
+        for ((row, read), plan) in batch.into_iter().zip(read).zip(plan) {
+            if read.allow && plan.allow {
+                found.push(row);
+                if found.len() == PEOPLE_LIMIT {
+                    break;
+                }
+            }
+        }
+        if last || found.len() == PEOPLE_LIMIT {
+            break;
+        }
+        offset += SCAN_BATCH;
+    }
 
     let mut counts: HashMap<String, usize> = HashMap::new();
-    for (_, name) in &rows {
-        *counts.entry(name.clone()).or_default() += 1;
+    for row in &found {
+        *counts.entry(row.display_name.clone()).or_default() += 1;
     }
-    Ok(rows
+    Ok(found
         .into_iter()
-        .map(|(id, display_name)| {
-            let hint = if counts.get(&display_name).copied().unwrap_or(0) > 1 {
-                Some(hint_of(id))
+        .map(|row| {
+            let hint = if counts.get(&row.display_name).copied().unwrap_or(0) > 1 {
+                Some(hint_of(row.id))
             } else {
                 None
             };
             DbtPlanningPerson {
-                id,
-                display_name,
+                id: row.id,
+                display_name: row.display_name,
                 hint,
             }
         })

@@ -433,6 +433,71 @@ async fn people_search_only_plan_readers_and_hints() {
 }
 
 #[tokio::test]
+async fn nul_in_a_people_search_is_refused_not_a_server_error() {
+    let fx = setup().await;
+    let caller = fx.member("dbt_plan_writer").await;
+    for q in ["\0", "Minh\0", "\0x"] {
+        let (status, body) = search_people(&fx, &caller, q).await;
+        assert_eq!(status, 400, "{q:?}: {body}");
+        assert_eq!(body["code"], "invalid_input", "{q:?}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn people_offered_follow_the_same_rule_as_people_accepted() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+
+    // A person with both the allow and a deny of the same role is refused as an assignee and
+    // must not be offered in the picker either.
+    let denied = person_row(
+        &fx,
+        "Denied Person",
+        "denied@egret.test",
+        Some("dbt_plan_reader"),
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO access_grants \
+           (principal_type, principal_id, role_id, scope_type, scope_id, effect) \
+         SELECT 'user', $1, r.id, 'workspace', $2, 'deny' FROM roles r \
+         WHERE r.scope = 'workspace' AND r.name = 'dbt_plan_reader'",
+    )
+    .bind(denied)
+    .bind(fx.ws.0)
+    .execute(&fx.db.pool)
+    .await
+    .expect("deny grant");
+    let (status, body) = create_with_assignee(&fx, &writer, denied).await;
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(body["code"], "plan_person_not_allowed", "{body}");
+    let (status, body) = search_people(&fx, &writer, "Denied Person").await;
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        ids_of(&body).is_empty(),
+        "a denied person must not be offered: {body}"
+    );
+
+    // A platform admin may read plans through the seeded platform role (not a workspace
+    // permission row): accepted as an assignee and must be offered too.
+    let privileged = person_row(&fx, "Other Way Person", "otherway@egret.test", None).await;
+    sqlx::query(
+        "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, scope_id) \
+         SELECT 'user', $1, id, 'platform', NULL FROM roles \
+         WHERE scope = 'platform' AND name = 'platform_admin'",
+    )
+    .bind(privileged)
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+    let (status, body) = create_with_assignee(&fx, &writer, privileged).await;
+    assert_eq!(status, 201, "{body}");
+    let (status, body) = search_people(&fx, &writer, "Other Way Person").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(ids_of(&body), vec![privileged.to_string()], "{body}");
+}
+
+#[tokio::test]
 async fn a_refused_assignee_changes_nothing() {
     let fx = setup().await;
     let writer = fx.member("dbt_plan_writer").await;

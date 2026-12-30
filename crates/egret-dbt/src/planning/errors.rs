@@ -12,6 +12,10 @@ pub enum PlanError {
     Invalid(String),
     /// 400 `plan_search_invalid`: `details.term` names the bad term.
     Search { term: String },
+    /// 400 `plan_search_invalid`: more than 20 different words and terms.
+    SearchTooMany { term: String },
+    /// 503 `plan_search_timeout`: the search took longer than 5 s.
+    SearchTimeout,
     /// 409 `plan_issue_stale`: `details.current` has title, description and version.
     Stale { current: serde_json::Value },
     /// 409 `plan_parent_cycle`: the new parent is the issue or one of its descendants.
@@ -51,7 +55,10 @@ pub enum PlanError {
 impl PlanError {
     pub fn status(&self) -> StatusCode {
         match self {
-            Self::Invalid(_) | Self::Search { .. } => StatusCode::BAD_REQUEST,
+            Self::Invalid(_) | Self::Search { .. } | Self::SearchTooMany { .. } => {
+                StatusCode::BAD_REQUEST
+            }
+            Self::SearchTimeout => StatusCode::SERVICE_UNAVAILABLE,
             Self::NotAuthor => StatusCode::FORBIDDEN,
             Self::Stale { .. }
             | Self::ParentCycle
@@ -75,7 +82,8 @@ impl PlanError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Invalid(_) => codes::INVALID_INPUT,
-            Self::Search { .. } => codes::PLAN_SEARCH_INVALID,
+            Self::Search { .. } | Self::SearchTooMany { .. } => codes::PLAN_SEARCH_INVALID,
+            Self::SearchTimeout => codes::PLAN_SEARCH_TIMEOUT,
             Self::Stale { .. } => codes::PLAN_ISSUE_STALE,
             Self::ParentCycle => codes::PLAN_PARENT_CYCLE,
             Self::DepthLimit => codes::PLAN_DEPTH_LIMIT,
@@ -100,6 +108,10 @@ impl PlanError {
         match self {
             Self::Invalid(msg) => msg.clone(),
             Self::Search { term } => format!("the search term '{term}' is not valid"),
+            Self::SearchTooMany { .. } => {
+                "a search can have at most 20 different words and terms".into()
+            }
+            Self::SearchTimeout => "the search took too long; narrow it and try again".into(),
             Self::Stale { .. } => {
                 "the issue changed since you edited it; reload it and try again".into()
             }
@@ -142,7 +154,9 @@ impl PlanError {
     /// Facts a client needs to act on `code` (`ErrorBody.details`); `None` when there are none.
     pub fn details(&self) -> Option<serde_json::Value> {
         match self {
-            Self::Search { term } => Some(serde_json::json!({ "term": term })),
+            Self::Search { term } | Self::SearchTooMany { term } => {
+                Some(serde_json::json!({ "term": term }))
+            }
             Self::Stale { current } => Some(serde_json::json!({ "current": current })),
             Self::TextTooLong { field, max } | Self::TooMany { field, max } => {
                 Some(serde_json::json!({ "field": field, "max": max }))

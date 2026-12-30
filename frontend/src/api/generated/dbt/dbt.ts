@@ -1548,10 +1548,15 @@ export type dbtGetBoardResponse500 = {
   status: 500
 }
 
+export type dbtGetBoardResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
 export type dbtGetBoardResponseSuccess = (dbtGetBoardResponse200) & {
   headers: Headers;
 };
-export type dbtGetBoardResponseError = (dbtGetBoardResponse400 | dbtGetBoardResponse401 | dbtGetBoardResponse403 | dbtGetBoardResponse500) & {
+export type dbtGetBoardResponseError = (dbtGetBoardResponse400 | dbtGetBoardResponse401 | dbtGetBoardResponse403 | dbtGetBoardResponse500 | dbtGetBoardResponse503) & {
   headers: Headers;
 };
 
@@ -1574,7 +1579,7 @@ export const getDbtGetBoardUrl = (workspace: string,
 }
 
 /**
- * The workspace's board: its name (the workspace's name until changed) and four columns in status order, each with its total and the 50 cards by last change. `is:` in `q` is ignored here.
+ * The workspace's board: its name (the workspace's name until changed) and four columns in status order, each with its total and the 50 cards by last change. `is:` in `q` is ignored here. At most 20 different search words and terms after removing duplicates; a search that runs over 5 s answers 503 `plan_search_timeout`.
  * @summary Get the board
  */
 export const dbtGetBoard = async (workspace: string,
@@ -2039,10 +2044,15 @@ export type dbtListIssuesResponse500 = {
   status: 500
 }
 
+export type dbtListIssuesResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
 export type dbtListIssuesResponseSuccess = (dbtListIssuesResponse200) & {
   headers: Headers;
 };
-export type dbtListIssuesResponseError = (dbtListIssuesResponse400 | dbtListIssuesResponse401 | dbtListIssuesResponse403 | dbtListIssuesResponse500) & {
+export type dbtListIssuesResponseError = (dbtListIssuesResponse400 | dbtListIssuesResponse401 | dbtListIssuesResponse403 | dbtListIssuesResponse500 | dbtListIssuesResponse503) & {
   headers: Headers;
 };
 
@@ -2065,7 +2075,7 @@ export const getDbtListIssuesUrl = (workspace: string,
 }
 
 /**
- * `q` is the search text of spec 9.3 (at most 500 characters): plain words match title or key (`EG-9`, any case); qualifiers `is:`, `label:`, `assignee:`, `author:`, `milestone:`, `type:`, `status:`, `reason:`, `parent:`, `no:` and `sort:` filter, and the last of a single-value qualifier counts. An empty `q` means every issue. `open` and `closed` ignore `is:`, `status:` and `reason:`. Pages of 25 by default (`limit` 1 to 100).
+ * `q` is the search text of spec 9.3 (at most 500 characters): plain words match title or key (`EG-9`, any case); qualifiers `is:`, `label:`, `assignee:`, `author:`, `milestone:`, `type:`, `status:`, `reason:`, `parent:`, `no:` and `sort:` filter, and the last of a single-value qualifier counts. At most 20 different words and terms after removing duplicates. An empty `q` means every issue. `open` and `closed` ignore `is:`, `status:` and `reason:`. Pages of 25 by default (`limit` 1 to 100). A search that runs over 5 s answers 503 `plan_search_timeout`.
  * @summary List issues by search text
  */
 export const dbtListIssues = async (workspace: string,

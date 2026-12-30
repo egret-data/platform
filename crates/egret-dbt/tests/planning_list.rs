@@ -195,6 +195,165 @@ fn every_example_parses() {
     }
 }
 
+#[test]
+fn duplicate_words_and_terms_are_dropped_and_at_most_twenty_count() {
+    let s = search::parse("Foo foo label:bug label:BUG no:label no:label").unwrap();
+    assert_eq!(s.words, vec!["Foo"], "{s:?}");
+    assert_eq!(s.labels, vec![vec!["bug"]], "{s:?}");
+    assert_eq!(s.no.len(), 1, "{s:?}");
+    assert!(search::parse(&"a ".repeat(250)).is_ok());
+    assert!(search::parse(&"label:a ".repeat(62)).is_ok());
+    let q20 = (1..=20)
+        .map(|i| format!("w{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(search::parse(&q20).is_ok());
+    let q21 = (1..=21)
+        .map(|i| format!("w{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let err = search::parse(&q21).expect_err("21 different terms must be refused");
+    assert_eq!(err.code(), "plan_search_invalid");
+    assert!(err.message().contains("20"), "{err:?}");
+}
+
+#[tokio::test]
+async fn nul_in_a_search_is_refused_not_a_server_error() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+    for q in [
+        "\0",
+        "label:\0",
+        "milestone:\0",
+        "assignee:x\0",
+        "author:x\0",
+        "foo:\0",
+    ] {
+        let (s, b) = list_q(&fx, &writer, q).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "list {q:?}: {b}");
+        assert_eq!(b["code"], "plan_search_invalid", "list {q:?}: {b}");
+        let (s, b) = board(&fx, &writer, Some(q)).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "board {q:?}: {b}");
+        assert_eq!(b["code"], "plan_search_invalid", "board {q:?}: {b}");
+    }
+}
+
+#[tokio::test]
+async fn too_many_terms_is_a_plain_search_error() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+    let q21 = (1..=21)
+        .map(|i| format!("w{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let (s, b) = list_q(&fx, &writer, &q21).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert_eq!(b["code"], "plan_search_invalid", "{b}");
+    assert!(b["error"].as_str().unwrap_or("").contains("20"), "{b}");
+    let (s, b) = board(&fx, &writer, Some(&q21)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert_eq!(b["code"], "plan_search_invalid", "{b}");
+    // Repeated words and terms are one term, not many.
+    let (s, b) = list_q(&fx, &writer, &"a ".repeat(250)).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, b) = board(&fx, &writer, Some(&"label:a ".repeat(62))).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+}
+
+#[tokio::test]
+async fn a_word_key_matches_the_number_or_the_title_and_two_keys_all_hold() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+    for title in [
+        "plain one",
+        "mentions EG-1 here",
+        "mentions EG-2 as well",
+        "links EG-1 and EG-2",
+    ] {
+        let (s, b) = create(&fx, &writer, json!({"title": title})).await;
+        assert_eq!(s, StatusCode::CREATED, "{b}");
+    }
+    let (s, b) = list_q(&fx, &writer, "EG-1").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(sorted_numbers(&b), vec![1, 2, 4], "{b}");
+    let (s, b) = list_q(&fx, &writer, "EG-2").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(sorted_numbers(&b), vec![2, 3, 4], "{b}");
+    let (s, b) = list_q(&fx, &writer, "EG-1 EG-2").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(sorted_numbers(&b), vec![2, 4], "{b}");
+    // `#9` never matches EG-9.
+    let (s, b) = list_q(&fx, &writer, "#1").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert!(numbers(&b).is_empty(), "{b}");
+}
+
+#[tokio::test]
+async fn cursor_micros_outside_years_1970_to_9999_are_invalid() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+    for i in 1..=3 {
+        let (s, b) = create(&fx, &writer, json!({"title": format!("Word {i}")})).await;
+        assert_eq!(s, StatusCode::CREATED, "{b}");
+    }
+    let (s, first) = list(&fx, &writer, &[("q", "Word"), ("limit", "1")]).await;
+    assert_eq!(s, StatusCode::OK, "{first}");
+    let cursor = first["next_cursor"].as_str().expect("a cursor").to_string();
+    let (fp, rest) = cursor.split_once('.').expect("fp.micros.id");
+    let (_, id) = rest.split_once('.').expect("micros.id");
+    for micros in [
+        "-1",
+        "-211900000000000000",
+        "-300000000000000000",
+        "-8000000000000000000",
+        "300000000000000000",
+        "1000000000000000000",
+    ] {
+        let bad = format!("{fp}.{micros}.{id}");
+        let (s, b) = list_page(&fx, &writer, "Word", &bad, "10").await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "micros {micros}: {b}");
+        assert_eq!(b["code"], "invalid_cursor", "micros {micros}: {b}");
+    }
+    let end = chrono::DateTime::parse_from_rfc3339("9999-12-31T23:59:59.999999Z")
+        .unwrap()
+        .timestamp_micros();
+    for micros in ["0".to_string(), end.to_string()] {
+        let good = format!("{fp}.{micros}.{id}");
+        let (s, b) = list_page(&fx, &writer, "Word", &good, "10").await;
+        assert_eq!(s, StatusCode::OK, "micros {micros}: {b}");
+    }
+}
+
+#[tokio::test]
+async fn a_search_that_runs_too_long_is_a_plain_retryable_error() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+    let (s, b) = create(&fx, &writer, json!({"title": "Word slow"})).await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    let mut lock = fx.db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE dbt.plan_issues IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(5600)).await;
+        let _ = lock.rollback().await;
+    });
+    let ((s_list, b_list), (s_board, b_board)) =
+        tokio::join!(list_q(&fx, &writer, "Word"), board(&fx, &writer, None));
+    release.await.unwrap();
+    for (what, status, body) in [("list", s_list, &b_list), ("board", s_board, &b_board)] {
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{what}: {body}");
+        assert_eq!(body["code"], "plan_search_timeout", "{what}: {body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|e| !e.is_empty() && e != "internal error"),
+            "{what}: {body}"
+        );
+    }
+}
+
 // ── List filters ────────────────────────────────────────────────────────────
 
 #[tokio::test]
@@ -1127,6 +1286,99 @@ async fn query_count_is_fixed() {
         n1 + 1,
         "the board adds its name query to the same fixed load: list {n1}, board {bn}"
     );
+}
+
+#[tokio::test]
+#[ignore = "hostile-search benchmark on 20,000 issues; run explicitly with --ignored"]
+async fn hostile_searches_on_twenty_thousand_issues() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+    sqlx::query(
+        "INSERT INTO dbt.plan_issues \
+           (workspace_id, number, title, status, created_by, created_at, updated_at) \
+         SELECT $1, g, 'Issue ' || g || ' ' || repeat('a', 180), 'todo', $2, \
+                now() - make_interval(secs => 20000 - g), \
+                now() - make_interval(secs => g) \
+         FROM generate_series(1, 20000) g",
+    )
+    .bind(fx.ws.0)
+    .bind(writer.id)
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+    let label = seed_label(&fx, "a").await;
+    sqlx::query(
+        "INSERT INTO dbt.plan_issue_labels (issue_id, label_id, workspace_id) \
+         SELECT id, $2, $1 FROM dbt.plan_issues \
+          WHERE workspace_id = $1 AND number % 2 = 0 ON CONFLICT DO NOTHING",
+    )
+    .bind(fx.ws.0)
+    .bind(label)
+    .execute(&fx.db.pool)
+    .await
+    .unwrap();
+
+    let twenty = format!(
+        "Issue a {}",
+        (1..=18)
+            .map(|i| format!("w{i}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let twenty_one = format!(
+        "Issue a {}",
+        (1..=19)
+            .map(|i| format!("w{i}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let cases = [
+        (
+            "duplicate words (250 x a)",
+            "a ".repeat(250),
+            StatusCode::OK,
+        ),
+        (
+            "duplicate label (62 x label:a)",
+            "label:a ".repeat(62),
+            StatusCode::OK,
+        ),
+        ("20 distinct terms (max allowed)", twenty, StatusCode::OK),
+        (
+            "21 distinct terms (refused)",
+            twenty_one,
+            StatusCode::BAD_REQUEST,
+        ),
+    ];
+    for (what, q, expect) in cases {
+        let mut list_ms = Vec::new();
+        let mut board_ms = Vec::new();
+        for _ in 0..3 {
+            let started = std::time::Instant::now();
+            let (s, b) = list_q(&fx, &writer, &q).await;
+            list_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(s, expect, "{what} list: {b}");
+            let started = std::time::Instant::now();
+            let (s, b) = board(&fx, &writer, Some(&q)).await;
+            board_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(s, expect, "{what} board: {b}");
+        }
+        list_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        board_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        eprintln!(
+            "{what}: list {:.1} ms (min {:.1}, max {:.1}), board {:.1} ms (min {:.1}, max {:.1})",
+            list_ms[1], list_ms[0], list_ms[2], board_ms[1], board_ms[0], board_ms[2]
+        );
+    }
+    let started = std::time::Instant::now();
+    let (s, b) = list_q(&fx, &writer, "").await;
+    let empty_list = started.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let started = std::time::Instant::now();
+    let (s, b) = board(&fx, &writer, None).await;
+    let empty_board = started.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    eprintln!("empty search baseline: list {empty_list:.1} ms, board {empty_board:.1} ms");
 }
 
 #[tokio::test]

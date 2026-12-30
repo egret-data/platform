@@ -346,6 +346,8 @@ pub mod codes {
     pub const INVALID_INPUT: &str = "invalid_input";
     /// 400: the search text is malformed (`details.term`).
     pub const PLAN_SEARCH_INVALID: &str = "plan_search_invalid";
+    /// 503: the search took longer than its 5 s limit; try again.
+    pub const PLAN_SEARCH_TIMEOUT: &str = "plan_search_timeout";
     /// 403: editing another person's comment, or deleting without the right.
     pub const PLAN_NOT_AUTHOR: &str = "plan_not_author";
     /// 409: `text_version` is old (`details.current` has title, description and version).

@@ -1414,6 +1414,50 @@ async fn comment_edit_delete_and_flags() {
 }
 
 #[tokio::test]
+async fn editing_a_comment_is_charged_like_creating_one() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+    create(&fx, &writer, json!({"title": "Comment edits"})).await;
+    let (status, created) = add_comment(&fx, &writer, 1, "Start").await;
+    assert_eq!(status, 201, "{created}");
+    let id = created["id"].as_str().unwrap().to_string();
+    for i in 1..=29 {
+        let (status, body) = edit_comment(&fx, &writer, &id, &format!("Edit {i}")).await;
+        assert_eq!(status, 200, "edit {i}: {body}");
+    }
+    // 1 create + 29 edits = 30; the 30th edit is the 31st charge in a minute.
+    let (status, body) = edit_comment(&fx, &writer, &id, "Edit 30").await;
+    assert_eq!(status, 429, "{body}");
+}
+
+#[tokio::test]
+async fn timeline_cursor_accepts_only_years_1970_to_9999() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+    create(&fx, &writer, json!({"title": "Cursor range"})).await;
+    let id = "00000000-0000-4000-8000-000000000001";
+    for micros in [
+        "-1",
+        "-211900000000000000",
+        "-300000000000000000",
+        "-8000000000000000000",
+        "300000000000000000",
+        "1000000000000000000",
+    ] {
+        let (status, body) = timeline(&fx, &writer, 1, &format!("?cursor={micros}.{id}")).await;
+        assert_eq!(status, 400, "micros {micros}: {body}");
+        assert_eq!(body["code"], "invalid_cursor", "micros {micros}: {body}");
+    }
+    let end = chrono::DateTime::parse_from_rfc3339("9999-12-31T23:59:59.999999Z")
+        .unwrap()
+        .timestamp_micros();
+    for micros in ["0".to_string(), end.to_string()] {
+        let (status, body) = timeline(&fx, &writer, 1, &format!("?cursor={micros}.{id}")).await;
+        assert_eq!(status, 200, "micros {micros}: {body}");
+    }
+}
+
+#[tokio::test]
 async fn timeline_pages_and_a_stable_cursor() {
     let fx = setup().await;
     let writer = fx.member("dbt_plan_writer").await;

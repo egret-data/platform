@@ -31,7 +31,7 @@ pub(crate) fn router() -> Router<DbtState> {
     get,
     path = "/api/ws/{workspace}/dbt/plan/issues",
     summary = "List issues by search text",
-    description = "`q` is the search text of spec 9.3 (at most 500 characters): plain words match title or key (`EG-9`, any case); qualifiers `is:`, `label:`, `assignee:`, `author:`, `milestone:`, `type:`, `status:`, `reason:`, `parent:`, `no:` and `sort:` filter, and the last of a single-value qualifier counts. An empty `q` means every issue. `open` and `closed` ignore `is:`, `status:` and `reason:`. Pages of 25 by default (`limit` 1 to 100).",
+    description = "`q` is the search text of spec 9.3 (at most 500 characters): plain words match title or key (`EG-9`, any case); qualifiers `is:`, `label:`, `assignee:`, `author:`, `milestone:`, `type:`, `status:`, `reason:`, `parent:`, `no:` and `sort:` filter, and the last of a single-value qualifier counts. At most 20 different words and terms after removing duplicates. An empty `q` means every issue. `open` and `closed` ignore `is:`, `status:` and `reason:`. Pages of 25 by default (`limit` 1 to 100). A search that runs over 5 s answers 503 `plan_search_timeout`.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -44,6 +44,7 @@ pub(crate) fn router() -> Router<DbtState> {
         (status = 400, description = "`invalid_input`, `invalid_cursor` or `plan_search_invalid` (`details.term`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:plan:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 503, description = "`plan_search_timeout`: the search took too long; try again", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -71,7 +72,7 @@ pub(crate) async fn list_issues(
     get,
     path = "/api/ws/{workspace}/dbt/plan/board",
     summary = "Get the board",
-    description = "The workspace's board: its name (the workspace's name until changed) and four columns in status order, each with its total and the 50 cards by last change. `is:` in `q` is ignored here.",
+    description = "The workspace's board: its name (the workspace's name until changed) and four columns in status order, each with its total and the 50 cards by last change. `is:` in `q` is ignored here. At most 20 different search words and terms after removing duplicates; a search that runs over 5 s answers 503 `plan_search_timeout`.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -82,6 +83,7 @@ pub(crate) async fn list_issues(
         (status = 400, description = "`invalid_input` or `plan_search_invalid` (`details.term`)", body = ErrorBody),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:plan:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 503, description = "`plan_search_timeout`: the search took too long; try again", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
