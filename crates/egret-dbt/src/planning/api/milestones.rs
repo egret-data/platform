@@ -163,7 +163,7 @@ pub(crate) async fn update_milestone(
     let req = body(raw_body)?;
     let ws = ctx.workspace_id.0;
     let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
-    let changed = milestones::update(
+    let (milestone, changed) = milestones::update(
         &mut tx,
         ws,
         id,
@@ -185,7 +185,6 @@ pub(crate) async fn update_milestone(
             serde_json::json!({"fields": changed}),
         );
     }
-    let milestone = milestones::get(&st.planning.db, ws, id).await?;
     Ok(Json(milestone))
 }
 

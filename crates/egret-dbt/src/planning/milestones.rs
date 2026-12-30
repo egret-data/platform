@@ -137,6 +137,21 @@ pub async fn get(db: &Db, ws: Uuid, id: Uuid) -> Result<DbtPlanningMilestone, St
     row.map(ListRow::into_dto).ok_or(StoreError::NotFound)
 }
 
+/// The same read on a transaction's connection, used for the answer of an edit.
+async fn get_in(
+    conn: &mut PgConnection,
+    ws: Uuid,
+    id: Uuid,
+) -> Result<DbtPlanningMilestone, StoreError> {
+    let sql = format!("{LIST_SELECT} WHERE m.workspace_id = $1 AND m.id = $2 GROUP BY m.id");
+    let row: Option<ListRow> = sqlx::query_as::<_, ListRow>(sqlx::AssertSqlSafe(sql))
+        .bind(ws)
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?;
+    row.map(ListRow::into_dto).ok_or(StoreError::NotFound)
+}
+
 /// Creates a milestone under the workspace lock: the 200 limit and the title (any case) are
 /// checked after waiting.
 pub async fn create(
@@ -201,7 +216,7 @@ pub async fn update(
     ws: Uuid,
     id: Uuid,
     patch: MilestonePatch,
-) -> Result<Vec<&'static str>, StoreError> {
+) -> Result<(DbtPlanningMilestone, Vec<&'static str>), StoreError> {
     let new_title = match &patch.title {
         Some(title) => Some(rules::clean_milestone_title(title)?),
         None => None,
@@ -274,7 +289,8 @@ pub async fn update(
         _ => cur_closed_at,
     };
     if changed.is_empty() {
-        return Ok(changed);
+        let row = get_in(&mut *tx, ws, id).await?;
+        return Ok((row, changed));
     }
     sqlx::query(
         "UPDATE dbt.plan_milestones \
@@ -290,7 +306,8 @@ pub async fn update(
     .execute(&mut *tx)
     .await
     .map_err(unique_to_exists)?;
-    Ok(changed)
+    let row = get_in(&mut *tx, ws, id).await?;
+    Ok((row, changed))
 }
 
 /// Deletes a milestone: its live issues keep their place, lose the milestone and get one
