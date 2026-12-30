@@ -21,8 +21,9 @@ use uuid::Uuid;
 use crate::ci_guard::{wap_build_schema_name, wap_schema_name, CiSchemaGuard, CiSchemaRequest};
 use crate::release_store::ReleaseRepo;
 use crate::wap_adopt::{
-    adopt, collision_message, create_view, ident, record_adoption, save_adoption_marker,
-    AdoptOwner, AdoptionMarker, AdoptionTable, Retry, WapError, WapSql, WapTarget,
+    adopt, collision_message, create_missing_view, create_view, ident, record_adoption,
+    save_adoption_marker, AdoptOwner, AdoptionMarker, AdoptionTable, Retry, WapError, WapSql,
+    WapTarget,
 };
 use crate::wap_gc::{collect, GcEnv};
 
@@ -365,6 +366,15 @@ fn rights_refused(e: &str) -> bool {
     e.contains("access denied") || e.contains("permission denied") || e.contains("not authorized")
 }
 
+/// The refusal when a release schema cannot be shown to be this environment's own.
+fn shared_schema_message(catalog: &str, base: &str, schema: &str) -> String {
+    format!(
+        "another environment publishes to the same schema {catalog}.{base} and the tables of \
+         {catalog}.{schema} cannot be shown to be this environment's: give each environment its \
+         own schema, then deploy again"
+    )
+}
+
 /// Puts the reader's sentence before the engine's own line, where the 300-character cut cannot
 /// drop it.
 fn with_tail(message: String, tail: &str) -> String {
@@ -698,6 +708,8 @@ impl<'a, 'b> Machine<'a, 'b> {
                 AND (d.id <> $3 OR $4::bool) \
                 AND d.requested_at <= \
                     (SELECT requested_at FROM dbt.deployments WHERE id = $3) \
+                AND (d.wap ?| array['schemas', 'abandoned'] OR d.failed_phase = 'writing' \
+                     OR d.id = $3) \
               ORDER BY r.number",
         )
         .bind(j.environment)
@@ -719,6 +731,9 @@ impl<'a, 'b> Machine<'a, 'b> {
                 .map_err(|e| format!("could not read the tables of {}.{schema}: {e}", j.catalog))?;
             if raw.is_empty() {
                 continue;
+            }
+            if self.claimed_by_another(&schema, number).await? {
+                return Err(shared_schema_message(&j.catalog, &j.schema, &schema));
             }
             candidates
                 .entry(schema)
@@ -764,6 +779,19 @@ impl<'a, 'b> Machine<'a, 'b> {
         } else {
             j.adopt_schema(&j.schema)
         };
+        // New tables move into `default_schema`: never into another environment's.
+        if base_tables
+            .iter()
+            .any(|b| !name_schemas.contains_key(&b.to_ascii_lowercase()))
+            && !candidates.contains_key(&default_schema)
+            && self.claimed_by_another(&default_schema, j.number).await?
+        {
+            return Err(shared_schema_message(
+                &j.catalog,
+                &j.schema,
+                &default_schema,
+            ));
+        }
         let mut entries: Vec<AdoptionTable> = Vec::new();
         for (schema, tables) in &candidates {
             for name in tables {
@@ -786,6 +814,39 @@ impl<'a, 'b> Machine<'a, 'b> {
         }
         entries.sort_by(|a, b| a.name.cmp(&b.name).then(a.schema.cmp(&b.schema)));
         Ok(AdoptionMarker { tables: entries })
+    }
+
+    /// Whether another environment publishing to the same catalog and schema, on the same engine
+    /// database, may have written the release schema `schema` of release number `number`.
+    async fn claimed_by_another(&self, schema: &str, number: i32) -> Result<bool, String> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM dbt.environments me \
+               JOIN dbt.projects mp ON mp.id = me.project_id \
+               JOIN dbt.projects p ON p.engine_database_id = mp.engine_database_id \
+               JOIN dbt.environments e ON e.project_id = p.id AND e.id <> me.id \
+                AND e.target_catalog = me.target_catalog \
+                AND e.target_schema = me.target_schema \
+              WHERE me.id = $1 AND ( \
+                EXISTS (SELECT 1 FROM dbt.release_schema_refs x \
+                   WHERE x.environment_id = e.id AND x.schema_name = $2 AND x.dropped_at IS NULL) \
+                OR e.wap->'adopting'->>'schema' = $2 \
+                OR e.wap->'adopting'->'tables' @> \
+                   jsonb_build_array(jsonb_build_object('schema', $2::text)) \
+                OR EXISTS (SELECT 1 FROM jsonb_each_text(COALESCE(e.wap->'views', '{}'::jsonb)) v \
+                   WHERE v.value = $2) \
+                OR EXISTS (SELECT 1 FROM dbt.deployments d \
+                     JOIN dbt.releases r ON r.id = d.release_id \
+                   WHERE d.environment_id = e.id AND (d.wap->'schemas' ? $2 \
+                     OR d.wap->'abandoned' ? $2 \
+                     OR (r.number = $3 AND (d.wap ?| array['schemas', 'abandoned'] \
+                          OR d.failed_phase = 'writing'))))))",
+        )
+        .bind(self.job.environment)
+        .bind(schema)
+        .bind(number)
+        .fetch_one(self.deps.pool)
+        .await
+        .map_err(|e| e.to_string())
     }
 
     /// Restores, best effort, the published views of the marker's tables that already moved into
@@ -844,7 +905,7 @@ impl<'a, 'b> Machine<'a, 'b> {
             if !found.iter().any(|h| h == &table.name) {
                 continue;
             }
-            if create_view(
+            if create_missing_view(
                 self.deps.sql,
                 &t,
                 catalog,
@@ -852,7 +913,7 @@ impl<'a, 'b> Machine<'a, 'b> {
                 &table.schema,
                 &table.name,
                 self.deps.retry,
-                Some(self),
+                self,
             )
             .await
             .is_err()
