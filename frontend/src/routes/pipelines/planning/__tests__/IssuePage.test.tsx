@@ -280,6 +280,27 @@ describe("Issue page head", () => {
     expect(patchCalls()).toHaveLength(1);
   });
 
+  it("Resume title draft keeps the version it started on: a colleague's newer title shows the conflict view", async () => {
+    const user = userEvent.setup();
+    const first = renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.clear(screen.getByLabelText("Title"));
+    await user.type(screen.getByLabelText("Title"), "My title");
+    first.unmount();
+
+    resetServer({ title: "Their title", text_version: 6 });
+    renderPage();
+    expect(await screen.findByText(/unsaved title draft/i)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Resume title draft" }));
+    const region = await screen.findByRole("region", { name: "Text conflict" });
+    expect(within(region).getByText("My title")).toBeInTheDocument();
+    expect(within(region).getByText("Their title")).toBeInTheDocument();
+    await user.click(within(region).getByRole("button", { name: "Keep mine" }));
+    await waitFor(() => expect(patchCalls()).toHaveLength(1));
+    expect(patchCalls()[0]!.body).toMatchObject({ title: "My title", text_version: 6 });
+  });
+
   it("does not save a title Enter that ends an IME composition", async () => {
     const user = userEvent.setup();
     renderPage();
@@ -311,6 +332,27 @@ describe("Issue page head", () => {
 });
 
 describe("Description box", () => {
+  it("Resume draft keeps the version it started on: a colleague's newer description shows the conflict view", async () => {
+    const user = userEvent.setup();
+    const first = renderPage();
+    await screen.findByText(/Refunds are booked/);
+    await user.click(screen.getByRole("button", { name: "Edit description" }));
+    await user.clear(screen.getByLabelText("Description"));
+    await user.type(screen.getByLabelText("Description"), "My draft");
+    first.unmount();
+
+    resetServer({ description: "Their newer text", text_version: 6 });
+    renderPage();
+    expect(await screen.findByText(/unsaved description draft/i)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Resume draft" }));
+    const region = await screen.findByRole("region", { name: "Text conflict" });
+    expect(within(region).getByText("My draft")).toBeInTheDocument();
+    expect(within(region).getByText("Their newer text")).toBeInTheDocument();
+    await user.click(within(region).getByRole("button", { name: "Use theirs" }));
+    expect(await screen.findByText("Their newer text")).toBeInTheDocument();
+    expect(patchCalls()).toHaveLength(0);
+  });
+
   it("a hostile description shows as plain text with one sentence and Edit still opens the editor", async () => {
     const user = userEvent.setup();
     const hostile = "- ".repeat(2000) + "a";

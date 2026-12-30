@@ -32,7 +32,7 @@ import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { CommentBox } from "./CommentBox";
-import { DescriptionBox, TextConflict, clearDraft, draftKey, readDraft, writeDraft } from "./DescriptionBox";
+import { DescriptionBox, TextConflict, clearDraft, draftKey, readDraft, writeDraft, type DraftRecord } from "./DescriptionBox";
 import { IssueSide } from "./IssueSide";
 import { IssueStateBadge, PullRequestIcon, StateIcon, SubIssueProgress } from "./IssueBadges";
 import { NewIssueDialog } from "./NewIssueDialog";
@@ -78,27 +78,42 @@ function IssueHeader({
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<StaleCurrent | null>(null);
   const [saving, setSaving] = useState(false);
-  const [storedDraft, setStoredDraft] = useState<string | null>(() => {
+  const [storedDraft, setStoredDraft] = useState<DraftRecord | null>(() => {
     const stored = readDraft(key);
-    return stored !== null && stored !== issue.title ? stored : null;
+    return stored !== null && stored.text !== issue.title ? stored : null;
   });
   const composing = useRef(false);
 
   useUnsavedChangesWarning(editing && draft.trim() !== issue.title);
 
-  const startTitle = (initial = issue.title) => {
+  const startTitle = (initial = issue.title, startVersion = issue.text_version) => {
     setEditing(true);
     setDraft(initial);
-    setBaseVersion(issue.text_version);
+    setBaseVersion(startVersion);
     setError(null);
     setConflict(null);
-    setStoredDraft(initial !== issue.title ? initial : null);
+    setStoredDraft(initial !== issue.title ? { text: initial, version: startVersion } : null);
+  };
+
+  const resumeTitle = () => {
+    if (!storedDraft) return;
+    const version = storedDraft.version ?? issue.text_version;
+    if (version !== issue.text_version) {
+      setEditing(true);
+      setDraft(storedDraft.text);
+      setBaseVersion(version);
+      setError(null);
+      setConflict({ title: issue.title, description: issue.description, version: issue.text_version });
+      setStoredDraft(storedDraft);
+      return;
+    }
+    startTitle(storedDraft.text, version);
   };
 
   const change = (value: string) => {
     setDraft(value);
-    writeDraft(key, value, issue.title);
-    setStoredDraft(value !== issue.title ? value : null);
+    writeDraft(key, value, issue.title, baseVersion);
+    setStoredDraft(value !== issue.title ? { text: value, version: baseVersion } : null);
   };
 
   const cancel = () => {
@@ -161,6 +176,10 @@ function IssueHeader({
     setBaseVersion(conflict.version);
     setConflict(null);
     setError(null);
+    if (draft.trim() !== issue.title) {
+      writeDraft(key, draft, issue.title, conflict.version);
+      setStoredDraft({ text: draft, version: conflict.version });
+    }
   };
 
   const prs = issue.pull_requests;
@@ -300,7 +319,7 @@ function IssueHeader({
           className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs"
         >
           <span>You have an unsaved title draft.</span>
-          <Button type="button" size="sm" variant="outline" onClick={() => startTitle(storedDraft)}>
+          <Button type="button" size="sm" variant="outline" onClick={resumeTitle}>
             Resume title draft
           </Button>
           <Button

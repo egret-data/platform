@@ -37,7 +37,7 @@ export function CommentBox({
 }) {
   const create = usePlanningCreateComment(ws);
   const key = draftKey(ws, issue.number, "comment");
-  const [text, setText] = useState(() => readDraft(key) ?? "");
+  const [text, setText] = useState(() => readDraft(key)?.text ?? "");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const composing = useRef(false);

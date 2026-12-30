@@ -16,22 +16,38 @@ import { personName, planErrorMessage, staleCurrent, type StaleCurrent } from ".
 
 const DRAFT_PREFIX = "egret-plan-draft";
 
+export interface DraftRecord {
+  text: string;
+  version: number | null;
+}
+
 export function draftKey(ws: string, n: number, field: "title" | "description" | "comment"): string {
   return `${DRAFT_PREFIX}:${ws}:${n}:${field}`;
 }
 
-export function readDraft(key: string): string | null {
+export function readDraft(key: string): DraftRecord | null {
   try {
-    return window.sessionStorage.getItem(key);
+    const raw = window.sessionStorage.getItem(key);
+    if (raw === null) return null;
+    try {
+      const parsed = JSON.parse(raw) as { text?: unknown; version?: unknown } | null;
+      if (parsed && typeof parsed === "object" && typeof parsed.text === "string") {
+        return { text: parsed.text, version: typeof parsed.version === "number" ? parsed.version : null };
+      }
+    } catch {
+      /* a plain-text draft from before versions were kept */
+    }
+    return { text: raw, version: null };
   } catch {
     return null;
   }
 }
 
-export function writeDraft(key: string, value: string, saved: string): void {
+export function writeDraft(key: string, value: string, saved: string, version: number | null = null): void {
   try {
     if (value === saved) window.sessionStorage.removeItem(key);
-    else window.sessionStorage.setItem(key, value);
+    else if (version === null) window.sessionStorage.setItem(key, value);
+    else window.sessionStorage.setItem(key, JSON.stringify({ text: value, version }));
   } catch {
     /* storage refused (private mode, quota): the draft still stays in memory */
   }
@@ -114,27 +130,42 @@ export function DescriptionBox({
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<StaleCurrent | null>(null);
   const [saving, setSaving] = useState(false);
-  const [storedDraft, setStoredDraft] = useState<string | null>(() => {
+  const [storedDraft, setStoredDraft] = useState<DraftRecord | null>(() => {
     const stored = readDraft(key);
-    return stored !== null && stored !== issue.description ? stored : null;
+    return stored !== null && stored.text !== issue.description ? stored : null;
   });
   const composing = useRef(false);
 
   useUnsavedChangesWarning(editing && draft !== issue.description);
 
-  const startEdit = (initial = issue.description) => {
+  const startEdit = (initial = issue.description, startVersion = issue.text_version) => {
     setEditing(true);
     setDraft(initial);
-    setBaseVersion(issue.text_version);
+    setBaseVersion(startVersion);
     setError(null);
     setConflict(null);
-    setStoredDraft(initial !== issue.description ? initial : null);
+    setStoredDraft(initial !== issue.description ? { text: initial, version: startVersion } : null);
+  };
+
+  const resumeDraft = () => {
+    if (!storedDraft) return;
+    const version = storedDraft.version ?? issue.text_version;
+    if (version !== issue.text_version) {
+      setEditing(true);
+      setDraft(storedDraft.text);
+      setBaseVersion(version);
+      setError(null);
+      setConflict({ title: issue.title, description: issue.description, version: issue.text_version });
+      setStoredDraft(storedDraft);
+      return;
+    }
+    startEdit(storedDraft.text, version);
   };
 
   const change = (value: string) => {
     setDraft(value);
-    writeDraft(key, value, issue.description);
-    setStoredDraft(value !== issue.description ? value : null);
+    writeDraft(key, value, issue.description, baseVersion);
+    setStoredDraft(value !== issue.description ? { text: value, version: baseVersion } : null);
   };
 
   const cancel = () => {
@@ -197,6 +228,10 @@ export function DescriptionBox({
     setBaseVersion(conflict.version);
     setConflict(null);
     setError(null);
+    if (draft !== issue.description) {
+      writeDraft(key, draft, issue.description, conflict.version);
+      setStoredDraft({ text: draft, version: conflict.version });
+    }
   };
 
   return (
@@ -281,7 +316,7 @@ export function DescriptionBox({
             className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs"
           >
             <span>You have an unsaved description draft.</span>
-            <Button type="button" size="sm" variant="outline" onClick={() => startEdit(storedDraft)}>
+            <Button type="button" size="sm" variant="outline" onClick={resumeDraft}>
               Resume draft
             </Button>
             <Button type="button" size="sm" variant="ghost" onClick={discardStored}>
