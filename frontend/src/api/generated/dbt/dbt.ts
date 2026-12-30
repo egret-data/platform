@@ -32,6 +32,7 @@ import type {
   DbtBackfillPage,
   DbtBackfillPlan,
   DbtBackfillPlanRequest,
+  DbtBranchList,
   DbtBuildUpstreamRequest,
   DbtCancelBackfillRequest,
   DbtCatalogLineage,
@@ -138,6 +139,7 @@ import type {
   DbtLintRequest,
   DbtLintResponse,
   DbtListBackfillsParams,
+  DbtListBranchesParams,
   DbtListCatalogParams,
   DbtListChangeRequestsParams,
   DbtListCiRunsParams,
@@ -156,6 +158,7 @@ import type {
   DbtListPipelinePartitionsParams,
   DbtListPipelinesParams,
   DbtListProjectDesignsParams,
+  DbtListPullRequestsParams,
   DbtListReleasesParams,
   DbtListRunsParams,
   DbtListWorkspaceRunsParams,
@@ -214,6 +217,7 @@ import type {
   DbtPromotionPolicy,
   DbtPublishAssetRequest,
   DbtPublishAssetResponse,
+  DbtPullRequestPage,
   DbtPutEnvAccessRequest,
   DbtPutGitHostRequest,
   DbtPutHostIdentityRequest,
@@ -395,7 +399,162 @@ export const useDbtGithubWebhook = <TError = ErrorBody,
       > => {
       return useMutation(getDbtGithubWebhookMutationOptions(options), queryClient);
     }
-    export type dbtListDesignsResponse200 = {
+    export type dbtListPullRequestsResponse200 = {
+  data: DbtPullRequestPage
+  status: 200
+}
+
+export type dbtListPullRequestsResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type dbtListPullRequestsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtListPullRequestsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtListPullRequestsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtListPullRequestsResponse503 = {
+  data: ErrorBody
+  status: 503
+}
+
+export type dbtListPullRequestsResponseSuccess = (dbtListPullRequestsResponse200) & {
+  headers: Headers;
+};
+export type dbtListPullRequestsResponseError = (dbtListPullRequestsResponse400 | dbtListPullRequestsResponse401 | dbtListPullRequestsResponse403 | dbtListPullRequestsResponse500 | dbtListPullRequestsResponse503) & {
+  headers: Headers;
+};
+
+export type dbtListPullRequestsResponse = (dbtListPullRequestsResponseSuccess | dbtListPullRequestsResponseError)
+
+export const getDbtListPullRequestsUrl = (workspace: string,
+    params?: DbtListPullRequestsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/dbt/change-requests?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/dbt/change-requests`
+}
+
+/**
+ * All dbt projects of the workspace, newest first. `q` takes `is:open`, `is:closed` (includes merged), `is:merged`, `is:draft`, `author:`, `review:required|approved|changes-requested`, `project:`, `head:` and words; `#50` finds that pull request. `open` and `closed` count the search without its `is:` terms. Needs `dbt:cr:read`; `issues` is `null` without `dbt:plan:read`.
+ * @summary List the pull requests of the workspace
+ */
+export const dbtListPullRequests = async (workspace: string,
+    params?: DbtListPullRequestsParams, options?: Parameters<typeof customInstance>[1]): Promise<dbtListPullRequestsResponse> => {
+
+  return customInstance<dbtListPullRequestsResponse>(getDbtListPullRequestsUrl(workspace,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtListPullRequestsQueryKey = (workspace: string,
+    params?: DbtListPullRequestsParams,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/change-requests`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getDbtListPullRequestsQueryOptions = <TData = Awaited<ReturnType<typeof dbtListPullRequests>>, TError = ErrorBody>(workspace: string,
+    params?: DbtListPullRequestsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListPullRequests>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtListPullRequestsQueryKey(workspace,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtListPullRequests>>> = ({ signal }) => dbtListPullRequests(workspace,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtListPullRequests>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtListPullRequestsQueryResult = NonNullable<Awaited<ReturnType<typeof dbtListPullRequests>>>
+export type DbtListPullRequestsQueryError = ErrorBody
+
+
+export function useDbtListPullRequests<TData = Awaited<ReturnType<typeof dbtListPullRequests>>, TError = ErrorBody>(
+ workspace: string,
+    params: undefined |  DbtListPullRequestsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListPullRequests>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtListPullRequests>>,
+          TError,
+          Awaited<ReturnType<typeof dbtListPullRequests>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtListPullRequests<TData = Awaited<ReturnType<typeof dbtListPullRequests>>, TError = ErrorBody>(
+ workspace: string,
+    params?: DbtListPullRequestsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListPullRequests>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtListPullRequests>>,
+          TError,
+          Awaited<ReturnType<typeof dbtListPullRequests>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtListPullRequests<TData = Awaited<ReturnType<typeof dbtListPullRequests>>, TError = ErrorBody>(
+ workspace: string,
+    params?: DbtListPullRequestsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListPullRequests>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List the pull requests of the workspace
+ */
+
+export function useDbtListPullRequests<TData = Awaited<ReturnType<typeof dbtListPullRequests>>, TError = ErrorBody>(
+ workspace: string,
+    params?: DbtListPullRequestsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListPullRequests>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtListPullRequestsQueryOptions(workspace,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtListDesignsResponse200 = {
   data: DbtDesignPage
   status: 200
 }
@@ -7207,7 +7366,180 @@ export const useDbtResumeBackfill = <TError = ErrorBody,
       > => {
       return useMutation(getDbtResumeBackfillMutationOptions(options), queryClient);
     }
-    export type dbtListCatalogResponse200 = {
+    export type dbtListBranchesResponse200 = {
+  data: DbtBranchList
+  status: 200
+}
+
+export type dbtListBranchesResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtListBranchesResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtListBranchesResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtListBranchesResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type dbtListBranchesResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
+export type dbtListBranchesResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
+export type dbtListBranchesResponse502 = {
+  data: ErrorBody
+  status: 502
+}
+
+export type dbtListBranchesResponseSuccess = (dbtListBranchesResponse200) & {
+  headers: Headers;
+};
+export type dbtListBranchesResponseError = (dbtListBranchesResponse401 | dbtListBranchesResponse403 | dbtListBranchesResponse404 | dbtListBranchesResponse409 | dbtListBranchesResponse422 | dbtListBranchesResponse429 | dbtListBranchesResponse502) & {
+  headers: Headers;
+};
+
+export type dbtListBranchesResponse = (dbtListBranchesResponseSuccess | dbtListBranchesResponseError)
+
+export const getDbtListBranchesUrl = (workspace: string,
+    id: string,
+    params?: DbtListBranchesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/branches?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/branches`
+}
+
+/**
+ * At most 100 branch names from the git host, the default branch first. `q` is a prefix, matched as written; without it at most 300 branches are read. Needs `dbt:cr:read` and `dbt:cr:create`. 60 requests a minute per person.
+ * @summary List branches of the repository
+ */
+export const dbtListBranches = async (workspace: string,
+    id: string,
+    params?: DbtListBranchesParams, options?: Parameters<typeof customInstance>[1]): Promise<dbtListBranchesResponse> => {
+
+  return customInstance<dbtListBranchesResponse>(getDbtListBranchesUrl(workspace,id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtListBranchesQueryKey = (workspace: string,
+    id: string,
+    params?: DbtListBranchesParams,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/branches`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getDbtListBranchesQueryOptions = <TData = Awaited<ReturnType<typeof dbtListBranches>>, TError = ErrorBody>(workspace: string,
+    id: string,
+    params?: DbtListBranchesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListBranches>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtListBranchesQueryKey(workspace,id,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtListBranches>>> = ({ signal }) => dbtListBranches(workspace,id,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtListBranches>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtListBranchesQueryResult = NonNullable<Awaited<ReturnType<typeof dbtListBranches>>>
+export type DbtListBranchesQueryError = ErrorBody
+
+
+export function useDbtListBranches<TData = Awaited<ReturnType<typeof dbtListBranches>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    params: undefined |  DbtListBranchesParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListBranches>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtListBranches>>,
+          TError,
+          Awaited<ReturnType<typeof dbtListBranches>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtListBranches<TData = Awaited<ReturnType<typeof dbtListBranches>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    params?: DbtListBranchesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListBranches>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtListBranches>>,
+          TError,
+          Awaited<ReturnType<typeof dbtListBranches>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtListBranches<TData = Awaited<ReturnType<typeof dbtListBranches>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    params?: DbtListBranchesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListBranches>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List branches of the repository
+ */
+
+export function useDbtListBranches<TData = Awaited<ReturnType<typeof dbtListBranches>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    params?: DbtListBranchesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListBranches>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtListBranchesQueryOptions(workspace,id,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtListCatalogResponse200 = {
   data: DbtCatalogPage
   status: 200
 }
