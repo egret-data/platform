@@ -136,6 +136,7 @@ export default function IssuesPage() {
   return (
     <ListPageShell
       title="Issues"
+      inlineAction
       action={
         canWrite ? (
           <Button type="button" size="sm" onClick={() => setNewOpen(true)}>

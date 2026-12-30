@@ -162,7 +162,7 @@ function FilterMenu({
           type="button"
           variant="ghost"
           size="sm"
-          className="gap-1 px-2 text-muted-foreground hover:text-foreground"
+          className="gap-1 px-1 text-muted-foreground hover:text-foreground"
         >
           <span>{name}</span>
           <ChevronDown aria-hidden="true" className="size-3.5" />

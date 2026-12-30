@@ -1,6 +1,5 @@
 import type { DbtPlanningIssue, DbtPlanningIssueType, DbtPlanningLabel, DbtPlanningLabelColor, DbtPlanningPerson, DbtPlanningPullState, DbtPlanningSubIssueCounts } from "@/api/generated/model";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { CircleCheck, CircleDot, CircleSlash, GitMerge, GitPullRequest } from "lucide-react";
 import { REASON_LABEL, TYPE_LABEL } from "./planUi";
@@ -38,16 +37,15 @@ const TYPE_TONE: Record<DbtPlanningIssueType, string> = {
 export function TypeBadge({ type, className }: { type: DbtPlanningIssueType | null | undefined; className?: string }) {
   if (!type) return null;
   return (
-    <Badge
-      variant="outline"
+    <span
       className={cn(
-        "rounded-full px-2 py-0 text-xs font-semibold leading-5 text-foreground",
+        "inline-block rounded-full border px-2 text-xs font-semibold leading-[18px] text-foreground",
         TYPE_TONE[type],
         className,
       )}
     >
       {TYPE_LABEL[type]}
-    </Badge>
+    </span>
   );
 }
 
