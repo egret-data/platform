@@ -159,6 +159,9 @@ fn the_shapes_that_follow_microsoft_keep_their_results() {
         ("=ROUND(IRR(K1:K4),6)", "0.060941"),
         ("=ROUND(RATE(48,-200,8000)*12,4)", "0.0924"),
         ("=ROUND(RATE(48,-200,8000,0,0,0.01)*12,4)", "0.0924"),
+        // An empty sixth argument is an omitted guess: Microsoft's RATE page says "If you omit
+        // guess, it is assumed to be 10 percent", and LibreOffice 26.8.3.1 gives 0.77%.
+        ("=ROUND(RATE(48,-200,8000,0,0,)*12,4)", "0.0924"),
         ("=ROUND(XIRR(M1:M5,N1:N5,0.1),4)", "0.3734"),
     ];
     let formulas: Vec<&str> = cases.iter().map(|(f, _)| *f).collect();
