@@ -88,31 +88,6 @@ pub fn manifest_macro_conflict(manifest: &[u8]) -> Option<String> {
     })
 }
 
-/// The relation names of the models, seeds and snapshots in a compiled `manifest.json`.
-fn manifest_relations(manifest: &[u8]) -> Result<std::collections::BTreeSet<String>, String> {
-    let v: Value = serde_json::from_slice(manifest).map_err(|_| "manifest.json is not JSON")?;
-    let nodes = v
-        .get("nodes")
-        .and_then(Value::as_object)
-        .ok_or("manifest.json has no nodes")?;
-    let mut names = std::collections::BTreeSet::new();
-    for node in nodes.values() {
-        let kind = node.get("resource_type").and_then(Value::as_str);
-        if !matches!(kind, Some("model" | "seed" | "snapshot")) {
-            continue;
-        }
-        let name = node
-            .get("alias")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .or_else(|| node.get("name").and_then(Value::as_str));
-        if let Some(name) = name {
-            names.insert(name.to_ascii_lowercase());
-        }
-    }
-    Ok(names)
-}
-
 impl DeployJob {
     /// The release's canonical schema, `<base>__r<number>`: where adoption moves the tables that
     /// lived in the published schema.
@@ -716,8 +691,8 @@ impl<'a, 'b> Machine<'a, 'b> {
                 )
             })?;
         let include_self = self.phase_at_start == "writing";
-        let earlier: Vec<(Uuid, i32)> = sqlx::query_as(
-            "SELECT DISTINCT r.id, r.number FROM dbt.deployments d \
+        let earlier: Vec<i32> = sqlx::query_scalar(
+            "SELECT DISTINCT r.number FROM dbt.deployments d \
                JOIN dbt.releases r ON r.id = d.release_id \
               WHERE d.environment_id = $1 AND d.project_id = $2 \
                 AND (d.id <> $3 OR $4::bool) \
@@ -732,8 +707,9 @@ impl<'a, 'b> Machine<'a, 'b> {
         .fetch_all(self.deps.pool)
         .await
         .map_err(|e| e.to_string())?;
-        let mut candidates: Vec<(String, std::collections::BTreeSet<String>)> = Vec::new();
-        for (release_id, number) in earlier {
+        let mut candidates: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+            std::collections::BTreeMap::new();
+        for number in earlier {
             let schema = crate::ci_guard::wap_schema_name(&j.schema, number);
             let raw = self
                 .deps
@@ -744,40 +720,10 @@ impl<'a, 'b> Machine<'a, 'b> {
             if raw.is_empty() {
                 continue;
             }
-            let manifest: Option<Vec<u8>> = sqlx::query_scalar(
-                "SELECT content FROM dbt.release_manifests WHERE project_id = $1 AND release_id = $2",
-            )
-            .bind(j.project)
-            .bind(release_id)
-            .fetch_optional(self.deps.pool)
-            .await
-            .map_err(|e| e.to_string())?;
-            let allowed = manifest
-                .as_deref()
-                .and_then(|m| manifest_relations(m).ok())
-                .ok_or_else(|| {
-                    format!(
-                        "cannot decide the tables moved into {}.{schema} ({}): the release's \
-                         manifest cannot be read",
-                        j.catalog,
-                        raw.join(", ")
-                    )
-                })?;
-            let moved: Vec<String> = raw
-                .iter()
-                .filter(|t| allowed.contains(*t))
-                .cloned()
-                .collect();
-            if moved.is_empty() {
-                continue;
-            }
-            let mut tables: std::collections::BTreeSet<String> = moved.into_iter().collect();
-            for b in &base_tables {
-                if allowed.contains(b) {
-                    tables.insert(b.clone());
-                }
-            }
-            candidates.push((schema, tables));
+            candidates
+                .entry(schema)
+                .or_default()
+                .extend(raw.into_iter().map(|t| t.to_ascii_lowercase()));
         }
         if candidates.len() > 1 {
             let said: Vec<String> = candidates
@@ -796,7 +742,8 @@ impl<'a, 'b> Machine<'a, 'b> {
                 said.join("; ")
             ));
         }
-        if let Some((schema, tables)) = candidates.pop() {
+        if let Some((schema, mut tables)) = candidates.into_iter().next() {
+            tables.extend(base_tables);
             return Ok(AdoptionMarker {
                 schema,
                 tables: tables.into_iter().collect(),
