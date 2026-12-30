@@ -103,6 +103,10 @@ function rowColumns(line: string): number {
   return Math.max(1, cells);
 }
 
+/** More emphasis marks than this, or a run of 100, is shown as plain text. */
+const MAX_EMPHASIS_MARKS = 8000;
+const EMPHASIS_RUN = /\*{100}|_{100}/;
+
 /** Columns of a GFM delimiter row such as `|---|---|`, or 0 when the line is not one. */
 function delimiterColumns(line: string): number {
   const trimmed = line.trim();
@@ -121,7 +125,9 @@ function delimiterColumns(line: string): number {
  * rows (the parser pads every row to that width), and falls back when unsure.
  */
 export function planMarkdownLimit(text: string): "depth" | "cells" | null {
-  const lines = text.split(/\r?\n/);
+  // Emphasis marks cost the parser quadratic time, before any tree exists to measure.
+  if (EMPHASIS_RUN.test(text) || (text.match(/[*_]/g)?.length ?? 0) > MAX_EMPHASIS_MARKS) return "depth";
+  const lines = text.split(/\r\n|\r|\n/);
   let cells = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
@@ -151,8 +157,9 @@ export function markdownTreeLimit(tree: unknown): MarkdownLimitKind | null {
     nodes += 1;
     if (nodes > MAX_MARKDOWN_NODES) return "nodes";
     if (depth > MAX_MARKDOWN_DEPTH) return "depth";
-    if (node.type === "tableCell") {
-      cells += 1;
+    if (node.type === "table") {
+      // mdast-to-hast pads every row to the delimiter row's width.
+      cells += ((node as { align?: unknown[] }).align?.length ?? node.children?.[0]?.children?.length ?? 0) * (node.children?.length ?? 0);
       if (cells > MAX_MARKDOWN_CELLS) return "cells";
     }
     const children = node.children;

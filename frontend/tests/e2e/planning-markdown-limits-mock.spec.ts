@@ -84,6 +84,18 @@ const CASES: Case[] = [
     text: "| a | b |\n|---|---|\n| 1 | 2 |\n\n" + "`x` ".repeat(11000),
     kind: "nodes",
   },
+  {
+    name: "QA: a padded table in a quote",
+    text: ["> " + "a|".repeat(500), "> " + "-|".repeat(500), ...Array.from({ length: 499 }, () => "> x")].join("\n"),
+    kind: "cells",
+  },
+  {
+    name: "QA: a padded table with CR line ends",
+    text: "a|".repeat(500) + "\r" + "-|".repeat(500) + "\r" + "x\r".repeat(499),
+    kind: "cells",
+  },
+  { name: "QA: long runs of asterisks", text: "*".repeat(29000) + "a" + "*".repeat(29000), kind: "depth" },
+  { name: "QA: mixed emphasis marks", text: "_a*".repeat(19000), kind: "depth" },
   { name: "ordinary: realistic 5 KB runbook", text: runbook(), kind: "ordinary" },
 ];
 
