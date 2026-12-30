@@ -7,12 +7,13 @@
 
 use std::collections::{HashMap, HashSet};
 
+use chrono::{DateTime, Utc};
 use egret_dbt_api::DbtPlanningCloseReason;
 use serde_json::{json, Value};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use crate::planning::branches::CONFIRMED;
+use crate::planning::branches::{NewBranch, CONFIRMED};
 use crate::planning::errors::{PlanError, StoreError};
 use crate::planning::store::{self, Actor};
 use crate::planning::text::closes_in_text;
@@ -124,6 +125,111 @@ async fn cr_event(
     .bind(project)
     .bind(ws)
     .execute(&mut *tx)
+    .await?;
+    Ok(())
+}
+
+/// The first open pull request from `head` stored since `since`, as (row id, number), locked
+/// like `apply_pr` locks it: project `FOR SHARE`, change request `FOR UPDATE`. A fork's pull
+/// request is never stored, so the branch is the repository's own.
+pub(crate) async fn stored_pull_request(
+    tx: &mut PgConnection,
+    ws: Uuid,
+    project: Uuid,
+    head: &str,
+    since: DateTime<Utc>,
+) -> Result<Option<(Uuid, i32)>, StoreError> {
+    sqlx::query("SELECT 1 FROM dbt.projects WHERE id = $1 AND workspace_id = $2 FOR SHARE")
+        .bind(project)
+        .bind(ws)
+        .execute(&mut *tx)
+        .await?;
+    let found = sqlx::query_as(
+        "SELECT cr.id, cr.number FROM dbt.change_requests cr \
+           JOIN dbt.projects p ON p.id = cr.project_id AND p.workspace_id = $1 \
+          WHERE cr.project_id = $2 AND cr.head_branch = $3 AND cr.status = 'open' \
+            AND cr.created_at >= $4 \
+          ORDER BY cr.number LIMIT 1 FOR UPDATE OF cr",
+    )
+    .bind(ws)
+    .bind(project)
+    .bind(head)
+    .bind(since)
+    .fetch_optional(&mut *tx)
+    .await?;
+    Ok(found)
+}
+
+/// Links the pull request `stored_pull_request` found, now that the branch is confirmed, and
+/// drops the branch's row: it has done its work, as at the first sight in `on_pull_request`.
+/// The caller holds the issue's lock. The limits of ten hold here too.
+pub(crate) async fn link_confirmed_branch(
+    tx: &mut PgConnection,
+    new: &NewBranch,
+    issue_number: i32,
+    cr: Uuid,
+    pr_number: i32,
+) -> Result<(), StoreError> {
+    let (ws, project, issue) = (new.ws, new.project, new.issue);
+    sqlx::query(
+        "DELETE FROM dbt.plan_branches \
+         WHERE workspace_id = $1 AND project_id = $2 AND name = $3 AND issue_id = $4",
+    )
+    .bind(ws)
+    .bind(project)
+    .bind(&new.name)
+    .bind(issue)
+    .execute(&mut *tx)
+    .await?;
+    let (issues_of_pr, prs_of_issue): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE change_request_id = $2), \
+                count(DISTINCT change_request_id) FILTER (WHERE issue_id = $3) \
+         FROM dbt.plan_links WHERE workspace_id = $1 \
+           AND (change_request_id = $2 OR issue_id = $3)",
+    )
+    .bind(ws)
+    .bind(cr)
+    .bind(issue)
+    .fetch_one(&mut *tx)
+    .await?;
+    if issues_of_pr >= i64::from(MAX_LINKS_PER_PULL_REQUEST)
+        || prs_of_issue >= i64::from(MAX_LINKS_PER_ISSUE)
+    {
+        return Ok(());
+    }
+    let added = sqlx::query(
+        "INSERT INTO dbt.plan_links \
+           (issue_id, change_request_id, project_id, workspace_id, source, created_by) \
+         VALUES ($1, $2, $3, $4, 'branch', NULL) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(issue)
+    .bind(cr)
+    .bind(project)
+    .bind(ws)
+    .execute(&mut *tx)
+    .await?;
+    if added.rows_affected() == 0 {
+        return Ok(()); // its description already names the issue
+    }
+    store::event(
+        &mut *tx,
+        ws,
+        issue,
+        None,
+        "pull_request_linked",
+        json!({ "project_id": project, "change_request": pr_number }),
+    )
+    .await?;
+    cr_event(
+        &mut *tx,
+        ws,
+        project,
+        cr,
+        None,
+        "issue_linked",
+        json!({ "issue": issue_number }),
+    )
     .await?;
     Ok(())
 }
