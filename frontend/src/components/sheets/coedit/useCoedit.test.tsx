@@ -212,6 +212,32 @@ describe("co-edit in useSheetOps", () => {
     second.dispose();
   });
 
+  it("a write that lands on one sheet leaves another sheet's hung text in the one-editor store", async () => {
+    sessionStorage.clear();
+    saveCoeditUnsent(ME, "wb1", "s1", { writes: [{ ops: [set(0, 1, "one")], baseRev: 7, writeId: "w-one" }] });
+    saveCoeditUnsent(ME, "wb1", "s2", { writes: [{ ops: [set(0, 2, "two")], baseRev: 7, writeId: "w-two" }] });
+    const release: (() => void)[] = [];
+    for (let i = 0; i < 2; i++) holds.push(new Promise<void>(resolve => release.push(resolve)));
+    const registry = new CoeditRegistry({ client: ME, bus: createCoeditBus(), ws: "w", workbookId: "wb1", user: ME });
+    registry.restore();
+    const sent = () => calls.filter(c => c.path.endsWith("/cells"));
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    const off = registry.turnOff();
+    const kept = () => loadUnsent(ME, "wb1")?.ops ?? [];
+    await waitFor(() => expect(kept()).toHaveLength(2));
+
+    const first = sent().findIndex(c => c.path.includes("/tabs/s1/"));
+    release[first]!();
+    await waitFor(() => expect(server.cellsOf("s1").map(c => c.i)).toContain("one"));
+    await sleep(30);
+    expect(kept()).toContainEqual({ ...set(0, 2, "two"), tab: "s2" });
+
+    release[1 - first]!();
+    await off;
+    expect(loadUnsent(ME, "wb1")).toBeNull();
+    registry.dispose();
+  });
+
   it("CoeditRegistry carries a closed sheet's trimmed-storage warning at workbook level", async () => {
     sessionStorage.clear();
     saveCoeditUnsent(ME, "wb1", "s2", { writes: [{ ops: [set(0, 0, "typed")], baseRev: server.rev, writeId: "w-s2" }] });
