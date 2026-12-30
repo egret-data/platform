@@ -1383,6 +1383,146 @@ async fn redo_of_a_merges_keeps_the_merge_another_person_made_after_the_undo() {
     assert_eq!(lay["merges"].as_array().map(Vec::len), Some(1), "{lay}");
 }
 
+fn chart_named(id: &str, name: &str, r: u32, c: u32) -> Value {
+    let mut chart = chart_json(id, r, c);
+    chart["name"] = json!(name);
+    chart
+}
+
+fn chart_in_doc(doc: &Value, id: &str) -> Option<Value> {
+    doc["tabs"]
+        .as_array()?
+        .iter()
+        .flat_map(|t| t["objects"].as_array().cloned().unwrap_or_default())
+        .find(|o| o["id"] == id)
+}
+
+/// QA R20-1: A inserts a chart, B retitles it, A moves it, A undoes the insert: B's title is
+/// still a reason to refuse, and the chart stays.
+#[tokio::test]
+async fn undo_of_an_inserted_chart_keeps_it_when_another_person_retitled_it_then_i_moved_it() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let mine = me
+        .ok(
+            1,
+            json!([{ "op": "object_insert", "object": chart_json("c1", 0, 0) }]),
+        )
+        .await;
+    let (s, v) = lan
+        .write(
+            mine["rev"].as_i64().unwrap(),
+            json!([{ "op": "object_update", "object": chart_named("c1", "Their title", 0, 0) }]),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let (s, v) = me
+        .write(
+            v["rev"].as_i64().unwrap(),
+            json!([{ "op": "object_move", "id": "c1", "anchor": { "r": 1, "c": 0 } }]),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+
+    let (s, v) = me
+        .try_undo(mine["rev"].as_i64().unwrap(), &mine["inverse"])
+        .await;
+    assert_eq!(s, 409, "{v}");
+    assert_eq!(v["code"], "op_rejected", "{v}");
+    assert_eq!(v["details"]["reason"], "changed", "{v}");
+    assert_eq!(v["details"]["by"]["id"], json!(b.f.editor), "{v}");
+    let doc = b.doc().await;
+    let chart = chart_in_doc(&doc, "c1").expect("the chart stayed");
+    assert_eq!(chart["name"], "Their title", "{chart}");
+    assert_eq!(chart["anchor"]["r"], 1, "{chart}");
+}
+
+/// QA R20-1: A adds a sheet, B adds a rule on it, A recolours that rule, A undoes the sheet:
+/// B's rule is still a reason to refuse, and both stay.
+#[tokio::test]
+async fn undo_of_a_new_sheet_keeps_it_when_another_person_added_a_rule_then_i_recoloured_it() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let mine = me
+        .ok(
+            1,
+            json!([{ "op": "tab_insert", "key": "s2", "name": "Two", "index": 1 }]),
+        )
+        .await;
+    let (s, v) = lan
+        .write_on(
+            "s2",
+            mine["rev"].as_i64().unwrap(),
+            json!([{ "op": "cond_insert", "rule": rule_json("cf_1", "#ff0000"), "at": 0 }]),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+    let (s, v) = me
+        .write_on(
+            "s2",
+            v["rev"].as_i64().unwrap(),
+            json!([{ "op": "cond_update", "rule": rule_json("cf_1", "#00ff00") }]),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+
+    let (s, v) = me
+        .try_undo(mine["rev"].as_i64().unwrap(), &mine["inverse"])
+        .await;
+    assert_eq!(s, 409, "{v}");
+    assert_eq!(v["code"], "op_rejected", "{v}");
+    assert_eq!(v["details"]["reason"], "changed", "{v}");
+    assert_eq!(v["details"]["by"]["id"], json!(b.f.editor), "{v}");
+    let doc = b.doc().await;
+    assert!(
+        doc["tabs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["key"] == "s2"),
+        "{doc}"
+    );
+    let lay = b.layout("s2").await;
+    assert_eq!(lay["cond_formats"][0]["style"]["fill"], "#00ff00", "{lay}");
+}
+
+/// QA R20-3: another person's chart moved onto my inserted rows: the line stays and is
+/// counted, the undo is not refused.
+#[tokio::test]
+async fn undo_of_inserted_rows_keeps_the_line_another_persons_moved_chart_sits_on() {
+    let b = Bench::new().await;
+    let me = b.writer();
+    let lan = b.writer_as(&b.f.editor_tok);
+    let first = lan
+        .ok(
+            1,
+            json!([{ "op": "object_insert", "object": chart_json("c1", 0, 0) }]),
+        )
+        .await;
+    let mine = me
+        .ok(
+            first["rev"].as_i64().unwrap(),
+            json!([lines("insert_rows", 1, 3)]),
+        )
+        .await;
+    let (s, v) = lan
+        .write(
+            mine["rev"].as_i64().unwrap(),
+            json!([{ "op": "object_move", "id": "c1", "anchor": { "r": 2, "c": 0 } }]),
+        )
+        .await;
+    assert_eq!(s, 200, "{v}");
+
+    let v = me.undo(&mine).await;
+    let drops = dropped(&v);
+    assert!(drops.iter().any(|(_, r)| r == "changed_by_other"), "{v}");
+    assert_eq!(v["dropped"][0]["by"]["id"], json!(b.f.editor), "{v}");
+    let doc = b.doc().await;
+    assert!(chart_in_doc(&doc, "c1").is_some(), "{doc}");
+}
+
 #[tokio::test]
 async fn undo_of_inserted_rows_spares_the_ones_another_person_styled_and_banded() {
     let b = Bench::new().await;

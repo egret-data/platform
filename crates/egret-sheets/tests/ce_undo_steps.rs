@@ -115,6 +115,13 @@ fn lan_touch_undone(touch: Vec<Step>, undone: Vec<Step>) -> Vec<Entry> {
         entry(3, lan(), undone, vec![2]),
     ]
 }
+/// Another person touches it, then the writer does: the writer's own step never clears theirs.
+fn lan_then_me(touch: Vec<Step>) -> Vec<Entry> {
+    vec![
+        entry(2, lan(), touch.clone(), Vec::new()),
+        entry(3, me(), touch, Vec::new()),
+    ]
+}
 
 fn run(
     base_steps: Vec<Step>,
@@ -628,6 +635,15 @@ fn every_whole_step_kind_is_refused_when_another_person_touched_it() {
             &sent,
             &format!("{} touched by A", case.name),
         );
+        // Touched by B, then by A: A's own step never clears B's touch.
+        assert_refused_by_lan(
+            run(
+                case.base.clone(),
+                sent.clone(),
+                lan_then_me(case.touch.clone()),
+            ),
+            &format!("{} touched by B then A", case.name),
+        );
         // Another person's touch that they took back does not count.
         assert_allowed(
             run(
@@ -968,6 +984,39 @@ fn inserted_lines_another_person_touched_stay_and_are_counted() {
             &sent,
             &format!("line {} touched by A", case.name),
         );
+        // Touched by B, then by A: for a whole thing of the line (merge, band, rule, size,
+        // object anchor, link) B's touch stays and the line is kept. A cell's text or style is
+        // last-writer-wins, so A's own later write there is A's.
+        let got = run(
+            base_steps.clone(),
+            sent.clone(),
+            lan_then_me(case.touch.clone()),
+        );
+        if matches!(case.name, "text" | "style") {
+            assert_allowed(
+                got,
+                &sent,
+                &format!("line {} touched by B then A", case.name),
+            );
+        } else {
+            match got {
+                Ok(done) => {
+                    assert!(
+                        done.ops.is_empty(),
+                        "line {} touched by B then A should keep the line: {done:?}",
+                        case.name
+                    );
+                    assert!(
+                        done.dropped
+                            .iter()
+                            .any(|d| d.by.as_ref().map(|p| p.id) == Some(LAN)),
+                        "line {} touched by B then A dropped: {done:?}",
+                        case.name
+                    );
+                }
+                other => panic!("line {} touched by B then A: {other:?}", case.name),
+            }
+        }
         // Their touch, taken back by them, does not count.
         assert_allowed(
             run(
@@ -978,6 +1027,41 @@ fn inserted_lines_another_person_touched_stay_and_are_counted() {
             &sent,
             &format!("line {} touched and undone by B", case.name),
         );
+    }
+}
+
+/// QA R20-2: an object that moved between sheets belongs to its destination sheet, where its
+/// anchor is.
+#[test]
+fn a_moved_object_anchor_belongs_to_its_destination_sheet() {
+    let sent = line_sent();
+    let base_steps = line_base();
+    let moved = vec![Step::Object {
+        tab: "s1".into(),
+        id: "c1".into(),
+        kind: ObjectKind::Chart,
+        action: ObjectAction::Moved,
+        from_tab: Some("c_other".into()),
+        from: Some(Anchor { r: 0, c: 0 }),
+        to: Some(Anchor { r: 1, c: 0 }),
+        index: None,
+        key: None,
+        size: None,
+    }];
+    match run(base_steps, sent, vec![lan_touch(moved)]) {
+        Ok(done) => {
+            assert!(
+                done.ops.is_empty(),
+                "the line the moved chart sits on stays: {done:?}"
+            );
+            assert!(
+                done.dropped
+                    .iter()
+                    .any(|d| d.by.as_ref().map(|p| p.id) == Some(LAN)),
+                "{done:?}"
+            );
+        }
+        other => panic!("a moved chart onto inserted rows: {other:?}"),
     }
 }
 
