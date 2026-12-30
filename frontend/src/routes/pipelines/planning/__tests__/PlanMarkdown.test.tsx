@@ -1,7 +1,12 @@
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
-import { MarkdownErrorBoundary, PlanMarkdown } from "../PlanMarkdown";
+import {
+  MarkdownErrorBoundary,
+  PlanMarkdown,
+  markdownTreeLimit,
+  planMarkdownLimit,
+} from "../PlanMarkdown";
 
 function renderMarkdown(text: string, ws = "acme") {
   return render(
@@ -153,5 +158,148 @@ describe("PlanMarkdown", () => {
     expect(container.querySelector("pre")).toBeNull();
     expect(container.querySelector("strong")?.textContent).toBe("bold");
     expect(container.querySelectorAll("a").length).toBe(2400);
+  });
+
+  describe("hostile Markdown stays plain text", () => {
+    const NOTE: Record<string, string> = {
+      depth: "nested too deeply",
+      cells: "too many table cells",
+      nodes: "too much content",
+    };
+    const quotes = (n: number) => `    \`\`\`\n\n${">".repeat(n)}a`;
+    const paddedTable = (cols: number, rows: number) =>
+      "a|".repeat(cols) + "\n" + "-|".repeat(cols) + "\n" + "x\n".repeat(rows);
+
+    const qa: [string, string][] = [
+      ["500 quotes after an indented fence", quotes(500)],
+      ["1000 quotes after an indented fence", quotes(1000)],
+      ["2000 quotes after an indented fence", quotes(2000)],
+      ["3000 quotes after an indented fence", quotes(3000)],
+      ["5000 quotes after an indented fence", quotes(5000)],
+      ["fence info with a backtick and a huge list line", "``` a`b\n" + "- ".repeat(15000)],
+      ["200 columns x 1000 padded rows", paddedTable(200, 1000)],
+      ["200 columns x 3000 padded rows", paddedTable(200, 3000)],
+      ["400 columns x 3000 padded rows", paddedTable(400, 3000)],
+      ["alternating list and quote markers", "- > ".repeat(15000)],
+    ];
+
+    for (const [name, text] of qa) {
+      it(`QA: ${name} falls back to plain text`, () => {
+        const { container } = renderMarkdown(text);
+        expect(container.querySelector("ul, ol, blockquote, table, a, li")).toBeNull();
+        const pre = container.querySelector("pre");
+        expect(pre).not.toBeNull();
+        expect(pre!.textContent).toBe(text);
+        const sentence = container.textContent!.replace(text, "").trim();
+        expect(sentence.endsWith("plain text.")).toBe(true);
+      });
+    }
+
+    const ours: [string, string, keyof typeof NOTE][] = [
+      [
+        "mixed: a code fence holding a padded table",
+        "```\n| a | b |\n|---|---|\n" + "|x|y|\n".repeat(600) + "```",
+        "cells",
+      ],
+      [
+        "mixed: alternating markers on two lines",
+        "- > ".repeat(20) + "\n\n" + "> - ".repeat(4000) + "x",
+        "depth",
+      ],
+      [
+        "mixed: a small table and tens of thousands of inline nodes",
+        "| a | b |\n|---|---|\n| 1 | 2 |\n\n" + "`x` ".repeat(11000),
+        "nodes",
+      ],
+    ];
+
+    for (const [name, text, kind] of ours) {
+      it(`ours: ${name} falls back to plain text`, () => {
+        const { container } = renderMarkdown(text);
+        expect(container.querySelector("ul, ol, blockquote, table, a, li")).toBeNull();
+        const pre = container.querySelector("pre");
+        expect(pre).not.toBeNull();
+        expect(pre!.textContent).toBe(text);
+        const sentence = container.textContent!.replace(text, "").trim();
+        expect(sentence.endsWith("plain text.")).toBe(true);
+        expect(sentence).toContain(NOTE[kind]);
+      });
+    }
+
+    it("the source check refuses every hostile text by itself", () => {
+      expect(planMarkdownLimit(quotes(2000))).toBe("depth");
+      expect(planMarkdownLimit("``` a`b\n" + "- ".repeat(15000))).toBe("depth");
+      expect(planMarkdownLimit(paddedTable(200, 3000))).toBe("cells");
+      expect(planMarkdownLimit("- > ".repeat(15000))).toBe("depth");
+      expect(planMarkdownLimit("| a | b |\n|---|---|\n| 1 | 2 |\n\n" + "`x` ".repeat(11000))).toBeNull();
+    });
+
+    it("a realistic 5 KB runbook with nested lists, code blocks and a 10 x 40 table renders as Markdown", () => {
+      const header = `| ${Array.from({ length: 40 }, (_, c) => `h${c}`).join(" | ")} |`;
+      const delimiter = `|${Array.from({ length: 40 }, () => "---").join("|")}|`;
+      const rows = Array.from(
+        { length: 10 },
+        (_, r) => `| ${Array.from({ length: 40 }, (_, c) => `r${r}c${c}`).join(" | ")} |`,
+      );
+      const text = [
+        "# Nightly refund import runbook",
+        "",
+        "Use this checklist when the bank feed fails on Monday morning. ".repeat(24).trim(),
+        "",
+        "- Level one: check the feed",
+        "  - Level two: confirm the file arrived",
+        "    - Level three: open the landing folder",
+        "      - Level four: compare the row count",
+        "        - Level five: record the count",
+        "",
+        "```sh",
+        "grep 'refund|charge' feed.csv | sort",
+        'echo "a > b"',
+        "| col | col |",
+        "| --- | --- |",
+        "| a | b |",
+        "```",
+        "",
+        header,
+        delimiter,
+        ...rows,
+        "",
+        "If the load still fails, tell the on-call engineer with the file name and the row count.",
+      ].join("\n");
+      expect(text.length).toBeGreaterThan(4000);
+      expect(text.length).toBeLessThan(9000);
+      expect(planMarkdownLimit(text)).toBeNull();
+      const { container } = renderMarkdown(text);
+      expect(container.textContent).not.toContain("shown as plain text.");
+      expect(container.querySelector("table")).not.toBeNull();
+      expect(container.querySelectorAll("ul").length).toBeGreaterThanOrEqual(1);
+      expect(container.querySelector("code")).not.toBeNull();
+    });
+  });
+
+  it("measures limits on the parsed tree, counting padded table cells", () => {
+    const cell = () => ({ type: "tableCell", children: [{ type: "text", value: "x" }] });
+    const tableWith = (rows: number, cols: number) => ({
+      type: "root",
+      children: [
+        {
+          type: "table",
+          children: Array.from({ length: rows }, () => ({ type: "tableRow", children: Array.from({ length: cols }, cell) })),
+        },
+      ],
+    });
+    expect(markdownTreeLimit(tableWith(2, 501))).toBe("cells");
+    expect(markdownTreeLimit(tableWith(11, 40))).toBeNull();
+
+    const nested = (depth: number) => {
+      let node: Record<string, unknown> = { type: "paragraph", children: [{ type: "text", value: "x" }] };
+      for (let i = 0; i < depth; i++) node = { type: "blockquote", children: [node] };
+      return { type: "root", children: [node] };
+    };
+    expect(markdownTreeLimit(nested(29))).toBeNull();
+    expect(markdownTreeLimit(nested(30))).toBe("depth");
+
+    const many = { type: "root", children: Array.from({ length: 20_000 }, () => ({ type: "text", value: "a" })) };
+    expect(markdownTreeLimit(many)).toBe("nodes");
   });
 });

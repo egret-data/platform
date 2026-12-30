@@ -9,8 +9,19 @@ import { issuePath } from "./planUi";
 
 const ISSUE_REF = /(?<![A-Za-z0-9])EG-([1-9]\d*)(?![0-9])/gi;
 
-export const MAX_MARKDOWN_DEPTH = 10;
+export const MAX_MARKDOWN_DEPTH = 30;
 export const MAX_MARKDOWN_CELLS = 1000;
+export const MAX_MARKDOWN_NODES = 20000;
+
+type MarkdownLimitKind = "depth" | "cells" | "nodes";
+
+class MarkdownLimitError extends Error {
+  readonly kind: MarkdownLimitKind;
+  constructor(kind: MarkdownLimitKind) {
+    super(`Markdown ${kind} limit reached`);
+    this.kind = kind;
+  }
+}
 
 type MdNode = {
   type?: string;
@@ -20,53 +31,147 @@ type MdNode = {
   data?: Record<string, unknown>;
 };
 
-/** The nesting a single source line opens: blockquotes, indentation and list markers in a row. */
+/**
+ * The nesting a single source line opens: quote, list and indentation markers stripped in one
+ * alternating loop, stopping once the limit is passed.
+ */
 function lineDepth(line: string): number {
-  let rest = line;
   let depth = 0;
-  const quote = /^ {0,3}>[ \t]?/;
-  while (quote.test(rest)) {
-    rest = rest.replace(quote, "");
-    depth += 1;
-    if (depth > MAX_MARKDOWN_DEPTH) return depth;
-  }
-  const indent = /^[ \t]*/.exec(rest)?.[0].length ?? 0;
-  depth += Math.floor(indent / 2);
-  rest = rest.replace(/^[ \t]*/, "");
-  const marker = /^(?:[-+*]|\d{1,9}[.)])[ \t]+/;
-  while (marker.test(rest)) {
-    rest = rest.replace(marker, "");
-    depth += 1;
-    if (depth > MAX_MARKDOWN_DEPTH) return depth;
+  let i = 0;
+  const n = line.length;
+  while (i < n) {
+    let ws = 0;
+    let j = i;
+    while (j < n && (line[j] === " " || line[j] === "\t")) {
+      ws += line[j] === "\t" ? 4 : 1;
+      j += 1;
+    }
+    if (ws > 0) {
+      depth += Math.floor(ws / 2);
+      if (depth > MAX_MARKDOWN_DEPTH) return depth;
+      i = j;
+    }
+    if (i >= n) break;
+    const ch = line[i]!;
+    if (ch === ">") {
+      i += 1;
+      if (i < n && (line[i] === " " || line[i] === "\t")) i += 1;
+      depth += 1;
+      if (depth > MAX_MARKDOWN_DEPTH) return depth;
+      continue;
+    }
+    let after = -1;
+    if ((ch === "-" || ch === "+" || ch === "*") && i + 1 < n && (line[i + 1] === " " || line[i + 1] === "\t")) {
+      after = i + 2;
+    } else if (ch >= "0" && ch <= "9") {
+      let k = i;
+      let digits = 0;
+      while (k < n && line[k]! >= "0" && line[k]! <= "9" && digits < 9) {
+        k += 1;
+        digits += 1;
+      }
+      if (
+        digits > 0 &&
+        k < n &&
+        (line[k] === "." || line[k] === ")") &&
+        k + 1 < n &&
+        (line[k + 1] === " " || line[k + 1] === "\t")
+      ) {
+        after = k + 2;
+      }
+    }
+    if (after !== -1) {
+      i = after;
+      depth += 1;
+      if (depth > MAX_MARKDOWN_DEPTH) return depth;
+      continue;
+    }
+    break;
   }
   return depth;
 }
 
+/** Columns a pipe-separated line shows before the parser trims or pads it; 0 when it has no pipe. */
+function rowColumns(line: string): number {
+  const trimmed = line.trim();
+  if (!trimmed.includes("|")) return 0;
+  let pipes = 0;
+  for (let i = 0; i < trimmed.length; i++) if (trimmed[i] === "|") pipes += 1;
+  let cells = pipes + 1;
+  if (trimmed.startsWith("|")) cells -= 1;
+  if (trimmed.endsWith("|")) cells -= 1;
+  return Math.max(1, cells);
+}
+
+/** Columns of a GFM delimiter row such as `|---|---|`, or 0 when the line is not one. */
+function delimiterColumns(line: string): number {
+  const trimmed = line.trim();
+  if (!trimmed.includes("|")) return 0;
+  const body = trimmed.startsWith("|") ? trimmed.slice(1) : trimmed;
+  const withoutTrail = body.endsWith("|") ? body.slice(0, -1) : body;
+  const parts = withoutTrail.split("|");
+  if (parts.length === 0 || !parts.every((part) => /^[ \t]*:?-+:?[ \t]*$/.test(part))) return 0;
+  return parts.length;
+}
+
 /**
- * Whether a text goes past what the screen renders as Markdown: nesting depth and table cells.
- * Scanned over the source before the parser sees it, so a hostile text never reaches the renderer.
+ * Whether a text goes past what the screen renders as Markdown: nesting depth or table cells.
+ * Runs over the source before the parser sees it: never skips a line because it believes a fence
+ * is open, counts a table's cells as its delimiter row's columns times its following non-blank
+ * rows (the parser pads every row to that width), and falls back when unsure.
  */
 export function planMarkdownLimit(text: string): "depth" | "cells" | null {
+  const lines = text.split(/\r?\n/);
   let cells = 0;
-  let fence: string | null = null;
-  for (const line of text.split(/\r?\n/)) {
-    const trimmed = line.trimStart();
-    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
-    if (fenceMatch) {
-      if (fence === null) fence = fenceMatch[1][0];
-      else if (fence === fenceMatch[1][0]) fence = null;
-      continue;
-    }
-    if (fence !== null) continue;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
     if (lineDepth(line) > MAX_MARKDOWN_DEPTH) return "depth";
-    if (trimmed.includes("|")) {
-      const parts = trimmed.split("|").length - 1;
-      const columns = trimmed.startsWith("|") && trimmed.endsWith("|") ? Math.max(0, parts - 1) : parts + 1;
-      cells += Math.max(1, columns);
+    const columns = delimiterColumns(line);
+    if (columns === 0) continue;
+    const header = i > 0 && lines[i - 1]!.trim() !== "" ? Math.max(columns, rowColumns(lines[i - 1]!)) : columns;
+    cells += header;
+    if (cells > MAX_MARKDOWN_CELLS) return "cells";
+    let j = i + 1;
+    while (j < lines.length && lines[j]!.trim() !== "") {
+      cells += Math.max(columns, rowColumns(lines[j]!));
       if (cells > MAX_MARKDOWN_CELLS) return "cells";
+      j += 1;
     }
   }
   return null;
+}
+
+/** The parsed tree's own limits: depth, table cells (including the parser's padded cells), node count. */
+export function markdownTreeLimit(tree: unknown): MarkdownLimitKind | null {
+  let nodes = 0;
+  let cells = 0;
+  const stack: { node: MdNode; depth: number }[] = [{ node: tree as MdNode, depth: -1 }];
+  while (stack.length > 0) {
+    const { node, depth } = stack.pop()!;
+    nodes += 1;
+    if (nodes > MAX_MARKDOWN_NODES) return "nodes";
+    if (depth > MAX_MARKDOWN_DEPTH) return "depth";
+    if (node.type === "tableCell") {
+      cells += 1;
+      if (cells > MAX_MARKDOWN_CELLS) return "cells";
+    }
+    const children = node.children;
+    if (Array.isArray(children)) {
+      for (let i = children.length - 1; i >= 0; i--) {
+        const child = children[i];
+        if (child !== undefined) stack.push({ node: child, depth: depth + 1 });
+      }
+    }
+  }
+  return null;
+}
+
+/** Runs on the parsed mdast before mdast-to-hast, so a padded table or a deep tree never reaches the renderer. */
+function remarkMarkdownLimits() {
+  return (tree: unknown) => {
+    const limit = markdownTreeLimit(tree);
+    if (limit !== null) throw new MarkdownLimitError(limit);
+  };
 }
 
 /** One remark pass over text nodes: `EG-9` becomes an internal issue link, code and links are left alone. */
@@ -121,21 +226,32 @@ function PlainText({ text, note }: { text: string; note: string }) {
   );
 }
 
-export class MarkdownErrorBoundary extends Component<{ text: string; children: ReactNode }, { failed: boolean }> {
-  state = { failed: false };
+function limitNote(kind: MarkdownLimitKind | null): string {
+  switch (kind) {
+    case "depth":
+      return "This text is nested too deeply to show as formatted Markdown, so it is shown as plain text.";
+    case "cells":
+      return "This text has too many table cells to show as formatted Markdown, so it is shown as plain text.";
+    case "nodes":
+      return "This text has too much content to show as formatted Markdown, so it is shown as plain text.";
+    default:
+      return "This text could not be shown as formatted Markdown, so it is shown as plain text.";
+  }
+}
 
-  static getDerivedStateFromError(): { failed: boolean } {
-    return { failed: true };
+export class MarkdownErrorBoundary extends Component<
+  { text: string; children: ReactNode },
+  { failed: boolean; kind: MarkdownLimitKind | null }
+> {
+  state = { failed: false, kind: null as MarkdownLimitKind | null };
+
+  static getDerivedStateFromError(error: unknown): { failed: boolean; kind: MarkdownLimitKind | null } {
+    return { failed: true, kind: error instanceof MarkdownLimitError ? error.kind : null };
   }
 
   render() {
     if (this.state.failed) {
-      return (
-        <PlainText
-          text={this.props.text}
-          note="This text could not be shown as formatted Markdown, so it is shown as plain text."
-        />
-      );
+      return <PlainText text={this.props.text} note={limitNote(this.state.kind)} />;
     }
     return this.props.children;
   }
@@ -206,7 +322,7 @@ function MarkdownBody({ text, ws }: { text: string; ws: string }) {
 
   return (
     <ReactMarkdown
-      remarkPlugins={[remarkGfm, remarkIssueLinks(ws)]}
+      remarkPlugins={[remarkGfm, remarkMarkdownLimits, remarkIssueLinks(ws)]}
       urlTransform={internalUrl}
       components={components}
     >
@@ -235,16 +351,8 @@ export function PlanMarkdown({
   const limit = planMarkdownLimit(text);
   return (
     <div className={cn(ROOT_CLASS, className)}>
-      {limit === "depth" ? (
-        <PlainText
-          text={text}
-          note="This text is nested too deeply to show as formatted Markdown, so it is shown as plain text."
-        />
-      ) : limit === "cells" ? (
-        <PlainText
-          text={text}
-          note="This text has too many table cells to show as formatted Markdown, so it is shown as plain text."
-        />
+      {limit !== null ? (
+        <PlainText text={text} note={limitNote(limit)} />
       ) : (
         <MarkdownErrorBoundary key={text} text={text}>
           <MarkdownBody text={text} ws={ws} />

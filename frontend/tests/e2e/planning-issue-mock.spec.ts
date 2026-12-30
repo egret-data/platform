@@ -333,6 +333,42 @@ test.describe("Issue page on the canned planning API", () => {
     expect(clean.consoleErrors).toEqual([]);
   });
 
+  test("a hostile description and comment stay plain text and Edit and Delete work", async ({ page }) => {
+    const hostileDepth = "    ```\n\n" + ">".repeat(2000) + "a";
+    const hostileCells = "a|".repeat(200) + "\n" + "-|".repeat(200) + "\n" + "x\n".repeat(300);
+    const server = stateful(baseDetail({ description: hostileDepth }));
+    server.setTimeline([
+      timelineEntry({
+        id: "hostile",
+        kind: "comment",
+        actor: PERSON.lan,
+        body_md: hostileCells,
+        can_edit: true,
+        can_delete: true,
+      }),
+    ]);
+    const clean = await open(page, { mock: server.mock });
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Book refunds on the day of the order");
+    const desc = page.locator('[data-name="Description"]');
+    await expect(desc).toContainText("shown as plain text.");
+    await expect(desc.locator("blockquote")).toHaveCount(0);
+    await desc.getByRole("button", { name: "Edit description" }).click();
+    await expect(page.getByRole("textbox", { name: "Description" })).toHaveValue(hostileDepth);
+    await desc.getByRole("button", { name: "Cancel" }).click();
+
+    const own = page.locator('[data-name="comment hostile"]');
+    await expect(own).toContainText("shown as plain text.");
+    await expect(own.locator("table")).toHaveCount(0);
+    await own.getByRole("button", { name: "Edit comment" }).click();
+    await expect(own.getByRole("textbox", { name: "Edit comment" })).toHaveValue(hostileCells);
+    await own.getByRole("button", { name: "Cancel" }).click();
+    await own.getByRole("button", { name: "Delete comment" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
+    await expect(page.locator('[data-name="comment deleted"]')).toHaveCount(1);
+    expect(clean.pageErrors).toEqual([]);
+    expect(clean.consoleErrors).toEqual([]);
+  });
+
   test("title edit and a description 409 keep both texts; Keep mine sends the current version", async ({ page }) => {
     const server = stateful(baseDetail({ text_version: 5 }));
     let conflict = true;
