@@ -319,6 +319,16 @@ class H(BaseHTTPRequestHandler):
             if sub == "/merge" and method == "PUT":
                 c, o = merge_pr(slug, n, b)
                 return c, o, None
+        if rest == "/branches" and method == "GET":
+            per, page = int(q.get("per_page", ["30"])[0]), int(q.get("page", ["1"])[0])
+            names = git(slug, "for-each-ref", "--format=%(refname:strip=2)", "refs/heads/").stdout.split()
+            return 200, [{"name": name} for name in names[(page - 1) * per: page * per]], None
+        m = re.match(r"^/git/matching-refs/heads/(.*)$", rest)
+        if m and method == "GET":
+            prefix = "refs/heads/" + unquote(m.group(1))
+            refs = git(slug, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/").stdout.splitlines()
+            return 200, [{"ref": ref, "object": {"type": "commit", "sha": sha}}
+                         for ref, sha in (line.split(" ", 1) for line in refs) if ref.startswith(prefix)], None
         m = re.match(r"^/git/ref/heads/(.+)$", rest)
         if m and method == "GET":
             branch = unquote(m.group(1))

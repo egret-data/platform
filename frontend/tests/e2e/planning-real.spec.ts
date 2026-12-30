@@ -654,6 +654,27 @@ test.describe("Plan screens on the real backend", () => {
       expect(linkedByBranch.pull_requests?.map((p) => p.number)).toEqual([branchPr]);
       expect(linkedByBranch.branches).toEqual([]);
 
+      // ── 10c. New pull request from the list: the branch is searched on the host ───────────
+      const listBranch = `e2e-list-${RUN}`;
+      const listTitle = `E2E from the list ${RUN}`;
+      pushBranch(repo, listBranch);
+      await page.goto(`/pipelines/${WS}/changes`);
+      await page.getByRole("button", { name: "New pull request" }).click();
+      const listDialog = page.getByRole("dialog");
+      await listDialog.getByLabel("Branch to merge").fill("e2e-list-");
+      await listDialog.getByRole("button", { name: listBranch, exact: true }).click();
+      await listDialog.getByLabel("Title").fill(listTitle);
+      await listDialog.getByRole("button", { name: "Create pull request" }).click();
+      await page.waitForURL(new RegExp(`/changes/${PID}/\\d+$`));
+      const listNumber = Number(page.url().split("/").pop());
+      await page.goto(`/pipelines/${WS}/changes`);
+      const listRow = page.getByTestId(`cr-row-${listNumber}`);
+      await expect(listRow).toContainText(listTitle);
+      await expect(listRow).toContainText(`#${listNumber}`);
+      await page.getByRole("textbox", { name: "Search" }).fill(`is:open ${RUN} list`);
+      await page.getByRole("textbox", { name: "Search" }).press("Enter");
+      await expect(listRow).toBeVisible();
+
       // ── 11. Reader sees no controls; a writer without dbt:cr:read sees only the count ─────
       const readerPage = await signInAs(browser, base, READER, USER_PASSWORD);
       await readerPage.goto(`/pipelines/${WS}/issues/EG-${hookIssue}`);
