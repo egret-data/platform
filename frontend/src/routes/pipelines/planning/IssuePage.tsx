@@ -1,7 +1,8 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { MoreHorizontal } from "lucide-react";
+import { useMe } from "@/api/hooks";
 import { ApiError } from "@/api/client";
 import { planningKeys, usePlanningDeleteIssue, usePlanningIssue, useUpdatePlanningIssue } from "@/api/planning";
 import type { DbtPlanningIssueDetail, DbtPlanningUpdateIssue } from "@/api/generated/model";
@@ -32,7 +33,8 @@ import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { CommentBox } from "./CommentBox";
-import { DescriptionBox, TextConflict, clearDraft, draftKey, readDraft, writeDraft } from "./DescriptionBox";
+import { DescriptionBox, TextConflict } from "./DescriptionBox";
+import { clearPlanDraft, planDraftKey, readPlanDraft, writePlanDraft, type PlanDraft } from "./planDrafts";
 import { IssueSide } from "./IssueSide";
 import { IssueStateBadge, PullRequestIcon, StateIcon, SubIssueProgress } from "./IssueBadges";
 import { NewIssueDialog } from "./NewIssueDialog";
@@ -71,43 +73,71 @@ function IssueHeader({
   onDelete: () => void;
 }) {
   const qc = useQueryClient();
-  const key = draftKey(ws, issue.number, "title");
+  const me = useMe();
+  const key = me.data?.user_id ? planDraftKey(me.data.user_id, ws, issue.number, "title") : null;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(issue.title);
   const [baseVersion, setBaseVersion] = useState(issue.text_version);
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<StaleCurrent | null>(null);
   const [saving, setSaving] = useState(false);
-  const [storedDraft, setStoredDraft] = useState<string | null>(() => {
-    const stored = readDraft(key);
-    return stored !== null && stored !== issue.title ? stored : null;
-  });
+  const [storedDraft, setStoredDraft] = useState<PlanDraft | null>(null);
   const composing = useRef(false);
+  const draftRef = useRef(issue.title);
+
+  useEffect(() => {
+    if (!key) {
+      setStoredDraft(null);
+      return;
+    }
+    const stored = readPlanDraft(key);
+    setStoredDraft(stored !== null && stored.text !== issue.title ? stored : null);
+  }, [key, issue.title]);
 
   useUnsavedChangesWarning(editing && draft.trim() !== issue.title);
 
-  const startTitle = (initial = issue.title) => {
+  const applyTitle = (value: string) => {
+    draftRef.current = value;
+    setDraft(value);
+  };
+
+  const startTitle = (initial = issue.title, startVersion = issue.text_version) => {
     setEditing(true);
-    setDraft(initial);
-    setBaseVersion(issue.text_version);
+    applyTitle(initial);
+    setBaseVersion(startVersion);
     setError(null);
     setConflict(null);
-    setStoredDraft(initial !== issue.title ? initial : null);
+    setStoredDraft(initial !== issue.title ? { text: initial, version: startVersion } : null);
+  };
+
+  const resumeTitle = () => {
+    if (!storedDraft) return;
+    const version = storedDraft.version ?? issue.text_version;
+    if (version !== issue.text_version) {
+      setEditing(true);
+      applyTitle(storedDraft.text);
+      setBaseVersion(version);
+      setError(null);
+      setConflict({ title: issue.title, description: issue.description, version: issue.text_version });
+      setStoredDraft(storedDraft);
+      return;
+    }
+    startTitle(storedDraft.text, version);
   };
 
   const change = (value: string) => {
-    setDraft(value);
-    writeDraft(key, value, issue.title);
-    setStoredDraft(value !== issue.title ? value : null);
+    applyTitle(value);
+    if (key) writePlanDraft(key, value, issue.title, baseVersion);
+    setStoredDraft(value !== issue.title ? { text: value, version: baseVersion } : null);
   };
 
   const cancel = () => {
-    clearDraft(key);
+    if (key) clearPlanDraft(key);
     setStoredDraft(null);
     setEditing(false);
     setConflict(null);
     setError(null);
-    setDraft(issue.title);
+    applyTitle(issue.title);
   };
 
   const save = async (text = draft, version = baseVersion) => {
@@ -120,11 +150,19 @@ function IssueHeader({
     setSaving(true);
     setError(null);
     try {
-      await patch({ title: clean, text_version: version });
-      clearDraft(key);
-      setStoredDraft(null);
-      setEditing(false);
-      setConflict(null);
+      const saved = (await patch({ title: clean, text_version: version })) as DbtPlanningIssueDetail | undefined;
+      const nextVersion = saved?.text_version ?? version + 1;
+      if (draftRef.current === text) {
+        if (key) clearPlanDraft(key);
+        setStoredDraft(null);
+        setEditing(false);
+        setConflict(null);
+      } else {
+        setBaseVersion(nextVersion);
+        if (key) writePlanDraft(key, draftRef.current, saved?.title ?? clean, nextVersion);
+        setStoredDraft({ text: draftRef.current, version: nextVersion });
+        setConflict(null);
+      }
     } catch (e) {
       const current = staleCurrent(e);
       if (current) {
@@ -148,12 +186,12 @@ function IssueHeader({
         text_version: conflict.version,
       },
     });
-    clearDraft(key);
+    if (key) clearPlanDraft(key);
     setStoredDraft(null);
     setEditing(false);
     setConflict(null);
     setError(null);
-    setDraft(conflict.title);
+    applyTitle(conflict.title);
   };
 
   const editConflict = () => {
@@ -161,6 +199,10 @@ function IssueHeader({
     setBaseVersion(conflict.version);
     setConflict(null);
     setError(null);
+    if (draft.trim() !== issue.title && key) {
+      writePlanDraft(key, draft, issue.title, conflict.version);
+      setStoredDraft({ text: draft, version: conflict.version });
+    }
   };
 
   const prs = issue.pull_requests;
@@ -300,7 +342,7 @@ function IssueHeader({
           className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs"
         >
           <span>You have an unsaved title draft.</span>
-          <Button type="button" size="sm" variant="outline" onClick={() => startTitle(storedDraft)}>
+          <Button type="button" size="sm" variant="outline" onClick={resumeTitle}>
             Resume title draft
           </Button>
           <Button
@@ -308,7 +350,7 @@ function IssueHeader({
             size="sm"
             variant="ghost"
             onClick={() => {
-              clearDraft(key);
+              if (key) clearPlanDraft(key);
               setStoredDraft(null);
             }}
           >

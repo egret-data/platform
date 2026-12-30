@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { announceSignOut } from "@/components/sheets/collab/signOutSync";
 import { ApiError } from "@/api/client";
 import type {
   DbtPlanningBoard,
@@ -280,6 +281,27 @@ describe("Issue page head", () => {
     expect(patchCalls()).toHaveLength(1);
   });
 
+  it("Resume title draft keeps the version it started on: a colleague's newer title shows the conflict view", async () => {
+    const user = userEvent.setup();
+    const first = renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.clear(screen.getByLabelText("Title"));
+    await user.type(screen.getByLabelText("Title"), "My title");
+    first.unmount();
+
+    resetServer({ title: "Their title", text_version: 6 });
+    renderPage();
+    expect(await screen.findByText(/unsaved title draft/i)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Resume title draft" }));
+    const region = await screen.findByRole("region", { name: "Text conflict" });
+    expect(within(region).getByText("My title")).toBeInTheDocument();
+    expect(within(region).getByText("Their title")).toBeInTheDocument();
+    await user.click(within(region).getByRole("button", { name: "Keep mine" }));
+    await waitFor(() => expect(patchCalls()).toHaveLength(1));
+    expect(patchCalls()[0]!.body).toMatchObject({ title: "My title", text_version: 6 });
+  });
+
   it("does not save a title Enter that ends an IME composition", async () => {
     const user = userEvent.setup();
     renderPage();
@@ -311,6 +333,68 @@ describe("Issue page head", () => {
 });
 
 describe("Description box", () => {
+  it("text typed while the description is being saved is kept in the editor, with the saved version", async () => {
+    const user = userEvent.setup();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    h.reply = async (method, path, body) => {
+      if (method === "PATCH" && path.endsWith("/dbt/plan/issues/3")) {
+        await gate;
+        return applyPatch((body ?? {}) as DbtPlanningUpdateIssue);
+      }
+      return defaults(method, path, body);
+    };
+    renderPage();
+    await screen.findByText(/Refunds are booked/);
+    await user.click(screen.getByRole("button", { name: "Edit description" }));
+    await user.clear(screen.getByLabelText("Description"));
+    await user.type(screen.getByLabelText("Description"), "First");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(patchCalls()).toHaveLength(1));
+    await user.type(screen.getByLabelText("Description"), " more");
+    expect(screen.getByLabelText("Description")).toHaveValue("First more");
+    release();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
+    expect(screen.getByLabelText("Description")).toHaveValue("First more");
+    const key = Object.keys(sessionStorage).find((k) => k.endsWith(":acme:3:description"));
+    expect(key).toBeDefined();
+    expect(JSON.parse(sessionStorage.getItem(key!)!)).toEqual({ text: "First more", version: 6 });
+  });
+
+  it("Resume draft keeps the version it started on: a colleague's newer description shows the conflict view", async () => {
+    const user = userEvent.setup();
+    const first = renderPage();
+    await screen.findByText(/Refunds are booked/);
+    await user.click(screen.getByRole("button", { name: "Edit description" }));
+    await user.clear(screen.getByLabelText("Description"));
+    await user.type(screen.getByLabelText("Description"), "My draft");
+    first.unmount();
+
+    resetServer({ description: "Their newer text", text_version: 6 });
+    renderPage();
+    expect(await screen.findByText(/unsaved description draft/i)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Resume draft" }));
+    const region = await screen.findByRole("region", { name: "Text conflict" });
+    expect(within(region).getByText("My draft")).toBeInTheDocument();
+    expect(within(region).getByText("Their newer text")).toBeInTheDocument();
+    await user.click(within(region).getByRole("button", { name: "Use theirs" }));
+    expect(await screen.findByText("Their newer text")).toBeInTheDocument();
+    expect(patchCalls()).toHaveLength(0);
+  });
+
+  it("a hostile description shows as plain text with one sentence and Edit still opens the editor", async () => {
+    const user = userEvent.setup();
+    const hostile = "- ".repeat(2000) + "a";
+    resetServer({ description: hostile });
+    renderPage();
+    expect(await screen.findByText(/nested too deeply/)).toBeInTheDocument();
+    expect(document.querySelector('[data-name="Description"] pre')?.textContent).toBe(hostile);
+    await user.click(screen.getByRole("button", { name: "Edit description" }));
+    expect(screen.getByLabelText("Description")).toHaveValue(hostile);
+  });
+
   it("shows Markdown with EG-9 linked and #9 as text; failed save keeps the text; cancel leaves it", async () => {
     const user = userEvent.setup();
     renderPage();
@@ -1019,7 +1103,7 @@ describe("Comments", () => {
     expect(within(posted).getByRole("link", { name: "EG-9" })).toBeInTheDocument();
     expect(within(posted).queryByRole("link", { name: "bad" })).not.toBeInTheDocument();
     expect(commentArea()).toHaveValue("");
-    expect(sessionStorage.getItem("egret-plan-draft:acme:3:comment")).toBeNull();
+    expect(Object.keys(sessionStorage).some((k) => k.endsWith(":acme:3:comment"))).toBe(false);
   });
 
   it("a failed send keeps the text and the draft, and shows the server's message", async () => {
@@ -1039,7 +1123,37 @@ describe("Comments", () => {
     await user.click(screen.getByRole("button", { name: "Comment" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("The comment is too long.");
     expect(commentArea()).toHaveValue("Keep this comment");
-    expect(sessionStorage.getItem("egret-plan-draft:acme:3:comment")).toBe("Keep this comment");
+    const commentKey = Object.keys(sessionStorage).find((k) => k.endsWith(":acme:3:comment"));
+    expect(commentKey).toBeDefined();
+    expect(sessionStorage.getItem(commentKey!)).toBe("Keep this comment");
+  });
+
+  it("text typed while a comment is being sent is kept", async () => {
+    const user = userEvent.setup();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    h.reply = async (method, path, body) => {
+      if (method === "POST" && path === "/ws/acme/dbt/plan/issues/3/comments") {
+        await gate;
+        return timelineEntry({ id: "sent", body_md: (body as { body_md: string }).body_md });
+      }
+      return defaults(method, path, body);
+    };
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.type(commentArea(), "First line");
+    await user.click(screen.getByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(h.calls.filter((c) => c.method === "POST")).toHaveLength(1));
+    await user.type(commentArea(), " plus more");
+    expect(commentArea()).toHaveValue("First line plus more");
+    release();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Comment" })).toBeEnabled());
+    expect(commentArea()).toHaveValue(" plus more");
+    const key = Object.keys(sessionStorage).find((k) => k.endsWith(":acme:3:comment"));
+    expect(key).toBeDefined();
+    expect(sessionStorage.getItem(key!)).toBe(" plus more");
   });
 
   it("keeps a draft per workspace and issue, restores it on return and warns on reload", async () => {
@@ -1047,20 +1161,67 @@ describe("Comments", () => {
     const first = renderPage();
     await screen.findByRole("heading", { level: 1 });
     await user.type(commentArea(), "Unsaved comment");
-    expect(sessionStorage.getItem("egret-plan-draft:acme:3:comment")).toBe("Unsaved comment");
+    const commentKey = Object.keys(sessionStorage).find((k) => k.endsWith(":acme:3:comment"));
+    expect(commentKey).toContain(PERSON.lan.id);
+    expect(sessionStorage.getItem(commentKey!)).toBe("Unsaved comment");
     const beforeunload = new Event("beforeunload", { cancelable: true });
     fireEvent(window, beforeunload);
     expect(beforeunload.defaultPrevented).toBe(true);
     first.unmount();
 
     renderPage();
-    expect(await screen.findByLabelText("Comment")).toHaveValue("Unsaved comment");
+    await waitFor(() => expect(screen.getByLabelText("Comment")).toHaveValue("Unsaved comment"));
 
     // Another issue keeps its own empty box.
     resetServer({ number: 4, key: "EG-4", title: "Load exchange rates every day", parent: null, children: [] });
     cleanup();
     renderPage("/pipelines/acme/issues/EG-4");
     expect(await screen.findByLabelText("Comment")).toHaveValue("");
+  });
+
+  it("keeps drafts under the signed-in user, clears them on sign-out, and another person in the tab starts empty", async () => {
+    const user = userEvent.setup();
+    const first = renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.type(commentArea(), "Lan's draft");
+    const drafts = () => Object.keys(sessionStorage).filter((k) => k.startsWith("egret-plan-draft:"));
+    expect(drafts()).toHaveLength(1);
+    expect(drafts()[0]).toContain(PERSON.lan.id);
+    expect(drafts()[0]).toContain("acme");
+    expect(drafts()[0]).toContain(":comment");
+    first.unmount();
+
+    announceSignOut();
+    expect(drafts()).toHaveLength(0);
+
+    h.reply = (method, path, body) => {
+      if (method === "GET" && path === "/auth/me") {
+        return { user_id: PERSON.minh.id, email: "minh@example.com", platform_roles: [], permissions: [] };
+      }
+      return defaults(method, path, body);
+    };
+    renderPage();
+    expect(await screen.findByLabelText("Comment")).toHaveValue("");
+    expect(drafts()).toHaveLength(0);
+  });
+
+  it("drops a person's draft when the identity changes without a sign-out", async () => {
+    const user = userEvent.setup();
+    const first = renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.type(commentArea(), "Still typing as Lan");
+    expect(sessionStorage.length).toBeGreaterThan(0);
+    first.unmount();
+
+    h.reply = (method, path, body) => {
+      if (method === "GET" && path === "/auth/me") {
+        return { user_id: PERSON.minh.id, email: "minh@example.com", platform_roles: [], permissions: [] };
+      }
+      return defaults(method, path, body);
+    };
+    renderPage();
+    expect(await screen.findByLabelText("Comment")).toHaveValue("");
+    expect(Object.keys(sessionStorage).filter((k) => k.startsWith("egret-plan-draft:"))).toHaveLength(0);
   });
 
   it("Ctrl+Enter sends, Enter alone does not, and an IME composition does not send", async () => {
