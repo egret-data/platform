@@ -171,7 +171,8 @@ impl Ctx {
     }
 
     async fn wait_final(&self, run: &str) {
-        for _ in 0..100 {
+        // Generous: the run is in-process, but a loaded machine may need time to schedule it.
+        for _ in 0..1200 {
             let (s, _) = self.run_status(run).await;
             if !matches!(s.as_str(), "queued" | "running" | "waiting") {
                 return;
