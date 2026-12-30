@@ -92,6 +92,30 @@ pub enum DbtPlanningTimelineKind {
     Event,
 }
 
+/// The events of an issue's own timeline (spec 9.2). A comment has `event: null`.
+/// `issue_linked` and `issue_unlinked` belong to the pull request's timeline, not this one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtPlanningTimelineEvent {
+    Labeled,
+    Unlabeled,
+    Assigned,
+    Unassigned,
+    TypeChanged,
+    MilestoneChanged,
+    StatusChanged,
+    Renamed,
+    DescriptionEdited,
+    ParentChanged,
+    SubIssueAdded,
+    SubIssueRemoved,
+    Closed,
+    Reopened,
+    PullRequestLinked,
+    PullRequestUnlinked,
+    BranchCreated,
+}
+
 /// The `state` query filter of `GET …/plan/milestones`; default `open`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -194,8 +218,10 @@ pub struct DbtPlanningIssueRef {
     pub status: DbtPlanningStatus,
 }
 
+/// The fields an issue shares between a list item and an issue detail. The detail replaces
+/// the list item's `parent` number with a `parent` reference that carries the same number.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct DbtPlanningIssue {
+pub struct DbtPlanningIssueBase {
     #[serde(flatten)]
     pub r#ref: DbtPlanningIssueRef,
     #[schema(required = true)]
@@ -224,6 +250,16 @@ pub struct DbtPlanningIssue {
     pub updated_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DbtPlanningIssue {
+    #[serde(flatten)]
+    pub base: DbtPlanningIssueBase,
+    /// The parent issue's number; `null` for a top-level issue. Lets the pickers leave out
+    /// an issue's descendants.
+    #[schema(required = true)]
+    pub parent: Option<i32>,
+}
+
 /// The parent of an issue: its reference and its own sub-issue counts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct DbtPlanningParentRef {
@@ -245,7 +281,7 @@ pub struct DbtPlanningViewer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct DbtPlanningIssueDetail {
     #[serde(flatten)]
-    pub issue: DbtPlanningIssue,
+    pub base: DbtPlanningIssueBase,
     pub description: String,
     /// The `title` and `description` version; a save with an older one is `plan_issue_stale`.
     pub text_version: i32,
@@ -310,8 +346,41 @@ pub struct DbtPlanningMilestoneList {
 
 // ── Timeline ─────────────────────────────────────────────────────────────────
 
-/// One entry of an issue's timeline: a comment or an event. `data` holds ids, numbers and
-/// from/to values; the server adds names when it is read. For a reader without `dbt:cr:read`
+/// The branch of `branch_created`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DbtPlanningEventBranch {
+    pub project: DbtPlanningProjectRef,
+    pub name: String,
+}
+
+/// The data of an issue timeline event. Every field is written on every event and is `null`
+/// when the event does not name it. A deleted label or milestone is `null`, so the screen can
+/// say "a deleted label"; `from` and `to` are the values the event changed (a title, a status,
+/// a version number, a key such as `EG-1`). Pull request fields live on the entry's
+/// `pull_request`, not here.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DbtPlanningEventData {
+    #[schema(required = true)]
+    pub from: Option<String>,
+    #[schema(required = true)]
+    pub to: Option<String>,
+    #[schema(required = true)]
+    pub label: Option<DbtPlanningLabel>,
+    #[schema(required = true)]
+    pub person: Option<DbtPlanningPerson>,
+    #[schema(required = true)]
+    pub milestone_from: Option<DbtPlanningMilestoneRef>,
+    #[schema(required = true)]
+    pub milestone_to: Option<DbtPlanningMilestoneRef>,
+    #[schema(required = true)]
+    pub issue: Option<DbtPlanningIssueRef>,
+    #[schema(required = true)]
+    pub reason: Option<DbtPlanningCloseReason>,
+    #[schema(required = true)]
+    pub branch: Option<DbtPlanningEventBranch>,
+}
+
+/// One entry of an issue's timeline: a comment or an event. For a reader without `dbt:cr:read`
 /// the `pull_request_linked`, `pull_request_unlinked` and `branch_created` events are left
 /// out, and `closed` carries `reason` only (no pull request number or dbt project).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -321,10 +390,16 @@ pub struct DbtPlanningTimelineEntry {
     /// `null` once the account is deleted; a deleted user shows as "Deleted user".
     #[schema(required = true)]
     pub actor: Option<DbtPlanningPerson>,
+    /// The event name; `null` for a comment.
     #[schema(required = true)]
-    pub event: Option<String>,
+    pub event: Option<DbtPlanningTimelineEvent>,
+    /// `null` for a comment; an event always writes every field of [`DbtPlanningEventData`].
     #[schema(required = true)]
-    pub data: Option<serde_json::Value>,
+    pub data: Option<DbtPlanningEventData>,
+    /// The pull request an event names (`pull_request_linked`, `pull_request_unlinked` and
+    /// `closed` by a merge); `null` for other events and for a reader without `dbt:cr:read`.
+    #[schema(required = true)]
+    pub pull_request: Option<DbtPlanningPullRef>,
     #[schema(required = true)]
     pub body_md: Option<String>,
     /// People named in the comment; empty before T6.

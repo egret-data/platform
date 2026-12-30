@@ -628,8 +628,8 @@ fn stamp() -> chrono::DateTime<chrono::Utc> {
     chrono::DateTime::from_timestamp(0, 0).unwrap()
 }
 
-fn empty_issue() -> DbtPlanningIssue {
-    DbtPlanningIssue {
+fn empty_base() -> DbtPlanningIssueBase {
+    DbtPlanningIssueBase {
         r#ref: DbtPlanningIssueRef {
             number: 1,
             key: "EG-1".into(),
@@ -657,6 +657,13 @@ fn empty_issue() -> DbtPlanningIssue {
     }
 }
 
+fn empty_issue() -> DbtPlanningIssue {
+    DbtPlanningIssue {
+        base: empty_base(),
+        parent: None,
+    }
+}
+
 #[test]
 fn responses_have_every_field() {
     let issue = serde_json::to_value(empty_issue()).unwrap();
@@ -674,6 +681,7 @@ fn responses_have_every_field() {
             "labels",
             "milestone",
             "number",
+            "parent",
             "pull_requests",
             "pull_requests_count",
             "state",
@@ -692,6 +700,7 @@ fn responses_have_every_field() {
         "closed_at",
         "pull_requests",
         "type",
+        "parent",
     ] {
         assert_eq!(issue[null], Value::Null, "{null} is written out as null");
     }
@@ -701,7 +710,7 @@ fn responses_have_every_field() {
     assert_eq!(keys(&issue["sub_issues"]), expected(&["total", "closed"]));
 
     let detail = DbtPlanningIssueDetail {
-        issue: empty_issue(),
+        base: empty_base(),
         description: String::new(),
         text_version: 1,
         parent: None,
@@ -757,7 +766,7 @@ fn responses_have_every_field() {
     );
 
     let parent = DbtPlanningParentRef {
-        r#ref: empty_issue().r#ref,
+        r#ref: empty_base().r#ref,
         sub_issues: DbtPlanningSubIssueCounts {
             total: 2,
             closed: 1,
@@ -831,6 +840,7 @@ fn responses_have_every_field() {
         actor: None,
         event: None,
         data: None,
+        pull_request: None,
         body_md: None,
         mentions: vec![],
         created_at: stamp(),
@@ -848,6 +858,7 @@ fn responses_have_every_field() {
             "actor",
             "event",
             "data",
+            "pull_request",
             "body_md",
             "mentions",
             "created_at",
@@ -858,7 +869,14 @@ fn responses_have_every_field() {
         ])
     );
     assert_eq!(entry["kind"], "comment");
-    for null in ["actor", "event", "data", "body_md", "edited_at"] {
+    for null in [
+        "actor",
+        "event",
+        "data",
+        "pull_request",
+        "body_md",
+        "edited_at",
+    ] {
         assert_eq!(entry[null], Value::Null, "{null} is written out as null");
     }
 
@@ -937,7 +955,7 @@ fn responses_have_every_field() {
 
     let links = DbtPlanningIssueLinkList {
         items: vec![DbtPlanningIssueLink {
-            issue: empty_issue().r#ref,
+            issue: empty_base().r#ref,
             from_description: true,
         }],
         can_edit: false,
@@ -1037,4 +1055,238 @@ fn plan_search_fixture_is_valid() {
             .any(|r| r["q"].as_str().is_some_and(|q| q.chars().count() == 501)),
         "the fixture holds a 501-character example"
     );
+}
+
+#[test]
+fn plan_timeline_fixture_is_valid() {
+    use DbtPlanningTimelineEvent as Ev;
+
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/plan_timeline.json"
+    );
+    let text = std::fs::read_to_string(path).expect("read plan_timeline.json");
+    let entries: Vec<DbtPlanningTimelineEntry> =
+        serde_json::from_str(&text).expect("plan_timeline.json deserialises into timeline entries");
+
+    let all_events = [
+        Ev::Labeled,
+        Ev::Unlabeled,
+        Ev::Assigned,
+        Ev::Unassigned,
+        Ev::TypeChanged,
+        Ev::MilestoneChanged,
+        Ev::StatusChanged,
+        Ev::Renamed,
+        Ev::DescriptionEdited,
+        Ev::ParentChanged,
+        Ev::SubIssueAdded,
+        Ev::SubIssueRemoved,
+        Ev::Closed,
+        Ev::Reopened,
+        Ev::PullRequestLinked,
+        Ev::PullRequestUnlinked,
+        Ev::BranchCreated,
+    ];
+    assert_eq!(all_events.len(), 17);
+    let want_names: BTreeSet<String> = all_events
+        .iter()
+        .map(|e| {
+            serde_json::to_value(e)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    let data_keys = expected(&[
+        "from",
+        "to",
+        "label",
+        "person",
+        "milestone_from",
+        "milestone_to",
+        "issue",
+        "reason",
+        "branch",
+    ]);
+
+    let mut events: Vec<Ev> = Vec::new();
+    let mut comments = 0;
+    let mut deleted_comments = 0;
+    for entry in &entries {
+        match entry.kind {
+            DbtPlanningTimelineKind::Comment => {
+                assert!(entry.event.is_none(), "a comment has no event name");
+                assert!(entry.data.is_none(), "a comment has no event data");
+                if entry.deleted {
+                    deleted_comments += 1;
+                    assert!(
+                        entry.body_md.is_none(),
+                        "a deleted comment keeps its place without text"
+                    );
+                } else {
+                    comments += 1;
+                    assert!(entry.body_md.is_some(), "a comment has text");
+                }
+            }
+            DbtPlanningTimelineKind::Event => {
+                let ev = entry.event.expect("an event has a name");
+                events.push(ev);
+                let data = entry.data.as_ref().expect("an event has data");
+                let value = serde_json::to_value(data).unwrap();
+                assert_eq!(
+                    keys(&value),
+                    data_keys,
+                    "{ev:?}: every field of data is written"
+                );
+                match ev {
+                    Ev::Labeled | Ev::Unlabeled => {
+                        let label = data.label.clone().expect("a label");
+                        assert_eq!(label.name, if ev == Ev::Labeled { "urgent" } else { "bug" });
+                        assert!(data.from.is_none() && data.to.is_none());
+                        assert!(data.person.is_none() && data.issue.is_none());
+                    }
+                    Ev::Assigned | Ev::Unassigned => {
+                        let person = data.person.clone().expect("a person");
+                        assert_eq!(
+                            person.display_name,
+                            if ev == Ev::Assigned { "Lan" } else { "Ha" }
+                        );
+                        assert!(data.label.is_none() && data.issue.is_none());
+                    }
+                    Ev::TypeChanged => {
+                        assert_eq!(data.from.as_deref(), Some("bug"));
+                        assert_eq!(data.to.as_deref(), Some("task"));
+                    }
+                    Ev::MilestoneChanged => {
+                        let from = data.milestone_from.clone().expect("milestone_from");
+                        let to = data.milestone_to.clone().expect("milestone_to");
+                        assert_eq!(from.title, "2027-01");
+                        assert_eq!(to.title, "2027-02");
+                        assert_eq!(from.due_date, chrono::NaiveDate::from_ymd_opt(2027, 1, 31));
+                        assert!(data.from.is_none() && data.to.is_none());
+                    }
+                    Ev::StatusChanged => {
+                        assert_eq!(data.from.as_deref(), Some("todo"));
+                        assert_eq!(data.to.as_deref(), Some("in_progress"));
+                    }
+                    Ev::Renamed => {
+                        assert_eq!(data.from.as_deref(), Some("Revenue figures"));
+                        assert_eq!(
+                            data.to.as_deref(),
+                            Some("Revenue figures Finance can trust")
+                        );
+                    }
+                    Ev::DescriptionEdited => {
+                        assert_eq!(data.from.as_deref(), Some("1"));
+                        assert_eq!(data.to.as_deref(), Some("2"));
+                    }
+                    Ev::ParentChanged => {
+                        assert_eq!(data.from.as_deref(), Some("EG-1"));
+                        assert_eq!(data.to.as_deref(), Some("EG-3"));
+                    }
+                    Ev::SubIssueAdded | Ev::SubIssueRemoved => {
+                        let issue = data.issue.as_ref().expect("an issue ref");
+                        assert_eq!(issue.number, 5);
+                        assert_eq!(issue.key, "EG-5");
+                        assert_eq!(issue.title, "Rebuild the last 90 days once");
+                        if ev == Ev::SubIssueAdded {
+                            assert_eq!(issue.state, DbtPlanningIssueState::Open);
+                            assert_eq!(issue.status, DbtPlanningStatus::Todo);
+                        } else {
+                            assert_eq!(issue.state, DbtPlanningIssueState::Closed);
+                            assert_eq!(issue.close_reason, Some(DbtPlanningCloseReason::Completed));
+                            assert_eq!(issue.status, DbtPlanningStatus::Done);
+                        }
+                    }
+                    Ev::Closed => {
+                        assert_eq!(data.reason, Some(DbtPlanningCloseReason::Completed));
+                        assert!(data.from.is_none() && data.branch.is_none());
+                    }
+                    Ev::Reopened => {
+                        let v = serde_json::to_value(data).unwrap();
+                        assert!(
+                            v.as_object().unwrap().values().all(Value::is_null),
+                            "reopened has no data fields"
+                        );
+                    }
+                    Ev::PullRequestLinked | Ev::PullRequestUnlinked => {
+                        let v = serde_json::to_value(data).unwrap();
+                        assert!(
+                            v.as_object().unwrap().values().all(Value::is_null),
+                            "{ev:?} names its pull request in pull_request, not data"
+                        );
+                    }
+                    Ev::BranchCreated => {
+                        let branch = data.branch.as_ref().expect("a branch");
+                        assert_eq!(branch.project.name, "shop");
+                        assert_eq!(branch.name, "9-change-fct-revenue");
+                        assert!(data.from.is_none() && data.to.is_none());
+                    }
+                }
+            }
+        }
+    }
+
+    let names: BTreeSet<String> = events
+        .iter()
+        .map(|e| {
+            serde_json::to_value(e)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(events.len(), names.len(), "every event name appears once");
+    assert_eq!(
+        names, want_names,
+        "the fixture holds every event name of spec 9.2"
+    );
+    assert_eq!(comments, 1, "exactly one comment");
+    assert_eq!(deleted_comments, 1, "exactly one deleted comment");
+
+    let with_pull_request: BTreeSet<String> = entries
+        .iter()
+        .filter_map(|e| {
+            e.pull_request.as_ref().map(|_| {
+                serde_json::to_value(e.event.expect("an event"))
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+        })
+        .collect();
+    assert_eq!(
+        with_pull_request,
+        [
+            "closed".to_string(),
+            "pull_request_linked".to_string(),
+            "pull_request_unlinked".to_string()
+        ]
+        .into_iter()
+        .collect(),
+        "only events naming a pull request carry the typed field"
+    );
+    let closed = entries
+        .iter()
+        .find(|e| e.event == Some(Ev::Closed))
+        .unwrap();
+    let pull = closed
+        .pull_request
+        .as_ref()
+        .expect("closed names its pull request");
+    assert_eq!(pull.project.name, "shop");
+    assert_eq!(pull.number, 50);
+    assert_eq!(pull.state, DbtPlanningPullState::Merged);
+
+    // `issue_linked` and `issue_unlinked` belong to the pull request timeline, not this one.
+    for name in ["issue_linked", "issue_unlinked"] {
+        assert!(
+            serde_json::from_value::<Ev>(json!(name)).is_err(),
+            "{name} is not an issue timeline event"
+        );
+    }
 }

@@ -417,11 +417,12 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
     case "invalid_input":
       return serverText(error) ?? "Some of what was sent is not valid. Check the fields and try again.";
     case "invalid_cursor":
-      return "This page link is not valid any more. Clear the filters and start again from the first page.";
+      // Existing Runs, Health, pipeline and design pages showed the server's own "invalid cursor".
+      return serverText(error) ?? "This page link is not valid any more. Clear the filters and start again from the first page.";
     case "plan_search_invalid":
       return "The search text has a term with a value that is not recognised. Remove that term, or check the values it accepts, then search again.";
     case "plan_not_author":
-      return "Only the author of this comment, or someone with the dbt:manage permission, can do that. Ask them or a workspace admin to change it.";
+      return "Only the author of this comment or issue, or someone with the dbt:manage permission, can do that. Ask them or a workspace admin to change it.";
     case "plan_issue_stale":
       return "Someone changed this issue's title or description after you opened it. Reload, compare both texts, then keep yours or theirs.";
     case "plan_parent_cycle":
@@ -437,7 +438,7 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
     case "plan_branch_exists":
       return "A branch with this name already exists for this issue. Choose another name.";
     case "plan_limit_reached":
-      return "A limit of issues, labels, milestones or links was reached. Remove one you no longer need, then try again.";
+      return "A limit of issues, comments, labels, milestones or links was reached. Remove one you no longer need, then try again.";
     case "plan_link_from_description":
       return "This link comes from the Closes EG-… text in the pull request description. Edit the description to remove the link.";
     case "plan_parent_not_found":
