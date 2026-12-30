@@ -5305,6 +5305,117 @@ async fn a_failed_adoption_resumes_on_the_next_release_on_a_real_trino() {
     }
 }
 
+
+// ---- Safe publish adoption: tables that vanish, names, shared schemas. ----
+
+fn fake(state: &Arc<Mutex<EngineTables>>) -> Faults {
+    Faults {
+        state: Some(state.clone()),
+        ..Faults::default()
+    }
+}
+
+#[tokio::test]
+async fn restoring_a_published_name_never_replaces_an_existing_view() {
+    let c = setup().await;
+    let (env, _rel, dep) = c.deployment(false).await;
+    sqlx::query("UPDATE dbt.environments SET wap = wap || $2 WHERE id = $1")
+        .bind(env)
+        .bind(json!({"adopting": {"tables": [{"name": "orders", "schema": "mart__r1"}]}}))
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let theirs = "CREATE OR REPLACE VIEW \"analytics\".\"mart\".\"orders\" SECURITY DEFINER AS \
+                  SELECT * FROM \"analytics\".\"mart__r7\".\"orders\""
+        .to_string();
+    let mut t = EngineTables::default();
+    t.views.insert("orders".into(), theirs.clone());
+    for schema in ["mart__r1", "mart__r7"] {
+        t.schemas
+            .entry(schema.into())
+            .or_default()
+            .insert("orders".into());
+    }
+    let state = Arc::new(Mutex::new(t));
+    let mut f = fake(&state);
+    f.red = true;
+    c.drive_with(dep, &f).await;
+    assert_eq!(c.dep(dep).await["status"], "failed");
+    assert_eq!(state.lock().unwrap().views["orders"], theirs);
+}
+
+#[tokio::test]
+async fn a_release_schema_of_another_environment_is_not_adopted() {
+    let c = setup().await;
+    let (env_b, rel1, dep_b) = c.deployment(false).await;
+    let state = Arc::new(Mutex::new(EngineTables::both(&["events", "orders"])));
+    c.drive_with(dep_b, &fake(&state)).await;
+    assert_eq!(c.dep(dep_b).await["status"], "active");
+    let n = c.next_release(env_b, 'b').await;
+    c.drive_with(n, &fake(&state)).await;
+    let (s, e) = c
+        .call(
+            "POST",
+            "/environments",
+            json!({"name": "qa2", "deployment_type": "staging",
+                "target_catalog": "analytics", "target_schema": "mart"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{e}");
+    let env_a: Uuid = e["id"].as_str().unwrap().parse().unwrap();
+    let (s, _) = c
+        .call(
+            "PUT",
+            &format!("/environments/{env_a}/wap"),
+            json!({"enabled": true}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, d) = c.deploy_kind(env_a, rel1, "promote").await;
+    assert_eq!(s, StatusCode::CREATED, "{d}");
+    c.old_half_adoption_rows(d["id"].as_str().unwrap().parse().unwrap(), rel1)
+        .await;
+    let before = state.lock().unwrap().views.clone();
+    let next = c.next_release(env_a, 'c').await;
+    let mut f = fake(&state);
+    f.red = true;
+    c.drive_with(next, &f).await;
+    let d = c.dep(next).await;
+    assert_eq!(d["status"], "failed", "{d}");
+    let timeline = d["timeline"].to_string();
+    assert!(
+        timeline.contains("another environment publishes to the same schema analytics.mart"),
+        "{timeline}"
+    );
+    assert_eq!(state.lock().unwrap().views, before);
+}
+
+#[tokio::test]
+async fn a_release_schema_this_environment_never_wrote_is_not_adopted() {
+    let c = setup().await;
+    let (env, _rel, dep) = c.deployment(false).await;
+    // Stopped before it wrote anything.
+    sqlx::query(
+        "UPDATE dbt.deployments SET status = 'failed', phase = NULL, \
+         failed_phase = 'granting', error = 'grant_failed', finished_at = now() WHERE id = $1",
+    )
+    .bind(dep)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let mut t = EngineTables::both(&["orders"]);
+    t.schemas
+        .entry("mart__r1".into())
+        .or_default()
+        .insert("ghost".into());
+    let state = Arc::new(Mutex::new(t));
+    let next = c.next_release(env, 'b').await;
+    c.drive_with(next, &fake(&state)).await;
+    let d = c.dep(next).await;
+    assert_eq!(d["status"], "active", "{d}");
+    assert!(!state.lock().unwrap().views.contains_key("ghost"));
+}
+
 #[tokio::test]
 async fn the_collector_compares_each_release_schema_with_its_own_published_schema() {
     let c = setup().await;

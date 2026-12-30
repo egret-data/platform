@@ -347,8 +347,7 @@ pub async fn adopt(
     // its view leaves the published name missing, and nothing else may fail before it is back.
     let mut errors: Vec<String> = Vec::new();
     for table in tables.iter().filter(|t| is_resumed(t)) {
-        still_held(owner).await?;
-        match create_view(
+        match create_missing_view(
             sql,
             t,
             catalog,
@@ -356,7 +355,7 @@ pub async fn adopt(
             &table.schema,
             &table.name,
             retry,
-            Some(owner),
+            owner,
         )
         .await
         {
@@ -422,6 +421,44 @@ async fn create_adoption_view(
             Err(e) if tries >= retry.attempts => return Err(first_line(e)),
             Err(_) => tokio::time::sleep(retry.wait).await,
         }
+    }
+}
+
+/// The restore of a published name after a rename: a plain `CREATE VIEW`, so a view or table that
+/// already has the name is never replaced. A name that exists counts as restored.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn create_missing_view(
+    sql: &dyn WapSql,
+    t: &WapTarget,
+    catalog: &str,
+    base: &str,
+    target: &str,
+    model: &str,
+    retry: Retry,
+    owner: &dyn AdoptOwner,
+) -> Result<(), WapError> {
+    let view = format!(
+        "CREATE VIEW \"{catalog}\".\"{base}\".\"{model}\" SECURITY DEFINER AS \
+         SELECT * FROM \"{catalog}\".\"{target}\".\"{model}\""
+    );
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        still_held(owner).await?;
+        let Err(e) = sql.execute(t, &view).await else {
+            return Ok(());
+        };
+        if sql
+            .tables_in(t, base)
+            .await
+            .is_ok_and(|have| have.iter().any(|n| n.eq_ignore_ascii_case(model)))
+        {
+            return Ok(());
+        }
+        if tries >= retry.attempts {
+            return Err(first_line(e));
+        }
+        tokio::time::sleep(retry.wait).await;
     }
 }
 
@@ -593,8 +630,12 @@ mod tests {
             }
             Ok(())
         }
-        async fn tables_in(&self, _t: &WapTarget, _s: &str) -> Result<Vec<String>, String> {
-            Ok(self.existing.clone())
+        async fn tables_in(&self, _t: &WapTarget, s: &str) -> Result<Vec<String>, String> {
+            if s == "mart" {
+                Ok(self.published.clone())
+            } else {
+                Ok(self.existing.clone())
+            }
         }
         async fn base_tables_in(&self, _t: &WapTarget, s: &str) -> Result<Vec<String>, String> {
             if s == "mart" {
@@ -805,7 +846,7 @@ mod tests {
         let log = f.log.lock().unwrap().clone();
         let view = log
             .iter()
-            .position(|s| s.starts_with("CREATE OR REPLACE VIEW"))
+            .position(|s| s.starts_with("CREATE VIEW "))
             .unwrap();
         let rename = log
             .iter()
@@ -893,7 +934,7 @@ mod tests {
         let log = f.log.lock().unwrap().clone();
         assert!(
             log.iter()
-                .any(|s| s.contains("CREATE OR REPLACE VIEW \"analytics\".\"mart\".\"zeta\"")),
+                .any(|s| s.contains("CREATE VIEW \"analytics\".\"mart\".\"zeta\"")),
             "zeta was not restored: {log:?}"
         );
     }
