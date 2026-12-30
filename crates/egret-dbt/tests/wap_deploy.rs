@@ -3698,6 +3698,235 @@ async fn the_same_name_in_two_release_schemas_is_refused_naming_both_and_changes
     );
 }
 
+/// S3-B on the next release: a published base table collides with a leftover release table of
+/// the same name. The deployment refuses with a sentence naming both tables and what to do,
+/// changes nothing, and a later deployment succeeds after one table is dropped.
+#[tokio::test]
+async fn a_recreated_published_table_colliding_with_a_release_table_is_refused_and_a_later_deploy_succeeds(
+) {
+    let c = setup().await;
+    let (env, rel1, dep1) = c.deployment(false).await;
+    c.old_half_adoption_rows(dep1, rel1).await;
+    let state = Arc::new(Mutex::new(EngineTables::both(&["events"])));
+    state
+        .lock()
+        .unwrap()
+        .schemas
+        .entry("mart__r1".into())
+        .or_default()
+        .insert("events".into());
+    let before_state = format!("{:?}", *state.lock().unwrap());
+    let next = c.next_release(env, 'b').await;
+    let before = c.log.all().len();
+    c.drive_with(
+        next,
+        &Faults {
+            state: Some(state.clone()),
+            ..Faults::default()
+        },
+    )
+    .await;
+    let d = c.dep(next).await;
+    assert_eq!(d["status"], "failed", "{d}");
+    assert_eq!(d["failed_phase"], "writing", "{d}");
+    assert_eq!(d["timeline"]["error"], "adopt_failed", "{d}");
+    let ev = d["timeline"]["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e["kind"] == "adopt_failed")
+        .unwrap_or_else(|| panic!("{d}"));
+    let detail = ev["detail"].as_str().unwrap();
+    for part in [
+        "analytics.mart.events",
+        "analytics.mart__r1.events",
+        "rename or drop one of them",
+        "deploy again",
+    ] {
+        assert!(detail.contains(part), "{part}: {detail}");
+    }
+    let log = c.log.all().split_off(before);
+    assert!(
+        !log.iter().any(|l| l.starts_with("sql:")),
+        "the engine was changed: {log:?}"
+    );
+    assert_eq!(format!("{:?}", *state.lock().unwrap()), before_state);
+    let wap = c.env_wap(env).await;
+    assert_ne!(wap["adopted"], json!(true), "{wap}");
+    assert!(
+        wap.get("adopting").is_none_or(Value::is_null),
+        "a marker was written despite the collision: {wap}"
+    );
+
+    // The person drops the re-created table and deploys again.
+    state.lock().unwrap().base.remove("events");
+    let again = c.next_release(env, 'c').await;
+    c.drive_with(
+        again,
+        &Faults {
+            state: Some(state.clone()),
+            ..Faults::default()
+        },
+    )
+    .await;
+    let done = c.dep(again).await;
+    assert_eq!(done["status"], "active", "{done}");
+    let views = c.views(env).await;
+    assert_eq!(views["mart.events"], json!("mart__r1"), "{views}");
+}
+
+/// S3-B on a marker resume, with safe publish switched off and on: a direct run re-creates a
+/// table the marker already moved into its release schema. Both releases refuse, naming the two
+/// tables, and the adoption moves nothing until the collision is resolved.
+#[tokio::test]
+async fn a_table_recreated_while_the_marker_existed_collides_off_and_on_and_a_later_deploy_succeeds(
+) {
+    let c = setup().await;
+    let (env, _rel1, dep1) = c.deployment(false).await;
+    let state = Arc::new(Mutex::new(EngineTables::both(&["events", "orders"])));
+    c.drive_with(
+        dep1,
+        &Faults {
+            state: Some(state.clone()),
+            fail_view: vec!["\"mart\".\"events\""],
+            ..Faults::default()
+        },
+    )
+    .await;
+    assert_eq!(c.dep(dep1).await["status"], "failed");
+    assert_eq!(
+        c.env_wap(env).await["adopting"]["tables"],
+        json!([
+            {"name": "events", "schema": "mart__r1"},
+            {"name": "orders", "schema": "mart__r1"}
+        ])
+    );
+    // Safe publish off and on keeps the marker.
+    for enabled in [false, true] {
+        let (s, e) = c
+            .call(
+                "PUT",
+                &format!("/environments/{env}/wap"),
+                json!({"enabled": enabled}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{e}");
+    }
+    // A direct dbt run while off re-creates the published table events.
+    state.lock().unwrap().base.insert("events".into());
+    let next = c.next_release(env, 'b').await;
+    let before = c.log.all().len();
+    c.drive_with(
+        next,
+        &Faults {
+            state: Some(state.clone()),
+            ..Faults::default()
+        },
+    )
+    .await;
+    let d = c.dep(next).await;
+    assert_eq!(d["status"], "failed", "{d}");
+    assert_eq!(d["timeline"]["error"], "adopt_failed", "{d}");
+    let ev = d["timeline"]["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|e| e["kind"] == "adopt_failed")
+        .unwrap_or_else(|| panic!("{d}"));
+    let detail = ev["detail"].as_str().unwrap();
+    for part in [
+        "analytics.mart.events",
+        "analytics.mart__r1.events",
+        "rename or drop one of them",
+        "deploy again",
+    ] {
+        assert!(detail.contains(part), "{part}: {detail}");
+    }
+    let log = c.log.all().split_off(before);
+    assert!(
+        !log.iter().any(|l| l.starts_with("sql:")),
+        "the collision attempt changed the engine: {log:?}"
+    );
+    {
+        let t = state.lock().unwrap();
+        assert!(t.base.contains("orders"), "orders was moved: {t:?}");
+        assert!(
+            t.base.contains("events"),
+            "the re-created table moved: {t:?}"
+        );
+    }
+    // The person drops the re-created table; the next deployment finishes the adoption.
+    state.lock().unwrap().base.remove("events");
+    let again = c.next_release(env, 'c').await;
+    c.drive_with(
+        again,
+        &Faults {
+            state: Some(state.clone()),
+            ..Faults::default()
+        },
+    )
+    .await;
+    let done = c.dep(again).await;
+    assert_eq!(done["status"], "active", "{done}");
+    let views = c.views(env).await;
+    assert_eq!(views["mart.events"], json!("mart__r1"), "{views}");
+    let t = state.lock().unwrap();
+    assert!(t.base.is_empty(), "{t:?}");
+    assert!(t.relations("mart__r1").contains("orders"), "{t:?}");
+}
+
+/// A new table a direct run created in the published schema while the marker existed is added to
+/// the adoption list, moved and published by the next deployment.
+#[tokio::test]
+async fn a_new_table_created_while_the_marker_existed_is_added_to_the_adoption() {
+    let c = setup().await;
+    let (env, _rel1, dep1) = c.deployment(false).await;
+    let state = Arc::new(Mutex::new(EngineTables::both(&["events", "orders"])));
+    c.drive_with(
+        dep1,
+        &Faults {
+            state: Some(state.clone()),
+            fail_view: vec!["\"mart\".\"events\""],
+            ..Faults::default()
+        },
+    )
+    .await;
+    assert_eq!(c.dep(dep1).await["status"], "failed");
+    state.lock().unwrap().base.insert("late_model".into());
+    let next = c.next_release(env, 'b').await;
+    let before = c.log.all().len();
+    c.drive_with(
+        next,
+        &Faults {
+            state: Some(state.clone()),
+            ..Faults::default()
+        },
+    )
+    .await;
+    let done = c.dep(next).await;
+    assert_eq!(done["status"], "active", "{done}");
+    let views = c.views(env).await;
+    assert_eq!(
+        views["mart.late_model"],
+        json!("mart__r1"),
+        "the new table was not published from the adoption schema: {views}"
+    );
+    let log = c.log.all().split_off(before);
+    assert!(
+        log.iter().any(|l| {
+            l.starts_with("sql:ALTER TABLE")
+                && l.contains("\"analytics\".\"mart\".\"late_model\"")
+                && l.contains("RENAME TO \"analytics\".\"mart__r1\".\"late_model\"")
+        }),
+        "the new table was not moved into the adoption schema: {log:?}"
+    );
+    let t = state.lock().unwrap();
+    assert!(!t.base.contains("late_model"), "{t:?}");
+    assert!(t.relations("mart__r1").contains("late_model"), "{t:?}");
+}
+
 /// An environment the old code left half adopted (tables in `mart__r1`, no marker): the next
 /// release derives every base table of the release schema and every base table still in the
 /// published schema, moves the rest and finishes into `mart__r1`, without consulting a manifest.

@@ -21,8 +21,8 @@ use uuid::Uuid;
 use crate::ci_guard::{wap_build_schema_name, wap_schema_name, CiSchemaGuard, CiSchemaRequest};
 use crate::release_store::ReleaseRepo;
 use crate::wap_adopt::{
-    adopt, create_view, ident, record_adoption, save_adoption_marker, AdoptOwner, AdoptionMarker,
-    AdoptionTable, Retry, WapError, WapSql, WapTarget,
+    adopt, collision_message, create_view, ident, record_adoption, save_adoption_marker,
+    AdoptOwner, AdoptionMarker, AdoptionTable, Retry, WapError, WapSql, WapTarget,
 };
 use crate::wap_gc::{collect, GcEnv};
 
@@ -750,6 +750,15 @@ impl<'a, 'b> Machine<'a, 'b> {
                 ));
             }
         }
+        let published_names: std::collections::BTreeSet<String> =
+            base_tables.iter().map(|b| b.to_ascii_lowercase()).collect();
+        for (name, schemas) in &name_schemas {
+            if published_names.contains(name) {
+                if let Some(schema) = schemas.first() {
+                    return Err(collision_message(&j.catalog, &j.schema, schema, name));
+                }
+            }
+        }
         let default_schema = if candidates.len() == 1 {
             candidates.keys().next().cloned().unwrap_or_default()
         } else {
@@ -1215,7 +1224,55 @@ impl<'a, 'b> Machine<'a, 'b> {
             // its marker names first.
             let existing = self.adoption_marker().await?;
             let marker = match existing {
-                Some(m) => m,
+                Some(mut m) => {
+                    // Tables a direct run made in the published schema while the marker existed
+                    // belong to this adoption too: add them to the list and record them.
+                    let published = match d.sql.base_tables_in(&target, &j.schema).await {
+                        Ok(v) => v,
+                        Err(e) => {
+                            return Ok(Err(Stop {
+                                kind: Some("adopt_failed"),
+                                ..stop(
+                                    "writing",
+                                    "adopt_failed",
+                                    format!(
+                                        "could not read the tables of {}.{}: {e}",
+                                        j.catalog, j.schema
+                                    ),
+                                )
+                            }))
+                        }
+                    };
+                    let mut known: std::collections::BTreeSet<String> =
+                        m.tables.iter().map(|t| t.name.clone()).collect();
+                    let mut schemas: Vec<String> =
+                        m.tables.iter().map(|t| t.schema.clone()).collect();
+                    schemas.sort();
+                    schemas.dedup();
+                    let chosen = if schemas.len() == 1 {
+                        schemas[0].clone()
+                    } else {
+                        j.adopt_schema(&j.schema)
+                    };
+                    let mut added = false;
+                    for b in published {
+                        let b = b.to_ascii_lowercase();
+                        if known.insert(b.clone()) {
+                            m.tables.push(AdoptionTable {
+                                name: b,
+                                schema: chosen.clone(),
+                            });
+                            added = true;
+                        }
+                    }
+                    if added {
+                        m.tables
+                            .sort_by(|a, b| a.name.cmp(&b.name).then(a.schema.cmp(&b.schema)));
+                        save_adoption_marker(d.pool, j.deployment, &self.claim, j.environment, &m)
+                            .await?;
+                    }
+                    m
+                }
                 None => {
                     let m = match self.derive_adoption(&target).await {
                         Ok(m) => m,
