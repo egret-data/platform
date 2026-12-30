@@ -11,7 +11,9 @@ export function useSearch(defaultQuery = "is:open") {
   const has = params.has("q");
   const q = has ? (params.get("q") ?? "") : defaultQuery;
   const [draft, setDraft] = useState({ q, text: q });
-  if (draft.q !== q) setDraft({ q, text: q });
+  useEffect(() => {
+    setDraft((prev) => (prev.q === q ? prev : { q, text: q }));
+  }, [q]);
   const text = draft.text;
   const setText = (value: string) => setDraft({ q, text: value });
 
