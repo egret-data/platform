@@ -1126,6 +1126,7 @@ fn lines_carry_everything_added_since() {
                 action: RuleAction::Inserted,
                 at: 0,
                 len: 1,
+                ranges: Vec::new(),
             },
             Step::Band {
                 tab: "s1".into(),

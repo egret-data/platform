@@ -1043,6 +1043,7 @@ impl TagState {
                 action,
                 at,
                 len,
+                ..
             } => {
                 self.rule_lens.insert((tab.clone(), object.clone()), *len);
                 self.rule_events
@@ -3572,6 +3573,7 @@ impl Oracle {
                         action,
                         at,
                         len,
+                        ..
                     } => {
                         if *st != cur_tab || *sobj != object {
                             continue;

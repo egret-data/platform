@@ -3527,6 +3527,7 @@ fn transform_rule_op(
                     action,
                     at,
                     len,
+                    ..
                 } => {
                     if *st != cur_tab || *sobj != object {
                         continue;
