@@ -129,14 +129,17 @@ async fn read_by_a_view(sql: &dyn WapSql, t: &WapTarget, schema: &str) -> Result
 const STILL_READ: &str = "kept: a view still reads it";
 const STILL_UNPUBLISHED: &str = "kept: base tables have no published name";
 
-/// Base tables of `schema` whose name is neither a view nor a table in the published schema:
-/// dropping the release schema would lose their only copy.
+/// Base tables of the release schema `schema` whose name is neither a view nor a table in the
+/// published schema it belongs to (`<published>__r<n>`): dropping it would lose their only copy.
+/// What dbt leaves behind (`__dbt_tmp`, `__dbt_backup`) counts under the model's own name.
 async fn unpublished_base_tables(
     sql: &dyn WapSql,
     t: &WapTarget,
     schema: &str,
-    published_schema: &str,
 ) -> Result<Vec<String>, String> {
+    let Some((published_schema, _)) = schema.rsplit_once("__r") else {
+        return Err("not a release schema name".into());
+    };
     let base = sql.base_tables_in(t, schema).await?;
     if base.is_empty() {
         return Ok(Vec::new());
@@ -149,8 +152,14 @@ async fn unpublished_base_tables(
         .collect();
     let mut missing: Vec<String> = base
         .into_iter()
-        .filter(|b| !relations.contains(&b.to_ascii_lowercase()))
         .map(|b| b.to_ascii_lowercase())
+        .filter(|b| {
+            let model = b
+                .strip_suffix("__dbt_tmp")
+                .or_else(|| b.strip_suffix("__dbt_backup"))
+                .unwrap_or(b);
+            !relations.contains(model)
+        })
         .collect();
     missing.sort();
     missing.dedup();
@@ -164,13 +173,12 @@ pub async fn collect(
     audit: Option<&egret_audit::AuditSink>,
     env: &GcEnv,
 ) -> Result<GcOutcome, sqlx::Error> {
-    let (wap, published_schema): (serde_json::Value, String) = sqlx::query_as(
-        "SELECT wap, target_schema FROM dbt.environments WHERE id = $1 AND project_id = $2",
-    )
-    .bind(env.environment)
-    .bind(env.project)
-    .fetch_one(pool)
-    .await?;
+    let wap: serde_json::Value =
+        sqlx::query_scalar("SELECT wap FROM dbt.environments WHERE id = $1 AND project_id = $2")
+            .bind(env.environment)
+            .bind(env.project)
+            .fetch_one(pool)
+            .await?;
     if wap.get("gc_enabled").and_then(serde_json::Value::as_bool) == Some(false) {
         return Ok(GcOutcome::default());
     }
@@ -187,7 +195,7 @@ pub async fn collect(
     };
     let mut out = GcOutcome::default();
     for (release, schema) in rows {
-        match unpublished_base_tables(sql, &target, &schema, &published_schema).await {
+        match unpublished_base_tables(sql, &target, &schema).await {
             Ok(v) if v.is_empty() => {}
             Ok(v) => {
                 let names = v.join(", ");
