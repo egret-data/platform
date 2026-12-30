@@ -4,7 +4,9 @@
 //! first release schema `<s>__r<n>` (`ALTER TABLE … RENAME TO`), and the published name becomes a
 //! `SECURITY DEFINER` view over the moved table. Between the rename and the view the published
 //! name does not exist (about a second per model), so the view is created with a retry. A re-run
-//! after a failure resumes: a table already in the release schema is not renamed again.
+//! after a failure resumes from the union of what is still in `<s>` and what is already in
+//! `<s>__r<n>`: a table already in the release schema is not renamed again, and its missing view
+//! is created before anything else can fail.
 
 use std::time::Duration;
 
@@ -80,6 +82,23 @@ pub trait WapSql: Send + Sync {
     async fn drop_wap_schema(&self, t: &WapTarget, schema: &str) -> Result<(), String>;
 }
 
+/// Asked before each statement an adoption (or a published view) sends: does this worker still
+/// hold the deployment? A worker whose claim was taken must not rename, not replace a view, and
+/// not record the adoption.
+#[async_trait::async_trait]
+pub trait AdoptOwner: Send + Sync {
+    /// `true` while this worker holds the deployment (its claim is still on the deploying row).
+    async fn held(&self) -> Result<bool, sqlx::Error>;
+}
+
+async fn still_held(owner: &dyn AdoptOwner) -> Result<(), WapError> {
+    match owner.held().await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(WapError::Lost),
+        Err(e) => Err(WapError::Database(e.to_string())),
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Retry {
     pub attempts: u32,
@@ -103,6 +122,10 @@ pub enum WapError {
     Engine(String),
     /// The project's engine cannot do what adoption needs.
     Unsupported(&'static str),
+    /// The worker no longer holds the deployment: it stops without changing more.
+    Lost,
+    /// The claim could not be checked (or the database refused).
+    Database(String),
 }
 
 impl std::fmt::Display for WapError {
@@ -111,6 +134,8 @@ impl std::fmt::Display for WapError {
             Self::BadName(n) => write!(f, "refusing the name {n:?}"),
             Self::Engine(m) => write!(f, "the engine refused the statement: {m}"),
             Self::Unsupported(m) => write!(f, "{m}"),
+            Self::Lost => write!(f, "the deployment is no longer this worker's"),
+            Self::Database(m) => write!(f, "the database refused: {m}"),
         }
     }
 }
@@ -140,7 +165,14 @@ pub struct WapAdopted {
     pub views: usize,
 }
 
-/// Moves `models` of `schema` into `<schema>__r<release>` and publishes a view for each.
+fn first_line(e: String) -> WapError {
+    WapError::Engine(e.lines().next().unwrap_or("").chars().take(300).collect())
+}
+
+/// Moves the tables that `models` lists and any table already in `<schema>__r<release>`, from the
+/// published schema into the release schema, and publishes a view for each. Resuming from the
+/// union means a crash between a rename and its view does not lose the published name: the table
+/// is still in the release schema, and its view is created before any rename or build can fail.
 pub async fn adopt(
     sql: &dyn WapSql,
     t: &WapTarget,
@@ -148,6 +180,7 @@ pub async fn adopt(
     release: i32,
     models: &[String],
     retry: Retry,
+    owner: &dyn AdoptOwner,
 ) -> Result<WapAdopted, WapError> {
     if sql.dialect(t).await.map_err(WapError::Engine)? != crate::data_diff::Dialect::Trino {
         // Adoption moves tables between schemas with `ALTER TABLE … RENAME TO <schema>.<table>`;
@@ -165,43 +198,65 @@ pub async fn adopt(
     for m in models {
         ident(m)?;
     }
-    let engine =
-        |e: String| WapError::Engine(e.lines().next().unwrap_or("").chars().take(300).collect());
+    still_held(owner).await?;
     sql.execute(
         t,
         &format!("CREATE SCHEMA IF NOT EXISTS \"{catalog}\".\"{target}\""),
     )
     .await
-    .map_err(engine)?;
-    let have: Vec<String> = sql.tables_in(t, &target).await.map_err(engine)?;
+    .map_err(first_line)?;
+    let have: Vec<String> = sql.tables_in(t, &target).await.map_err(first_line)?;
+    for h in &have {
+        ident(h)?;
+    }
+    let mut all: Vec<&String> = Vec::with_capacity(models.len() + have.len());
+    for m in models.iter().chain(have.iter()) {
+        if !all.contains(&m) {
+            all.push(m);
+        }
+    }
     let mut out = WapAdopted {
         schema: target.clone(),
         renamed: Vec::new(),
         resumed: Vec::new(),
         views: 0,
     };
-    for m in models {
-        if have.iter().any(|h| h == m) {
-            out.resumed.push(m.clone());
-        } else {
-            sql.execute(
-                t,
-                &format!(
-                    "ALTER TABLE \"{catalog}\".\"{base}\".\"{m}\" RENAME TO \"{catalog}\".\"{target}\".\"{m}\""
-                ),
-            )
-            .await
-            .map_err(engine)?;
-            out.renamed.push(m.clone());
+    // The views of tables already in the release schema first: a crash between a rename and its
+    // view leaves the published name missing, and nothing else may fail before it is back.
+    for m in &all {
+        if !have.iter().any(|h| h == *m) {
+            continue;
         }
-        create_view(sql, t, catalog, base, &target, m, retry).await?;
+        still_held(owner).await?;
+        create_view(sql, t, catalog, base, &target, m, retry, Some(owner)).await?;
+        out.resumed.push((*m).clone());
+        out.views += 1;
+    }
+    for m in &all {
+        if have.iter().any(|h| h == *m) {
+            continue;
+        }
+        still_held(owner).await?;
+        sql.execute(
+            t,
+            &format!(
+                "ALTER TABLE \"{catalog}\".\"{base}\".\"{m}\" RENAME TO \"{catalog}\".\"{target}\".\"{m}\""
+            ),
+        )
+        .await
+        .map_err(first_line)?;
+        out.renamed.push((*m).clone());
+        still_held(owner).await?;
+        create_view(sql, t, catalog, base, &target, m, retry, Some(owner)).await?;
         out.views += 1;
     }
     Ok(out)
 }
 
 /// `CREATE OR REPLACE VIEW <schema>.<model> SECURITY DEFINER AS SELECT * FROM <target>.<model>`,
-/// retried while the name is not free yet (a rename in flight).
+/// retried while the name is not free yet (a rename in flight). With an `owner`, the claim is
+/// asked before every attempt, so a worker that lost the deployment does not keep trying.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn create_view(
     sql: &dyn WapSql,
     t: &WapTarget,
@@ -210,6 +265,7 @@ pub(crate) async fn create_view(
     target: &str,
     model: &str,
     retry: Retry,
+    owner: Option<&dyn AdoptOwner>,
 ) -> Result<(), WapError> {
     let view = format!(
         "CREATE OR REPLACE VIEW \"{catalog}\".\"{base}\".\"{model}\" SECURITY DEFINER AS \
@@ -218,6 +274,9 @@ pub(crate) async fn create_view(
     let mut tries = 0;
     loop {
         tries += 1;
+        if let Some(owner) = owner {
+            still_held(owner).await?;
+        }
         match sql.execute(t, &view).await {
             Ok(()) => return Ok(()),
             Err(e) if tries >= retry.attempts => return Err(first_line(e)),
@@ -226,24 +285,38 @@ pub(crate) async fn create_view(
     }
 }
 
-fn first_line(e: String) -> WapError {
-    WapError::Engine(e.lines().next().unwrap_or("").chars().take(300).collect())
-}
-
-/// Records an adoption: the environment is adopted and the release schema is referenced by the
-/// release with `views` published views pointing into it. One transaction, idempotent.
+/// Records an adoption: the environment is adopted with its views map seeded, and the release
+/// schema is referenced by the release with `views` published views pointing into it. One
+/// transaction, idempotent. The claim is checked on the deployment row in SQL and the row is
+/// locked until the commit, so a worker that lost the deployment writes neither the environment
+/// nor the ledger, and no crash leaves the environment adopted without its views map.
 pub async fn record_adoption(
     pool: &PgPool,
+    deployment: Uuid,
+    claim: &str,
     environment: Uuid,
     release: Uuid,
     a: &WapAdopted,
+    views: &serde_json::Value,
 ) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
+    let held: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM dbt.deployments WHERE id = $1 AND status = 'deploying' \
+         AND wap->>'claim' = $2 FOR UPDATE",
+    )
+    .bind(deployment)
+    .bind(claim)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if held.is_none() {
+        return Err(sqlx::Error::RowNotFound);
+    }
     sqlx::query(
-        "UPDATE dbt.environments SET wap = jsonb_set(wap, '{adopted}', 'true'::jsonb), \
-         updated_at = now() WHERE id = $1",
+        "UPDATE dbt.environments SET wap = jsonb_set(jsonb_set(wap, '{adopted}', 'true'::jsonb), \
+         '{views}', $2), updated_at = now() WHERE id = $1",
     )
     .bind(environment)
+    .bind(views)
     .execute(&mut *tx)
     .await?;
     sqlx::query(
@@ -307,6 +380,33 @@ mod tests {
         }
     }
 
+    /// A worker that still holds its deployment for every question.
+    struct Owned;
+
+    #[async_trait::async_trait]
+    impl AdoptOwner for Owned {
+        async fn held(&self) -> Result<bool, sqlx::Error> {
+            Ok(true)
+        }
+    }
+
+    /// A worker whose claim is gone after `holds` answers.
+    struct Claimed {
+        answers: std::sync::atomic::AtomicUsize,
+        holds: usize,
+    }
+
+    #[async_trait::async_trait]
+    impl AdoptOwner for Claimed {
+        async fn held(&self) -> Result<bool, sqlx::Error> {
+            let n = self
+                .answers
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                + 1;
+            Ok(n <= self.holds)
+        }
+    }
+
     fn target() -> WapTarget {
         WapTarget {
             workspace: Uuid::nil(),
@@ -333,7 +433,7 @@ mod tests {
             starrocks: true,
             ..Fake::default()
         };
-        let e = adopt(&f, &target(), "mart", 7, &models(), fast())
+        let e = adopt(&f, &target(), "mart", 7, &models(), fast(), &Owned)
             .await
             .unwrap_err();
         assert!(matches!(e, WapError::Unsupported(_)), "{e}");
@@ -343,7 +443,7 @@ mod tests {
     #[tokio::test]
     async fn renames_each_model_then_publishes_a_security_definer_view() {
         let f = Fake::default();
-        let a = adopt(&f, &target(), "mart", 7, &models(), fast())
+        let a = adopt(&f, &target(), "mart", 7, &models(), fast(), &Owned)
             .await
             .unwrap();
         assert_eq!(a.schema, "mart__r7");
@@ -368,7 +468,7 @@ mod tests {
             view_failures: Mutex::new(2),
             ..Default::default()
         };
-        let a = adopt(&f, &target(), "mart", 1, &["orders".into()], fast())
+        let a = adopt(&f, &target(), "mart", 1, &["orders".into()], fast(), &Owned)
             .await
             .unwrap();
         assert_eq!(a.views, 1);
@@ -388,7 +488,7 @@ mod tests {
             view_failures: Mutex::new(99),
             ..Default::default()
         };
-        let e = adopt(&f, &target(), "mart", 1, &["orders".into()], fast())
+        let e = adopt(&f, &target(), "mart", 1, &["orders".into()], fast(), &Owned)
             .await
             .unwrap_err();
         assert_eq!(e, WapError::Engine("Table 'x' is being renamed".into()));
@@ -400,7 +500,7 @@ mod tests {
             existing: vec!["orders".into()],
             ..Default::default()
         };
-        let a = adopt(&f, &target(), "mart", 7, &models(), fast())
+        let a = adopt(&f, &target(), "mart", 7, &models(), fast(), &Owned)
             .await
             .unwrap();
         assert_eq!(a.resumed, ["orders"]);
@@ -416,13 +516,85 @@ mod tests {
         assert_eq!(renames, 1);
     }
 
+    /// A table only in the release schema (its rename landed before a crash) is in the union,
+    /// and its missing view is created before any rename of the remaining tables.
+    #[tokio::test]
+    async fn a_table_only_in_the_release_schema_gets_its_missing_view_before_any_rename() {
+        let f = Fake {
+            existing: vec!["orders".into()],
+            ..Default::default()
+        };
+        let a = adopt(
+            &f,
+            &target(),
+            "mart",
+            7,
+            &["customers".into()],
+            fast(),
+            &Owned,
+        )
+        .await
+        .unwrap();
+        assert_eq!(a.resumed, ["orders"]);
+        assert_eq!(a.renamed, ["customers"]);
+        assert_eq!(a.views, 2);
+        let log = f.log.lock().unwrap().clone();
+        let view = log
+            .iter()
+            .position(|s| s.starts_with("CREATE OR REPLACE VIEW"))
+            .unwrap();
+        let rename = log
+            .iter()
+            .position(|s| s.starts_with("ALTER TABLE"))
+            .unwrap();
+        assert!(log[view].contains("\"mart__r7\".\"orders\""), "{log:?}");
+        assert!(view < rename, "the missing view comes first: {log:?}");
+    }
+
+    #[tokio::test]
+    async fn a_lost_claim_stops_before_the_next_rename_and_view() {
+        // Holds for the check before CREATE SCHEMA (1) and before RENAME orders (2); gone at the
+        // check before the view of orders (3).
+        let f = Fake::default();
+        let owner = Claimed {
+            answers: 0.into(),
+            holds: 2,
+        };
+        let e = adopt(&f, &target(), "mart", 7, &models(), fast(), &owner)
+            .await
+            .unwrap_err();
+        assert_eq!(e, WapError::Lost);
+        let log = f.log.lock().unwrap().clone();
+        assert_eq!(log.len(), 2, "{log:?}");
+        assert!(log[0].starts_with("CREATE SCHEMA"), "{log:?}");
+        assert!(
+            log[1].starts_with("ALTER TABLE \"analytics\".\"mart\".\"orders\""),
+            "{log:?}"
+        );
+        assert!(!log.iter().any(|s| s.contains("VIEW")), "{log:?}");
+    }
+
+    #[tokio::test]
+    async fn a_lost_claim_before_anything_changes_nothing() {
+        let f = Fake::default();
+        let owner = Claimed {
+            answers: 0.into(),
+            holds: 0,
+        };
+        let e = adopt(&f, &target(), "mart", 7, &models(), fast(), &owner)
+            .await
+            .unwrap_err();
+        assert_eq!(e, WapError::Lost);
+        assert!(f.log.lock().unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn a_failed_rename_stops_before_any_view() {
         let f = Fake {
             fail_rename: true,
             ..Default::default()
         };
-        assert!(adopt(&f, &target(), "mart", 7, &models(), fast())
+        assert!(adopt(&f, &target(), "mart", 7, &models(), fast(), &Owned)
             .await
             .is_err());
         assert!(!f.log.lock().unwrap().iter().any(|s| s.contains("VIEW")));
@@ -432,7 +604,7 @@ mod tests {
     async fn names_that_could_carry_a_statement_are_refused_before_anything_runs() {
         for bad in ["mart\"; DROP", "Mart", "", "a-b", "mart__r1"] {
             let f = Fake::default();
-            let r = adopt(&f, &target(), bad, 1, &["orders".into()], fast()).await;
+            let r = adopt(&f, &target(), bad, 1, &["orders".into()], fast(), &Owned).await;
             // `mart__r1` is a legal identifier but its WAP name would be `mart__r1__r1`.
             if bad == "mart__r1" {
                 assert!(r.is_ok());
@@ -442,7 +614,16 @@ mod tests {
             assert!(f.log.lock().unwrap().is_empty());
         }
         let f = Fake::default();
-        let r = adopt(&f, &target(), "mart", 1, &["o\"rders".into()], fast()).await;
+        let r = adopt(
+            &f,
+            &target(),
+            "mart",
+            1,
+            &["o\"rders".into()],
+            fast(),
+            &Owned,
+        )
+        .await;
         assert!(matches!(r, Err(WapError::BadName(_))));
         assert!(f.log.lock().unwrap().is_empty());
     }

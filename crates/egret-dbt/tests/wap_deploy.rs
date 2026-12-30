@@ -53,6 +53,41 @@ struct Faults {
     write_release: Option<Arc<tokio::sync::Notify>>,
     /// Notified as the history copy is entered (`hang_copy`).
     copy_started: Option<Arc<tokio::sync::Notify>>,
+    /// Tables of the fake engine, shared between the workers of one test: the published schema
+    /// and the `<schema>__r<n>` target.
+    state: Option<Arc<Mutex<EngineTables>>>,
+    /// A `execute` call that reaches the fake engine (counted from 1) is applied and the worker
+    /// then stops dead (its future never returns), as if the process were killed right after it.
+    stop_after_statement: Option<usize>,
+    /// The build's audit fails (a red audit).
+    red: bool,
+    /// A `execute` call counted from 1 that notifies `statement_reached` and waits for
+    /// `statement_release` before returning (to steal the claim at that exact step).
+    pause_at_statement: Option<usize>,
+    statement_reached: Option<Arc<tokio::sync::Notify>>,
+    statement_release: Option<Arc<tokio::sync::Notify>>,
+}
+
+/// Tables of the fake engine between worker runs: the models' schema and the release schema.
+#[derive(Debug, Default)]
+struct EngineTables {
+    base: std::collections::BTreeSet<String>,
+    target: std::collections::BTreeSet<String>,
+}
+
+/// `(from schema, table, to schema)` of `ALTER TABLE "cat"."from"."t" RENAME TO "cat"."to"."t"`.
+fn rename_of(sql: &str) -> Option<(String, String, String)> {
+    let rest = sql.strip_prefix("ALTER TABLE ")?;
+    let quoted: Vec<&str> = rest.split('"').skip(1).step_by(2).collect();
+    if quoted.len() == 6 {
+        Some((
+            quoted[1].to_string(),
+            quoted[2].to_string(),
+            quoted[4].to_string(),
+        ))
+    } else {
+        None
+    }
 }
 
 const CREATE_PUBLISHED: &str = "CREATE SCHEMA IF NOT EXISTS \"analytics\".\"mart\"";
@@ -81,6 +116,7 @@ struct Sql {
     existing: Vec<String>,
     fail_views: bool,
     lookups: std::sync::atomic::AtomicUsize,
+    statements: std::sync::atomic::AtomicUsize,
 }
 #[async_trait::async_trait]
 impl WapSql for Sql {
@@ -117,8 +153,35 @@ impl WapSql for Sql {
             std::future::pending::<()>().await;
         }
         self.log.push(format!("sql:{sql}"));
+        if let Some(state) = &self.faults.state {
+            if let Some((_, table, to)) = rename_of(sql) {
+                let mut tables = state.lock().unwrap();
+                tables.base.remove(&table);
+                if to.contains("__r") {
+                    tables.target.insert(table);
+                }
+            }
+        }
         if self.fail_views && sql.starts_with("CREATE OR REPLACE VIEW") {
             return Err("engine down\nmore".into());
+        }
+        let n = self
+            .statements
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        if self.faults.pause_at_statement == Some(n) {
+            if let Some(notice) = &self.faults.statement_reached {
+                notice.notify_one();
+            }
+            if let Some(release) = &self.faults.statement_release {
+                release.notified().await;
+            }
+        }
+        if self.faults.stop_after_statement == Some(n) {
+            if let Some(notice) = &self.faults.hung {
+                notice.notify_one();
+            }
+            std::future::pending::<()>().await;
         }
         Ok(())
     }
@@ -213,6 +276,15 @@ impl WapSql for Sql {
         rows(views.into_values().map(|v| vec![json!(v)]).collect())
     }
     async fn tables_in(&self, _: &WapTarget, s: &str) -> Result<Vec<String>, String> {
+        if let Some(state) = &self.faults.state {
+            let tables = state.lock().unwrap();
+            let set = if s.contains("__r") {
+                &tables.target
+            } else {
+                &tables.base
+            };
+            return Ok(set.iter().cloned().collect());
+        }
         Ok(if s.contains("__r") {
             vec![]
         } else {
@@ -457,6 +529,7 @@ impl Ctx {
             existing: existing.iter().map(|s| s.to_string()).collect(),
             fail_views,
             lookups: std::sync::atomic::AtomicUsize::new(0),
+            statements: std::sync::atomic::AtomicUsize::new(0),
         };
         let guard = Guard {
             faults: Faults::default(),
@@ -686,6 +759,7 @@ async fn drive_due_runs_waiting_deployments_and_fails_the_ones_whose_worker_died
         existing: vec![],
         fail_views: false,
         lookups: std::sync::atomic::AtomicUsize::new(0),
+        statements: std::sync::atomic::AtomicUsize::new(0),
     };
     let guard = Guard {
         faults: Faults::default(),
@@ -962,6 +1036,7 @@ impl Ctx {
             existing: vec![],
             fail_views: false,
             lookups: std::sync::atomic::AtomicUsize::new(0),
+            statements: std::sync::atomic::AtomicUsize::new(0),
         };
         let guard = Guard {
             faults: Faults::default(),
@@ -1705,6 +1780,7 @@ impl Ctx {
                 existing: vec![],
                 fail_views: false,
                 lookups: std::sync::atomic::AtomicUsize::new(0),
+                statements: std::sync::atomic::AtomicUsize::new(0),
             },
             Guard {
                 faults: faults.clone(),
@@ -1714,7 +1790,7 @@ impl Ctx {
             Builder {
                 faults: faults.clone(),
                 log: self.log.clone(),
-                red: false,
+                red: faults.red,
             },
         )
     }
@@ -1723,6 +1799,19 @@ impl Ctx {
         let (sql, guard, builder) = self.parts(faults);
         let deps = self.deps(&sql, &guard, &builder);
         drive(&deps, dep).await.unwrap();
+    }
+
+    /// Runs a worker until it stops dead at `reached` and drops its future, as a killed worker.
+    async fn drive_dead(&self, dep: Uuid, faults: &Faults, reached: Arc<tokio::sync::Notify>) {
+        let wait = async {
+            tokio::time::timeout(Duration::from_secs(30), reached.notified())
+                .await
+                .expect("the worker never reached the stop point");
+        };
+        tokio::select! {
+            _ = self.drive_with(dep, faults) => panic!("the worker did not stop at the stop point"),
+            _ = wait => {}
+        }
     }
 
     fn deps<'a>(&'a self, sql: &'a Sql, guard: &'a Guard, builder: &'a Builder) -> DeployDeps<'a> {
@@ -1746,6 +1835,36 @@ impl Ctx {
         drive_due(&deps, Some(self.fx.ws.0), lost_after)
             .await
             .unwrap();
+    }
+
+    /// As [`due`], with the fake engine state of a crashed worker carried over.
+    async fn due_with(&self, faults: &Faults) {
+        let (sql, guard, builder) = self.parts(faults);
+        let deps = self.deps(&sql, &guard, &builder);
+        drive_due(&deps, Some(self.fx.ws.0), Duration::from_millis(50))
+            .await
+            .unwrap();
+    }
+
+    /// Runs the old-schema collector for one environment, with the fake engine `sql`.
+    async fn collect_for(&self, env: Uuid, faults: &Faults) -> egret_dbt::GcOutcome {
+        let (sql, guard, _) = self.parts(faults);
+        egret_dbt::collect_wap_schemas(
+            &self.fx.db.pool,
+            &sql,
+            &guard,
+            None,
+            &egret_dbt::GcEnv {
+                workspace: self.fx.ws.0,
+                project: self.project,
+                environment: env,
+                database: Uuid::nil(),
+                catalog: "analytics".into(),
+                run_as: "svc_dbt_ws_test".into(),
+            },
+        )
+        .await
+        .unwrap()
     }
 
     async fn views(&self, env: Uuid) -> Value {
@@ -2092,14 +2211,51 @@ async fn a_worker_that_lost_its_deployment_changes_nothing_more() {
         .unwrap();
         release.notify_one();
     };
+    let log_before = c.log.all().len();
     tokio::join!(c.drive_with(d2, &faults), steal);
-    assert_eq!(c.dep(d2).await["status"], "deploying");
-    assert_eq!(c.views(env).await, before);
+    let d = c.dep(d2).await;
+    assert_eq!(d["status"], "deploying", "{d}");
     assert_eq!(
-        c.log.all().iter().filter(|l| *l == "audit").count(),
-        1,
-        "only the first deploy"
+        d["phase"], "writing",
+        "the worker moved the phase after the claim was gone: {d}"
     );
+    assert_eq!(c.views(env).await, before);
+    let log = c.log.all().split_off(log_before);
+    assert_eq!(
+        log.iter().filter(|l| *l == "audit").count(),
+        0,
+        "no audit after the claim was gone: {log:?}"
+    );
+    assert!(
+        !log.iter().any(|l| l.starts_with("sql:")),
+        "the worker ran an engine statement after the claim was gone: {log:?}"
+    );
+    assert_eq!(
+        d["timeline"]["phases"].as_array().unwrap().last().unwrap()["kind"],
+        "write_started",
+        "the worker wrote an event after the claim was gone: {d}"
+    );
+    let run_id: Option<uuid::Uuid> =
+        sqlx::query_scalar("SELECT run_id FROM dbt.deployments WHERE id = $1")
+            .bind(d2)
+            .fetch_one(&c.fx.db.pool)
+            .await
+            .unwrap();
+    assert!(
+        run_id.is_none(),
+        "the worker recorded its build after the claim was gone"
+    );
+    let wap: Value = sqlx::query_scalar("SELECT wap FROM dbt.deployments WHERE id = $1")
+        .bind(d2)
+        .fetch_one(&c.fx.db.pool)
+        .await
+        .unwrap();
+    for key in ["audit", "publish", "models_rebuilt", "models_reused"] {
+        assert!(
+            wap.get(key).is_none(),
+            "the worker wrote {key} into the deployment after the claim was gone: {wap}"
+        );
+    }
 }
 
 // ---- QA review 2 -----------------------------------------------------------------------------
@@ -2393,4 +2549,386 @@ async fn the_published_schema_lookup_is_retried_but_a_refusal_of_rights_is_not()
         .filter(|l| l.starts_with("lookup:"))
         .count();
     assert_eq!(lookups, 1, "a refusal of rights is not retried");
+}
+
+// ---- the first deployment's adoption: crashes, a lost claim, and the old-schema collector -------
+
+/// Runs a first (unadopted) deployment whose worker dies right after the RENAME of `model` into
+/// the release schema, before its published view exists. Returns the state left by the crash.
+async fn crash_after_rename_of(
+    c: &Ctx,
+    dep: Uuid,
+    model: &str,
+) -> (Arc<Mutex<EngineTables>>, Arc<tokio::sync::Notify>) {
+    let state = Arc::new(Mutex::new(EngineTables::default()));
+    state.lock().unwrap().base.insert(model.to_string());
+    let hung = Arc::new(tokio::sync::Notify::new());
+    // 1 = CREATE SCHEMA, 2 = ALTER TABLE ... RENAME TO the release schema.
+    let dead = Faults {
+        state: Some(state.clone()),
+        stop_after_statement: Some(2),
+        hung: Some(hung.clone()),
+        ..Faults::default()
+    };
+    c.drive_dead(dep, &dead, hung.clone()).await;
+    assert_eq!(c.dep(dep).await["phase"], "writing");
+    {
+        let tables = state.lock().unwrap();
+        assert!(tables.base.is_empty(), "{tables:?}");
+        assert!(tables.target.contains(model), "{tables:?}");
+    }
+    (state, hung)
+}
+
+/// A crash between the RENAME of a table into the release schema and the creation of its
+/// published view: for a table, an incremental model and a snapshot. After the resume the
+/// published name is readable again and the history is carried into the build.
+#[tokio::test]
+async fn a_crash_between_a_rename_and_its_view_resumes_with_the_published_name_and_history() {
+    for (model, kind) in [
+        ("orders", "table"),
+        ("events", "incremental"),
+        ("snap", "snapshot"),
+    ] {
+        let c = setup().await;
+        let (env, _rel, dep) = c.deployment(false).await;
+        let (state, hung) = crash_after_rename_of(&c, dep, model).await;
+        let _ = &hung;
+        let before = c.log.all().len();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        c.due_with(&Faults {
+            state: Some(state.clone()),
+            ..Faults::default()
+        })
+        .await;
+        let got = c.dep(dep).await;
+        assert_eq!(got["status"], "active", "{kind}: {got}");
+        let log = c.log.all().split_off(before);
+        let restored = log
+            .iter()
+            .position(|l| {
+                l.starts_with("sql:CREATE OR REPLACE VIEW")
+                    && l.contains(&format!("\"analytics\".\"mart\".\"{model}\""))
+                    && l.contains(&format!("\"analytics\".\"mart__r1\".\"{model}\""))
+            })
+            .unwrap_or_else(|| panic!("{kind}: the published view was not restored: {log:?}"));
+        let write = log
+            .iter()
+            .position(|l| l.starts_with("write:"))
+            .unwrap_or_else(|| panic!("{kind}: no build: {log:?}"));
+        assert!(
+            restored < write,
+            "{kind}: the restored view came after the build: {log:?}"
+        );
+        let views = c.views(env).await;
+        assert!(
+            views.get(format!("mart.{model}")).is_some(),
+            "{kind}: left out of the views map: {views}"
+        );
+        if kind != "table" {
+            assert!(
+                log.iter().any(|l| {
+                    l.starts_with("sql:INSERT INTO")
+                        && l.ends_with(&format!("\"analytics\".\"mart__r1\".\"{model}\""))
+                }),
+                "{kind}: the history was not carried: {log:?}"
+            );
+        }
+        let tables = state.lock().unwrap();
+        assert!(tables.base.is_empty(), "{kind}: {tables:?}");
+        assert!(tables.target.contains(model), "{kind}: {tables:?}");
+    }
+}
+
+/// The same crash, but the resumed build then fails its audit: the published name is readable
+/// again, in the environment's views map too.
+#[tokio::test]
+async fn a_crashed_adoption_whose_build_fails_its_audit_still_restores_the_published_name() {
+    let c = setup().await;
+    let (env, _rel, dep) = c.deployment(false).await;
+    let (state, _hung) = crash_after_rename_of(&c, dep, "orders").await;
+    let before = c.log.all().len();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    c.due_with(&Faults {
+        state: Some(state.clone()),
+        red: true,
+        ..Faults::default()
+    })
+    .await;
+    let got = c.dep(dep).await;
+    assert_eq!(got["status"], "failed", "{got}");
+    assert_eq!(got["failed_phase"], "auditing", "{got}");
+    let log = c.log.all().split_off(before);
+    assert!(
+        log.iter().any(|l| {
+            l.starts_with("sql:CREATE OR REPLACE VIEW")
+                && l.contains("\"analytics\".\"mart\".\"orders\"")
+                && l.contains("\"analytics\".\"mart__r1\".\"orders\"")
+        }),
+        "the published name is not readable after the failed audit: {log:?}"
+    );
+    let views = c.views(env).await;
+    assert_eq!(
+        views.get("mart.orders").and_then(Value::as_str),
+        Some("mart__r1"),
+        "the views map lost the table: {views}"
+    );
+}
+
+/// After the crash and a failed audit, neither the old-schema sweeper nor the reference
+/// collector drops the release schema that holds the only copy of the renamed table.
+#[tokio::test]
+async fn the_old_schema_collector_never_drops_the_only_copy_of_a_crashed_adoption() {
+    let c = setup().await;
+    let (env, _rel, dep) = c.deployment(false).await;
+    let (state, _hung) = crash_after_rename_of(&c, dep, "orders").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    c.due_with(&Faults {
+        state: Some(state.clone()),
+        red: true,
+        ..Faults::default()
+    })
+    .await;
+    assert_eq!(c.dep(dep).await["status"], "failed");
+    c.age_red(dep).await;
+    c.sweep_with(&Faults {
+        state: Some(state.clone()),
+        ..Faults::default()
+    })
+    .await;
+    assert!(
+        !drops(&c).iter().any(|d| d == "drop:mart__r1"),
+        "the sweeper dropped the only copy: {:?}",
+        drops(&c)
+    );
+    let out = c
+        .collect_for(
+            env,
+            &Faults {
+                state: Some(state.clone()),
+                ..Faults::default()
+            },
+        )
+        .await;
+    assert!(
+        !out.dropped.iter().any(|s| s == "mart__r1"),
+        "the collector dropped the only copy: {out:?}"
+    );
+    assert!(
+        !drops(&c).iter().any(|d| d == "drop:mart__r1"),
+        "the collector dropped the only copy: {:?}",
+        drops(&c)
+    );
+}
+
+/// Run every step of an adoption, then steal the claim at that step: the worker must not rename
+/// another table, not replace or create a view, and not write the adoption or the views map.
+#[tokio::test]
+async fn a_worker_that_lost_its_claim_in_adoption_changes_nothing_more() {
+    for at in 1..=5 {
+        let c = setup().await;
+        let (env, _rel, dep) = c.deployment(false).await;
+        let state = Arc::new(Mutex::new(Tables2::both(&["orders", "customers"])));
+        let reached = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let faults = Faults {
+            state: Some(state.clone()),
+            pause_at_statement: Some(at),
+            statement_reached: Some(reached.clone()),
+            statement_release: Some(release.clone()),
+            ..Faults::default()
+        };
+        let steal = async {
+            tokio::time::timeout(Duration::from_secs(30), reached.notified())
+                .await
+                .expect("the worker never reached the step");
+            sqlx::query(
+                "UPDATE dbt.deployments SET wap = wap || '{\"claim\":\"another\"}' WHERE id = $1",
+            )
+            .bind(dep)
+            .execute(&c.fx.db.pool)
+            .await
+            .unwrap();
+            release.notify_one();
+        };
+        tokio::join!(c.drive_with(dep, &faults), steal);
+        let got = c.dep(dep).await;
+        assert_eq!(got["status"], "deploying", "at {at}: {got}");
+        assert_eq!(got["phase"], "writing", "at {at}: {got}");
+        let statements = c.log.all().iter().filter(|l| l.starts_with("sql:")).count();
+        assert_eq!(
+            statements,
+            at,
+            "the worker changed the engine after the claim was gone: {:?}",
+            c.log.all()
+        );
+        let env_wap: Value = sqlx::query_scalar("SELECT wap FROM dbt.environments WHERE id = $1")
+            .bind(env)
+            .fetch_one(&c.fx.db.pool)
+            .await
+            .unwrap();
+        assert_ne!(env_wap["adopted"], json!(true), "at {at}: {env_wap}");
+        assert!(
+            env_wap.get("views").is_none() || env_wap["views"] == json!({}),
+            "the views map was written after the claim was gone: {env_wap}"
+        );
+        let adopted_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM dbt.release_schema_refs WHERE release_id = $1 AND environment_id = $2",
+        )
+        .bind(_rel)
+        .bind(env)
+        .fetch_one(&c.fx.db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            adopted_rows, 0,
+            "the adoption was recorded after the claim was gone"
+        );
+        // A fresh worker then finishes the deployment.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        c.due_with(&Faults {
+            state: Some(state.clone()),
+            ..Faults::default()
+        })
+        .await;
+        assert_eq!(
+            c.dep(dep).await["status"],
+            "active",
+            "resume after the steal at {at}"
+        );
+    }
+}
+
+/// A kill in every step of adopt, including right after the adoption is recorded: each resume
+/// ends in the same final state as an uninterrupted first deployment.
+#[tokio::test]
+async fn a_kill_in_every_step_of_adopt_resumes_to_the_same_final_state() {
+    // The baseline: an uninterrupted first deployment of the same two tables.
+    let c0 = setup().await;
+    let (env0, _rel0, dep0) = c0.deployment(false).await;
+    let state0 = Arc::new(Mutex::new(Tables2::both(&["orders", "customers"])));
+    c0.drive_with(
+        dep0,
+        &Faults {
+            state: Some(state0.clone()),
+            ..Faults::default()
+        },
+    )
+    .await;
+    let baseline = first_deployment_shape(&c0, dep0, env0, &state0).await;
+
+    // 1 = CREATE SCHEMA, 2 = RENAME orders, 3 = VIEW orders, 4 = RENAME customers,
+    // 5 = VIEW customers; then after the adoption record, at the build's start.
+    for step in 1..=5 {
+        let c = setup().await;
+        let (env, _rel, dep) = c.deployment(false).await;
+        let state = Arc::new(Mutex::new(Tables2::both(&["orders", "customers"])));
+        let reached = Arc::new(tokio::sync::Notify::new());
+        let dead = Faults {
+            state: Some(state.clone()),
+            stop_after_statement: Some(step),
+            hung: Some(reached.clone()),
+            ..Faults::default()
+        };
+        c.drive_dead(dep, &dead, reached).await;
+        assert_eq!(c.dep(dep).await["status"], "deploying", "step {step}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        c.due_with(&Faults {
+            state: Some(state.clone()),
+            ..Faults::default()
+        })
+        .await;
+        let got = first_deployment_shape(&c, dep, env, &state).await;
+        assert_eq!(got, baseline, "kill at step {step}");
+    }
+    {
+        let c = setup().await;
+        let (env, _rel, dep) = c.deployment(false).await;
+        let state = Arc::new(Mutex::new(Tables2::both(&["orders", "customers"])));
+        let reached = Arc::new(tokio::sync::Notify::new());
+        let never = Arc::new(tokio::sync::Notify::new());
+        let dead = Faults {
+            state: Some(state.clone()),
+            write_started: Some(reached.clone()),
+            write_release: Some(never),
+            ..Faults::default()
+        };
+        c.drive_dead(dep, &dead, reached).await;
+        let adopted: Value = sqlx::query_scalar("SELECT wap FROM dbt.environments WHERE id = $1")
+            .bind(env)
+            .fetch_one(&c.fx.db.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            adopted["adopted"], true,
+            "the adoption was recorded before the build"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        c.due_with(&Faults {
+            state: Some(state.clone()),
+            ..Faults::default()
+        })
+        .await;
+        let got = first_deployment_shape(&c, dep, env, &state).await;
+        assert_eq!(got, baseline, "kill after the adoption record");
+    }
+}
+
+/// The tables of the fake engine with both models in the published schema.
+struct Tables2;
+
+impl Tables2 {
+    fn both(models: &[&str]) -> EngineTables {
+        let mut t = EngineTables::default();
+        for m in models {
+            t.base.insert(m.to_string());
+        }
+        t
+    }
+}
+
+/// What a finished first deployment leaves, normalized over the build suffix the global
+/// sequence hands out: its views (per schema class), its adopted tables, and its renames.
+async fn first_deployment_shape(
+    c: &Ctx,
+    dep: Uuid,
+    env: Uuid,
+    state: &Arc<Mutex<EngineTables>>,
+) -> Value {
+    let d = c.dep(dep).await;
+    assert_eq!(d["status"], "active", "{d}");
+    let mut views = serde_json::Map::new();
+    for (k, v) in c.views(env).await.as_object().unwrap() {
+        let s = v.as_str().unwrap();
+        let class = if s == "mart__r1" {
+            "mart__r1".to_string()
+        } else {
+            assert!(s.starts_with("mart__r1_"), "{k}: {s}");
+            "mart__r1_<build>".to_string()
+        };
+        views.insert(k.clone(), Value::String(class));
+    }
+    let mut renames: Vec<String> = c
+        .log
+        .all()
+        .iter()
+        .filter_map(|l| rename_of(l.strip_prefix("sql:")?))
+        .map(|(_, t, _)| t)
+        .collect();
+    renames.sort();
+    let adopted: Value = sqlx::query_scalar("SELECT wap FROM dbt.environments WHERE id = $1")
+        .bind(env)
+        .fetch_one(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let ad = adopted["adopted"].clone();
+    let target: Vec<String> = state.lock().unwrap().target.iter().cloned().collect();
+    let base: Vec<String> = state.lock().unwrap().base.iter().cloned().collect();
+    json!({
+        "views": Value::Object(views),
+        "adopted": ad,
+        "target": target,
+        "base": base,
+        "renames": renames,
+    })
 }

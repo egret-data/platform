@@ -193,6 +193,19 @@ async fn recording_an_adoption_marks_the_environment_and_keeps_one_ref_row() {
     let env = c.env("staging").await;
     let rel = c.release('a').await;
     let (env_id, rel_id): (Uuid, Uuid) = (env.parse().unwrap(), rel.parse().unwrap());
+    // Safe publish on, then the first deployment whose worker runs adoption.
+    let (s, _) = c.wap(&env, &c.admin, true).await;
+    assert_eq!(s, StatusCode::OK);
+    let (code, d) = c.deploy(&env, &rel, json!({"confirm_adopt": true})).await;
+    assert_eq!(code, StatusCode::CREATED, "{d}");
+    let dep: Uuid = d["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(d["status"], "deploying", "{d}");
+    assert_eq!(d["phase"], "granting", "{d}");
+    sqlx::query("UPDATE dbt.deployments SET wap = wap || '{\"claim\":\"c1\"}' WHERE id = $1")
+        .bind(dep)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
     let pool = c.fx.db.pool.clone();
     let a = egret_dbt::WapAdopted {
         schema: "staging__r1".into(),
@@ -200,14 +213,24 @@ async fn recording_an_adoption_marks_the_environment_and_keeps_one_ref_row() {
         resumed: vec![],
         views: 1,
     };
-    egret_dbt::record_adoption(&pool, env_id, rel_id, &a)
+    let first = json!({"staging.orders": "staging__r1"});
+    egret_dbt::record_adoption(&pool, dep, "c1", env_id, rel_id, &a, &first)
         .await
         .unwrap();
+    let three = json!({"staging.orders": "staging__r1", "staging.customers": "staging__r1"});
     egret_dbt::record_adoption(
         &pool,
+        dep,
+        "c1",
         env_id,
         rel_id,
-        &egret_dbt::WapAdopted { views: 3, ..a },
+        &egret_dbt::WapAdopted {
+            schema: a.schema.clone(),
+            renamed: a.renamed.clone(),
+            resumed: a.resumed.clone(),
+            views: 3,
+        },
+        &three,
     )
     .await
     .unwrap();
@@ -222,9 +245,34 @@ async fn recording_an_adoption_marks_the_environment_and_keeps_one_ref_row() {
     let (_, e) = c
         .call("GET", &format!("/environments/{env}"), &c.admin, json!({}))
         .await;
-    assert_eq!(e["wap"], json!({"enabled": false, "adopted": true}));
-    // Adopted: turning WAP on no longer asks for the confirmation on a deployment.
-    c.wap(&env, &c.admin, true).await;
+    assert_eq!(e["wap"], json!({"enabled": true, "adopted": true}));
+    let seeded: Value =
+        sqlx::query_scalar("SELECT wap->'views' FROM dbt.environments WHERE id = $1")
+            .bind(env_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        seeded, three,
+        "the views map is seeded with the adoption record"
+    );
+    // A worker whose claim is gone writes neither the environment nor the ledger.
+    let refused =
+        egret_dbt::record_adoption(&pool, dep, "another", env_id, rel_id, &a, &json!({})).await;
+    assert!(refused.is_err(), "the claim guard must refuse");
+    let after: Value =
+        sqlx::query_scalar("SELECT wap->'views' FROM dbt.environments WHERE id = $1")
+            .bind(env_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(after, three, "nothing was written without the claim");
+    sqlx::query("UPDATE dbt.deployments SET status = 'failed', phase = NULL WHERE id = $1")
+        .bind(dep)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Adopted: a new deployment no longer asks for the confirmation.
     let (s, d) = c.deploy(&env, &rel, json!({})).await;
     assert_eq!(s, StatusCode::CREATED, "{d}");
 }
