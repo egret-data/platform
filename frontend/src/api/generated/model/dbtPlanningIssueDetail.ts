@@ -7,11 +7,12 @@
  */
 import type { DbtPlanningBranch } from './dbtPlanningBranch';
 import type { DbtPlanningIssue } from './dbtPlanningIssue';
+import type { DbtPlanningIssueBase } from './dbtPlanningIssueBase';
 import type { DbtPlanningParentRef } from './dbtPlanningParentRef';
 import type { DbtPlanningPerson } from './dbtPlanningPerson';
 import type { DbtPlanningViewer } from './dbtPlanningViewer';
 
-export type DbtPlanningIssueDetail = DbtPlanningIssue & ({
+export type DbtPlanningIssueDetail = DbtPlanningIssueBase & ({
   description: string;
   /** The `title` and `description` version; a save with an older one is `plan_issue_stale`. */
   text_version: number;

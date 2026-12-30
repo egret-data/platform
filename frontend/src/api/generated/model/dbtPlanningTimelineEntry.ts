@@ -5,13 +5,14 @@
  * egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.
  * OpenAPI spec version: 0.1.0
  */
+import type { DbtPlanningEventData } from './dbtPlanningEventData';
 import type { DbtPlanningPerson } from './dbtPlanningPerson';
 import type { DbtPlanningPullRef } from './dbtPlanningPullRef';
+import type { DbtPlanningTimelineEvent } from './dbtPlanningTimelineEvent';
 import type { DbtPlanningTimelineKind } from './dbtPlanningTimelineKind';
 
 /**
- * One entry of an issue's timeline: a comment or an event. `data` holds ids, numbers and
- * from/to values; the server adds names when it is read. For a reader without `dbt:cr:read`
+ * One entry of an issue's timeline: a comment or an event. For a reader without `dbt:cr:read`
  * the `pull_request_linked`, `pull_request_unlinked` and `branch_created` events are left
  * out, and `closed` carries `reason` only (no pull request number or dbt project).
  */
@@ -19,9 +20,8 @@ export interface DbtPlanningTimelineEntry {
   id: string;
   kind: DbtPlanningTimelineKind;
   actor: null | DbtPlanningPerson;
-  /** @nullable */
-  event: string | null;
-  data: unknown;
+  event: null | DbtPlanningTimelineEvent;
+  data: null | DbtPlanningEventData;
   pull_request: null | DbtPlanningPullRef;
   /** @nullable */
   body_md: string | null;
