@@ -319,6 +319,21 @@ class H(BaseHTTPRequestHandler):
             if sub == "/merge" and method == "PUT":
                 c, o = merge_pr(slug, n, b)
                 return c, o, None
+        m = re.match(r"^/git/ref/heads/(.+)$", rest)
+        if m and method == "GET":
+            branch = unquote(m.group(1))
+            r = git(slug, "show-ref", "--verify", "--hash", f"refs/heads/{branch}", check=False)
+            if r.returncode:
+                return 404, {"message": "Not Found"}, None
+            return 200, {"ref": f"refs/heads/{branch}", "object": {"type": "commit", "sha": r.stdout.strip()}}, None
+        if rest == "/git/refs" and method == "POST":
+            ref, sha = str(b.get("ref", "")), str(b.get("sha", ""))
+            if not ref.startswith("refs/heads/") or git(slug, "check-ref-format", ref, check=False).returncode:
+                return 422, {"message": "Reference name is not valid"}, None
+            # An empty old value: update-ref refuses when the branch already stands.
+            if git(slug, "update-ref", ref, sha, "", check=False).returncode:
+                return 422, {"message": "Reference already exists"}, None
+            return 201, {"ref": ref, "object": {"type": "commit", "sha": sha}}, None
         m = re.match(r"^/contents/(.+)$", rest)
         if m and method == "GET":
             c, o = contents(slug, unquote(m.group(1)), q.get("ref", ["main"])[0])
