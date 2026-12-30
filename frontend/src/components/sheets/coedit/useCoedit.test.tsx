@@ -155,6 +155,38 @@ describe("co-edit in useSheetOps", () => {
     registry.dispose();
   });
 
+  it("the copied write's baseRev is kept in the one-editor store", async () => {
+    sessionStorage.clear();
+    saveCoeditUnsent(ME, "wb1", "s1", { writes: [{ ops: [set(0, 1, "x")], baseRev: 7, writeId: "w-b3" }] });
+    let release!: () => void;
+    holds.push(new Promise<void>(resolve => (release = resolve)));
+    const bus = createCoeditBus();
+    const registry = new CoeditRegistry({ client: ME, bus, ws: "w", workbookId: "wb1", user: ME });
+    registry.restore();
+    await waitFor(() => expect(calls.filter(c => c.path.endsWith("/cells"))).toHaveLength(1));
+    const off = registry.turnOff();
+    await waitFor(() => expect(loadUnsent(ME, "wb1")).not.toBeNull());
+    expect(loadUnsent(ME, "wb1")!.baseRev).toBe(7);
+    release();
+    await off;
+    registry.dispose();
+  });
+
+  it("an unmounted tab's drained write keeps the copy's baseRev in the one-editor store", async () => {
+    sessionStorage.clear();
+    saveCoeditUnsent(ME, "wb1", "s2", { writes: [{ ops: [set(0, 0, "on budget")], baseRev: 9, writeId: "w-s2" }] });
+    holds.push(Promise.reject(new TypeError("Failed to fetch")));
+    const bus = createCoeditBus();
+    const registry = new CoeditRegistry({ client: ME, bus, ws: "w", workbookId: "wb1", user: ME });
+    registry.restore();
+    await waitFor(() => expect(calls.filter(c => c.path.endsWith("/cells"))).toHaveLength(1));
+    await sleep(10);
+    await registry.turnOff();
+    expect(loadUnsent(ME, "wb1")?.baseRev).toBe(9);
+    expect(loadUnsent(ME, "wb1")?.ops).toEqual([{ ...set(0, 0, "on budget"), tab: "s2" }]);
+    registry.dispose();
+  });
+
   it("CoeditRegistry carries a closed sheet's trimmed-storage warning at workbook level", async () => {
     sessionStorage.clear();
     saveCoeditUnsent(ME, "wb1", "s2", { writes: [{ ops: [set(0, 0, "typed")], baseRev: server.rev, writeId: "w-s2" }] });
