@@ -104,7 +104,7 @@ pub enum DbtChangeRequestStatus {
     Closed,
 }
 
-/// Rollup of the CI runs of a change request's head commit.
+/// Rollup of the CI runs of a pull request's head commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DbtCiState {
@@ -117,7 +117,7 @@ pub enum DbtCiState {
     /// Infrastructure error (pod, git, grant), not a red dbt run.
     Errored,
     Cancelled,
-    /// The change request sat idle past `stale_days`; its CI schema was dropped.
+    /// The pull request sat idle past `stale_days`; its CI schema was dropped.
     Stale,
 }
 
@@ -178,7 +178,7 @@ pub struct DbtCrSync {
     pub last_synced_at: Option<DateTime<Utc>>,
 }
 
-/// What the caller may do with a change request right now.
+/// What the caller may do with a pull request right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct DbtCrViewerCan {
     pub edit: bool,
@@ -188,7 +188,7 @@ pub struct DbtCrViewerCan {
     pub preview: bool,
 }
 
-/// One change request: the egret view of a pull request. `description` is left out of list items.
+/// One pull request: the egret view of a pull request on the host. `description` is left out of list items.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtChangeRequestDto {
     pub id: Uuid,
@@ -214,7 +214,7 @@ pub struct DbtChangeRequestDto {
     pub ci: DbtCrCi,
     pub schema: DbtCrSchema,
     pub sync: DbtCrSync,
-    /// Releases that contain this change request (after it merged).
+    /// Releases that contain this pull request (after it merged).
     pub release_ids: Vec<Uuid>,
     pub viewer_can: DbtCrViewerCan,
     /// The linked design; `null` when none.
@@ -222,7 +222,7 @@ pub struct DbtChangeRequestDto {
     pub design: Option<crate::designs::DbtDesignRefDto>,
 }
 
-/// One entry of a change request's timeline. `kind`: `opened`, `edited`, `draft_changed`,
+/// One entry of a pull request's timeline. `kind`: `opened`, `edited`, `draft_changed`,
 /// `head_updated`, `ci_queued`, `ci_started`, `ci_passed`, `ci_failed`, `ci_errored`,
 /// `ci_cancelled`, `ci_superseded`, `status_publish_failed`, `merged`, `closed`, `reopened`,
 /// `sync_conflict`, `schema_dropped`, `webhook_ignored_fork`, `design_linked`, `design_unlinked`
@@ -244,7 +244,7 @@ pub struct DbtCrEventPage {
     pub next_cursor: Option<String>,
 }
 
-/// A change request with the newest page of its timeline.
+/// A pull request with the newest page of its timeline.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtChangeRequestDetailDto {
     #[serde(flatten)]
@@ -252,7 +252,7 @@ pub struct DbtChangeRequestDetailDto {
     pub timeline: DbtCrEventPage,
 }
 
-/// One page of change requests, most recently updated first.
+/// One page of pull requests, most recently updated first.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtChangeRequestPage {
     pub items: Vec<DbtChangeRequestDto>,
@@ -362,7 +362,7 @@ pub enum DbtStatusPublishState {
     Pending,
 }
 
-/// One CI run for one commit of a change request.
+/// One CI run for one commit of a pull request.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtCiRunDto {
     pub id: Uuid,
@@ -412,7 +412,7 @@ pub struct DbtCiSettings {
     pub vars: BTreeMap<String, String>,
     /// Concurrent CI runs per project (default 2).
     pub max_concurrent: i32,
-    /// Days a change request may idle before its CI schema is dropped (default 14).
+    /// Days a pull request may idle before its CI schema is dropped (default 14).
     pub stale_days: i32,
 }
 
@@ -482,7 +482,7 @@ pub struct DbtPlanExposure {
     pub via: String,
 }
 
-/// What a change request would rebuild, from the manifest diff of its head against the baseline.
+/// What a pull request would rebuild, from the manifest diff of its head against the baseline.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtPlanDto {
     pub head_sha: String,
@@ -505,7 +505,7 @@ pub struct DbtPlanDto {
 /// Body of `POST .../change-requests/{n}/preview`.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtCrPreviewRequest {
-    /// Name of a model built by the change request's latest passed CI run.
+    /// Name of a model built by the pull request's latest passed CI run.
     pub model: String,
     /// 1 to 100 (default 20).
     pub limit: Option<u32>,

@@ -789,7 +789,7 @@ export class FakeDbtServer {
       const base = String(b.base ?? this.defaultBranch);
       if (b.branch === base) return err(422, "base_equals_head", "The branch is the base branch.");
       if (!this.remoteBranches.has(String(b.branch))) return err(422, "branch_not_on_remote", "The branch is not on the Git host. Push it first.");
-      if (this.changeRequests.some((c) => c.head_branch === b.branch && c.status === "open")) return err(409, "change_request_exists", "This branch already has an open change request.");
+      if (this.changeRequests.some((c) => c.head_branch === b.branch && c.status === "open")) return err(409, "change_request_exists", "This branch already has an open pull request.");
       const n = Math.max(0, ...this.changeRequests.map((c) => c.number)) + 1;
       const created = { id: `cr${n}`, number: n, title: b.title, description: b.description ?? null, status: "open", draft: !!b.draft, head_branch: b.branch, base_branch: base, head_sha: "c0ffee0123456789abcdef0123456789abcdef01", host: { kind: "github", url: `https://github.com/acme/shop/pull/${n}`, mergeable: true }, author: { user: { id: this.userId, display_name: "You" }, host_login: "you" }, created_at: "2026-12-08T08:00:00Z", updated_at: "2026-12-08T08:00:00Z", ci: { state: "queued", run_id: `run${n}a`, head_sha: null, finished_at: null }, schema: { name: null, state: "none" }, sync: { state: "ok", last_synced_at: "2026-12-08T08:00:00Z" } };
       this.changeRequests.unshift(created);
@@ -801,7 +801,7 @@ export class FakeDbtServer {
     if (!m) return null;
     const n = Number(m[1]);
     const c = this.changeRequests.find((x) => x.number === n);
-    if (!c) return err(404, "change_request_not_found", "change request not found");
+    if (!c) return err(404, "change_request_not_found", "pull request not found");
     const sub = m[2] ?? "";
     if (sub === "" && method === "GET") return { status: 200, body: { ...this.crDto(c), timeline: { items: this.crEvents.get(n) ?? [], next_cursor: null } } };
     if (sub === "" && method === "PATCH") {
@@ -814,7 +814,7 @@ export class FakeDbtServer {
     if (sub === "close" || sub === "reopen" || sub === "sync") {
       const d = crPerm();
       if (d) return d;
-      if (c.status === "merged") return err(409, "change_request_merged", "The change request is merged.");
+      if (c.status === "merged") return err(409, "change_request_merged", "The pull request is merged.");
       if (sub === "close") Object.assign(c, { status: "closed", closed_at: "2026-12-08T08:05:00Z" });
       if (sub === "reopen") Object.assign(c, { status: "open", closed_at: null });
       return { status: 200, body: this.crDto(c) };
@@ -848,7 +848,7 @@ export class FakeDbtServer {
       const d = need("dbt:ci:run");
       if (d) return d;
       if (!this.ciSettings.environment_id) return err(409, "ci_not_configured", "CI has no environment to run in.");
-      if (c.status !== "open") return err(409, "change_request_merged", "Only an open change request can run CI.");
+      if (c.status !== "open") return err(409, "change_request_merged", "Only an open pull request can run CI.");
       if (this.ciRuns.some((r) => r.change_request === n && (r.status === "queued" || r.status === "running"))) return err(409, "ci_in_progress", "A CI run is already in progress.");
       const run = { id: `run${n}${this.nextId++}`, change_request: n, head_sha: c.head_sha, base_sha: null, trigger: "manual", status: "queued", queued_at: "2026-12-08T08:10:00Z", started_at: null, finished_at: null, schema: `ci_cr${n}`, baseline: null, status_publish: "unknown", error: null, checks: [] };
       this.ciRuns.unshift(run);

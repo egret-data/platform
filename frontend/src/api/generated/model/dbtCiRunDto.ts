@@ -12,7 +12,7 @@ import type { DbtCiTrigger } from './dbtCiTrigger';
 import type { DbtStatusPublishState } from './dbtStatusPublishState';
 
 /**
- * One CI run for one commit of a change request.
+ * One CI run for one commit of a pull request.
  */
 export interface DbtCiRunDto {
   id: string;

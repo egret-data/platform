@@ -7,7 +7,7 @@
  */
 
 /**
- * What the caller may do with a change request right now.
+ * What the caller may do with a pull request right now.
  */
 export interface DbtCrViewerCan {
   edit: boolean;

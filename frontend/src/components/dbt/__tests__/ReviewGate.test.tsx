@@ -218,7 +218,7 @@ describe("merge", () => {
     await screen.findByTestId("reviews-empty", undefined, LONG);
     await userEvent.click(within(screen.getByTestId("reviews-panel")).getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(screen.getByTestId("gate-headline").textContent).toBe("Ready to merge"));
-    // A check turns red after the page loaded: the button is still "Merge" for the loaded gate.
+    // A check turns red after the page loaded: the button is still "Merge pull request" for the loaded gate.
     cr13().ci = { ...cr13().ci, state: "failed" };
     await userEvent.click(screen.getByTestId("merge-open"));
     await userEvent.click(screen.getByTestId("merge-confirm"));
@@ -284,7 +284,7 @@ describe("merge", () => {
   it("shows a disabled Merge with the reason for a viewer without dbt:merge", async () => {
     setup(crPath(13), READ);
     const box = await screen.findByTestId("merge-disabled", undefined, LONG);
-    expect((within(box).getByRole("button", { name: "Merge" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(box).getByRole("button", { name: "Merge pull request" }) as HTMLButtonElement).disabled).toBe(true);
     expect(box.textContent).toContain("You need the dbt:merge permission to merge.");
   });
 
@@ -295,14 +295,14 @@ describe("merge", () => {
     expect(box.textContent).toContain("The merge rules are not met yet.");
   });
 
-  it("shows no merge control on a merged change request", async () => {
+  it("shows no merge control on a merged pull request", async () => {
     setup(crPath(12), MERGER, (s) => { s.changeRequests.find((c) => c.number === 12)!.status = "merged"; });
     expect((await screen.findByTestId("gate-headline", undefined, LONG)).textContent).toBe("Merged");
     expect(screen.queryByTestId("merge-open")).toBeNull();
     expect(screen.queryByTestId("merge-disabled")).toBeNull();
   });
 
-  it("keeps the rules of a merged change request behind the fold, with no fix buttons (guard: settled)", async () => {
+  it("keeps the rules of a merged pull request behind the fold, with no fix buttons (guard: settled)", async () => {
     setup(crPath(13), MERGER, (s) => { s.changeRequests.find((c) => c.number === 13)!.status = "merged"; });
     expect((await screen.findByTestId("gate-headline", undefined, LONG)).textContent).toBe("Merged");
     const rules = screen.getByTestId("met-rules") as HTMLDetailsElement;
@@ -312,7 +312,7 @@ describe("merge", () => {
     expect(screen.queryByRole("button", { name: "Rerun CI" })).toBeNull();
   });
 
-  it("says no access when the user cannot read change requests", async () => {
+  it("says no access when the user cannot read pull requests", async () => {
     setup(crPath(13), ["dbt:read"]);
     expect(await screen.findByText(/dbt:cr:read/, undefined, LONG)).toBeTruthy();
   });

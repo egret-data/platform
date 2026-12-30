@@ -171,7 +171,7 @@ impl ChangeRepo {
         .await
         .map_err(db)?;
         let Some((cr, status, head)) = cur else {
-            return Err(ReviewWrite::Db(Error::NotFound("change request".into())));
+            return Err(ReviewWrite::Db(Error::NotFound("pull request".into())));
         };
         if status != "open" {
             return Err(ReviewWrite::NotOpen);
@@ -242,7 +242,7 @@ impl ChangeRepo {
         .await
         .map_err(db)?;
         let Some((cr, status)) = cur else {
-            return Err(ReviewWrite::Db(Error::NotFound("change request".into())));
+            return Err(ReviewWrite::Db(Error::NotFound("pull request".into())));
         };
         let state: Option<String> =
             sqlx::query_scalar("SELECT state FROM dbt.cr_reviews WHERE id = $1 AND cr_id = $2")

@@ -1043,7 +1043,7 @@ async fn update_design(
     delete,
     path = "/api/ws/{workspace}/dbt/projects/{id}/designs/{name}",
     summary = "Delete a design",
-    description = "Only in `draft` or `rejected`, and only while no change request links it. Revisions and comments go with it. Audited.",
+    description = "Only in `draft` or `rejected`, and only while no pull request links it. Revisions and comments go with it. Audited.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1116,7 +1116,7 @@ fn in_use(crs: &[i32], cr_read: bool) -> DbtApiError {
     refuse(
         StatusCode::CONFLICT,
         codes::DESIGN_IN_USE,
-        "change requests link this design",
+        "pull requests link this design",
         serde_json::json!({ "change_requests": crs }),
     )
 }
@@ -1440,7 +1440,7 @@ action_doc!(
     reopen_design,
     "/api/ws/{workspace}/dbt/projects/{id}/designs/{name}/reopen",
     "Reopen an approved design",
-    "`approved` to `draft`, by an editor of the design. The approval is gone, so change requests that link the design no longer meet the design requirement of the merge gate (`change_requests` on the answer lists them). Audited.",
+    "`approved` to `draft`, by an editor of the design. The approval is gone, so pull requests that link the design no longer meet the design requirement of the merge gate (`change_requests` on the answer lists them). Audited.",
     "Missing dbt:read or dbt:design:write, or the module is disabled; `design_not_editor`",
     DbtDesignActionRequest,
     "`design_bad_state` (`details.from`, `action`)"
@@ -1636,7 +1636,7 @@ async fn create_design_comment(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/designs/{name}/history",
     summary = "History of a design",
-    description = "The events (created, edited, submitted, withdrawn, approved, rejected, reopened, linked and unlinked change requests), newest first. Events about the content carry `revision` and `content_sha`.",
+    description = "The events (created, edited, submitted, withdrawn, approved, rejected, reopened, linked and unlinked pull requests), newest first. Events about the content carry `revision` and `content_sha`.",
     tag = "dbt",
     params(
         WorkspacePath,

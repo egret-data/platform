@@ -313,7 +313,7 @@ impl CiRepo {
             ));
         };
         if status != "open" {
-            return Err(Error::InvalidInput("the change request is not open".into()).into());
+            return Err(Error::InvalidInput("the pull request is not open".into()).into());
         }
         sqlx::query(
             "UPDATE dbt.ci_runs SET status = 'superseded', finished_at = now() \

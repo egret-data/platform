@@ -18,7 +18,7 @@ export interface DbtSubmitReviewRequest {
      */
   body?: string | null;
   /**
-     * The commit the reviewer is looking at. It must be the change request's current head,
+     * The commit the reviewer is looking at. It must be the pull request's current head,
      * otherwise the answer is 409 `review_head_changed`.
      */
   head_sha: string;

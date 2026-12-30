@@ -27,6 +27,6 @@ export interface DbtCiSettings {
   vars: DbtCiSettingsVars;
   /** Concurrent CI runs per project (default 2). */
   max_concurrent: number;
-  /** Days a change request may idle before its CI schema is dropped (default 14). */
+  /** Days a pull request may idle before its CI schema is dropped (default 14). */
   stale_days: number;
 }

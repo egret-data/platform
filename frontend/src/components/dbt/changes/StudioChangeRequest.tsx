@@ -36,7 +36,7 @@ export function StudioChangeRequest({ ws, projectId, project, branch }: { ws: st
         className="flex items-center gap-1.5 rounded px-1 text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <GitPullRequest className="h-3 w-3" aria-hidden />
-        Change request #{cr.number}
+        Pull request #{cr.number}
         <StatusBadge tone={CI_STATE_TONE[cr.ci.state]} className="px-1.5 py-0 text-xs">
           {CI_STATE_LABEL[cr.ci.state]}
         </StatusBadge>
@@ -55,7 +55,7 @@ export function StudioChangeRequest({ ws, projectId, project, branch }: { ws: st
         className="flex items-center gap-1.5 rounded px-1 text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <GitPullRequest className="h-3 w-3" aria-hidden />
-        Create change request
+        New pull request
       </button>
       {creating ? (
         <CreateChangeRequestDialog

@@ -45,7 +45,7 @@ pub enum DbtReviewSource {
 #[serde(rename_all = "snake_case")]
 pub enum DbtReviewNotCounted {
     Stale,
-    /// The reviewer is the author of the change request.
+    /// The reviewer is the author of the pull request.
     Author,
     /// The reviewer's egret user lacks `dbt:review`.
     MissingPermission,
@@ -91,7 +91,7 @@ pub struct DbtSubmitReviewRequest {
     pub verdict: DbtReviewVerdict,
     /// Required for `request_changes`.
     pub body: Option<String>,
-    /// The commit the reviewer is looking at. It must be the change request's current head,
+    /// The commit the reviewer is looking at. It must be the pull request's current head,
     /// otherwise the answer is 409 `review_head_changed`.
     pub head_sha: String,
 }
@@ -157,7 +157,7 @@ pub enum DbtGateActionKind {
     Undraft,
     OpenConflicts,
     OpenDesignRecord,
-    /// No design is linked to the change request (`require: approved`).
+    /// No design is linked to the pull request (`require: approved`).
     LinkDesign,
     /// The linked design is not approved; `target` is its name.
     OpenDesign,
@@ -267,7 +267,7 @@ pub struct DbtGateNextStep {
     pub text: String,
 }
 
-/// The merge gate of one change request at its current head. Computed from the database only; it
+/// The merge gate of one pull request at its current head. Computed from the database only; it
 /// writes nothing and does not call the host.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtMergeGate {
@@ -286,7 +286,7 @@ pub struct DbtMergeGate {
 // ── Merge ───────────────────────────────────────────────────────────────────
 
 /// Override of an unmet gate. Accepted only when the workspace floor allows it and the caller
-/// holds `dbt:gate:override`; never for the author's own change request.
+/// holds `dbt:gate:override`; never for the author's own pull request.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtMergeOverride {
     /// At least 10 characters.
@@ -475,7 +475,7 @@ impl Default for DbtDataDiffPolicy {
 pub struct DbtCustomCheck {
     /// `^[a-z0-9][a-z0-9_-]{0,39}$`, never a built-in check name.
     pub name: String,
-    /// The shell command, run in the checkout of the change request's head.
+    /// The shell command, run in the checkout of the pull request's head.
     pub run: String,
     /// Seconds, 1 to 900.
     pub timeout_s: i32,
@@ -499,7 +499,7 @@ pub struct DbtDesignGatePolicy {
     pub path: String,
     pub status: String,
     /// `changed` (a design file under `path` changes with status `status`) or `approved` (the
-    /// change request links a design that is approved). `exists` is not supported yet.
+    /// pull request links a design that is approved). `exists` is not supported yet.
     pub require: String,
 }
 

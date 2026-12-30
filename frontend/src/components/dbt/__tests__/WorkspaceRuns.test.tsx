@@ -135,7 +135,7 @@ describe("Runs page", () => {
   it("says what a first-time workspace sees", async () => {
     setup("runs?since=all", READ, (s) => { s.wsRuns.rows = []; });
     expect(await screen.findByText("No runs yet", undefined, LONG)).toBeTruthy();
-    expect(screen.getByText(/Runs appear here after a pipeline runs or a change request is checked/)).toBeTruthy();
+    expect(screen.getByText(/Runs appear here after a pipeline runs or a pull request is checked/)).toBeTruthy();
   });
 
   it("loads the next page on request", async () => {

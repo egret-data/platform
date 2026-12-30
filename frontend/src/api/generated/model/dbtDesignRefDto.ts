@@ -9,7 +9,7 @@ import type { DbtDesignState } from './dbtDesignState';
 import type { DbtUserRef } from './dbtUserRef';
 
 /**
- * A design in short, embedded in change requests and the pipeline list.
+ * A design in short, embedded in pull requests and the pipeline list.
  */
 export interface DbtDesignRefDto {
   name: string;

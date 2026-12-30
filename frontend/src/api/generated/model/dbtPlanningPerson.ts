@@ -7,7 +7,7 @@
  */
 
 /**
- * A person shown in planning screens, named as the change request pages show people today.
+ * A person shown in planning screens, named as the pull request pages show people today.
  * A name that contains `@` is treated as no name.
  */
 export interface DbtPlanningPerson {

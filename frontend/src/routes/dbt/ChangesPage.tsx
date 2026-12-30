@@ -67,7 +67,7 @@ export default function ChangesPage() {
 
   const refused = [current.query.error, scope.error].find((e) => isForbidden(e));
   if (!can("dbt:cr:read") || refused) {
-    return <Forbidden reason={refused ? refusalReason(refused, "You need the dbt:cr:read permission to see change requests.") : "You need the dbt:cr:read permission to see change requests."} />;
+    return <Forbidden reason={refused ? refusalReason(refused, "You need the dbt:cr:read permission to see pull requests.") : "You need the dbt:cr:read permission to see pull requests."} />;
   }
 
   const set = (key: string, v: string | null) =>
@@ -85,8 +85,8 @@ export default function ChangesPage() {
 
   return (
     <ListPageShell
-      title="Changes"
-      description="Change requests of the project: what is in review and how CI sees it."
+      title="Pull requests"
+      description="Pull requests of the project: what is in review and how CI sees it."
       toolbar={<ProjectPicker projects={scope.projects} value={projectId} onChange={scope.setProject} />}
     >
       <ListStates
@@ -96,7 +96,7 @@ export default function ChangesPage() {
         errorText="Could not load dbt projects."
         hasData={projectId !== ""}
         skeletonCols={5}
-        empty={<EmptyState icon={GitPullRequest} title="No dbt project yet" description="Connect a Git repository in Develop, then its change requests show up here." />}
+        empty={<EmptyState icon={GitPullRequest} title="No dbt project yet" description="Connect a Git repository in Develop, then its pull requests show up here." />}
       >
         <div className="space-y-4">
           <div className="flex flex-wrap items-end justify-between gap-3">
@@ -150,14 +150,14 @@ export default function ChangesPage() {
           <ListStates
             isLoading={current.query.isLoading}
             isError={current.query.isError}
-            error={notReady ? new Error("Change requests are not available on this server yet.") : current.query.error}
-            errorText="Could not load change requests."
+            error={notReady ? new Error("Pull requests are not available on this server yet.") : current.query.error}
+            errorText="Could not load pull requests."
             hasData={items.length > 0}
             skeletonCols={5}
             empty={
               <EmptyState
                 icon={GitPullRequest}
-                title={filtered ? "No change request matches these filters" : `No ${CR_STATUS_LABEL[status].toLowerCase()} change requests`}
+                title={filtered ? "No pull request matches these filters" : `No ${CR_STATUS_LABEL[status].toLowerCase()} pull requests`}
                 description={filtered ? "Clear a filter to see more." : status === "open" ? "Create one from a branch in Develop. CI starts on it right away." : "They show up here once they are finished."}
               />
             }
@@ -166,7 +166,7 @@ export default function ChangesPage() {
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Change request</TableHead>
+                    <TableHead>Pull request</TableHead>
                     <TableHead>Branch</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead>CI</TableHead>

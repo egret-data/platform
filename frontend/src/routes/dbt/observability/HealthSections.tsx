@@ -225,7 +225,7 @@ export function FreshnessRegion({ ws, projectId, envId, health, canCheck }: { ws
   if (rows.length === 0) {
     return (
       <p className="text-sm text-muted-foreground" data-testid="freshness-empty">
-        No source or model has a freshness policy. Write one in the project's YAML (<code>freshness:</code> on a source, <code>config.meta.egret.freshness</code> on a model); it goes through a change request like any code.
+        No source or model has a freshness policy. Write one in the project's YAML (<code>freshness:</code> on a source, <code>config.meta.egret.freshness</code> on a model); it goes through a pull request like any code.
       </p>
     );
   }

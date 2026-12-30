@@ -16,7 +16,7 @@ import type { DbtDesignRefDto } from './dbtDesignRefDto';
 import type { DbtUserRef } from './dbtUserRef';
 
 /**
- * One change request: the egret view of a pull request. `description` is left out of list items.
+ * One pull request: the egret view of a pull request on the host. `description` is left out of list items.
  */
 export interface DbtChangeRequestDto {
   id: string;
@@ -49,7 +49,7 @@ export interface DbtChangeRequestDto {
   ci: DbtCrCi;
   schema: DbtCrSchema;
   sync: DbtCrSync;
-  /** Releases that contain this change request (after it merged). */
+  /** Releases that contain this pull request (after it merged). */
   release_ids: string[];
   viewer_can: DbtCrViewerCan;
   design?: null | DbtDesignRefDto;

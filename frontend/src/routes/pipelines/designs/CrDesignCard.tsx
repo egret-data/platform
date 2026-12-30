@@ -32,7 +32,7 @@ export function CrDesignCard({ ws, projectId, n, design, pickerOpen, onPickerOpe
   const [unlinking, setUnlinking] = useState(false);
   if (!available) return null;
   const canLink = can("dbt:cr:create");
-  const reason = "You need permission to edit this change request to link a design.";
+  const reason = "You need permission to edit this pull request to link a design.";
   const done = (msg: string, after?: () => void) => ({
     onSuccess: () => { toast.success(msg); after?.(); },
     onError: (e: unknown) => toast.error(designErrorText(e, errorText(e, "Could not update the link."))),
@@ -73,7 +73,7 @@ export function CrDesignCard({ ws, projectId, n, design, pickerOpen, onPickerOpe
           onPick={(name) => link.mutate(name, done("Design linked.", () => setPicking(false)))} />
       ) : null}
       <ConfirmActionDialog open={unlinking} onOpenChange={setUnlinking} title="Unlink this design?"
-        description="The change request stops pointing at the design. The design itself is not changed."
+        description="The pull request stops pointing at the design. The design itself is not changed."
         confirmLabel="Unlink" onConfirm={() => link.mutate(null, done("Design unlinked."))} />
     </section>
   );

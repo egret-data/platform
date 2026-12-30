@@ -13,7 +13,7 @@ import type { DbtGateRequirement } from './dbtGateRequirement';
 import type { DbtGateViewer } from './dbtGateViewer';
 
 /**
- * The merge gate of one change request at its current head. Computed from the database only; it
+ * The merge gate of one pull request at its current head. Computed from the database only; it
  * writes nothing and does not call the host.
  */
 export interface DbtMergeGate {

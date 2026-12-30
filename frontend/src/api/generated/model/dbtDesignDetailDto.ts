@@ -29,7 +29,7 @@ export type DbtDesignDetailDto = DbtDesignListItemDto & ({
   rejected_by: null | DbtUserRef;
   /** @nullable */
   rejected_at: string | null;
-  /** Every change request that links this design, newest first. */
+  /** Every pull request that links this design, newest first. */
   change_requests: DbtDesignCrRef[];
   viewer: DbtDesignViewer;
 });

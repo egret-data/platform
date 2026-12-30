@@ -149,7 +149,7 @@ const PIPELINES_GROUPS: NavGroup[] = [
     items: [
       { label: "Designs", icon: PencilRuler, to: "designs", section: "designs", feature: "dbt", wsPerm: "dbt:read", disabledReason: "Designs are not available yet.", liveWhen: "designs" },
       { label: "Develop", icon: TerminalSquare, to: "projects", section: "develop", feature: "dbt", wsPerm: "dbt:read" },
-      { label: "Changes", icon: GitPullRequest, to: "changes", section: "changes", feature: "dbt", wsPerm: "dbt:cr:read" },
+      { label: "Pull requests", icon: GitPullRequest, to: "changes", section: "changes", feature: "dbt", wsPerm: "dbt:cr:read" },
       { label: "Deploy", icon: Rocket, to: "deploy", section: "deploy", feature: "dbt", wsPerm: "dbt:release:read" },
     ],
   },

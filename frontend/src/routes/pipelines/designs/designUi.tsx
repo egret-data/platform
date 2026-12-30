@@ -32,14 +32,14 @@ export function designErrorText(e: unknown, fallback: string): string {
   switch (err?.code) {
     case "design_stale": return "Someone else changed this design. Reload to see the latest version, then apply your edit again.";
     case "design_exists": return "A design with this name already exists in the project.";
-    case "design_in_use": return "A change request still links this design. Unlink it first.";
+    case "design_in_use": return "A pull request still links this design. Unlink it first.";
     case "design_self_approval": return "You can't approve a design you wrote or submitted.";
     case "design_reason_required": return "Say what needs to change.";
     case "design_bad_state": return "The design is in another state now. Reload and try again.";
     case "design_not_editor": return "Only the author, an owner or a project manager can change this design.";
     case "design_not_found": return "This design no longer exists.";
     case "design_revision_not_found": return "This version of the design does not exist.";
-    case "design_project_mismatch": return "This design belongs to another project than the change request.";
+    case "design_project_mismatch": return "This design belongs to another project than the pull request.";
     case "design_invalid_name": return "Use 1–63 lowercase letters, digits, hyphens or underscores, starting with a letter or digit.";
     case "design_invalid_title": return "Give the design a title.";
     case "design_deadline_invalid": return "The deadline is not a valid date.";
