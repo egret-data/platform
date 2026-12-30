@@ -292,13 +292,7 @@ mod tests {
             t: &crate::wap_adopt::WapTarget,
             schema: &str,
         ) -> Result<(), String> {
-            let catalog = crate::wap_adopt::ident(&t.catalog).map_err(|e| e.to_string())?;
-            let schema = crate::wap_adopt::ident(schema).map_err(|e| e.to_string())?;
-            self.execute(
-                t,
-                &format!("DROP SCHEMA IF EXISTS {catalog}.{schema} CASCADE"),
-            )
-            .await
+            crate::wap_gc::drop_release_schema(self, t, schema).await
         }
     }
 

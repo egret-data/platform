@@ -5775,3 +5775,41 @@ async fn a_mixed_schema_is_adopted_on_a_real_trino() {
         .unwrap()
         .is_empty());
 }
+
+/// Live (env-gated by EGRET_TEST_TRINO_PORT): the production engine drops a release schema
+/// without CASCADE. The Trino needs an access rule that leaves a table named `hidden_t` out of
+/// every listing (OPA: deny `FilterTables` for it).
+#[tokio::test]
+#[ignore = "live: needs EGRET_TEST_TRINO_PORT (real Trino + Iceberg + a rule hiding hidden_t)"]
+async fn a_release_schema_with_a_hidden_table_is_kept_on_a_real_trino() {
+    let fx = Fixture::new().await;
+    let (_, trino, t) = live_engine(&fx).await;
+    let s = "iceberg.wap_drop__r1";
+    for sql in [
+        format!("CREATE SCHEMA {s}"),
+        format!("CREATE TABLE {s}.orders AS SELECT 1 id"),
+        format!("CREATE TABLE {s}.hidden_t AS SELECT 1 id"),
+        format!("CREATE VIEW {s}.v AS SELECT id FROM {s}.orders"),
+        format!("CREATE MATERIALIZED VIEW {s}.mv AS SELECT id FROM {s}.orders"),
+    ] {
+        trino.execute(&t, &sql).await.unwrap();
+    }
+    let e = trino.drop_wap_schema(&t, "wap_drop__r1").await.unwrap_err();
+    assert!(e.contains("non-empty"), "{e}");
+    assert!(trino
+        .tables_in(&t, "wap_drop__r1")
+        .await
+        .unwrap()
+        .is_empty());
+    let count = format!("SELECT count(*) FROM {s}.hidden_t");
+    assert_eq!(trino.query(&t, &count, 1).await.unwrap().rows.len(), 1);
+    // Cleanup, which also shows the schema goes once nothing is left.
+    trino
+        .execute(&t, &format!("DROP TABLE {s}.hidden_t"))
+        .await
+        .unwrap();
+    trino.drop_wap_schema(&t, "wap_drop__r1").await.unwrap();
+    let gone = "SELECT schema_name FROM iceberg.information_schema.schemata \
+                WHERE schema_name = 'wap_drop__r1'";
+    assert!(trino.query(&t, gone, 1).await.unwrap().rows.is_empty());
+}

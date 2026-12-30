@@ -386,6 +386,24 @@ where
     F: Fn(Duration) -> Fut,
     Fut: std::future::Future<Output = Result<S, String>>,
 {
+    drop_database_with(open, catalog, schema, limit, token, false).await
+}
+
+/// [`drop_database_on`]; a `release` database is listed again after the drops and kept while it
+/// holds anything, and its own drop has no `FORCE`, so `RECOVER DATABASE` can still bring it back.
+async fn drop_database_with<S, F, Fut>(
+    open: F,
+    catalog: &str,
+    schema: &str,
+    limit: Duration,
+    token: &str,
+    release: bool,
+) -> Result<(), String>
+where
+    S: Session,
+    F: Fn(Duration) -> Fut,
+    Fut: std::future::Future<Output = Result<S, String>>,
+{
     if limit < Duration::from_secs(1) {
         return Err(TIMED_OUT.into());
     }
@@ -452,8 +470,37 @@ where
                 Default::default()
             }
         };
-        let statements = drop_schema_statements(catalog, schema, &mark_materialized(tables, &mvs));
+        let mut statements =
+            drop_schema_statements(catalog, schema, &mark_materialized(tables, &mvs));
         let deadline = start + drop_budget(limit, statements.len());
+        if release {
+            // StarRocks drops a database that still holds tables, so nothing but this list
+            // stands between a table and that statement.
+            statements.pop();
+            if !statements.is_empty() {
+                phase(&mut sess, deadline, token, statements, 0).await?;
+            }
+            let again = format!(
+                "SELECT table_name FROM information_schema.tables WHERE table_schema = '{schema}'"
+            );
+            let left = phase(&mut sess, deadline, token, vec![again], 10).await?;
+            let names: Vec<&str> = left
+                .rows
+                .iter()
+                .filter_map(|r| r.first().and_then(Value::as_str))
+                .collect();
+            if !left.rows.is_empty() {
+                return Err(format!(
+                    "kept: the database still holds {}",
+                    names.join(", ")
+                ));
+            }
+            statements = vec![format!(
+                "DROP DATABASE IF EXISTS {}.{}",
+                bt(catalog),
+                bt(schema)
+            )];
+        }
         phase(&mut sess, deadline, token, statements, 0)
             .await
             .map(|_| ())
@@ -461,6 +508,22 @@ where
     .await;
     sess.close().await;
     r
+}
+
+/// The drop of a release database.
+pub(crate) async fn drop_release_database_on<S, F, Fut>(
+    open: F,
+    catalog: &str,
+    schema: &str,
+    limit: Duration,
+    token: &str,
+) -> Result<(), String>
+where
+    S: Session,
+    F: Fn(Duration) -> Fut,
+    Fut: std::future::Future<Output = Result<S, String>>,
+{
+    drop_database_with(open, catalog, schema, limit, token, true).await
 }
 
 /// The real connection: the MySQL protocol to a StarRocks FE.
@@ -862,8 +925,17 @@ impl WapSql for StarRocksEngineSql {
         if !plain(&t.catalog) || !is_wap_schema_name(schema) {
             return Err("refusing to drop a schema egret did not name".into());
         }
-        self.drop_database((t.workspace, t.database), &t.catalog, schema, &t.run_as)
-            .await
+        let id = (t.workspace, t.database);
+        let (opts, ident) = self.identity(id, &t.catalog, &t.run_as, self.limit).await?;
+        let token = ident.token.clone();
+        drop_release_database_on(
+            |_| MySession::open(opts.clone(), &t.catalog, &token),
+            &t.catalog,
+            schema,
+            self.limit,
+            &token,
+        )
+        .await
     }
 }
 
@@ -1897,6 +1969,8 @@ mod tests {
         hang_on_drop: bool,
         /// The list of materialized views never returns.
         hang_on_mv: bool,
+        /// What a second list of the tables still shows.
+        left: Vec<(String, String)>,
     }
 
     struct FakeSession {
@@ -1938,12 +2012,14 @@ mod tests {
                 ));
             }
             if sql.contains("information_schema.tables") {
+                let again = self.drops > 0;
+                let held = if again {
+                    &self.script.left
+                } else {
+                    &self.script.tables
+                };
                 return Ok(rows(
-                    self.script
-                        .tables
-                        .iter()
-                        .map(|(n, k)| vec![json!(n), json!(k)])
-                        .collect(),
+                    held.iter().map(|(n, k)| vec![json!(n), json!(k)]).collect(),
                 ));
             }
             if sql.starts_with("DROP") {
@@ -2027,6 +2103,63 @@ mod tests {
             assert_eq!(log.lock().unwrap().opens, 1, "{n} tables: one login");
             assert_eq!(closed(&log), (1, 1), "{n} tables: closed on purpose");
         }
+    }
+
+    async fn drop_release(script: Script, log: &Arc<Mutex<Log>>) -> Result<(), String> {
+        drop_release_database_on(
+            |_| {
+                let (log, script) = (log.clone(), script.clone());
+                async move {
+                    log.lock().unwrap().opens += 1;
+                    Ok(FakeSession {
+                        log,
+                        script,
+                        drops: 0,
+                    })
+                }
+            },
+            INTERNAL_CATALOG,
+            "mart__r1",
+            Duration::from_secs(120),
+            "TOKEN",
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_release_database_is_dropped_without_force() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let script = Script {
+            tables: tables(1),
+            ..Default::default()
+        };
+        drop_release(script, &log).await.unwrap();
+        assert_eq!(
+            drops(&log),
+            vec![
+                "DROP TABLE IF EXISTS `default_catalog`.`mart__r1`.`t0` FORCE".to_string(),
+                "DROP DATABASE IF EXISTS `default_catalog`.`mart__r1`".to_string(),
+            ]
+        );
+        assert_eq!(closed(&log), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_release_database_that_still_holds_a_table_is_kept() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let script = Script {
+            tables: tables(1),
+            left: vec![("late".into(), "BASE TABLE".into())],
+            ..Default::default()
+        };
+        let e = drop_release(script, &log).await.unwrap_err();
+        assert!(e.contains("late"), "{e}");
+        assert!(
+            !drops(&log).iter().any(|s| s.starts_with("DROP DATABASE")),
+            "{:?}",
+            drops(&log)
+        );
+        assert_eq!(closed(&log), (1, 1));
     }
 
     #[tokio::test]

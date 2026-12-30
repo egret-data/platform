@@ -902,21 +902,7 @@ impl crate::wap_adopt::WapSql for TrinoEngineSql {
         if !plain(&t.catalog) || !crate::ci_guard::is_wap_schema_name(schema) {
             return Err("refusing to drop a schema egret did not name".into());
         }
-        let sql = format!(
-            "DROP SCHEMA IF EXISTS \"{}\".\"{schema}\" CASCADE",
-            t.catalog
-        );
-        self.run(
-            t.workspace,
-            t.database,
-            &t.catalog,
-            "information_schema",
-            &t.run_as,
-            sql,
-            0,
-        )
-        .await
-        .map(|_| ())
+        crate::wap_gc::drop_release_schema(self, t, schema).await
     }
 }
 

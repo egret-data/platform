@@ -125,7 +125,8 @@ pub trait WapSql: Send + Sync {
     /// Names of the BASE TABLEs in `schema` (lowercase); a view is not a table to move.
     /// No default: a wrapper that forgot it would hand views to the adoption as tables.
     async fn base_tables_in(&self, t: &WapTarget, schema: &str) -> Result<Vec<String>, String>;
-    /// `DROP SCHEMA IF EXISTS … CASCADE`, only for a `<schema>__r<n>` name.
+    /// Drops a release schema and what it can list in it, only for a `<schema>__r<n>` name. No
+    /// `CASCADE`: a schema that holds more than the login can list is kept and this fails.
     async fn drop_wap_schema(&self, t: &WapTarget, schema: &str) -> Result<(), String>;
 }
 
