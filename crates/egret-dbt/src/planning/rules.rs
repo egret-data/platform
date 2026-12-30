@@ -10,6 +10,8 @@ use crate::planning::errors::PlanError;
 pub const TITLE_MAX: u32 = 200;
 /// The longest description.
 pub const DESCRIPTION_MAX: u32 = 60_000;
+/// The longest comment.
+pub const COMMENT_MAX: u32 = 10_000;
 
 /// Characters never allowed in a title, label name or milestone title: control characters
 /// (newlines, NUL, ...) and the bidirectional overrides and isolates.
@@ -41,13 +43,25 @@ pub fn clean_title(s: &str) -> Result<String, PlanError> {
     clean_text(s, "title", TITLE_MAX)
 }
 
-/// A description: markdown, newlines allowed, at most 60,000 characters.
+/// A description: markdown, newlines allowed, at most 60,000 characters. NUL is refused:
+/// Postgres text cannot hold it, and letting it through turns a bad request into a 500.
 pub fn check_description(s: &str) -> Result<(), PlanError> {
-    if s.chars().count() as u32 > DESCRIPTION_MAX {
-        return Err(PlanError::TextTooLong {
-            field: "description",
-            max: DESCRIPTION_MAX,
-        });
+    check_markdown(s, "description", DESCRIPTION_MAX)
+}
+
+/// A comment: markdown, newlines allowed, at most 10,000 characters, no NUL.
+pub fn check_comment(s: &str) -> Result<(), PlanError> {
+    check_markdown(s, "comment", COMMENT_MAX)
+}
+
+fn check_markdown(s: &str, field: &'static str, max: u32) -> Result<(), PlanError> {
+    if s.chars().count() as u32 > max {
+        return Err(PlanError::TextTooLong { field, max });
+    }
+    if s.contains('\0') {
+        return Err(PlanError::Invalid(format!(
+            "{field} must not contain a NUL character"
+        )));
     }
     Ok(())
 }
@@ -154,6 +168,37 @@ mod tests {
                 "{bad:?} must be refused"
             );
         }
+    }
+
+    #[test]
+    fn markdown_text_refuses_nul_and_over_long() {
+        assert!(check_description("line one\nline two").is_ok());
+        assert!(check_description(&"a".repeat(60_000)).is_ok());
+        assert!(matches!(
+            check_description(&"a".repeat(60_001)),
+            Err(PlanError::TextTooLong {
+                field: "description",
+                max: 60_000
+            })
+        ));
+        assert!(matches!(
+            check_description("nul\0byte"),
+            Err(PlanError::Invalid(_))
+        ));
+
+        assert!(check_comment("a comment\nwith a line break").is_ok());
+        assert!(check_comment(&"a".repeat(10_000)).is_ok());
+        assert!(matches!(
+            check_comment(&"a".repeat(10_001)),
+            Err(PlanError::TextTooLong {
+                field: "comment",
+                max: 10_000
+            })
+        ));
+        assert!(matches!(
+            check_comment("nul\0byte"),
+            Err(PlanError::Invalid(_))
+        ));
     }
 
     #[test]
