@@ -3499,14 +3499,13 @@ async fn the_next_release_finishes_the_adoption_a_failed_first_one_started() {
 }
 
 /// An environment the old code left half adopted (tables in `mart__r1`, no marker): the next
-/// release derives the recorded list from release r1's manifest, moves the rest, ignores the
-/// foreign table and finishes into `mart__r1`.
+/// release derives every base table of the release schema and every base table still in the
+/// published schema, moves the rest and finishes into `mart__r1`, without consulting a manifest.
 #[tokio::test]
-async fn an_old_half_adoption_without_a_marker_is_derived_from_the_release_manifest() {
+async fn an_old_half_adoption_moves_every_base_table_without_a_manifest() {
     let c = setup().await;
-    let (env, rel1, dep1) = c.deployment(false).await;
-    c.old_half_adoption_rows(dep1, rel1).await;
-    c.cache_manifest(rel1, &history_manifest()).await;
+    let (env, _rel1, dep1) = c.deployment(false).await;
+    c.old_half_adoption_rows(dep1, _rel1).await;
     let state = Arc::new(Mutex::new(EngineTables::both(&["orders"])));
     {
         let mut t = state.lock().unwrap();
@@ -3538,20 +3537,23 @@ async fn an_old_half_adoption_without_a_marker_is_derived_from_the_release_manif
         "the remaining table was not moved into mart__r1: {log:?}"
     );
     assert!(
-        !log.iter().any(|l| l.contains("private_scratch")),
-        "the foreign table was touched: {log:?}"
+        !log.iter()
+            .any(|l| l.contains("RENAME") && l.contains("private_scratch")),
+        "a table already in mart__r1 was renamed: {log:?}"
     );
     let views = c.views(env).await;
-    assert!(
-        views.get("mart.events").is_some() && views.get("mart.orders").is_some(),
-        "{views}"
-    );
-    assert!(
-        !views
-            .as_object()
-            .unwrap()
-            .contains_key("mart.private_scratch"),
-        "{views}"
+    for key in [
+        "mart.events",
+        "mart.orders",
+        "mart.private_scratch",
+        "mart.stg_orders",
+    ] {
+        assert!(views.get(key).is_some(), "{key} is missing: {views}");
+    }
+    assert_eq!(
+        views["mart.private_scratch"],
+        json!("mart__r1"),
+        "the old leftover table must be published from its schema: {views}"
     );
     assert!(
         log.iter().any(|l| {
@@ -3576,21 +3578,22 @@ async fn an_old_half_adoption_without_a_marker_is_derived_from_the_release_manif
     );
 }
 
-/// Half adopted by the old code without a manifest to decide the list: fail with a sentence
-/// naming the schema and tables, and change nothing.
+/// S3-A: a published base table the earlier release's manifest did not name still belongs to the
+/// derived list; the next release moves it instead of publishing a view over the table.
 #[tokio::test]
-async fn an_old_half_adoption_without_a_manifest_fails_and_changes_nothing() {
+async fn an_old_half_adoption_moves_published_tables_the_release_manifest_did_not_name() {
     let c = setup().await;
-    let (env, _rel1, dep1) = c.deployment(false).await;
-    c.old_half_adoption_rows(dep1, _rel1).await;
-    let state = Arc::new(Mutex::new(EngineTables::both(&["orders"])));
-    {
-        let mut t = state.lock().unwrap();
-        let r1 = t.schemas.entry("mart__r1".into()).or_default();
-        r1.insert("events".into());
-        r1.insert("private_scratch".into());
-    }
-    let before_state = format!("{:?}", *state.lock().unwrap());
+    let (env, rel1, dep1) = c.deployment(false).await;
+    c.old_half_adoption_rows(dep1, rel1).await;
+    c.cache_manifest(rel1, &history_manifest()).await;
+    let state = Arc::new(Mutex::new(EngineTables::both(&["stg_orders"])));
+    state
+        .lock()
+        .unwrap()
+        .schemas
+        .entry("mart__r1".into())
+        .or_default()
+        .insert("events".into());
     let next = c.next_release(env, 'b').await;
     let before = c.log.all().len();
     c.drive_with(
@@ -3601,32 +3604,75 @@ async fn an_old_half_adoption_without_a_manifest_fails_and_changes_nothing() {
         },
     )
     .await;
-    let d = c.dep(next).await;
-    assert_eq!(d["status"], "failed", "{d}");
-    assert_eq!(d["failed_phase"], "writing", "{d}");
-    assert_eq!(d["timeline"]["error"], "adopt_failed", "{d}");
-    let ev = d["timeline"]["phases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .rev()
-        .find(|e| e["kind"] == "adopt_failed")
-        .unwrap_or_else(|| panic!("{d}"));
-    let detail = ev["detail"].as_str().unwrap();
-    for part in ["mart__r1", "events", "private_scratch"] {
-        assert!(detail.contains(part), "{part}: {detail}");
-    }
+    let done = c.dep(next).await;
+    assert_eq!(done["status"], "active", "{done}");
     let log = c.log.all().split_off(before);
     assert!(
-        !log.iter().any(|l| l.starts_with("sql:")),
-        "the engine was changed: {log:?}"
+        log.iter().any(|l| {
+            l.starts_with("sql:ALTER TABLE")
+                && l.contains("\"analytics\".\"mart\".\"stg_orders\"")
+                && l.contains("RENAME TO \"analytics\".\"mart__r1\".\"stg_orders\"")
+        }),
+        "stg_orders was not moved out of the published schema: {log:?}"
     );
-    assert_eq!(format!("{:?}", *state.lock().unwrap()), before_state);
-    let wap = c.env_wap(env).await;
-    assert_ne!(wap["adopted"], json!(true), "{wap}");
+    let views = c.views(env).await;
+    assert!(views.get("mart.events").is_some(), "{views}");
     assert!(
-        wap.get("adopting").is_none_or(Value::is_null),
-        "a marker was written although the list could not be decided: {wap}"
+        views["mart.stg_orders"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("mart__r2_")),
+        "the release publishes stg_orders from its build: {views}"
+    );
+    let t = state.lock().unwrap();
+    assert!(t.base.is_empty(), "{t:?}");
+    assert!(
+        t.relations("mart__r1").contains("stg_orders"),
+        "the moved table is gone: {t:?}"
+    );
+}
+
+/// S2-A: an old leftover table the earlier manifest never named keeps its view and its schema is
+/// not collected while a published view still reads it.
+#[tokio::test]
+async fn an_old_half_adoption_publishes_every_moved_table_and_keeps_its_schema() {
+    let c = setup().await;
+    let (env, rel1, dep1) = c.deployment(false).await;
+    c.old_half_adoption_rows(dep1, rel1).await;
+    c.cache_manifest(rel1, &history_manifest()).await;
+    let state = Arc::new(Mutex::new(EngineTables::default()));
+    {
+        let mut t = state.lock().unwrap();
+        let r1 = t.schemas.entry("mart__r1".into()).or_default();
+        r1.insert("lookup_hand".into());
+        r1.insert("orders".into());
+    }
+    let next = c.next_release(env, 'b').await;
+    let before = c.log.all().len();
+    c.drive_with(
+        next,
+        &Faults {
+            state: Some(state.clone()),
+            ..Faults::default()
+        },
+    )
+    .await;
+    let done = c.dep(next).await;
+    assert_eq!(done["status"], "active", "{done}");
+    let log = c.log.all().split_off(before);
+    let views = c.views(env).await;
+    assert_eq!(
+        views["mart.lookup_hand"],
+        json!("mart__r1"),
+        "the old leftover table was left without a published name: {views}"
+    );
+    let t = state.lock().unwrap();
+    assert!(
+        t.has_base_table("mart__r1", "lookup_hand"),
+        "lookup_hand was renamed or dropped: {t:?}"
+    );
+    assert!(
+        !log.iter().any(|l| l == "drop:mart__r1"),
+        "mart__r1 was dropped while lookup_hand is published from it: {log:?}"
     );
 }
 
