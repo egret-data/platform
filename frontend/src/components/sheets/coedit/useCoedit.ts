@@ -8,7 +8,7 @@ import { apiFetch } from "@/api/client";
 import type { EditsEvent, ResyncEvent } from "@/api/generated/model";
 import { describeOps } from "../collab/reapply";
 import { isSignedOut, onSignOut } from "../collab/signOutSync";
-import { aboutOf, clearUnsent, entriesOf, listCoeditUnsentTabs, loadCoeditUnsent, loadUnsent, saveCoeditUnsent, saveUnsent, unsentOf, type UnsentEntry } from "../collab/unsentStore";
+import { aboutOf, clearUnsentWorkbook, dropOffUnsent, entriesOf, listCoeditUnsentTabs, loadCoeditUnsent, loadUnsent, saveCoeditUnsent, saveUnsent, unsentOf, type UnsentEntry } from "../collab/unsentStore";
 import { cellsOf } from "../grid/sheet/cellsOf";
 import { readsTable, tabOf } from "../grid/sheet/opTab";
 import type { ApplyOpsResponse, CellOp } from "../grid/sheet/types";
@@ -282,10 +282,15 @@ export class CoeditRegistry {
   private restoreStored(): void {
     const { user, workbookId, ws } = this;
     if (user == null || user === "" || workbookId == null || workbookId === "" || ws == null || ws === "") return;
+    let restored = false;
     for (const tab of listCoeditUnsentTabs(user, workbookId)) {
       const entry = this.entry(tab);
-      if (entry.controller === null && !entry.creating && !entry.disposed) this.start(entry);
+      if (entry.controller === null && !entry.creating && !entry.disposed) {
+        this.start(entry);
+        restored = true;
+      }
     }
+    if (restored) dropOffUnsent(user, workbookId);
   }
 
   /** Signing out drops the kept text of every tab, as with one editor at a time. */
@@ -512,7 +517,9 @@ export class CoeditRegistry {
     const saved = loadUnsent(user, wb);
     const tag = (op: CellOp): CellOp => tabOf(op) == null && !readsTable(op) ? ({ ...op, tab } as CellOp) : op;
     const added = ops.map(op => ({ op: tag(op), sent: false, by: "" }));
-    const about = saved !== null ? aboutOf(saved) : { baseRev: 0 };
+    const copy = loadCoeditUnsent(user, wb, tab);
+    const copyBase = copy !== null && copy.writes.length > 0 ? Math.min(...copy.writes.map(w => w.baseRev)) : null;
+    const about = saved !== null ? aboutOf(saved) : { baseRev: copyBase ?? 0 };
     const next = unsentOf([...entriesOf(saved), ...added], about);
     if (next !== null) saveUnsent(user, wb, next);
   }
@@ -528,16 +535,21 @@ export class CoeditRegistry {
     for (const key of keys.values()) {
       const saved = loadUnsent(key.user, key.wb);
       const added: UnsentEntry[] = [];
+      let baseRev: number | null = null;
       for (const entry of this.entries.values()) {
         const k = this.storeKey(entry);
         if (k === null || k.user !== key.user || k.wb !== key.wb) continue;
         const copy = loadCoeditUnsent(key.user, key.wb, entry.tab);
         if (copy === null) continue;
         const tag = (op: CellOp): CellOp => (tabOf(op) == null && !readsTable(op) ? ({ ...op, tab: entry.tab } as CellOp) : op);
-        for (const op of [...copy.writes.flatMap(w => w.ops), ...(copy.kept?.ops ?? [])]) added.push({ op: tag(op), sent: false, by });
+        for (const write of copy.writes) {
+          if (baseRev === null || write.baseRev < baseRev) baseRev = write.baseRev;
+          for (const op of write.ops) added.push({ op: tag(op), sent: true, by });
+        }
+        for (const op of copy.kept?.ops ?? []) added.push({ op: tag(op), sent: false, by });
       }
       if (added.length === 0) continue;
-      const next = unsentOf([...entriesOf(saved), ...added], saved !== null ? aboutOf(saved) : { baseRev: 0 });
+      const next = unsentOf([...entriesOf(saved), ...added], saved !== null ? aboutOf(saved) : { baseRev: baseRev ?? 0 });
       if (next !== null) saveUnsent(key.user, key.wb, next);
     }
     return [...keys.values()];
@@ -554,7 +566,7 @@ export class CoeditRegistry {
         entries.filter(e => e.by !== by),
         aboutOf(saved),
       );
-      if (next === null) clearUnsent(key.user, key.wb);
+      if (next === null) clearUnsentWorkbook(key.user, key.wb);
       else saveUnsent(key.user, key.wb, next);
     }
   }
@@ -780,6 +792,11 @@ export class CoeditRegistry {
         const targetTab = tab ?? o?.tab ?? entry.tab;
         const path = `/v1/ws/${encodeURIComponent(wsOf())}/sheets/${encodeURIComponent(workbookOf())}/tabs/${encodeURIComponent(targetTab)}/cells`;
         const res = await apiFetch(path, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
+        if (res.ok) {
+          const user = o?.user ?? fallbackUser;
+          const wb = o?.workbookId ?? this.workbookId;
+          if (user != null && user !== "" && wb != null && wb !== "") dropOffUnsent(user, wb);
+        }
         return (await res.json()) as ApplyOpsResponse;
       },
       read: async () => {
