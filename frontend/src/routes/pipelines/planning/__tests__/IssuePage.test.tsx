@@ -1551,6 +1551,17 @@ describe("Delete issue and Development", () => {
     await waitFor(() => expect(within(development()).queryByRole("link", { name: /#50/ })).not.toBeInTheDocument());
   });
 
+  it("an empty search in the Development menu says so", async () => {
+    const user = userEvent.setup();
+    resetServer({ pull_requests: [], pull_requests_count: 0 });
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.click(within(development()).getByRole("button", { name: "Edit development" }));
+    const search = await screen.findByLabelText("Search pull requests");
+    await user.type(search, "no-such-pull-request");
+    expect((await screen.findAllByText("Nothing to choose")).length).toBeGreaterThan(0);
+  });
+
   it("no Create a branch and no stage while the API says they are later", async () => {
     resetServer({ pull_requests: [], pull_requests_count: 0 });
     renderPage();

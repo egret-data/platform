@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { focusManager, QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
@@ -503,6 +503,85 @@ describe("Board", () => {
     );
     expect(reviewInput).toHaveValue("Keep me");
     expect(document.activeElement).toBe(reviewInput);
+  });
+
+  it("overrides, pending moves and the open rename form are keyed by workspace", async () => {
+    const user = userEvent.setup();
+    const acmeBoard = boardWith({
+      todo: { items: [eg(9, { status: "todo", state: "open", close_reason: null })] },
+      in_progress: { items: [] },
+      in_review: { items: [] },
+      done: { items: [] },
+    });
+    const otherIssue = eg(9, { key: "OT-9", title: "Other workspace issue", status: "todo", state: "open", close_reason: null });
+    const otherBoard: DbtPlanningBoard = {
+      name: "Other board",
+      columns: STATUSES.map((status) => ({
+        status,
+        total: status === "todo" ? 1 : 0,
+        items: status === "todo" ? [otherIssue] : [],
+      })),
+    };
+    let releasePatch: () => void = () => undefined;
+    const patchDone = new Promise<void>((resolve) => {
+      releasePatch = resolve;
+    });
+    h.reply = async (method, path, body) => {
+      const p = new URL(path, "http://x").pathname;
+      if (p.startsWith("/ws/other/dbt/plan/board")) return clone(otherBoard);
+      if (p === "/ws/other/dbt/plan/labels") return { items: [] };
+      if (p === "/ws/other/dbt/plan/milestones") return { items: [], open: 0, closed: 0 };
+      if (method === "PATCH" && p === "/ws/acme/dbt/plan/issues/9") {
+        await patchDone;
+        return moveInBoard(9, (body ?? {}) as DbtPlanningUpdateIssue);
+      }
+      if (p === "/ws/acme/dbt/plan/board") return clone(acmeBoard);
+      return defaults(method, path, body);
+    };
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false, gcTime: 0, staleTime: 0, refetchOnWindowFocus: false },
+        mutations: { retry: false },
+      },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={["/pipelines/acme/board"]}>
+          <Routes>
+            <Route
+              path="/pipelines/:workspace/board"
+              element={
+                <>
+                  <BoardPage />
+                  <Link to="/pipelines/other/board">Other workspace</Link>
+                  <Link to="/pipelines/acme/board">Acme workspace</Link>
+                </>
+              }
+            />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await screen.findByRole("heading", { level: 1, name: "Data platform" });
+    await user.click(screen.getByRole("button", { name: "Rename board" }));
+    await user.clear(screen.getByRole("textbox", { name: "Board name" }));
+    await user.type(screen.getByRole("textbox", { name: "Board name" }), "Draft name");
+    await user.click(screen.getByRole("button", { name: "Move EG-9" }));
+    await user.click(await screen.findByRole("menuitem", { name: "In review" }));
+    expect(within(column("In review")).getByText("Change fct_revenue")).toBeInTheDocument();
+    expect(document.querySelector('[data-name="card EG-9"]')).not.toBeNull();
+
+    await user.click(screen.getByRole("link", { name: "Other workspace" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Other board" })).toBeInTheDocument();
+    const otherTodo = column("Todo");
+    expect(within(otherTodo).getByText("Other workspace issue")).toBeInTheDocument();
+    expect(within(column("In review")).queryByText("Other workspace issue")).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Board name" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("link", { name: "Acme workspace" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Data platform" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Board name" })).toHaveValue("Draft name");
+    releasePatch();
   });
 
   it("read only: no move menu, no Add item and no rename", async () => {

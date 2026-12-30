@@ -580,7 +580,7 @@ test.describe("Milestones and the Labels dialog on the canned planning API", () 
     await expect(page.locator('[data-name="milestone Ship v3.1"]')).toBeVisible();
     expect(
       mock.requests.find((r) => r.method === "PATCH" && r.path.includes("/milestones/"))?.body,
-    ).toEqual({ title: "Ship v3.1", description: "Ready for launch", due_date: null });
+    ).toEqual({ title: "Ship v3.1", due_date: null });
 
     await page.getByRole("button", { name: "More actions for Ship v3.1" }).click();
     await page.getByRole("menuitem", { name: "Close" }).click();

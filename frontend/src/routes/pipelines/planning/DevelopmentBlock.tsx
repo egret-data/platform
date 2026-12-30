@@ -80,16 +80,20 @@ function ProjectCandidates({
     .filter((cr) => !term || `${cr.number} ${cr.title}`.toLowerCase().includes(term));
   return (
     <>
-      {items.map((cr) => (
-        <Option key={`${project.id}-${cr.number}`} checked={false} disabled={busy} onClick={() => onLink(project, cr)}>
-          <span className="flex min-w-0 items-center gap-1.5">
-            <PullRequestIcon state={pullStateOf(cr)} />
-            <span className="truncate">
-              #{cr.number} {cr.title}
+      {items.length === 0 ? (
+        q.isLoading ? null : <p className="px-2 py-3 text-sm text-muted-foreground">Nothing to choose</p>
+      ) : (
+        items.map((cr) => (
+          <Option key={`${project.id}-${cr.number}`} checked={false} disabled={busy} onClick={() => onLink(project, cr)}>
+            <span className="flex min-w-0 items-center gap-1.5">
+              <PullRequestIcon state={pullStateOf(cr)} />
+              <span className="truncate">
+                #{cr.number} {cr.title}
+              </span>
             </span>
-          </span>
-        </Option>
-      ))}
+          </Option>
+        ))
+      )}
     </>
   );
 }

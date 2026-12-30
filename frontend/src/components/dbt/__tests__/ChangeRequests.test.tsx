@@ -334,7 +334,6 @@ describe("Linked issues on a pull request", () => {
     title,
     state: "open",
     close_reason: null,
-    status: "todo",
     ...over,
   });
 
@@ -353,11 +352,48 @@ describe("Linked issues on a pull request", () => {
   it("a merged pull request shows its closed issues", async () => {
     setup("changes/p1/10", ALL_PLAN, (s) => {
       s.addPlanIssue(7, "Test that revenue is never negative", { state: "closed", close_reason: "completed", status: "done" });
-      s.seedPlanLinks(10, [{ issue: planRef(7, "Test that revenue is never negative", { state: "closed", close_reason: "completed", status: "done" }) }]);
+      s.seedPlanLinks(10, [{ issue: planRef(7, "Test that revenue is never negative", { state: "closed", close_reason: "completed" }) }]);
     });
     const link = await screen.findByRole("link", { name: /EG-7 Test that revenue is never negative/ }, LONG);
     expect(link).toHaveAttribute("href", "/pipelines/acme/issues/EG-7");
+    expect(await screen.findByText("These issues were closed by this pull request.", undefined, LONG)).toBeTruthy();
     expect(screen.queryByText("Successfully merging this pull request may close these issues.")).toBeNull();
+  });
+
+  it("a merged pull request with still open issues says so, not that they were closed", async () => {
+    setup("changes/p1/10", ALL_PLAN, (s) => {
+      s.addPlanIssue(9, "Change fct_revenue");
+      s.seedPlanLinks(10, [{ issue: planRef(9, "Change fct_revenue") }]);
+    });
+    expect(await screen.findByText("These issues were not closed by this pull request.", undefined, LONG)).toBeTruthy();
+    expect(screen.queryByText("These issues were closed by this pull request.")).toBeNull();
+    expect(screen.queryByText("Successfully merging this pull request may close these issues.")).toBeNull();
+    expect(screen.getAllByText("Open").length).toBeGreaterThan(0);
+  });
+
+  it("a merged pull request with no linked issues has no closing sentence", async () => {
+    setup("changes/p1/10", ALL_PLAN, (s) => {
+      s.planLinks.delete(10);
+    });
+    expect(await screen.findByText("No linked issues.", undefined, LONG)).toBeTruthy();
+    expect(screen.queryByText("These issues were closed by this pull request.")).toBeNull();
+    expect(screen.queryByText("Successfully merging this pull request may close these issues.")).toBeNull();
+  });
+
+  it("a refused search filter shows the server's sentence", async () => {
+    setup("changes/p1/12", ALL_PLAN, (s) => {
+      s.addPlanIssue(9, "Change fct_revenue");
+      s.seedPlanLinks(12, [{ issue: planRef(9, "Change fct_revenue") }]);
+      s.failAlways.set("GET /api/ws/acme/dbt/plan/issues", {
+        status: 400,
+        body: { error: "Unknown search term: bogus", code: "plan_search_invalid", details: { term: "bogus" } },
+      });
+    });
+    await screen.findByText("Linked issues", undefined, LONG);
+    await userEvent.click(await screen.findByRole("button", { name: "Link an issue" }, LONG));
+    await userEvent.type(await screen.findByLabelText("Search issues"), "bogus");
+    expect(await screen.findByText("Unknown search term: bogus", undefined, LONG)).toBeTruthy();
+    expect(screen.queryByText("No issues to link")).toBeNull();
   });
 
   it("links an issue from the menu and unlinks it", async () => {

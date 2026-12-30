@@ -237,6 +237,14 @@ test.describe("Issue Development and pull request linked issues", () => {
     await expect(dev.getByRole("link", { name: /#/ })).toHaveCount(0);
   });
 
+  test("issue: an empty search in the pull request menu says so", async ({ page }) => {
+    await openIssue(page);
+    const dev = page.locator('[data-name="Development"]');
+    await dev.getByRole("button", { name: "Edit development" }).click();
+    await page.getByLabel("Search pull requests").fill("no-such-pull-request");
+    await expect(page.getByText("Nothing to choose").first()).toBeVisible();
+  });
+
   test("issue: without a GitHub connection says why and offers no link", async ({ page }) => {
     const server = issueMock({
       pull_requests: [],
@@ -259,14 +267,14 @@ test.describe("Issue Development and pull request linked issues", () => {
         id: "e6",
         kind: "issue_linked",
         at: "2026-12-08T07:41:00Z",
-        data: { issue: { number: 9, key: "EG-9", title: "Change fct_revenue", state: "open", close_reason: null, status: "todo" } },
+        data: { issue: { number: 9, key: "EG-9", title: "Change fct_revenue", state: "open", close_reason: null } },
         actor: { id: "u2", display_name: "Minh Pham" },
       },
       {
         id: "e7",
         kind: "issue_unlinked",
         at: "2026-12-08T07:42:00Z",
-        data: { issue: { number: 8, key: "EG-8", title: "Agree on the rule with Finance", state: "closed", close_reason: "completed", status: "done" } },
+        data: { issue: { number: 8, key: "EG-8", title: "Agree on the rule with Finance", state: "closed", close_reason: "completed" } },
         actor: { id: "u2", display_name: "Minh Pham" },
       },
     );
@@ -296,10 +304,28 @@ test.describe("Issue Development and pull request linked issues", () => {
   test("pull request: merged shows its closed issues", async ({ page }) => {
     const merged = prServer();
     merged.addPlanIssue(7, "Test that revenue is never negative", { state: "closed", close_reason: "completed", status: "done" });
-    merged.seedPlanLinks(10, [{ issue: { number: 7, title: "Test that revenue is never negative", state: "closed", close_reason: "completed", status: "done" } }]);
+    merged.seedPlanLinks(10, [{ issue: { number: 7, title: "Test that revenue is never negative", state: "closed", close_reason: "completed" } }]);
     await openPr(page, { server: merged, path: "/10" });
     await expect(page.getByRole("link", { name: /EG-7 Test that revenue is never negative/ })).toBeVisible();
+    await expect(page.getByText("These issues were closed by this pull request.")).toBeVisible();
     await expect(page.getByText("Successfully merging this pull request may close these issues.")).toHaveCount(0);
+  });
+
+  test("pull request: merged with still open issues does not say they were closed, and no links has no sentence", async ({ page }) => {
+    const merged = prServer();
+    merged.addPlanIssue(9, "Change fct_revenue");
+    merged.seedPlanLinks(10, [{ issue: { number: 9, title: "Change fct_revenue" } }]);
+    await openPr(page, { server: merged, path: "/10" });
+    await expect(page.getByText("These issues were not closed by this pull request.")).toBeVisible();
+    await expect(page.getByText("These issues were closed by this pull request.")).toHaveCount(0);
+  });
+
+  test("pull request: merged with no linked issues has no closing sentence", async ({ page }) => {
+    const merged = prServer();
+    merged.seedPlanLinks(10, []);
+    await openPr(page, { server: merged, path: "/10" });
+    await expect(page.getByText("No linked issues.")).toBeVisible();
+    await expect(page.getByText(/closed by this pull request|may close these issues/)).toHaveCount(0);
   });
 
   test("pull request: without plan:read the block and its events are left out", async ({ page }) => {

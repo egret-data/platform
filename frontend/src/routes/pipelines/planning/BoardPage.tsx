@@ -113,9 +113,10 @@ export default function BoardPage() {
   const renameBoard = useRenamePlanningBoard(ws);
   const createIssue = useCreatePlanningIssue(ws);
   const [lastBoard, setLastBoard] = useState<{ ws: string; data: DbtPlanningBoard } | null>(null);
-  const [renaming, setRenaming] = useState(false);
-  const [nameDraft, setNameDraft] = useState("");
-  const [nameError, setNameError] = useState<string | null>(null);
+  const [rename, setRename] = useState<{ ws: string; draft: string; error: string | null } | null>(null);
+  const renaming = rename !== null && rename.ws === ws;
+  const nameDraft = renaming ? rename.draft : "";
+  const nameError = renaming ? rename.error : null;
 
   const current = boardQ.data;
   if (current && (lastBoard?.ws !== ws || lastBoard.data !== current)) {
@@ -190,23 +191,26 @@ export default function BoardPage() {
   };
 
   const startRename = () => {
-    setNameDraft(board?.name ?? "");
-    setNameError(null);
-    setRenaming(true);
+    setRename({ ws, draft: board?.name ?? "", error: null });
   };
 
   const saveName = async () => {
-    const clean = nameDraft.trim();
+    if (rename === null || rename.ws !== ws) return;
+    const clean = rename.draft.trim();
     if (clean.length > 80) {
-      setNameError("The board's name can be at most 80 characters.");
+      setRename((current) => (current !== null && current.ws === ws ? { ...current, error: "The board's name can be at most 80 characters." } : current));
       return;
     }
-    setNameError(null);
+    setRename((current) => (current !== null && current.ws === ws ? { ...current, error: null } : current));
     try {
       await renameBoard.mutateAsync({ workspace: ws, data: { name: clean === "" ? null : clean } });
-      setRenaming(false);
+      setRename((current) => (current !== null && current.ws === ws ? null : current));
     } catch (error) {
-      setNameError(planErrorMessage(error, "Could not rename the board. Try again."));
+      setRename((current) =>
+        current !== null && current.ws === ws
+          ? { ...current, error: planErrorMessage(error, "Could not rename the board. Try again.") }
+          : current,
+      );
     }
   };
 
@@ -253,12 +257,14 @@ export default function BoardPage() {
                 aria-label="Board name"
                 autoFocus
                 value={nameDraft}
-                onChange={(event) => setNameDraft(event.target.value)}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  setRename((current) => (current !== null && current.ws === ws ? { ...current, draft: next } : current));
+                }}
                 onKeyDown={(event) => {
                   if (event.key !== "Escape") return;
                   event.preventDefault();
-                  setRenaming(false);
-                  setNameError(null);
+                  setRename(null);
                 }}
               />
               {nameError ? (
@@ -275,10 +281,7 @@ export default function BoardPage() {
               size="sm"
               variant="outline"
               className="mt-0.5"
-              onClick={() => {
-                setRenaming(false);
-                setNameError(null);
-              }}
+              onClick={() => setRename(null)}
             >
               Cancel
             </Button>

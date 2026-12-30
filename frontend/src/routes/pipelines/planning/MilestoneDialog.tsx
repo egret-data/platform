@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import type { DbtPlanningMilestone } from "@/api/generated/model";
+import type { DbtPlanningMilestone, DbtPlanningUpdateMilestone } from "@/api/generated/model";
 import { usePlanningCreateMilestone, usePlanningUpdateMilestone } from "@/api/planning";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -59,10 +59,19 @@ export function MilestoneDialog({
     setBusy(true);
     try {
       if (milestone) {
+        const patch: DbtPlanningUpdateMilestone = {};
+        if (cleanTitle !== initial.title) patch.title = cleanTitle;
+        if (description !== initial.description) patch.description = description;
+        const nextDue = dueDate || null;
+        if (nextDue !== (initial.due || null)) patch.due_date = nextDue;
+        if (Object.keys(patch).length === 0) {
+          onOpenChange(false);
+          return;
+        }
         await update.mutateAsync({
           workspace: ws,
           milestone: milestone.id,
-          data: { title: cleanTitle, description, due_date: dueDate || null },
+          data: patch,
         });
       } else {
         await create.mutateAsync({

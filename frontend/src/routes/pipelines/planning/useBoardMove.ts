@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { dbtUpdateIssue } from "@/api/generated/dbt/dbt";
 import type {
@@ -107,41 +107,61 @@ function findIssue(
   return undefined;
 }
 
+interface WorkspaceMoves {
+  overrides: ReadonlyMap<number, BoardMoveOverride>;
+  pending: ReadonlySet<number>;
+  error: string | null;
+  focusRequest: BoardMoveRequest | null;
+  latestSeq: Map<number, number>;
+  chains: Map<number, Promise<void>>;
+  seq: number;
+  tick: number;
+}
+
+const EMPTY_MOVES: WorkspaceMoves = {
+  overrides: new Map(),
+  pending: new Set(),
+  error: null,
+  focusRequest: null,
+  latestSeq: new Map(),
+  chains: new Map(),
+  seq: 0,
+  tick: 0,
+};
+
 /**
  * Moving a card: optimistic on screen, one request per card in order, the request
  * cancelled on a refusal and the card put back with the server's sentence. A
  * running board refresh is cancelled first so it cannot bring the card back.
+ * Its state is kept per workspace.
  */
 export function useBoardMove(ws: string, q: string) {
   const qc = useQueryClient();
-  const [overrides, setOverrides] = useState<ReadonlyMap<number, BoardMoveOverride>>(() => new Map());
-  const [pending, setPending] = useState<ReadonlySet<number>>(() => new Set());
-  const [error, setError] = useState<string | null>(null);
-  const [focusRequest, setFocusRequest] = useState<BoardMoveRequest | null>(null);
-  const overridesRef = useRef(overrides);
-  useEffect(() => {
-    overridesRef.current = overrides;
-  }, [overrides]);
-  const latestSeq = useRef(new Map<number, number>());
-  const chains = useRef(new Map<number, Promise<void>>());
-  const seq = useRef(0);
-  const tick = useRef(0);
-
-  const writeOverrides = useCallback(
-    (change: (map: Map<number, BoardMoveOverride>) => void) => {
-      setOverrides((previous) => {
-        const next = new Map(previous);
-        change(next);
-        overridesRef.current = next;
-        return next;
-      });
-    },
-    [],
-  );
+  const store = useRef(new Map<string, WorkspaceMoves>());
+  const [, setVersion] = useState(0);
+  const bump = useCallback(() => setVersion((version) => version + 1), []);
+  const stateFor = useCallback((workspace: string): WorkspaceMoves => {
+    let state = store.current.get(workspace);
+    if (state === undefined) {
+      state = {
+        overrides: new Map(),
+        pending: new Set(),
+        error: null,
+        focusRequest: null,
+        latestSeq: new Map(),
+        chains: new Map(),
+        seq: 0,
+        tick: 0,
+      };
+      store.current.set(workspace, state);
+    }
+    return state;
+  }, []);
 
   const move = useCallback(
     (number: number, to: DbtPlanningStatus) => {
-      const existing = overridesRef.current.get(number);
+      const state = stateFor(ws);
+      const existing = state.overrides.get(number);
       const found = findIssue(qc, ws, q, number);
       const currentStatus = existing?.to ?? found?.status;
       if (!currentStatus || currentStatus === to) return;
@@ -171,8 +191,8 @@ export function useBoardMove(ws: string, q: string) {
             closed_by: found!.closed_by,
             closed_at: found!.closed_at,
           };
-      const nextSeq = ++seq.current;
-      latestSeq.current.set(number, nextSeq);
+      const nextSeq = ++state.seq;
+      state.latestSeq.set(number, nextSeq);
       const override: BoardMoveOverride = {
         number,
         to,
@@ -180,14 +200,11 @@ export function useBoardMove(ws: string, q: string) {
         prevStatus: previousStatus,
         prev: previous,
       };
-      writeOverrides((map) => map.set(number, override));
-      setPending((set) => {
-        const next = new Set(set);
-        next.add(number);
-        return next;
-      });
-      setError(null);
-      setFocusRequest({ number, tick: ++tick.current });
+      state.overrides = new Map(state.overrides).set(number, override);
+      state.pending = new Set(state.pending).add(number);
+      state.error = null;
+      state.focusRequest = { number, tick: ++state.tick };
+      bump();
 
       const payload: DbtPlanningUpdateIssue =
         to === "done" ? { status: "done", close_reason: "completed" } : { status: to };
@@ -195,43 +212,62 @@ export function useBoardMove(ws: string, q: string) {
       const run = async () => {
         try {
           await dbtUpdateIssue(ws, number, payload);
-          if (latestSeq.current.get(number) !== nextSeq) return;
-          setPending((set) => {
-            const next = new Set(set);
-            next.delete(number);
-            return next;
-          });
+          if (state.latestSeq.get(number) !== nextSeq) return;
+          const pending = new Set(state.pending);
+          pending.delete(number);
+          state.pending = pending;
+          bump();
           await qc.invalidateQueries({ queryKey: planningKeys.all(ws) });
-          if (latestSeq.current.get(number) === nextSeq) writeOverrides((map) => map.delete(number));
+          if (state.latestSeq.get(number) === nextSeq) {
+            const overrides = new Map(state.overrides);
+            overrides.delete(number);
+            state.overrides = overrides;
+            bump();
+          }
         } catch (e) {
-          if (latestSeq.current.get(number) !== nextSeq) return;
-          setPending((set) => {
-            const next = new Set(set);
-            next.delete(number);
-            return next;
+          if (state.latestSeq.get(number) !== nextSeq) return;
+          const pending = new Set(state.pending);
+          pending.delete(number);
+          state.pending = pending;
+          state.error = planErrorMessage(e, "Could not move the card. Try again.");
+          state.overrides = new Map(state.overrides).set(number, {
+            ...override,
+            to: previousStatus,
+            restore: previous,
+            seq: nextSeq,
           });
-          setError(planErrorMessage(e, "Could not move the card. Try again."));
-          writeOverrides((map) =>
-            map.set(number, {
-              ...override,
-              to: previousStatus,
-              restore: previous,
-              seq: nextSeq,
-            }),
-          );
-          setFocusRequest({ number, tick: ++tick.current });
+          state.focusRequest = { number, tick: ++state.tick };
+          bump();
           await qc.invalidateQueries({ queryKey: planningKeys.all(ws) });
-          if (latestSeq.current.get(number) === nextSeq) writeOverrides((map) => map.delete(number));
+          if (state.latestSeq.get(number) === nextSeq) {
+            const overrides = new Map(state.overrides);
+            overrides.delete(number);
+            state.overrides = overrides;
+            bump();
+          }
         }
       };
 
-      const chain = (chains.current.get(number) ?? Promise.resolve()).then(run, run);
-      chains.current.set(number, chain);
+      const chain = (state.chains.get(number) ?? Promise.resolve()).then(run, run);
+      state.chains.set(number, chain);
     },
-    [qc, q, ws, writeOverrides],
+    [qc, q, ws, stateFor, bump],
   );
 
-  const dismissError = useCallback(() => setError(null), []);
+  const dismissError = useCallback(() => {
+    const state = stateFor(ws);
+    if (state.error === null) return;
+    state.error = null;
+    bump();
+  }, [ws, stateFor, bump]);
 
-  return { move, pending, overrides, error, dismissError, focusRequest };
+  const current = store.current.get(ws) ?? EMPTY_MOVES;
+  return {
+    move,
+    pending: current.pending,
+    overrides: current.overrides,
+    error: current.error,
+    dismissError,
+    focusRequest: current.focusRequest,
+  };
 }

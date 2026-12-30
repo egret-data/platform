@@ -21,6 +21,15 @@ import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { StateIcon, issueStateText } from "./IssueBadges";
 import { issuePath, planErrorMessage } from "./planUi";
 
+function linkageSentence(merged: boolean, items: readonly { issue: { state: string } }[]): string | null {
+  if (items.length === 0) return null;
+  if (!merged) return "Successfully merging this pull request may close these issues.";
+  const open = items.filter((item) => item.issue.state !== "closed").length;
+  if (open === 0) return "These issues were closed by this pull request.";
+  if (open === items.length) return "These issues were not closed by this pull request.";
+  return "Some of these issues were not closed by this pull request.";
+}
+
 /** Linked issues on a pull request (spec 7.1, 10.6): the sentence, the list, add and remove. */
 export function IssuesOfPullRequest({
   ws,
@@ -106,6 +115,10 @@ export function IssuesOfPullRequest({
               <div role="menu" className="mt-2 max-h-72 overflow-y-auto">
                 {issuesQ.isLoading ? (
                   <p className="px-2 py-3 text-sm text-muted-foreground">Searching…</p>
+                ) : issuesQ.isError ? (
+                  <p role="alert" className="px-2 py-3 text-sm text-destructive">
+                    {planErrorMessage(issuesQ.error, "Could not search issues. Try again.")}
+                  </p>
                 ) : candidates.length === 0 ? (
                   <p className="px-2 py-3 text-sm text-muted-foreground">No issues to link</p>
                 ) : (
@@ -142,11 +155,10 @@ export function IssuesOfPullRequest({
         <Skeleton className="h-16 w-full" />
       ) : (
         <>
-          <p className="text-sm text-muted-foreground">
-            {merged
-              ? "These issues were closed by this pull request."
-              : "Successfully merging this pull request may close these issues."}
-          </p>
+          {(() => {
+            const sentence = linkageSentence(merged, links.items);
+            return sentence ? <p className="text-sm text-muted-foreground">{sentence}</p> : null;
+          })()}
           {links.items.length === 0 ? (
             <p className="text-sm text-muted-foreground">No linked issues.</p>
           ) : (

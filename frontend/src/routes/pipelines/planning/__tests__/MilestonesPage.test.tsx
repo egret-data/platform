@@ -236,7 +236,7 @@ describe("Milestones", () => {
       expect(writes().filter((c) => c.method === "PATCH" && c.path.includes("/milestones/")).length).toBeGreaterThan(0),
     );
     const editCall = writes().find((c) => c.method === "PATCH" && c.path.includes("/milestones/"))!;
-    expect(editCall.body).toEqual({ title: "Ship v3.1", description: "Ready for launch", due_date: null });
+    expect(editCall.body).toEqual({ title: "Ship v3.1", due_date: null });
     expect(await screen.findByRole("link", { name: "Ship v3.1" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "More actions for Ship v3.1" }));
@@ -296,6 +296,27 @@ describe("Milestones", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("A milestone with that title already exists.");
     expect(title).toHaveValue("Ship v2");
     expect(screen.getByRole("dialog", { name: "New milestone" })).toBeInTheDocument();
+  });
+
+  it("edit sends only the fields that changed", async () => {
+    const user = userEvent.setup();
+    milestones = [
+      milestone({ id: "m-2027-01", title: "Ship v2", description: "Ready for launch", due_date: "2027-01-31", open_issues: 1, closed_issues: 0 }),
+    ];
+    renderPage();
+    await screen.findByRole("link", { name: "Ship v2" });
+    await user.click(screen.getByRole("button", { name: "More actions for Ship v2" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
+    const edit = await screen.findByRole("dialog", { name: "Edit milestone" });
+    await user.clear(within(edit).getByLabelText("Description"));
+    await user.type(within(edit).getByLabelText("Description"), "Updated notes");
+    await user.click(within(edit).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(writes().filter((c) => c.method === "PATCH" && c.path.includes("/milestones/")).length).toBeGreaterThan(0),
+    );
+    expect(writes().find((c) => c.method === "PATCH" && c.path.includes("/milestones/"))!.body).toEqual({
+      description: "Updated notes",
+    });
   });
 
   it("a refused delete shows the error, stays open and disables Delete while pending, and closes on success", async () => {
