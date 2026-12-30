@@ -34,10 +34,12 @@ spec:
             periodSeconds: 5
             failureThreshold: 60
           volumeMounts:
-            - {name: jwks, mountPath: /etc/airflow/jwks, readOnly: true}
+            - {name: instance-jwks, mountPath: /etc/airflow/instance-jwks, readOnly: true}
+            - {name: egret-jwks, mountPath: /etc/airflow/egret-jwks, readOnly: true}
             - {name: keys, mountPath: /etc/airflow/keys, readOnly: true}
       volumes:
-        - {name: jwks, configMap: {name: airflow-jwks}}
+        - {name: instance-jwks, configMap: {name: airflow-instance-jwks}}
+        - {name: egret-jwks, configMap: {name: airflow-egret-jwks}}
         - {name: keys, secret: {secretName: airflow-instance-key}}
 ---
 apiVersion: apps/v1
@@ -64,11 +66,11 @@ spec:
             limits: {memory: 1536Mi}
           volumeMounts:
             - {name: pod-template, mountPath: /etc/airflow/pod}
-            - {name: jwks, mountPath: /etc/airflow/jwks, readOnly: true}
+            # The scheduler signs the workload tokens its executor hands to task pods, so it
+            # holds the instance private key. It serves no HTTP API and needs no JWKS.
             - {name: keys, mountPath: /etc/airflow/keys, readOnly: true}
       volumes:
         - {name: pod-template, configMap: {name: airflow-worker-pod}}
-        - {name: jwks, configMap: {name: airflow-jwks}}
         - {name: keys, secret: {secretName: airflow-instance-key}}
 ---
 apiVersion: apps/v1
@@ -93,12 +95,6 @@ spec:
           resources:
             requests: {memory: 384Mi}
             limits: {memory: 1Gi}
-          volumeMounts:
-            - {name: jwks, mountPath: /etc/airflow/jwks, readOnly: true}
-            - {name: keys, mountPath: /etc/airflow/keys, readOnly: true}
-      volumes:
-        - {name: jwks, configMap: {name: airflow-jwks}}
-        - {name: keys, secret: {secretName: airflow-instance-key}}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -122,9 +118,3 @@ spec:
           resources:
             requests: {memory: 384Mi}
             limits: {memory: 1Gi}
-          volumeMounts:
-            - {name: jwks, mountPath: /etc/airflow/jwks, readOnly: true}
-            - {name: keys, mountPath: /etc/airflow/keys, readOnly: true}
-      volumes:
-        - {name: jwks, configMap: {name: airflow-jwks}}
-        - {name: keys, secret: {secretName: airflow-instance-key}}

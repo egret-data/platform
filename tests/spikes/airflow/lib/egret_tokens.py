@@ -16,6 +16,7 @@ import base64
 import json
 import sys
 import time
+import uuid
 from pathlib import Path
 
 import jwt
@@ -86,9 +87,9 @@ def cmd_sign(args: argparse.Namespace) -> int:
         "iat": now,
         "nbf": now,
         "exp": now + args.exp_in,
+        # Every token carries a fresh jti (required, never stored: lifetime is at most 120 s).
+        "jti": args.jti or uuid.uuid4().hex,
     }
-    if args.jti:
-        claims["jti"] = args.jti
     if args.claims:
         claims.update(json.loads(args.claims))
     key_bytes = Path(args.key).read_bytes()
@@ -100,8 +101,14 @@ def cmd_sign(args: argparse.Namespace) -> int:
         return 0
     if args.alg == "HS256":
         # Deliberate attack for the spike: HMAC with the public key bytes as the secret.
-        token = jwt.encode(claims, key_bytes, algorithm="HS256", headers=header)
-        print(token)
+        # Built by hand: newer PyJWT refuses an asymmetric PEM as an HMAC secret when encoding.
+        import hashlib
+        import hmac
+
+        signing_input = f"{b64url(json.dumps({'alg': 'HS256', **header}).encode())}." \
+                        f"{b64url(json.dumps(claims).encode())}"
+        signature = hmac.new(key_bytes, signing_input.encode(), hashlib.sha256).digest()
+        print(f"{signing_input}.{b64url(signature)}")
         return 0
     key = serialization.load_pem_private_key(key_bytes, password=None)
     token = jwt.encode(claims, key, algorithm=args.alg, headers=header)

@@ -121,8 +121,10 @@ airflow_up() {
   k -n af-db create secret generic postgres --from-env-file="$A0_STATE_DIR/postgres.env"
   k -n af-a create secret generic airflow-secrets --from-env-file="$A0_STATE_DIR/airflow.env"
 
-  # K-2: the instance's own EC key and the local JWKS (the instance key plus any public keys a
-  # spike wrote into jwks-keys/<kid>.pem before `stack up`; Egret's private keys never enter).
+  # K-2: two key sets. `airflow-instance-jwks` holds only the instance key's public JWK
+  # (kid instance-1), trusted by the Execution API. `airflow-egret-jwks` holds only Egret's
+  # public keys (jwks-keys/<kid>.pem written by k2.sh before `stack up`), trusted by REST.
+  # Egret's private keys never enter the cluster.
   say "instance key and JWKS"
   mkdir -p "$A0_STATE_DIR/keys" "$A0_STATE_DIR/jwks-keys"
   chmod 700 "$A0_STATE_DIR/keys"
@@ -131,14 +133,24 @@ airflow_up() {
       -out "$A0_STATE_DIR/keys/instance-1.pem"
     chmod 600 "$A0_STATE_DIR/keys/instance-1.pem"
   fi
-  local jwks_args=(--out "$A0_STATE_DIR/keys/jwks.json" --key "instance-1=$A0_STATE_DIR/keys/instance-1.pem")
+  python3 "$DIR/lib/egret_tokens.py" jwks --out "$A0_STATE_DIR/keys/instance-jwks.json" \
+    --key "instance-1=$A0_STATE_DIR/keys/instance-1.pem"
+  local egret_args=(--out "$A0_STATE_DIR/keys/egret-jwks.json")
   local pub
   for pub in "$A0_STATE_DIR/jwks-keys"/*.pem; do
     [ -s "$pub" ] || continue
-    jwks_args+=(--key "$(basename "$pub" .pem)=$pub")
+    egret_args+=(--key "$(basename "$pub" .pem)=$pub")
   done
-  python3 "$DIR/lib/egret_tokens.py" jwks "${jwks_args[@]}"
-  k -n af-a create configmap airflow-jwks --from-file=jwks.json="$A0_STATE_DIR/keys/jwks.json" \
+  if [ "${#egret_args[@]}" -gt 2 ]; then
+    python3 "$DIR/lib/egret_tokens.py" jwks "${egret_args[@]}"
+  else
+    printf '{"keys": []}\n' >"$A0_STATE_DIR/keys/egret-jwks.json"
+  fi
+  k -n af-a create configmap airflow-instance-jwks \
+    --from-file=jwks.json="$A0_STATE_DIR/keys/instance-jwks.json" \
+    --dry-run=client -o yaml | k apply -f -
+  k -n af-a create configmap airflow-egret-jwks \
+    --from-file=jwks.json="$A0_STATE_DIR/keys/egret-jwks.json" \
     --dry-run=client -o yaml | k apply -f -
   k -n af-a create secret generic airflow-instance-key \
     --from-file=instance-1.pem="$A0_STATE_DIR/keys/instance-1.pem" \

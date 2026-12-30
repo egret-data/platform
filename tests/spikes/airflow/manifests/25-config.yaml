@@ -14,17 +14,21 @@ data:
   AIRFLOW__KUBERNETES_EXECUTOR__DELETE_WORKER_PODS: "True"
   AIRFLOW__KUBERNETES_EXECUTOR__POD_TEMPLATE_FILE: /etc/airflow/pod/worker.yaml
   AIRFLOW__COSMOS__ENABLE_TELEMETRY: "False"
-  # K-2: REST tokens signed by Egret, validated against a local JWKS that also holds the
-  # instance's own public key. JWT_ALGORITHM is set explicitly: Airflow 3.4.1's key helpers
-  # only handle RSA and Ed25519 (ES256 is the EC P-256 algorithm the spike uses).
-  AIRFLOW__API_AUTH__TRUSTED_JWKS_URL: /etc/airflow/jwks/jwks.json
+  # K-2: two key sets. REST validates Egret's tokens against EGRET_AIRFLOW_REST_JWKS, a
+  # ConfigMap holding only Egret's public keys and only their kids. The Execution API trusts
+  # api_auth.trusted_jwks_url, a ConfigMap holding only the instance key's public JWK (kid
+  # instance-1). JWT_ALGORITHM is explicit: Airflow 3.4.1's key helpers only handle RSA and
+  # Ed25519 by guess (ES256 is the EC P-256 algorithm the spike uses).
+  AIRFLOW__API_AUTH__TRUSTED_JWKS_URL: /etc/airflow/instance-jwks/jwks.json
   AIRFLOW__API_AUTH__JWT_PRIVATE_KEY_PATH: /etc/airflow/keys/instance-1.pem
   AIRFLOW__API_AUTH__JWT_KID: instance-1
   AIRFLOW__API_AUTH__JWT_ALGORITHM: ES256
   AIRFLOW__API_AUTH__JWT_AUDIENCE: egret-airflow-a
   AIRFLOW__API_AUTH__JWT_ISSUER: https://egret.example/a
+  EGRET_AIRFLOW_REST_JWKS: /etc/airflow/egret-jwks/jwks.json
+  # The workspace claim is the workspace UUID, not the slug.
+  EGRET_AIRFLOW_WORKSPACE: 6f1d3c9a-2b4e-4d8a-9c1f-7a2b3c4d5e6f
   AIRFLOW__CORE__AUTH_MANAGER: egret_spike.auth.EgretAuthManager
-  EGRET_AIRFLOW_WORKSPACE: shop
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -45,14 +49,8 @@ data:
           image: egret-spike-airflow:3.4.1-cosmos1.16.1
           imagePullPolicy: Never
           envFrom: [{configMapRef: {name: airflow-env}}]
-          volumeMounts:
-            - {name: jwks, mountPath: /etc/airflow/jwks, readOnly: true}
-            - {name: keys, mountPath: /etc/airflow/keys, readOnly: true}
+          # Worker pods run user code: no private key and no JWKS are mounted here. The
+          # workload token arrives in the pod's command line; the pod never signs.
           resources:
             requests: {memory: 512Mi}
             limits: {memory: 512Mi, cpu: "1"}
-      volumes:
-        - name: jwks
-          configMap: {name: airflow-jwks}
-        - name: keys
-          secret: {secretName: airflow-instance-key}
