@@ -225,6 +225,19 @@ fn first_line(e: String) -> WapError {
     WapError::Engine(e.lines().next().unwrap_or("").chars().take(300).collect())
 }
 
+/// The refusal for a published base table and a release base table of the same name.
+pub(crate) fn collision_message(
+    catalog: &str,
+    base: &str,
+    release_schema: &str,
+    table: &str,
+) -> String {
+    format!(
+        "the published table {catalog}.{base}.{table} collides with the table \
+         {catalog}.{release_schema}.{table}: rename or drop one of them, then deploy again"
+    )
+}
+
 /// Validates a release schema name against the published schema `base`.
 fn validate_release_schema<'a>(base: &str, schema: &'a str) -> Result<&'a str, WapError> {
     let target = ident(schema)?;
@@ -286,6 +299,29 @@ pub async fn adopt(
         // Read before creating anything: a refusal must change nothing.
         let found = sql.base_tables_in(t, schema).await.map_err(first_line)?;
         have.insert(schema.clone(), found);
+    }
+    let published: std::collections::BTreeSet<String> = sql
+        .base_tables_in(t, base)
+        .await
+        .map_err(first_line)?
+        .into_iter()
+        .map(|t| t.to_ascii_lowercase())
+        .collect();
+    for schema in &schemas {
+        let Some(found) = have.get(schema) else {
+            continue;
+        };
+        let mut names: Vec<String> = found
+            .iter()
+            .map(|t| t.to_ascii_lowercase())
+            .filter(|t| published.contains(t))
+            .collect();
+        names.sort();
+        if let Some(name) = names.first() {
+            return Err(WapError::Conflict(collision_message(
+                catalog, base, schema, name,
+            )));
+        }
     }
     let mut out = WapAdopted {
         schemas: schemas.clone(),
@@ -520,6 +556,8 @@ mod tests {
     struct Fake {
         log: Mutex<Vec<String>>,
         existing: Vec<String>,
+        /// Base tables of the published schema (`mart`).
+        published: Vec<String>,
         /// How many `CREATE … VIEW` statements fail before one succeeds.
         view_failures: Mutex<u32>,
         /// A `CREATE … VIEW` holding any of these fails.
@@ -557,6 +595,13 @@ mod tests {
         }
         async fn tables_in(&self, _t: &WapTarget, _s: &str) -> Result<Vec<String>, String> {
             Ok(self.existing.clone())
+        }
+        async fn base_tables_in(&self, _t: &WapTarget, s: &str) -> Result<Vec<String>, String> {
+            if s == "mart" {
+                Ok(self.published.clone())
+            } else {
+                Ok(self.existing.clone())
+            }
         }
         async fn drop_wap_schema(&self, _t: &WapTarget, _s: &str) -> Result<(), String> {
             Ok(())
@@ -951,6 +996,33 @@ mod tests {
                 ]
             })
         );
+    }
+
+    #[tokio::test]
+    async fn a_published_table_colliding_with_a_release_table_is_refused_before_any_statement() {
+        let f = Fake {
+            existing: vec!["orders".into()],
+            published: vec!["orders".into()],
+            ..Default::default()
+        };
+        let e = adopt(
+            &f,
+            &target(),
+            "mart",
+            &marker_of(7, &["orders"]),
+            fast(),
+            &Owned,
+        )
+        .await
+        .unwrap_err();
+        let msg = e.to_string();
+        assert!(msg.contains("analytics.mart.orders"), "{msg}");
+        assert!(msg.contains("analytics.mart__r7.orders"), "{msg}");
+        assert!(
+            msg.contains("rename or drop one of them, then deploy again"),
+            "{msg}"
+        );
+        assert!(f.log.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
