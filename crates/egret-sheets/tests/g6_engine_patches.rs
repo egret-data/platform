@@ -411,10 +411,11 @@ fn a_cell_fraction_format_shows_the_plain_number() {
     );
 }
 
-/// TEXT with a fraction format read from a cell is #VALUE! (a typed one is refused before
-/// evaluation, g6_engine_guards.rs); other formats from cells still work.
+/// TEXT with a fraction format read from a cell is #VALUE! with the same sentence a typed one
+/// gets (g6_engine_guards.rs); other formats from cells still work.
 #[test]
-fn text_with_a_fraction_format_from_a_cell_is_value() {
+fn text_with_a_fraction_format_from_a_cell_is_value_with_a_sentence() {
+    const NOTE: &str = "TEXT does not support fraction formats such as \"# ?/?\" yet; use a decimal format such as \"0.00\"";
     let inputs = ["0.5", "# ?/?", "dd/mm/yyyy", "0.0 \"kg\"", "?/4"];
     let formulas = [
         "=TEXT(B1,B2)",
@@ -424,10 +425,13 @@ fn text_with_a_fraction_format_from_a_cell_is_value() {
     ];
     let m = model(&inputs, &formulas);
     for r in [10, 11] {
-        assert!(
-            matches!(value(&m, r), Cell::E { ref v, .. } if v == "#VALUE!"),
-            "row {r}: {:?}",
-            value(&m, r)
+        assert_eq!(
+            value(&m, r),
+            Cell::E {
+                v: "#VALUE!".into(),
+                m: Some(NOTE.into())
+            },
+            "row {r}"
         );
     }
     assert_eq!(value(&m, 12), s("15/03/2023"));

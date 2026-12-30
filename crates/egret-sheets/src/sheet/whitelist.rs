@@ -525,7 +525,7 @@ const COLUMNS_NOTE: &str =
     "COLUMNS takes a range, a cell or an array; a typed value is not supported yet";
 const XLOOKUP_NOTE: &str = "XLOOKUP looks up one value in a range such as A1:A5 and returns from a range; a typed array such as {1,2,3} or a typed value in place of a range is not supported yet";
 const MINA_MAXA_NOTE: &str = "MINA and MAXA here take ranges such as A1:A5, numbers and typed values; a single cell such as A1 is not supported yet";
-const TEXT_FRACTION_NOTE: &str =
+pub(crate) const TEXT_FRACTION_NOTE: &str =
     "TEXT does not support fraction formats such as \"# ?/?\" yet; use a decimal format such as \"0.00\"";
 
 /// The sentence for a call whose argument shape IronCalc 0.9.1 evaluates differently from
@@ -659,10 +659,80 @@ pub fn argument_shape(
     }
 }
 
+/// The cells (`(sheet index, 0-based row, 0-based column)`) whose text a TEXT call in `input`
+/// reads as its format when that argument is a reference rather than a typed string. A typed
+/// format is checked before evaluation; a referenced cell can change later, so the model reads
+/// these again when the cell answers #VALUE!.
+pub(crate) fn text_format_refs(input: &str, ctx: &Context<'_>) -> Vec<(u32, u32, u32)> {
+    use ironcalc_base::expressions::parser::{new_parser_english, Node};
+    use ironcalc_base::expressions::types::CellReferenceRC;
+    let Some((formula, _)) = formula_of(input) else {
+        return Vec::new();
+    };
+    if !formula.to_ascii_uppercase().contains("TEXT") {
+        return Vec::new();
+    }
+    let mut parser = new_parser_english(ctx.sheets.to_vec(), vec![], Default::default());
+    let at = CellReferenceRC {
+        sheet: ctx
+            .sheets
+            .get(ctx.sheet as usize)
+            .cloned()
+            .unwrap_or_default(),
+        row: ctx.row as i32 + 1,
+        column: ctx.col as i32 + 1,
+    };
+    let Ok(mut node) = parse_guarded(|| parser.parse(formula, &at)) else {
+        return Vec::new();
+    };
+    if matches!(node, Node::ParseErrorKind { .. }) {
+        let Ok(retry) = parse_guarded(|| parser.parse(&format!("{formula})"), &at)) else {
+            return Vec::new();
+        };
+        if !matches!(retry, Node::ParseErrorKind { .. }) {
+            node = retry;
+        }
+    }
+    let lang = ironcalc_base::language::get_default_language();
+    let mut out = Vec::new();
+    let mut stack = vec![&node];
+    while let Some(n) = stack.pop() {
+        match n {
+            Node::FunctionKind { kind, args } => {
+                if bare_upper(&kind.to_localized_name(lang)) == "TEXT" {
+                    if let Some(Node::ReferenceKind {
+                        sheet_index,
+                        absolute_row,
+                        absolute_column,
+                        row,
+                        column,
+                        ..
+                    }) = args.get(1)
+                    {
+                        let r = i64::from(*row) + if *absolute_row { 0 } else { i64::from(at.row) };
+                        let c = i64::from(*column)
+                            + if *absolute_column {
+                                0
+                            } else {
+                                i64::from(at.column)
+                            };
+                        if let (Ok(r), Ok(c)) = (u32::try_from(r - 1), u32::try_from(c - 1)) {
+                            out.push((*sheet_index, r, c));
+                        }
+                    }
+                }
+                stack.extend(args.iter());
+            }
+            other => crate::sheet::cost::children(other, &mut stack),
+        }
+    }
+    out
+}
+
 /// Whether a number format has a fraction section: a `/` with a digit placeholder (`?`, `#`, `0`)
 /// or a digit on either side, spaces skipped. Quoted text, `\x` escapes and `[...]` are skipped, so
 /// dates (`dd/mm/yyyy`) and literal slashes are not fractions.
-fn is_fraction_format(format: &str) -> bool {
+pub(crate) fn is_fraction_format(format: &str) -> bool {
     let mut plain = Vec::new();
     let mut chars = format.chars();
     while let Some(c) = chars.next() {

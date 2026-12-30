@@ -380,7 +380,7 @@ pub(crate) fn collect(node: &Node, row: i32, col: i32, out: &mut Vec<Call>) {
     }
 }
 
-fn children<'a>(n: &'a Node, stack: &mut Vec<&'a Node>) {
+pub(crate) fn children<'a>(n: &'a Node, stack: &mut Vec<&'a Node>) {
     match n {
         Node::OpRangeKind { left, right }
         | Node::OpConcatenateKind { left, right }

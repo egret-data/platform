@@ -36,6 +36,9 @@ pub struct ModelTab {
 /// Computed value and formatted text of one cell.
 pub(super) type Computed = (Cell, Option<String>);
 
+/// The cells a TEXT call reads its format from, by formula cell `(sheet, row, col)`.
+type TextFormatRefs = HashMap<(u32, u32, u32), Vec<(u32, u32, u32)>>;
+
 pub struct SheetModel {
     pub(super) model: Model<'static>,
     pub(super) tabs: Vec<ModelTab>,
@@ -44,6 +47,9 @@ pub struct SheetModel {
     pub(super) names: Vec<String>,
     /// Sentences for cells whose formula the whitelist replaced, by (sheet, row, col).
     pub(super) notes: HashMap<(u32, u32, u32), String>,
+    /// The cells a TEXT call reads its format from, for formulas whose format argument is a
+    /// reference instead of a typed string, by (sheet, row, col).
+    text_formats: TextFormatRefs,
     /// Last computed value of every grid cell, to report what an edit changed.
     values: HashMap<(u32, u32, u32), Computed>,
     /// Pivot output shown on each sheet (G4), by model sheet index. Never part of a grid.
@@ -306,6 +312,7 @@ impl SheetModel {
             tabs: out,
             names,
             notes: HashMap::new(),
+            text_formats: HashMap::new(),
             values: HashMap::new(),
             overlays: BTreeMap::new(),
             unknown: UnknownCells::default(),
@@ -633,6 +640,7 @@ impl SheetModel {
     ) -> Result<(), String> {
         let (row, col) = (r as i32 + 1, c as i32 + 1);
         self.notes.remove(&(sheet, r, c));
+        self.text_formats.remove(&(sheet, r, c));
         self.quarantined.remove(&(sheet, r, c));
         self.costs.remove(&(sheet, r, c));
         self.too_costly.remove(&(sheet, r, c));
@@ -668,6 +676,12 @@ impl SheetModel {
         };
         if refused.is_some() {
             calls.clear();
+        }
+        if refused.is_none() {
+            let refs = whitelist::text_format_refs(input, &ctx);
+            if !refs.is_empty() {
+                self.text_formats.insert((sheet, r, c), refs);
+            }
         }
         let fed = match (refused, draft) {
             (Some((sub, note)), _) => {
@@ -970,6 +984,28 @@ impl SheetModel {
         .is_ok()
     }
 
+    /// The sentence for a TEXT call whose format comes from another cell's text and is a
+    /// fraction format: IronCalc answers #VALUE! for it without a word. `error` is the cell's
+    /// error text.
+    fn text_fraction_note(&self, sheet: u32, r: u32, c: u32, error: &str) -> Option<String> {
+        if error != "#VALUE!" {
+            return None;
+        }
+        let targets = self.text_formats.get(&(sheet, r, c))?;
+        for &(ts, tr, tc) in targets {
+            let Ok(CellValue::String(format)) =
+                self.model
+                    .get_cell_value_by_index(ts, tr as i32 + 1, tc as i32 + 1)
+            else {
+                continue;
+            };
+            if whitelist::is_fraction_format(&format) {
+                return Some(whitelist::TEXT_FRACTION_NOTE.to_string());
+            }
+        }
+        None
+    }
+
     fn compute(&self, sheet: u32, r: u32, c: u32) -> Computed {
         // Pivot output shows its own text: IronCalc has it as a double.
         if let Some(v) = self.overlay_cell((sheet, r, c)) {
@@ -983,12 +1019,13 @@ impl SheetModel {
         let kind = self.model.get_cell_type(sheet, row, col).ok();
         let v = match (value, kind) {
             (CellValue::String(s), Some(CellType::ErrorValue)) => Cell::E {
-                v: s,
+                v: s.clone(),
                 m: self
                     .notes
                     .get(&(sheet, r, c))
                     .cloned()
-                    .or_else(|| self.lift_note((sheet, r, c))),
+                    .or_else(|| self.lift_note((sheet, r, c)))
+                    .or_else(|| self.text_fraction_note(sheet, r, c, &s)),
             },
             (CellValue::None, _) => Cell::Null,
             (CellValue::String(s), _) => Cell::S { v: s },
