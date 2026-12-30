@@ -1971,6 +1971,12 @@ fn every_state_write_stamps_the_timestamps() {
             rust_files(&src, &mut files);
         }
     }
+    // Statements sent to a customer's query engine, never to Egret's own database: the exact text,
+    // so that any other interpolated write in the same file is still refused.
+    const ENGINE_SQL: &[(&str, &str)] = &[(
+        "egret-dbt/src/wap_carry.rs",
+        "INSERT INTO {target} SELECT * FROM {source}",
+    )];
     let interpolated = regex::Regex::new(r#"(?i)\b(UPDATE|INSERT\s+INTO)[\s\\"]+\{"#).unwrap();
     let mut state_writes = Vec::new();
     let mut dynamic = Vec::new();
@@ -1978,6 +1984,12 @@ fn every_state_write_stamps_the_timestamps() {
         let text = std::fs::read_to_string(f).unwrap();
         let name = f.strip_prefix(&crates).unwrap().display().to_string();
         for m in interpolated.find_iter(&text) {
+            if ENGINE_SQL
+                .iter()
+                .any(|(file, sql)| name == *file && text[m.start()..].starts_with(sql))
+            {
+                continue;
+            }
             let line = 1 + text[..m.start()].matches('\n').count();
             dynamic.push(format!(
                 "{name}:{line}: an UPDATE/INSERT whose table is interpolated"

@@ -332,6 +332,21 @@ fn line(s: &str) -> String {
     s.lines().next().unwrap_or("").chars().take(300).collect()
 }
 
+/// Whether the engine refused the statement for a missing right: retrying cannot help.
+fn rights_refused(e: &str) -> bool {
+    let e = e.to_ascii_lowercase();
+    e.contains("access denied") || e.contains("permission denied") || e.contains("not authorized")
+}
+
+/// Puts the reader's sentence before the engine's own line, where the 300-character cut cannot
+/// drop it.
+fn with_tail(message: String, tail: &str) -> String {
+    match message.split_once(" Engine: ") {
+        Some((head, engine)) => format!("{head} {tail} Engine: {engine}"),
+        None => format!("{message} {tail}"),
+    }
+}
+
 /// Copies the published table of every incremental model and snapshot this deployment is about to
 /// build into the build schema, so `dbt build` adds to it instead of starting empty. Which models
 /// those are comes from `manifest`, the build's own; `selected` is what the build picks (`None`:
@@ -669,6 +684,22 @@ impl<'a, 'b> Machine<'a, 'b> {
         tx.commit().await
     }
 
+    /// One attempt and its retries of the published-schema lookup (a transient engine error must
+    /// not fail a built, audited release); a refusal of rights is final.
+    async fn schema_exists(&self, target: &WapTarget, find: &str) -> Result<bool, String> {
+        let sql = self.deps.sql;
+        let retry = self.deps.retry;
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            match sql.query(target, find, 1).await {
+                Ok(rows) => return Ok(!rows.rows.is_empty()),
+                Err(e) if tries >= retry.attempts || rights_refused(&e) => return Err(e),
+                Err(_) => tokio::time::sleep(retry.wait).await,
+            }
+        }
+    }
+
     /// Creates the published schemas of `plan` that do not exist, before any view moves. One that
     /// exists is only read, so it needs no right to create it. `Err` is the line for the reader.
     async fn published_schemas(&self, plan: &[(String, String)]) -> Result<(), String> {
@@ -689,34 +720,18 @@ impl<'a, 'b> Machine<'a, 'b> {
                  WHERE schema_name = '{base}'"
             );
             let unknown = |e: String| {
-                format!(
-                    "Could not check that the schema {catalog}.{base} exists. No view was \
-                     switched. Engine: {e}"
-                )
+                format!("Could not check that the schema {catalog}.{base} exists. Engine: {e}")
             };
-            if !sql
-                .query(&target, &find, 1)
-                .await
-                .map_err(unknown)?
-                .rows
-                .is_empty()
-            {
+            if self.schema_exists(&target, &find).await.map_err(unknown)? {
                 continue;
             }
             let create = format!("CREATE SCHEMA IF NOT EXISTS \"{catalog}\".\"{base}\"");
             if let Err(e) = sql.execute(&target, &create).await {
                 // Another publisher may have made it in between.
-                if sql
-                    .query(&target, &find, 1)
-                    .await
-                    .map_err(unknown)?
-                    .rows
-                    .is_empty()
-                {
+                if !self.schema_exists(&target, &find).await.map_err(unknown)? {
                     return Err(format!(
                         "The schema {catalog}.{base} is missing and could not be made: create it, \
-                         or let {} create schemas in catalog {catalog}. No view was switched. \
-                         Engine: {e}",
+                         or let {} create schemas in catalog {catalog}. Engine: {e}",
                         j.run_as
                     ));
                 }
@@ -735,13 +750,22 @@ impl<'a, 'b> Machine<'a, 'b> {
         });
         self.alive().await?;
         if let Err(e) = self.published_schemas(plan).await {
+            let taken_over = self.phase_at_start == "publishing";
             // A worker that stopped part-way through publishing may have moved some already.
-            if self.phase_at_start == "publishing" {
+            if taken_over {
                 self.revert(plan).await?;
             }
+            let (kind, tail) = if taken_over {
+                (
+                    "publish_failed",
+                    "A few views may already show the new release. Deploy again, or roll back.",
+                )
+            } else {
+                ("schema_failed", "No view was switched.")
+            };
             return Ok(Err(Stop {
-                kind: Some("schema_failed"),
-                ..Stop::new("publishing", "publish_failed", e)
+                kind: Some(kind),
+                ..Stop::new("publishing", "publish_failed", with_tail(e, tail))
             }));
         }
         for (i, (key, schema)) in plan.iter().enumerate() {

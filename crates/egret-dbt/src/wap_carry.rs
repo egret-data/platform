@@ -241,7 +241,7 @@ mod tests {
         assert_eq!(got[1].unique_id, "snapshot.p.s");
     }
 
-    /// A real Trino behind its CLI in the container `EGRET_TRINO_CONTAINER`.
+    /// A real Trino behind its CLI in the container `EGRET_TEST_TRINO_CONTAINER`.
     struct Cli(String);
 
     #[async_trait::async_trait]
@@ -289,18 +289,19 @@ mod tests {
         }
     }
 
-    /// Copies each table of `EGRET_TRINO_TABLES` from `iceberg.mart__r1` to `iceberg.mart__r2`.
+    /// Copies each table of `EGRET_TEST_TRINO_TABLES` from `iceberg.mart__r1` to `iceberg.mart__r2`.
     #[tokio::test]
     #[ignore = "needs a Trino with an Iceberg catalog"]
     async fn copies_tables_on_a_real_trino() {
-        let sql = Cli(std::env::var("EGRET_TRINO_CONTAINER").expect("EGRET_TRINO_CONTAINER"));
+        let sql =
+            Cli(std::env::var("EGRET_TEST_TRINO_CONTAINER").expect("EGRET_TEST_TRINO_CONTAINER"));
         let t = crate::wap_adopt::WapTarget {
             workspace: uuid::Uuid::nil(),
             database: uuid::Uuid::nil(),
             catalog: "iceberg".into(),
             run_as: "egret".into(),
         };
-        let tables = std::env::var("EGRET_TRINO_TABLES").expect("EGRET_TRINO_TABLES");
+        let tables = std::env::var("EGRET_TEST_TRINO_TABLES").expect("EGRET_TEST_TRINO_TABLES");
         for table in tables.split(',') {
             let copied = copy_table(
                 &sql,
