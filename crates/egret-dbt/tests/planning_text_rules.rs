@@ -60,6 +60,26 @@ async fn nul_in_a_description_is_refused() {
 }
 
 #[tokio::test]
+async fn issue_titles_need_a_visible_character() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+    let (status, made) = create(&fx, &writer, json!({"title": "Plain"})).await;
+    assert_eq!(status, 201, "{made}");
+    let n = made["number"].as_i64().unwrap() as i32;
+    for bad in ["\u{200B}", "\u{3164}", "\u{200B}\u{3164}"] {
+        let (status, body) = create(&fx, &writer, json!({"title": bad})).await;
+        assert_eq!(status, 400, "{bad:?}: {body}");
+        assert_eq!(body["code"], "invalid_input", "{bad:?}: {body}");
+        let (status, body) = patch(&fx, &writer, n, json!({"title": bad})).await;
+        assert_eq!(status, 400, "patch {bad:?}: {body}");
+        assert_eq!(body["code"], "invalid_input", "patch {bad:?}: {body}");
+    }
+    let (status, body) = create(&fx, &writer, json!({"title": "\u{200B}ok\u{3164}"})).await;
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(body["title"], "\u{200B}ok\u{3164}");
+}
+
+#[tokio::test]
 async fn issue_titles_allow_joined_emoji_and_persian_and_refuse_control_or_bidi() {
     let fx = setup().await;
     let writer = fx.member("dbt_plan_writer").await;

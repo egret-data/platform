@@ -44,6 +44,7 @@ fn is_hidden_format(c: char) -> bool {
             | '\u{2060}'..='\u{206F}'
             | '\u{2800}'
             | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0E}'
             | '\u{FEFF}'
             | '\u{FFA0}'
             | '\u{FFF9}'..='\u{FFFB}'
@@ -92,7 +93,8 @@ pub fn clean_text(s: &str, field: &'static str, max: u32) -> Result<String, Plan
 
 /// A label or milestone name: NFC, whitespace runs collapsed to one space, trimmed, 1 to `max`
 /// characters, no control or hidden characters, at least one visible character, and U+FE0F
-/// only after a visible one. `field` names it in errors.
+/// only after a visible one. U+FE0F right after a letter or digit is dropped: it does not make
+/// a different name. `field` names it in errors.
 fn clean_name(s: &str, field: &'static str, max: u32) -> Result<String, PlanError> {
     if s.chars().any(is_forbidden) {
         return Err(PlanError::Invalid(format!(
@@ -111,6 +113,14 @@ fn clean_name(s: &str, field: &'static str, max: u32) -> Result<String, PlanErro
             if pending_space {
                 out.push(' ');
                 pending_space = false;
+            }
+            if c == '\u{FE0F}'
+                && out
+                    .chars()
+                    .next_back()
+                    .is_some_and(|prev| prev.is_alphanumeric())
+            {
+                continue;
             }
             out.push(c);
         }
@@ -147,8 +157,9 @@ fn clean_name(s: &str, field: &'static str, max: u32) -> Result<String, PlanErro
     Ok(out)
 }
 
-/// An issue title: trimmed, 1 to 200 characters. Only control and bidi control characters are
-/// refused (spec section 14); joined emoji and Persian text pass.
+/// An issue title: trimmed, 1 to 200 characters, at least one visible character. Only control
+/// and bidi control characters are refused (spec section 14); joined emoji and Persian text
+/// pass.
 pub fn clean_title(s: &str) -> Result<String, PlanError> {
     let trimmed = s.trim();
     if trimmed.is_empty() {
@@ -167,6 +178,14 @@ pub fn clean_title(s: &str) -> Result<String, PlanError> {
     {
         return Err(PlanError::Invalid(
             "title must not contain control characters or bidi override characters".into(),
+        ));
+    }
+    if !trimmed
+        .chars()
+        .any(|c| !c.is_whitespace() && !is_hidden_format(c) && c != '\u{FE0F}')
+    {
+        return Err(PlanError::Invalid(
+            "title must contain at least one visible character".into(),
         ));
     }
     Ok(trimmed.to_string())
@@ -327,6 +346,48 @@ mod tests {
                 "{bad:?} must be refused"
             );
         }
+    }
+
+    #[test]
+    fn variation_selectors_in_names_and_blank_titles() {
+        for code in 0xFE00u32..=0xFE0E {
+            let c = char::from_u32(code).expect("scalar value");
+            for name in [c.to_string(), format!("a{c}b")] {
+                assert!(
+                    matches!(clean_label_name(&name), Err(PlanError::Invalid(_))),
+                    "label {code:04X} must be refused: {name:?}"
+                );
+                assert!(
+                    matches!(clean_milestone_title(&name), Err(PlanError::Invalid(_))),
+                    "milestone {code:04X} must be refused: {name:?}"
+                );
+            }
+        }
+        for (input, want) in [
+            ("bug\u{FE0F}", "bug"),
+            ("Bug1\u{FE0F}", "Bug1"),
+            ("7\u{FE0F}", "7"),
+            ("v1\u{FE0F}", "v1"),
+            ("⚠️", "⚠️"),
+        ] {
+            assert_eq!(clean_label_name(input).unwrap(), want, "{input:?}");
+            assert_eq!(clean_milestone_title(input).unwrap(), want, "{input:?}");
+        }
+        for title in [
+            "\u{200B}",
+            "\u{3164}",
+            "\u{200B}\u{200B}",
+            "\u{3164} \u{200B}",
+        ] {
+            assert!(
+                matches!(clean_title(title), Err(PlanError::Invalid(_))),
+                "title {title:?} has no visible character"
+            );
+        }
+        assert_eq!(
+            clean_title("\u{200B}ok\u{3164}").unwrap(),
+            "\u{200B}ok\u{3164}"
+        );
     }
 
     #[test]

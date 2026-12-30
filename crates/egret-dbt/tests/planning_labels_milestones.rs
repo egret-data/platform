@@ -1387,3 +1387,40 @@ async fn names_normalise_unicode_and_refuse_blank_or_misplaced_characters() {
         assert_eq!(b["code"], "invalid_input", "{bad:?}: {b}");
     }
 }
+
+#[tokio::test]
+async fn labels_and_milestones_refuse_fe00_to_fe0e_and_ignore_fe0f_after_a_letter() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+    let (s, bug) = create_label(&fx, &writer, json!({"name": "bug"})).await;
+    assert_eq!(s, StatusCode::CREATED, "{bug}");
+    let (s, ms) = create_milestone(&fx, &writer, json!({"title": "v1"})).await;
+    assert_eq!(s, StatusCode::CREATED, "{ms}");
+    for code in 0xFE00u32..=0xFE0E {
+        let c = char::from_u32(code).expect("scalar value");
+        let label = format!("bug{c}");
+        let (s, b) = create_label(&fx, &writer, json!({"name": label})).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{code:04X}: {b}");
+        assert_eq!(b["code"], "invalid_input", "{code:04X}: {b}");
+        let milestone = format!("v1{c}");
+        let (s, b) = create_milestone(&fx, &writer, json!({"title": milestone})).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{code:04X}: {b}");
+        assert_eq!(b["code"], "invalid_input", "{code:04X}: {b}");
+    }
+    // U+FE0F after a letter or digit is the same name as without it.
+    let (s, dup) = create_label(&fx, &writer, json!({"name": "bug\u{FE0F}"})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{dup}");
+    assert_eq!(dup["code"], "plan_label_exists");
+    let (s, dup) = create_milestone(&fx, &writer, json!({"title": "v1\u{FE0F}"})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{dup}");
+    assert_eq!(dup["code"], "plan_milestone_exists");
+    let (s, one) = create_label(&fx, &writer, json!({"name": "1"})).await;
+    assert_eq!(s, StatusCode::CREATED, "{one}");
+    let (s, dup) = create_label(&fx, &writer, json!({"name": "1\u{FE0F}"})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{dup}");
+    assert_eq!(dup["code"], "plan_label_exists");
+    // Emoji keep their variation selector.
+    let (s, warn) = create_label(&fx, &writer, json!({"name": "⚠️"})).await;
+    assert_eq!(s, StatusCode::CREATED, "{warn}");
+    assert_eq!(warn["name"], "⚠️");
+}
