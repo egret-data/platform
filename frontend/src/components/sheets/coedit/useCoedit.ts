@@ -792,11 +792,6 @@ export class CoeditRegistry {
         const targetTab = tab ?? o?.tab ?? entry.tab;
         const path = `/v1/ws/${encodeURIComponent(wsOf())}/sheets/${encodeURIComponent(workbookOf())}/tabs/${encodeURIComponent(targetTab)}/cells`;
         const res = await apiFetch(path, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
-        if (res.ok) {
-          const user = o?.user ?? fallbackUser;
-          const wb = o?.workbookId ?? this.workbookId;
-          if (user != null && user !== "" && wb != null && wb !== "") dropOffUnsent(user, wb);
-        }
         return (await res.json()) as ApplyOpsResponse;
       },
       read: async () => {
