@@ -558,12 +558,12 @@ test.describe("Issue page on the canned planning API", () => {
 
     await page.goto(`/pipelines/${WS}/issues/EG-x`);
     await expect(page.getByRole("heading", { name: "Issue not found" })).toBeVisible();
-    await expect(page.getByRole("link", { name: /Issues/i })).toHaveAttribute("href", `/pipelines/${WS}/issues`);
+    await expect(page.getByRole("link", { name: "Back to issues" })).toHaveAttribute("href", `/pipelines/${WS}/issues`);
 
     server.mock.issue = () => ({ status: 404, body: { error: "No such issue", code: "not_found" } });
     await page.goto(`/pipelines/${WS}/issues/EG-99`);
     await expect(page.getByRole("heading", { name: "Issue not found" })).toBeVisible();
-    await expect(page.getByRole("link", { name: /Issues/i })).toHaveAttribute("href", `/pipelines/${WS}/issues`);
+    await expect(page.getByRole("link", { name: "Back to issues" })).toHaveAttribute("href", `/pipelines/${WS}/issues`);
   });
 
   test("sub-issues: search leaves out self, parent and descendants; remove, refusal and create", async ({ page }) => {
