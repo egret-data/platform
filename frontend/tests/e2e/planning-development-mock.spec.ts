@@ -242,7 +242,24 @@ test.describe("Issue Development and pull request linked issues", () => {
     const dev = page.locator('[data-name="Development"]');
     await dev.getByRole("button", { name: "Edit development" }).click();
     await page.getByLabel("Search pull requests").fill("no-such-pull-request");
-    await expect(page.getByText("Nothing to choose").first()).toBeVisible();
+    await expect(page.getByText("Nothing to choose")).toHaveCount(1);
+  });
+
+  test("issue: a failed pull request list shows its error instead of Nothing to choose", async ({ page }) => {
+    const server = issueMock();
+    const original = server.answer;
+    server.answer = (req) => {
+      if (req.method === "GET" && /^\/ws\/acme\/dbt\/projects\/[^/]+\/change-requests$/.test(req.path)) {
+        return { status: 503, body: { error: "The pull requests are unavailable.", code: "unavailable" } };
+      }
+      return original?.(req);
+    };
+    const clean = await openIssue(page, { mock: server });
+    const dev = page.locator('[data-name="Development"]');
+    await dev.getByRole("button", { name: "Edit development" }).click();
+    await expect(page.getByRole("alert")).toHaveText("The pull requests are unavailable.");
+    await expect(page.getByText("Nothing to choose")).toHaveCount(0);
+    expect(clean.pageErrors).toEqual([]);
   });
 
   test("issue: without a GitHub connection says why and offers no link", async ({ page }) => {

@@ -29,5 +29,15 @@ export default (env: ConfigEnv): UserConfig => {
         "/oauth": { target: api, changeOrigin: true },
       },
     },
+    // `vite preview --config tests/e2e/vite.e2e.config.mts` serves the production build with the same proxy.
+    preview: {
+      port,
+      strictPort: true,
+      proxy: {
+        "/api": { target: api, changeOrigin: true, ws: true },
+        "/catalog": { target: api, changeOrigin: true },
+        "/oauth": { target: api, changeOrigin: true },
+      },
+    },
   };
 };

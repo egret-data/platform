@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
+import { useQueries } from "@tanstack/react-query";
 import { Check, Settings } from "lucide-react";
 import type {
   DbtChangeRequestDto,
@@ -8,12 +9,13 @@ import type {
   DbtPlanningPullState,
   DbtProjectDto,
 } from "@/api/generated/model";
-import { useDbtListChangeRequests, useDbtListProjects } from "@/api/generated/dbt/dbt";
+import { getDbtListChangeRequestsQueryOptions, useDbtListProjects } from "@/api/generated/dbt/dbt";
 import { usePlanningLinkPullRequest, usePlanningUnlinkPullRequest } from "@/api/planning";
 import { IconButton } from "@/components/ui/icon-button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { errorText } from "@/lib/errorText";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { cn } from "@/lib/utils";
 import { PullRequestIcon } from "./IssueBadges";
@@ -57,48 +59,6 @@ function Option({
   );
 }
 
-function ProjectCandidates({
-  ws,
-  project,
-  search,
-  linked,
-  busy,
-  onLink,
-}: {
-  ws: string;
-  project: DbtProjectDto;
-  search: string;
-  linked: Set<string>;
-  busy: boolean;
-  onLink: (project: DbtProjectDto, cr: DbtChangeRequestDto) => void;
-}) {
-  const q = useDbtListChangeRequests(ws, project.id, { limit: 100 }, { query: { retry: false } });
-  const page = q.data?.status === 200 ? q.data.data : undefined;
-  const term = search.trim().toLowerCase();
-  const items = (page?.items ?? [])
-    .filter((cr) => !linked.has(`${project.id}:${cr.number}`))
-    .filter((cr) => !term || `${cr.number} ${cr.title}`.toLowerCase().includes(term));
-  return (
-    <>
-      {items.length === 0 ? (
-        q.isLoading ? null : <p className="px-2 py-3 text-sm text-muted-foreground">Nothing to choose</p>
-      ) : (
-        items.map((cr) => (
-          <Option key={`${project.id}-${cr.number}`} checked={false} disabled={busy} onClick={() => onLink(project, cr)}>
-            <span className="flex min-w-0 items-center gap-1.5">
-              <PullRequestIcon state={pullStateOf(cr)} />
-              <span className="truncate">
-                #{cr.number} {cr.title}
-              </span>
-            </span>
-          </Option>
-        ))
-      )}
-    </>
-  );
-}
-
-/** Development on the issue: linked pull requests and the menu that links or unlinks one (spec 7.1, 10.6). */
 export function DevelopmentBlock({ ws, issue }: { ws: string; issue: DbtPlanningIssueDetail }) {
   const can = useWorkspacePermission();
   const canCr = can("dbt:cr:read");
@@ -141,6 +101,30 @@ export function DevelopmentBlock({ ws, issue }: { ws: string; issue: DbtPlanning
     );
 
   const linkedKeys = new Set((pullRequests ?? []).map((pr) => `${pr.project.id}:${pr.number}`));
+  const candidateQueries = useQueries({
+    queries:
+      canCr && canLink && open
+        ? projects.map((project) =>
+            getDbtListChangeRequestsQueryOptions(ws, project.id, { limit: 100 }, { query: { retry: false } }),
+          )
+        : [],
+  });
+  const term = search.trim().toLowerCase();
+  const candidates = projects.flatMap((project, index) => {
+    const q = candidateQueries[index];
+    const page = q?.data?.status === 200 ? q.data.data : undefined;
+    return (page?.items ?? [])
+      .filter((cr) => !linkedKeys.has(`${project.id}:${cr.number}`))
+      .filter((cr) => !term || `${cr.number} ${cr.title}`.toLowerCase().includes(term))
+      .map((cr) => ({ project, cr }));
+  });
+  const loadingCandidates = projectsQ.isLoading || candidateQueries.some((q) => q.isLoading);
+  const failures = [
+    ...(projectsQ.isError ? [errorText(projectsQ.error, "Could not load dbt projects to link a pull request.")] : []),
+    ...candidateQueries.flatMap((q) =>
+      q.isError ? [errorText(q.error, "Could not load pull requests to link.")] : [],
+    ),
+  ].filter((message, index, all) => all.indexOf(message) === index);
 
   return (
     <section data-name="Development" className="border-b border-border py-3 last:border-0">
@@ -194,21 +178,24 @@ export function DevelopmentBlock({ ws, issue }: { ws: string; issue: DbtPlanning
                 <p className="border-b border-border px-2 py-1.5 text-xs font-semibold text-muted-foreground">
                   Link a pull request
                 </p>
-                {projects.length === 0 ? (
+                {failures.map((message) => (
+                  <p key={message} role="alert" className="px-2 py-3 text-sm text-destructive">
+                    {message}
+                  </p>
+                ))}
+                {candidates.map(({ project, cr }) => (
+                  <Option key={`${project.id}-${cr.number}`} checked={false} disabled={busy} onClick={() => add(project, cr)}>
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <PullRequestIcon state={pullStateOf(cr)} />
+                      <span className="truncate">
+                        #{cr.number} {cr.title}
+                      </span>
+                    </span>
+                  </Option>
+                ))}
+                {!loadingCandidates && failures.length === 0 && candidates.length === 0 ? (
                   <p className="px-2 py-3 text-sm text-muted-foreground">Nothing to choose</p>
-                ) : (
-                  projects.map((project) => (
-                    <ProjectCandidates
-                      key={project.id}
-                      ws={ws}
-                      project={project}
-                      search={search}
-                      linked={linkedKeys}
-                      busy={busy}
-                      onLink={add}
-                    />
-                  ))
-                )}
+                ) : null}
               </div>
             </PopoverContent>
           </Popover>

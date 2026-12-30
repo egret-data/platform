@@ -179,14 +179,19 @@ function eventSentence(entry: DbtPlanningTimelineEntry, ws: string): ReactNode {
     case "closed": {
       const reason = reasonWord(data?.reason ?? null);
       if (entry.pull_request) {
-        return (
+        return entry.actor ? (
           <>
             closed this as {reason} in{prLink(entry, true)}
+          </>
+        ) : (
+          <>
+            Closed as {reason || "completed"} in{prLink(entry, true)}
           </>
         );
       }
       if (data?.by_pull_request) {
-        return entry.actor ? <>closed this as completed by a pull request</> : <>Closed as completed by a pull request</>;
+        const wording = reason || "completed";
+        return entry.actor ? <>closed this as {wording} by a pull request</> : <>Closed as {wording} by a pull request</>;
       }
       return <>{reason ? `closed this as ${reason}` : "closed this"}</>;
     }
@@ -442,6 +447,12 @@ function TimelineEvent({ entry, ws }: { entry: DbtPlanningTimelineEntry; ws: str
   const Icon = EVENT_ICONS[event] ?? Circle;
   const actor = personName(entry.actor);
   const special = event === "closed" && (entry.data?.reason ?? null) === "completed";
+  // A text link, a webhook delivery and a merge on the host carry no person: no name in front.
+  const nameless =
+    entry.actor === null &&
+    (event === "pull_request_linked" ||
+      event === "pull_request_unlinked" ||
+      (event === "closed" && (entry.data?.by_pull_request === true || entry.pull_request != null)));
   return (
     <li
       data-name={`event ${event}`}
@@ -459,7 +470,7 @@ function TimelineEvent({ entry, ws }: { entry: DbtPlanningTimelineEntry; ws: str
       </span>
       <div className="min-w-0 flex-1 break-words">
         <span className="inline-flex flex-wrap items-center gap-1.5">
-          {entry.actor === null && event === "closed" && entry.pull_request === null && entry.data?.by_pull_request === true ? null : (
+          {nameless ? null : (
             <>
               <strong className="font-semibold text-foreground">{actor}</strong>{" "}
             </>

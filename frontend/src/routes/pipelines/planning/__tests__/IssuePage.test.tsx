@@ -1015,6 +1015,43 @@ describe("Issue timeline", () => {
     expect(text.match(/Closed as completed by a pull request/g)).toHaveLength(1);
   });
 
+  it("a text link, a webhook merge and a hidden pull request merge carry no name in front", async () => {
+    const base = timelineEntry({ id: "x", kind: "event", body_md: null });
+    const closed = (by: boolean) => ({
+      from: null,
+      to: null,
+      label: null,
+      person: null,
+      milestone_from: null,
+      milestone_to: null,
+      issue: null,
+      reason: "completed" as const,
+      branch: null,
+      by_pull_request: by,
+    });
+    replyTimeline([
+      { ...base, id: "link", event: "pull_request_linked", actor: null, pull_request: PR_50, data: closed(false) },
+      { ...base, id: "unlink", event: "pull_request_unlinked", actor: null, pull_request: PR_50, data: closed(false) },
+      { ...base, id: "webhook", event: "closed", actor: null, pull_request: PR_50, data: closed(true) },
+      { ...base, id: "hidden", event: "closed", actor: null, pull_request: null, data: closed(true) },
+      { ...base, id: "deleted", event: "closed", actor: null, pull_request: null, data: closed(false) },
+    ]);
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    const section = activity();
+    await waitFor(() => expect(section.querySelectorAll('[data-name^="event "]')).toHaveLength(5));
+    const text = section.textContent ?? "";
+    expect(text).toContain("linked a pull request that will close this issue #50");
+    expect(text).toContain("removed a link to a pull request #50");
+    expect(text).not.toContain("Deleted user linked");
+    expect(text).not.toContain("Deleted user removed");
+    expect(text).toContain("Closed as completed in #50");
+    expect(text).not.toContain("Deleted user closed this as completed in");
+    expect(text).toContain("Closed as completed by a pull request");
+    expect(text).toContain("Deleted user closed this as completed");
+    expect(text.match(/Deleted user/g)).toHaveLength(1);
+  });
+
   it("does not join two events of the same person and minute", async () => {
     const base = timelineEntry({ id: "x", kind: "event", body_md: null });
     const at = "2026-12-29T01:00:00Z";
@@ -1560,6 +1597,53 @@ describe("Delete issue and Development", () => {
     const search = await screen.findByLabelText("Search pull requests");
     await user.type(search, "no-such-pull-request");
     expect((await screen.findAllByText("Nothing to choose")).length).toBeGreaterThan(0);
+  });
+
+  it("shows Nothing to choose once when no project matches the search", async () => {
+    const user = userEvent.setup();
+    resetServer({ pull_requests: [], pull_requests_count: 0 });
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.click(within(development()).getByRole("button", { name: "Edit development" }));
+    const search = await screen.findByLabelText("Search pull requests");
+    await user.type(search, "no-such-pull-request");
+    await waitFor(() => expect(screen.getAllByText("Nothing to choose")).toHaveLength(1));
+  });
+
+  it("a failed pull request list shows its error instead of Nothing to choose", async () => {
+    const user = userEvent.setup();
+    resetServer({ pull_requests: [], pull_requests_count: 0 });
+    h.reply = (method, path, body) => {
+      const p = new URL(path, "http://x").pathname;
+      if (method === "GET" && (p === "/ws/acme/dbt/projects/p1/change-requests" || p === "/ws/acme/dbt/projects/p2/change-requests")) {
+        return new ApiError(400, "Pull requests could not be listed.", "bad_request");
+      }
+      return defaults(method, path, body);
+    };
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.click(within(development()).getByRole("button", { name: "Edit development" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Pull requests could not be listed.");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.queryByText("Nothing to choose")).not.toBeInTheDocument();
+  });
+
+  it("still lists the projects that loaded when another failed", async () => {
+    const user = userEvent.setup();
+    resetServer({ pull_requests: [], pull_requests_count: 0 });
+    h.reply = (method, path, body) => {
+      const p = new URL(path, "http://x").pathname;
+      if (method === "GET" && p === "/ws/acme/dbt/projects/p1/change-requests") {
+        return new ApiError(400, "Pull requests could not be listed.", "bad_request");
+      }
+      return defaults(method, path, body);
+    };
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.click(within(development()).getByRole("button", { name: "Edit development" }));
+    expect(await screen.findByRole("menuitemcheckbox", { name: /#60/ })).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("Pull requests could not be listed.");
+    expect(screen.queryByText("Nothing to choose")).not.toBeInTheDocument();
   });
 
   it("no Create a branch and no stage while the API says they are later", async () => {
