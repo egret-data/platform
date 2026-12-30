@@ -29,6 +29,7 @@ import {
   TypeBadge,
 } from "./IssueBadges";
 import { FilterMenus } from "./FilterMenus";
+import { LabelsDialog } from "./LabelsDialog";
 import { NewIssueDialog } from "./NewIssueDialog";
 import { SearchBox } from "./SearchBox";
 import { hasTerm, toggleTerm } from "./searchTerms";
@@ -54,6 +55,7 @@ export default function IssuesPage() {
   const milestonesQ = usePlanningMilestones(ws, "all", canRead);
   const peopleQ = usePlanningPeople(ws, "", canRead);
   const [newOpen, setNewOpen] = useState(false);
+  const [labelsOpen, setLabelsOpen] = useState(false);
   // Keep the last list on screen when a newer search is refused (spec 10.8).
   const [lastPages, setLastPages] = useState<{ ws: string; pages: DbtPlanningIssuePage[] } | null>(null);
   const currentPages = list.data?.pages;
@@ -188,6 +190,7 @@ export default function IssuesPage() {
               labels={labelsQ.data?.items ?? []}
               milestones={milestonesQ.data?.items ?? []}
               people={peopleQ.data?.people ?? []}
+              onEditLabels={canWrite ? () => setLabelsOpen(true) : undefined}
             />
           </div>
         </div>
@@ -225,6 +228,7 @@ export default function IssuesPage() {
       </div>
 
       {newOpen ? <NewIssueDialog ws={ws} onOpenChange={(open) => !open && setNewOpen(false)} /> : null}
+      {labelsOpen ? <LabelsDialog ws={ws} onOpenChange={(open) => !open && setLabelsOpen(false)} /> : null}
     </ListPageShell>
   );
 }

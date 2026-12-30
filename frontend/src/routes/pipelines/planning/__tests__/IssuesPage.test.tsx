@@ -700,4 +700,15 @@ describe("Issues list states", () => {
     expect(new URL(second.path, "http://x").searchParams.get("cursor")).toBe("c2");
     expect(screen.queryByRole("button", { name: "Show more" })).not.toBeInTheDocument();
   });
+
+  it("Labels menu offers Edit labels, which opens the labels dialog", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByRole("link", { name: "Nightly import from the bank fails on Mondays" });
+    await user.click(screen.getByRole("button", { name: "Labels" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Edit labels" }));
+    const dialog = await screen.findByRole("dialog", { name: "Labels" });
+    expect(within(dialog).getByText("airflow")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Rename airflow" })).toBeInTheDocument();
+  });
 });

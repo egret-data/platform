@@ -5,16 +5,22 @@ import {
   useDbtCreateComment,
   useDbtCreateIssue,
   useDbtCreateLabel,
+  useDbtCreateMilestone,
   useDbtDeleteComment,
   useDbtDeleteIssue,
+  useDbtDeleteLabel,
+  useDbtDeleteMilestone,
   useDbtGetBoard,
   useDbtGetIssue,
   useDbtListIssues,
   useDbtListLabels,
   useDbtListMilestones,
   useDbtListPeople,
+  useDbtUpdateBoard,
   useDbtUpdateComment,
   useDbtUpdateIssue,
+  useDbtUpdateLabel,
+  useDbtUpdateMilestone,
 } from "@/api/generated/dbt/dbt";
 import type {
   DbtPlanningBoard,
@@ -36,6 +42,7 @@ export const planningKeys = {
   issues: (ws: string, q: string) => ["planning", ws, "issues", q] as const,
   issue: (ws: string, n: number) => ["planning", ws, "issue", n] as const,
   timeline: (ws: string, n: number) => ["planning", ws, "timeline", n] as const,
+  boardRoot: (ws: string) => ["planning", ws, "board"] as const,
   board: (ws: string, q: string) => ["planning", ws, "board", q] as const,
   labels: (ws: string) => ["planning", ws, "labels"] as const,
   milestones: (ws: string, state: DbtPlanningMilestoneState) => ["planning", ws, "milestones", state] as const,
@@ -145,13 +152,96 @@ export function usePlanningIssue(ws: string, n: number, enabled = true) {
 }
 
 /** The workspace board: its name and four columns; the issue page reads the name. */
-export function usePlanningBoard(ws: string, enabled = true) {
-  return useDbtGetBoard(ws, undefined, {
+export function usePlanningBoard(
+  ws: string,
+  q = "",
+  enabled = true,
+  live?: { dragging: () => boolean },
+) {
+  return useDbtGetBoard(ws, q ? { q } : undefined, {
     query: {
       ...keep,
       enabled,
-      queryKey: planningKeys.board(ws, "") as never,
+      queryKey: planningKeys.board(ws, q) as never,
       select: unwrap<DbtPlanningBoard>,
+      placeholderData: (previousData, previousQuery) =>
+        previousQuery && (previousQuery.queryKey as readonly unknown[])[1] === ws
+          ? keepPreviousData(previousData)
+          : undefined,
+      ...(live
+        ? {
+            refetchOnWindowFocus: () => !live.dragging(),
+            refetchInterval: () =>
+              live.dragging() || document.visibilityState !== "visible" ? false : 30_000,
+          }
+        : {}),
+    },
+  });
+}
+
+/** Rename the board; `null` resets it to the workspace's name. */
+export function useRenamePlanningBoard(ws: string) {
+  const qc = useQueryClient();
+  return useDbtUpdateBoard({
+    mutation: {
+      onSuccess: () => {
+        void qc.invalidateQueries({ queryKey: planningKeys.all(ws) });
+      },
+    },
+  });
+}
+
+export function usePlanningUpdateLabel(ws: string) {
+  const qc = useQueryClient();
+  return useDbtUpdateLabel({
+    mutation: {
+      onSuccess: () => {
+        void qc.invalidateQueries({ queryKey: planningKeys.all(ws) });
+      },
+    },
+  });
+}
+
+export function usePlanningDeleteLabel(ws: string) {
+  const qc = useQueryClient();
+  return useDbtDeleteLabel({
+    mutation: {
+      onSuccess: () => {
+        void qc.invalidateQueries({ queryKey: planningKeys.all(ws) });
+      },
+    },
+  });
+}
+
+export function usePlanningCreateMilestone(ws: string) {
+  const qc = useQueryClient();
+  return useDbtCreateMilestone({
+    mutation: {
+      onSuccess: () => {
+        void qc.invalidateQueries({ queryKey: planningKeys.all(ws) });
+      },
+    },
+  });
+}
+
+export function usePlanningUpdateMilestone(ws: string) {
+  const qc = useQueryClient();
+  return useDbtUpdateMilestone({
+    mutation: {
+      onSuccess: () => {
+        void qc.invalidateQueries({ queryKey: planningKeys.all(ws) });
+      },
+    },
+  });
+}
+
+export function usePlanningDeleteMilestone(ws: string) {
+  const qc = useQueryClient();
+  return useDbtDeleteMilestone({
+    mutation: {
+      onSuccess: () => {
+        void qc.invalidateQueries({ queryKey: planningKeys.all(ws) });
+      },
     },
   });
 }

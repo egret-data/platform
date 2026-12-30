@@ -28,6 +28,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { LabelChip, PersonAvatar, StateIcon, SubIssueProgress, TypeBadge } from "./IssueBadges";
+import { LabelsDialog } from "./LabelsDialog";
+import { MilestoneDialog } from "./MilestoneDialog";
 import { toggleTerm } from "./searchTerms";
 import {
   STATUS_LABEL,
@@ -180,6 +182,8 @@ export function IssueSide({
   const createLabel = useCreatePlanningLabel(ws);
 
   const [error, setError] = useState<{ field: string; text: string } | null>(null);
+  const [labelsDialog, setLabelsDialog] = useState(false);
+  const [milestoneDialog, setMilestoneDialog] = useState(false);
   const [labelQuery, setLabelQuery] = useState("");
   const [assigneeQuery, setAssigneeQuery] = useState("");
   const foundPeople = usePlanningPeople(ws, assigneeQuery.trim(), canEdit && assigneeQuery.trim().length > 0);
@@ -387,22 +391,36 @@ export function IssueSide({
           canEdit ? (
             <GearPicker
               label="Edit labels"
-              header={() => (
-                <div className="grid gap-1">
-                  <Label htmlFor="issue-label-search" className="sr-only">
-                    Find or create a label
-                  </Label>
-                  <Input
-                    id="issue-label-search"
-                    placeholder="Find or create a label"
-                    value={labelQuery}
-                    onChange={(event) => setLabelQuery(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
-                      event.preventDefault();
-                      if (typedLabel && !labelExists) void createAndApplyLabel(() => {});
+              header={(close) => (
+                <div className="grid gap-2">
+                  <div className="grid gap-1">
+                    <Label htmlFor="issue-label-search" className="sr-only">
+                      Find or create a label
+                    </Label>
+                    <Input
+                      id="issue-label-search"
+                      placeholder="Find or create a label"
+                      value={labelQuery}
+                      onChange={(event) => setLabelQuery(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+                        event.preventDefault();
+                        if (typedLabel && !labelExists) void createAndApplyLabel(() => {});
+                      }}
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="justify-start px-2"
+                    onClick={() => {
+                      close();
+                      setLabelsDialog(true);
                     }}
-                  />
+                  >
+                    Edit labels
+                  </Button>
                 </div>
               )}
             >
@@ -576,7 +594,23 @@ export function IssueSide({
         error={error?.field === "milestone" ? error.text : null}
         menu={
           canEdit ? (
-            <GearPicker label="Edit milestone">
+            <GearPicker
+              label="Edit milestone"
+              header={(close) => (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="w-full justify-start px-2"
+                  onClick={() => {
+                    close();
+                    setMilestoneDialog(true);
+                  }}
+                >
+                  New milestone
+                </Button>
+              )}
+            >
               {(close) => (
                 <>
                   <p className="border-b border-border px-2 py-2 text-xs font-semibold text-muted-foreground">
@@ -687,6 +721,10 @@ export function IssueSide({
           <span className="text-muted-foreground">None yet</span>
         )}
       </SideSection>
+      {labelsDialog ? <LabelsDialog ws={ws} onOpenChange={(open) => !open && setLabelsDialog(false)} /> : null}
+      {milestoneDialog ? (
+        <MilestoneDialog ws={ws} onOpenChange={(open) => !open && setMilestoneDialog(false)} />
+      ) : null}
     </div>
   );
 }

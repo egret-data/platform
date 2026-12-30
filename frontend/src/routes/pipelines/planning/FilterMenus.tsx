@@ -8,7 +8,9 @@ import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -24,6 +26,7 @@ export function FilterMenus({
   labels,
   milestones,
   people,
+  onEditLabels,
 }: {
   ws: string;
   q: string;
@@ -31,6 +34,7 @@ export function FilterMenus({
   labels: readonly DbtPlanningLabel[];
   milestones: readonly DbtPlanningMilestoneRef[];
   people: readonly DbtPlanningPerson[];
+  onEditLabels?: () => void;
 }) {
   const types = Object.values(ISSUE_TYPES) as DbtPlanningIssueType[];
   const pick = (key: string, value: string, many = false) => onChange(toggleTerm(q, key, value, many));
@@ -48,21 +52,36 @@ export function FilterMenus({
         onChange={onChange}
       />
 
-      <FilterMenu name="Labels" title="Filter by label" align="start" empty={labels.length === 0}>
-        {(close) =>
-          labels.map((label) => (
-            <DropdownMenuCheckboxItem
-              key={label.id}
-              checked={hasTerm(q, "label", label.name)}
-              onCheckedChange={() => {
-                pick("label", label.name, true);
-                close();
-              }}
-            >
-              <LabelChip label={label} />
-            </DropdownMenuCheckboxItem>
-          ))
-        }
+      <FilterMenu name="Labels" title="Filter by label" align="start" empty={labels.length === 0 && !onEditLabels}>
+        {(close) => (
+          <>
+            {labels.map((label) => (
+              <DropdownMenuCheckboxItem
+                key={label.id}
+                checked={hasTerm(q, "label", label.name)}
+                onCheckedChange={() => {
+                  pick("label", label.name, true);
+                  close();
+                }}
+              >
+                <LabelChip label={label} />
+              </DropdownMenuCheckboxItem>
+            ))}
+            {onEditLabels ? (
+              <>
+                {labels.length > 0 ? <DropdownMenuSeparator /> : null}
+                <DropdownMenuItem
+                  onSelect={() => {
+                    close();
+                    onEditLabels();
+                  }}
+                >
+                  Edit labels
+                </DropdownMenuItem>
+              </>
+            ) : null}
+          </>
+        )}
       </FilterMenu>
 
       <FilterMenu name="Milestones" title="Filter by milestone" align="end" empty={milestones.length === 0}>

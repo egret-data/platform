@@ -13,6 +13,33 @@ export const STATUS_LABEL: Record<DbtPlanningStatus, string> = {
   done: "Done",
 };
 
+/** The public status names of the search grammar (spec 9.3). */
+export const STATUS_SEARCH: Record<DbtPlanningStatus, string> = {
+  todo: "todo",
+  in_progress: "in-progress",
+  in_review: "in-review",
+  done: "done",
+};
+
+/** A label name or milestone title with a comma or a double quote breaks the search grammar. */
+export function invalidNameReason(kind: "label" | "milestone", value: string): string | null {
+  if (!/[,"]/.test(value)) return null;
+  return kind === "label"
+    ? "A label name cannot contain a comma or a double quote."
+    : "A milestone title cannot contain a comma or a double quote.";
+}
+
+/** The sentence under a search box for a refused `q` (spec 9.3), or null for any other error. */
+export function planSearchError(error: unknown): string | null {
+  if (errorCodeOf(error) !== "plan_search_invalid") return null;
+  const body = (error as { body?: unknown }).body;
+  const details = body && typeof body === "object" ? (body as { details?: unknown }).details : undefined;
+  const term = details && typeof details === "object" ? (details as { term?: unknown }).term : undefined;
+  return typeof term === "string" && term
+    ? `"${term}" is not a valid search filter. Pick a value from a filter menu.`
+    : "That is not a valid search filter. Pick a value from a filter menu.";
+}
+
 export const TYPE_LABEL: Record<DbtPlanningIssueType, string> = {
   bug: "Bug",
   feature: "Feature",
