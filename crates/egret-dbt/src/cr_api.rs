@@ -219,7 +219,12 @@ async fn timeline_page(
     cursor: Option<&str>,
     plan_read: bool,
 ) -> DbtResult<DbtCrEventPage> {
-    let mut rows = st.changes.events(ws, cr, limit + 1, cursor).await?;
+    // Without `dbt:plan:read` the issue link events are left out in the query, so pages stay
+    // full (spec section 8, "Links do not widen access").
+    let mut rows = st
+        .changes
+        .events(ws, cr, limit + 1, cursor, !plan_read)
+        .await?;
     let next = (rows.len() as i64 > limit).then(|| {
         rows.truncate(limit as usize);
         let l = rows.last().expect("limit >= 1");
@@ -232,30 +237,26 @@ async fn timeline_page(
             .filter_map(|e| e.data.get("issue").and_then(Value::as_i64))
             .filter_map(|n| i32::try_from(n).ok())
             .collect();
-        if !numbers.is_empty() {
-            let refs =
-                crate::planning::read::load_issue_refs(&st.planning.db, ws, &numbers).await?;
-            for e in &mut rows {
-                if is_issue_event(&e.kind) {
-                    if let Some(n) = e
-                        .data
-                        .get("issue")
-                        .and_then(Value::as_i64)
-                        .and_then(|n| i32::try_from(n).ok())
-                    {
-                        if let Some(r) = refs.get(&n) {
-                            e.data = serde_json::json!({ "issue": r });
-                        }
-                    }
-                }
-            }
-        }
-    } else {
+        let refs = crate::planning::read::load_issue_refs(&st.planning.db, ws, &numbers).await?;
         for e in &mut rows {
             if is_issue_event(&e.kind) {
-                if let Some(obj) = e.data.as_object_mut() {
-                    obj.remove("issue");
-                }
+                let number = e
+                    .data
+                    .get("issue")
+                    .and_then(Value::as_i64)
+                    .and_then(|n| i32::try_from(n).ok());
+                e.data = match number.and_then(|n| refs.get(&n)) {
+                    Some(r) => serde_json::json!({
+                        "issue": {
+                            "number": r.number,
+                            "key": r.key,
+                            "title": r.title,
+                            "state": r.state,
+                            "close_reason": r.close_reason,
+                        }
+                    }),
+                    None => serde_json::json!({ "issue": null }),
+                };
             }
         }
     }

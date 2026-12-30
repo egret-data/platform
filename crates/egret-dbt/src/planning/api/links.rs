@@ -1,21 +1,22 @@
 //! Link routes of the planning API (spec 9.1 operations 21 to 23).
-//! T1b stubs: permissions are checked before the path is read, then 501 until T3b lands the
-//! handlers.
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 use egret_core::http::ErrorBody;
-use egret_core::WorkspacePath;
+use egret_core::{WorkspaceContext, WorkspacePath};
 use egret_dbt_api::*;
 use egret_workspace::context::WsContext;
+use uuid::Uuid;
 
-use crate::error::DbtResult;
-use crate::planning::{need_cr_read, need_link};
+use crate::error::{DbtApiError, DbtResult};
+use crate::planning::errors::StoreError;
+use crate::planning::read::{self, Reader};
+use crate::planning::{links, need_cr_read, need_link};
 use crate::routes::DbtState;
 
-use super::{not_yet, number, uuid};
+use super::{number, uuid};
 
 pub(crate) fn router() -> Router<DbtState> {
     Router::new()
@@ -27,6 +28,40 @@ pub(crate) fn router() -> Router<DbtState> {
             "/ws/{workspace}/dbt/projects/{id}/change-requests/{cr}/issues",
             get(issues_of_pull_request),
         )
+}
+
+fn internal(e: sqlx::Error) -> DbtApiError {
+    StoreError::Db(e).into()
+}
+
+fn audit(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    action: &str,
+    issue: Uuid,
+    detail: serde_json::Value,
+) {
+    st.audit.emit(egret_audit::mutation_for(
+        &ctx.principal,
+        Some(ctx.workspace_id.0),
+        action,
+        "dbt_plan_issue",
+        Some(issue.to_string()),
+        detail,
+    ));
+}
+
+async fn issue_id(st: &DbtState, ws: Uuid, n: i32) -> DbtResult<Uuid> {
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM dbt.plan_issues \
+         WHERE workspace_id = $1 AND number = $2 AND deleted_at IS NULL",
+    )
+    .bind(ws)
+    .bind(n)
+    .fetch_optional(&st.planning.db.pool)
+    .await
+    .map_err(internal)?;
+    id.ok_or_else(|| StoreError::NotFound.into())
 }
 
 #[utoipa::path(
@@ -57,10 +92,29 @@ pub(crate) async fn link_pull_request(
     Path((_ws, n, project, cr)): Path<(String, String, String, String)>,
 ) -> DbtResult<Json<DbtPlanningIssueDetail>> {
     need_link(&st, &ctx).await?;
-    let _n = number(&n, "issue number")?;
-    let _project = uuid(&project, "project id")?;
-    let _cr = number(&cr, "pull request number")?;
-    not_yet()
+    let n = number(&n, "issue number")?;
+    let project = uuid(&project, "project id")?;
+    let cr = number(&cr, "pull request number")?;
+    let ws = ctx.workspace_id.0;
+    let by = ctx.principal.user_id.0;
+    let id = issue_id(&st, ws, n).await?;
+    let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
+    links::link(&mut tx, ws, project, cr, n, by).await?;
+    tx.commit().await.map_err(internal)?;
+    audit(
+        &st,
+        &ctx,
+        "dbt_plan_issue:link",
+        id,
+        serde_json::json!({
+            "issue_number": n,
+            "project_id": project,
+            "change_request": cr,
+        }),
+    );
+    let reader = Reader::for_ctx(&st, &ctx).await?;
+    let detail = read::load_detail_by_id(&st.planning.db, ws, id, &reader).await?;
+    Ok(Json(detail))
 }
 
 #[utoipa::path(
@@ -91,10 +145,27 @@ pub(crate) async fn unlink_pull_request(
     Path((_ws, n, project, cr)): Path<(String, String, String, String)>,
 ) -> DbtResult<StatusCode> {
     need_link(&st, &ctx).await?;
-    let _n = number(&n, "issue number")?;
-    let _project = uuid(&project, "project id")?;
-    let _cr = number(&cr, "pull request number")?;
-    not_yet()
+    let n = number(&n, "issue number")?;
+    let project = uuid(&project, "project id")?;
+    let cr = number(&cr, "pull request number")?;
+    let ws = ctx.workspace_id.0;
+    let by = ctx.principal.user_id.0;
+    let id = issue_id(&st, ws, n).await?;
+    let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
+    links::unlink(&mut tx, ws, project, cr, n, by).await?;
+    tx.commit().await.map_err(internal)?;
+    audit(
+        &st,
+        &ctx,
+        "dbt_plan_issue:unlink",
+        id,
+        serde_json::json!({
+            "issue_number": n,
+            "project_id": project,
+            "change_request": cr,
+        }),
+    );
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(
@@ -123,7 +194,52 @@ pub(crate) async fn issues_of_pull_request(
     Path((_ws, id, cr)): Path<(String, String, String)>,
 ) -> DbtResult<Json<DbtPlanningIssueLinkList>> {
     need_cr_read(&st, &ctx).await?;
-    let _project = uuid(&id, "project id")?;
-    let _cr = number(&cr, "pull request number")?;
-    not_yet()
+    let project = uuid(&id, "project id")?;
+    let cr = number(&cr, "pull request number")?;
+    let ws = ctx.workspace_id.0;
+    let exists: Option<Uuid> = sqlx::query_scalar(
+        "SELECT cr.id FROM dbt.change_requests cr \
+           JOIN dbt.projects p ON p.id = cr.project_id AND p.workspace_id = $1 \
+          WHERE cr.project_id = $2 AND cr.number = $3",
+    )
+    .bind(ws)
+    .bind(project)
+    .bind(cr)
+    .fetch_optional(&st.planning.db.pool)
+    .await
+    .map_err(internal)?;
+    if exists.is_none() {
+        return Err(StoreError::NotFound.into());
+    }
+    let rows: Vec<(i32, bool)> = sqlx::query_as(
+        "SELECT i.number, COALESCE(bool_or(l.source = 'description'), false) \
+           FROM dbt.plan_links l \
+           JOIN dbt.plan_issues i ON i.id = l.issue_id AND i.workspace_id = l.workspace_id \
+           JOIN dbt.change_requests c ON c.id = l.change_request_id \
+                AND c.project_id = l.project_id \
+          WHERE l.workspace_id = $1 AND l.project_id = $2 AND c.number = $3 \
+            AND i.deleted_at IS NULL \
+          GROUP BY i.number \
+          ORDER BY i.number",
+    )
+    .bind(ws)
+    .bind(project)
+    .bind(cr)
+    .fetch_all(&st.planning.db.pool)
+    .await
+    .map_err(internal)?;
+    let numbers: Vec<i32> = rows.iter().map(|(n, _)| *n).collect();
+    let refs = read::load_issue_refs(&st.planning.db, ws, &numbers).await?;
+    let items: Vec<DbtPlanningIssueLink> = rows
+        .into_iter()
+        .filter_map(|(n, from_description)| {
+            refs.get(&n).cloned().map(|issue| DbtPlanningIssueLink {
+                issue,
+                from_description,
+            })
+        })
+        .collect();
+    let reader = Reader::for_ctx(&st, &ctx).await?;
+    let can_edit = reader.write && reader.cr && reader.github;
+    Ok(Json(DbtPlanningIssueLinkList { items, can_edit }))
 }

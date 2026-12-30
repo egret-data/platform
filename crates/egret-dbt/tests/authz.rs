@@ -397,6 +397,14 @@ fn is_planning_stub(method: &str, path: &str) -> bool {
     if path == "/api/ws/{workspace}/dbt/plan/people" && method == "GET" {
         return false;
     }
+    if path == "/api/ws/{workspace}/dbt/plan/issues/{n}/pull-requests/{project}/{cr}"
+        && matches!(method, "PUT" | "DELETE")
+    {
+        return false;
+    }
+    if path.ends_with("/dbt/projects/{id}/change-requests/{cr}/issues") && method == "GET" {
+        return false;
+    }
     path.starts_with("/api/ws/{workspace}/dbt/plan/")
         || path.ends_with("/dbt/projects/{id}/change-requests/{cr}/issues")
 }

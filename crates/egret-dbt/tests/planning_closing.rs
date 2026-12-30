@@ -720,3 +720,29 @@ async fn one_bad_pull_request_does_not_stop_the_sync() {
     assert_eq!(ok, 3);
     assert_eq!(c.links().await, vec![(i1, n1, "description".into())]);
 }
+
+#[tokio::test]
+async fn link_after_merge_closes_nothing() {
+    let c = ctx().await;
+    let i = c.issue(&c.writer, "linked late").await;
+    let n = c.open_pr("f", None, DEFAULT_BRANCH, false);
+    assert_eq!(c.opened("d1", n).await.0, StatusCode::OK);
+    c.merge_on_host(n);
+    assert_eq!(c.merged_delivery("d2", n).await.0, StatusCode::OK);
+    assert_eq!(c.issue_row(i).await.status, "todo", "not linked yet");
+
+    let (s, b) =
+        c.fx.send(
+            "PUT",
+            &format!("/plan/issues/{i}/pull-requests/{}/{n}", c.pid),
+            Some(&c.writer),
+            true,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(c.links().await, vec![(i, n, "person".into())]);
+    let row = c.issue_row(i).await;
+    assert_eq!(row.status, "todo", "linking after the merge closes nothing");
+    assert_eq!(row.close_reason, None);
+    assert!(closed_events(&c, i).await.is_empty());
+}

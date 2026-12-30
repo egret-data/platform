@@ -19,17 +19,12 @@ use serde::de::DeserializeOwned;
 use utoipa::OpenApi;
 use uuid::Uuid;
 
-use crate::error::{DbtApiError, DbtHttpError, DbtResult};
+use crate::error::DbtResult;
 use crate::planning::errors::PlanError;
 use crate::routes::DbtState;
 
 pub(crate) const DEFAULT_LIMIT: i64 = 25;
 pub(crate) const MAX_LIMIT: i64 = 100;
-
-/// The route is declared but its handler has not landed yet (501 `not_implemented`).
-pub(crate) fn not_yet<T>() -> DbtResult<T> {
-    Err(DbtApiError::Domain(DbtHttpError::NotImplemented))
-}
 
 /// Reads a body AFTER the permission check: `Result<Json<T>, JsonRejection>` keeps the
 /// rejection instead of refusing before the handler runs.

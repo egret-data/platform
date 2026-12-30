@@ -633,6 +633,7 @@ impl ChangeRepo {
         cr: Uuid,
         limit: i64,
         cursor: Option<&str>,
+        hide_issue_events: bool,
     ) -> Result<Vec<EventRow>> {
         let (at, id) = match cursor {
             Some(c) => {
@@ -648,12 +649,14 @@ impl ChangeRepo {
              LEFT JOIN users u ON u.id = e.actor \
              WHERE p.workspace_id = $1 AND e.cr_id = $2 \
                AND ($3::timestamptz IS NULL OR (e.at, e.id) < ($3, $4)) \
-             ORDER BY e.at DESC, e.id DESC LIMIT $5",
+               AND (NOT $5 OR e.kind NOT IN ('issue_linked', 'issue_unlinked')) \
+             ORDER BY e.at DESC, e.id DESC LIMIT $6",
         )
         .bind(ws)
         .bind(cr)
         .bind(at)
         .bind(id)
+        .bind(hide_issue_events)
         .bind(limit)
         .fetch_all(&self.db.pool)
         .await

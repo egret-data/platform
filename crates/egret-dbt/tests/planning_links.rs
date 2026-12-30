@@ -519,17 +519,25 @@ async fn both_timelines_show_it() {
     assert_eq!(ev["data"]["issue"]["key"], "EG-1");
     assert_eq!(ev["data"]["issue"]["title"], "Needle Issue Title");
     assert_eq!(ev["data"]["issue"]["state"], "open");
+    let issue = ev["data"]["issue"].as_object().unwrap();
+    let mut keys: Vec<&str> = issue.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        vec!["close_reason", "key", "number", "state", "title"],
+        "{ev}"
+    );
 
-    // Without dbt:plan:read, the event loses `issue`; nothing of the issue is in the JSON.
+    // Without dbt:plan:read the issue events are left out of the answer entirely.
     let (s, pt2) = c.pr_timeline(&c.blind, n).await;
     assert_eq!(s, StatusCode::OK, "{pt2}");
-    let ev2 = pt2["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["kind"] == "issue_linked")
-        .expect("issue_linked event still listed");
-    assert!(ev2["data"].get("issue").is_none(), "{ev2}");
+    let items = pt2["items"].as_array().unwrap();
+    assert!(
+        !items
+            .iter()
+            .any(|e| e["kind"] == "issue_linked" || e["kind"] == "issue_unlinked"),
+        "{pt2}"
+    );
     let raw = pt2.to_string();
     assert!(!raw.contains("Needle Issue Title"), "{raw}");
     assert!(!raw.contains("EG-1"), "{raw}");
@@ -545,6 +553,184 @@ async fn both_timelines_show_it() {
             .any(|e| e["event"] == "pull_request_linked"),
         "{it2}"
     );
+}
+
+#[tokio::test]
+async fn put_delete_and_list() {
+    let c = ctx().await;
+    let cr_reader = c.fx.member("dbt_plan_reader_cr").await;
+    let i1 = c.issue(&c.writer, "Secret Audit Title").await;
+    let n = c.open_pr("feat-a", None, DEFAULT_BRANCH, false);
+    assert_eq!(c.opened("d1", n).await.0, StatusCode::OK);
+
+    let pair = format!("/plan/issues/{i1}/pull-requests/{}/{n}", c.pid);
+    let listed = format!("/projects/{}/change-requests/{n}/issues", c.pid);
+
+    // Spec 8 permissions, refused before the path is read.
+    let (s, b) = c.fx.send("PUT", &pair, Some(&c.reader), true).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    assert!(
+        b["error"].as_str().unwrap().contains("dbt:plan:write"),
+        "{b}"
+    );
+    let (s, b) = c.fx.send("DELETE", &pair, Some(&c.reader), true).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    assert!(
+        b["error"].as_str().unwrap().contains("dbt:plan:write"),
+        "{b}"
+    );
+    let (s, b) = c.fx.send("PUT", &pair, Some(&c.blind), true).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    assert!(
+        b["error"].as_str().unwrap().contains("dbt:plan:read"),
+        "{b}"
+    );
+    let (s, b) = c.fx.send("PUT", &pair, Some(&c.nocr), true).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    assert!(b["error"].as_str().unwrap().contains("dbt:cr:read"), "{b}");
+    let (s, b) = c.fx.send("DELETE", &pair, Some(&c.nocr), true).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    assert!(b["error"].as_str().unwrap().contains("dbt:cr:read"), "{b}");
+    for who in [&c.reader, &c.nocr] {
+        let (s, b) = c.fx.send("GET", &listed, Some(who), false).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+        assert!(b["error"].as_str().unwrap().contains("dbt:cr:read"), "{b}");
+    }
+    let (s, b) = c.fx.send("GET", &listed, Some(&c.blind), false).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    assert!(
+        b["error"].as_str().unwrap().contains("dbt:plan:read"),
+        "{b}"
+    );
+
+    // A bad path is refused after the permission check, not before.
+    let (s, b) =
+        c.fx.send(
+            "PUT",
+            "/plan/issues/nope/pull-requests/x/y",
+            Some(&c.reader),
+            true,
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+
+    // Unknown project or pull request: 404, the same answer for another workspace.
+    let unknown_project = Uuid::new_v4();
+    let (s_unknown, b_unknown) =
+        c.fx.send(
+            "PUT",
+            &format!("/plan/issues/{i1}/pull-requests/{unknown_project}/{n}"),
+            Some(&c.writer),
+            true,
+        )
+        .await;
+    assert_eq!(s_unknown, StatusCode::NOT_FOUND, "{b_unknown}");
+    let other = ctx().await;
+    let other_issue = other.issue(&other.writer, "Elsewhere").await;
+    let other_pr = other.open_pr("other-a", None, DEFAULT_BRANCH, false);
+    assert_eq!(other.opened("d1", other_pr).await.0, StatusCode::OK);
+    let (s, b) =
+        c.fx.send(
+            "PUT",
+            &format!(
+                "/plan/issues/{other_issue}/pull-requests/{}/{other_pr}",
+                other.pid
+            ),
+            Some(&c.writer),
+            true,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+    assert_eq!(
+        (s, b),
+        (s_unknown, b_unknown),
+        "another workspace answers like an unknown id"
+    );
+    for (method, path) in [
+        (
+            "PUT",
+            format!("/plan/issues/{i1}/pull-requests/{}/999", c.pid),
+        ),
+        (
+            "DELETE",
+            format!("/plan/issues/{i1}/pull-requests/{}/999", c.pid),
+        ),
+        (
+            "GET",
+            format!("/projects/{}/change-requests/999/issues", c.pid),
+        ),
+    ] {
+        let (s, b) = c.fx.send(method, &path, Some(&c.writer), true).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{method} {path}: {b}");
+    }
+
+    // A reader with dbt:cr:read may list, without the edit controls.
+    let (s, b) = c.fx.send("GET", &listed, Some(&cr_reader), false).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["items"].as_array().unwrap().len(), 0, "{b}");
+    assert_eq!(b["can_edit"], false, "{b}");
+
+    // Link: 200 with the issue detail; list shows it; audit holds numbers only.
+    c.fx.drain_audit().await;
+    let (s, b) = c.fx.send("PUT", &pair, Some(&c.writer), true).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["number"], i1);
+    assert_eq!(b["pull_requests"][0]["number"], n);
+    assert_eq!(b["pull_requests"][0]["from_description"], false);
+    assert_eq!(b["viewer"]["can_link"], true);
+    let (s, b) = c.fx.send("GET", &listed, Some(&c.writer), false).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["can_edit"], true, "{b}");
+    let items = b["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{b}");
+    assert_eq!(items[0]["issue"]["number"], i1);
+    assert_eq!(items[0]["issue"]["key"], format!("EG-{i1}"));
+    assert_eq!(items[0]["issue"]["title"], "Secret Audit Title");
+    assert_eq!(items[0]["from_description"], false);
+    let audit = format!("{:?}", c.fx.drain_audit().await);
+    assert!(audit.contains("dbt_plan_issue:link"), "{audit}");
+    assert!(!audit.contains("Secret Audit Title"), "{audit}");
+
+    // A link from the description cannot be unlinked: 409 and nothing changes.
+    let desc_issue = c.issue(&c.writer, "By description").await;
+    let desc_pr = c.open_pr(
+        "desc-a",
+        Some(&format!("Closes EG-{desc_issue}")),
+        DEFAULT_BRANCH,
+        false,
+    );
+    assert_eq!(c.opened("d2", desc_pr).await.0, StatusCode::OK);
+    let (s, b) =
+        c.fx.send(
+            "DELETE",
+            &format!(
+                "/plan/issues/{desc_issue}/pull-requests/{}/{desc_pr}",
+                c.pid
+            ),
+            Some(&c.writer),
+            true,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "plan_link_from_description", "{b}");
+    assert!(c
+        .links()
+        .await
+        .contains(&(desc_issue, desc_pr, "description".into())));
+
+    // Unlink: 204, gone from the list, audit names the action with numbers only.
+    c.fx.drain_audit().await;
+    let (s, b) = c.fx.send("DELETE", &pair, Some(&c.writer), true).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    let (s, b) = c.fx.send("GET", &listed, Some(&c.writer), false).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert!(b["items"].as_array().unwrap().is_empty(), "{b}");
+    let audit = format!("{:?}", c.fx.drain_audit().await);
+    assert!(audit.contains("dbt_plan_issue:unlink"), "{audit}");
+    assert!(!audit.contains("Secret Audit Title"), "{audit}");
+    // Unlinking again: 404.
+    let (s, b) = c.fx.send("DELETE", &pair, Some(&c.writer), true).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
 }
 
 #[tokio::test]
