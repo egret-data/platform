@@ -1093,6 +1093,20 @@ mod tests {
         );
     }
 
+    /// The quiet hook is the only place a caught panic is counted and located: without it
+    /// `take_caught_panics` stays empty and the model's log cannot say where the panic was.
+    #[test]
+    fn a_caught_panic_is_counted_with_its_place() {
+        let _ = take_caught_panics();
+        assert_eq!(parse_guarded(|| -> Verdict { panic!("counted") }), Err(()));
+        let (count, first) = take_caught_panics();
+        assert_eq!(count, 1);
+        let place = first.expect("the panic's file and line");
+        assert!(place.contains("whitelist.rs"), "{place}");
+        assert_eq!(parse_guarded(|| Verdict::Allowed), Ok(Verdict::Allowed));
+        assert_eq!(take_caught_panics(), (0, None));
+    }
+
     /// Shapes the pre-check lets through (no `!`): only the `catch_unwind` in `parse_guarded`
     /// refuses them.
     #[test]
