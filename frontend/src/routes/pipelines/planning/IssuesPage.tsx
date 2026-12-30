@@ -55,9 +55,11 @@ export default function IssuesPage() {
   const peopleQ = usePlanningPeople(ws, "", canRead);
   const [newOpen, setNewOpen] = useState(false);
   // Keep the last list on screen when a newer search is refused (spec 10.8).
-  const [lastPages, setLastPages] = useState<DbtPlanningIssuePage[] | null>(null);
+  const [lastPages, setLastPages] = useState<{ ws: string; pages: DbtPlanningIssuePage[] } | null>(null);
   const currentPages = list.data?.pages;
-  if (currentPages && currentPages !== lastPages) setLastPages(currentPages);
+  if (currentPages && (lastPages?.ws !== ws || lastPages.pages !== currentPages)) {
+    setLastPages({ ws, pages: currentPages });
+  }
 
   if (!canRead) return <Forbidden reason={PLAN_READ_REASON} />;
 
@@ -69,7 +71,6 @@ export default function IssuesPage() {
   const unavailable =
     status === 501 ||
     status === 404 ||
-    status === 503 ||
     (list.error instanceof ApiError && list.error.code === "not_implemented");
   if (unavailable && !list.data) {
     return (
@@ -86,7 +87,7 @@ export default function IssuesPage() {
       : badTerm
         ? `"${badTerm}" is not a valid search filter. Pick a value from a filter menu.`
         : "That is not a valid search filter. Pick a value from a filter menu.";
-  const pages = currentPages ?? (badTerm !== null ? lastPages : null) ?? [];
+  const pages = currentPages ?? (badTerm !== null && lastPages?.ws === ws ? lastPages.pages : null) ?? [];
   const items = pages.flatMap((page) => page.items);
   const counts = pages[0];
   const showError = list.isError && badTerm === null;
@@ -181,6 +182,7 @@ export default function IssuesPage() {
           </div>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground sm:ml-auto">
             <FilterMenus
+              ws={ws}
               q={q}
               onChange={apply}
               labels={labelsQ.data?.items ?? []}
