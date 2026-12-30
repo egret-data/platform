@@ -414,6 +414,30 @@ class AuthManagerTest(unittest.TestCase):
                 response = client.request(method, path, headers=headers)
                 self.assertEqual(response.status_code, 403, f"{path} op={op}")
 
+    def test_writes_that_share_a_permission_with_mark_are_refused_by_path(self) -> None:
+        manager = self.manager()
+        app = self.middleware_app(manager)
+
+        @app.app.api_route("/{path:path}", methods=["GET", "PUT", "PATCH", "DELETE"])
+        def anything(path: str):
+            return {"ok": True}
+
+        headers = {"Authorization": f"Bearer {self.token(op='operate')}"}
+        ti = "/api/v2/dags/d/dagRuns/r/taskInstances/t"
+        for method, path in (
+            ("PUT", f"{ti}/state-store/k"),
+            ("PATCH", f"{ti}/state-store/k"),
+            ("DELETE", f"{ti}/state-store"),
+            ("PUT", "/api/v2/parseDagFile/abc"),
+        ):
+            self.assertEqual(app.request(method, path, headers=headers).status_code, 403, path)
+        for method, path in (
+            ("GET", f"{ti}/state-store/k"),
+            ("PATCH", ti),
+            ("PATCH", "/api/v2/dags/d/dagRuns/r/taskInstances/state-store"),
+        ):
+            self.assertEqual(app.request(method, path, headers=headers).status_code, 200, path)
+
     # ---------------------------------------------------------------- rotation still local-only
     def test_rotation_local_jwks_is_read_once(self) -> None:
         manager1 = self.manager()

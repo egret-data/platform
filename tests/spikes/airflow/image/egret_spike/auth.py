@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -82,6 +83,11 @@ TOKEN_ISSUING_PATHS = frozenset(
 
 # Dag sub-resources a read token sees without a claim. An entity not named here or below is
 # refused, so a new one in a later Airflow fails closed.
+# Writes that ask Airflow for the same permission as an allowed one (PUT on a task instance
+# or a Dag), so the auth manager cannot tell them apart. Refused by path for every token.
+UNCLAIMED_WRITE_PATHS = re.compile(
+    r"^/api/v2/parseDagFile/|/taskInstances/[^/]+(?:/-?\d+)?/state-store(?:/|$)"
+)
 READABLE_DAG_ENTITIES = frozenset(
     {None, "AUDIT_LOG", "DEPENDENCIES", "HITL_DETAIL", "RUN", "TASK", "TASK_LOGS",
      "VERSION", "WARNING"}
@@ -174,6 +180,8 @@ class EgretAuthMiddleware(BaseHTTPMiddleware):
                 status_code=403,
                 content={"detail": "Egret's auth manager does not issue Airflow tokens"},
             )
+        if request.method not in ("GET", "HEAD", "OPTIONS") and UNCLAIMED_WRITE_PATHS.search(path):
+            return JSONResponse(status_code=403, content={"detail": "Not an allowed operation"})
         return await call_next(request)
 
 
