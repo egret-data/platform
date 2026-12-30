@@ -92,7 +92,7 @@ function baseDetail(over: Partial<DbtPlanningIssueDetail> = {}): DbtPlanningIssu
     created_at: ago(3),
     updated_at: ago(2),
     children: ISSUES.filter((i) => [8, 9, 10].includes(i.number)),
-    viewer: { can_edit: true, can_delete: true, can_link: true, can_create_branch: false },
+    viewer: { can_edit: true, can_delete: true, can_link: true, can_create_branch: false, branch_projects: null, branch_name: null },
     ...over,
   });
 }
@@ -613,7 +613,7 @@ test.describe("Issue page on the canned planning API", () => {
 
   test("read only has no controls; bad keys and a deleted issue say not found with a link", async ({ page }) => {
     const readOnly = baseDetail({
-      viewer: { can_edit: false, can_delete: false, can_link: false, can_create_branch: false },
+      viewer: { can_edit: false, can_delete: false, can_link: false, can_create_branch: false, branch_projects: null, branch_name: null },
     });
     const server = stateful(readOnly);
     server.mock.permissions = ["dbt:read", "dbt:plan:read"];

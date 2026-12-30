@@ -58,7 +58,7 @@ vi.mock("@/hooks/useWorkspaceFeatures", () => ({
 vi.mock("@/api/client", async (orig) => {
   const mod = await orig<typeof import("@/api/client")>();
   const { jsonFetch } = await import("@/test/jsonFetch");
-  const apiFetch = jsonFetch(async (path: string, init?: RequestInit) => {
+  const answer = async (path: string, init?: RequestInit) => {
     const method = (init?.method ?? "GET").toUpperCase();
     const raw = init?.body;
     const body = typeof raw === "string" ? JSON.parse(raw) : undefined;
@@ -66,7 +66,12 @@ vi.mock("@/api/client", async (orig) => {
     const r = h.reply(method, path, body);
     if (r instanceof Error) throw r;
     return (await r) as unknown;
-  });
+  };
+  // A test that needs a status other than 200 answers with a whole Response.
+  const apiFetch = (async (path: string, init?: RequestInit) => {
+    const reply = await answer(path, init);
+    return reply instanceof Response ? reply : jsonFetch(() => reply)(path, init);
+  }) as ReturnType<typeof jsonFetch>;
   return {
     ...mod,
     apiFetch,
@@ -118,7 +123,7 @@ function resetServer(over: Partial<DbtPlanningIssueDetail> = {}) {
     created_at: ago(3),
     updated_at: ago(2),
     children: ISSUES.filter((i) => [8, 9].includes(i.number)),
-    viewer: { can_edit: true, can_delete: true, can_link: true, can_create_branch: false },
+    viewer: { can_edit: true, can_delete: true, can_link: true, can_create_branch: false, branch_projects: null, branch_name: null },
     ...over,
   });
   labelsData = LABELS.map((l) => ({ ...l }));
@@ -1462,7 +1467,7 @@ describe("Close and reopen", () => {
 describe("Delete issue and Development", () => {
   it("Delete is in the More actions menu, says sub-issues become top issues, and goes back to Issues", async () => {
     const user = userEvent.setup();
-    resetServer({ viewer: { can_edit: true, can_delete: true, can_link: true, can_create_branch: false } });
+    resetServer({ viewer: { can_edit: true, can_delete: true, can_link: true, can_create_branch: false, branch_projects: null, branch_name: null } });
     h.reply = (method, path, body) => {
       if (method === "DELETE" && path === "/ws/acme/dbt/plan/issues/3") return undefined;
       return defaults(method, path, body);
@@ -1542,7 +1547,7 @@ describe("Delete issue and Development", () => {
   });
 
   it("without a GitHub connection says why and offers no link", async () => {
-    resetServer({ pull_requests: [], pull_requests_count: 0, viewer: { can_edit: true, can_delete: true, can_link: false, can_create_branch: false } });
+    resetServer({ pull_requests: [], pull_requests_count: 0, viewer: { can_edit: true, can_delete: true, can_link: false, can_create_branch: false, branch_projects: null, branch_name: null } });
     renderPage();
     await screen.findByRole("heading", { level: 1 });
     const dev = development();
@@ -1645,21 +1650,200 @@ describe("Delete issue and Development", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Pull requests could not be listed.");
     expect(screen.queryByText("Nothing to choose")).not.toBeInTheDocument();
   });
+});
 
-  it("no Create a branch and no stage while the API says they are later", async () => {
-    resetServer({ pull_requests: [], pull_requests_count: 0 });
+describe("Create a branch", () => {
+  const ALL_PERMS = ["dbt:read", "dbt:plan:read", "dbt:plan:write", "dbt:develop", "dbt:cr:read", "dbt:cr:create"];
+  const CORE = { id: "p1", name: "Core data" };
+  const OPS = { id: "p2", name: "Ops" };
+  const NAME = "3-book-refunds-on-the-day-of-the-order";
+  const PATH = "/ws/acme/dbt/plan/issues/3/branches";
+  const development = () => document.querySelector('[data-name="Development"]') as HTMLElement;
+  const posts = () => h.calls.filter((c) => c.method === "POST" && c.path === PATH);
+  const branch = (name: string, studio_href: string | null = null) => ({
+    project: CORE,
+    name,
+    git_command: `git fetch && git switch ${name}`,
+    studio_href,
+  });
+  const writer = (projects = [CORE]) => ({
+    can_edit: true,
+    can_delete: true,
+    can_link: true,
+    can_create_branch: projects.length > 0,
+    branch_projects: projects,
+    branch_name: NAME,
+  });
+
+  /** The server answers the create call with `answer`; a 201 also puts the branch on the issue. */
+  function serve(answer: (body: { name?: string }) => unknown) {
+    h.reply = (method, path, body) => {
+      if (method === "POST" && path === PATH) return answer(body as { name?: string });
+      return defaults(method, path, body);
+    };
+  }
+  const created = (body: { name?: string }) => {
+    const made = branch(body.name ?? NAME);
+    current = { ...current, branches: [made] };
+    return new Response(JSON.stringify(made), { status: 201 });
+  };
+
+  async function open(over: Partial<DbtPlanningIssueDetail> = {}) {
+    resetServer({ pull_requests: [], pull_requests_count: 0, viewer: writer(), ...over });
     renderPage();
     await screen.findByRole("heading", { name: "Development" });
-    const dev = development();
-    expect(within(dev).queryByText(/Create a branch/i)).not.toBeInTheDocument();
-    expect(within(dev).queryByText(/stage/i)).not.toBeInTheDocument();
+  }
+
+  beforeEach(() => {
+    h.perms = new Set(ALL_PERMS);
+  });
+
+  it("creates the suggested branch once on a double click and then shows it", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((done) => (release = done));
+    serve(async (body) => {
+      await gate;
+      return created(body);
+    });
+    await open();
+    const user = userEvent.setup();
+    await user.click(within(development()).getByRole("button", { name: "Create a branch" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByLabelText("Branch name")).toHaveValue(NAME);
+    expect(within(dialog).queryByLabelText("dbt project")).not.toBeInTheDocument();
+    const submit = within(dialog).getByRole("button", { name: "Create branch" });
+    fireEvent.click(submit);
+    fireEvent.click(submit);
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    release();
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(posts()).toHaveLength(1);
+    expect(posts()[0]!.body).toEqual({ project_id: "p1", name: NAME });
+    expect(within(development()).getByText(NAME)).toBeInTheDocument();
+    expect(within(development()).queryByRole("button", { name: "Create a branch" })).not.toBeInTheDocument();
+    await waitFor(() => expect(within(development()).getByRole("button", { name: `Copy git command for ${NAME}` })).toHaveFocus());
+  });
+
+  it("asks for the project only when there are several", async () => {
+    serve(created);
+    await open({ viewer: writer([CORE, OPS]) });
+    const user = userEvent.setup();
+    await user.click(within(development()).getByRole("button", { name: "Create a branch" }));
+    const dialog = await screen.findByRole("dialog");
+    const submit = within(dialog).getByRole("button", { name: "Create branch" });
+    expect(submit).toBeDisabled();
+    expect(submit).toHaveAttribute("title", "Choose a dbt project.");
+    await user.click(within(dialog).getByRole("combobox", { name: "dbt project" }));
+    await user.click(await screen.findByRole("option", { name: "Ops" }));
+    await user.click(submit);
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0]!.body).toEqual({ project_id: "p2", name: NAME });
+  });
+
+  it("keeps the typed name and puts the server's sentence under the field", async () => {
+    serve(() => new ApiError(409, "A branch with this name already exists. Choose another name.", "plan_branch_exists"));
+    await open();
+    const user = userEvent.setup();
+    await user.click(within(development()).getByRole("button", { name: "Create a branch" }));
+    const field = within(await screen.findByRole("dialog")).getByLabelText("Branch name");
+    await user.clear(field);
+    await user.type(field, "taken{Enter}");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("A branch with this name already exists. Choose another name.");
+    expect(field).toHaveValue("taken");
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveAccessibleDescription(/already exists/);
+  });
+
+  it("leaves an emptied name to the server", async () => {
+    serve(created);
+    await open();
+    const user = userEvent.setup();
+    await user.click(within(development()).getByRole("button", { name: "Create a branch" }));
+    await user.clear(within(await screen.findByRole("dialog")).getByLabelText("Branch name"));
+    await user.click(screen.getByRole("button", { name: "Create branch" }));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0]!.body).toEqual({ project_id: "p1" });
+  });
+
+  it("gives focus back to Create a branch on Escape", async () => {
+    await open();
+    const user = userEvent.setup();
+    const trigger = within(development()).getByRole("button", { name: "Create a branch" });
+    await user.click(trigger);
+    await screen.findByRole("dialog");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(trigger).toHaveFocus());
+  });
+
+  it("copies the git command and links to the Studio only when the server gives a link", async () => {
+    await open({ branches: [branch("one"), branch("two", "/pipelines/acme/studio/p1")] });
+    const user = userEvent.setup();
+    await user.click(within(development()).getByRole("button", { name: "Copy git command for one" }));
+    expect(await navigator.clipboard.readText()).toBe("git fetch && git switch one");
+    const links = within(development()).getAllByRole("link", { name: /Open in Studio/ });
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAttribute("href", "/pipelines/acme/studio/p1");
+  });
+
+  it("shows the command to select when it cannot be copied", async () => {
+    await open({ branches: [branch("one")] });
+    const user = userEvent.setup();
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("denied"));
+    await user.click(within(development()).getByRole("button", { name: "Copy git command for one" }));
+    expect(await within(development()).findByText("git fetch && git switch one")).toBeInTheDocument();
+    expect(within(development()).getByRole("alert")).toHaveTextContent("Could not copy. Select the command instead.");
+  });
+
+  it("opens the pull request dialog with this branch and Closes EG-3", async () => {
+    let sent: unknown;
+    h.reply = (method, path, body) => {
+      if (method === "POST" && path === "/ws/acme/dbt/projects/p1/change-requests") {
+        sent = body;
+        return new Response(JSON.stringify(changeRequest({ id: "cr-70", number: 70, title: "one" })), { status: 201 });
+      }
+      return defaults(method, path, body);
+    };
+    await open({ branches: [branch("one")] });
+    const user = userEvent.setup();
+    await user.click(await within(development()).findByRole("button", { name: "Create pull request" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("one");
+    expect(within(dialog).getByLabelText("Description (optional)")).toHaveValue("Closes EG-3");
+    await user.click(within(dialog).getByRole("button", { name: "Create pull request" }));
+    await waitFor(() => expect(sent).toMatchObject({ branch: "one", base: "main", description: "Closes EG-3" }));
+  });
+
+  it("offers no pull request without the right to open one", async () => {
+    h.perms = new Set(ALL_PERMS.filter((p) => p !== "dbt:cr:create"));
+    await open({ branches: [branch("one")] });
+    await waitFor(() => expect(h.calls.some((c) => c.path === "/ws/acme/dbt/projects")).toBe(true));
+    expect(within(development()).queryByRole("button", { name: "Create pull request" })).not.toBeInTheDocument();
+  });
+
+  it("without a GitHub connection has no button and says why", async () => {
+    await open({ viewer: { ...writer([]), can_link: false } });
+    expect(within(development()).queryByRole("button", { name: "Create a branch" })).not.toBeInTheDocument();
+    expect(
+      within(development()).getByText(
+        "No dbt project here has a GitHub connection, so no branch can be created and no pull request can be linked.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("offers no branch to someone the server does not let create one, nor beside a linked pull request", async () => {
+    await open({ viewer: { ...writer(), can_create_branch: false, branch_projects: null, branch_name: null } });
+    expect(within(development()).queryByRole("button", { name: "Create a branch" })).not.toBeInTheDocument();
+    cleanup();
+    await open({ pull_requests: [PR_50], pull_requests_count: 1 });
+    expect(within(development()).queryByRole("button", { name: "Create a branch" })).not.toBeInTheDocument();
   });
 });
 
 describe("Issue page states and keys", () => {
   it("read-only has no controls", async () => {
     h.perms = new Set(["dbt:read", "dbt:plan:read"]);
-    resetServer({ viewer: { can_edit: false, can_delete: false, can_link: false, can_create_branch: false } });
+    resetServer({ viewer: { can_edit: false, can_delete: false, can_link: false, can_create_branch: false, branch_projects: null, branch_name: null } });
     renderPage();
     await screen.findByRole("heading", { level: 1 });
     for (const name of [

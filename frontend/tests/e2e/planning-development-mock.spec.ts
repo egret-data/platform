@@ -101,7 +101,7 @@ function issueMock(over: Partial<DbtPlanningIssueDetail> = {}, mockOver: Partial
     milestone: milestoneRef(MILESTONES[0]!),
     author: PERSON.minh,
     children: ISSUES.filter((i) => i.number === 9),
-    viewer: { can_edit: true, can_delete: true, can_link: true, can_create_branch: false },
+    viewer: { can_edit: true, can_delete: true, can_link: true, can_create_branch: false, branch_projects: null, branch_name: null },
     ...over,
   });
   const mock = new PlanningMock();
@@ -266,7 +266,7 @@ test.describe("Issue Development and pull request linked issues", () => {
     const server = issueMock({
       pull_requests: [],
       pull_requests_count: 0,
-      viewer: { can_edit: true, can_delete: true, can_link: false, can_create_branch: false },
+      viewer: { can_edit: true, can_delete: true, can_link: false, can_create_branch: false, branch_projects: null, branch_name: null },
     });
     await openIssue(page, { mock: server });
     const dev = page.locator('[data-name="Development"]');
@@ -388,4 +388,103 @@ test.describe("Issue Development and pull request linked issues", () => {
       }
     }
   });
+});
+
+const BRANCH = "3-book-refunds-on-the-day-of-the-order";
+
+/** An issue with no pull request and no branch yet; the first name is taken, as GitHub would say. */
+function branchMock(): PlanningMock {
+  const base = issueMock({
+    viewer: {
+      can_edit: true,
+      can_delete: true,
+      can_link: true,
+      can_create_branch: true,
+      branch_projects: [{ id: "p1", name: "Core data" }],
+      branch_name: BRANCH,
+    },
+  });
+  base.permissions = ["dbt:read", "dbt:develop", "dbt:plan:read", "dbt:plan:write", "dbt:cr:read", "dbt:cr:create"];
+  base.projects = [projectDto({ id: "p1", name: "Core data" })];
+  const issue = base.issue;
+  const made: { name: string }[] = [];
+  base.issue = (req) => {
+    const reply = issue(req) as { body: DbtPlanningIssueDetail };
+    const branches = made.map((b) => ({
+      project: { id: "p1", name: "Core data" },
+      name: b.name,
+      git_command: `git fetch && git switch ${b.name}`,
+      studio_href: null,
+    }));
+    return { body: { ...reply.body, branches } };
+  };
+  const answer = base.answer!;
+  base.answer = (req) => {
+    if (req.method === "POST" && req.path === "/ws/acme/dbt/plan/issues/3/branches") {
+      const { name } = req.body as { name: string };
+      if (name === "taken") {
+        return {
+          status: 409,
+          body: { error: "A branch with this name already exists. Choose another name.", code: "plan_branch_exists" },
+        };
+      }
+      made.push({ name });
+      return { status: 201, body: {} };
+    }
+    return answer(req);
+  };
+  return base;
+}
+
+test.describe("Create a branch from an issue", () => {
+  test.skip(!ENABLED, "opt-in: EGRET_E2E_PLANNING_MOCK=1 (mock API, Vite dev server)");
+  test.use({ deviceScaleFactor: 2, permissions: ["clipboard-read", "clipboard-write"] });
+
+  for (const theme of ["light", "dark"] as const) {
+    for (const width of [1440, 390]) {
+      test(`keyboard only: refused name, then the branch and its pull request, ${theme} ${width}`, async ({ page }) => {
+        const clean = await openIssue(page, { theme, width, mock: branchMock() });
+        const dev = page.locator('[data-name="Development"]');
+        const trigger = dev.getByRole("button", { name: "Create a branch" });
+        await trigger.focus();
+        await page.keyboard.press("Enter");
+        const dialog = page.getByRole("dialog");
+        const field = dialog.getByLabel("Branch name");
+        await expect(field).toBeFocused();
+        await expect(field).toHaveValue(BRANCH);
+        await page.keyboard.press("Escape");
+        await expect(trigger).toBeFocused();
+
+        await page.keyboard.press("Enter");
+        await field.fill("taken");
+        await page.keyboard.press("Enter");
+        await expect(dialog.getByRole("alert")).toHaveText("A branch with this name already exists. Choose another name.");
+        await expect(field).toHaveValue("taken");
+        await assertNoAxeViolations(page, `create branch dialog ${theme} ${width}`, "[role=dialog]");
+        if (SHOTS) await page.screenshot({ path: `${SHOTS}/branch-dialog-${theme}-${width}.png` });
+
+        await field.fill(BRANCH);
+        await page.keyboard.press("Enter");
+        const copy = dev.getByRole("button", { name: `Copy git command for ${BRANCH}` });
+        await expect(copy).toBeFocused();
+        await assertNoAxeViolations(page, `issue with a branch ${theme} ${width}`, "[data-page-width]");
+        expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
+        if (SHOTS) {
+          await growToFullMain(page);
+          await page.screenshot({ path: `${SHOTS}/branch-issue-${theme}-${width}.png`, fullPage: true });
+        }
+
+        await copy.focus();
+        await page.keyboard.press("Enter");
+        expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(`git fetch && git switch ${BRANCH}`);
+        await expect(dev.getByRole("link", { name: "Open in Studio" })).toHaveCount(0);
+        await dev.getByRole("button", { name: "Create pull request" }).click();
+        await expect(page.getByRole("dialog").getByLabel("Description (optional)")).toHaveValue("Closes EG-3");
+        expect(clean.external).toEqual([]);
+        expect(clean.pageErrors).toEqual([]);
+        // The refused creation is the one failed request this page is meant to have.
+        expect(clean.consoleErrors.filter((e) => !e.includes("409"))).toEqual([]);
+      });
+    }
+  }
 });

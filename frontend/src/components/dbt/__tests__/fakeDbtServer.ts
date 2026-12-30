@@ -836,7 +836,7 @@ export class FakeDbtServer {
       children: [],
       branches: [],
       mentions: [],
-      viewer: { can_edit: true, can_delete: true, can_link: this.planCanLink, can_create_branch: false },
+      viewer: { can_edit: true, can_delete: true, can_link: this.planCanLink, can_create_branch: false, branch_projects: null, branch_name: null },
       ...base,
       pull_requests,
       pull_requests_count: pull_requests.length,
