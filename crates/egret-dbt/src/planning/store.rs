@@ -73,15 +73,6 @@ pub struct Written {
     pub changed: Vec<&'static str>,
 }
 
-/// Whether a person may be added as an assignee: the handler passes a gate into [`create`]
-/// and [`update`], and only the assignees that write *adds* are checked, under the
-/// transaction's locks. Someone already assigned who lost that right stays and does not
-/// block other additions.
-#[async_trait::async_trait]
-pub trait PersonGate: Send + Sync {
-    async fn may_assign(&self, user: Uuid) -> Result<bool, StoreError>;
-}
-
 /// Assignees of one issue.
 pub const MAX_ASSIGNEES: usize = 10;
 /// Labels of one issue.
@@ -163,7 +154,7 @@ pub(crate) fn issue_type_str(t: DbtPlanningIssueType) -> &'static str {
     }
 }
 
-fn distinct(ids: &[Uuid]) -> Vec<Uuid> {
+pub fn distinct(ids: &[Uuid]) -> Vec<Uuid> {
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
         if !out.contains(id) {
@@ -309,13 +300,14 @@ async fn validate_labels(
 
 /// Creates an issue under the tree lock: validates the parent, allocates the next number only
 /// after the tree checks pass (so a refused create wastes no number), and writes its
-/// assignees, labels and the parent's `sub_issue_added` event.
+/// assignees, labels and the parent's `sub_issue_added` event. `checked` are the assignee ids
+/// the handler checked before opening the transaction; nothing else may be added.
 pub async fn create(
     tx: &mut PgConnection,
     ws: Uuid,
     by: Uuid,
     new: NewIssue,
-    gate: &dyn PersonGate,
+    checked: &[Uuid],
 ) -> Result<Written, StoreError> {
     let title = rules::clean_title(&new.title)?;
     rules::check_description(&new.description)?;
@@ -363,7 +355,7 @@ pub async fn create(
     }
     validate_labels(&mut *tx, ws, &labels).await?;
     for uid in &assignees {
-        if !gate.may_assign(*uid).await? {
+        if !checked.contains(uid) {
             return Err(PlanError::PersonNotAllowed.into());
         }
     }
@@ -449,14 +441,16 @@ pub async fn create(
 }
 
 /// Changes a live issue under the tree lock: text (with `text_version`), status and reason,
-/// type, milestone, parent, assignees and labels; one event per changed field.
+/// type, milestone, parent, assignees and labels; one event per changed field. `checked` are
+/// the added assignee ids the handler checked before opening the transaction; an assignee
+/// added since then under the lock refuses the write rather than going unchecked.
 pub async fn update(
     tx: &mut PgConnection,
     ws: Uuid,
     by: Uuid,
     number: i32,
     patch: IssuePatch,
-    gate: &dyn PersonGate,
+    checked: &[Uuid],
 ) -> Result<Written, StoreError> {
     if let Some(want) = &patch.assignees {
         if distinct(want).len() > MAX_ASSIGNEES {
@@ -625,7 +619,7 @@ pub async fn update(
         let removed: Vec<Uuid> = have.iter().copied().filter(|u| !want.contains(u)).collect();
         if !added.is_empty() || !removed.is_empty() {
             for uid in &added {
-                if !gate.may_assign(*uid).await? {
+                if !checked.contains(uid) {
                     return Err(PlanError::PersonNotAllowed.into());
                 }
             }

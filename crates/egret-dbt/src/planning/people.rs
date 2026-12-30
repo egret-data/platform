@@ -6,10 +6,10 @@
 use std::collections::HashMap;
 
 use egret_dbt_api::DbtPlanningPerson;
+use egret_workspace::context::ContextError;
 use uuid::Uuid;
 
 use crate::planning::errors::StoreError;
-use crate::planning::store::PersonGate;
 use crate::routes::DbtState;
 use crate::{DBT_PLAN_READ, DBT_READ};
 
@@ -45,18 +45,20 @@ pub async fn can_read_plans(st: &DbtState, ws: Uuid, user: Uuid) -> Result<bool,
     }
     let ctx = match egret_workspace::context::for_user(&st.planning.db, ws, user).await {
         Ok(ctx) => ctx,
-        Err(_) => return Ok(false),
+        Err(ContextError::Inactive | ContextError::NotMember) => return Ok(false),
+        Err(ContextError::Lookup(e)) => return Err(StoreError::Core(e)),
     };
-    let read = egret_core::authz::require(&*st.pdp, &ctx, DBT_READ)
-        .await
-        .is_ok();
-    if !read {
+    let allowed = |result: Result<(), egret_core::Error>| -> Result<bool, StoreError> {
+        match result {
+            Ok(()) => Ok(true),
+            Err(egret_core::Error::Forbidden) => Ok(false),
+            Err(e) => Err(StoreError::Core(e)),
+        }
+    };
+    if !allowed(egret_core::authz::require(&*st.pdp, &ctx, DBT_READ).await)? {
         return Ok(false);
     }
-    let plan = egret_core::authz::require(&*st.pdp, &ctx, DBT_PLAN_READ)
-        .await
-        .is_ok();
-    Ok(plan)
+    allowed(egret_core::authz::require(&*st.pdp, &ctx, DBT_PLAN_READ).await)
 }
 
 /// Escapes the LIKE metacharacters so `%` and `_` in a search are literal characters.
@@ -147,18 +149,4 @@ pub async fn search_people(
             }
         })
         .collect())
-}
-
-/// The person gate the issue handlers pass into the store: assignees are checked through
-/// the workspace's PDP.
-pub struct PdpGate<'a> {
-    pub st: &'a DbtState,
-    pub ws: Uuid,
-}
-
-#[async_trait::async_trait]
-impl PersonGate for PdpGate<'_> {
-    async fn may_assign(&self, user: Uuid) -> Result<bool, StoreError> {
-        can_read_plans(self.st, self.ws, user).await
-    }
 }

@@ -90,6 +90,21 @@ pub(crate) async fn create_issue(
     let ws = ctx.workspace_id.0;
     let by = ctx.principal.user_id.0;
     charge_write(&st, ws, by)?;
+    let assignees = store::distinct(&req.assignees.unwrap_or_default());
+    if assignees.len() > store::MAX_ASSIGNEES {
+        return Err(PlanError::TooMany {
+            field: "assignees",
+            max: store::MAX_ASSIGNEES as u32,
+        }
+        .into());
+    }
+    // Checked before the transaction opens: the transaction holds a connection of the pool
+    // for its locks, and checking a person takes connections of its own.
+    for uid in &assignees {
+        if !people::can_read_plans(&st, ws, *uid).await? {
+            return Err(PlanError::PersonNotAllowed.into());
+        }
+    }
     let new = NewIssue {
         title: req.title,
         description: req.description.unwrap_or_default(),
@@ -97,12 +112,11 @@ pub(crate) async fn create_issue(
         status: req.status.unwrap_or(DbtPlanningStatus::Todo),
         parent: req.parent,
         milestone: req.milestone,
-        assignees: req.assignees.unwrap_or_default(),
+        assignees: assignees.clone(),
         labels: req.labels.unwrap_or_default(),
     };
-    let gate = people::PdpGate { st: &st, ws };
     let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
-    let written = store::create(&mut tx, ws, by, new, &gate).await?;
+    let written = store::create(&mut tx, ws, by, new, &assignees).await?;
     tx.commit().await.map_err(internal)?;
     audit(
         &st,
@@ -192,12 +206,51 @@ pub(crate) async fn update_issue(
         close_reason: req.close_reason,
         parent: req.parent,
         milestone: req.milestone,
-        assignees: req.assignees,
+        assignees: req.assignees.map(|want| store::distinct(&want)),
         labels: req.labels,
     };
-    let gate = people::PdpGate { st: &st, ws };
+    // The assignees this patch would add are checked before the transaction opens: the
+    // transaction holds a connection of the pool for its locks, and checking a person takes
+    // connections of its own. Under the lock the store verifies nothing else was added.
+    let mut checked: Vec<Uuid> = Vec::new();
+    if let Some(want) = &patch.assignees {
+        if want.len() > store::MAX_ASSIGNEES {
+            return Err(PlanError::TooMany {
+                field: "assignees",
+                max: store::MAX_ASSIGNEES as u32,
+            }
+            .into());
+        }
+        let exists: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM dbt.plan_issues \
+             WHERE workspace_id = $1 AND number = $2 AND deleted_at IS NULL",
+        )
+        .bind(ws)
+        .bind(n)
+        .fetch_optional(&st.planning.db.pool)
+        .await
+        .map_err(internal)?;
+        if let Some(issue_id) = exists {
+            let have: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT user_id FROM dbt.plan_assignees WHERE workspace_id = $1 AND issue_id = $2",
+            )
+            .bind(ws)
+            .bind(issue_id)
+            .fetch_all(&st.planning.db.pool)
+            .await
+            .map_err(internal)?;
+            for uid in want {
+                if !have.contains(uid) {
+                    if !people::can_read_plans(&st, ws, *uid).await? {
+                        return Err(PlanError::PersonNotAllowed.into());
+                    }
+                    checked.push(*uid);
+                }
+            }
+        }
+    }
     let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
-    let written = store::update(&mut tx, ws, by, n, patch, &gate).await?;
+    let written = store::update(&mut tx, ws, by, n, patch, &checked).await?;
     tx.commit().await.map_err(internal)?;
     if !written.changed.is_empty() {
         audit(
