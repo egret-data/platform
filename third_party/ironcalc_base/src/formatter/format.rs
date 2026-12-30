@@ -149,6 +149,9 @@ pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Form
     // you must include a semicolon for each of the missing sections of code.
     // You can use the ampersand (&) text operator to join, or concatenate, two values.
     let mut value = value_original;
+    // EGRET PATCH (negative-at): the negative section reads the absolute value, but `@` shows
+    // the number as text with its minus kept (EGRET_PATCHES.md).
+    let mut negated = false;
     let part;
     match parts.len() {
         1 => {
@@ -159,6 +162,7 @@ pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Form
                 part = &parts[0]
             } else {
                 value = -value;
+                negated = true;
                 part = &parts[1];
             }
         }
@@ -167,6 +171,7 @@ pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Form
                 part = &parts[0]
             } else if value < 0.0 {
                 value = -value;
+                negated = true;
                 part = &parts[1];
             } else {
                 value = 0.0;
@@ -178,6 +183,7 @@ pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Form
                 part = &parts[0]
             } else if value < 0.0 {
                 value = -value;
+                negated = true;
                 part = &parts[1];
             } else {
                 value = 0.0;
@@ -632,7 +638,9 @@ pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Form
                     }
                     TextToken::Raw => {
                         // EGRET PATCH (text-raw): `@` shows the number itself, not rounded to 0 decimals.
-                        text = format!("{text}{}", to_excel_text(unrounded));
+                        // EGRET PATCH (negative-at): a negative section's `@` keeps the minus.
+                        let raw = if negated { -unrounded } else { unrounded };
+                        text = format!("{text}{}", to_excel_text(raw));
                     }
                     TextToken::Period => {
                         // if !fract_part.is_empty() &&  {

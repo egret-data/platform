@@ -224,6 +224,30 @@ fn a_number_in_text_format_is_shown_as_typed() {
     );
 }
 
+/// A negative number in a section whose format is the text placeholder `@` keeps its minus:
+/// LibreOffice 26.8.3.1 (the golden image) shows -1235 for `0;@` and -1234.56 for `0.00;@`,
+/// and Microsoft's section order puts negative numbers in the second section; only the
+/// placeholder applies. A positive number still uses the first section's format.
+#[test]
+fn a_text_placeholder_in_the_negative_section_keeps_the_minus() {
+    assert_eq!(
+        shown(&[
+            ("-1234.56", "0;@"),
+            ("-1234.56", "0.00;@"),
+            ("-1234.56", "@"),
+            ("1234.56", "0;@"),
+        ]),
+        ["-1234.56", "-1234.56", "-1234.56", "1235"]
+    );
+    expect(
+        &["-1234.56"],
+        &[
+            ("=TEXT(B1,\"0;@\")", s("-1234.56")),
+            ("=TEXT(B1,\"0.00;@\")", s("-1234.56")),
+        ],
+    );
+}
+
 #[test]
 fn a_cell_number_format_rounds_halves_the_same_way() {
     let mut g = Grid::default();
