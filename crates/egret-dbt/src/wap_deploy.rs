@@ -20,7 +20,9 @@ use uuid::Uuid;
 
 use crate::ci_guard::{wap_build_schema_name, wap_schema_name, CiSchemaGuard, CiSchemaRequest};
 use crate::release_store::ReleaseRepo;
-use crate::wap_adopt::{adopt, create_view, ident, record_adoption, Retry, WapSql, WapTarget};
+use crate::wap_adopt::{
+    adopt, create_view, ident, record_adoption, AdoptOwner, Retry, WapError, WapSql, WapTarget,
+};
 use crate::wap_gc::{collect, GcEnv};
 
 pub use crate::ci_guard::GRANT_NOT_EFFECTIVE;
@@ -299,6 +301,13 @@ pub async fn drive_due(
         drive(deps, *id).await?;
     }
     Ok(ids.len())
+}
+
+#[async_trait::async_trait]
+impl<'a, 'b> AdoptOwner for Machine<'a, 'b> {
+    async fn held(&self) -> Result<bool, sqlx::Error> {
+        self.owned().await
+    }
 }
 
 struct Machine<'a, 'b> {
@@ -779,14 +788,25 @@ impl<'a, 'b> Machine<'a, 'b> {
                 )));
             };
             self.alive().await?;
-            let moved =
-                match create_view(d.sql, &target, &j.catalog, base, schema, name, d.retry).await {
-                    Ok(()) => repo
-                        .record_published_view(j.deployment, key, schema)
-                        .await
-                        .map_err(|e| (true, format!("could not record the published view: {e:?}"))),
-                    Err(e) => Err((false, e.to_string())),
-                };
+            let moved = match create_view(
+                d.sql,
+                &target,
+                &j.catalog,
+                base,
+                schema,
+                name,
+                d.retry,
+                Some(self),
+            )
+            .await
+            {
+                Ok(()) => repo
+                    .record_published_view(j.deployment, key, schema)
+                    .await
+                    .map_err(|e| (true, format!("could not record the published view: {e:?}"))),
+                Err(WapError::Lost) => return Err(sqlx::Error::RowNotFound),
+                Err(e) => Err((false, e.to_string())),
+            };
             if let Err((view_moved, e)) = moved {
                 self.revert(&plan[..i + usize::from(view_moved)]).await?;
                 return Ok(Err(Stop::new("publishing", "publish_failed", e)));
@@ -815,11 +835,23 @@ impl<'a, 'b> Machine<'a, 'b> {
             self.alive().await?;
             let back = match before.get(key).and_then(Value::as_str) {
                 Some(old) => {
-                    match create_view(d.sql, &target, &j.catalog, base, old, name, d.retry).await {
+                    match create_view(
+                        d.sql,
+                        &target,
+                        &j.catalog,
+                        base,
+                        old,
+                        name,
+                        d.retry,
+                        Some(self),
+                    )
+                    .await
+                    {
                         Ok(()) => repo
                             .record_published_view(j.deployment, key, old)
                             .await
                             .is_ok(),
+                        Err(WapError::Lost) => return Err(sqlx::Error::RowNotFound),
                         Err(_) => false,
                     }
                 }
@@ -967,21 +999,32 @@ impl<'a, 'b> Machine<'a, 'b> {
                 Ok(t) => t,
                 Err(e) => return Ok(Err(stop("writing", "adopt_failed", e))),
             };
-            let a = match adopt(d.sql, &target, &j.schema, j.number, &tables, d.retry).await {
+            let a = match adopt(d.sql, &target, &j.schema, j.number, &tables, d.retry, self).await {
                 Ok(a) => a,
+                Err(WapError::Lost) => return Err(sqlx::Error::RowNotFound),
+                // The claim could not be asked: leave the deployment be; it is taken up again
+                // when the heartbeat is old instead of being failed for a database blip.
+                Err(WapError::Database(m)) => return Err(sqlx::Error::Protocol(m)),
                 Err(e) => return Ok(Err(stop("writing", "adopt_failed", e.to_string()))),
             };
-            record_adoption(d.pool, j.environment, j.release, &a).await?;
-            let seeded: serde_json::Map<String, Value> = tables
+            // Every table of the union (renamed now or resumed from the release schema) keeps
+            // its published name. The adopted flag, the views map and the ledger row are written
+            // in one transaction guarded by this worker's claim.
+            let views: serde_json::Map<String, Value> = a
+                .renamed
                 .iter()
+                .chain(a.resumed.iter())
                 .map(|t| (format!("{}.{t}", j.schema), Value::String(a.schema.clone())))
                 .collect();
-            sqlx::query(
-                "UPDATE dbt.environments SET wap = jsonb_set(wap, '{views}', $2) WHERE id = $1",
+            record_adoption(
+                d.pool,
+                j.deployment,
+                &self.claim,
+                j.environment,
+                j.release,
+                &a,
+                &Value::Object(views),
             )
-            .bind(j.environment)
-            .bind(Value::Object(seeded))
-            .execute(d.pool)
             .await?;
         }
         self.event("write_started", None).await?;
