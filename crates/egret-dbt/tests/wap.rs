@@ -208,8 +208,10 @@ async fn recording_an_adoption_marks_the_environment_and_keeps_one_ref_row() {
         .unwrap();
     let pool = c.fx.db.pool.clone();
     let marker = egret_dbt::AdoptionMarker {
-        schema: "staging__r1".into(),
-        tables: vec!["orders".into()],
+        tables: vec![egret_dbt::AdoptionTable {
+            name: "orders".into(),
+            schema: "staging__r1".into(),
+        }],
     };
     egret_dbt::save_adoption_marker(&pool, dep, "c1", env_id, &marker)
         .await
@@ -222,16 +224,21 @@ async fn recording_an_adoption_marks_the_environment_and_keeps_one_ref_row() {
             .unwrap();
     assert_eq!(
         marked,
-        json!({"schema": "staging__r1", "tables": ["orders"]})
+        json!({"tables": [{"name": "orders", "schema": "staging__r1"}]})
     );
     let refused_marker =
         egret_dbt::save_adoption_marker(&pool, dep, "another", env_id, &marker).await;
     assert!(refused_marker.is_err(), "the marker needs the claim");
+    let counts = std::collections::BTreeMap::from([("staging__r1".to_string(), 1usize)]);
     let a = egret_dbt::WapAdopted {
-        schema: "staging__r1".into(),
-        renamed: vec!["orders".into()],
+        schemas: vec!["staging__r1".into()],
+        renamed: vec![egret_dbt::AdoptionTable {
+            name: "orders".into(),
+            schema: "staging__r1".into(),
+        }],
         resumed: vec![],
         views: 1,
+        views_by_schema: counts,
     };
     let first = json!({"staging.orders": "staging__r1"});
     egret_dbt::record_adoption(&pool, dep, "c1", env_id, rel_id, &a, &first)
@@ -245,10 +252,14 @@ async fn recording_an_adoption_marks_the_environment_and_keeps_one_ref_row() {
         env_id,
         rel_id,
         &egret_dbt::WapAdopted {
-            schema: a.schema.clone(),
+            schemas: a.schemas.clone(),
             renamed: a.renamed.clone(),
             resumed: a.resumed.clone(),
             views: 3,
+            views_by_schema: std::collections::BTreeMap::from([(
+                "staging__r1".to_string(),
+                3usize,
+            )]),
         },
         &three,
     )
@@ -324,8 +335,16 @@ async fn switching_wap_off_and_on_keeps_the_adoption_marker() {
         .await
         .unwrap();
     let marker = egret_dbt::AdoptionMarker {
-        schema: "staging__r1".into(),
-        tables: vec!["orders".into(), "customers".into()],
+        tables: vec![
+            egret_dbt::AdoptionTable {
+                name: "orders".into(),
+                schema: "staging__r1".into(),
+            },
+            egret_dbt::AdoptionTable {
+                name: "customers".into(),
+                schema: "staging__r1".into(),
+            },
+        ],
     };
     egret_dbt::save_adoption_marker(&c.fx.db.pool, dep, "c1", env_id, &marker)
         .await

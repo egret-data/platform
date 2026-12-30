@@ -436,8 +436,10 @@ mod tests {
             .into())
         .await;
         let marker = crate::wap_adopt::AdoptionMarker {
-            schema: "wap_live__r1".into(),
-            tables: vec!["orders".into()],
+            tables: vec![crate::wap_adopt::AdoptionTable {
+                name: "orders".into(),
+                schema: "wap_live__r1".into(),
+            }],
         };
         let retry = crate::wap_adopt::Retry {
             attempts: 2,
@@ -460,7 +462,9 @@ mod tests {
         let resumed = crate::wap_adopt::adopt(&sql, &t, "wap_live", &marker, retry, &AlwaysOwned)
             .await
             .unwrap();
-        assert_eq!(resumed.resumed, ["orders"]);
+        assert_eq!(resumed.resumed.len(), 1);
+        assert_eq!(resumed.resumed[0].name, "orders");
+        assert_eq!(resumed.resumed[0].schema, "wap_live__r1");
         assert_eq!(resumed.views, 1);
         let ids = |got: &crate::engine_sql::Selected| -> Vec<i64> {
             got.rows

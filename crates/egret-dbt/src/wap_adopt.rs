@@ -22,12 +22,50 @@ pub struct WapTarget {
     pub run_as: String,
 }
 
-/// The adoption an environment has started and not finished: the release schema chosen for it
-/// and the exact list of base tables to move into it.
+/// One base table of an adoption and the release schema it belongs to.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct AdoptionMarker {
+pub struct AdoptionTable {
+    pub name: String,
     pub schema: String,
-    pub tables: Vec<String>,
+}
+
+/// The adoption an environment has started and not finished: the exact list of base tables and
+/// the release schema of each. The old shape `{schema, tables: [name]}` is still read.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AdoptionMarker {
+    pub tables: Vec<AdoptionTable>,
+}
+
+impl<'de> serde::Deserialize<'de> for AdoptionMarker {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(serde::Deserialize)]
+        struct New {
+            tables: Vec<AdoptionTable>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Old {
+            schema: String,
+            tables: Vec<String>,
+        }
+        let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
+        if let Ok(new) = serde_json::from_value::<New>(value.clone()) {
+            return Ok(Self { tables: new.tables });
+        }
+        let old: Old = serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            tables: old
+                .tables
+                .into_iter()
+                .map(|name| AdoptionTable {
+                    name,
+                    schema: old.schema.clone(),
+                })
+                .collect(),
+        })
+    }
 }
 
 /// What an engine that cannot take values apart from the text answers; nothing is pasted instead.
@@ -138,6 +176,8 @@ pub enum WapError {
     Database(String),
     /// Published views that could not all be restored; every failure is named.
     Restore(String),
+    /// Two tables or names make the adoption undecidable; nothing was changed.
+    Conflict(String),
 }
 
 impl std::fmt::Display for WapError {
@@ -149,6 +189,7 @@ impl std::fmt::Display for WapError {
             Self::Lost => write!(f, "the deployment is no longer this worker's"),
             Self::Database(m) => write!(f, "the database refused: {m}"),
             Self::Restore(m) => write!(f, "{m}"),
+            Self::Conflict(m) => write!(f, "{m}"),
         }
     }
 }
@@ -169,23 +210,37 @@ pub(crate) fn ident(s: &str) -> Result<&str, WapError> {
 /// What an adoption did.
 #[derive(Debug, PartialEq, Eq)]
 pub struct WapAdopted {
-    /// `<schema>__r<n>`.
-    pub schema: String,
-    pub renamed: Vec<String>,
-    /// Models whose table was already in the release schema (a resumed adoption).
-    pub resumed: Vec<String>,
-    /// Published views now pointing into `schema`.
+    /// Every release schema the adoption used.
+    pub schemas: Vec<String>,
+    pub renamed: Vec<AdoptionTable>,
+    /// Models whose table was already in its release schema (a resumed adoption).
+    pub resumed: Vec<AdoptionTable>,
+    /// Published views now pointing into a release schema.
     pub views: usize,
+    /// Published views per release schema.
+    pub views_by_schema: std::collections::BTreeMap<String, usize>,
 }
 
 fn first_line(e: String) -> WapError {
     WapError::Engine(e.lines().next().unwrap_or("").chars().take(300).collect())
 }
 
+/// Validates a release schema name against the published schema `base`.
+fn validate_release_schema<'a>(base: &str, schema: &'a str) -> Result<&'a str, WapError> {
+    let target = ident(schema)?;
+    let suffix = target
+        .strip_prefix(&format!("{base}__r"))
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && !n.starts_with('0'));
+    if !is_wap_schema_name(target) || suffix.is_none() {
+        return Err(WapError::BadName(target.to_string()));
+    }
+    Ok(target)
+}
+
 /// Moves the tables recorded in `marker` that are still in the published schema `base` into the
-/// marker's release schema and publishes a view for each. Every name of the marker that is
-/// already in the release schema gets its missing view back first, each on its own; every error
-/// is collected and reported before any rename runs.
+/// marker's release schema per table and publishes a view for each. Every name of the marker that
+/// is already in its release schema gets its missing view back first, each on its own; every
+/// error is collected and reported before any rename runs.
 pub async fn adopt(
     sql: &dyn WapSql,
     t: &WapTarget,
@@ -203,52 +258,80 @@ pub async fn adopt(
     }
     let catalog = ident(&t.catalog)?;
     let base = ident(base)?;
-    let target = ident(&marker.schema)?;
-    let suffix = target
-        .strip_prefix(&format!("{base}__r"))
-        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && !n.starts_with('0'));
-    if !is_wap_schema_name(target) || suffix.is_none() {
-        return Err(WapError::BadName(target.to_string()));
-    }
-    let mut tables: Vec<String> = Vec::with_capacity(marker.tables.len());
+    let mut tables: Vec<AdoptionTable> = Vec::with_capacity(marker.tables.len());
     for m in &marker.tables {
-        ident(m)?;
-        if !tables.contains(m) {
-            tables.push(m.clone());
+        ident(&m.name)?;
+        let schema = validate_release_schema(base, &m.schema)?.to_string();
+        if let Some(prev) = tables.iter().find(|x| x.name == m.name) {
+            if prev.schema != schema {
+                return Err(WapError::Conflict(format!(
+                    "the table {catalog}.{base}.{} sits in more than one release schema: \
+                     {catalog}.{}.{} and {catalog}.{schema}.{}",
+                    m.name, prev.schema, m.name, m.name
+                )));
+            }
+            continue;
         }
+        tables.push(AdoptionTable {
+            name: m.name.clone(),
+            schema,
+        });
     }
-    still_held(owner).await?;
-    sql.execute(
-        t,
-        &format!("CREATE SCHEMA IF NOT EXISTS \"{catalog}\".\"{target}\""),
-    )
-    .await
-    .map_err(first_line)?;
-    let have: Vec<String> = sql.base_tables_in(t, target).await.map_err(first_line)?;
-    let resumed: Vec<String> = tables
-        .iter()
-        .filter(|m| have.iter().any(|h| h == *m))
-        .cloned()
-        .collect();
+    let mut schemas: Vec<String> = tables.iter().map(|t| t.schema.clone()).collect();
+    schemas.sort();
+    schemas.dedup();
+    let mut have: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    for schema in &schemas {
+        // Read before creating anything: a refusal must change nothing.
+        let found = sql.base_tables_in(t, schema).await.map_err(first_line)?;
+        have.insert(schema.clone(), found);
+    }
     let mut out = WapAdopted {
-        schema: target.to_string(),
+        schemas: schemas.clone(),
         renamed: Vec::new(),
         resumed: Vec::new(),
         views: 0,
+        views_by_schema: schemas.iter().map(|s| (s.clone(), 0usize)).collect(),
     };
-    // The views of tables already in the release schema first: a crash between a rename and its
-    // view leaves the published name missing, and nothing else may fail before it is back.
-    let mut errors: Vec<String> = Vec::new();
-    for m in &resumed {
+    for schema in &schemas {
         still_held(owner).await?;
-        match create_view(sql, t, catalog, base, target, m, retry, Some(owner)).await {
+        sql.execute(
+            t,
+            &format!("CREATE SCHEMA IF NOT EXISTS \"{catalog}\".\"{schema}\""),
+        )
+        .await
+        .map_err(first_line)?;
+    }
+    let is_resumed = |table: &AdoptionTable| {
+        have.get(&table.schema)
+            .is_some_and(|h| h.iter().any(|n| n == &table.name))
+    };
+    // The views of tables already in their release schema first: a crash between a rename and
+    // its view leaves the published name missing, and nothing else may fail before it is back.
+    let mut errors: Vec<String> = Vec::new();
+    for table in tables.iter().filter(|t| is_resumed(t)) {
+        still_held(owner).await?;
+        match create_view(
+            sql,
+            t,
+            catalog,
+            base,
+            &table.schema,
+            &table.name,
+            retry,
+            Some(owner),
+        )
+        .await
+        {
             Ok(()) => {
-                out.resumed.push(m.clone());
+                *out.views_by_schema.entry(table.schema.clone()).or_insert(0) += 1;
+                out.resumed.push(table.clone());
                 out.views += 1;
             }
             Err(WapError::Lost) => return Err(WapError::Lost),
             Err(e @ WapError::Database(_)) => return Err(e),
-            Err(e) => errors.push(format!("{base}.{m}: {e}")),
+            Err(e) => errors.push(format!("{base}.{}: {e}", table.name)),
         }
     }
     if !errors.is_empty() {
@@ -257,21 +340,22 @@ pub async fn adopt(
             errors.join("; ")
         )));
     }
-    for m in &tables {
-        if resumed.contains(m) {
-            continue;
-        }
+    for table in tables.iter().filter(|t| !is_resumed(t)) {
         still_held(owner).await?;
         sql.execute(
             t,
             &format!(
-                "ALTER TABLE \"{catalog}\".\"{base}\".\"{m}\" RENAME TO \"{catalog}\".\"{target}\".\"{m}\""
+                "ALTER TABLE \"{catalog}\".\"{base}\".\"{name}\" RENAME TO \
+                 \"{catalog}\".\"{schema}\".\"{name}\"",
+                name = table.name,
+                schema = table.schema
             ),
         )
         .await
         .map_err(first_line)?;
-        out.renamed.push(m.clone());
-        create_adoption_view(sql, t, catalog, base, target, m, retry).await?;
+        out.renamed.push(table.clone());
+        create_adoption_view(sql, t, catalog, base, &table.schema, &table.name, retry).await?;
+        *out.views_by_schema.entry(table.schema.clone()).or_insert(0) += 1;
         out.views += 1;
     }
     Ok(out)
@@ -405,18 +489,25 @@ pub async fn record_adoption(
     .bind(views)
     .execute(&mut *tx)
     .await?;
-    sqlx::query(
-        "INSERT INTO dbt.release_schema_refs (release_id, environment_id, schema_name, \
-         published_view_count) VALUES ($1, $2, $3, $4) \
-         ON CONFLICT (release_id, environment_id, schema_name) \
-         DO UPDATE SET published_view_count = EXCLUDED.published_view_count, dropped_at = NULL",
-    )
-    .bind(release)
-    .bind(environment)
-    .bind(&a.schema)
-    .bind(a.views as i32)
-    .execute(&mut *tx)
-    .await?;
+    let mut counts: std::collections::BTreeMap<String, i32> =
+        a.schemas.iter().map(|s| (s.clone(), 0i32)).collect();
+    for (schema, n) in &a.views_by_schema {
+        counts.insert(schema.clone(), *n as i32);
+    }
+    for (schema, n) in counts {
+        sqlx::query(
+            "INSERT INTO dbt.release_schema_refs (release_id, environment_id, schema_name, \
+             published_view_count) VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (release_id, environment_id, schema_name) \
+             DO UPDATE SET published_view_count = EXCLUDED.published_view_count, dropped_at = NULL",
+        )
+        .bind(release)
+        .bind(environment)
+        .bind(&schema)
+        .bind(n)
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await
 }
 
@@ -521,8 +612,13 @@ mod tests {
 
     fn marker(release: i32, tables: &[String]) -> AdoptionMarker {
         AdoptionMarker {
-            schema: format!("mart__r{release}"),
-            tables: tables.to_vec(),
+            tables: tables
+                .iter()
+                .map(|name| AdoptionTable {
+                    name: name.clone(),
+                    schema: format!("mart__r{release}"),
+                })
+                .collect(),
         }
     }
 
@@ -531,6 +627,10 @@ mod tests {
             release,
             &tables.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
         )
+    }
+
+    fn names(v: &[AdoptionTable]) -> Vec<String> {
+        v.iter().map(|t| t.name.clone()).collect()
     }
 
     #[tokio::test]
@@ -552,8 +652,8 @@ mod tests {
         let a = adopt(&f, &target(), "mart", &marker(7, &models()), fast(), &Owned)
             .await
             .unwrap();
-        assert_eq!(a.schema, "mart__r7");
-        assert_eq!(a.renamed, models());
+        assert_eq!(a.schemas, ["mart__r7"]);
+        assert_eq!(names(&a.renamed), models());
         assert_eq!(a.views, 2);
         let log = f.log.lock().unwrap().clone();
         assert_eq!(
@@ -623,8 +723,8 @@ mod tests {
         let a = adopt(&f, &target(), "mart", &marker(7, &models()), fast(), &Owned)
             .await
             .unwrap();
-        assert_eq!(a.resumed, ["orders"]);
-        assert_eq!(a.renamed, ["customers"]);
+        assert_eq!(names(&a.resumed), ["orders"]);
+        assert_eq!(names(&a.renamed), ["customers"]);
         assert_eq!(a.views, 2);
         let renames = f
             .log
@@ -654,8 +754,8 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(a.resumed, ["orders"]);
-        assert_eq!(a.renamed, ["customers"]);
+        assert_eq!(names(&a.resumed), ["orders"]);
+        assert_eq!(names(&a.renamed), ["customers"]);
         assert_eq!(a.views, 2);
         let log = f.log.lock().unwrap().clone();
         let view = log
@@ -715,7 +815,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(a.views, 1);
-        assert_eq!(a.resumed, ["orders"]);
+        assert_eq!(names(&a.resumed), ["orders"]);
         let log = f.log.lock().unwrap().clone();
         assert!(
             !log.iter().any(|s| s.contains("private_scratch")),
@@ -786,8 +886,10 @@ mod tests {
         for bad in ["mart\"; DROP", "Mart", "", "a-b", "mart__r1"] {
             let f = Fake::default();
             let m = AdoptionMarker {
-                schema: format!("{bad}__r1"),
-                tables: vec!["orders".into()],
+                tables: vec![AdoptionTable {
+                    name: "orders".into(),
+                    schema: format!("{bad}__r1"),
+                }],
             };
             let r = adopt(&f, &target(), bad, &m, fast(), &Owned).await;
             // `mart__r1` is a legal identifier but its WAP name would be `mart__r1__r1`.
@@ -809,6 +911,69 @@ mod tests {
         )
         .await;
         assert!(matches!(r, Err(WapError::BadName(_))));
+        assert!(f.log.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_old_marker_shape_is_read_and_the_new_shape_is_written() {
+        let old: AdoptionMarker = serde_json::from_value(serde_json::json!({
+            "schema": "mart__r1",
+            "tables": ["orders", "customers"]
+        }))
+        .unwrap();
+        assert_eq!(old, marker_of(1, &["orders", "customers"]));
+        let new: AdoptionMarker = serde_json::from_value(serde_json::json!({
+            "tables": [
+                {"name": "events", "schema": "mart__r1"},
+                {"name": "orders", "schema": "mart__r2"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            new.tables,
+            [
+                AdoptionTable {
+                    name: "events".into(),
+                    schema: "mart__r1".into()
+                },
+                AdoptionTable {
+                    name: "orders".into(),
+                    schema: "mart__r2".into()
+                }
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(&new).unwrap(),
+            serde_json::json!({
+                "tables": [
+                    {"name": "events", "schema": "mart__r1"},
+                    {"name": "orders", "schema": "mart__r2"}
+                ]
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn the_same_name_in_two_release_schemas_is_refused_before_any_statement() {
+        let f = Fake::default();
+        let m = AdoptionMarker {
+            tables: vec![
+                AdoptionTable {
+                    name: "events".into(),
+                    schema: "mart__r1".into(),
+                },
+                AdoptionTable {
+                    name: "events".into(),
+                    schema: "mart__r2".into(),
+                },
+            ],
+        };
+        let e = adopt(&f, &target(), "mart", &m, fast(), &Owned)
+            .await
+            .unwrap_err();
+        let msg = e.to_string();
+        assert!(msg.contains("mart__r1.events"), "{msg}");
+        assert!(msg.contains("mart__r2.events"), "{msg}");
         assert!(f.log.lock().unwrap().is_empty());
     }
 }
