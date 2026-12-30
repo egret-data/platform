@@ -539,6 +539,34 @@ async fn remove(c: &LinkCtx, who: &User, n: i32, body: Value) -> (StatusCode, Va
 }
 
 #[tokio::test]
+async fn a_pull_request_seen_before_the_branch_is_recorded_is_linked() {
+    let (c, who, n) = setup("x").await;
+    let hold = Arc::new(tokio::sync::Semaphore::new(0));
+    refs(&c.repo, |r| r.hold = Some(hold.clone()));
+    let meanwhile = async {
+        while host_calls(&c).is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let pr = c.open_pr("early", None, DEFAULT_BRANCH, false);
+        assert_eq!(c.opened("d1", pr).await.0, StatusCode::OK);
+        assert!(c.links().await.is_empty(), "not confirmed yet");
+        hold.add_permits(1);
+        pr
+    };
+    let ((s, b), pr) = tokio::join!(create(&c, &who, n, json!({"name": "early"})), meanwhile);
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    assert_eq!(c.links().await, vec![(n, pr, "branch".into())]);
+    assert!(rows(&c).await.is_empty(), "the branch has done its work");
+    let linked = c
+        .issue_events(n)
+        .await
+        .into_iter()
+        .filter(|(e, _, _)| e == "pull_request_linked")
+        .count();
+    assert_eq!(linked, 1);
+}
+
+#[tokio::test]
 async fn removing_a_branch_from_the_issue_leaves_it_on_the_host() {
     let (c, who, n) = setup("x").await;
     let (s, b) = create(&c, &who, n, json!({"name": "gone"})).await;
@@ -567,6 +595,10 @@ async fn removing_a_branch_from_the_issue_leaves_it_on_the_host() {
             .filter(|e| e.contains("dbt_plan_issue:remove_branch"))
             .collect();
     assert_eq!(audit.len(), 1);
+    assert!(
+        audit[0].contains("gone"),
+        "the row names the branch: {audit:?}"
+    );
     let (_, t) = c.issue_timeline(&who, n).await;
     let entry = t["items"]
         .as_array()

@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::githost::{GitHost, GitHostError};
 use crate::planning::errors::{PlanError, StoreError};
+use crate::planning::links;
 use crate::planning::store;
 
 /// The longest name made from a title.
@@ -415,10 +416,14 @@ pub async fn create(db: &Db, new: NewBranch, unknown: &mut bool) -> Result<(), S
     }
     *unknown = true;
     let mut tx = db.pool.begin().await?;
-    if !store::lock_issues(&mut tx, new.ws, &[new.issue])
+    // A pull request of this branch may have been stored while the record was still
+    // unconfirmed. Its rows are locked before the issue, in the order `apply_pr` takes them.
+    let waiting = links::stored_pull_request(&mut tx, new.ws, new.project, &new.name, at).await?;
+    if let Some(issue) = store::lock_issues(&mut tx, new.ws, &[new.issue])
         .await?
-        .is_empty()
+        .first()
     {
+        let number = issue.number;
         store::event(
             &mut tx,
             new.ws,
@@ -428,6 +433,9 @@ pub async fn create(db: &Db, new: NewBranch, unknown: &mut bool) -> Result<(), S
             serde_json::json!({"project_id": new.project, "name": new.name}),
         )
         .await?;
+        if let Some((cr, pr)) = waiting {
+            links::link_confirmed_branch(&mut tx, &new, number, cr, pr).await?;
+        }
     }
     tx.commit().await?;
     *unknown = false;
