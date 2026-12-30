@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""K-3 fake Egret: bundle downloads behind a bearer token. Standard library only.
+"""Fake Egret for the spikes: bundle downloads (K-3) and the identity broker (K-4).
 
-  fake_egret.py serve [--port 8000]          FAKE_EGRET_ROOT, FAKE_EGRET_TOKEN_FILE
+  fake_egret.py serve [--port 8000]          FAKE_EGRET_ROOT, and one of
+      FAKE_EGRET_TOKEN_FILE  one static bundle token (K-3)
+      FAKE_EGRET_IDENTITY    pod identity, a JSON file (K-4, see `gate_from`)
   fake_egret.py put <env> <release> <sha256> < archive.tar.gz
   fake_egret.py point <env> <release>
 
@@ -18,6 +20,11 @@ import shutil
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+try:
+    import identity  # K-4; needs PyJWT, which the K-3 server does not
+except ImportError:
+    identity = None
 
 NAME = r"[a-z0-9][a-z0-9-]*"
 ROUTE = re.compile(rf"/bundles/({NAME})/(current|r-[0-9]+\.json|r-[0-9]+\.tar\.gz)")
@@ -44,9 +51,21 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/healthz":
             return self._send(200, b"ok")
         given = self.headers.get("Authorization", "")
-        if not hmac.compare_digest(given.encode(), f"Bearer {self.server.token}".encode()):
+        gate = self.server.gate
+        if not gate and not hmac.compare_digest(given.encode(), f"Bearer {self.server.token}".encode()):
             return self._send(401, b"unauthorized")
         match = ROUTE.fullmatch(self.path)
+        if gate:
+            seen = {"path": self.path}
+            try:
+                namespace, account, pod = gate.pod(given)
+                seen.update(namespace=namespace, service_account=account, pod=pod)
+                if not match:
+                    return self._send(404, b"not found")
+                gate.bundle(namespace, account, pod, *match.groups())
+            except identity.Refused as refused:
+                return self._refuse(gate, seen, refused)
+            gate.audit({**seen, "result": 200})
         if not match:
             return self._send(404, b"not found")
         env, item = match.groups()
@@ -65,6 +84,32 @@ class Handler(BaseHTTPRequestHandler):
         except FileNotFoundError:
             return self._send(404, b"not found")
 
+    def do_POST(self):  # noqa: N802
+        gate = self.server.gate
+        if not gate or self.path != "/broker/token":
+            return self._send(404, b"not found")
+        seen = {"path": self.path}
+        try:
+            namespace, account, pod = gate.pod(self.headers.get("Authorization", ""))
+            seen.update(namespace=namespace, service_account=account, pod=pod)
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                environment = json.loads(self.rfile.read(min(length, 4096)))["environment"]
+                if not isinstance(environment, str):
+                    raise ValueError
+            except (ValueError, KeyError, TypeError):
+                raise identity.Refused(400, "bad_request") from None
+            seen["environment"] = environment
+            answer = gate.engine_token(namespace, account, environment)
+        except identity.Refused as refused:
+            return self._refuse(gate, seen, refused)
+        gate.audit({**seen, "result": 200})
+        return self._send(200, json.dumps(answer).encode())
+
+    def _refuse(self, gate, seen: dict, refused):
+        gate.audit({**seen, "result": refused.code, "reason": refused.reason})
+        return self._send(refused.code, json.dumps({"error": refused.reason}).encode())
+
     def _send_meta(self, env: str, release: str):
         sha256 = (self.server.root / "releases" / env / f"{release}.sha256").read_text()
         self._send(200, json.dumps({"release": release, "sha256": sha256}).encode())
@@ -76,10 +121,48 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def server(root: Path, token: str, *, port: int = 8000, host: str = "127.0.0.1"):
+def server(root: Path, token: str | None, *, port: int = 8000, host: str = "127.0.0.1", gate=None):
+    if not token and not gate:
+        raise ValueError("a static token or a pod identity gate is required")
     httpd = ThreadingHTTPServer((host, port), Handler)
-    httpd.root, httpd.token = Path(root), token
+    httpd.root, httpd.token, httpd.gate = Path(root), token, gate
     return httpd
+
+
+def gate_from(path: Path):
+    """The identity gate of a cluster run. Keys named here are generated at run time.
+
+    {"jwks_file", "issuer", "audience", "engine_key_file", "engine_lifetime",
+     "airflow_key_file", "instances": {"af-a": {"environment", "api_url", "audience",
+                                               "issuer", "workspace"}}}
+    """
+    import time
+    import uuid
+
+    import jwt
+
+    config = json.loads(Path(path).read_text())
+    instances = config["instances"]
+    airflow_key = Path(config["airflow_key_file"]).read_text()
+
+    def token_for(namespace: str) -> str:
+        instance, now = instances[namespace], int(time.time())
+        claims = {"sub": "egret-broker", "email": "broker@egret.example", "op": "read",
+                  "read_extra": ["rendered"], "workspace": instance["workspace"],
+                  "aud": instance["audience"], "iss": instance["issuer"], "iat": now,
+                  "nbf": now, "exp": now + 60, "jti": uuid.uuid4().hex}
+        return jwt.encode(claims, airflow_key, algorithm="ES256", headers={"kid": "egret-1"})
+
+    return identity.Gate(
+        jwks=json.loads(Path(config["jwks_file"]).read_text()),
+        issuer=config["issuer"], audience=config["audience"],
+        namespaces={name: instance["environment"] for name, instance in instances.items()},
+        running=identity.airflow_running(
+            {name: instance["api_url"] for name, instance in instances.items()}, token_for),
+        engine_key=Path(config["engine_key_file"]).read_text(),
+        engine_lifetime=config["engine_lifetime"],
+        audit=lambda entry: print("audit " + json.dumps(entry), flush=True),
+    )
 
 
 def main() -> None:
@@ -97,8 +180,12 @@ def main() -> None:
     elif args.command == "point":
         point(root, args.env, args.release)
     else:
-        token = Path(os.environ["FAKE_EGRET_TOKEN_FILE"]).read_text().strip()
-        server(root, token, port=args.port, host="0.0.0.0").serve_forever()
+        gate = token = None
+        if config := os.environ.get("FAKE_EGRET_IDENTITY"):
+            gate = gate_from(Path(config))
+        else:
+            token = Path(os.environ["FAKE_EGRET_TOKEN_FILE"]).read_text().strip()
+        server(root, token, port=args.port, host="0.0.0.0", gate=gate).serve_forever()
 
 
 if __name__ == "__main__":

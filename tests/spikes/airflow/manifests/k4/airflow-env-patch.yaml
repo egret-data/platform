@@ -1,0 +1,7 @@
+# K-4: merged into ConfigMap airflow-env after K-3's patch: the environment of this instance
+# and the projected token in place of the static one.
+data:
+  AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST: >-
+    [{"name": "egret", "classpath": "egret_spike.bundle.EgretReleaseBundle",
+      "kwargs": {"base_url": "http://fake-egret.egret-fake.svc:8000", "environment": "shop-prod",
+                 "token_file": "/etc/egret/identity/token", "refresh_interval": 10}}]

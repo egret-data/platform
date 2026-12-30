@@ -1,0 +1,138 @@
+"""K-4: who a pod is, and what the fake Egret gives it.
+
+A pod presents its projected service account token (Egret's audience). The signature is
+checked against the cluster's published keys, so no cluster-wide right is needed; a deleted
+pod is not noticed until its token expires.
+
+The namespace names the instance, and so the environment. A worker's release is the one of
+the running task instance whose hostname is the pod named in the signed token. Pod labels
+and annotations are not used: in 3.4.1 a Dag's `pod_override` is applied after the
+executor's own values and can replace them. The answer is only as good as Airflow's
+database, which the Dag processor and triggerer can write (see the K-4 findings).
+"""
+from __future__ import annotations
+
+import json
+import time
+import urllib.request
+import uuid
+from typing import Callable
+
+import jwt
+
+WORKER = "airflow-worker"
+READERS = frozenset({"airflow-dag-processor", "airflow-triggerer"})
+
+
+class Refused(Exception):
+    def __init__(self, code: int, reason: str):
+        super().__init__(reason)
+        self.code, self.reason = code, reason
+
+
+class Gate:
+    def __init__(self, *, jwks: dict, issuer: str, audience: str, namespaces: dict[str, str],
+                 running: Callable[[str], list[dict]], engine_key, engine_lifetime: int,
+                 audit: Callable[[dict], None], engine_audience: str = "trino"):
+        self.keys = {key["kid"]: jwt.PyJWK(key) for key in jwks["keys"]}
+        self.issuer, self.audience = issuer, audience
+        self.namespaces = namespaces
+        self.running = running
+        self.engine_key, self.engine_lifetime = engine_key, engine_lifetime
+        self.engine_audience = engine_audience
+        self.audit = audit
+
+    # ------------------------------------------------------------------ who is asking
+    def pod(self, authorization: str) -> tuple[str, str, str]:
+        """(namespace, service account, pod name) of a valid pod-bound token, or 401."""
+        scheme, _, token = authorization.partition(" ")
+        if scheme.lower() != "bearer" or not token:
+            raise Refused(401, "no_token")
+        try:
+            key = self.keys[jwt.get_unverified_header(token)["kid"]]
+            claims = jwt.decode(
+                token, key.key, algorithms=["RS256", "ES256"], audience=self.audience,
+                issuer=self.issuer, options={"require": ["exp", "iat", "aud", "iss", "sub"]})
+            bound = claims["kubernetes.io"]
+            namespace = bound["namespace"]
+            account = bound["serviceaccount"]["name"]
+            pod = bound["pod"]["name"]
+        except (jwt.InvalidTokenError, KeyError, TypeError) as exc:
+            raise Refused(401, "bad_token") from exc
+        if claims["sub"] != f"system:serviceaccount:{namespace}:{account}":
+            raise Refused(401, "bad_token")
+        return namespace, account, pod
+
+    def _environment_of(self, namespace: str) -> str:
+        environment = self.namespaces.get(namespace)
+        if environment is None:
+            raise Refused(403, "environment_not_mapped")
+        return environment
+
+    # ------------------------------------------------------------------ the broker
+    def engine_token(self, namespace: str, account: str, environment: str) -> dict:
+        if account != WORKER:
+            raise Refused(401, "not_a_worker")
+        if environment != self._environment_of(namespace):
+            raise Refused(403, "environment_not_mapped")
+        user = "svc_dbt_" + environment.replace("-", "_")
+        now = int(time.time())
+        token = jwt.encode(
+            {"sub": user, "aud": self.engine_audience, "iss": "egret-broker", "iat": now,
+             "nbf": now, "exp": now + self.engine_lifetime, "jti": uuid.uuid4().hex},
+            self.engine_key, algorithm="RS256", headers={"kid": "egret-engine-1"})
+        return {"token": token, "user": user, "expires_in": self.engine_lifetime}
+
+    # ------------------------------------------------------------------ releases
+    def bundle(self, namespace: str, account: str, pod: str, environment: str, item: str) -> None:
+        """Raise unless this pod may read `item` (current, r-N.json, r-N.tar.gz)."""
+        if account != WORKER and account not in READERS:
+            raise Refused(401, "unknown_service_account")
+        if environment != self._environment_of(namespace):
+            raise Refused(403, "environment_not_mapped")
+        if account in READERS:
+            # They load user code of this environment anyway, and callbacks of an old run
+            # need its release.
+            return
+        release = self._release_of(namespace, pod)
+        if item.split(".", 1)[0] != release:
+            raise Refused(403, "release_not_pinned")
+
+    def _release_of(self, namespace: str, pod: str) -> str:
+        try:
+            instances = self.running(namespace)
+        except (OSError, ValueError, KeyError) as exc:
+            raise Refused(503, "airflow_unavailable") from exc
+        mine = [
+            ti for ti in instances
+            if ti.get("state") == "running" and (ti.get("hostname") or "").split(".", 1)[0] == pod
+        ]
+        if len(mine) != 1:
+            raise Refused(403, "run_unknown")
+        release = (mine[0].get("dag_version") or {}).get("bundle_version")
+        if not release:
+            raise Refused(403, "run_unknown")
+        return release
+
+
+def http_json(url: str, token: str) -> dict:
+    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.load(response)
+
+
+def airflow_running(api_urls: dict[str, str], token_for: Callable[[str], str],
+                    fetch: Callable[[str, str], dict] = http_json) -> Callable[[str], list[dict]]:
+    """The running task instances of the instance in a namespace, from its REST API."""
+    def running(namespace: str) -> list[dict]:
+        base = api_urls[namespace].rstrip("/")
+        token = token_for(namespace)
+        found: list[dict] = []
+        while True:
+            page = fetch(f"{base}/api/v2/dags/~/dagRuns/~/taskInstances?state=running"
+                         f"&limit=100&offset={len(found)}", token)
+            found += page["task_instances"]
+            if not page["task_instances"] or len(found) >= page["total_entries"]:
+                return found
+
+    return running

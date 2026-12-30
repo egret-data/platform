@@ -1,0 +1,16 @@
+# K-4: strategic merge patch for the DAG processor and the triggerer. Replaces K-3's shared
+# static bundle token with the component's own projected token.
+spec:
+  template:
+    spec:
+      serviceAccountName: airflow-__CONTAINER__
+      automountServiceAccountToken: false
+      volumes:
+        - name: egret-identity
+          projected:
+            sources:
+              - serviceAccountToken: {audience: egret-broker, expirationSeconds: 600, path: token}
+      containers:
+        - name: __CONTAINER__
+          volumeMounts:
+            - {name: egret-identity, mountPath: /etc/egret/identity, readOnly: true}

@@ -1,0 +1,23 @@
+# K-4: one service account per component that asks Egret for something. None of them gets a
+# Kubernetes API token; each pod mounts only a projected token for Egret.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: airflow-dag-processor, namespace: af-a}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: airflow-triggerer, namespace: af-a}
+automountServiceAccountToken: false
+---
+# The fake Egret reads running task instances from the API server to decide a release.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: api-server-from-egret, namespace: af-a}
+spec:
+  podSelector: {matchLabels: {app: airflow-api-server}}
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: egret-fake}}
+          podSelector: {matchLabels: {app: fake-egret}}
+      ports: [{port: 8080}]

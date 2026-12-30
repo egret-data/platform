@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Unit tests of the A0 spike code, no cluster: the pure hog decision on the host and the
-# EgretAuthManager and the release bundle inside the spike image (Airflow 3.4.1, PyJWT, cryptography), capped at 1 GB.
+# EgretAuthManager, the release bundle and pod identity inside the spike image (Airflow 3.4.1, PyJWT, cryptography), capped at 1 GB.
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$DIR/.." && pwd)"
@@ -15,3 +15,4 @@ in_image() {
 }
 in_image /tests/test_auth_manager.py
 in_image /tests/test_bundle.py
+in_image /tests/test_identity.py
