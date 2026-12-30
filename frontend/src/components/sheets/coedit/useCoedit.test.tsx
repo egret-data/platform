@@ -8,7 +8,7 @@ import { SheetCellSource } from "../grid/sheet/SheetCellSource";
 import { useSheetOps } from "../grid/sheet/useSheetOps";
 import { CoeditMockServer } from "./__tests__/coeditServer";
 import { CoeditRegistry, createCoeditBus, useCoeditWorkbook } from "./useCoedit";
-import { saveCoeditUnsent } from "../collab/unsentStore";
+import { loadUnsent, saveCoeditUnsent } from "../collab/unsentStore";
 
 const ME = "0b6f4f3e-7d1a-4c55-9b0e-2a4f6c1d8e90";
 
@@ -124,6 +124,34 @@ describe("co-edit in useSheetOps", () => {
     expect(hook.result.current.kept[0]!.name).toBe("Old name");
     act(() => registry.noteTabNames(["s2"], ["Sales"]));
     await waitFor(() => expect(hook.result.current.kept[0]!.name).toBe("Sales"));
+    registry.dispose();
+  });
+
+  it("moving a hung write to the one-editor store marks it sent so Reapply warns", async () => {
+    sessionStorage.clear();
+    const moveOp: CellOp = {
+      op: "move",
+      src: { tab: "s1", range: { r0: 0, c0: 0, r1: 0, c1: 0 } },
+      dst: { r: 4, c: 4 },
+    };
+    saveCoeditUnsent(ME, "wb1", "s1", { writes: [{ ops: [moveOp], baseRev: 7, writeId: "w-hung" }] });
+    let release!: () => void;
+    holds.push(new Promise<void>(resolve => (release = resolve)));
+    const bus = createCoeditBus();
+    const registry = new CoeditRegistry({ client: ME, bus, ws: "w", workbookId: "wb1", user: ME });
+    registry.restore();
+    await waitFor(() => expect(calls.filter(c => c.path.endsWith("/cells"))).toHaveLength(1));
+    const off = registry.turnOff();
+    await waitFor(() => expect(loadUnsent(ME, "wb1")).not.toBeNull());
+    const moved = loadUnsent(ME, "wb1")!;
+    expect(moved.sent).toEqual([0]);
+    const oneEditor = setup([], false, ME);
+    await waitFor(() => expect(oneEditor.hook.result.current.kept?.rows).toHaveLength(1));
+    expect(oneEditor.hook.result.current.kept?.canReapply).toBe(false);
+    expect(oneEditor.hook.result.current.kept?.why).toMatch(/may already/i);
+    release();
+    await off;
+    oneEditor.hook.unmount();
     registry.dispose();
   });
 

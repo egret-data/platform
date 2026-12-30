@@ -534,7 +534,8 @@ export class CoeditRegistry {
         const copy = loadCoeditUnsent(key.user, key.wb, entry.tab);
         if (copy === null) continue;
         const tag = (op: CellOp): CellOp => (tabOf(op) == null && !readsTable(op) ? ({ ...op, tab: entry.tab } as CellOp) : op);
-        for (const op of [...copy.writes.flatMap(w => w.ops), ...(copy.kept?.ops ?? [])]) added.push({ op: tag(op), sent: false, by });
+        for (const write of copy.writes) for (const op of write.ops) added.push({ op: tag(op), sent: true, by });
+        for (const op of copy.kept?.ops ?? []) added.push({ op: tag(op), sent: false, by });
       }
       if (added.length === 0) continue;
       const next = unsentOf([...entriesOf(saved), ...added], saved !== null ? aboutOf(saved) : { baseRev: 0 });
