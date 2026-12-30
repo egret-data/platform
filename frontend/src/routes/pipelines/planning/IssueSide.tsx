@@ -28,6 +28,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { LabelChip, PersonAvatar, StateIcon, SubIssueProgress, TypeBadge } from "./IssueBadges";
+import { DevelopmentBlock } from "./DevelopmentBlock";
 import { LabelsDialog } from "./LabelsDialog";
 import { MilestoneDialog } from "./MilestoneDialog";
 import { toggleTerm } from "./searchTerms";
@@ -721,6 +722,7 @@ export function IssueSide({
           <span className="text-muted-foreground">None yet</span>
         )}
       </SideSection>
+      <DevelopmentBlock ws={ws} issue={issue} />
       {labelsDialog ? <LabelsDialog ws={ws} onOpenChange={(open) => !open && setLabelsDialog(false)} /> : null}
       {milestoneDialog ? (
         <MilestoneDialog ws={ws} onOpenChange={(open) => !open && setMilestoneDialog(false)} />

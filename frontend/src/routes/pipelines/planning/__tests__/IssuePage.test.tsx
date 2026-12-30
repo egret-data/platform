@@ -25,10 +25,13 @@ import {
   PERSON,
   PR_50,
   ago,
+  changeRequest,
   issueDetail,
   issuePage,
   milestoneList,
   milestoneRef,
+  projectDto,
+  pullRef,
   subIssues,
   timelineEntry,
   timelinePage,
@@ -76,6 +79,7 @@ let labelsData: DbtPlanningLabel[];
 let milestonesData: DbtPlanningMilestone[];
 let peopleData: DbtPlanningPerson[];
 let boardData: DbtPlanningBoard;
+let projectsData: ReturnType<typeof projectDto>[];
 
 function parentOf(n: number) {
   const found = ISSUES.find((i) => i.number === n);
@@ -121,6 +125,7 @@ function resetServer(over: Partial<DbtPlanningIssueDetail> = {}) {
   milestonesData = MILESTONES.map((m) => ({ ...m }));
   peopleData = [PERSON.lan, PERSON.minh, PERSON.ha];
   boardData = BOARD;
+  projectsData = [projectDto({ id: "p1", name: "Core data" }), projectDto({ id: "p2", name: "Ops" })];
 }
 
 function applyPatch(body: DbtPlanningUpdateIssue): DbtPlanningIssueDetail {
@@ -185,6 +190,13 @@ function defaults(method: string, path: string, body: unknown): unknown {
   }
   if (method === "GET" && p === "/ws/acme/dbt/plan/people") return { people: peopleData };
   if (method === "GET" && p === "/ws/acme/dbt/plan/board") return boardData;
+  if (method === "GET" && p === "/ws/acme/dbt/projects") return projectsData;
+  if (method === "GET" && p === "/ws/acme/dbt/projects/p1/change-requests") {
+    return { items: [changeRequest({ id: "cr-50", number: 50, title: "Book refunds on the order day" })], next_cursor: null };
+  }
+  if (method === "GET" && p === "/ws/acme/dbt/projects/p2/change-requests") {
+    return { items: [changeRequest({ id: "cr-60", number: 60, title: "Repair the nightly load" })], next_cursor: null };
+  }
   return new ApiError(404, "not found", "not_found");
 }
 
@@ -230,7 +242,7 @@ const issueGets = () => h.calls.filter((c) => c.method === "GET" && /\/dbt\/plan
 
 beforeEach(() => {
   sessionStorage.clear();
-  h.perms = new Set(["dbt:read", "dbt:plan:read", "dbt:plan:write"]);
+  h.perms = new Set(["dbt:read", "dbt:plan:read", "dbt:plan:write", "dbt:cr:read"]);
   h.calls = [];
   resetServer();
   h.reply = (method, path, body) => defaults(method, path, body);
@@ -1431,12 +1443,121 @@ describe("Delete issue and Development", () => {
     expect(await screen.findByText("Issues list")).toBeInTheDocument();
   });
 
-  it("has no Development block and no empty box for it", async () => {
+  const development = () => {
+    const el = document.querySelector('[data-name="Development"]');
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  };
+
+  it("shows each linked pull request's state icon and name, and a project name only when there are several", async () => {
+    resetServer({
+      pull_requests: [
+        pullRef({ number: 50, state: "open", project: { id: "p1", name: "Core data" }, href: "/pipelines/acme/changes/p1/50" }),
+        pullRef({ number: 51, state: "draft", title: "Draft work", project: { id: "p2", name: "Ops" }, href: "/pipelines/acme/changes/p2/51" }),
+        pullRef({ number: 52, state: "merged", title: "Old merge", project: { id: "p1", name: "Core data" }, href: "/pipelines/acme/changes/p1/52" }),
+        pullRef({ number: 53, state: "closed", title: "Old close", project: { id: "p1", name: "Core data" }, href: "/pipelines/acme/changes/p1/53" }),
+      ],
+      pull_requests_count: 4,
+    });
     renderPage();
     await screen.findByRole("heading", { level: 1 });
-    expect(document.querySelector('[data-name="Development"]')).toBeNull();
-    expect(screen.queryByRole("heading", { name: "Development" })).not.toBeInTheDocument();
+    const dev = development();
+    expect(within(dev).getByRole("img", { name: "Open" })).toBeInTheDocument();
+    expect(within(dev).getByRole("img", { name: "Draft" })).toBeInTheDocument();
+    expect(within(dev).getByRole("img", { name: "Merged" })).toBeInTheDocument();
+    expect(within(dev).getByRole("img", { name: "Closed" })).toBeInTheDocument();
+    expect(within(dev).getByRole("link", { name: /#50/ })).toHaveAttribute("href", "/pipelines/acme/changes/p1/50");
+    expect(within(dev).getAllByText("Core data").length).toBeGreaterThan(0);
+    expect(within(dev).getByText("Ops")).toBeInTheDocument();
+  });
+
+  it("hides the dbt project name when only one project exists", async () => {
+    resetServer({
+      pull_requests: [pullRef({ number: 50, state: "open", project: { id: "p1", name: "Core data" } })],
+      pull_requests_count: 1,
+    });
+    projectsData = [projectDto({ id: "p1", name: "Core data" })];
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    expect(within(development()).queryByText("Core data")).not.toBeInTheDocument();
+  });
+
+  it("a link from the description is checked, disabled and says why", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.click(within(development()).getByRole("button", { name: "Edit development" }));
+    const option = await screen.findByRole("menuitemcheckbox", { name: /#50/ });
+    expect(option).toHaveAttribute("aria-checked", "true");
+    expect(option).toBeDisabled();
+    expect(screen.getByText("Linked by the description. Edit it to remove the link.")).toBeInTheDocument();
+  });
+
+  it("without cr:read shows only the count of linked pull requests", async () => {
+    h.perms = new Set(["dbt:read", "dbt:plan:read", "dbt:plan:write"]);
+    resetServer({ pull_requests: null, pull_requests_count: 2 });
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    const dev = development();
+    expect(within(dev).getByText("2 linked pull requests")).toBeInTheDocument();
+    expect(within(dev).queryByRole("link", { name: /#/ })).not.toBeInTheDocument();
+    expect(within(dev).queryByRole("button", { name: "Edit development" })).not.toBeInTheDocument();
+  });
+
+  it("without a GitHub connection says why and offers no link", async () => {
+    resetServer({ pull_requests: [], pull_requests_count: 0, viewer: { can_edit: true, can_delete: true, can_link: false, can_create_branch: false } });
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    const dev = development();
+    expect(within(dev).getByText("No dbt project here has a GitHub connection, so no pull request can be linked.")).toBeInTheDocument();
+    expect(within(dev).queryByRole("button", { name: "Edit development" })).not.toBeInTheDocument();
     expect(screen.queryByText(/Create a branch/i)).not.toBeInTheDocument();
+  });
+
+  it("link and unlink a pull request from the Development menu", async () => {
+    const user = userEvent.setup();
+    resetServer({ pull_requests: [], pull_requests_count: 0 });
+    h.reply = (method, path, body) => {
+      if (method === "PUT" && path === "/ws/acme/dbt/plan/issues/3/pull-requests/p1/50") {
+        current = {
+          ...current,
+          pull_requests: [pullRef({ number: 50, state: "open", from_description: false, project: { id: "p1", name: "Core data" } })],
+          pull_requests_count: 1,
+        };
+        return current;
+      }
+      if (method === "DELETE" && path === "/ws/acme/dbt/plan/issues/3/pull-requests/p1/50") {
+        current = { ...current, pull_requests: [], pull_requests_count: 0 };
+        return undefined;
+      }
+      return defaults(method, path, body);
+    };
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.click(within(development()).getByRole("button", { name: "Edit development" }));
+    const search = await screen.findByLabelText("Search pull requests");
+    await user.type(search, "refund");
+    const option = await screen.findByRole("menuitemcheckbox", { name: /#50/ });
+    expect(option).toHaveAttribute("aria-checked", "false");
+    await user.click(option);
+    await waitFor(() => expect(h.calls.some((c) => c.method === "PUT" && c.path === "/ws/acme/dbt/plan/issues/3/pull-requests/p1/50")).toBe(true));
+    await waitFor(() => expect(within(development()).getByRole("link", { name: /#50/ })).toBeInTheDocument());
+
+    await user.click(within(development()).getByRole("button", { name: "Edit development" }));
+    const linked = await screen.findByRole("menuitemcheckbox", { name: /#50/ });
+    expect(linked).toHaveAttribute("aria-checked", "true");
+    await user.click(linked);
+    await waitFor(() => expect(h.calls.some((c) => c.method === "DELETE" && c.path === "/ws/acme/dbt/plan/issues/3/pull-requests/p1/50")).toBe(true));
+    await waitFor(() => expect(within(development()).queryByRole("link", { name: /#50/ })).not.toBeInTheDocument());
+  });
+
+  it("no Create a branch and no stage while the API says they are later", async () => {
+    resetServer({ pull_requests: [], pull_requests_count: 0 });
+    renderPage();
+    await screen.findByRole("heading", { name: "Development" });
+    const dev = development();
+    expect(within(dev).queryByText(/Create a branch/i)).not.toBeInTheDocument();
+    expect(within(dev).queryByText(/stage/i)).not.toBeInTheDocument();
   });
 });
 

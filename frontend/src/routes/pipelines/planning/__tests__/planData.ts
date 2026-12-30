@@ -1,7 +1,10 @@
 import type {
+  DbtChangeRequestDto,
   DbtPlanningBoard,
   DbtPlanningCloseReason,
   DbtPlanningIssue,
+  DbtPlanningIssueLink,
+  DbtProjectDto,
   DbtPlanningIssueDetail,
   DbtPlanningIssuePage,
   DbtPlanningLabel,
@@ -337,3 +340,60 @@ export const timelinePage = (
   items: DbtPlanningTimelineEntry[] = [timelineEntry()],
   next_cursor: string | null = null,
 ): DbtPlanningTimelinePage => ({ items, next_cursor });
+
+export const projectDto = (over: Partial<DbtProjectDto> = {}): DbtProjectDto => ({
+  id: "p1",
+  name: "Core data",
+  repo_url: "https://github.com/acme/shop",
+  default_branch: "main",
+  subdirectory: "",
+  git_secret_id: null,
+  engine_database_id: "db1",
+  engine_kind: "trino",
+  capabilities: { personal_schema: true, write_audit_publish: true, data_diff: true, preview: true },
+  dev_catalog: "dev",
+  dbt_version: "1.11",
+  created_at: ago(30),
+  updated_at: ago(2),
+  ...over,
+});
+
+export const changeRequest = (over: Partial<DbtChangeRequestDto> = {}): DbtChangeRequestDto => ({
+  id: "cr-50",
+  number: 50,
+  title: "Book refunds on the order day",
+  description: null,
+  status: "open",
+  draft: false,
+  head_branch: "feature/refunds",
+  base_branch: "main",
+  head_sha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+  base_sha: "ffee0011",
+  host: { kind: "github", url: "https://github.com/acme/shop/pull/50", mergeable: true },
+  author: { user: PERSON.minh, host_login: "minh" },
+  created_at: ago(3),
+  updated_at: ago(1),
+  merged_at: null,
+  merged_sha: null,
+  closed_at: null,
+  closed_by: null,
+  ci: { state: "passed", run_id: null, run_head_sha: null, finished_at: null } as DbtChangeRequestDto["ci"],
+  schema: { name: "ci_cr50", state: "active" },
+  sync: { state: "ok", last_synced_at: ago(1) },
+  release_ids: [],
+  viewer_can: { edit: true, close: true, reopen: false, rerun_ci: false, preview: false },
+  ...over,
+});
+
+export const issueLink = (over: Partial<DbtPlanningIssueLink> = {}): DbtPlanningIssueLink => ({
+  issue: {
+    number: 9,
+    key: "EG-9",
+    title: "Change fct_revenue",
+    state: "open",
+    close_reason: null,
+    status: "in_review",
+  },
+  from_description: false,
+  ...over,
+});

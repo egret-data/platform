@@ -108,6 +108,7 @@ const PLAN_ERROR_TEXT: Record<string, string> = {
   plan_label_not_found: "That label no longer exists.",
   plan_milestone_not_found: "That milestone no longer exists.",
   plan_label_exists: "A label with that name already exists.",
+  plan_link_from_description: "Linked by the description. Edit it to remove the link.",
   plan_milestone_exists: "A milestone with that title already exists.",
   plan_person_not_allowed: "That person cannot be assigned to issues in this workspace.",
   plan_limit_reached: "The workspace has reached a limit. Remove something before trying again.",

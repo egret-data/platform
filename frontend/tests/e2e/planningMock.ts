@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 import type {
+  DbtChangeRequestDto,
   DbtPlanningBoard,
   DbtPlanningIssue,
   DbtPlanningIssueDetail,
@@ -13,6 +14,7 @@ import type {
   DbtPlanningUpdateIssue,
   DbtPlanningUpdateLabel,
   DbtPlanningUpdateMilestone,
+  DbtProjectDto,
 } from "../../src/api/generated/model";
 import {
   BOARD,
@@ -22,11 +24,13 @@ import {
   MILESTONES,
   OPEN_ISSUES,
   PERSON,
+  changeRequest,
   issue,
   issueDetail,
   issuePage,
   milestone,
   milestoneList,
+  projectDto,
   timelinePage,
 } from "../../src/routes/pipelines/planning/__tests__/planData";
 
@@ -85,6 +89,11 @@ export class PlanningMock implements PlanningAnswer {
   milestones: DbtPlanningMilestone[] = clone(MILESTONES);
   board: DbtPlanningBoard = clone(BOARD);
   people: DbtPlanningPerson[] = [PERSON.lan, PERSON.minh, PERSON.ha];
+  projects: DbtProjectDto[] = [projectDto({ id: "p1", name: "Core data" }), projectDto({ id: "p2", name: "Ops" })];
+  projectChangeRequests: Record<string, DbtChangeRequestDto[]> = {
+    p1: [changeRequest({ id: "cr-50", number: 50, title: "Book refunds on the order day" })],
+    p2: [changeRequest({ id: "cr-60", number: 60, title: "Repair the nightly load" })],
+  };
   answer?: (req: PlanningRequest) => Reply | undefined;
   issues: (req: PlanningRequest) => Reply = () => ({ body: issuePage(OPEN_ISSUES, 6, 2) });
   create: (req: PlanningRequest) => Reply = (req) => {
@@ -313,6 +322,11 @@ export class PlanningMock implements PlanningAnswer {
         : this.people
       ).slice(0, 10);
       return { body: { people: found } };
+    }
+    if (method === "GET" && path === `/ws/${WS}/dbt/projects`) return { body: clone(this.projects) };
+    const projectCrs = new RegExp(`^/ws/${WS}/dbt/projects/([^/]+)/change-requests$`).exec(path);
+    if (method === "GET" && projectCrs) {
+      return { body: { items: clone(this.projectChangeRequests[projectCrs[1]!] ?? []), next_cursor: null } };
     }
     if (method === "GET" && path === `/ws/${WS}/dbt/plan/board`) return { body: clone(this.board) };
     if (method === "PATCH" && path === `/ws/${WS}/dbt/plan/board`) {

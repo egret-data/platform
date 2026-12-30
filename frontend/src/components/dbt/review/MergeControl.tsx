@@ -83,6 +83,7 @@ export function MergeControl({ ws, projectId, cr, gate }: { ws: string; projectI
         qc.invalidateQueries({ queryKey: getDbtGetChangeRequestQueryKey(ws, projectId, cr.number) }),
         qc.invalidateQueries({ queryKey: getDbtGetGateQueryKey(ws, projectId, cr.number) }),
         qc.invalidateQueries({ queryKey: getDbtListChangeRequestsQueryKey(ws, projectId) }),
+        qc.invalidateQueries({ queryKey: ["planning", ws] }),
       ]);
     } catch (e) {
       const kind = dbtErrorKind(e);

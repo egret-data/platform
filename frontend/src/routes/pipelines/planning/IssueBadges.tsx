@@ -189,7 +189,7 @@ const PULL_ICON_CLASS: Record<DbtPlanningPullState, string> = {
 };
 
 export function PullRequestIcon({ state, size = 14 }: { state: DbtPlanningPullState; size?: number }) {
-  const label = state === "merged" ? "Merged" : state;
+  const label = state === "merged" ? "Merged" : state.charAt(0).toUpperCase() + state.slice(1);
   const Icon = state === "merged" ? GitMerge : GitPullRequest;
   return (
     <span role="img" aria-label={label} className="inline-flex shrink-0 items-center">

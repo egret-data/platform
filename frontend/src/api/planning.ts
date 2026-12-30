@@ -12,10 +12,12 @@ import {
   useDbtDeleteMilestone,
   useDbtGetBoard,
   useDbtGetIssue,
+  useDbtLinkPullRequest,
   useDbtListIssues,
   useDbtListLabels,
   useDbtListMilestones,
   useDbtListPeople,
+  useDbtUnlinkPullRequest,
   useDbtUpdateBoard,
   useDbtUpdateComment,
   useDbtUpdateIssue,
@@ -313,6 +315,34 @@ export function usePlanningDeleteComment(ws: string) {
 export function usePlanningDeleteIssue(ws: string) {
   const qc = useQueryClient();
   return useDbtDeleteIssue({
+    mutation: {
+      onSuccess: () => {
+        void qc.invalidateQueries({ queryKey: planningKeys.all(ws) });
+      },
+    },
+  });
+}
+
+/** Link a pull request to an issue; the server's issue detail takes the cache and every planning query refreshes. */
+export function usePlanningLinkPullRequest(ws: string) {
+  const qc = useQueryClient();
+  return useDbtLinkPullRequest({
+    mutation: {
+      onSuccess: (response) => {
+        const updated = (response as { data?: DbtPlanningIssueDetail }).data;
+        if (updated && typeof updated === "object" && "number" in updated) {
+          qc.setQueryData(planningKeys.issue(ws, updated.number), { status: 200, data: updated });
+        }
+        void qc.invalidateQueries({ queryKey: planningKeys.all(ws) });
+      },
+    },
+  });
+}
+
+/** Unlink a pull request from an issue; every planning query of the workspace refreshes (both pages' caches). */
+export function usePlanningUnlinkPullRequest(ws: string) {
+  const qc = useQueryClient();
+  return useDbtUnlinkPullRequest({
     mutation: {
       onSuccess: () => {
         void qc.invalidateQueries({ queryKey: planningKeys.all(ws) });
