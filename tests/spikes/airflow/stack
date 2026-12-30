@@ -32,6 +32,7 @@ fail() { printf 'FAIL  %s\n' "$*"; FAILS=$((FAILS + 1)); }
 cap_of() { case "$1" in core) echo 14 ;; starrocks) echo 12 ;; multi) echo 18 ;; esac; }
 reserve_of() { case "$1" in core) echo 46Gi ;; starrocks) echo 48Gi ;; multi) echo 42Gi ;; esac; }
 node_cgroup() { echo "/sys/fs/cgroup/system.slice/docker-$(docker inspect -f '{{.Id}}' "$A0_NODE").scope"; }
+oom_kill_of() { awk '$1=="oom_kill"{print $2}' "$1/memory.events"; }
 
 # Between two steps: stop for CI, and notice a watchdog that fired or died.
 checkpoint() {
@@ -138,22 +139,41 @@ airflow_up() {
 }
 
 smoke() {
-  local s="deploy/airflow-scheduler" state="" i
+  local s="deploy/airflow-scheduler" state="" i worker left seen="" gone=0 ready=1 d
   checkpoint
-  say "smoke: one task in a worker pod"
+  say "smoke: components healthy, then one task in a worker pod"
+  for d in api-server scheduler dag-processor; do
+    [ "$(k -n af-a get deploy "airflow-$d" -o jsonpath='{.status.availableReplicas}' 2>/dev/null)" = 1 ] || ready=0
+  done
+  if [ "$ready" = 1 ] && k -n af-a exec deploy/airflow-api-server -c api-server -- \
+      curl -fsS -m 5 -o /dev/null http://127.0.0.1:8080/api/v2/monitor/health 2>/dev/null; then
+    pass smoke_components
+  else fail smoke_components; fi
   for i in $(seq 30); do
     grep -q '^a0_smoke ' <<<"$(k -n af-a exec "$s" -c scheduler -- airflow dags list -o plain 2>/dev/null)" && break
     sleep 4
   done
   k -n af-a exec "$s" -c scheduler -- airflow dags unpause a0_smoke >/dev/null
   k -n af-a exec "$s" -c scheduler -- airflow dags trigger a0_smoke >/dev/null
-  for i in $(seq 45); do
+  for i in $(seq 60); do
+    worker=$(k -n af-a get pods -l app=airflow-worker -o name 2>/dev/null || true)
+    [ -n "$worker" ] && seen="$worker"
     state=$(k -n af-a exec "$s" -c scheduler -- airflow dags list-runs a0_smoke -o plain 2>/dev/null |
       grep -oE ' (success|failed) ' | head -1 | tr -d ' ' || true)
     [ -n "$state" ] && break
-    sleep 4
+    sleep 2
   done
-  if [ "$state" = success ]; then pass smoke_task; else fail "smoke_task (state: ${state:-none after 180 s})"; fi
+  if [ "$state" = success ] && [ -n "$seen" ]; then
+    pass "smoke_task (KubernetesExecutor pod ${seen##pod/} in af-a)"
+  else
+    fail "smoke_task (state: ${state:-none after 120 s}, worker pod seen: ${seen:-none})"
+  fi
+  for i in $(seq 30); do
+    left=$(k -n af-a get pods -l app=airflow-worker -o name 2>/dev/null || true)
+    [ -z "$left" ] && { gone=1; break; }
+    sleep 2
+  done
+  if [ "$gone" = 1 ]; then pass smoke_worker_pod_deleted; else fail "smoke_worker_pod_deleted ($left)"; fi
 }
 
 # ------------------------------------------------------------------------------ containment
@@ -191,8 +211,11 @@ cap_is_set() {
 }
 
 hog_dies_inside_node() {
-  local cg base low now reason="" ready=0 drop_mb end
+  local cg cap base low now exit_code="" end n=0 drop_mb ready=0
+  local oom_before oom_after peak swap alloc_mib verdict rc
   cg=$(node_cgroup)
+  cap=$(cat "$cg/memory.max")
+  oom_before=$(oom_kill_of "$cg")
   base=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
   low=$base
   # 80 x 256 MiB of written (not only reserved) memory = 20 GiB.
@@ -201,29 +224,30 @@ hog_dies_inside_node() {
     >"$A0_STATE_DIR/hog.yaml"
   k apply -f "$A0_STATE_DIR/hog.yaml" >/dev/null
   end=$((SECONDS + 300))
-  local n=0
   while [ $SECONDS -lt $end ]; do
     now=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
     [ "$now" -lt "$low" ] && low=$now
     n=$((n + 1))
     if [ $((n % 4)) = 0 ]; then
-      reason=$(k -n "$CHECK_NS" get pod hog -o jsonpath='{.status.containerStatuses[0].state.terminated.reason}' 2>/dev/null || true)
-      [ -n "$reason" ] && break
+      exit_code=$(k -n "$CHECK_NS" get pod hog -o jsonpath='{.status.containerStatuses[0].state.terminated.exitCode}' 2>/dev/null || true)
+      [ -n "$exit_code" ] && break
     fi
     sleep 0.25
   done
   drop_mb=$(((base - low) / 1024))
   k wait --for=condition=Ready node --all --timeout=180s >/dev/null 2>&1 && ready=1
+  oom_after=$(oom_kill_of "$cg")
+  peak=$(cat "$cg/memory.peak")
+  swap=$(cat "$cg/memory.swap.current")
   k -n "$CHECK_NS" logs hog >"$A0_OUT/hog.log" 2>&1 || true
-  {
-    echo "reason=$reason last_allocated_mib=$(tail -1 "$A0_OUT/hog.log") host_memavailable_kb_before=$base lowest=$low drop_mib=$drop_mb samples=$n"
-    echo "node memory.peak=$(cat "$cg/memory.peak") swap.current=$(cat "$cg/memory.swap.current") node_ready_after=$ready"
-    tr '\n' ' ' <"$cg/memory.events"; echo
-  } | tee "$A0_OUT/hog.txt" | sed 's/^/      /'
+  alloc_mib=$(tail -1 "$A0_OUT/hog.log" 2>/dev/null | tr -dc '0-9' || true)
   drop hog || true
-  if [ "$reason" = OOMKilled ] && [ "$drop_mb" -le $((15 * 1024)) ] && [ "$ready" = 1 ]; then
-    pass hog_dies_inside_node
-  else fail hog_dies_inside_node; fi
+  printf 'exit_code=%s oom_kill_before=%s oom_kill_after=%s peak_bytes=%s cap_bytes=%s swap_bytes=%s drop_mib=%s node_ready=%s allocated_mib=%s host_memavailable_kb_before=%s lowest=%s samples=%s\n' \
+    "$exit_code" "$oom_before" "$oom_after" "$peak" "$cap" "$swap" "$drop_mb" "$ready" "$alloc_mib" "$base" "$low" "$n" |
+    tee "$A0_OUT/hog.txt" | sed 's/^/      /'
+  verdict=$(python3 -I "$DIR/lib/hog.py" <"$A0_OUT/hog.txt") && rc=0 || rc=$?
+  printf '%s\n' "$verdict" | tee -a "$A0_OUT/hog.txt" | sed 's/^/      /'
+  if [ "$rc" = 0 ]; then pass hog_dies_inside_node; else fail hog_dies_inside_node; fi
 }
 
 overcommit_stays_pending() {
@@ -288,7 +312,7 @@ forty_pods_start() {
 }
 
 verify() {
-  local profile
+  local profile c hog_fails
   profile=$(cat "$A0_STATE_DIR/profile")
   mkdir -p "$A0_OUT"
   checkpoint
@@ -297,18 +321,18 @@ verify() {
   load python:3.12-slim
   k create namespace "$CHECK_NS" >/dev/null
   cap_is_set "$(cap_of "$profile")"
-  checkpoint
-  hog_dies_inside_node
-  if [ "$FAILS" != 0 ]; then
-    echo "hog_dies_inside_node or the cap failed: nothing else may run on this machine" >&2
-    down
-    exit 1
-  fi
-  local c
   for c in overcommit_stays_pending policy_is_enforced forty_pods_start; do
     checkpoint
     "$c"
   done
+  checkpoint
+  hog_fails=$FAILS
+  hog_dies_inside_node
+  if [ "$FAILS" -gt "$hog_fails" ]; then
+    echo "hog_dies_inside_node failed: nothing else may run on this machine" >&2
+    down
+    exit 1
+  fi
   k delete namespace "$CHECK_NS" --wait=false >/dev/null
 }
 

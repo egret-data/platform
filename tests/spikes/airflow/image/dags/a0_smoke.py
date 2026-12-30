@@ -1,5 +1,7 @@
 """One task, to show that the scheduler can start a worker pod."""
 
+import time
+
 from airflow.sdk import dag, task
 
 
@@ -7,6 +9,7 @@ from airflow.sdk import dag, task
 def a0_smoke():
     @task
     def hello() -> str:
+        time.sleep(8)
         return "ok"
 
     hello()
