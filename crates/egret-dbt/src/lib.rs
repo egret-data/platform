@@ -31,6 +31,8 @@ mod deploy_api;
 mod deploy_gate;
 mod deploy_store;
 mod deploy_validate;
+#[allow(dead_code)]
+pub mod delivery;
 mod design_api;
 mod design_store;
 mod engine;
