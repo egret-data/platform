@@ -336,6 +336,13 @@ pub struct DbtUpdateChangeRequestRequest {
     pub title: Option<String>,
     pub description: Option<String>,
     pub draft: Option<bool>,
+    /// The title the caller edited from. Sent with a change, a different current title on the
+    /// host refuses it with `change_request_text_stale`.
+    #[serde(default)]
+    pub expected_title: Option<String>,
+    /// The same for the description.
+    #[serde(default)]
+    pub expected_description: Option<String>,
     /// The `name` of the design to link; `null` unlinks; absent leaves it as it is.
     #[serde(default, deserialize_with = "crate::designs::present")]
     #[schema(value_type = Option<String>)]

@@ -17,6 +17,17 @@ export interface DbtUpdateChangeRequestRequest {
   /** @nullable */
   draft?: boolean | null;
   /**
+     * The title the caller edited from. Sent with a change, a different current title on the
+     * host refuses it with `change_request_text_stale`.
+     * @nullable
+     */
+  expected_title?: string | null;
+  /**
+     * The same for the description.
+     * @nullable
+     */
+  expected_description?: string | null;
+  /**
      * The `name` of the design to link; `null` unlinks; absent leaves it as it is.
      * @nullable
      */

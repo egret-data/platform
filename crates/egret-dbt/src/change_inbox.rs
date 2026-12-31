@@ -10,6 +10,7 @@
 //! | `approved`              | the author                          | an open CR has an active approval, none against |
 //! | `merge_blocked_by_host` | the author                          | the host refused the merge (branch protection) |
 //! | `needs_review`          | a user named in an `owners` rule    | an open CR touches the rule's paths and the user has not reviewed this head |
+//! | `needs_review`          | a user asked to review              | an open CR, nothing said about its head yet |
 //! | `override_used`         | holders of `dbt:policy:manage`      | a CR merged in the last 7 days past an unmet gate |
 //! | `policy_invalid`        | holders of `dbt:policy:manage`      | `egret.yml` on the default branch has errors |
 //!
@@ -68,6 +69,7 @@ pub(crate) async fn items(
     slug: &str,
     user: Uuid,
     manages_policy: bool,
+    can_review: bool,
 ) -> DbtResult<Vec<DbtInboxItem>> {
     let mut out = Vec::new();
 
@@ -107,9 +109,11 @@ pub(crate) async fn items(
         serde_json::Value,
         serde_json::Value,
         DateTime<Utc>,
+        bool,
     );
     let rows: Vec<OwnerRow> = sqlx::query_as(
-        "SELECT cr.project_id, cr.number, cr.title, pp.doc -> 'owners', s.files, cr.updated_at \
+        "SELECT cr.project_id, cr.number, cr.title, pp.doc -> 'owners', s.files, cr.updated_at, \
+                s.verified \
            FROM dbt.change_requests cr \
            JOIN dbt.projects p ON p.id = cr.project_id \
            JOIN dbt.project_policy pp ON pp.project_id = cr.project_id \
@@ -129,7 +133,7 @@ pub(crate) async fn items(
     .await
     .map_err(internal)?;
     let me = format!("user:{user}");
-    for (project, n, title, owners, files, at) in rows {
+    for (project, n, title, owners, files, at, verified) in rows {
         let paths: Vec<String> = files
             .as_array()
             .map(|a| {
@@ -142,13 +146,55 @@ pub(crate) async fn items(
         let mine = owners
             .iter()
             .any(|r| r.owners.contains(&me) && paths.iter().any(|p| any_match(&r.paths, p)));
-        if mine {
+        // An unverified list may be that of another commit, so it rules nobody in or out.
+        // Opening the pull request reads the files again.
+        if mine || !verified {
+            let ask = if verified {
+                "needs your review"
+            } else {
+                "may need your review, open it to check the files"
+            };
             out.push(item(
                 "needs_review",
-                format!("#{n} {title}: needs your review"),
+                format!("#{n} {title}: {ask}"),
                 at,
                 change_request_href(slug, project, n),
             ));
+        }
+    }
+
+    // Asked to review and nothing said about this head yet. Someone who lost access sees none.
+    if can_review {
+        let rows: Vec<(Uuid, i32, String, DateTime<Utc>)> = sqlx::query_as(
+            "SELECT cr.project_id, cr.number, cr.title, cr.updated_at \
+               FROM dbt.cr_review_requests q \
+               JOIN dbt.change_requests cr ON cr.id = q.cr_id \
+               JOIN dbt.projects p ON p.id = cr.project_id \
+              WHERE p.workspace_id = $1 AND q.user_id = $2 AND cr.status = 'open' \
+                AND NOT EXISTS (SELECT 1 FROM dbt.cr_reviews v WHERE v.cr_id = cr.id \
+                      AND v.reviewer_user_id = $2 AND v.head_sha = cr.head_sha \
+                      AND v.state = 'active') \
+              ORDER BY cr.updated_at DESC LIMIT 100",
+        )
+        .bind(ws)
+        .bind(user)
+        .fetch_all(pool)
+        .await
+        .map_err(internal)?;
+        for (project, n, title, at) in rows {
+            let href = change_request_href(slug, project, n);
+            // Also an owner of a changed path: one item.
+            if !out
+                .iter()
+                .any(|i| i.status == "needs_review" && i.href == href)
+            {
+                out.push(item(
+                    "needs_review",
+                    format!("#{n} {title}: needs your review"),
+                    at,
+                    href,
+                ));
+            }
         }
     }
 

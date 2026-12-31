@@ -172,6 +172,8 @@ const EVENT_LOOK: Record<string, { icon: LucideIcon; circle?: string }> = {
   review_submitted: { icon: Eye },
   review_synced: { icon: Eye },
   review_dismissed: { icon: Ban },
+  review_requested: { icon: Eye },
+  review_request_removed: { icon: Eye },
 };
 
 /** What a person did, to read after their name. */
@@ -188,6 +190,10 @@ const BY_PERSON: Record<string, string> = {
 };
 
 function sentence(e: DbtCrEvent): string {
+  if (e.kind === "review_requested" || e.kind === "review_request_removed") {
+    const who = (e.data as { reviewer?: { display_name?: string } } | null | undefined)?.reviewer?.display_name ?? "someone";
+    return e.kind === "review_requested" ? `requested a review from ${who}` : `removed the review request for ${who}`;
+  }
   if (!e.actor) return eventText(e);
   const words = BY_PERSON[e.kind];
   if (!words) {

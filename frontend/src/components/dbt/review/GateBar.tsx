@@ -6,7 +6,7 @@ import { Link } from "react-router-dom";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { getDbtGetChangeRequestQueryKey, getDbtGetGateQueryKey, useDbtCreateCiRun, useDbtGetGate } from "@/api/generated/dbt/dbt";
+import { getDbtGetChangeRequestQueryKey, getDbtGetGateQueryKey, useDbtCreateCiRun, useDbtUpdateChangeRequest, useDbtGetGate } from "@/api/generated/dbt/dbt";
 import type { DbtChangeRequestDto, DbtGateFix, DbtGateRequirement } from "@/api/generated/model";
 import { CiNotConfigured } from "@/components/dbt/ci/CiNotConfigured";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
@@ -22,11 +22,12 @@ import { designPath } from "@/routes/pipelines/designs/designUi";
 /** Where a fix action sends the user inside the change request page. */
 export type CrTab = "overview" | "files" | "impact" | "reviews" | "checks" | "plan" | "preview";
 
-function FixButton({ fix, requirement, hostUrl, onTab, ws, projectId, design, onLinkDesign }: {
+function FixButton({ fix, requirement, hostUrl, onTab, onAsk, ws, projectId, design, onLinkDesign }: {
   fix: DbtGateFix;
   requirement: DbtGateRequirement;
   hostUrl: string | null;
   onTab: (t: CrTab) => void;
+  onAsk?: () => void;
   ws: string;
   projectId: string;
   design?: DbtDesignRefDto | null;
@@ -39,6 +40,7 @@ function FixButton({ fix, requirement, hostUrl, onTab, ws, projectId, design, on
   // check (open_check) also gets it there, since its fix text says "push a fix, or rerun CI" (S3 audit).
   if (kind === "rerun_ci") return null;
   if (kind === "open_check") return <Button size="sm" variant="outline" onClick={() => onTab("checks")}>{label}</Button>;
+  if (kind === "request_review" && onAsk) return <Button size="sm" variant="outline" onClick={onAsk}>{label}</Button>;
   if (kind === "request_review" || kind === "approve") return <Button size="sm" variant="outline" onClick={() => onTab("reviews")}>{label}</Button>;
   if (kind === "link_design") {
     return <Button size="sm" variant="outline" onClick={() => (onLinkDesign ? onLinkDesign() : onTab("overview"))}>{label}</Button>;
@@ -76,8 +78,10 @@ function FixButton({ fix, requirement, hostUrl, onTab, ws, projectId, design, on
  * The merge status of one change request: the next thing worth doing, every rule with its state and the
  * way to fix it, and the Merge control. It reads `GET …/gate` only; Merge sends its own request.
  */
-export function GateBar({ ws, projectId, cr, hostUrl, onTab, design, onLinkDesign }: {
+export function GateBar({ ws, projectId, cr, hostUrl, onTab, onAsk, design, onLinkDesign }: {
   ws: string; projectId: string; cr: DbtChangeRequestDto; hostUrl: string | null; onTab: (t: CrTab) => void;
+  /** Opens the ask menu (`request_review`); absent for someone who may not ask. */
+  onAsk?: () => void;
   /** The design this change links, if any, for the `open_design` fix. */
   design?: DbtDesignRefDto | null;
   /** Opens the Link a design picker (`link_design`). */
@@ -86,6 +90,8 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab, design, onLinkDesig
   const qc = useQueryClient();
   const q = useDbtGetGate(ws, projectId, cr.number, { query: { retry: false, refetchInterval: cr.ci.state === "queued" || cr.ci.state === "running" ? 4000 : false } });
   const rerun = useDbtCreateCiRun();
+  const update = useDbtUpdateChangeRequest();
+  const [readyError, setReadyError] = useState<string | null>(null);
   const [notConfigured, setNotConfigured] = useState(false);
   const gate = q.data?.status === 200 ? q.data.data : undefined;
 
@@ -133,6 +139,18 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab, design, onLinkDesig
     }
   }
 
+  // Draft state lives on the host; who may edit can end it here.
+  const mayReady = cr.status === "open" && cr.draft && cr.viewer_can.edit;
+  async function markReady() {
+    setReadyError(null);
+    try {
+      await update.mutateAsync({ workspace: ws, id: projectId, n: cr.number, data: { draft: false } });
+    } catch (e) {
+      setReadyError(dbtErrorMessage(e, "Could not mark the pull request ready for review."));
+    }
+    await refresh();
+  }
+
   // A merged or closed change has no next step: its rules are a record, kept behind the fold with no fix buttons.
   const settled = merged || closed;
   const openReqs = settled ? [] : gate.requirements.filter((r) => r.status !== "met");
@@ -145,8 +163,8 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab, design, onLinkDesig
       r={r}
       hideFixText={settled || r.fix?.text === gate.next_step?.text}
       action={
-        r.fix && r.status !== "met" && !settled ? (
-          <FixButton fix={r.fix} requirement={r} hostUrl={hostUrl} onTab={onTab} ws={ws} projectId={projectId} design={design} onLinkDesign={onLinkDesign} />
+        r.fix && r.status !== "met" && !settled && !(mayReady && r.fix.action.kind === "undraft") ? (
+          <FixButton fix={r.fix} requirement={r} hostUrl={hostUrl} onTab={onTab} onAsk={onAsk} ws={ws} projectId={projectId} design={design} onLinkDesign={onLinkDesign} />
         ) : null
       }
     />
@@ -204,7 +222,17 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab, design, onLinkDesig
 
       {showActions ? (
         <div className="space-y-2 border-t px-4 py-3">
+          {readyError ? (
+            <Alert variant="destructive" role="alert">
+              <AlertDescription>{readyError}</AlertDescription>
+            </Alert>
+          ) : null}
           <div className="flex flex-wrap items-center gap-2">
+            {mayReady ? (
+              <Button size="sm" disabled={update.isPending} onClick={() => void markReady()}>
+                Ready for review
+              </Button>
+            ) : null}
             {cr.status === "open" ? <MergeControl ws={ws} projectId={projectId} cr={cr} gate={gate} /> : null}
             {needsRerun ? (
               <Button size="sm" variant="outline" disabled={rerun.isPending} onClick={() => void doRerun()} data-testid="gate-rerun">

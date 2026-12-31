@@ -1209,6 +1209,29 @@ pub async fn run_with(
     inputs: serde_json::Value,
     before_pass_time: Duration,
 ) -> Ran {
+    run_paced(
+        pool,
+        workspace,
+        reg,
+        source,
+        inputs,
+        Duration::ZERO,
+        before_pass_time,
+    )
+    .await
+}
+
+/// [`run_with`], with a sleep of `before_tick` before every tick as well: a
+/// loaded machine of known slowness. Only tests pass anything but zero.
+pub async fn run_paced(
+    pool: &PgPool,
+    workspace: Uuid,
+    reg: &Handlers,
+    source: &str,
+    inputs: serde_json::Value,
+    before_tick: Duration,
+    before_pass_time: Duration,
+) -> Ran {
     // `build_plan` first, and separately, so that a flow egret refuses is
     // reported as a refusal rather than as a driver failure. It is the same
     // call `start_execution` makes; making it here costs one plan build and
@@ -1255,6 +1278,22 @@ pub async fn run_with(
         // an ordinary mismatch, and never as `Broken`. `Broken` is the verdict
         // `every_mismatching_entry_is_attributed_to_the_field_it_differs_on`
         // asserts at 0.
+        if !before_tick.is_zero() {
+            tokio::time::sleep(before_tick).await;
+        }
+        // This harness has no `MAX_DURATION` window (the capped `Sleep` leaves
+        // none), but `sla_deadline` is wall-clock: a slow enough machine reached
+        // it between two ticks and the next `wake` failed the execution, so the
+        // trace depended on the load. Cleared before every tick, on the
+        // process's own database clone.
+        if let Err(e) = sqlx::query(
+            "UPDATE workflow.executions SET sla_deadline = NULL WHERE sla_deadline IS NOT NULL",
+        )
+        .execute(pool)
+        .await
+        {
+            return Ran::Broken(format!("clear sla_deadline: {e}"));
+        }
         match worker::tick(pool, BATCH, reg).await {
             Ok(0) => {}
             Ok(_) => continue,

@@ -484,7 +484,7 @@ async fn every_documented_operation_is_mounted() {
         }
     }
     assert_eq!(
-        checked, 210,
-        "the contract declares 210 operations (179 + 25 slice A10 planning + 6 of the pull request list and page)"
+        checked, 213,
+        "the contract declares 213 operations (179 + 25 slice A10 planning + 6 of the pull request list and page + 3 of the reviewers)"
     );
 }

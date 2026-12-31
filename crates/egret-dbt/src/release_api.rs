@@ -897,8 +897,22 @@ async fn inbox(
     let manages_policy = egret_core::authz::require(&*st.pdp, &ctx, DBT_POLICY_MANAGE)
         .await
         .is_ok();
+    let can_review = egret_core::authz::require(&*st.pdp, &ctx, crate::DBT_CR_READ)
+        .await
+        .is_ok()
+        && egret_core::authz::require(&*st.pdp, &ctx, crate::DBT_REVIEW)
+            .await
+            .is_ok();
     items.extend(
-        crate::change_inbox::items(&st.projects.db().pool, ws, &slug, user, manages_policy).await?,
+        crate::change_inbox::items(
+            &st.projects.db().pool,
+            ws,
+            &slug,
+            user,
+            manages_policy,
+            can_review,
+        )
+        .await?,
     );
     // Lateness of a source is shown to whoever can read the runs (the Health page it opens).
     if egret_core::authz::require(&*st.pdp, &ctx, DBT_RUN_READ)

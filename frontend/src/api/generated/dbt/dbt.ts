@@ -61,6 +61,8 @@ import type {
   DbtCrPreviewRequest,
   DbtCrReview,
   DbtCrReviewList,
+  DbtCrReviewerCandidates,
+  DbtCrReviewers,
   DbtCreateBackfillRequest,
   DbtCreateChangeRequestRequest,
   DbtCreateDeploymentRequest,
@@ -146,6 +148,7 @@ import type {
   DbtListCatalogParams,
   DbtListChangeRequestsParams,
   DbtListCiRunsParams,
+  DbtListCrReviewerCandidatesParams,
   DbtListDeploymentsParams,
   DbtListDesignCommentsParams,
   DbtListDesignHistoryParams,
@@ -251,6 +254,7 @@ import type {
   DbtSelectorPreviewParams,
   DbtSessionDeferRequest,
   DbtSessionDto,
+  DbtSetCrReviewersRequest,
   DbtSetWapRequest,
   DbtStartInvocationRequest,
   DbtStepTypeList,
@@ -10369,6 +10373,11 @@ export type dbtDeleteCrCommentResponse404 = {
   status: 404
 }
 
+export type dbtDeleteCrCommentResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
 export type dbtDeleteCrCommentResponse500 = {
   data: ErrorBody
   status: 500
@@ -10377,7 +10386,7 @@ export type dbtDeleteCrCommentResponse500 = {
 export type dbtDeleteCrCommentResponseSuccess = (dbtDeleteCrCommentResponse204) & {
   headers: Headers;
 };
-export type dbtDeleteCrCommentResponseError = (dbtDeleteCrCommentResponse401 | dbtDeleteCrCommentResponse403 | dbtDeleteCrCommentResponse404 | dbtDeleteCrCommentResponse500) & {
+export type dbtDeleteCrCommentResponseError = (dbtDeleteCrCommentResponse401 | dbtDeleteCrCommentResponse403 | dbtDeleteCrCommentResponse404 | dbtDeleteCrCommentResponse429 | dbtDeleteCrCommentResponse500) & {
   headers: Headers;
 };
 
@@ -10944,15 +10953,25 @@ export type dbtGetCrDiffResponse404 = {
   status: 404
 }
 
+export type dbtGetCrDiffResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
 export type dbtGetCrDiffResponse500 = {
   data: ErrorBody
   status: 500
 }
 
+export type dbtGetCrDiffResponse502 = {
+  data: ErrorBody
+  status: 502
+}
+
 export type dbtGetCrDiffResponseSuccess = (dbtGetCrDiffResponse200) & {
   headers: Headers;
 };
-export type dbtGetCrDiffResponseError = (dbtGetCrDiffResponse401 | dbtGetCrDiffResponse403 | dbtGetCrDiffResponse404 | dbtGetCrDiffResponse500) & {
+export type dbtGetCrDiffResponseError = (dbtGetCrDiffResponse401 | dbtGetCrDiffResponse403 | dbtGetCrDiffResponse404 | dbtGetCrDiffResponse409 | dbtGetCrDiffResponse500 | dbtGetCrDiffResponse502) & {
   headers: Headers;
 };
 
@@ -11110,15 +11129,25 @@ export type dbtListCrFilesResponse404 = {
   status: 404
 }
 
+export type dbtListCrFilesResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
 export type dbtListCrFilesResponse500 = {
   data: ErrorBody
   status: 500
 }
 
+export type dbtListCrFilesResponse502 = {
+  data: ErrorBody
+  status: 502
+}
+
 export type dbtListCrFilesResponseSuccess = (dbtListCrFilesResponse200) & {
   headers: Headers;
 };
-export type dbtListCrFilesResponseError = (dbtListCrFilesResponse401 | dbtListCrFilesResponse403 | dbtListCrFilesResponse404 | dbtListCrFilesResponse500) & {
+export type dbtListCrFilesResponseError = (dbtListCrFilesResponse401 | dbtListCrFilesResponse403 | dbtListCrFilesResponse404 | dbtListCrFilesResponse409 | dbtListCrFilesResponse500 | dbtListCrFilesResponse502) & {
   headers: Headers;
 };
 
@@ -12058,7 +12087,449 @@ export const useDbtReopenChangeRequest = <TError = ErrorBody,
       > => {
       return useMutation(getDbtReopenChangeRequestMutationOptions(options), queryClient);
     }
-    export type dbtListReviewsResponse200 = {
+    export type dbtListCrReviewersResponse200 = {
+  data: DbtCrReviewers
+  status: 200
+}
+
+export type dbtListCrReviewersResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtListCrReviewersResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtListCrReviewersResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtListCrReviewersResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtListCrReviewersResponseSuccess = (dbtListCrReviewersResponse200) & {
+  headers: Headers;
+};
+export type dbtListCrReviewersResponseError = (dbtListCrReviewersResponse401 | dbtListCrReviewersResponse403 | dbtListCrReviewersResponse404 | dbtListCrReviewersResponse500) & {
+  headers: Headers;
+};
+
+export type dbtListCrReviewersResponse = (dbtListCrReviewersResponseSuccess | dbtListCrReviewersResponseError)
+
+export const getDbtListCrReviewersUrl = (workspace: string,
+    id: string,
+    n: number,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/reviewers`
+}
+
+/**
+ * The people asked to review, the `user:` owners a policy rule requires for the current head, and anyone who reviewed. `state` counts reviews of the current head only. Never carries an email address.
+ * @summary Reviewers of a pull request
+ */
+export const dbtListCrReviewers = async (workspace: string,
+    id: string,
+    n: number, options?: Parameters<typeof customInstance>[1]): Promise<dbtListCrReviewersResponse> => {
+
+  return customInstance<dbtListCrReviewersResponse>(getDbtListCrReviewersUrl(workspace,id,n),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtListCrReviewersQueryKey = (workspace: string,
+    id: string,
+    n: number,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/reviewers`
+    ] as const;
+    }
+
+
+export const getDbtListCrReviewersQueryOptions = <TData = Awaited<ReturnType<typeof dbtListCrReviewers>>, TError = ErrorBody>(workspace: string,
+    id: string,
+    n: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListCrReviewers>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtListCrReviewersQueryKey(workspace,id,n);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtListCrReviewers>>> = ({ signal }) => dbtListCrReviewers(workspace,id,n, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined && n !== null && n !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtListCrReviewers>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtListCrReviewersQueryResult = NonNullable<Awaited<ReturnType<typeof dbtListCrReviewers>>>
+export type DbtListCrReviewersQueryError = ErrorBody
+
+
+export function useDbtListCrReviewers<TData = Awaited<ReturnType<typeof dbtListCrReviewers>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListCrReviewers>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtListCrReviewers>>,
+          TError,
+          Awaited<ReturnType<typeof dbtListCrReviewers>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtListCrReviewers<TData = Awaited<ReturnType<typeof dbtListCrReviewers>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListCrReviewers>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtListCrReviewers>>,
+          TError,
+          Awaited<ReturnType<typeof dbtListCrReviewers>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtListCrReviewers<TData = Awaited<ReturnType<typeof dbtListCrReviewers>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListCrReviewers>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Reviewers of a pull request
+ */
+
+export function useDbtListCrReviewers<TData = Awaited<ReturnType<typeof dbtListCrReviewers>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListCrReviewers>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtListCrReviewersQueryOptions(workspace,id,n,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtSetCrReviewersResponse200 = {
+  data: DbtCrReviewers
+  status: 200
+}
+
+export type dbtSetCrReviewersResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtSetCrReviewersResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtSetCrReviewersResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtSetCrReviewersResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type dbtSetCrReviewersResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
+export type dbtSetCrReviewersResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
+export type dbtSetCrReviewersResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtSetCrReviewersResponseSuccess = (dbtSetCrReviewersResponse200) & {
+  headers: Headers;
+};
+export type dbtSetCrReviewersResponseError = (dbtSetCrReviewersResponse401 | dbtSetCrReviewersResponse403 | dbtSetCrReviewersResponse404 | dbtSetCrReviewersResponse409 | dbtSetCrReviewersResponse422 | dbtSetCrReviewersResponse429 | dbtSetCrReviewersResponse500) & {
+  headers: Headers;
+};
+
+export type dbtSetCrReviewersResponse = (dbtSetCrReviewersResponseSuccess | dbtSetCrReviewersResponseError)
+
+export const getDbtSetCrReviewersUrl = (workspace: string,
+    id: string,
+    n: number,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/reviewers`
+}
+
+/**
+ * Replaces the set of asked people, at most 10. Each new one must be an active member who can open the pull request and holds `dbt:review`, and is not its author. People a policy rule requires stay listed whatever is sent. Changes nothing in the merge gate. Audited.
+ * @summary Ask people to review a pull request
+ */
+export const dbtSetCrReviewers = async (workspace: string,
+    id: string,
+    n: number,
+    dbtSetCrReviewersRequest: DbtSetCrReviewersRequest, options?: Parameters<typeof customInstance>[1]): Promise<dbtSetCrReviewersResponse> => {
+
+  return customInstance<dbtSetCrReviewersResponse>(getDbtSetCrReviewersUrl(workspace,id,n),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dbtSetCrReviewersRequest)
+  }
+);}
+
+
+
+
+
+export const getDbtSetCrReviewersMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtSetCrReviewers>>, TError,{workspace: string;id: string;n: number;data: DbtSetCrReviewersRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtSetCrReviewers>>, TError,{workspace: string;id: string;n: number;data: DbtSetCrReviewersRequest}, TContext> => {
+
+const mutationKey = ['dbtSetCrReviewers'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtSetCrReviewers>>, {workspace: string;id: string;n: number;data: DbtSetCrReviewersRequest}> = (props) => {
+          const {workspace,id,n,data} = props ?? {};
+
+          return  dbtSetCrReviewers(workspace,id,n,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtSetCrReviewersMutationResult = NonNullable<Awaited<ReturnType<typeof dbtSetCrReviewers>>>
+    export type DbtSetCrReviewersMutationBody = DbtSetCrReviewersRequest
+    export type DbtSetCrReviewersMutationError = ErrorBody
+
+    /**
+ * @summary Ask people to review a pull request
+ */
+export const useDbtSetCrReviewers = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtSetCrReviewers>>, TError,{workspace: string;id: string;n: number;data: DbtSetCrReviewersRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtSetCrReviewers>>,
+        TError,
+        {workspace: string;id: string;n: number;data: DbtSetCrReviewersRequest},
+        TContext
+      > => {
+      return useMutation(getDbtSetCrReviewersMutationOptions(options), queryClient);
+    }
+    export type dbtListCrReviewerCandidatesResponse200 = {
+  data: DbtCrReviewerCandidates
+  status: 200
+}
+
+export type dbtListCrReviewerCandidatesResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtListCrReviewerCandidatesResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtListCrReviewerCandidatesResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtListCrReviewerCandidatesResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtListCrReviewerCandidatesResponseSuccess = (dbtListCrReviewerCandidatesResponse200) & {
+  headers: Headers;
+};
+export type dbtListCrReviewerCandidatesResponseError = (dbtListCrReviewerCandidatesResponse401 | dbtListCrReviewerCandidatesResponse403 | dbtListCrReviewerCandidatesResponse404 | dbtListCrReviewerCandidatesResponse500) & {
+  headers: Headers;
+};
+
+export type dbtListCrReviewerCandidatesResponse = (dbtListCrReviewerCandidatesResponseSuccess | dbtListCrReviewerCandidatesResponseError)
+
+export const getDbtListCrReviewerCandidatesUrl = (workspace: string,
+    id: string,
+    n: number,
+    params?: DbtListCrReviewerCandidatesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/reviewers/candidates?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/reviewers/candidates`
+}
+
+/**
+ * At most 10 active members who can open the pull request and hold `dbt:review`, without its author. `q` matches the shown name only.
+ * @summary Who can be asked to review
+ */
+export const dbtListCrReviewerCandidates = async (workspace: string,
+    id: string,
+    n: number,
+    params?: DbtListCrReviewerCandidatesParams, options?: Parameters<typeof customInstance>[1]): Promise<dbtListCrReviewerCandidatesResponse> => {
+
+  return customInstance<dbtListCrReviewerCandidatesResponse>(getDbtListCrReviewerCandidatesUrl(workspace,id,n,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtListCrReviewerCandidatesQueryKey = (workspace: string,
+    id: string,
+    n: number,
+    params?: DbtListCrReviewerCandidatesParams,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/change-requests/${encodeURIComponent(n)}/reviewers/candidates`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getDbtListCrReviewerCandidatesQueryOptions = <TData = Awaited<ReturnType<typeof dbtListCrReviewerCandidates>>, TError = ErrorBody>(workspace: string,
+    id: string,
+    n: number,
+    params?: DbtListCrReviewerCandidatesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListCrReviewerCandidates>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtListCrReviewerCandidatesQueryKey(workspace,id,n,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtListCrReviewerCandidates>>> = ({ signal }) => dbtListCrReviewerCandidates(workspace,id,n,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined && n !== null && n !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtListCrReviewerCandidates>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtListCrReviewerCandidatesQueryResult = NonNullable<Awaited<ReturnType<typeof dbtListCrReviewerCandidates>>>
+export type DbtListCrReviewerCandidatesQueryError = ErrorBody
+
+
+export function useDbtListCrReviewerCandidates<TData = Awaited<ReturnType<typeof dbtListCrReviewerCandidates>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number,
+    params: undefined |  DbtListCrReviewerCandidatesParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListCrReviewerCandidates>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtListCrReviewerCandidates>>,
+          TError,
+          Awaited<ReturnType<typeof dbtListCrReviewerCandidates>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtListCrReviewerCandidates<TData = Awaited<ReturnType<typeof dbtListCrReviewerCandidates>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number,
+    params?: DbtListCrReviewerCandidatesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListCrReviewerCandidates>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtListCrReviewerCandidates>>,
+          TError,
+          Awaited<ReturnType<typeof dbtListCrReviewerCandidates>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtListCrReviewerCandidates<TData = Awaited<ReturnType<typeof dbtListCrReviewerCandidates>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number,
+    params?: DbtListCrReviewerCandidatesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListCrReviewerCandidates>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Who can be asked to review
+ */
+
+export function useDbtListCrReviewerCandidates<TData = Awaited<ReturnType<typeof dbtListCrReviewerCandidates>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    n: number,
+    params?: DbtListCrReviewerCandidatesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtListCrReviewerCandidates>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtListCrReviewerCandidatesQueryOptions(workspace,id,n,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtListReviewsResponse200 = {
   data: DbtCrReviewList
   status: 200
 }
@@ -12244,10 +12715,15 @@ export type dbtSubmitReviewResponse500 = {
   status: 500
 }
 
+export type dbtSubmitReviewResponse502 = {
+  data: ErrorBody
+  status: 502
+}
+
 export type dbtSubmitReviewResponseSuccess = (dbtSubmitReviewResponse200) & {
   headers: Headers;
 };
-export type dbtSubmitReviewResponseError = (dbtSubmitReviewResponse400 | dbtSubmitReviewResponse401 | dbtSubmitReviewResponse403 | dbtSubmitReviewResponse404 | dbtSubmitReviewResponse409 | dbtSubmitReviewResponse500) & {
+export type dbtSubmitReviewResponseError = (dbtSubmitReviewResponse400 | dbtSubmitReviewResponse401 | dbtSubmitReviewResponse403 | dbtSubmitReviewResponse404 | dbtSubmitReviewResponse409 | dbtSubmitReviewResponse500 | dbtSubmitReviewResponse502) & {
   headers: Headers;
 };
 

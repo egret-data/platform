@@ -266,6 +266,10 @@ async fn seed_roles(db: &Db) {
         ),
         ("dbt_d_none".into(), vec!["dbt:read"]),
         (
+            "dbt_cr_manage_only".into(),
+            vec!["dbt:read", "dbt:manage", "dbt:cr:read"],
+        ),
+        (
             "dbt_d_noread".into(),
             vec!["dbt:design:read", "dbt:design:write", "dbt:design:approve"],
         ),
@@ -1404,6 +1408,18 @@ pub struct FakeRefs {
     pub author_name: Option<String>,
     /// The answer to a commit list.
     pub commits_fail: Option<egret_dbt::githost::GitHostError>,
+    /// The answer to a pull request read.
+    pub read_fails: Option<egret_dbt::githost::GitHostError>,
+    /// A push that lands while the next file list is read: the new head of the pull request.
+    pub push_during_files: Option<String>,
+    /// A push that is forced back while the next file list is read: the commit pushed and the
+    /// files listed for it. The head is the old one again before and after.
+    pub flip_during_files: Option<(String, Vec<egret_dbt::githost::ChangedFile>)>,
+    /// Comparisons of two commits asked for.
+    pub compares: usize,
+    /// Pull request reads and file list reads asked for.
+    pub pr_reads: usize,
+    pub file_lists: usize,
 }
 
 pub static REFS: std::sync::LazyLock<
@@ -1579,6 +1595,12 @@ impl egret_dbt::githost::GitHost for FakeHost {
         repo: &str,
         n: i32,
     ) -> egret_dbt::githost::GitHostResult<egret_dbt::githost::PrInfo> {
+        if let Some(e) = refs(repo, |r| {
+            r.pr_reads += 1;
+            r.read_fails.clone()
+        }) {
+            return Err(e);
+        }
         forge_get(repo, n).ok_or(egret_dbt::githost::GitHostError::NotFound)
     }
     async fn update_pr(
@@ -1645,15 +1667,63 @@ impl egret_dbt::githost::GitHost for FakeHost {
         n: i32,
         cap: usize,
     ) -> egret_dbt::githost::GitHostResult<egret_dbt::githost::ChangedFiles> {
-        let all = PR_FILES
+        let mut all = PR_FILES
             .lock()
             .unwrap()
             .get(&(repo.to_string(), n))
             .cloned()
             .unwrap_or_default();
+        let mut head = forge_get(repo, n).map(|p| p.head_sha);
+        let (push, flip) = refs(repo, |r| {
+            r.file_lists += 1;
+            (r.push_during_files.take(), r.flip_during_files.take())
+        });
+        if let Some(sha) = push {
+            forge_change(repo, n, |pr| pr.head_sha = sha);
+        }
+        if let (Some((sha, files)), Some(back)) = (flip, head.clone()) {
+            forge_change(repo, n, |pr| pr.head_sha = sha.clone());
+            all = files;
+            head = Some(sha);
+            forge_change(repo, n, |pr| pr.head_sha = back);
+        }
+        // As GitHub: an entry that is still there names the commit, a removed one the base.
+        let named_heads = head
+            .into_iter()
+            .filter(|_| all.iter().any(|f| f.status != "removed"))
+            .collect();
         Ok(egret_dbt::githost::ChangedFiles {
             truncated: all.len() > cap,
             files: all.into_iter().take(cap).collect(),
+            named_heads,
+        })
+    }
+    async fn compare_files(
+        &self,
+        repo: &str,
+        _base: &str,
+        head: &str,
+    ) -> egret_dbt::githost::GitHostResult<egret_dbt::githost::ChangedFiles> {
+        refs(repo, |r| r.compares += 1);
+        let n = FORGE
+            .lock()
+            .unwrap()
+            .get(repo)
+            .and_then(|l| l.iter().find(|p| p.head_sha == head).map(|p| p.number));
+        let all = n
+            .and_then(|n| {
+                PR_FILES
+                    .lock()
+                    .unwrap()
+                    .get(&(repo.to_string(), n))
+                    .cloned()
+            })
+            .unwrap_or_default();
+        let max = egret_dbt::githost::MAX_COMPARE_FILES;
+        Ok(egret_dbt::githost::ChangedFiles {
+            truncated: all.len() >= max,
+            files: all.into_iter().take(max).collect(),
+            named_heads: Vec::new(),
         })
     }
     async fn get_file(

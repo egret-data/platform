@@ -188,8 +188,8 @@ async fn a_named_owner_is_asked_to_review_until_they_have() {
     };
     for (path, expect) in [("models/other/a.sql", 0), ("models/billing/a.sql", 1)] {
         sqlx::query(
-            "INSERT INTO dbt.cr_snapshots (cr_id, project_id, head_sha, files) \
-             SELECT id, project_id, head_sha, $2 FROM dbt.change_requests WHERE project_id = $1 \
+            "INSERT INTO dbt.cr_snapshots (cr_id, project_id, head_sha, files, verified) \
+             SELECT id, project_id, head_sha, $2, true FROM dbt.change_requests WHERE project_id = $1 \
              ON CONFLICT (cr_id, head_sha) DO UPDATE SET files = EXCLUDED.files",
         )
         .bind(pid)
@@ -206,6 +206,43 @@ async fn a_named_owner_is_asked_to_review_until_they_have() {
     assert!(c.inbox(&au).await.is_empty());
     let (s, r) = c.review(&owner, n, "approve", &head).await;
     assert_eq!(s, StatusCode::OK, "{r}");
+    assert!(c.inbox(&owner).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_unverified_file_list_does_not_rule_an_owner_out() {
+    let c = setup().await;
+    let au = c.fx.member("ws_editor").await;
+    let owner = c.fx.member("ws_editor").await;
+    c.open(&au, "feat-a").await;
+    let pid = Uuid::parse_str(&c.pid).unwrap();
+    sqlx::query(
+        "INSERT INTO dbt.project_policy (project_id, doc, errors, loaded_at) VALUES ($1, $2, '[]', now()) \
+         ON CONFLICT (project_id) DO UPDATE SET doc = EXCLUDED.doc",
+    )
+    .bind(pid)
+    .bind(json!({"owners": [{"paths": ["models/billing/**"], "owners": [format!("user:{}", owner.id)], "approvals": 1}]}))
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    // As a row written before the files were confirmed: no owned path in it.
+    sqlx::query(
+        "INSERT INTO dbt.cr_snapshots (cr_id, project_id, head_sha, files, verified) \
+         SELECT id, project_id, head_sha, '[]'::jsonb, false \
+           FROM dbt.change_requests WHERE project_id = $1",
+    )
+    .bind(pid)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let items = c.inbox(&owner).await;
+    assert_eq!(Ctx::statuses(&items), ["needs_review"], "{items:?}");
+    let title = items[0]["title"].as_str().unwrap();
+    assert!(title.contains("may need your review"), "{title}");
+    sqlx::query("UPDATE dbt.cr_snapshots SET verified = true")
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
     assert!(c.inbox(&owner).await.is_empty());
 }
 

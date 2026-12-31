@@ -223,6 +223,25 @@ describe("what arrives while somebody reads", () => {
     await user.click(screen.getByRole("button", { name: "Review changes" }));
     expect(screen.getByTestId("review-form").textContent).toContain("Applies to commit fffffff");
   });
+
+  it.each(["the file list", "a diff"])("offers Reload when %s finds a push the page does not know of", async (where) => {
+    const user = userEvent.setup();
+    setup("", REVIEWER);
+    await screen.findByTestId("review-form", undefined, LONG);
+    const push = () => server.rg.hostAhead.set(13, "f".repeat(40));
+    if (where === "the file list") push();
+    await user.click(screen.getByRole("tab", { name: /^Files changed/ }));
+    if (where === "a diff") {
+      const rows = within(await screen.findByRole("list", { name: "Changed files" }, LONG));
+      push();
+      await user.click(rows.getAllByRole("button")[0]);
+    }
+    await screen.findByTestId("new-commits", undefined, LONG);
+    expect(screen.queryByText(/Could not load/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+    await waitFor(() => expect(screen.queryByTestId("new-commits")).toBeNull(), LONG);
+    await screen.findByRole("list", { name: "Changed files" }, LONG);
+  });
 });
 
 describe("comments", () => {

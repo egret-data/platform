@@ -36,6 +36,14 @@ export interface ReviewGateState {
   gateReply: Reply | null;
   gateDelayMs: number;
   nextReview: number;
+  /** A head the host has and the page has not: the next files or diff read takes it in and is refused. */
+  hostAhead: Map<number, string>;
+  /** Asked user ids per change request number. */
+  asked: Map<number, string[]>;
+  /** Who may be asked. */
+  people: Rec[];
+  /** Set to make `PUT reviewers` answer with this reply. */
+  askReply: Reply | null;
 }
 
 const U = { minh: { id: "u2", display_name: "Minh Pham" }, mai: { id: "u3", display_name: "Mai Le" }, linh: { id: "u1", display_name: "Linh Tran" } };
@@ -57,6 +65,10 @@ export function newReviewGateState(): ReviewGateState {
     gateReply: null,
     gateDelayMs: 0,
     nextReview: 1,
+    hostAhead: new Map(),
+    asked: new Map(),
+    people: [U.mai, U.minh, U.linh].map((u) => ({ ...u, hint: null })),
+    askReply: null,
   };
 }
 
@@ -82,7 +94,7 @@ export function computeGate(s: FakeDbtServer, c: Rec): Rec {
   });
   const reqs: Rec[] = [];
   reqs.push(req("open", "Open", c.status === "open" ? "met" : "unmet", c.status === "open" ? "The pull request is open." : `The pull request is ${c.status}.`));
-  reqs.push(req("not_draft", "Ready for review", c.draft ? "unmet" : "met", c.draft ? "This is still a draft." : "Not a draft.", c.draft ? { text: "Mark it ready for review on the Git host.", action: { kind: "undraft", label: "Mark ready", target: null } } : null));
+  reqs.push(req("not_draft", "Ready for review", c.draft ? "unmet" : "met", c.draft ? "This is still a draft." : "Not a draft.", c.draft ? { text: "Mark it ready for review.", action: { kind: "undraft", label: "Mark ready", target: null } } : null));
   reqs.push(req("mergeable", "No conflicts", c.host.mergeable === false ? "blocked" : "met", c.host.mergeable === false ? `The branch conflicts with ${c.base_branch}.` : `No conflicts with ${c.base_branch}.`, c.host.mergeable === false ? { text: "Resolve the conflicts on the Git host.", action: { kind: "open_conflicts", label: "Open on GitHub", target: null } } : null));
   const checkStatus = ci === "passed" ? "met" : ci === "queued" || ci === "running" ? "pending" : "unmet";
   const checkSummary = ci === "passed" ? "All checks passed on this commit." : ci === "queued" || ci === "running" ? "Checks are running on this commit." : ci === "none" ? "CI has not run on this commit." : ci === "stale" ? "CI ran on an older commit." : "A check failed on this commit.";
@@ -121,6 +133,28 @@ export function computeGate(s: FakeDbtServer, c: Rec): Rec {
 
 function crOf(s: FakeDbtServer, n: number): Rec | undefined {
   return (s as unknown as { changeRequests: Rec[] }).changeRequests.find((x) => x.number === n);
+}
+
+/** Asked people first, then anyone else who reviewed this change. */
+function reviewersOf(s: FakeDbtServer, c: Rec): Rec {
+  const st = state(s);
+  const n = c.number as number;
+  const reviews = st.reviews.get(n) ?? [];
+  const asked = st.asked.get(n) ?? [];
+  const current = (match: (r: Rec) => boolean) => {
+    const v = reviews.filter((r) => match(r) && r.state === "active" && r.head_sha === c.head_sha).map((r) => r.verdict);
+    return v.includes("approve") ? "approved" : v.includes("request_changes") ? "changes_requested" : v.length ? "commented" : "waiting";
+  };
+  const ids = [...new Set([...asked, ...reviews.filter((r) => r.state !== "dismissed" && r.reviewer.user).map((r) => r.reviewer.user.id as string)])].filter((id) => id !== c.author.user?.id);
+  const person = (id: string) => st.people.find((p) => p.id === id) ?? { ...(reviews.find((r) => r.reviewer.user?.id === id)?.reviewer.user ?? { id, display_name: id }), hint: null };
+  const logins = [...new Set(reviews.filter((r) => r.state !== "dismissed" && !r.reviewer.user).map((r) => r.reviewer.host_login as string))].filter((l) => l !== c.author.host_login);
+  return {
+    can_edit: c.status === "open" && s.permissions.includes("dbt:cr:create"),
+    items: [
+      ...ids.map((id) => ({ person: person(id), login: null, state: current((r) => r.reviewer.user?.id === id), by_rule: null, asked: asked.includes(id) })),
+      ...logins.map((login) => ({ person: null, login, state: current((r) => !r.reviewer.user && r.reviewer.host_login === login), by_rule: null, asked: false })),
+    ],
+  };
 }
 
 /** Adds change requests 13 (needs review) and 14 (draft with a conflict), files, diffs and a policy. */
@@ -207,12 +241,37 @@ export function handleReviewGate(s: FakeDbtServer, method: string, rel: string, 
     const d = need("dbt:cr:read");
     if (d && /\/(gate|reviews|files|diff|manifest-diff|merge)/.test(rel)) return d;
   }
+  const rv = /^\/change-requests\/(\d+)\/reviewers(\/candidates)?$/.exec(rel);
+  if (rv) {
+    const c = crOf(s, Number(rv[1]));
+    if (!c) return err(404, "change_request_not_found", "pull request not found");
+    if (method === "GET" && !rv[2]) return need("dbt:cr:read") ?? { status: 200, body: reviewersOf(s, c) };
+    const d = need("dbt:cr:create");
+    if (d) return d;
+    if (method === "GET") {
+      const q = (query.get("q") ?? "").toLowerCase();
+      return { status: 200, body: { people: st.people.filter((p) => p.id !== c.author.user?.id && p.display_name.toLowerCase().includes(q)) } };
+    }
+    if (method === "PUT") {
+      if (st.askReply) return st.askReply;
+      if (c.status !== "open") return err(409, "change_request_not_open", "this pull request is not open");
+      st.asked.set(c.number, b.user_ids);
+      return { status: 200, body: reviewersOf(s, c) };
+    }
+  }
+
   const m = /^\/change-requests\/(\d+)\/(gate|reviews|files|diff|manifest-diff|merge)(?:\/([^/]+)\/dismiss)?$/.exec(rel);
   if (!m) return null;
   const n = Number(m[1]);
   const c = crOf(s, n);
   if (!c) return err(404, "change_request_not_found", "pull request not found");
   const what = m[2];
+  const ahead = st.hostAhead.get(n);
+  if (ahead && (what === "files" || what === "diff")) {
+    st.hostAhead.delete(n);
+    c.head_sha = ahead;
+    return err(409, "review_head_changed", "the pull request has a newer commit than the one you reviewed");
+  }
 
   if (what === "gate" && method === "GET") {
     if (st.gateReply) return st.gateReply;

@@ -494,3 +494,42 @@ async fn commits_are_read_in_pages_and_say_when_github_cut_them() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_file_list_names_its_commit_and_two_commits_can_be_compared() {
+    let head = "c".repeat(40);
+    let base = "d".repeat(40);
+    let url = |sha: &str| format!("https://api.example.test/contents/x?ref={sha}");
+    let files = json!([
+        {"filename": "a.sql", "status": "modified", "contents_url": url(&head)},
+        {"filename": "b.sql", "status": "renamed", "previous_filename": "old.sql",
+            "contents_url": url(&head)},
+        {"filename": "c.sql", "status": "removed", "contents_url": url(&base)},
+    ]);
+    let compared = json!({"files": [{"filename": "a.sql", "status": "added"}]});
+    let app = Router::new()
+        .route(
+            "/repos/acme/shop/pulls/7/files",
+            get(move || {
+                let body = files.clone();
+                async move { Json(body) }
+            }),
+        )
+        .route(
+            "/repos/acme/shop/compare/{range}",
+            get(move || {
+                let body = compared.clone();
+                async move { Json(body) }
+            }),
+        );
+    let api = serve(app).await;
+    let h = host(&api);
+
+    let listed = h.list_pr_files("acme/shop", 7, 3000).await.unwrap();
+    assert_eq!(listed.files.len(), 3);
+    assert_eq!(listed.named_heads, std::slice::from_ref(&head));
+
+    let exact = h.compare_files("acme/shop", &base, &head).await.unwrap();
+    assert_eq!(exact.files[0].path, "a.sql");
+    assert!(!exact.truncated);
+}

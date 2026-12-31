@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use super::{
     merge_refusal, ChangedFile, ChangedFiles, FileContent, GitHost, GitHostError, GitHostResult,
     HostCommit, HostReview, HostReviewState, MergeOutcome, NewPr, PrInfo, PrPatch, PrState,
-    StatusState, TokenInfo, MAX_PR_COMMITS,
+    StatusState, TokenInfo, MAX_COMPARE_FILES, MAX_PR_COMMITS,
 };
 
 const DEFAULT_API: &str = "https://api.github.com";
@@ -230,6 +230,42 @@ fn host_commit(v: &Value) -> Option<HostCommit> {
     })
 }
 
+/// One entry of a file list: of a pull request or of a comparison.
+fn parse_file(f: &Value) -> Option<ChangedFile> {
+    let path = s(f, "filename")?;
+    let num = |k: &str| {
+        f.get(k)
+            .and_then(Value::as_i64)
+            .and_then(|x| i32::try_from(x).ok())
+            .unwrap_or(0)
+    };
+    let status = match s(f, "status").as_deref() {
+        Some("added") => "added",
+        Some("removed") => "removed",
+        Some("renamed") => "renamed",
+        _ => "modified",
+    };
+    Some(ChangedFile {
+        path,
+        status: status.into(),
+        previous_path: s(f, "previous_filename"),
+        additions: num("additions"),
+        deletions: num("deletions"),
+        patch: s(f, "patch"),
+        blob_url: s(f, "blob_url"),
+    })
+}
+
+/// The commit an entry of a pull request's file list was read at.
+fn named_head(f: &Value, status: &str) -> Option<String> {
+    if status == "removed" {
+        return None;
+    }
+    let url = s(f, "contents_url")?;
+    let (_, sha) = url.rsplit_once("?ref=")?;
+    Some(sha.to_string())
+}
+
 #[async_trait::async_trait]
 impl GitHost for GitHubHost {
     async fn check(&self, repo: &str) -> GitHostResult<TokenInfo> {
@@ -376,6 +412,7 @@ impl GitHost for GitHubHost {
         cap: usize,
     ) -> GitHostResult<ChangedFiles> {
         let mut files = Vec::new();
+        let mut named_heads: Vec<String> = Vec::new();
         let mut truncated = false;
         for page in 1..=FILE_PAGES {
             let (_, _, v) = self
@@ -388,34 +425,19 @@ impl GitHost for GitHubHost {
             let items = v.as_array().cloned().unwrap_or_default();
             let n = items.len();
             for f in &items {
-                let Some(path) = s(f, "filename") else {
+                let Some(file) = parse_file(f) else {
                     continue;
                 };
                 if files.len() >= cap {
                     truncated = true;
                     break;
                 }
-                let num = |k: &str| {
-                    f.get(k)
-                        .and_then(Value::as_i64)
-                        .and_then(|x| i32::try_from(x).ok())
-                        .unwrap_or(0)
-                };
-                let status = match s(f, "status").as_deref() {
-                    Some("added") => "added",
-                    Some("removed") => "removed",
-                    Some("renamed") => "renamed",
-                    _ => "modified",
-                };
-                files.push(ChangedFile {
-                    path,
-                    status: status.into(),
-                    previous_path: s(f, "previous_filename"),
-                    additions: num("additions"),
-                    deletions: num("deletions"),
-                    patch: s(f, "patch"),
-                    blob_url: s(f, "blob_url"),
-                });
+                if let Some(sha) = named_head(f, &file.status) {
+                    if !named_heads.contains(&sha) {
+                        named_heads.push(sha);
+                    }
+                }
+                files.push(file);
             }
             if truncated {
                 break;
@@ -427,7 +449,39 @@ impl GitHost for GitHubHost {
                 truncated = true;
             }
         }
-        Ok(ChangedFiles { files, truncated })
+        Ok(ChangedFiles {
+            files,
+            truncated,
+            named_heads,
+        })
+    }
+
+    async fn compare_files(
+        &self,
+        repo: &str,
+        base: &str,
+        head: &str,
+    ) -> GitHostResult<ChangedFiles> {
+        // `per_page` pages the commits; the files all come with the first page.
+        let (_, _, v) = self
+            .call(
+                Method::GET,
+                &format!(
+                    "/repos/{repo}/compare/{}...{}?per_page=1",
+                    encode(base),
+                    encode(head)
+                ),
+                None,
+            )
+            .await?;
+        let Some(items) = v.get("files").and_then(Value::as_array) else {
+            return Err(GitHostError::Host("comparison without files".into()));
+        };
+        Ok(ChangedFiles {
+            files: items.iter().filter_map(parse_file).collect(),
+            truncated: items.len() >= MAX_COMPARE_FILES,
+            named_heads: Vec::new(),
+        })
     }
 
     async fn get_file(

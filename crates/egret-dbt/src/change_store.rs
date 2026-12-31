@@ -561,7 +561,8 @@ impl ChangeRepo {
             .bind(project)
             .bind(id)
             .bind(kind)
-            .bind(actor)
+            // The host does not say who merged: only a merge made in Egret names a person.
+            .bind(if kind == "merged" { merged_by } else { actor })
             .bind(data)
             .execute(&mut *tx)
             .await

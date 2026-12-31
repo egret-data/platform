@@ -540,6 +540,7 @@ async fn list_reviews(
         (status = 404, description = "Pull request not found", body = ErrorBody),
         (status = 409, description = "`review_head_changed` or `change_request_not_open`", body = ErrorBody),
         (status = 400, description = "`validation`: missing body for request_changes", body = ErrorBody),
+        (status = 502, description = "`approve` only: the host could not be asked for the head", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -574,6 +575,24 @@ async fn submit_review(
         DbtReviewVerdict::RequestChanges => "request_changes",
         DbtReviewVerdict::Comment => "comment",
     };
+    // The host may have a push Egret has not heard of. An approval needs its answer.
+    let on_host = match crate::cr_api::open_host(&st, ws, id).await {
+        Ok((host, repo, _p)) => host
+            .get_pr(&repo, n)
+            .await
+            .map_err(crate::cr_api::host_error),
+        Err(e) => Err(e),
+    };
+    match on_host {
+        Ok(pr) => {
+            crate::gate_ops::take_in(&st, ws, &cr, &pr).await?;
+            if pr.head_sha != req.head_sha.trim() {
+                return Err(ApiError::Domain(DbtHttpError::ReviewHeadChanged));
+            }
+        }
+        Err(e) if req.verdict == DbtReviewVerdict::Approve => return Err(e),
+        Err(_) => {}
+    }
     let rid = st
         .changes
         .submit_review(id, n, req.head_sha.trim(), user, verdict, body)
@@ -761,7 +780,7 @@ async fn get_gate(
 ) -> DbtResult<Json<DbtMergeGate>> {
     need_to(&st, &ctx, DBT_CR_READ, "read the merge gate").await?;
     let ws = ctx.workspace_id.0;
-    let cr = cr_of(&st, ws, id, n).await?;
+    let mut cr = cr_of(&st, ws, id, n).await?;
     let pol = crate::gate_ops::policy_state(&st, ws, id).await?;
     // The files come from the snapshot of this head. Without one the gate loads them from the
     // host once (and stores the snapshot), so it never depends on someone opening the Files
@@ -773,10 +792,15 @@ async fn get_gate(
         )),
         None => match crate::cr_api::open_host(&st, ws, id).await {
             Ok((host, repo, _p)) => {
-                crate::gate_ops::files_of(&st, &*host, &repo, &cr, &pol.effective)
-                    .await
-                    .ok()
-                    .map(|(f, _, d)| (f, d))
+                match crate::gate_ops::files_of(&st, ws, &*host, &repo, &cr, &pol.effective).await {
+                    Ok((f, _, d)) => Some((f, d)),
+                    // The head moved: answer for the new one, with its files still to load.
+                    Err(ApiError::Domain(DbtHttpError::ReviewHeadChanged)) => {
+                        cr = cr_of(&st, ws, id, n).await?;
+                        None
+                    }
+                    Err(_) => None,
+                }
             }
             Err(_) => None,
         },
@@ -1070,7 +1094,14 @@ async fn merge_inner(
         return Err(ApiError::Domain(DbtHttpError::MergeMethodNotAllowed));
     }
     let (files, _trunc, design) =
-        crate::gate_ops::files_of(st, &*host, &repo, &cr, &pol.effective).await?;
+        crate::gate_ops::files_of(st, ws, &*host, &repo, &cr, &pol.effective)
+            .await
+            .map_err(|e| match e {
+                ApiError::Domain(DbtHttpError::ReviewHeadChanged) => {
+                    ApiError::Domain(DbtHttpError::MergeHeadChanged)
+                }
+                e => e,
+            })?;
     let input =
         crate::gate_ops::gate_input(st, ctx, &cr, &pol, Some((files, design)), &body.head_sha)
             .await?;
@@ -1165,6 +1196,8 @@ async fn merge_inner(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Pull request not found", body = ErrorBody),
+        (status = 409, description = "`review_head_changed`: the host has a newer head, now taken in; reload", body = ErrorBody),
+        (status = 502, description = "`git_host_unreachable`, `git_host_unauthorized` or `git_host_error`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -1179,7 +1212,7 @@ async fn list_cr_files(
     let (host, repo, _p) = crate::cr_api::open_host(&st, ws, id).await?;
     let pol = refreshed_policy(&st, ws, id, &cr, &*host, &repo).await?;
     let (files, truncated, _) =
-        crate::gate_ops::files_of(&st, &*host, &repo, &cr, &pol.effective).await?;
+        crate::gate_ops::files_of(&st, ws, &*host, &repo, &cr, &pol.effective).await?;
     Ok(Json(DbtCrFiles {
         head_sha: cr.head_sha.clone(),
         truncated,
@@ -1266,6 +1299,8 @@ fn file_dto(pol: &DbtProjectPolicyDoc, f: crate::gate_ops::SnapFile) -> DbtCrFil
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Pull request not found, or `file_not_in_diff`", body = ErrorBody),
+        (status = 409, description = "`review_head_changed`: the host has a newer head, now taken in; reload", body = ErrorBody),
+        (status = 502, description = "`git_host_unreachable`, `git_host_unauthorized` or `git_host_error`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -1280,10 +1315,7 @@ async fn get_cr_diff(
     let ws = ctx.workspace_id.0;
     let cr = cr_of(&st, ws, id, n).await?;
     let (host, repo, _p) = crate::cr_api::open_host(&st, ws, id).await?;
-    let listed = host
-        .list_pr_files(&repo, n, crate::gate_ops::FILE_CAP)
-        .await
-        .map_err(crate::cr_api::host_error)?;
+    let listed = crate::gate_ops::files_at_head(&st, ws, &*host, &repo, &cr).await?;
     let f = listed
         .files
         .into_iter()

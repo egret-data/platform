@@ -253,6 +253,8 @@ export function CommentCard({
   editLabel = "Edit comment",
   saveFallback = "Could not save the comment. Try again.",
   emptyText,
+  onStartEdit,
+  describeError,
   as: Card = "li",
 }: {
   ws: string;
@@ -265,6 +267,9 @@ export function CommentCard({
   saveFallback?: string;
   /** Shown when there is no text. */
   emptyText?: string;
+  onStartEdit?: () => void;
+  /** The caller's own words for a refused save; `null` keeps the usual ones. */
+  describeError?: (error: unknown) => string | null;
   /** `div` for a card that stands outside a timeline list. */
   as?: "li" | "div";
 }) {
@@ -279,6 +284,7 @@ export function CommentCard({
     setDraft(entry.body_md ?? "");
     setError(null);
     setEditing(true);
+    onStartEdit?.();
   };
 
   const save = async () => {
@@ -294,7 +300,7 @@ export function CommentCard({
       await onSave(clean);
       setEditing(false);
     } catch (e) {
-      setError(planErrorMessage(e, saveFallback));
+      setError(describeError?.(e) ?? planErrorMessage(e, saveFallback));
     } finally {
       setSaving(false);
     }

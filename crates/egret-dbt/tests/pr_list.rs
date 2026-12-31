@@ -133,8 +133,8 @@ async fn minor(c: &LinkCtx, cr: Uuid) {
 /// The files of the change at its head are loaded.
 async fn loaded(c: &LinkCtx, cr: Uuid) {
     sqlx::query(
-        "INSERT INTO dbt.cr_snapshots (cr_id, project_id, head_sha, files) \
-         SELECT id, project_id, head_sha, '[{\"path\":\"models/a.sql\",\"status\":\"modified\",\"additions\":1,\"deletions\":0}]'::jsonb \
+        "INSERT INTO dbt.cr_snapshots (cr_id, project_id, head_sha, verified, files) \
+         SELECT id, project_id, head_sha, true, '[{\"path\":\"models/a.sql\",\"status\":\"modified\",\"additions\":1,\"deletions\":0}]'::jsonb \
            FROM dbt.change_requests WHERE id = $1",
     )
     .bind(cr)
@@ -326,6 +326,50 @@ async fn bad_searches_and_the_limits() {
     }
     // The same word twice is one term.
     search(&c, &format!("{twenty} W0 w1")).await;
+}
+
+#[tokio::test]
+async fn an_approval_waits_while_the_file_list_is_unverified() {
+    let c = ctx().await;
+    let author = c.fx.member("ws_editor").await;
+    let reviewer = c.fx.member("ws_editor").await;
+    let owner = c.fx.member("ws_editor").await;
+    let cr = insert(
+        &c,
+        Pr {
+            author: Some(author.id),
+            ..pr(&c, 1)
+        },
+    )
+    .await;
+    minor(&c, cr).await;
+    review(&c, cr, reviewer.id, "approve").await;
+    sqlx::query(
+        "INSERT INTO dbt.project_policy (project_id, doc, errors, loaded_at) \
+         VALUES ($1, $2, '[]', now())",
+    )
+    .bind(c.pid)
+    .bind(serde_json::json!({
+        "version": 1,
+        "review": {"required_approvals": 1, "dismiss_stale": true, "allow_self_approval": false,
+                   "model_extending": {"required_approvals": 1, "require": []}},
+        "merge": {"methods": ["squash"], "require_mergeable": true},
+        "checks": {"required": [], "custom": []},
+        "owners": [{"paths": ["models/finance/**"], "owners": [format!("user:{}", owner.id)],
+                    "approvals": 1}],
+        "project_owners": [], "protected_paths": [],
+        "design_gate": {"enabled": false, "path": "designs/", "status": "approved", "require": "changed"},
+    }))
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    // The stored files touch nothing the owner rule names.
+    assert_eq!(search(&c, "").await["items"][0]["review"], "approved");
+    sqlx::query("UPDATE dbt.cr_snapshots SET verified = false")
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(search(&c, "").await["items"][0]["review"], "required");
 }
 
 #[tokio::test]
@@ -646,7 +690,10 @@ async fn an_author_without_a_name_is_never_shown_by_email() {
     assert_eq!(s, StatusCode::CREATED, "{said}");
     // An owner of a changed path, without a host login: the merge box waits on them by name.
     let owner = c.fx.member("ws_editor").await;
-    common::forge_files(&c.repo, 1, &[("models/a.sql", "modified", 1, 1)]);
+    // The gate loads files only for a head the host confirms.
+    let n = common::forge_open(&c.repo, "feat-1", false);
+    common::forge_change(&c.repo, n, |pr| pr.head_sha = HEAD.into());
+    common::forge_files(&c.repo, n, &[("models/a.sql", "modified", 1, 1)]);
     sqlx::query(
         "INSERT INTO dbt.project_policy (project_id, doc, errors, loaded_at) \
          VALUES ($1, $2, '[]', now())",
