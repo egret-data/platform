@@ -45,9 +45,6 @@ macro_rules! backfill_cols {
     };
 }
 
-// The create route's `INSERT … RETURNING` selects the same columns.
-pub(crate) use backfill_cols;
-
 fn db_err(e: sqlx::Error) -> Error {
     Error::Internal(anyhow::anyhow!("{e}"))
 }

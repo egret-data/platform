@@ -3137,10 +3137,16 @@ async fn a_script_step_runs_without_network() {
         .await
         .expect("the step runs");
     assert_eq!(got.exit_code, 0);
+    // The kernel may put its own tunnel devices (`tunl0`) in every namespace;
+    // a container on a network gets an `eth` one.
+    let interfaces = got
+        .log_tail
+        .lines()
+        .find_map(|l| l.strip_prefix("interfaces:"))
+        .expect("the step lists its interfaces");
     assert!(
-        got.log_tail
-            .lines()
-            .any(|l| l.trim_end() == "interfaces: lo"),
+        interfaces.split_whitespace().any(|i| i == "lo")
+            && !interfaces.split_whitespace().any(|i| i.starts_with("eth")),
         "{}",
         got.log_tail
     );

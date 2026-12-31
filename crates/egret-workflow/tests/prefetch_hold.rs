@@ -2178,62 +2178,6 @@ fn many_iterations_of_a_sequential_loop_end_in_their_first_settle() {
     in_a_subprocess("inner_many_iterations_of_a_sequential_loop_end_in_their_first_settle");
 }
 
-/// Every key `on`: live, every iteration takes `then` and waits for a
-/// worker. The DISCOVERY attempt renders the placeholder `''`, so every
-/// iteration's `If` is false there and ends inside its first settle: the
-/// shape that aborted at 40. Started through the start ROUTE (`limit` 0).
-async fn many_iterations_steered_by_a_placeholder_from_the_route() {
-    let Some(fx) = setup().await else {
-        return;
-    };
-    for i in 1..=MANY {
-        seed_str(&fx, &format!("on{i}"), "on").await;
-    }
-    common::grant(
-        &fx.db,
-        fx.ws,
-        fx.user,
-        &["workflow:manage", "workflow:read"],
-    )
-    .await;
-    let app = common::app(&fx.db).await;
-    let src = flow(
-        "many_kv_route",
-        "",
-        &loop_no_else(0, "{{ kv('on' ~ item.value) == 'on' }}"),
-    );
-    let flow_id = common::seed_flow(&fx.db, fx.ws, fx.user, &src, "draft").await;
-    let (res, rounds) = rounds_of(common::post(
-        &app,
-        &format!("/api/ws/{}/workflows/flows/{flow_id}/executions", fx.ws),
-        fx.user,
-        json!({}),
-    ))
-    .await;
-    let status = res.status();
-    let body = common::json(res).await;
-    assert_eq!(status, 201, "{body}");
-    assert_eq!(
-        rounds, 1,
-        "every iteration's read found by one discovery attempt"
-    );
-    assert_eq!(reads_of("/_kv/on"), MANY, "each value read once");
-    let ex: Uuid = body["id"].as_str().expect("the id").parse().unwrap();
-    drain(&fx.db.pool).await;
-    assert_every_iteration(&fx.db, ex, true).await;
-}
-
-#[test]
-#[ignore = "run by its outer test in a child process"]
-fn inner_many_iterations_steered_by_a_placeholder_start_from_the_route() {
-    on_a_worker_stack(many_iterations_steered_by_a_placeholder_from_the_route());
-}
-
-#[test]
-fn many_iterations_steered_by_a_placeholder_start_from_the_route() {
-    in_a_subprocess("inner_many_iterations_steered_by_a_placeholder_start_from_the_route");
-}
-
 /// The same, with the `Loop` after a task: the discovery attempt is
 /// `run_one`'s, where an abort was a crash loop (the run is re-claimed with
 /// no attempt spent). `limit` 0 over [`MANY`], and 1 over [`SEQUENTIAL_MANY`]

@@ -66,9 +66,6 @@ pub struct AppState {
     /// Data API management surface (P2): service accounts and their OAuth2
     /// clients; `None` in unit tests.
     pub dataapi: Option<egret_dataapi::DataApiState>,
-    /// Workflow management surface (W1 Task 7): flow drafts and their
-    /// published versions; `None` in unit tests.
-    pub workflow: Option<egret_workflow::WorkflowState>,
     /// Data Apps query gateway (`POST /api/apps/query`), called with a
     /// per-marimo-session bearer token from inside app pods; `None` in unit tests.
     pub apps: Option<egret_apps::AppsState>,
@@ -112,7 +109,6 @@ impl AppState {
             catalog_engine: None,
             idp: None,
             dataapi: None,
-            workflow: None,
             apps: None,
             apps_api: None,
             sheets_api: None,
@@ -136,15 +132,6 @@ impl AppState {
     /// Only the composed router can answer that question.
     pub fn with_dataapi(mut self, dataapi: egret_dataapi::DataApiState) -> Self {
         self.dataapi = Some(dataapi);
-        self
-    }
-
-    /// Attach the workflow seam to an otherwise-empty test state.
-    ///
-    /// Exists for the same reason [`Self::with_dataapi`] does: [`Self::without_db`] leaves
-    /// `workflow: None`, so a test of the composed router has to attach it.
-    pub fn with_workflow(mut self, workflow: egret_workflow::WorkflowState) -> Self {
-        self.workflow = Some(workflow);
         self
     }
 
@@ -238,7 +225,6 @@ pub fn openapi_doc() -> utoipa::openapi::OpenApi {
     doc.merge(egret_engine_mgmt::openapi());
     doc.merge(egret_machine_idp::openapi());
     doc.merge(egret_dataapi::openapi());
-    doc.merge(egret_workflow::openapi());
     doc.merge(egret_apps::openapi());
     doc.merge(egret_sheets::openapi());
     doc.merge(egret_dbt::openapi());
@@ -621,21 +607,6 @@ pub fn build_router(state: AppState) -> Router {
             .nest("/data-api/v1", egret_dataapi::serving_router())
             .with_state(dataapi);
         router = router.merge(serving);
-    }
-
-    if let Some(workflow) = state.workflow.clone() {
-        // Workflow management (W1 Task 7): workspace-scoped, session-
-        // authenticated, browser-facing — same CSRF placement as `dataapi`
-        // just above and for the identical reason.
-        let group = Router::new()
-            .nest("/api", egret_workflow::management_router())
-            .layer(axum::middleware::from_fn_with_state(
-                workflow.clone(),
-                egret_workflow::legacy_read_only_guard,
-            ))
-            .layer(axum::middleware::from_fn(egret_auth::csrf::csrf_layer))
-            .with_state(workflow.clone());
-        router = router.merge(group);
     }
 
     if let Some(catalog_engine) = state.catalog_engine.clone() {

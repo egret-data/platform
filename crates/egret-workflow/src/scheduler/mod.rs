@@ -203,12 +203,8 @@ mod sync;
 pub use fire::hold as test_hold;
 #[cfg(any(test, feature = "test-util"))]
 pub use fire::plugin_runtime as test_plugin_runtime;
+pub(crate) use fire::templated;
 pub use fire::{fire_due, PassReport, MAX_WHEN_WALK_PER_PASS};
 pub(crate) use fire::{SCHEDULE_ON_DATES_TYPE, SCHEDULE_TYPE};
-// The backfill routes (`triggers::backfill`) check a backfill's inputs as a
-// fire merges them, and end a deleted backfill as a refused fire does (D26).
-pub(crate) use fire::{backfill_ended, overlay_inputs, refuse_templated, templated};
-// The switch route (`triggers::switch`) writes the same effective value `sync`
-// does; the read routes report it.
-pub(crate) use sync::{effective_disabled, never_fires};
+pub(crate) use sync::never_fires;
 pub use sync::{reconcile, sync, Reconciled};

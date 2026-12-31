@@ -247,37 +247,6 @@ async fn the_disable_survives_a_sync(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
-async fn a_killed_execution_disables_a_trigger_that_stops_after_killed(pool: sqlx::PgPool) {
-    // Arrange
-    let src = flow_src("    stopAfter: [KILLED]\n");
-    let (db, ws, flow) = setup(&pool, &src).await;
-    let user: Uuid = sqlx::query_scalar("SELECT id FROM users LIMIT 1")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    let user = egret_core::UserId(user);
-    common::grant(&db, ws, user, &["workflow:manage", "workflow:read"]).await;
-    let app = common::app(&db).await;
-    let id = start(&pool, ws, flow, &src, true).await;
-
-    // Act: the kill route, then the worker tick that finishes the kill.
-    let res = common::post_no_body(
-        &app,
-        &format!("/api/ws/{ws}/workflows/executions/{id}/kill"),
-        user,
-    )
-    .await;
-    assert_eq!(res.status(), 202);
-    egret_workflow::worker::tick(&pool, 3, &CancelOnly)
-        .await
-        .expect("tick");
-
-    // Assert
-    assert_eq!(state(&pool, id).await, "KILLED");
-    assert_eq!(trigger(&pool, flow).await, (true, false, 1));
-}
-
-#[sqlx::test(migrations = "../../migrations")]
 async fn an_http_trigger_terminal_in_stop_after_disables_it(pool: sqlx::PgPool) {
     // Package 11e: an http.Trigger with `stopAfter: [SUCCESS]` whose fired
     // execution ends SUCCESS must be switched off -- `disabled_triggers` row
@@ -332,20 +301,4 @@ async fn a_plugin_trigger_terminal_outside_stop_after_leaves_it_enabled(pool: sq
 
     assert_eq!(state(&pool, id).await, "SUCCESS");
     assert_eq!(trigger(&pool, flow).await, (false, true, 0));
-}
-
-/// A registry whose only work is the kill-only claim's cancel.
-struct CancelOnly;
-
-#[async_trait::async_trait]
-impl egret_workflow::worker::Registry for CancelOnly {
-    async fn run(
-        &self,
-        _task: &egret_workflow::worker::TaskInput,
-    ) -> egret_core::Result<egret_workflow::worker::Outcome> {
-        panic!("a kill runs no handler");
-    }
-    async fn cancel(&self, _task: &egret_workflow::worker::TaskInput) -> egret_core::Result<()> {
-        Ok(())
-    }
 }

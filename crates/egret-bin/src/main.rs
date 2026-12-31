@@ -2959,7 +2959,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // as a `QueryExecPort` (`egret.sql` here, the Data API and the Data Apps
     // gateway below), so there is exactly one `EngineState` behind all three.
     let query_port = std::sync::Arc::new(engine_state);
-    let (workflow_handlers, container_runner) = egret_workflow::runtime::handlers_for(
+    let (workflow_handlers, _) = egret_workflow::runtime::handlers_for(
         &config.workflow,
         db.pool.clone(),
         // W5b: `secret()` on `kestra.*` tasks reads the execution's
@@ -3874,56 +3874,6 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         group_recompiler: std::sync::Arc::new(egret_perm_compile::PermGroupRecompiler),
     });
 
-    // Workflow management surface (W1 Task 7). `refs` is the real
-    // `WorkflowRefPort`: `RefKind::DataApiEndpoint` through the port already
-    // wired above for `automation`/`dataapi`, `RefKind::Database` through the
-    // shared `databases` repo (package #4 Task C5), and `RefKind::Dataset`/
-    // `Chart` resolve to `None` always -- no port for either exists anywhere
-    // in the workspace yet, and `None` is the fail-closed answer `publish`
-    // needs: see `egret_workflow::refs`'s module doc for the full per-kind
-    // table.
-    //
-    // A fresh `EndpointStore`, same reasoning `automation`/`automation_runner`
-    // above give for their own fresh instances rather than reusing
-    // `dataapi.endpoints`: it is `Clone` and holds only `db`, so a second
-    // instance is free, and it keeps this block constructible without caring
-    // about `dataapi`'s construction order.
-    let workflow = Some(egret_workflow::WorkflowState {
-        db: db.clone(),
-        repo: egret_workflow::FlowRepo::new(db.clone()),
-        executions: egret_workflow::ExecutionRepo::new(db.clone()),
-        logs: egret_workflow::logs::LogRepo::new(db.pool.clone()),
-        refs: std::sync::Arc::new(egret_workflow::WorkflowRefs {
-            dataapi_endpoints: std::sync::Arc::new(egret_dataapi::EndpointStore::new(db.clone())),
-            // Package #4 Task C5: an `egret.sql` task's `database:`.
-            databases: std::sync::Arc::new(databases.clone()),
-        }),
-        sessions: sessions.clone(),
-        workspaces: WorkspaceRepo::new(db.clone()),
-        authz: Authorizer::new(db.clone()),
-        pdp: pdp.clone(),
-        audit: audit_sink.clone(),
-        // W5a: the allowlist publish gates script tasks with, and the runner
-        // a script task with no `taskRunner:` runs on -- the one
-        // `handlers_for` built above, `None` with `container_runner = none`
-        // (publish then refuses such a task: nothing would run it).
-        scripts: egret_workflow::scripts::ScriptSettings {
-            plugin_configurations: config.workflow.plugin_configurations.clone(),
-            default_runner: container_runner,
-        },
-        upload_idle_timeout: egret_workflow::routes::UPLOAD_IDLE_TIMEOUT,
-        upload_total_timeout: egret_workflow::routes::UPLOAD_TOTAL_TIMEOUT,
-        export_total_timeout: egret_workflow::routes::EXPORT_TOTAL_TIMEOUT,
-        // W7e: echoed by the trigger routes, so the UI can say a trigger
-        // cannot fire on this deployment.
-        trigger_flags: egret_workflow::routes::TriggerFlags {
-            scheduler_enabled: config.workflow.scheduler_enabled,
-            worker_enabled: config.workflow.worker_enabled,
-            webhooks_enabled: false,
-        },
-        follow_poll_interval: egret_workflow::http::follow::FOLLOW_POLL_INTERVAL,
-    });
-
     // Data Apps query gateway (`POST /api/apps/query`). Same query engine `Arc`,
     // audit sink, PDP and Db as every other seam.
     //
@@ -4740,7 +4690,6 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         catalog_engine,
         idp,
         dataapi,
-        workflow,
         apps,
         apps_api,
         sheets_api,

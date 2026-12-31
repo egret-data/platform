@@ -23,7 +23,6 @@
 pub mod access;
 pub mod glob;
 pub mod path;
-pub mod routes;
 pub mod stage;
 pub mod staging;
 pub mod store;
