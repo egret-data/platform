@@ -298,6 +298,7 @@ async fn items(
                 .iter()
                 .find(|r| r.0 == person.id)
                 .map(|r| r.1.clone()),
+            asked: asked.contains(&person.id),
             person: Some(person),
         })
         .collect();
@@ -326,6 +327,7 @@ async fn items(
                     .map(|r| r.verdict.as_str()),
             ),
             by_rule: None,
+            asked: false,
         }
     }));
     Ok(out)
@@ -356,7 +358,7 @@ async fn answer(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/reviewers",
-    operation_id = "dbt_list_cr_reviewers",
+    operation_id = "list_cr_reviewers",
     summary = "Reviewers of a pull request",
     description = "The people asked to review, the `user:` owners a policy rule requires for the current head, and anyone who reviewed. `state` counts reviews of the current head only. Never carries an email address.",
     tag = "dbt",
@@ -386,7 +388,7 @@ async fn list_cr_reviewers(
 #[utoipa::path(
     put,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/reviewers",
-    operation_id = "dbt_set_cr_reviewers",
+    operation_id = "set_cr_reviewers",
     summary = "Ask people to review a pull request",
     description = "Replaces the set of asked people, at most 10. Each new one must be an active member who can open the pull request and holds `dbt:review`, and is not its author. People a policy rule requires stay listed whatever is sent. Changes nothing in the merge gate. Audited.",
     tag = "dbt",
@@ -561,7 +563,7 @@ async fn candidates(
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/reviewers/candidates",
-    operation_id = "dbt_list_cr_reviewer_candidates",
+    operation_id = "list_cr_reviewer_candidates",
     summary = "Who can be asked to review",
     description = "At most 10 active members who can open the pull request and hold `dbt:review`, without its author. `q` matches the shown name only.",
     tag = "dbt",

@@ -607,6 +607,8 @@ pub struct DbtCrReviewer {
     #[schema(required = true)]
     pub login: Option<String>,
     pub state: DbtCrReviewerState,
+    /// Someone asked this person: the set `PUT .../reviewers` replaces.
+    pub asked: bool,
     /// The policy rule that requires this person; such a reviewer cannot be removed.
     #[schema(required = true)]
     pub by_rule: Option<String>,

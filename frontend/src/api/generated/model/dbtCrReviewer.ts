@@ -13,6 +13,8 @@ export interface DbtCrReviewer {
   /** @nullable */
   login: string | null;
   state: DbtCrReviewerState;
+  /** Someone asked this person: the set `PUT .../reviewers` replaces. */
+  asked: boolean;
   /**
      * The policy rule that requires this person; such a reviewer cannot be removed.
      * @nullable

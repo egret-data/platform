@@ -417,7 +417,10 @@ async fn an_owner_the_policy_requires_is_listed_and_stays() {
     assert_eq!(s, StatusCode::OK, "{b}");
     assert_eq!(c.reviewers(n).await, [by_rule("waiting")]);
     // Asked and required: one inbox item.
-    c.ask(&c.author, n, &[owner.id]).await;
+    let (_, b) = c.get(&c.admin, n, "/reviewers").await;
+    assert_eq!(b["items"][0]["asked"], false, "required, not asked: {b}");
+    let (_, b) = c.ask(&c.author, n, &[owner.id]).await;
+    assert_eq!(b["items"][0]["asked"], true, "{b}");
     assert_eq!(c.inbox(&owner).await, ["needs_review"]);
 }
 

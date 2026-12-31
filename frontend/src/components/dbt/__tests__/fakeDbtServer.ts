@@ -266,6 +266,8 @@ export class FakeDbtServer {
   }
   /** Timeline events of a change request by number. */
   crEvents = new Map<number, Record<string, any>[]>();
+  /** Set to make `PATCH` of a change request answer with this reply (the host refuses). */
+  crEditReply: Reply | null = null;
   /** Commits of each pull request, oldest first, and whether the host cut the list. */
   crCommits = new Map<number, Record<string, any>[]>();
   crCommitsTruncated = false;
@@ -1081,7 +1083,11 @@ export class FakeDbtServer {
     if (sub === "" && method === "PATCH") {
       const d = crPerm();
       if (d) return d;
-      Object.assign(c, Object.fromEntries(Object.entries(b).filter(([, v]) => v !== undefined && v !== null)));
+      if (this.crEditReply) return this.crEditReply;
+      const { expected_title, expected_description, ...change } = b as Record<string, any>;
+      if ((expected_title != null && expected_title !== c.title) || (expected_description != null && expected_description !== (c.description ?? "")))
+        return { status: 409, body: { error: "the pull request title or description changed since you opened it", code: "change_request_text_stale", details: { title: c.title, description: c.description ?? "" } } };
+      Object.assign(c, Object.fromEntries(Object.entries(change).filter(([, v]) => v !== undefined && v !== null)));
       return { status: 200, body: this.crDto(c) };
     }
     if (sub === "timeline" && method === "GET") return { status: 200, body: this.crPage(n, query.get("cursor")) };

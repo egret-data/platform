@@ -55048,7 +55048,7 @@
         ],
         "summary": "Reviewers of a pull request",
         "description": "The people asked to review, the `user:` owners a policy rule requires for the current head, and anyone who reviewed. `state` counts reviews of the current head only. Never carries an email address.",
-        "operationId": "dbt_list_cr_reviewers",
+        "operationId": "list_cr_reviewers",
         "parameters": [
           {
             "name": "workspace",
@@ -55155,7 +55155,7 @@
         ],
         "summary": "Ask people to review a pull request",
         "description": "Replaces the set of asked people, at most 10. Each new one must be an active member who can open the pull request and holds `dbt:review`, and is not its author. People a policy rule requires stay listed whatever is sent. Changes nothing in the merge gate. Audited.",
-        "operationId": "dbt_set_cr_reviewers",
+        "operationId": "set_cr_reviewers",
         "parameters": [
           {
             "name": "workspace",
@@ -55296,7 +55296,7 @@
         ],
         "summary": "Who can be asked to review",
         "description": "At most 10 active members who can open the pull request and hold `dbt:review`, without its author. `q` matches the shown name only.",
-        "operationId": "dbt_list_cr_reviewer_candidates",
+        "operationId": "list_cr_reviewer_candidates",
         "parameters": [
           {
             "name": "workspace",
@@ -104062,6 +104062,7 @@
           "person",
           "login",
           "state",
+          "asked",
           "by_rule"
         ],
         "properties": {
@@ -104084,6 +104085,10 @@
           },
           "state": {
             "$ref": "#/components/schemas/DbtCrReviewerState"
+          },
+          "asked": {
+            "type": "boolean",
+            "description": "Someone asked this person: the set `PUT .../reviewers` replaces."
           },
           "by_rule": {
             "type": [

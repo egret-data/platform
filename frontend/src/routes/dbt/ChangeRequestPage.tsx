@@ -39,6 +39,7 @@ import {
   useDbtListReviews,
   useDbtReopenChangeRequest,
   useDbtSyncChangeRequest,
+  useDbtUpdateChangeRequest,
 } from "@/api/generated/dbt/dbt";
 import type { DbtChangeRequestDetailDto } from "@/api/generated/model";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
@@ -123,6 +124,7 @@ export default function ChangeRequestPage() {
   const close = useDbtCloseChangeRequest();
   const reopen = useDbtReopenChangeRequest();
   const sync = useDbtSyncChangeRequest();
+  const update = useDbtUpdateChangeRequest();
 
   const query = useDbtGetChangeRequest(ws, projectId, n, {
     query: {
@@ -241,6 +243,17 @@ export default function ChangeRequestPage() {
         back={back}
         cr={detail}
         commits={commits}
+        onRename={
+          cr.status === "open" && cr.viewer_can.edit
+            ? async (title, expected_title) => {
+                try {
+                  await update.mutateAsync({ workspace: ws, id: projectId, n, data: { title, expected_title } });
+                } finally {
+                  await qc.invalidateQueries({ queryKey: getDbtGetChangeRequestQueryKey(ws, projectId, n) });
+                }
+              }
+            : undefined
+        }
         actions={
           <>
             {hostUrl ? (
@@ -304,8 +317,8 @@ export default function ChangeRequestPage() {
       ) : null}
 
       <Tabs value={tab === "preview" && !showPreview ? "conversation" : tab} onValueChange={setTab}>
-        <div className="flex items-center gap-x-4 border-b">
-          <TabsList variant="underline" aria-label="Pull request sections" className="min-w-0 flex-1 border-b-0">
+        <div className="flex flex-col-reverse items-start gap-x-4 gap-y-2 border-b sm:flex-row sm:items-center">
+          <TabsList variant="underline" aria-label="Pull request sections" className="w-full min-w-0 border-b-0 sm:w-auto sm:flex-1">
             <PageTabTrigger value="conversation" icon={MessageSquare} label="Conversation" count={comments} />
             <PageTabTrigger value="commits" icon={GitCommitHorizontal} label="Commits" count={commits?.text} />
             <PageTabTrigger value="checks" icon={ListChecks} label="Checks" count={run ? orderedChecks(run).length : null} />
@@ -320,7 +333,7 @@ export default function ChangeRequestPage() {
         </div>
 
         <TabsContent value="conversation" className="pt-4">
-          <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_16rem]">
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_16rem]">
             <div className="min-w-0 space-y-4">
               <PrDescription ws={ws} projectId={projectId} cr={cr} />
               <section aria-label="Timeline">
@@ -340,8 +353,8 @@ export default function ChangeRequestPage() {
               <ReviewForm ws={ws} projectId={projectId} cr={cr} gate={gate} draft={review} shown={shown.sha} onReload={shown.moved ? shown.onReload : undefined} />
               {canComment ? <PrCommentBox ws={ws} projectId={projectId} n={n} onClose={actions.close ? () => setClosing(true) : undefined} /> : null}
             </div>
-            <aside aria-label="Pull request details" className="min-w-0 space-y-4 divide-y [&>*:not(:first-child)]:pt-4">
-              <Reviewers gate={gate} reviews={reviewList} open={cr.status === "open"} />
+            <aside aria-label="Pull request details" className="min-w-0 divide-y [&>*]:py-4 [&>*:first-child]:pt-0">
+              <Reviewers ws={ws} projectId={projectId} n={n} gate={gate} gateSettled={gate !== undefined || gateQuery.isError} reviews={reviewList} open={cr.status === "open"} />
               <IssuesOfPullRequest ws={ws} projectId={projectId} crNumber={n} merged={cr.status === "merged"} />
               <CrDesignCard ws={ws} projectId={projectId} n={n} design={cr.design} pickerOpen={linkOpen} onPickerOpenChange={setLinkOpen} />
               <section aria-labelledby="cr-details-h" className="space-y-2">

@@ -6,7 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 
-export type DbtDbtListCrReviewerCandidatesParams = {
+export type DbtListCrReviewerCandidatesParams = {
 /**
  * Part of the shown name. Email addresses are never searched.
  */

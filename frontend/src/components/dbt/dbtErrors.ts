@@ -67,6 +67,7 @@ export type DbtErrorKind =
   | "merge_in_progress"
   | "change_request_not_open"
   | "review_head_changed"
+  | "change_request_text_stale"
   | "self_review"
   | "override_disabled"
   | "self_override"
@@ -184,6 +185,7 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "merge_in_progress":
     case "change_request_not_open":
     case "review_head_changed":
+    case "change_request_text_stale":
     case "self_review":
     case "override_disabled":
     case "self_override":
@@ -386,6 +388,8 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
       return "A merge of this pull request is already running. Wait a moment and reload.";
     case "change_request_not_open":
       return "This pull request is merged or closed, so it cannot be reviewed or merged.";
+    case "change_request_text_stale":
+      return "The title or description changed since you opened it. Reload and try again.";
     case "review_head_changed":
       return "The branch has new commits since you opened the page. Reload, look at the new changes, then review again.";
     case "self_review":
