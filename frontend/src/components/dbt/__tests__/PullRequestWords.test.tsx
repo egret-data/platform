@@ -153,7 +153,7 @@ describe("the word pull request", () => {
     // The page and its tabs.
     cleanup();
     renderRoutes("changes/p1/12");
-    expect(await screen.findByRole("heading", { level: 1, name: "Add orders_daily model #12" }, undefined, LONG)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Add orders_daily model #12" }, LONG)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Pull requests" }).getAttribute("href")).toBe(`/pipelines/${WS}/changes?project=${PROJECT}`);
     expectNoChangeRequest("the page");
     for (const tab of ["Commits", "Checks", "Files changed", "Impact", "Plan", "Conversation"]) {
@@ -181,7 +181,7 @@ describe("the word pull request", () => {
     // The close dialog and its toast.
     cleanup();
     renderRoutes("changes/p1/12");
-    await screen.findByRole("heading", { level: 1, name: "Add orders_daily model #12" }, undefined, LONG);
+    await screen.findByRole("heading", { level: 1, name: "Add orders_daily model #12" }, LONG);
     await userEvent.click(screen.getByRole("button", { name: "Close" }));
     const closeDialog = await screen.findByRole("alertdialog");
     expectNoChangeRequest("the close dialog");
@@ -286,7 +286,7 @@ describe("the word pull request", () => {
     // /changes/:projectId/:n: the page.
     cleanup();
     renderRoutes(`changes/${PROJECT}/12`);
-    expect(await screen.findByRole("heading", { level: 1, name: "Add orders_daily model #12" }, undefined, LONG)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Add orders_daily model #12" }, LONG)).toBeInTheDocument();
     expect(screen.getByTestId("where").textContent).toBe(`/pipelines/${WS}/changes/${PROJECT}/12`);
 
     // ?tab=reviews, from before the reviews moved, opens the conversation.

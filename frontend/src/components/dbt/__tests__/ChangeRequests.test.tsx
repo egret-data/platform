@@ -212,7 +212,7 @@ describe("New pull request from the list", () => {
 describe("Pull request page", () => {
   it("shows the overview with its timeline, the CI schema and a link to the host", async () => {
     setup("changes/p1/12");
-    expect(await screen.findByRole("heading", { level: 1, name: "Add orders_daily model #12" }, undefined, LONG)).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "Add orders_daily model #12" }, LONG)).toBeTruthy();
     const timeline = within(screen.getByTestId("cr-timeline"));
     expect(timeline.getByText(/opened this pull request|^Opened$/i)).toBeTruthy();
     expect(timeline.getByText("New commit pushed (a1b2c3d)")).toBeTruthy();
@@ -225,7 +225,7 @@ describe("Pull request page", () => {
     setup("changes/p1/12", ALL, (s) => {
       s.changeRequests[0].host.url = "javascript:alert(1)";
     });
-    await screen.findByRole("heading", { level: 1, name: "Add orders_daily model #12" }, undefined, LONG);
+    await screen.findByRole("heading", { level: 1, name: "Add orders_daily model #12" }, LONG);
     expect(screen.queryByRole("link", { name: /View on/ })).toBeNull();
   });
 
@@ -312,7 +312,7 @@ describe("Pull request page", () => {
 
   it("shows Preview only when the server allows it (guard: viewer_can.preview)", async () => {
     setup("changes/p1/12", ["dbt:read", "dbt:cr:read"]);
-    await screen.findByRole("heading", { level: 1, name: "Add orders_daily model #12" }, undefined, LONG);
+    await screen.findByRole("heading", { level: 1, name: "Add orders_daily model #12" }, LONG);
     expect(screen.queryByRole("tab", { name: "Preview" })).toBeNull();
     cleanup();
     setup("changes/p1/12?tab=preview");
@@ -571,7 +571,7 @@ describe("Linked issues on a pull request", () => {
         actor: { id: "u2", display_name: "Minh Pham" },
       });
     });
-    await screen.findByRole("heading", { level: 1, name: "Add orders_daily model #12" }, undefined, LONG);
+    await screen.findByRole("heading", { level: 1, name: "Add orders_daily model #12" }, LONG);
     expect(screen.queryByText("Development")).toBeNull();
     expect(screen.queryByText(/linked an issue/i)).toBeNull();
     expect(server.calls.some((c) => c.path.endsWith("/change-requests/12/issues"))).toBe(false);

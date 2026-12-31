@@ -53,14 +53,12 @@ export function Reviewers({ gate, reviews, open }: { gate: DbtMergeGate | undefi
         Reviewers
       </h2>
       {rows.length === 0 ? (
-        !open && reviews?.length === 0 ? null : (
-        <p className="text-sm text-muted-foreground">{!open ? "" : gate ? "Nobody is being waited on." : "Loading the merge rules…"}</p>
-        )
+        open ? <p className="text-sm text-muted-foreground">{gate ? "Nobody is being waited on." : "Loading the merge rules…"}</p> : null
       ) : (
         <ul className="grid gap-2" data-testid="reviewer-list">
           {rows.map((r) => (
             <li key={r.key} className="flex items-center gap-2 text-sm">
-              <PersonAvatar person={{ id: r.key, display_name: r.name.replace(/^@/, "") }} decorative />
+              <PersonAvatar person={{ id: r.key, display_name: r.name.replace(/^@/, ""), hint: null }} decorative />
               <span className="min-w-0 flex-1 break-words">
                 <span className="font-semibold">{r.name}</span>
                 {r.why ? <span className="block text-xs text-muted-foreground">{r.why}</span> : null}
