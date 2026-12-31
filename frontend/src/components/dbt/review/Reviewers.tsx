@@ -49,9 +49,8 @@ function saveError(e: unknown): string {
 }
 
 /** The gear: search the people who may be asked, and tick them. Each tick saves. */
-function AskMenu({ ws, projectId, n, items }: { ws: string; projectId: string; n: number; items: readonly DbtCrReviewer[] }) {
+function AskMenu({ ws, projectId, n, items, open, onOpenChange }: { ws: string; projectId: string; n: number; items: readonly DbtCrReviewer[]; open: boolean; onOpenChange: (open: boolean) => void }) {
   const qc = useQueryClient();
-  const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [error, setError] = useState<string | null>(null);
   const search = q.trim();
@@ -82,7 +81,7 @@ function AskMenu({ ws, projectId, n, items }: { ws: string; projectId: string; n
     <Popover
       open={open}
       onOpenChange={(o) => {
-        setOpen(o);
+        onOpenChange(o);
         if (!o) {
           setQ("");
           setError(null);
@@ -140,6 +139,8 @@ export function Reviewers({
   gateSettled,
   reviews,
   open,
+  askOpen,
+  onAskOpenChange,
 }: {
   ws: string;
   projectId: string;
@@ -149,6 +150,9 @@ export function Reviewers({
   gateSettled: boolean;
   reviews: readonly DbtCrReview[] | undefined;
   open: boolean;
+  /** The ask menu is held by the page: the merge box opens it too. */
+  askOpen: boolean;
+  onAskOpenChange: (open: boolean) => void;
 }) {
   // A push or a new review changes the answer.
   const stamp = [gate?.head_sha, ...(reviews ?? []).map((r) => `${r.id}:${r.state}`)].join();
@@ -186,7 +190,7 @@ export function Reviewers({
         <h2 id="reviewers-h" className="text-base font-semibold">
           Reviewers
         </h2>
-        {data?.can_edit && open ? <AskMenu ws={ws} projectId={projectId} n={n} items={items} /> : null}
+        {data?.can_edit && open ? <AskMenu ws={ws} projectId={projectId} n={n} items={items} open={askOpen} onOpenChange={onAskOpenChange} /> : null}
       </div>
       {query.isError ? <p className="text-sm text-destructive">{dbtErrorMessage(query.error, "Could not load the reviewers.")}</p> : null}
       {rows.length === 0 ? (

@@ -59,6 +59,18 @@ describe("asking for a review", () => {
     expect(screen.queryByRole("button", { name: "Ask for a review" })).toBeNull();
   });
 
+  it("opens the ask menu from the merge box's Request a review", async () => {
+    const user = userEvent.setup();
+    setup(AUTHOR, (s) => {
+      s.userId = cr13(s).author.user.id;
+    });
+    const box = await screen.findByRole("region", { name: "Merge status" }, LONG);
+    const fixes = await within(box).findAllByRole("button", { name: "Request a review" }, LONG);
+    await gear();
+    await user.click(fixes[0]);
+    expect(await screen.findByRole("searchbox", { name: "Search people" }, LONG)).toBeTruthy();
+  });
+
   it("searches, ticks a person, and shows them waiting", async () => {
     const user = userEvent.setup();
     setup(AUTHOR);

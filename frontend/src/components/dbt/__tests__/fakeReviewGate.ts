@@ -94,7 +94,7 @@ export function computeGate(s: FakeDbtServer, c: Rec): Rec {
   });
   const reqs: Rec[] = [];
   reqs.push(req("open", "Open", c.status === "open" ? "met" : "unmet", c.status === "open" ? "The pull request is open." : `The pull request is ${c.status}.`));
-  reqs.push(req("not_draft", "Ready for review", c.draft ? "unmet" : "met", c.draft ? "This is still a draft." : "Not a draft.", c.draft ? { text: "Mark it ready for review on the Git host.", action: { kind: "undraft", label: "Mark ready", target: null } } : null));
+  reqs.push(req("not_draft", "Ready for review", c.draft ? "unmet" : "met", c.draft ? "This is still a draft." : "Not a draft.", c.draft ? { text: "Mark it ready for review.", action: { kind: "undraft", label: "Mark ready", target: null } } : null));
   reqs.push(req("mergeable", "No conflicts", c.host.mergeable === false ? "blocked" : "met", c.host.mergeable === false ? `The branch conflicts with ${c.base_branch}.` : `No conflicts with ${c.base_branch}.`, c.host.mergeable === false ? { text: "Resolve the conflicts on the Git host.", action: { kind: "open_conflicts", label: "Open on GitHub", target: null } } : null));
   const checkStatus = ci === "passed" ? "met" : ci === "queued" || ci === "running" ? "pending" : "unmet";
   const checkSummary = ci === "passed" ? "All checks passed on this commit." : ci === "queued" || ci === "running" ? "Checks are running on this commit." : ci === "none" ? "CI has not run on this commit." : ci === "stale" ? "CI ran on an older commit." : "A check failed on this commit.";

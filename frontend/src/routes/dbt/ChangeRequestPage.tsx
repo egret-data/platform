@@ -115,6 +115,7 @@ export default function ChangeRequestPage() {
   const review = useReviewDraft();
   const [closing, setClosing] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
+  const [askOpen, setAskOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // `dbt.preview_enabled` is not visible to the client; the first 404 from the preview route switches the tab off for this session.
   const previewOffKey = `egret.dbt.previewOff.${ws}`;
@@ -236,6 +237,11 @@ export default function ChangeRequestPage() {
   };
   const shown = { sha: shownSha, moved, onReload: () => void reloadHead() };
   const canComment = can("dbt:cr:create");
+  const askForReview = () => {
+    // The menu hangs from the gear beside Reviewers, which may be off screen.
+    document.getElementById("reviewers-h")?.scrollIntoView?.({ block: "center" });
+    setAskOpen(true);
+  };
 
   return (
     <PageContainer width="narrow">
@@ -346,6 +352,7 @@ export default function ChangeRequestPage() {
                   cr={cr}
                   hostUrl={hostUrl}
                   onTab={goTo}
+                  onAsk={canComment && cr.status === "open" ? askForReview : undefined}
                   design={cr.design}
                   onLinkDesign={() => setLinkOpen(true)}
                 />
@@ -354,7 +361,7 @@ export default function ChangeRequestPage() {
               {canComment ? <PrCommentBox ws={ws} projectId={projectId} n={n} onClose={actions.close ? () => setClosing(true) : undefined} /> : null}
             </div>
             <aside aria-label="Pull request details" className="min-w-0 divide-y [&>*]:py-4 [&>*:first-child]:pt-0">
-              <Reviewers ws={ws} projectId={projectId} n={n} gate={gate} gateSettled={gate !== undefined || gateQuery.isError} reviews={reviewList} open={cr.status === "open"} />
+              <Reviewers ws={ws} projectId={projectId} n={n} gate={gate} gateSettled={gate !== undefined || gateQuery.isError} reviews={reviewList} open={cr.status === "open"} askOpen={askOpen} onAskOpenChange={setAskOpen} />
               <IssuesOfPullRequest ws={ws} projectId={projectId} crNumber={n} merged={cr.status === "merged"} />
               <CrDesignCard ws={ws} projectId={projectId} n={n} design={cr.design} pickerOpen={linkOpen} onPickerOpenChange={setLinkOpen} />
               <section aria-labelledby="cr-details-h" className="space-y-2">
