@@ -90,9 +90,9 @@ describe("tabs of a pull request", () => {
   it("moves between tabs with the arrow keys and keeps the tab in the URL", async () => {
     const user = userEvent.setup();
     setup("", READ);
-    (await screen.findByRole("tab", { name: "Conversation" }, LONG)).focus();
+    (await screen.findByRole("tab", { name: /^Conversation( \d+)?$/ }, LONG)).focus();
     await user.keyboard("{ArrowRight}");
-    await waitFor(() => expect(selected()).toBe("Commits"));
+    await waitFor(() => expect(selected()).toMatch(/^Commits( \d+)?$/));
     expect(screen.getByTestId("search").textContent).toBe("?tab=commits");
     await user.keyboard("{ArrowLeft}");
     await waitFor(() => expect(screen.getByTestId("search").textContent).toBe(""));
