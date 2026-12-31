@@ -24,6 +24,7 @@ pub mod labels;
 pub mod links;
 pub mod mentioning;
 pub mod milestones;
+pub mod notice_mail;
 pub mod notices;
 pub mod people;
 pub mod read;

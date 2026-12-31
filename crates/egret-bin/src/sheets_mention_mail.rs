@@ -114,7 +114,7 @@ fn clean(name: &str, fallback: &str) -> String {
 }
 
 /// Zero-width, bidi and other format characters that are not control characters.
-fn is_invisible(c: char) -> bool {
+pub(crate) fn is_invisible(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
