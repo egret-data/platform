@@ -129,7 +129,7 @@ async fn cr_event(
     Ok(())
 }
 
-/// The first open pull request from `head` stored since `since`, as (row id, number), locked
+/// The first pull request from `head` stored since `since`, as (row id, number, still open), locked
 /// like `apply_pr` locks it: project `FOR SHARE`, change request `FOR UPDATE`. A fork's pull
 /// request is never stored, so the branch is the repository's own.
 pub(crate) async fn stored_pull_request(
@@ -138,17 +138,16 @@ pub(crate) async fn stored_pull_request(
     project: Uuid,
     head: &str,
     since: DateTime<Utc>,
-) -> Result<Option<(Uuid, i32)>, StoreError> {
+) -> Result<Option<(Uuid, i32, bool)>, StoreError> {
     sqlx::query("SELECT 1 FROM dbt.projects WHERE id = $1 AND workspace_id = $2 FOR SHARE")
         .bind(project)
         .bind(ws)
         .execute(&mut *tx)
         .await?;
     let found = sqlx::query_as(
-        "SELECT cr.id, cr.number FROM dbt.change_requests cr \
+        "SELECT cr.id, cr.number, cr.status = 'open' FROM dbt.change_requests cr \
            JOIN dbt.projects p ON p.id = cr.project_id AND p.workspace_id = $1 \
-          WHERE cr.project_id = $2 AND cr.head_branch = $3 AND cr.status = 'open' \
-            AND cr.created_at >= $4 \
+          WHERE cr.project_id = $2 AND cr.head_branch = $3 AND cr.created_at >= $4 \
           ORDER BY cr.number LIMIT 1 FOR UPDATE OF cr",
     )
     .bind(ws)
@@ -169,6 +168,7 @@ pub(crate) async fn link_confirmed_branch(
     issue_number: i32,
     cr: Uuid,
     pr_number: i32,
+    open: bool,
 ) -> Result<(), StoreError> {
     let (ws, project, issue) = (new.ws, new.project, new.issue);
     sqlx::query(
@@ -181,6 +181,11 @@ pub(crate) async fn link_confirmed_branch(
     .bind(issue)
     .execute(&mut *tx)
     .await?;
+    // Only the first pull request of a branch links it, so one that was merged or closed
+    // meanwhile has used the branch up.
+    if !open {
+        return Ok(());
+    }
     let (issues_of_pr, prs_of_issue): (i64, i64) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE change_request_id = $2), \
                 count(DISTINCT change_request_id) FILTER (WHERE issue_id = $3) \
@@ -197,6 +202,16 @@ pub(crate) async fn link_confirmed_branch(
     {
         return Ok(());
     }
+    // Its description may name the issue already: then both entries are written, once.
+    let linked: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM dbt.plan_links \
+          WHERE workspace_id = $1 AND issue_id = $2 AND change_request_id = $3)",
+    )
+    .bind(ws)
+    .bind(issue)
+    .bind(cr)
+    .fetch_one(&mut *tx)
+    .await?;
     let added = sqlx::query(
         "INSERT INTO dbt.plan_links \
            (issue_id, change_request_id, project_id, workspace_id, source, created_by) \
@@ -209,8 +224,8 @@ pub(crate) async fn link_confirmed_branch(
     .bind(ws)
     .execute(&mut *tx)
     .await?;
-    if added.rows_affected() == 0 {
-        return Ok(()); // its description already names the issue
+    if linked || added.rows_affected() == 0 {
+        return Ok(());
     }
     store::event(
         &mut *tx,

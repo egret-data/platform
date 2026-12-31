@@ -433,8 +433,8 @@ pub async fn create(db: &Db, new: NewBranch, unknown: &mut bool) -> Result<(), S
             serde_json::json!({"project_id": new.project, "name": new.name}),
         )
         .await?;
-        if let Some((cr, pr)) = waiting {
-            links::link_confirmed_branch(&mut tx, &new, number, cr, pr).await?;
+        if let Some((cr, pr, open)) = waiting {
+            links::link_confirmed_branch(&mut tx, &new, number, cr, pr, open).await?;
         }
     }
     tx.commit().await?;
