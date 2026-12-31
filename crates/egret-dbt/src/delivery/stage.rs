@@ -157,6 +157,8 @@ mod tests {
         }
     }
 
+    type Row<'a> = (u32, Vec<Env>, &'a Vec<Revert>, Option<(D, Option<i32>)>);
+
     #[test]
     fn stage_table() {
         use EnvKind::{Production as P, Staging as S};
@@ -170,7 +172,7 @@ mod tests {
         let want = |d: D| Some((d, None));
         let by = |n: i32| Some((D::Reverted, Some(n)));
         #[rustfmt::skip]
-        let table: Vec<(u32, Vec<Env>, &Vec<Revert>, Option<(D, Option<i32>)>)> = vec![
+        let table: Vec<Row> = vec![
             (1, vec![], &none, None),
             (2, ps(NONE, NONE), &none, want(D::Merged)),
             (3, ps(has(e), has(e)), &none, want(D::Merged)),
