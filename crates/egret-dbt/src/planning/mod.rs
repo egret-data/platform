@@ -23,6 +23,7 @@ pub mod errors;
 pub mod labels;
 pub mod links;
 pub mod milestones;
+pub mod notices;
 pub mod people;
 pub mod read;
 pub mod rules;
