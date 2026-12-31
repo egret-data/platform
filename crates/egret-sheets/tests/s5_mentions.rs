@@ -1046,32 +1046,14 @@ async fn a_person_who_left_the_workspace_shows_as_a_former_user() {
     );
 }
 
-/// Counts the statements sqlx finishes on this thread while it is the default subscriber.
+/// What `run` answers and the statements it cost.
 ///
 /// `pg_stat_database.xact_commit` cannot be used for this, even in a database of its own: a
 /// pooled connection reports its commits up to seconds later, so the seeding of a test was
 /// counted in the request that came after it (#1352: 337 for a request that runs 41).
-#[derive(Clone, Default)]
-struct StatementCount(Arc<std::sync::atomic::AtomicUsize>);
-
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for StatementCount {
-    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        if event.metadata().target() == "sqlx::query" {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-}
-
-/// What `run` answers and the statements it cost. The test runtime has one thread, so every
-/// task the request starts is counted and no other test is.
 async fn counting_statements<T>(run: impl std::future::Future<Output = T>) -> (T, usize) {
-    use tracing_subscriber::layer::SubscriberExt;
-    let count = StatementCount::default();
-    let subscriber = tracing_subscriber::registry().with(count.clone());
-    let guard = tracing::subscriber::set_default(subscriber);
-    let out = run.await;
-    drop(guard);
-    (out, count.0.load(std::sync::atomic::Ordering::Relaxed))
+    let (out, statements) = egret_test_db::statements::capture(run).await;
+    (out, statements.len())
 }
 
 /// With many members who cannot read, the people who can are still found, the answer is not
