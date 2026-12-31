@@ -5,7 +5,7 @@
 //! an SSH deploy key is written to a 0600 file in a fresh private directory that is removed
 //! before this function returns. Any secret that git echoes back in an error is redacted.
 
-use crate::delivery::graph::{commit_id, History, MAX_COMMITS};
+use crate::delivery::graph::{commit_id, Graph, History, MAX_COMMITS};
 use base64::Engine as _;
 use egret_egress::{DestinationError, Resolver, SsrfPolicy};
 use std::collections::HashSet;
@@ -734,6 +734,157 @@ pub async fn inspect_with(
     }
     .await;
     out
+}
+
+/// Why a repository's commits could not be read. The text goes to the log only, already
+/// redacted.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReadError {
+    Unreachable(String),
+    /// Too many commits, or a clone over the size limit.
+    TooLong,
+}
+
+/// Reads all commits of a branch, to say what releases made earlier contain.
+#[async_trait::async_trait]
+pub trait HistoryReader: Send + Sync {
+    async fn graph(
+        &self,
+        url: &str,
+        branch: &str,
+        cred: Option<&GitCredential>,
+        policy: &SsrfPolicy,
+        resolver: &dyn Resolver,
+    ) -> Result<Graph, ReadError>;
+}
+
+/// What one history clone may take.
+#[derive(Debug, Clone, Copy)]
+pub struct ReadLimits {
+    pub time: Duration,
+    pub commits: usize,
+    /// Size of the clone on disk. A server that ignores the filter sends every file.
+    pub bytes: u64,
+}
+
+impl Default for ReadLimits {
+    fn default() -> Self {
+        Self {
+            time: CLONE_TIMEOUT,
+            commits: MAX_COMMITS,
+            bytes: 1 << 30,
+        }
+    }
+}
+
+/// Name of the clone folders of [`GitHistoryReader`], without the random part.
+pub const HISTORY_CLONE_PREFIX: &str = "egret-dbt-hist";
+
+pub struct GitHistoryReader {
+    pub tmp: std::path::PathBuf,
+}
+
+#[async_trait::async_trait]
+impl HistoryReader for GitHistoryReader {
+    async fn graph(
+        &self,
+        url: &str,
+        branch: &str,
+        cred: Option<&GitCredential>,
+        policy: &SsrfPolicy,
+        resolver: &dyn Resolver,
+    ) -> Result<Graph, ReadError> {
+        let pin = vet_remote(url, policy, resolver).await.map_err(|e| {
+            ReadError::Unreachable(match e {
+                VetError::Blocked => "the repository host is not allowed".into(),
+                VetError::Unresolvable => "the repository host does not resolve".into(),
+            })
+        })?;
+        read_graph_with(
+            &self.tmp,
+            url,
+            branch,
+            cred,
+            "https:ssh",
+            Some(&pin),
+            ReadLimits::default(),
+        )
+        .await
+    }
+}
+
+/// Bytes under `dir`; files that vanish while it is read count for nothing.
+fn size_of(dir: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|e| match e.metadata() {
+            Ok(m) if m.is_dir() => size_of(&e.path()),
+            Ok(m) => m.len(),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+/// Clone the commits of `branch` (no trees, no blobs) into a private folder under `tmp` and list
+/// them. The folder and the git processes are gone when this returns or is dropped.
+pub async fn read_graph_with(
+    tmp: &std::path::Path,
+    url: &str,
+    branch: &str,
+    cred: Option<&GitCredential>,
+    allow_protocols: &str,
+    pin: Option<&Pin>,
+    limits: ReadLimits,
+) -> Result<Graph, ReadError> {
+    let dir = TempDir::under(tmp, HISTORY_CLONE_PREFIX);
+    let args: Vec<String> = [
+        "clone",
+        "--quiet",
+        "--bare",
+        "--filter=tree:0",
+        "--no-tags",
+        "--single-branch",
+        "--branch",
+        branch,
+        "--",
+        url,
+        &dir.path().display().to_string(),
+    ]
+    .iter()
+    .map(|a| a.to_string())
+    .collect();
+    let too_big = async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            if size_of(dir.path()) > limits.bytes {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        r = run_net(&args, None, cred, allow_protocols, pin, limits.time) => {
+            r.map_err(ReadError::Unreachable)?;
+        }
+        () = too_big => return Err(ReadError::TooLong),
+    }
+    if size_of(dir.path()) > limits.bytes {
+        return Err(ReadError::TooLong);
+    }
+    let count = format!("--max-count={}", limits.commits + 1);
+    let out = local_git(
+        dir.path(),
+        &["rev-list", "--parents", &count, "HEAD"],
+        HISTORY_TIMEOUT,
+    )
+    .await
+    .ok_or_else(|| ReadError::Unreachable("cannot list the commits".into()))?;
+    if out.lines().count() > limits.commits {
+        return Err(ReadError::TooLong);
+    }
+    Graph::parse(&out).map_err(ReadError::Unreachable)
 }
 
 const HISTORY_TIMEOUT: Duration = Duration::from_secs(30);

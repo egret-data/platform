@@ -149,6 +149,7 @@ const LOOPS: &[&str] = &[
     "dbt-pipeline-flow-reconciler",
     "dbt-plan-mail",
     "dbt-redeploy-schedules",
+    "dbt-release-contents",
     "dbt-replica-heartbeat",
     "dbt-run-job-port",
     "dbt-run-maintenance",
@@ -549,6 +550,24 @@ async fn start_runs_dbt_jobs_and_pipelines() {
     // The routes run on what `start` returned, as they do in `main`.
     w.fx.state = started.dbt;
     w.fx = w.fx.with_supported_dbt_versions(vec!["1.10"]);
+
+    // ── What a pinned release contains: a due row is worked on ──────────────────────────────
+    let mut worked = false;
+    for _ in 0..600 {
+        worked = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM dbt.release_contents \
+              WHERE release_id = $1 AND (tries > 0 OR state <> 'due'))",
+        )
+        .bind(release)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+        if worked {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(worked, "nothing read what the pinned release contains");
 
     // ── Schedules: a job and a pipeline, through the ports ──────────────────────────────────
     w.succeeded(

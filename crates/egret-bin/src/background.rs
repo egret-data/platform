@@ -323,6 +323,18 @@ fn dbt_loops(
     egret_dbt::spawn_cr_reconciler(d.clone(), RECONCILE_EVERY);
     loops.push("dbt-cr-reconciler");
 
+    // What releases made earlier contain, and sets a late merge made old. No job executor.
+    egret_dbt::delivery::worker::spawn(
+        egret_dbt::delivery::worker::Worker {
+            st: d.clone(),
+            reader: Arc::new(egret_dbt::GitHistoryReader {
+                tmp: std::env::temp_dir(),
+            }),
+        },
+        shutdown.child_token(),
+    );
+    loops.push("dbt-release-contents");
+
     // CI: commit statuses, the runner, the schema cleaner. The runner and the cleaner run only
     // where an executor exists (`dbt.job_executor` is not `none`); queued runs wait otherwise.
     let outbox = egret_dbt::StatusOutbox::new(db.clone(), d.secrets.clone(), d.githosts.clone())

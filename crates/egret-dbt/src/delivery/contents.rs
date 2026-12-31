@@ -3,16 +3,17 @@
 //! A set is complete or it is not stored.
 
 use super::graph::{commit_id, CommitId, History};
+use chrono::{DateTime, Utc};
+use egret_metastore::Db;
 use sqlx::PgConnection;
 use std::collections::HashSet;
 use uuid::Uuid;
 
-/// The merged pull requests of the dbt project whose merge commit is in `history`.
-pub(crate) async fn merged_in(
+/// The merged pull requests of the dbt project with their merge commits.
+pub(crate) async fn merged(
     tx: &mut PgConnection,
     project: Uuid,
-    history: &HashSet<CommitId>,
-) -> Result<Vec<Uuid>, sqlx::Error> {
+) -> Result<Vec<(Uuid, CommitId)>, sqlx::Error> {
     let merged: Vec<(Uuid, String)> = sqlx::query_as(
         "SELECT id, merged_sha FROM dbt.change_requests \
          WHERE project_id = $1 AND status = 'merged' AND merged_sha IS NOT NULL",
@@ -22,7 +23,37 @@ pub(crate) async fn merged_in(
     .await?;
     Ok(merged
         .into_iter()
-        .filter(|(_, sha)| commit_id(sha).is_some_and(|c| history.contains(&c)))
+        .filter_map(|(id, sha)| Some((id, commit_id(&sha)?)))
+        .collect())
+}
+
+/// Makes a row for each of `releases` that has none, due at `at`.
+pub(crate) async fn need(db: &Db, releases: &[Uuid], at: DateTime<Utc>) -> Result<(), sqlx::Error> {
+    if releases.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO dbt.release_contents (release_id, project_id, state, next_at) \
+         SELECT id, project_id, 'due', $2 FROM dbt.releases WHERE id = ANY($1) \
+         ORDER BY id ON CONFLICT (release_id) DO NOTHING",
+    )
+    .bind(releases)
+    .bind(at)
+    .execute(&db.pool)
+    .await?;
+    Ok(())
+}
+
+/// The merged pull requests of the dbt project whose merge commit is in `history`.
+pub(crate) async fn merged_in(
+    tx: &mut PgConnection,
+    project: Uuid,
+    history: &HashSet<CommitId>,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    Ok(merged(tx, project)
+        .await?
+        .into_iter()
+        .filter(|(_, commit)| history.contains(commit))
         .map(|(id, _)| id)
         .collect())
 }

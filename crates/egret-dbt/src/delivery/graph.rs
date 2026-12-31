@@ -65,20 +65,40 @@ impl Graph {
 
     /// `of` and all its ancestors; `None` when the repository does not have it.
     pub fn history(&self, of: &str) -> Option<HashSet<CommitId>> {
+        let seen = self.walk(of)?;
+        Some(
+            seen.iter()
+                .zip(&self.ids)
+                .filter_map(|(&seen, &id)| seen.then_some(id))
+                .collect(),
+        )
+    }
+
+    /// Whether each of `wanted` is `of` or an ancestor of it; `None` as [`Graph::history`]. For
+    /// many releases of one repository: no set of the whole history is built.
+    pub fn contained(&self, of: &str, wanted: &[CommitId]) -> Option<Vec<bool>> {
+        let seen = self.walk(of)?;
+        Some(
+            wanted
+                .iter()
+                .map(|w| self.index.get(w).is_some_and(|&i| seen[i as usize]))
+                .collect(),
+        )
+    }
+
+    fn walk(&self, of: &str) -> Option<Vec<bool>> {
         let start = *self.index.get(&commit_id(of)?)?;
         let mut seen = vec![false; self.ids.len()];
         seen[start as usize] = true;
         let mut todo = vec![start];
-        let mut out = HashSet::new();
         while let Some(at) = todo.pop() {
-            out.insert(self.ids[at as usize]);
             for &p in &self.parents[at as usize] {
                 if !std::mem::replace(&mut seen[p as usize], true) {
                     todo.push(p);
                 }
             }
         }
-        Some(out)
+        Some(seen)
     }
 }
 

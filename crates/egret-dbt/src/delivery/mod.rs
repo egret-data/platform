@@ -8,3 +8,4 @@
 pub mod contents;
 pub mod graph;
 pub mod stage;
+pub mod worker;
