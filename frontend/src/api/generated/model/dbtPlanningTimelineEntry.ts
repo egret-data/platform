@@ -25,7 +25,7 @@ export interface DbtPlanningTimelineEntry {
   pull_request: null | DbtPlanningPullRef;
   /** @nullable */
   body_md: string | null;
-  /** People named in the comment; empty before T6. */
+  /** People named in the comment, in order, as in the description of an issue. */
   mentions: DbtPlanningPerson[];
   created_at: string;
   /** @nullable */

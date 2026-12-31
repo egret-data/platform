@@ -588,6 +588,7 @@ export * from './dbtListBranchesParams';
 export * from './dbtListCatalogParams';
 export * from './dbtListChangeRequestsParams';
 export * from './dbtListCiRunsParams';
+export * from './dbtListCrMentionPeopleParams';
 export * from './dbtListCrReviewerCandidatesParams';
 export * from './dbtListDeploymentsParams';
 export * from './dbtListDesignCommentsParams';

@@ -1,7 +1,7 @@
 import { createContext, useContext, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { CommentThread } from "@/api/generated/model";
 import type { ViewColumn } from "../../doc/docOps";
-import type { FindPeople } from "./MentionPicker";
+import type { FindPeople } from "@/components/mentions/MentionPicker";
 import type { LoadedRows, RowValues } from "./rowKey";
 import type { Comments } from "./useComments";
 

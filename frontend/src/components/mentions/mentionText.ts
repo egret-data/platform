@@ -1,5 +1,5 @@
-// S5 §7.4: mentions in a comment. The box shows "@Name"; the server stores `@[<user id>]` and fills the name in when it
-// shows the comment. Pure: no React, no I/O. A name is only ever text.
+// Mentions in Sheets comments (S5 §7.4) and planning texts. The box shows "@Name"; the server stores `@[<user id>]` and
+// fills the name in when it shows the text. Pure: no React, no I/O. A name is only ever text.
 
 /** One mention in the text being typed: `text.slice(start, end)` is "@" + name. */
 export interface MentionSpan {
@@ -134,14 +134,18 @@ function nameOf(id: string, people: readonly MentionPerson[] | null | undefined)
   return typeof name === "string" && name !== "" ? name : FORMER_USER;
 }
 
-/** A stored body as a draft to edit: `@[id]` back to "@Name"; an id the server did not name is "Former user". */
-export function decodeMentions(body: string, people: readonly MentionPerson[] | null | undefined): MentionDraft {
+/**
+ * A stored body as a draft to edit: `@[id]` back to "@Name"; an id the server did not name is "Former user", or with
+ * `knownOnly` stays as written (planning: a mark in code or a quote is not a mention, and the server does not name it).
+ */
+export function decodeMentions(body: string, people: readonly MentionPerson[] | null | undefined, knownOnly = false): MentionDraft {
   let text = "";
   let at = 0;
   const spans: MentionSpan[] = [];
   for (const m of body.matchAll(STORED)) {
-    text += body.slice(at, m.index);
     const id = m[1]!;
+    if (knownOnly && !people?.some(p => p.id === id)) continue;
+    text += body.slice(at, m.index);
     const name = nameOf(id, people);
     spans.push({ start: text.length, end: text.length + name.length + 1, id, name });
     text += `@${name}`;

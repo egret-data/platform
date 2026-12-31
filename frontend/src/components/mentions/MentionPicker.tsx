@@ -33,6 +33,8 @@ export interface MentionPickerOptions {
   find?: FindPeople | null;
   /** Given only to people who may share the workbook: "Not here? Share the workbook". */
   onShare?: () => void;
+  /** Said when nobody matches. */
+  emptyText?: string;
   box: RefObject<HTMLTextAreaElement | null>;
 }
 
@@ -68,7 +70,7 @@ function caretAfter(typed: string, caret: number, next: string): number {
  * Enter picks, Tab moves on to the list's share link, Esc closes. While an input method is composing (Vietnamese Telex, say) nothing is asked and no key is
  * taken; the query is read when the composition ends. Names are rendered as text, never as HTML.
  */
-export function useMentionPicker({ draft, onDraft, find, onShare, box }: MentionPickerOptions): MentionPicker {
+export function useMentionPicker({ draft, onDraft, find, onShare, emptyText = "No one found who can open this workbook.", box }: MentionPickerOptions): MentionPicker {
   const [off, setOff] = useState(false);
   const [query, setQuery] = useState<Query | null>(null);
   const [people, setPeople] = useState<MentionCandidate[] | null>(null);
@@ -229,7 +231,7 @@ export function useMentionPicker({ draft, onDraft, find, onShare, box }: Mention
       )}
       {people !== null && shown.length === 0 && (
         <p role="status" className="px-2 py-1.5 text-xs text-muted-foreground">
-          {failed ? "People could not be loaded." : find?.row === true ? "No one found." : "No one found who can open this workbook."}
+          {failed ? "People could not be loaded." : find?.row === true ? "No one found." : emptyText}
         </p>
       )}
       <ul role="listbox" id={listId} aria-label="People to mention" className="max-h-48 overflow-y-auto py-1">

@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { useMentionPicker, type FindPeople } from "./MentionPicker";
-import { encodeMentions, type MentionDraft, type MentionSpan } from "./mentionText";
+import { useMentionPicker, type FindPeople } from "@/components/mentions/MentionPicker";
+import { encodeMentions, type MentionDraft, type MentionSpan } from "@/components/mentions/mentionText";
 import { MAX_COMMENT, charCount } from "./useComments";
 
 export interface CommentBoxProps {

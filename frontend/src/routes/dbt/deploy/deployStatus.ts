@@ -47,6 +47,7 @@ export const INBOX_KIND_LABEL: Record<DbtInboxKind, string> = {
   backfill_failed: "Backfill failed",
   backfill_approval: "Backfill approval",
   freshness_late: "Freshness late",
+  plan_notice: "Mention or assignment",
 };
 
 /** `r43`, or a short id when the release is not in the loaded page. */

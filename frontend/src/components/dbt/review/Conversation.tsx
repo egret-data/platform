@@ -44,6 +44,7 @@ import { personName } from "@/routes/dbt/deploy/deployStatus";
 import { CommentCard, EventCircle, EventRow } from "@/routes/pipelines/planning/Timeline";
 import { PersonAvatar } from "@/routes/pipelines/planning/IssueBadges";
 import { CommentComposer } from "@/routes/pipelines/planning/CommentBox";
+import { pullRequestMentionFinder } from "@/routes/pipelines/planning/mentions";
 import { planDraftKey } from "@/routes/pipelines/planning/planDrafts";
 import { issuePath } from "@/routes/pipelines/planning/planUi";
 import { timeAgo } from "@/lib/relativeTime";
@@ -124,12 +125,14 @@ function CommentEntryRow({ ws, projectId, n, e }: { ws: string; projectId: strin
         id: e.id,
         actor: e.actor ? { ...e.actor, hint: null } : null,
         body_md: c.body_md,
+        mentions: e.mentions,
         created_at: e.at,
         edited_at: c.edited_at,
         deleted: c.deleted,
         can_edit: c.can_edit,
         can_delete: c.can_delete,
       }}
+      find={pullRequestMentionFinder(ws, projectId, n)}
       onSave={async (body) => {
         await update.mutateAsync({ workspace: ws, id: projectId, n, comment: e.id, data: { body_md: body } });
         await refresh();
@@ -366,6 +369,7 @@ export function PrCommentBox({ ws, projectId, n, onClose }: { ws: string; projec
         key={`${projectId}:${n}`}
         id={`pr-comment-${n}`}
         draftKey={key}
+        find={pullRequestMentionFinder(ws, projectId, n)}
         onSend={async (body) => {
           await create.mutateAsync({ workspace: ws, id: projectId, n, data: { body_md: body } });
           await refresh();

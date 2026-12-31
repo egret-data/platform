@@ -16,7 +16,8 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
+import { MentionTextarea } from "@/components/mentions/MentionTextarea";
+import { issueMentionFinder } from "./mentions";
 import { TYPE_LABEL, issuePath, planErrorMessage } from "./planUi";
 
 const NO_TYPE = "none";
@@ -38,6 +39,7 @@ export function NewIssueDialog({
   const [titleError, setTitleError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const busy = useRef(false);
+  const mentioning = useRef(false);
   const composing = useRef(false);
 
   const submit = async () => {
@@ -72,7 +74,11 @@ export function NewIssueDialog({
 
   return (
     <Dialog open onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent
+        onEscapeKeyDown={(event) => {
+          if (mentioning.current) event.preventDefault();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{parent !== undefined ? "Create sub-issue" : "Create new issue"}</DialogTitle>
           <DialogDescription className="sr-only">Write a title, an optional description and a type.</DialogDescription>
@@ -122,11 +128,15 @@ export function NewIssueDialog({
           </div>
           <div className="grid gap-1.5">
             <Label htmlFor="new-issue-description">Add a description</Label>
-            <Textarea
+            <MentionTextarea
+              find={issueMentionFinder(ws)}
+              onPickerOpen={(open) => {
+                mentioning.current = open;
+              }}
               id="new-issue-description"
               rows={6}
               value={description}
-              onChange={(event) => setDescription(event.target.value)}
+              onChange={setDescription}
             />
           </div>
           <div className="grid gap-1.5">

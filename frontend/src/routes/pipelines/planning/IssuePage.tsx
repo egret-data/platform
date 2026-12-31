@@ -36,6 +36,7 @@ import { CommentBox } from "./CommentBox";
 import { DescriptionBox, TextConflict } from "./DescriptionBox";
 import { clearPlanDraft, planDraftKey, readPlanDraft, writePlanDraft, type PlanDraft } from "./planDrafts";
 import { IssueSide } from "./IssueSide";
+import { useMarkIssueRead } from "./mentions";
 import { IssueStateBadge, PullRequestIcon, StateIcon, SubIssueProgress } from "./IssueBadges";
 import { NewIssueDialog } from "./NewIssueDialog";
 import { SubIssues } from "./SubIssues";
@@ -378,6 +379,7 @@ function IssueView({
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const update = useUpdatePlanningIssue(ws);
   const remove = usePlanningDeleteIssue(ws);
+  useMarkIssueRead(ws, issue.number);
   usePlanShortcuts({ newIssue: canWrite ? () => setNewOpen(true) : undefined });
   const patch = async (data: DbtPlanningUpdateIssue): Promise<DbtPlanningIssueDetail | undefined> => {
     const response = await update.mutateAsync({ workspace: ws, n: issue.number, data });

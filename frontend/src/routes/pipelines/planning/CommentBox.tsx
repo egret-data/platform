@@ -15,10 +15,12 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { MentionTextarea } from "@/components/mentions/MentionTextarea";
+import type { FindPeople } from "@/components/mentions/MentionPicker";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
-import { clearPlanDraft, planDraftKey, readPlanDraft, writePlanDraft } from "./planDrafts";
+import { clearPlanDraft, planDraftKey, planDraftNamesKey, readPlanDraft, writePlanDraft } from "./planDrafts";
+import { issueMentionFinder } from "./mentions";
 import { planErrorMessage } from "./planUi";
 
 const CLOSE_REASONS: { value: DbtPlanningCloseReason; label: string; hint: string }[] = [
@@ -43,10 +45,13 @@ export function CommentComposer({
   draftKey: key,
   onSend,
   actions,
+  find,
 }: {
   id: string;
   /** Where the draft is kept; `null` while the signed-in user is not known. */
   draftKey: string | null;
+  /** Who `@` offers. */
+  find: FindPeople;
   onSend: (body: string) => Promise<unknown>;
   actions?: (box: CommentComposerActions) => ReactNode;
 }) {
@@ -130,13 +135,15 @@ export function CommentComposer({
       <Label htmlFor={id} className="sr-only">
         Comment
       </Label>
-      <Textarea
+      <MentionTextarea
+        find={find}
+        namesKey={key === null ? undefined : planDraftNamesKey(key)}
         id={id}
         aria-label="Comment"
         placeholder="Use Markdown to format your comment"
         rows={4}
         value={text}
-        onChange={(event) => change(event.target.value)}
+        onChange={change}
         onCompositionStart={() => {
           composing.current = true;
         }}
@@ -178,6 +185,7 @@ export function CommentBox({
     <CommentComposer
       id={`issue-comment-${issue.number}`}
       draftKey={key}
+      find={issueMentionFinder(ws)}
       onSend={(body) => create.mutateAsync({ workspace: ws, n: issue.number, data: { body_md: body } })}
       actions={({ saving, hasText, send, run }) => {
         const closeWith = (reason: DbtPlanningCloseReason) =>

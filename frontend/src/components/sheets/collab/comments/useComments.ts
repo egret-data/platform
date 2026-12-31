@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "@/api/client";
 import type { Comment, CommentAnchor, CommentPage, CommentThread, CreateThread, MentionCandidate } from "@/api/generated/model";
-import type { FindPeople } from "./MentionPicker";
-import type { MentionDraft } from "./mentionText";
+import type { FindPeople } from "@/components/mentions/MentionPicker";
+import type { MentionDraft } from "@/components/mentions/mentionText";
 import {
   sheetsCreateCommentThread,
   sheetsDeleteComment,

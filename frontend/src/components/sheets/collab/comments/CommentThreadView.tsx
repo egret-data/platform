@@ -2,8 +2,8 @@ import { useId, useRef, useState } from "react";
 import type { Comment, CommentThread, Person, ThreadPlace } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
 import { columnLetter } from "../../grid/theme/sheetTheme";
-import { useMentionPicker, type FindPeople } from "./MentionPicker";
-import { decodeMentions, encodeMentions, mentionParts, type MentionDraft } from "./mentionText";
+import { useMentionPicker, type FindPeople } from "@/components/mentions/MentionPicker";
+import { decodeMentions, encodeMentions, mentionParts, type MentionDraft } from "@/components/mentions/mentionText";
 
 /** What a thread can ask the screen to do; each call answers null when done, else the sentence to show. */
 export interface ThreadActions {

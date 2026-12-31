@@ -24,7 +24,10 @@ export type DbtPlanningIssueDetail = DbtPlanningIssueBase & ({
      * `dbt:cr:read`.
      */
   branches: DbtPlanningBranch[];
-  /** People named in the description; empty before T6. */
+  /**
+     * People named in the description, in order. Somebody who is not a member of the workspace
+     * any more reads "Former member".
+     */
   mentions: DbtPlanningPerson[];
   viewer: DbtPlanningViewer;
 });

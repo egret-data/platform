@@ -2,9 +2,11 @@ import { Component, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Link } from "react-router-dom";
+import type { DbtPlanningPerson } from "@/api/generated/model";
 import { classifyHref, safeUrlTransform } from "@/components/dbt/markdownSafe";
 import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
+import { FORMER_MEMBER } from "./mentions";
 import { issuePath } from "./planUi";
 
 const ISSUE_REF = /(?<![A-Za-z0-9])EG-([1-9]\d*)(?![0-9])/gi;
@@ -232,6 +234,64 @@ function remarkIssueLinks(ws: string) {
   };
 }
 
+const MENTION = /@\[([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\]/g;
+/** Where a mark is only text, as the server reads it (`mentions_in_text`): it tells nobody, so nothing is drawn. */
+const NO_MENTIONS = new Set(["code", "inlineCode", "html", "image", "definition", "blockquote", "footnoteDefinition"]);
+const RAW_CODE = /^<(\/?)(?:code|pre)(?=[\s/>])/i;
+
+/**
+ * `@[<user id>]` becomes "@Name", for the people the server named and only where a mention counts. A person who has left
+ * reads "@Former member" as plain text.
+ */
+function remarkMentions(people: readonly DbtPlanningPerson[]) {
+  const names = new Map(people.map((p) => [p.id.toLowerCase(), p.display_name]));
+  const split = (value: string): MdNode[] => {
+    const parts: MdNode[] = [];
+    let last = 0;
+    for (const match of value.matchAll(MENTION)) {
+      const id = match[1]!.toLowerCase();
+      const name = names.get(id);
+      if (name === undefined) continue;
+      if (match.index > last) parts.push({ type: "text", value: value.slice(last, match.index) });
+      const text = { type: "text", value: `@${name}` };
+      parts.push(
+        name === FORMER_MEMBER
+          ? text
+          : {
+              type: "mention",
+              data: { hName: "span", hProperties: { className: "font-medium text-primary", "data-mention": id }, hChildren: [text] },
+            },
+      );
+      last = match.index + match[0].length;
+    }
+    if (parts.length === 0) return [{ type: "text", value }];
+    if (last < value.length) parts.push({ type: "text", value: value.slice(last) });
+    return parts;
+  };
+  const walk = (node: MdNode) => {
+    if (!Array.isArray(node.children)) return;
+    const next: MdNode[] = [];
+    // Inside an HTML `<code>` or `<pre>` of the same block the text is not a mention either.
+    let raw = 0;
+    for (const child of node.children) {
+      if (child.type === "html") {
+        const tag = RAW_CODE.exec(child.value ?? "");
+        if (tag) raw = tag[1] ? Math.max(0, raw - 1) : raw + 1;
+      }
+      if (raw === 0 && child.type === "text" && typeof child.value === "string") {
+        next.push(...split(child.value));
+        continue;
+      }
+      if (raw === 0 && child.type && !NO_MENTIONS.has(child.type)) walk(child);
+      next.push(child);
+    }
+    node.children = next;
+  };
+  return () => {
+    return (tree: unknown) => walk(tree as MdNode);
+  };
+}
+
 function PlainText({ text, note }: { text: string; note: string }) {
   return (
     <div className="grid gap-2">
@@ -277,7 +337,7 @@ export class MarkdownErrorBoundary extends Component<
 const ROOT_CLASS =
   "min-w-0 break-words text-sm leading-relaxed [&>*+*]:mt-4 [&_blockquote>*+*]:mt-4 [&_li>*+*]:mt-4 [&_a]:text-primary [&_a]:underline [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_pre_code]:bg-transparent [&_pre_code]:p-0";
 
-function MarkdownBody({ text, ws }: { text: string; ws: string }) {
+function MarkdownBody({ text, ws, mentions }: { text: string; ws: string; mentions: readonly DbtPlanningPerson[] }) {
   const internalUrl = (url: string, key: string, node?: { properties?: Record<string, unknown> }): string | null =>
     key === "href" && node?.properties && "data-egret-issue" in node.properties ? url : safeUrlTransform(url);
 
@@ -348,7 +408,7 @@ function MarkdownBody({ text, ws }: { text: string; ws: string }) {
 
   return (
     <ReactMarkdown
-      remarkPlugins={[remarkGfm, remarkMarkdownLimits, remarkIssueLinks(ws)]}
+      remarkPlugins={[remarkGfm, remarkMarkdownLimits, remarkIssueLinks(ws), remarkMentions(mentions)]}
       urlTransform={internalUrl}
       components={components}
     >
@@ -369,9 +429,12 @@ export function PlanMarkdown({
   text,
   ws,
   className,
+  mentions,
 }: {
   text: string;
   ws: string;
+  /** The people the server says this text mentions. */
+  mentions?: readonly DbtPlanningPerson[] | null;
   className?: string;
 }) {
   const limit = planMarkdownLimit(text);
@@ -381,7 +444,7 @@ export function PlanMarkdown({
         <PlainText text={text} note={limitNote(limit)} />
       ) : (
         <MarkdownErrorBoundary key={text} text={text}>
-          <MarkdownBody text={text} ws={ws} />
+          <MarkdownBody text={text} ws={ws} mentions={mentions ?? []} />
         </MarkdownErrorBoundary>
       )}
     </div>

@@ -4,8 +4,8 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { CommentBox, NO_CELL_TEXT } from "./CommentBox";
 import { CommentThreadView, type ThreadActions } from "./CommentThreadView";
-import type { FindPeople } from "./MentionPicker";
-import { encodeMentions, type MentionDraft } from "./mentionText";
+import type { FindPeople } from "@/components/mentions/MentionPicker";
+import { encodeMentions, type MentionDraft } from "@/components/mentions/mentionText";
 import { PLACE_MOVED_TEXT, type Comments } from "./useComments";
 
 /** What is different when the threads are those of one connected table's rows (S5 F6). */

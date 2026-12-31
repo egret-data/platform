@@ -55,6 +55,7 @@ import { ImpactPanel } from "@/components/dbt/review/ImpactPanel";
 import { ReviewForm, useReviewDraft } from "@/components/dbt/review/ReviewForm";
 import { Reviewers } from "@/components/dbt/review/Reviewers";
 import { PrCommentBox, PrTimeline } from "@/components/dbt/review/Conversation";
+import { useMarkPullRequestRead } from "@/routes/pipelines/planning/mentions";
 import { CommitsPanel } from "@/components/dbt/changes/CommitsPanel";
 import { gateHeadline, GREEN_BUTTON } from "@/components/dbt/review/reviewStatus";
 import { PrDescription } from "@/components/dbt/review/PrDescription";
@@ -135,6 +136,7 @@ export default function ChangeRequestPage() {
     },
   });
   const cr = query.data?.status === 200 ? query.data.data : undefined;
+  useMarkPullRequestRead(ws, projectId, cr?.number);
   const runId = cr?.ci.run_id ?? "";
   const runQuery = useDbtGetCiRun(ws, projectId, n, runId, {
     query: { retry: false, enabled: runId !== "", refetchInterval: (q) => (q.state.data?.status === 200 && isCiActive(q.state.data.data.status) ? 4000 : false) },

@@ -45459,7 +45459,7 @@
           "dbt"
         ],
         "summary": "Home inbox",
-        "description": "What needs the caller: deployments waiting for their approval and failed runs of jobs they own (both need `dbt:release:read`), and pull requests (`dbt:read`; `kind: change_request`, `status`: `changes_requested`, `approved`, `merge_blocked_by_host`, `needs_review`, `override_used`, `policy_invalid`).",
+        "description": "What needs the caller: deployments waiting for their approval and failed runs of jobs they own (both need `dbt:release:read`), and pull requests (`dbt:read`; `kind: change_request`, `status`: `changes_requested`, `approved`, `merge_blocked_by_host`, `needs_review`, `override_used`, `policy_invalid`), and the caller's unread mentions and assignments (`kind: plan_notice`, `status`: `mentioned` or `assigned`; one item per issue or pull request).",
         "operationId": "inbox",
         "parameters": [
           {
@@ -45934,7 +45934,7 @@
             }
           },
           "422": {
-            "description": "`plan_text_too_long` (`details.field`, `details.max`)",
+            "description": "`plan_text_too_long` or `plan_too_many` (`details.field`, `details.max`), or `plan_person_not_allowed`",
             "content": {
               "application/json": {
                 "schema": {
@@ -46968,7 +46968,7 @@
             }
           },
           "422": {
-            "description": "`plan_text_too_long` (`details.field`, `details.max`) or `plan_person_not_allowed`",
+            "description": "`plan_text_too_long` or `plan_too_many` (`details.field`, `details.max`), or `plan_person_not_allowed`",
             "content": {
               "application/json": {
                 "schema": {
@@ -47252,6 +47252,110 @@
           },
           "409": {
             "description": "`plan_link_from_description`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/plan/issues/{n}/read": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Mark an issue as read",
+        "description": "Marks the caller's own notices of this issue (mentions and assignments) as read, so that no mail follows for them. Changes nothing anybody else sees.",
+        "operationId": "read_issue",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Issue number (shown as EG-<n>)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Marked"
+          },
+          "400": {
+            "description": "Invalid issue number (`invalid_input`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:plan:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such issue in this workspace",
             "content": {
               "application/json": {
                 "schema": {
@@ -53441,7 +53545,7 @@
             }
           },
           "422": {
-            "description": "`plan_text_too_long` (`details.field`, `details.max`)",
+            "description": "`plan_text_too_long` or `plan_too_many` (`details.field`, `details.max`), or `plan_person_not_allowed`",
             "content": {
               "application/json": {
                 "schema": {
@@ -53478,6 +53582,134 @@
           },
           {
             "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/comments/people": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Search people to mention in a pull request",
+        "description": "At most 10 active members who can open the pull request. `q` (at most 100 characters) matches the shown name only. Needs what writing a comment needs.",
+        "operationId": "list_cr_mention_people",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Pull request number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Search text (at most 100 characters)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtPlanningPersonList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_input`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, dbt:cr:read or dbt:cr:create, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`change_request_not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
             "session_cookie_host": []
           }
         ]
@@ -53724,7 +53956,7 @@
             }
           },
           "422": {
-            "description": "`plan_text_too_long` (`details.field`, `details.max`)",
+            "description": "`plan_text_too_long` or `plan_too_many` (`details.field`, `details.max`), or `plan_person_not_allowed`",
             "content": {
               "application/json": {
                 "schema": {
@@ -54909,6 +55141,110 @@
           },
           "504": {
             "description": "`preview_timeout`: the engine did not answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/read": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Mark a pull request as read",
+        "description": "Marks the caller's own notices of this pull request (mentions and review requests) as read, so that no mail follows for them. Changes nothing anybody else sees.",
+        "operationId": "read_cr",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Pull request number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Marked"
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`change_request_not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
             "content": {
               "application/json": {
                 "schema": {
@@ -103774,6 +104110,13 @@
                 "description": "The review of a `review_submitted` or `review_synced` entry; `null` otherwise."
               }
             ]
+          },
+          "mentions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPlanningPerson"
+            },
+            "description": "People named in the comment; empty for every other kind."
           }
         }
       },
@@ -108503,7 +108846,8 @@
           "pipeline_failed",
           "backfill_failed",
           "backfill_approval",
-          "freshness_late"
+          "freshness_late",
+          "plan_notice"
         ]
       },
       "DbtInboxPage": {
@@ -111923,7 +112267,7 @@
                 "items": {
                   "$ref": "#/components/schemas/DbtPlanningPerson"
                 },
-                "description": "People named in the description; empty before T6."
+                "description": "People named in the description, in order. Somebody who is not a member of the workspace\nany more reads \"Former member\"."
               },
               "viewer": {
                 "$ref": "#/components/schemas/DbtPlanningViewer"
@@ -112452,7 +112796,7 @@
             "items": {
               "$ref": "#/components/schemas/DbtPlanningPerson"
             },
-            "description": "People named in the comment; empty before T6."
+            "description": "People named in the comment, in order, as in the description of an issue."
           },
           "created_at": {
             "type": "string",
