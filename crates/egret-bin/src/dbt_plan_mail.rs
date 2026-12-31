@@ -8,8 +8,8 @@
 //! `egret_dbt::planning::notice_mail`. No lock is held while a mail is on its way, so a mail
 //! can still arrive after its mention was taken out of the text.
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use egret_automation::deliver::smtp_config::SmtpConfigRepo;
 use egret_core::authz::Pdp;
@@ -31,6 +31,11 @@ const WORKSPACES_AT_ONCE: usize = 4;
 /// The longest one send may take, from the password lookup to the server's last answer. Far
 /// below the age at which a claim counts as abandoned.
 pub const SEND_LIMIT: Duration = Duration::from_secs(30);
+/// How long one workspace's turn goes on starting sends, so a server that answers slowly does
+/// not hold the round, and every other workspace's next turn, for `BATCH` sends.
+pub const TURN_BUDGET: Duration = Duration::from_secs(60);
+/// Retention reads old rows without an index, so a replica runs it this seldom.
+pub const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 /// The longest a name is shown.
 const NAME_CHARS: usize = 80;
 
@@ -56,6 +61,25 @@ pub struct PlanMailer {
     pub base_url: String,
     /// [`SEND_LIMIT`]; shorter in tests.
     pub send_limit: Duration,
+    /// [`TURN_BUDGET`]; shorter in tests.
+    pub turn_budget: Duration,
+    pub pruned_at: PruneClock,
+}
+
+/// When this replica last ran retention.
+#[derive(Debug, Default)]
+pub struct PruneClock(Mutex<Option<Instant>>);
+
+impl PruneClock {
+    /// Whether [`PRUNE_EVERY`] has passed since the last time this said yes.
+    pub fn due(&self, now: Instant) -> bool {
+        let mut last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let due = last.is_none_or(|at| now.duration_since(at) >= PRUNE_EVERY);
+        if due {
+            *last = Some(now);
+        }
+        due
+    }
 }
 
 /// A name for one line of a mail: no control, format or bidi characters, spaces folded, cut at
@@ -112,13 +136,15 @@ enum Outcome {
 }
 
 impl PlanMailer {
-    /// One round: retention, then a turn for every workspace with due notices,
+    /// One round: retention when it is due, then a turn for every workspace with due notices,
     /// [`WORKSPACES_AT_ONCE`] side by side.
     pub async fn run_once(&self) -> Round {
         let mut round = Round::default();
-        match notice_mail::prune(&self.db).await {
-            Ok(n) => round.pruned = n,
-            Err(_) => tracing::warn!(kind = "prune_failed", "plan mail"),
+        if self.pruned_at.due(Instant::now()) {
+            match notice_mail::prune(&self.db).await {
+                Ok(n) => round.pruned = n,
+                Err(_) => tracing::warn!(kind = "prune_failed", "plan mail"),
+            }
         }
         let Ok(workspaces) = notice_mail::due_workspaces(&self.db).await else {
             tracing::warn!(kind = "lookup_failed", "plan mail");
@@ -148,14 +174,18 @@ impl PlanMailer {
     }
 
     /// One workspace's due notices, oldest first, one after the other. A mail server that
-    /// does not answer ends the turn; the rest stays due.
+    /// does not answer ends the turn, and so does the turn's budget; the rest stays due.
     async fn turn(&self, workspace: Uuid) -> Round {
         let mut turn = Round::default();
         let Ok(ids) = notice_mail::due(&self.db, workspace, BATCH).await else {
             tracing::warn!(kind = "lookup_failed", "plan mail");
             return turn;
         };
+        let started = Instant::now();
         for id in ids {
+            if started.elapsed() >= self.turn_budget {
+                break;
+            }
             let mut silent = false;
             match self.one(id, &mut silent).await {
                 Ok(Outcome::Sent) => turn.sent += 1,

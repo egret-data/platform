@@ -4077,6 +4077,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             transport: std::sync::Arc::new(egret_bin::dbt_notify::RealTransport),
             base_url: config.automation.browser_base_url(),
             send_limit: egret_bin::dbt_plan_mail::SEND_LIMIT,
+            turn_budget: egret_bin::dbt_plan_mail::TURN_BUDGET,
+            pruned_at: Default::default(),
         },
         reaper_cancel.child_token(),
     );

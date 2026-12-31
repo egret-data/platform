@@ -10,7 +10,9 @@ use std::time::Duration;
 use egret_automation::deliver::email::{EmailError, EmailMessage};
 use egret_automation::deliver::smtp_config::{SmtpConfig, SmtpConfigRepo};
 use egret_bin::dbt_notify::StepTransport;
-use egret_bin::dbt_plan_mail::{message, PlanMailer, Round, SEND_LIMIT};
+use egret_bin::dbt_plan_mail::{
+    message, PlanMailer, PruneClock, Round, PRUNE_EVERY, SEND_LIMIT, TURN_BUDGET,
+};
 use egret_core::authz::{Decision, Pdp, Resource, Subject};
 use egret_dbt::planning::notice_mail;
 use egret_dbt::planning::notices::{self, Target};
@@ -69,6 +71,8 @@ struct Fake {
     /// The mail server of this host is broken: `true`, it never answers; `false`, it refuses
     /// at once.
     broken_host: Arc<Mutex<Option<(&'static str, bool)>>>,
+    /// Every send takes this long.
+    slow: Arc<Mutex<Duration>>,
 }
 
 impl Fake {
@@ -79,6 +83,7 @@ impl Fake {
             dies: Arc::default(),
             gate: Arc::default(),
             broken_host: Arc::default(),
+            slow: Arc::default(),
         }
     }
     fn sent(&self) -> Vec<(Vec<String>, String, String)> {
@@ -121,6 +126,10 @@ impl StepTransport for Fake {
         msg: &EmailMessage<'_>,
     ) -> Result<(), EmailError> {
         self.mailbox.attempts.fetch_add(1, Ordering::SeqCst);
+        let slow = *self.slow.lock().unwrap();
+        if !slow.is_zero() {
+            tokio::time::sleep(slow).await;
+        }
         let broken = *self.broken_host.lock().unwrap();
         if let Some((_, hangs)) = broken.filter(|(host, _)| *host == config.host) {
             if hangs {
@@ -267,6 +276,8 @@ async fn world() -> World {
         transport: Arc::new(fake.clone()),
         base_url: "https://egret.example/".into(),
         send_limit: SEND_LIMIT,
+        turn_budget: TURN_BUDGET,
+        pruned_at: PruneClock::default(),
     });
     World {
         db,
@@ -580,7 +591,56 @@ async fn retention_removes_old_notices() {
     w.assign().await;
     w.exec("UPDATE dbt.plan_notices SET created_at = now() - interval '181 days'")
         .await;
-    assert_eq!(w.mailer.run_once().await.pruned, 1);
+    assert_eq!(w.mailer.run_once().await.pruned, 0, "once an hour");
+    let another = w.mailer_with_limit(SEND_LIMIT);
+    assert_eq!(another.run_once().await.pruned, 1);
+}
+
+#[test]
+fn a_replica_prunes_at_most_once_an_hour() {
+    let clock = PruneClock::default();
+    let start = std::time::Instant::now();
+    assert!(clock.due(start));
+    assert!(!clock.due(start + PRUNE_EVERY - Duration::from_secs(1)));
+    assert!(clock.due(start + PRUNE_EVERY));
+    assert!(!clock.due(start + PRUNE_EVERY + Duration::from_secs(60)));
+    assert_eq!(PRUNE_EVERY, Duration::from_secs(3600));
+}
+
+#[tokio::test]
+async fn a_slow_server_gets_one_turn_budget_a_round_and_the_rest_stays_due() {
+    let w = world().await;
+    // Ten issues, so the window of one mail per issue holds none back.
+    for n in 0..10 {
+        let issue: Uuid = sqlx::query_scalar(
+            "INSERT INTO dbt.plan_issues (workspace_id, number, title, description, created_by) \
+             VALUES ($1, $2, 't', 'd', $3) RETURNING id",
+        )
+        .bind(w.ws)
+        .bind(100 + n)
+        .bind(w.author)
+        .fetch_one(&w.db.pool)
+        .await
+        .unwrap();
+        let mut tx = w.db.pool.begin().await.unwrap();
+        let (target, source) = (Target::Issue(issue), Uuid::new_v4());
+        notices::mention(&mut tx, w.ws, target, source, w.author, &[w.reader])
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    w.exec("UPDATE dbt.plan_notices SET created_at = now() - interval '2 minutes'")
+        .await;
+    *w.fake.slow.lock().unwrap() = Duration::from_millis(200);
+    let mut mailer = w.mailer_with_limit(SEND_LIMIT);
+    mailer.turn_budget = Duration::from_millis(500);
+    let first = mailer.run_once().await.sent;
+    assert!((1..=3).contains(&first), "{first}");
+    let waiting = w.notices().await.iter().filter(|n| n.0 == "due").count();
+    assert_eq!(waiting as u64, 10 - first);
+    let second = mailer.run_once().await.sent;
+    assert!(second >= 1, "the rest goes in later rounds");
+    assert_eq!(TURN_BUDGET, Duration::from_secs(60));
 }
 
 impl World {
@@ -653,6 +713,8 @@ impl World {
             transport: Arc::new(self.fake.clone()),
             base_url: "https://egret.example/".into(),
             send_limit,
+            turn_budget: TURN_BUDGET,
+            pruned_at: PruneClock::default(),
         }
     }
 }
