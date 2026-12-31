@@ -192,7 +192,7 @@ describe("WorkspaceSettings Pipelines group", () => {
   });
 
   it("no_legacy_entry_for_an_administrator: every permission, no Legacy and no Workflows", async () => {
-    serveWorkspaces(["workspace:manage_members", "dbt:read", "workflow:manage", "workflow:read"], ["dbt", "workflows", "sheets"]);
+    serveWorkspaces(["workspace:manage_members", "dbt:read"], ["dbt", "sheets"]);
     renderAt("/explore/demo/settings/general");
     await waitFor(() => expect(links("Concurrency pools").length).toBeGreaterThan(0));
     expect(screen.queryByRole("link", { name: /legacy|workflow/i })).not.toBeInTheDocument();

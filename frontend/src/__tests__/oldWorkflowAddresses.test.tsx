@@ -22,7 +22,7 @@ function openApp(url: string) {
       asked.push(u);
       if (u === "/api/auth/me") return json(ME);
       if (u === "/api/me/workspaces") {
-        return json([{ id: "1", slug: "eng", name: "Eng", features: ["sql_lab", "dbt", "workflows"], permissions: ["dbt:read", "workflow:read", "workflow:manage"] }]);
+        return json([{ id: "1", slug: "eng", name: "Eng", features: ["sql_lab", "dbt"], permissions: ["dbt:read"] }]);
       }
       return Promise.reject(new Error("no network in test"));
     }),

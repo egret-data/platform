@@ -215,7 +215,7 @@ describe("Sidebar – workspace zones", () => {
 // `/me/workspaces` → `permissions` is the PDP's answer for each page-gating
 // permission; a viewer holds none of them.
 describe("Sidebar – workspace permissions", () => {
-  const ALL = ["sql_lab", "datasets", "charts", "dashboards", "apps", "alerts", "data_api", "workflows"];
+  const ALL = ["sql_lab", "datasets", "charts", "dashboards", "apps", "alerts", "data_api"];
   const VIEWER: Me = { user_id: "2", email: "viewer@example.com", platform_roles: [], permissions: [] };
   const workspaces = (body: unknown) => () =>
     Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } }));
@@ -230,7 +230,6 @@ describe("Sidebar – workspace permissions", () => {
     await waitFor(() => expect(screen.queryByRole("link", { name: "Endpoints" })).not.toBeInTheDocument());
     for (const label of GATED) expect(screen.queryByRole("link", { name: label })).not.toBeInTheDocument();
     expect(screen.queryByText("Data API")).not.toBeInTheDocument();
-    expect(screen.queryByText("Workflows")).not.toBeInTheDocument();
     // What a viewer can open stays.
     expect(screen.getByRole("link", { name: "Datasets" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Workspace settings" })).toHaveAttribute("href", "/explore/eng/settings");
@@ -247,7 +246,6 @@ describe("Sidebar – workspace permissions", () => {
     await waitFor(() => expect(screen.queryByRole("link", { name: "Clients" })).not.toBeInTheDocument());
     expect(screen.getByRole("link", { name: "Endpoints" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Activity" })).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Flows" })).not.toBeInTheDocument();
   });
 
   test("the permissions of THIS workspace decide, not another's", async () => {
@@ -255,11 +253,11 @@ describe("Sidebar – workspace permissions", () => {
       "/explore/eng/datasets",
       VIEWER,
       workspaces([
-        { id: "0", slug: "ops", name: "Ops", features: ALL, permissions: ["workflow:read"] },
+        { id: "0", slug: "ops", name: "Ops", features: ALL, permissions: ["data_api_endpoint:read"] },
         { id: "1", slug: "eng", name: "Engineering", features: ALL, permissions: [] },
       ]),
     );
-    await waitFor(() => expect(screen.queryByRole("link", { name: "Flows" })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Endpoints" })).not.toBeInTheDocument());
   });
 
   test("a server that sends no permissions hides nothing", async () => {
@@ -284,7 +282,7 @@ describe("Sidebar – workspace permissions", () => {
 
 // KI-181: a workspace reached only through a shared app opens Apps and nothing else.
 describe("Sidebar – share-only workspace", () => {
-  const ALL = ["sql_lab", "datasets", "charts", "dashboards", "apps", "alerts", "data_api", "workflows"];
+  const ALL = ["sql_lab", "datasets", "charts", "dashboards", "apps", "alerts", "data_api"];
   const GUEST: Me = { user_id: "3", email: "guest@example.com", platform_roles: [], permissions: [] };
   const workspaces = (body: unknown) => () =>
     Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } }));
@@ -715,17 +713,8 @@ describe("Sidebar – no Workflows group (P4.4)", () => {
       ),
     );
 
-  test("the old engine screens are not in the sidebar, even with the workflows entitlement", async () => {
-    renderSidebar("/explore/eng/sql-lab", ADMIN_ME, () => wsResponse(["sql_lab", "workflows", "dbt"]));
-    await waitFor(() => expect(screen.queryByRole("link", { name: "Datasets" })).not.toBeInTheDocument());
-    for (const name of ["Flows", "Executions", "Namespaces", "Triggers"]) {
-      expect(screen.queryByRole("link", { name: name })).not.toBeInTheDocument();
-    }
-    expect(screen.queryByRole("button", { name: /^Workflows$/i })).not.toBeInTheDocument();
-  });
-
-  test("Pipelines needs the dbt entitlement, not workflows", async () => {
-    renderSidebar("/pipelines/eng", ADMIN_ME, () => wsResponse(["sql_lab", "workflows"]));
+  test("Pipelines needs the dbt entitlement", async () => {
+    renderSidebar("/pipelines/eng", ADMIN_ME, () => wsResponse(["sql_lab"]));
     await waitFor(() => expect(screen.queryByRole("link", { name: "Runs" })).not.toBeInTheDocument());
     expect(screen.queryByRole("link", { name: "Pipelines" })).not.toBeInTheDocument();
   });
@@ -1086,7 +1075,7 @@ describe("Sidebar – no legacy workflows", () => {
     const all = () =>
       Promise.resolve(
         new Response(
-          JSON.stringify([{ id: "1", slug: "eng", name: "Engineering", features: ["dbt", "workflows"], permissions: ["dbt:read", "dbt:run:read", "workflow:manage", "workflow:read"] }]),
+          JSON.stringify([{ id: "1", slug: "eng", name: "Engineering", features: ["dbt"], permissions: ["dbt:read", "dbt:run:read"] }]),
           { status: 200, headers: { "content-type": "application/json" } },
         ),
       );

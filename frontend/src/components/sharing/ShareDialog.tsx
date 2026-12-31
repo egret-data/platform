@@ -32,7 +32,7 @@ import type { ObjectGrantDto } from "@/api/generated/model";
 import { errorText } from "@/lib/errorText";
 
 /** Object kinds that support object-scoped sharing. */
-export type ShareKind = "dashboard" | "chart" | "dataset" | "folder" | "saved_query" | "app" | "workflow" | "alert" | "sheet";
+export type ShareKind = "dashboard" | "chart" | "dataset" | "folder" | "saved_query" | "app" | "alert" | "sheet";
 
 /** The word for the object in the dialog's sentences: a sheet is shared as a whole workbook. */
 const NOUN: Partial<Record<ShareKind, string>> = { sheet: "workbook" };
