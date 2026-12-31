@@ -87,6 +87,19 @@ pub enum HostReviewState {
     Pending,
 }
 
+/// One commit of a pull request as the host reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostCommit {
+    pub sha: String,
+    pub message_first_line: String,
+    pub author_name: String,
+    pub author_login: Option<String>,
+    pub committed_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Most commits read of one pull request (GitHub itself answers no more).
+pub const MAX_PR_COMMITS: usize = 250;
+
 /// One review as the host reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostReview {
@@ -269,6 +282,10 @@ pub trait GitHost: Send + Sync {
     /// Branch names that start with `prefix`, and whether the host has more than these. With
     /// an empty prefix at most 3 pages of 100 are read.
     async fn list_branches(&self, repo: &str, prefix: &str) -> GitHostResult<(Vec<String>, bool)>;
+    /// The commits of a pull request, oldest first, at most [`MAX_PR_COMMITS`], and whether it
+    /// has more.
+    async fn list_commits(&self, repo: &str, number: i32)
+        -> GitHostResult<(Vec<HostCommit>, bool)>;
     /// Creates the branch `name` at `sha`.
     async fn create_branch(&self, repo: &str, name: &str, sha: &str) -> GitHostResult<()>;
 }

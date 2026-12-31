@@ -233,20 +233,45 @@ fn user_ref(id: Option<Uuid>, name: Option<String>) -> Option<DbtUserRef> {
     })
 }
 
+fn verdict_of(s: &str) -> DbtReviewVerdict {
+    match s {
+        "approve" => DbtReviewVerdict::Approve,
+        "request_changes" => DbtReviewVerdict::RequestChanges,
+        _ => DbtReviewVerdict::Comment,
+    }
+}
+
+fn state_of(s: &str) -> DbtReviewState {
+    match s {
+        "stale" => DbtReviewState::Stale,
+        "dismissed" => DbtReviewState::Dismissed,
+        _ => DbtReviewState::Active,
+    }
+}
+
+/// A review as a timeline entry carries it.
+pub(crate) fn timeline_review(r: ReviewRow) -> DbtCrTimelineReview {
+    DbtCrTimelineReview {
+        id: r.id,
+        verdict: verdict_of(&r.verdict),
+        state: state_of(&r.state),
+        reviewer: DbtReviewer {
+            user: user_ref(r.user_id, r.user_name),
+            host_login: r.login,
+        },
+        head_sha: r.head_sha,
+        body: r.body,
+        dismiss_reason: r.dismiss_reason,
+        submitted_at: r.submitted_at,
+    }
+}
+
 fn review_dto(e: Evaluated) -> DbtCrReview {
     let r = e.row;
     DbtCrReview {
         id: r.id,
-        verdict: match r.verdict.as_str() {
-            "approve" => DbtReviewVerdict::Approve,
-            "request_changes" => DbtReviewVerdict::RequestChanges,
-            _ => DbtReviewVerdict::Comment,
-        },
-        state: match r.state.as_str() {
-            "stale" => DbtReviewState::Stale,
-            "dismissed" => DbtReviewState::Dismissed,
-            _ => DbtReviewState::Active,
-        },
+        verdict: verdict_of(&r.verdict),
+        state: state_of(&r.state),
         reviewer: DbtReviewer {
             user: user_ref(r.user_id, r.user_name),
             host_login: r.login,

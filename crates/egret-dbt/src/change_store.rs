@@ -688,6 +688,23 @@ impl ChangeRepo {
         .map_err(internal)
     }
 
+    /// One timeline row of a pull request of this workspace.
+    pub async fn event(&self, ws: Uuid, cr: Uuid, id: Uuid) -> Result<Option<EventRow>> {
+        sqlx::query_as(
+            "SELECT e.id, e.kind, e.actor, COALESCE(NULLIF(u.name, ''), u.email::text) AS actor_name, \
+                    e.data, e.at \
+             FROM dbt.change_request_events e JOIN dbt.projects p ON p.id = e.project_id \
+             LEFT JOIN users u ON u.id = e.actor \
+             WHERE p.workspace_id = $1 AND e.cr_id = $2 AND e.id = $3",
+        )
+        .bind(ws)
+        .bind(cr)
+        .bind(id)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
     /// Projects with a git host connection (for the reconcile pass), with their workspace.
     pub async fn connected_projects(&self) -> Result<Vec<(Uuid, Uuid)>> {
         sqlx::query_as(

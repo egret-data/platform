@@ -35,12 +35,12 @@ fn could_start_a_name(prefix: &str) -> bool {
 }
 
 /// The host's refusal in our words; its own text is logged, never sent.
-fn refused(error: &GitHostError) -> DbtApiError {
+pub(crate) fn refused(error: &GitHostError, not_allowed: &'static str) -> DbtApiError {
     let (status, code, message) = match error {
         GitHostError::Unauthorized | GitHostError::NotFound => (
             StatusCode::UNPROCESSABLE_ENTITY,
             codes::GIT_HOST_UNAUTHORIZED,
-            "GitHub says this project's token may not list branches",
+            not_allowed,
         ),
         GitHostError::Blocked | GitHostError::Unreachable => (
             StatusCode::BAD_GATEWAY,
@@ -110,7 +110,7 @@ pub(crate) async fn list_branches(
     let (mut items, more) = host
         .list_branches(&repo, &prefix)
         .await
-        .map_err(|e| refused(&e))?;
+        .map_err(|e| refused(&e, "GitHub says this project's token may not list branches"))?;
     let default = project.default_branch;
     if let Some(at) = items.iter().position(|n| *n == default) {
         items.remove(at);
