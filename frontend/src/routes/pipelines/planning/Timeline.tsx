@@ -230,9 +230,30 @@ function eventSentence(entry: DbtPlanningTimelineEntry, ws: string): ReactNode {
   }
 }
 
-function CommentItem({ ws, entry }: { ws: string; entry: DbtPlanningTimelineEntry }) {
-  const update = usePlanningUpdateComment(ws);
-  const remove = usePlanningDeleteComment(ws);
+/** What a comment card needs to know about a comment. */
+export interface CommentEntry {
+  id: string;
+  actor: DbtPlanningTimelineEntry["actor"];
+  body_md?: string | null;
+  created_at: string;
+  edited_at?: string | null;
+  deleted?: boolean | null;
+  can_edit?: boolean | null;
+  can_delete?: boolean | null;
+}
+
+/** One comment as the card both timelines show: an issue's and a pull request's. */
+export function CommentCard({
+  ws,
+  entry,
+  onSave,
+  onDelete,
+}: {
+  ws: string;
+  entry: CommentEntry;
+  onSave: (body: string) => Promise<unknown>;
+  onDelete: () => Promise<unknown>;
+}) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(entry.body_md ?? "");
   const [error, setError] = useState<string | null>(null);
@@ -256,7 +277,7 @@ function CommentItem({ ws, entry }: { ws: string; entry: DbtPlanningTimelineEntr
     setSaving(true);
     setError(null);
     try {
-      await update.mutateAsync({ workspace: ws, comment: entry.id, data: { body_md: clean } });
+      await onSave(clean);
       setEditing(false);
     } catch (e) {
       setError(planErrorMessage(e, "Could not save the comment. Try again."));
@@ -268,7 +289,7 @@ function CommentItem({ ws, entry }: { ws: string; entry: DbtPlanningTimelineEntr
   const confirmDelete = async () => {
     setError(null);
     try {
-      await remove.mutateAsync({ workspace: ws, comment: entry.id });
+      await onDelete();
     } catch (e) {
       setError(planErrorMessage(e, "Could not delete the comment. Try again."));
     }
@@ -390,6 +411,19 @@ function CommentItem({ ws, entry }: { ws: string; entry: DbtPlanningTimelineEntr
   );
 }
 
+function CommentItem({ ws, entry }: { ws: string; entry: DbtPlanningTimelineEntry }) {
+  const update = usePlanningUpdateComment(ws);
+  const remove = usePlanningDeleteComment(ws);
+  return (
+    <CommentCard
+      ws={ws}
+      entry={entry}
+      onSave={(body) => update.mutateAsync({ workspace: ws, comment: entry.id, data: { body_md: body } })}
+      onDelete={() => remove.mutateAsync({ workspace: ws, comment: entry.id })}
+    />
+  );
+}
+
 export function Timeline({ ws, issueNumber }: { ws: string; issueNumber: number }) {
   const timeline = usePlanningTimeline(ws, issueNumber);
   const entries = timeline.data?.pages.flatMap((page) => page.items) ?? [];
@@ -451,22 +485,20 @@ export function Timeline({ ws, issueNumber }: { ws: string; issueNumber: number 
   );
 }
 
-function TimelineEvent({ entry, ws }: { entry: DbtPlanningTimelineEntry; ws: string }) {
-  const event = entry.event ?? "unknown";
-  const Icon = EVENT_ICONS[event] ?? Circle;
-  const actor = personName(entry.actor);
-  const special = event === "closed" && (entry.data?.reason ?? null) === "completed";
-  // A text link, a webhook delivery and a merge on the host carry no person: no name in front.
-  const nameless =
-    entry.actor === null &&
-    (event === "pull_request_linked" ||
-      event === "pull_request_unlinked" ||
-      (event === "closed" && (entry.data?.by_pull_request === true || entry.pull_request != null)));
+/** One line of a timeline that is not a comment. */
+export function EventRow({
+  name,
+  icon: Icon = Circle,
+  special = false,
+  children,
+}: {
+  name: string;
+  icon?: LucideIcon;
+  special?: boolean;
+  children: ReactNode;
+}) {
   return (
-    <li
-      data-name={`event ${event}`}
-      className="flex items-start gap-2 py-2 pl-4 text-sm text-muted-foreground"
-    >
+    <li data-name={`event ${name}`} className="flex items-start gap-2 py-2 pl-4 text-sm text-muted-foreground">
       <span
         aria-hidden="true"
         className={
@@ -478,16 +510,31 @@ function TimelineEvent({ entry, ws }: { entry: DbtPlanningTimelineEntry; ws: str
         <Icon className="size-3.5" />
       </span>
       <div className="min-w-0 flex-1 break-words">
-        <span className="inline-flex flex-wrap items-center gap-1.5">
-          {nameless ? null : (
-            <>
-              <strong className="font-semibold text-foreground">{actor}</strong>{" "}
-            </>
-          )}
-          <span>{eventSentence(entry, ws)}</span>{" "}
-          <span>{timeAgo(entry.created_at)}</span>
-        </span>
+        <span className="inline-flex flex-wrap items-center gap-1.5">{children}</span>
       </div>
     </li>
+  );
+}
+
+function TimelineEvent({ entry, ws }: { entry: DbtPlanningTimelineEntry; ws: string }) {
+  const event = entry.event ?? "unknown";
+  const actor = personName(entry.actor);
+  const special = event === "closed" && (entry.data?.reason ?? null) === "completed";
+  // A text link, a webhook delivery and a merge on the host carry no person: no name in front.
+  const nameless =
+    entry.actor === null &&
+    (event === "pull_request_linked" ||
+      event === "pull_request_unlinked" ||
+      (event === "closed" && (entry.data?.by_pull_request === true || entry.pull_request != null)));
+  return (
+    <EventRow name={event} icon={EVENT_ICONS[event]} special={special}>
+      {nameless ? null : (
+        <>
+          <strong className="font-semibold text-foreground">{actor}</strong>{" "}
+        </>
+      )}
+      <span>{eventSentence(entry, ws)}</span>{" "}
+      <span>{timeAgo(entry.created_at)}</span>
+    </EventRow>
   );
 }
