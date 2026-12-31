@@ -1,4 +1,6 @@
-//! Closing keywords in the description of a pull request (spec section 7.1).
+//! What planning reads out of Markdown: closing keywords in the description of a pull request
+//! (spec section 7.1) and `@[<user id>]` mentions in issues and comments (slice A10 T6). A
+//! mention is read like a closing word, and one more thing hides it: a quoted block.
 //!
 //! `EG-9` is an Egret issue; `#9` is a GitHub number and is never read. Only the text the
 //! page shows is read: pulldown-cmark (CommonMark, with tables, strikethrough and footnotes,
@@ -8,6 +10,7 @@
 //! Keywords count only on one visible line of one block.
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use uuid::Uuid;
 
 const KEYWORDS: [&str; 9] = [
     "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
@@ -20,8 +23,23 @@ const HIDDEN: char = '\u{FFFC}';
 /// The first ten different issue numbers named by a closing keyword, in the order they appear.
 pub fn closes_in_text(body: &str) -> Vec<i32> {
     let mut visible = String::with_capacity(body.len());
-    scan_visible(body, &mut visible);
+    scan_visible(body, Reading::ClosingWords, &mut visible);
     scan_keywords(&visible)
+}
+
+/// The people named by the text, each once, in order of appearance. The page draws a mention
+/// only for these, so a person is told exactly when the mention is shown.
+pub fn mentions_in_text(body: &str) -> Vec<Uuid> {
+    let mut visible = String::with_capacity(body.len());
+    scan_visible(body, Reading::Mentions, &mut visible);
+    egret_core::mentions::marked(&visible)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    ClosingWords,
+    /// Quoted blocks and HTML blocks are hidden too, and a mark must not span formatting.
+    Mentions,
 }
 
 fn push_sep(out: &mut String) {
@@ -35,14 +53,14 @@ fn visible(
     html_block: usize,
     image: usize,
     raw_code: usize,
-    footnote: usize,
+    hidden_block: usize,
 ) -> bool {
-    code_block == 0 && html_block == 0 && image == 0 && raw_code == 0 && footnote == 0
+    code_block == 0 && html_block == 0 && image == 0 && raw_code == 0 && hidden_block == 0
 }
 
 /// Appends the visible text of `body` to `out`, with a newline at every block boundary and
 /// every soft or hard line break. Ignored inline content leaves [`HIDDEN`] behind.
-fn scan_visible(body: &str, out: &mut String) {
+fn scan_visible(body: &str, reading: Reading, out: &mut String) {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_FOOTNOTES;
     let mut code_block = 0usize;
@@ -50,7 +68,7 @@ fn scan_visible(body: &str, out: &mut String) {
     let mut html_raw = String::new();
     let mut image = 0usize;
     let mut raw_code = 0usize;
-    let mut footnote = 0usize;
+    let mut hidden_block = 0usize;
     for (event, _range) in Parser::new_ext(body, options).into_offset_iter() {
         match event {
             Event::Start(tag) => match tag {
@@ -60,18 +78,28 @@ fn scan_visible(body: &str, out: &mut String) {
                     html_raw.clear();
                 }
                 Tag::FootnoteDefinition(_) => {
-                    footnote += 1;
+                    hidden_block += 1;
                     push_sep(out);
                 }
                 Tag::Image { .. } => {
-                    if visible(code_block, html_block, image, raw_code, footnote) {
+                    if visible(code_block, html_block, image, raw_code, hidden_block) {
                         out.push(HIDDEN);
                     }
                     image += 1;
                 }
+                Tag::BlockQuote(_) => {
+                    if reading == Reading::Mentions {
+                        hidden_block += 1;
+                    }
+                    push_sep(out);
+                }
+                Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. }
+                    if reading == Reading::Mentions =>
+                {
+                    out.push(HIDDEN)
+                }
                 Tag::Paragraph
                 | Tag::Heading { .. }
-                | Tag::BlockQuote(_)
                 | Tag::List(_)
                 | Tag::Item
                 | Tag::DefinitionList
@@ -91,18 +119,31 @@ fn scan_visible(body: &str, out: &mut String) {
                 }
                 TagEnd::HtmlBlock => {
                     html_block = html_block.saturating_sub(1);
-                    scan_html_block(&html_raw, out);
+                    if reading == Reading::ClosingWords {
+                        scan_html_block(&html_raw, out);
+                    }
                     html_raw.clear();
                     push_sep(out);
                 }
                 TagEnd::FootnoteDefinition => {
-                    footnote = footnote.saturating_sub(1);
+                    hidden_block = hidden_block.saturating_sub(1);
                     push_sep(out);
                 }
                 TagEnd::Image => image = image.saturating_sub(1),
+                TagEnd::BlockQuote(_) => {
+                    if reading == Reading::Mentions {
+                        hidden_block = hidden_block.saturating_sub(1);
+                    }
+                    raw_code = 0;
+                    push_sep(out);
+                }
+                TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link
+                    if reading == Reading::Mentions =>
+                {
+                    out.push(HIDDEN)
+                }
                 TagEnd::Paragraph
                 | TagEnd::Heading(_)
-                | TagEnd::BlockQuote(_)
                 | TagEnd::List(_)
                 | TagEnd::Item
                 | TagEnd::DefinitionList
@@ -119,22 +160,22 @@ fn scan_visible(body: &str, out: &mut String) {
                 _ => {}
             },
             Event::InlineHtml(html) => {
-                if code_block == 0 && html_block == 0 && image == 0 && footnote == 0 {
+                if code_block == 0 && html_block == 0 && image == 0 && hidden_block == 0 {
                     handle_inline_html(&html, out, &mut raw_code);
                 }
             }
             Event::Text(text) => {
-                if visible(code_block, html_block, image, raw_code, footnote) {
+                if visible(code_block, html_block, image, raw_code, hidden_block) {
                     out.push_str(&text);
                 }
             }
             Event::Code(_) => {
-                if visible(code_block, html_block, image, raw_code, footnote) {
+                if visible(code_block, html_block, image, raw_code, hidden_block) {
                     out.push(HIDDEN);
                 }
             }
             Event::SoftBreak | Event::HardBreak => {
-                if visible(code_block, html_block, image, raw_code, footnote) {
+                if visible(code_block, html_block, image, raw_code, hidden_block) {
                     push_sep(out);
                 }
             }
@@ -143,7 +184,7 @@ fn scan_visible(body: &str, out: &mut String) {
             | Event::FootnoteReference(_)
             | Event::InlineMath(_)
             | Event::DisplayMath(_) => {
-                if visible(code_block, html_block, image, raw_code, footnote) {
+                if visible(code_block, html_block, image, raw_code, hidden_block) {
                     out.push(HIDDEN);
                 }
             }
@@ -378,8 +419,32 @@ fn scan_keywords(text: &str) -> Vec<i32> {
 
 #[cfg(test)]
 mod tests {
-    use super::closes_in_text;
+    use super::{closes_in_text, mentions_in_text};
     use std::time::{Duration, Instant};
+    use uuid::Uuid;
+
+    /// The same cases the page's tests read, so shown and told cannot drift apart.
+    #[test]
+    fn mentions_are_read_as_the_page_shows_them() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            name: String,
+            body: String,
+            mentions: Vec<Uuid>,
+        }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../tests/fixtures/plan_mentions.json")).unwrap();
+        assert!(cases.len() > 10);
+        for case in cases {
+            assert_eq!(
+                mentions_in_text(&case.body),
+                case.mentions,
+                "{}: {:?}",
+                case.name,
+                case.body
+            );
+        }
+    }
 
     fn closes(body: &str, want: &[i32]) {
         assert_eq!(closes_in_text(body), want, "input: {body:?}");

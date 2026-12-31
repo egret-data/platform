@@ -8,6 +8,7 @@ pub mod error;
 #[cfg(feature = "http")]
 pub mod http;
 pub mod ids;
+pub mod mentions;
 pub mod openapi;
 pub mod pagination;
 pub mod ratelimit;
