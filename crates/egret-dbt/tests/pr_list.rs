@@ -644,13 +644,45 @@ async fn an_author_without_a_name_is_never_shown_by_email() {
         )
         .await;
     assert_eq!(s, StatusCode::CREATED, "{said}");
+    // An owner of a changed path, without a host login: the merge box waits on them by name.
+    let owner = c.fx.member("ws_editor").await;
+    loaded(&c, cr).await;
+    sqlx::query(
+        "INSERT INTO dbt.project_policy (project_id, doc, errors, loaded_at) \
+         VALUES ($1, $2, '[]', now())",
+    )
+    .bind(c.pid)
+    .bind(serde_json::json!({
+        "version": 1,
+        "review": {"required_approvals": 1, "dismiss_stale": true, "allow_self_approval": false,
+                   "model_extending": {"required_approvals": 1, "require": []}},
+        "merge": {"methods": ["squash"], "require_mergeable": true},
+        "checks": {"required": [], "custom": []},
+        "owners": [{"paths": ["models/**"], "owners": [format!("user:{}", owner.id)],
+                    "approvals": 1}],
+        "project_owners": [], "protected_paths": [],
+        "design_gate": {"enabled": false, "path": "designs/", "status": "approved", "require": "changed"},
+    }))
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
     for name in ["", "  ", "someone@example.test"] {
-        sqlx::query("UPDATE users SET name = $2 WHERE id = $1")
+        sqlx::query("UPDATE users SET name = $2 WHERE id IN ($1, $3)")
             .bind(author.id)
             .bind(name)
+            .bind(owner.id)
             .execute(&c.fx.db.pool)
             .await
             .unwrap();
+        let (s, gate) =
+            c.fx.send("GET", &format!("{one}/gate"), Some(&author), false)
+                .await;
+        assert_eq!(s, StatusCode::OK, "{gate}");
+        assert!(
+            gate.to_string().contains(r#""display_name":"Unknown user""#),
+            "{name:?}: {gate}"
+        );
+        assert!(!gate.to_string().contains('@'), "{name:?}: {gate}");
         let b = search(&c, "").await;
         assert_eq!(
             b["items"][0]["author"]["user"]["display_name"], "octo",

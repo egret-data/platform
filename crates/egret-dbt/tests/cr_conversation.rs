@@ -483,6 +483,57 @@ async fn limits_of_a_comment() {
 }
 
 #[tokio::test]
+async fn an_empty_comment_is_refused() {
+    let c = setup().await;
+    let n = c.open("feat-a").await;
+    let id = c.commented(&c.author, n, "kept").await;
+    for text in ["", "   ", "\n\t "] {
+        let (s, b) = c.comment(&c.author, n, text).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{text:?}: {b}");
+        assert_eq!(b["code"], "invalid_input", "{b}");
+        let (s, b) = c.edit(&c.author, n, &id, text).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{text:?}: {b}");
+    }
+    assert_eq!(c.stored(&id).await["body_md"], "kept");
+}
+
+#[tokio::test]
+async fn two_writers_cannot_pass_the_comment_limit_together() {
+    let c = setup().await;
+    let n = c.open("feat-a").await;
+    sqlx::query(
+        "INSERT INTO dbt.change_request_events (project_id, cr_id, kind, data) \
+         SELECT project_id, id, 'comment', '{\"body_md\": \"x\"}' FROM dbt.change_requests, \
+           generate_series(1, 1999) WHERE project_id = $1 AND number = $2",
+    )
+    .bind(Uuid::parse_str(&c.pid).unwrap())
+    .bind(n as i32)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let (a, b) = tokio::join!(
+        c.comment(&c.author, n, "first"),
+        c.comment(&c.other, n, "second")
+    );
+    let mut said = [a.0, b.0];
+    said.sort();
+    assert_eq!(
+        said,
+        [StatusCode::CREATED, StatusCode::CONFLICT],
+        "{a:?} {b:?}"
+    );
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM dbt.change_request_events WHERE kind = 'comment' \
+           AND project_id = $1",
+    )
+    .bind(Uuid::parse_str(&c.pid).unwrap())
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, 2000);
+}
+
+#[tokio::test]
 async fn the_audit_names_the_comment_and_never_holds_its_text() {
     let c = setup().await;
     let n = c.open("feat-a").await;
@@ -527,6 +578,22 @@ async fn commits_come_from_the_host_capped_at_250() {
     assert_eq!(s, StatusCode::OK, "{b}");
     assert_eq!(b["items"].as_array().unwrap().len(), 250);
     assert_eq!(b["truncated"], true);
+
+    // A name that is an email address is not shown: the login, else what stands before the `@`.
+    for (name, first, second) in [
+        ("jo@example.test", "someone", "jo"),
+        ("@example.test", "someone", "Unknown user"),
+    ] {
+        common::refs(&c.repo, |r| {
+            r.commits = 2;
+            r.author_name = Some(name.into());
+        });
+        let (s, b) = c.get(&c.author, n, "/commits").await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        assert_eq!(b["items"][0]["author_name"], first, "{b}");
+        assert_eq!(b["items"][1]["author_name"], second, "{b}");
+        assert!(!b.to_string().contains('@'), "{b}");
+    }
 
     let (s, b) = c.get(&c.author, 999, "/commits").await;
     assert_eq!(s, StatusCode::NOT_FOUND, "{b}");

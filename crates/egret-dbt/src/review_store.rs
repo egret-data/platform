@@ -469,18 +469,21 @@ impl ChangeRepo {
         .map_err(internal)
     }
 
-    /// Display name (the name, else the email) and the confirmed host login of users.
+    /// Display name and the confirmed host login of users. A pull request page shows the name, so
+    /// it is never an email address: the name without `@`, else the login.
     pub async fn user_labels(
         &self,
         ws: Uuid,
         ids: &[Uuid],
     ) -> Result<Vec<(Uuid, String, Option<String>)>> {
         sqlx::query_as(
-            "SELECT u.id, COALESCE(NULLIF(u.name, ''), u.email::text), \
-                    (SELECT h.login FROM dbt.host_identities h \
+            "SELECT u.id, COALESCE(CASE WHEN btrim(u.name) = '' OR u.name LIKE '%@%' THEN NULL \
+                    ELSE btrim(u.name) END, i.login, 'Unknown user'), i.login \
+               FROM users u \
+               LEFT JOIN LATERAL (SELECT h.login FROM dbt.host_identities h \
                       WHERE h.workspace_id = $1 AND h.user_id = u.id AND h.host_kind = 'github' \
-                      ORDER BY h.confirmed_at LIMIT 1) \
-               FROM users u WHERE u.id = ANY($2)",
+                      ORDER BY h.confirmed_at LIMIT 1) i ON true \
+              WHERE u.id = ANY($2)",
         )
         .bind(ws)
         .bind(ids)

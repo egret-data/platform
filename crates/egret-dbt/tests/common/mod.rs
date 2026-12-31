@@ -1400,6 +1400,8 @@ pub struct FakeRefs {
     pub calls: Vec<(String, String)>,
     /// How many commits every pull request of the repository has.
     pub commits: usize,
+    /// The author name of those commits, "Some One" when unset.
+    pub author_name: Option<String>,
     /// The answer to a commit list.
     pub commits_fail: Option<egret_dbt::githost::GitHostError>,
 }
@@ -1450,7 +1452,7 @@ impl egret_dbt::githost::GitHost for FakeHost {
                 .map(|i| egret_dbt::githost::HostCommit {
                     sha: format!("{i:040x}"),
                     message_first_line: format!("commit {i}"),
-                    author_name: "Some One".into(),
+                    author_name: r.author_name.clone().unwrap_or_else(|| "Some One".into()),
                     author_login: (i == 1).then(|| "someone".to_string()),
                     committed_at: chrono::DateTime::from_timestamp(1_700_000_000 + i as i64, 0)
                         .unwrap(),

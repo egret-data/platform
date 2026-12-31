@@ -32,6 +32,27 @@ fn not_found() -> DbtApiError {
     egret_core::Error::NotFound("comment".into()).into()
 }
 
+/// The name of a commit's author as it may be shown. Git takes any text as a name; an email
+/// address there gives way to the host login, else to what stands before its `@`.
+fn shown_author(name: String, login: Option<&str>) -> String {
+    let Some((local, _)) = name.split_once('@') else {
+        return name;
+    };
+    match login {
+        Some(login) => login.to_string(),
+        None if local.trim().is_empty() => "Unknown user".to_string(),
+        None => local.trim().to_string(),
+    }
+}
+
+/// A comment says something: text of white space only is refused.
+fn check_body(body: &str) -> DbtResult<()> {
+    if body.trim().is_empty() {
+        return Err(PlanError::Invalid("comment must not be empty".into()).into());
+    }
+    Ok(check_comment(body)?)
+}
+
 /// Both permissions of a comment write.
 async fn may_comment(st: &DbtState, ctx: &WorkspaceContext) -> DbtResult<()> {
     need_to(st, ctx, DBT_CR_READ, "read pull requests").await?;
@@ -124,7 +145,7 @@ pub(crate) async fn create_cr_comment(
     let ws = ctx.workspace_id.0;
     let cr = cr_id(&st, ws, id, n).await?;
     charge(&st, &ctx)?;
-    check_comment(&req.body_md)?;
+    check_body(&req.body_md)?;
     let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
     // Two writers cannot pass the limit together.
     sqlx::query("SELECT 1 FROM dbt.change_requests WHERE id = $1 FOR NO KEY UPDATE")
@@ -213,7 +234,7 @@ pub(crate) async fn update_cr_comment(
     let Json(req) = body.map_err(crate::change_api::body_error)?;
     let cr = cr_id(&st, ctx.workspace_id.0, id, n).await?;
     charge(&st, &ctx)?;
-    check_comment(&req.body_md)?;
+    check_body(&req.body_md)?;
     let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
     if lock_comment(&mut tx, cr, comment).await? != Some(ctx.principal.user_id.0) {
         return Err(PlanError::NotAuthor.into());
@@ -316,7 +337,7 @@ pub(crate) async fn list_cr_commits(
             .map(|c| DbtCommit {
                 sha: c.sha,
                 message_first_line: c.message_first_line,
-                author_name: c.author_name,
+                author_name: shown_author(c.author_name, c.author_login.as_deref()),
                 author_login: c.author_login,
                 committed_at: c.committed_at,
             })
