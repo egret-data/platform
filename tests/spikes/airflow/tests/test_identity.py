@@ -271,6 +271,12 @@ class ConnectionTest(Base):
         self.assertEqual(claims["sub"], "svc_dbt_shop_prod")
         self.assertNotIn(body["password"], json.dumps(self.egret.audit))
 
+    def test_a_connection_with_its_own_password_keeps_it(self):
+        self.egret.gate.connections["shop-prod"]["static"] = {
+            "conn_type": "generic", "host": "h", "port": 1, "password": "not-a-jwt"}
+        code, body = self.connect(pod_token(), name="static")
+        self.assertEqual((code, body["password"], body["login"]), (200, "not-a-jwt", "svc_dbt_shop_prod"))
+
     def test_refusals(self):
         token = pod_token()
         self.assertEqual(self.connect(token, "shop-staging"), (403, {"error": "environment_not_mapped"}))

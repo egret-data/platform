@@ -112,6 +112,12 @@ class ConfigTest(unittest.TestCase):
                 (data["AIRFLOW__API_AUTH__JWT_AUDIENCE"], data["AIRFLOW__API_AUTH__JWT_ISSUER"],
                  data["EGRET_AIRFLOW_WORKSPACE"]))
         self.assertEqual(set(config["connections"]), {"shop-prod", "shop-staging"})
+        canaries = [c["egret_static"]["password"] for c in config["connections"].values()]
+        canaries += [c["egret_static"]["password"]
+                     for c in k4_config.config("https://issuer")["connections"].values()]
+        self.assertEqual(len(set(canaries)), 4)  # generated for each run and environment
+        self.assertTrue(all(len(c) >= 32 and not c.startswith("eyJ") for c in canaries))
+        self.assertNotIn("password", config["connections"]["shop-prod"]["egret_engine"])
 
 
 class AuditTest(unittest.TestCase):
@@ -168,6 +174,7 @@ class ProbeDagTest(unittest.TestCase):
         self.assertEqual(bag.import_errors, {})
         self.assertEqual(sorted(bag.dags["k4_probe"].task_ids),
                          ["boundary", "connection", "deferred", "long", "mapped", "retried", "templated"])
+        self.assertEqual(set(bag.dags["k4_probe"].tags), {"r-0007"})  # a release is a new version
 
 
 if __name__ == "__main__":

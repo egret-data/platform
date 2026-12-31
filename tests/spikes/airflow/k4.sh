@@ -33,6 +33,10 @@ measure() { printf 'MEASURE  %s\n' "$*"; printf '%s\n' "$*" >>"$A0_OUT/k4-measur
 expect() { if [ "$3" = "$2" ]; then pass "$1 ($3)"; else fail "$1 (wanted $2, got ${3:-nothing})"; fi; }
 has() { if grep -q -- "$2" <<<"$3"; then pass "$1"; else fail "$1"; fi; } # has <name> <pattern> <text>
 lacks() { if grep -q -- "$2" <<<"$3"; then fail "$1"; else pass "$1"; fi; }
+absent() { # absent <name> <exact value> <text>: never prints the value
+  if [ -z "$2" ] || [ -z "$3" ]; then fail "$1 (nothing to compare)"
+  elif [[ "$3" == *"$2"* ]]; then fail "$1"; else pass "$1"; fi
+}
 json() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)" 2>/dev/null || true; }
 
 PF_PIDS=()
@@ -269,7 +273,7 @@ for _ in $(seq 100); do
   for pod in $(k -n af-a get pods -l app=airflow-worker -o name | grep connection || true); do
     log=$(k -n af-a logs "$pod" 2>/dev/null || true)
   done
-  grep -q K4_CONN <<<"$log" && break
+  grep -q K4_STATIC <<<"$log" && break
   sleep 2
 done
 # Read now: without remote logging the UI has a task's log only while its pod runs.
@@ -277,15 +281,60 @@ ui_log=$(get a /api/v2/dags/k4_probe/dagRuns/secrets/taskInstances/connection/lo
 python3 -I "$DIR/lib/k4_redact.py" <<<"$ui_log" >"$A0_OUT/k4-connection-ui.log"
 measure "tokens in the same task's log in the UI, by audience: $(python3 -I "$DIR/lib/k4_redact.py" --count <<<"$ui_log")"
 has ui_log_shows_the_masked_password "$MASKED" "$ui_log"
+lacks no_token_in_the_ui_log "$TOKEN_TEXT" "$ui_log"
 python3 -I "$DIR/lib/k4_redact.py" <<<"$log" >"$A0_OUT/k4-connection-pod.log"
 measure "tokens in the connection pod's log, by audience: $(python3 -I "$DIR/lib/k4_redact.py" --count <<<"$log")"
 has password_is_masked_in_the_log "$MASKED" "$log"
 lacks no_token_in_the_task_log "$TOKEN_TEXT" "$log"
+# The exact values: the token this pod received, and the canary that is not a JWT.
+token=$(k -n af-a exec "${pod:-none}" -c base -- cat /tmp/k4-token || true)
+static=$(json 'd["connections"]["shop-prod"]["egret_static"]["password"]' <"$A0_STATE_DIR/k4/identity.json")
+expect the_pod_received_a_jwt 2 "$(tr -cd . <<<"$token" | wc -c)"
+for where in pod ui; do
+  text=$([ "$where" = pod ] && printf %s "$log" || printf %s "$ui_log")
+  absent "exact_token_is_not_in_the_${where}_log" "$token" "$text"
+  absent "exact_token_signature_is_not_in_the_${where}_log" "${token##*.}" "$text"
+  has "static_password_is_masked_in_the_${where}_log" 'K4_STATIC password=\*\*\*' "$text"
+  absent "exact_static_password_is_not_in_the_${where}_log" "$static" "$text"
+done
 expect templated_task_runs success "$(wait_ti a secrets templated 300)"
 rendered=$(ti a secrets templated | json 'json.dumps(d["rendered_fields"])')
 has rendered_field_is_masked '\*\*\*' "$rendered"
 lacks no_token_in_rendered_fields 'eyJ' "$rendered"
-lacks no_token_in_egrets_log 'eyJ' "$(egret_log)"
+egrets=$(egret_log)
+lacks no_token_in_egrets_log 'eyJ' "$egrets"
+absent exact_static_password_is_not_in_egrets_log "$static" "$egrets"
+
+# ------------------------------------------------------------------------------ decision 2
+say "Dag processor and triggerer without what they did not need offline"
+old_processor=$(k -n af-a get pods -l app=airflow-dag-processor -o name)
+k -n af-a set env deploy/airflow-dag-processor AIRFLOW__API__SECRET_KEY= AIRFLOW__CORE__FERNET_KEY=
+k -n af-a set env deploy/airflow-triggerer AIRFLOW__API__SECRET_KEY=
+for d in dag-processor triggerer; do
+  k -n af-a rollout status "deploy/airflow-$d" --timeout=420s || measure "reduced secrets: $d did not roll out"
+done
+k -n af-a wait --for=delete "$old_processor" --timeout=180s || fail old_processor_is_gone
+# shellcheck disable=SC2016 # the variables are the pod's
+expect processor_has_neither_fernet_key_nor_api_secret 0 "$(k -n af-a exec deploy/airflow-dag-processor -- \
+  sh -c 'printf %s "$AIRFLOW__CORE__FERNET_KEY$AIRFLOW__API__SECRET_KEY" | wc -c')"
+# A release the old processor never saw: only a fresh parse can put its tag in the database.
+publish shop-prod r-0003
+point shop-prod r-0003
+tags=""
+for _ in $(seq 60); do
+  tags=$(get a /api/v2/dags/k4_probe | json '",".join(t["name"] for t in d["tags"])')
+  [ "$tags" = r-0003 ] && break
+  sleep 3
+done
+expect the_processor_parses_a_new_release_without_them r-0003 "$tags"
+expect the_new_version_is_serialized True \
+  "$(get a /api/v2/dags/k4_probe/dagVersions | json 'any(v["bundle_version"]=="r-0003" for v in d["dag_versions"])')"
+expect the_new_release_has_no_import_error 0 "$(get a /api/v2/importErrors | json 'd["total_entries"]')"
+trigger a reduced 0
+for t in boundary deferred mapped/0 retried; do
+  measure "reduced secrets, $t: $(wait_ti a reduced "$t" 420)"
+done
+measure "errors of the reduced processor and triggerer: $( (k -n af-a logs deploy/airflow-dag-processor; k -n af-a logs deploy/airflow-triggerer) | grep -c '\[error' || true)"
 
 # ------------------------------------------------------------------------------ renewal
 say "a task that holds ${HOLD}s asks again"
@@ -299,19 +348,6 @@ fresh=$(bound airflow-worker k4-holder egret-broker)
 expect fresh_pod_token_control 200 "$(ask "$fresh")"
 k -n af-a delete pod k4-holder --wait=true --grace-period=1
 measure "token of a deleted pod at the broker: HTTP $(ask "$fresh") (signature check: expected 200)"
-
-# ------------------------------------------------------------------------------ decision 2
-say "Dag processor and triggerer without what they did not need offline"
-k -n af-a set env deploy/airflow-dag-processor AIRFLOW__API__SECRET_KEY= AIRFLOW__CORE__FERNET_KEY=
-k -n af-a set env deploy/airflow-triggerer AIRFLOW__API__SECRET_KEY=
-for d in dag-processor triggerer; do
-  k -n af-a rollout status "deploy/airflow-$d" --timeout=420s || measure "reduced secrets: $d did not roll out"
-done
-trigger a reduced 0
-for t in boundary deferred mapped/0 retried; do
-  measure "reduced secrets, $t: $(wait_ti a reduced "$t" 420)"
-done
-measure "errors of the reduced processor and triggerer: $( (k -n af-a logs deploy/airflow-dag-processor; k -n af-a logs deploy/airflow-triggerer) | grep -c '\[error' || true)"
 
 egret_log >"$A0_OUT/k4-egret.log"
 "$DIR/stack" status >"$A0_OUT/k4-status.json" || true

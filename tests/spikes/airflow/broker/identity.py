@@ -88,12 +88,13 @@ class Gate:
         return {"token": token, "user": user, "expires_in": self.engine_lifetime}
 
     def connection(self, namespace: str, account: str, environment: str, name: str) -> dict:
-        """The environment's connection of that name, with a fresh engine token as password."""
+        """The environment's connection of that name. Its password is a fresh engine token,
+        unless the connection has its own (the spike's masking canary)."""
         grant = self.engine_token(namespace, account, environment)
         known = self.connections.get(environment, {}).get(name)
         if known is None:
             raise Refused(404, "unknown_connection")
-        return {**known, "login": grant["user"], "password": grant["token"]}
+        return {"password": grant["token"], **known, "login": grant["user"]}
 
     # ------------------------------------------------------------------ releases
     def bundle(self, namespace: str, account: str, environment: str) -> None:

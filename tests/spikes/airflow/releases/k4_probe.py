@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import time
+from pathlib import Path
 
 from airflow.sdk import BaseHook, BaseOperator, dag, task
 from airflow.providers.standard.operators.bash import BashOperator
@@ -25,7 +26,7 @@ class AskFromTriggerer(BaseOperator):
         return event
 
 
-@dag(dag_id="k4_probe", schedule=None, is_paused_upon_creation=False, max_active_runs=4)
+@dag(dag_id="k4_probe", tags=[RELEASE], schedule=None, is_paused_upon_creation=False, max_active_runs=4)
 def k4_probe():
     @task
     def boundary():
@@ -52,8 +53,12 @@ def k4_probe():
     @task
     def connection():
         conn = BaseHook.get_connection("egret_engine")
+        static = BaseHook.get_connection("egret_static")
+        # k4.sh compares the exact values with the logs; the file dies with the pod.
+        Path("/tmp/k4-token").write_text(conn.password)
         print(f"K4_CONN login={conn.login} password={conn.password}", flush=True)
-        time.sleep(30)  # k4.sh reads the pod's log while the pod exists
+        print(f"K4_STATIC password={static.password}", flush=True)
+        time.sleep(90)  # k4.sh reads the pod and its logs while it exists
         return {"login": conn.login}
 
     boundary()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import sys
 
 WORKSPACE = "6f1d3c9a-2b4e-4d8a-9c1f-7a2b3c4d5e6f"  # manifests/25-config.yaml
@@ -19,7 +20,11 @@ def config(issuer: str, engine_lifetime: int = 120) -> dict:
             "workspace": WORKSPACE,
         }
         connections[environment] = {
-            "egret_engine": {"conn_type": "trino", "host": "trino.invalid", "port": 8443}}
+            "egret_engine": {"conn_type": "trino", "host": "trino.invalid", "port": 8443},
+            # A password that is not a JWT, so that only the secrets masker can hide it. A
+            # canary for this run, not a credential: it opens nothing.
+            "egret_static": {"conn_type": "generic", "host": "static.invalid", "port": 1,
+                             "password": secrets.token_hex(24)}}
     return {
         "jwks_file": "/etc/egret/identity/jwks.json",
         "issuer": issuer,
