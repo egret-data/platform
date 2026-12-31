@@ -333,9 +333,15 @@ pub struct RuntimeHandle {
     pruner: Option<tokio::task::JoinHandle<()>>,
     /// W9a: the execution-file pruner ([`crate::storage::prune`]).
     storage_pruner: Option<tokio::task::JoinHandle<()>>,
+    /// The name of every loop this call started.
+    started: Vec<&'static str>,
 }
 
 impl RuntimeHandle {
+    pub fn started(&self) -> &[&'static str] {
+        &self.started
+    }
+
     /// Wait for the claim loop, then the log writer (which the claim loop's
     /// end releases, see [`spawn_with_logs`]), then the pruners. Unbounded while
     /// a run is in flight (the claim loop waits for every one); the caller
@@ -416,8 +422,15 @@ pub fn spawn_with_logs(
     });
 
     let mut handle = spawn_inner(pool, reg, cfg, cancel, Some(writer_stop));
+    handle.started.push("workflow-log-writer");
     handle.log_writer = Some(writer);
+    if pruner.is_some() {
+        handle.started.push("workflow-log-pruner");
+    }
     handle.pruner = pruner;
+    if storage_pruner.is_some() {
+        handle.started.push("workflow-storage-pruner");
+    }
     handle.storage_pruner = storage_pruner;
     handle
 }
@@ -466,6 +479,9 @@ fn spawn_inner(
             cancel.clone(),
             release_on_stop,
         ));
+        handle
+            .started
+            .extend(["workflow-claim-loop", "workflow-reaper"]);
     } else {
         tracing::info!("workflow worker disabled by config; no claim loop, no reaper");
     }
@@ -479,6 +495,7 @@ fn spawn_inner(
             );
         }
         spawn_scheduler(pool, cfg.trigger_interval, cancel);
+        handle.started.push("workflow-scheduler");
     } else {
         tracing::info!("workflow scheduler disabled by config; no trigger loop");
     }

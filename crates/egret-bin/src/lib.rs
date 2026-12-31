@@ -1,6 +1,7 @@
 //! Library surface of the `egret` binary crate: composition-root helpers that
 //! need their own unit/integration tests (e.g. the machine-IdP engine-token minter).
 pub mod backfill_catalog_sa;
+pub mod background;
 pub mod bootstrap;
 pub mod dbt_notify;
 pub mod dbt_plan_mail;

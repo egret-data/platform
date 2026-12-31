@@ -2633,59 +2633,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     };
     let engine = Some(engine_state.clone());
 
-    // W9a: the workflow engine's execution files live in the SAME object store
-    // (this `S3Store`, the `[storage]` bucket -- one client, not a second one),
-    // under `workflow.storage.prefix`. Installed process-wide BEFORE the
-    // workflow runtime and router below, because `read()` runs inside `settle`,
-    // which none of its eight entry points can hand a store to
-    // (`egret_workflow::storage`'s module doc). Index lookups never go through
-    // it: they run on the caller's connection.
-    if egret_workflow::storage::install(std::sync::Arc::new(egret_workflow::storage::FileStore {
-        store: engine_state.storage.clone(),
-        bucket: config.storage.bucket.clone(),
-        prefix: config.workflow.storage.prefix.clone(),
-        caps: egret_workflow::storage::Caps::from(&config.workflow.storage),
-        retention_days: config.workflow.storage_retention_days,
-    }))
-    .is_err()
-    {
-        anyhow::bail!("the workflow file store was installed twice");
-    }
-    // KI-112: a workflow's SECRET inputs are sealed with the secret store's own
-    // key, installed process-wide for the same reason as the file store: the
-    // render that opens them runs inside `settle`. Without a key a start that
-    // would store a SECRET value is refused. Then the executions stored before
-    // migration 0203 get their clear-text SECRET values masked (and sealed).
-    if let Some(crypto) = secrets_crypto {
-        if !egret_workflow::secret_inputs::install(crypto) {
-            anyhow::bail!("the workflow SECRET-input cipher was installed twice");
-        }
-    }
-    let masked = egret_workflow::secret_inputs::backfill(&db.pool)
-        .await
-        .map_err(|e| anyhow::anyhow!("masking stored SECRET inputs: {e}"))?;
-    if masked > 0 {
-        tracing::info!(executions = masked, "masked SECRET inputs stored in clear");
-    }
-    // no-silent-stall §4.1: the task types this deployment's worker runs,
-    // from the same configuration `handlers_for` builds the worker's handlers
-    // from below (a unit test holds the two together). Installed process-wide
-    // BEFORE the router and the worker start: `spec::unrunnable` judges a flow
-    // against it, and `runtime::served()` panics rather than defaulting to
-    // "serve everything" in a process that never installed one.
-    if egret_workflow::runtime::install_served(egret_workflow::runtime::served_for(
-        &config.workflow,
-    ))
-    .is_err()
-    {
-        anyhow::bail!("the workflow's served task types were installed twice");
-    }
-    // W9b: namespace-file lookups at render time (`fileURI`, `read` of a
-    // namespace file) run on their own connection, made from this pool's
-    // options, for the reason above: a render's entry points hold no pool.
-    if egret_workflow::storage::nsfiles::install_db((*db.pool.connect_options()).clone()).is_err() {
-        anyhow::bail!("the namespace file database options were installed twice");
-    }
+    // The workflow engine's execution files live in this same store: `background::start`.
+    let workflow_files = engine_state.storage.clone();
 
     let bi = Some(egret_bi::BiState {
         db: db.clone(),
@@ -2837,202 +2786,10 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         tracing::info!("automation ticker disabled by config");
     }
 
-    // ── Workflow runtime: the claim loop and the lease reaper (W10 Task 2) ──
-    //
-    // **This is what makes the workflow engine run.** Before it, a webhook or an
-    // API call created a `workflow.executions` row and nothing ever advanced it:
-    // `egret_workflow::worker::tick` had no caller in any `crates/*/src`, so
-    // every durability property W3b and W4 prove was proved about code no
-    // deployment ran.
-    //
-    // Two tickers, one per replica, cancelled by the same token as everything
-    // else above. No leader election — but the reason is NOT one sentence
-    // inherited four times: the claim's `FOR UPDATE SKIP LOCKED` covers the
-    // claim and nothing else, and `egret_workflow::runtime`'s module doc gives
-    // a separate safety statement for `wake`, `due_retries` and `reap`, each
-    // proved by a test in `crates/egret-workflow/tests/runtime.rs` that runs two
-    // tickers against one database.
-    //
-    // The gate is inside `runtime::spawn` rather than an `if` here, so that
-    // exactly one thing decides and a test can reach it; `worker_enabled`
-    // defaults to `false` (`egret_config::WorkflowConfig::worker_enabled`).
-    //
-    // W12 adds a third ticker, the schedule-trigger loop, behind its OWN gate
-    // (`scheduler_enabled`, also `false` by default) — independent of the
-    // worker's, so the two are passed separately and never derived from each
-    // other. Its per-statement safety argument is `egret_workflow::scheduler`'s
-    // module doc.
-    //
-    // **Which handlers run is `egret_workflow::runtime::handlers_for`'s
-    // decision (W5a Task 5), made there so a test can reach it.** With
-    // `workflow.container_runner = none` (the default) it is
-    // `Handlers::with_core_tasks()` -- eleven handlers: `core.log.Log`,
-    // `core.debug.Return`, `core.execution.Fail`, `core.flow.Sleep`, since W9a
-    // Task 11 `core.storage.Write`/`Size`, and since W9a Task 12
-    // `core.storage.Concat`/`Split`/`Reverse`/`DeduplicateItems`/`FilterItems`,
-    // the storage ones over the store installed above -- plus
-    // `core.storage.Delete`/`PurgeCurrentExecutionFiles`, which need the
-    // pool: thirteen of `spec::registry::TASK_TYPES`' twenty-three rows.
-    // *(2026-10-28, package #4 Task C6: that count was long stale. Counted
-    // now: `with_core_tasks` is thirteen handlers -- the eleven above plus
-    // group C1's `OutputValues` and `Assert` -- and `handlers_for` adds
-    // seventeen on every deployment (the two storage tasks, four namespace
-    // files tasks, six KV tasks, `PurgeLogs`, the three http tasks and
-    // `egret.sql`): thirty of the forty rows. The other ten are the four
-    // script types below, the four executor-level rows
-    // (`spec::registry::EXECUTOR_LEVEL`, no handler on purpose) and the two
-    // deferred `egret.*` types; `egret_workflow::runtime`'s
-    // `every_row_is_served_executor_level_a_script_or_deferred` holds that
-    // partition.)* With `docker` or `kubernetes` it adds Kestra's four script
-    // task types and W4's two aliases over ONE runner built here, gated at run
-    // time by the workspace feature `workflow_containers` (off by default) and
-    // the `plugin_configurations` image allowlist, and the reaper's tick
-    // sweeps that runner's orphans. A Kubernetes configuration egret refuses
-    // (or no cluster client) stops the process here rather than starting
-    // without the containers the operator asked for.
-    //
-    // `egret.sql` is registered on every deployment since package #4 Task C5,
-    // over `query_port` -- the ONE `Arc<EngineState>` the Data API and the
-    // Data Apps gateway below share, built here so `handlers_for` can take it
-    // (it was built after this call until then, and the comment here said
-    // "`egret.sql` is not registered: it needs an `Arc<dyn QueryExecPort>`
-    // that nothing here provides").
-    //
-    // **A flow whose task type has no handler here no longer HANGS** (a
-    // `TASK_TYPES` type this deployment does not wire in). Since
-    // no-silent-stall Task 2 the set this deployment
-    // serves is installed above (`runtime::served_for`, the same keys these
-    // handlers are registered under) and `spec::unrunnable` names each task
-    // it lacks (`task_type_not_served`). Since Task 3 every validation report
-    // carries it, and publish, every start (API, webhook, schedule, Flow
-    // trigger, replay) and a `Subflow` target refuse it, so no NEW execution
-    // of such a flow is created. What still reaches the worker is an
-    // execution started before that refusal (on an older binary, or under a
-    // configuration that served the type), and since Task 4 the worker FAILS
-    // that run (`WorkerError::NoHandler`, spec §5) with the run-log line "egret
-    // cannot run task type `X` on this deployment: no handler is registered
-    // for it. This is not an error in the flow.", a `warn` in the server log,
-    // and `retry:`/`errors:` applied as for any `FAILED`. Until Task 4 the
-    // error propagated out of `run_one`, the run kept its lease, `reap`
-    // cleared only `claimed_at` a `working_timeout` later, `claim` re-selected
-    // it, and the cycle repeated for ever; `oracle-exec/README.md` item 19
-    // records that history. An old execution whose stored source validation
-    // now refuses (a type with no `TASK_TYPES` row, an `AllowFailure`, a
-    // `WorkingDirectory`, ...) is covered too: the worker plans a stored
-    // execution without validation (`executor::plan_stored`; validation gates
-    // starts only), so its run reaches `NoHandler` or `NotALeaf` and fails.
-    // **Two registered `egret.*` types have no handler, whatever the
-    // runner**, and since Task 3 neither publishes nor starts
-    // (`egret.dataapi.call`, `egret.report.send`; package #4 spec D10 defers
-    // them). This said "Five registered `egret.*`/short `core.*` types" and
-    // also listed `egret.dataset.refresh`, `core.http` and `core.slack` until
-    // package #4 Task C6 (2026-10-28) removed those three rows: a flow naming
-    // one is now `unknown_task_type`. `egret.sql` was the sixth until package #4
-    // Task C5 (2026-10-28) registered it; this said "Six of twenty-three ...
-    // 23 rows = these 6 + the 13 core handlers above + the 4 script types a
-    // runner serves" until then, and the row count was already stale (see
-    // `spec::registry::TASK_TYPES`). All nine
-    // core storage tasks are registered -- W9a Task 11's `Write` and `Size`
-    // and Task 12's five in `with_core_tasks`, `Delete` and
-    // `PurgeCurrentExecutionFiles` by `handlers::storage::register` inside
-    // `handlers_for`. This comment said "seven of twenty-four" until the W9a rebase onto Data
-    // Apps P6a (#629), which removed `egret.python`; "seven of nineteen" until W9a Task 12
-    // fix round 1, "seven of fifteen" until W9a Task 11, and "nine of
-    // thirteen" before W5a folded `egret.container`/`egret.script.python`
-    // into aliases of four script types that a runner now serves. Publish
-    // (`publish::check_script_tasks`) refuses EVERY script task when no
-    // runner is configured -- with or without a `taskRunner:` -- and one whose
-    // `taskRunner:` names a runner other than the configured one. With
-    // `none`, since Task 3, every start refuses a script task too (a draft
-    // run included), so one reaches that loop only from an execution started
-    // under an earlier configuration, which this binary cannot refuse.
-    //
-    // W11: `spawn_with_logs` takes the `Handlers` unshared so it can give them
-    // the Postgres log sink (`Handlers::with_log_sink`) before wrapping them;
-    // WHICH handlers run is still decided here. With the worker on it also
-    // starts the log writer and the retention pruner. The writer is stopped by
-    // the claim loop's end, not by the token, so a tick in flight finishes
-    // writing before the writer drains; `workflow_runtime.join()` below waits
-    // for that at shutdown.
-    //
     // ONE `Arc` around the query engine, cloned into every seam that reaches it
     // as a `QueryExecPort` (`egret.sql` here, the Data API and the Data Apps
     // gateway below), so there is exactly one `EngineState` behind all three.
     let query_port = std::sync::Arc::new(engine_state);
-    let (workflow_handlers, _) = egret_workflow::runtime::handlers_for(
-        &config.workflow,
-        db.pool.clone(),
-        // W5b: `secret()` on `kestra.*` tasks reads the execution's
-        // workspace's secrets, never a global one.
-        std::sync::Arc::new(egret_bin::workflow_secrets::WorkspaceSecretSource::new(
-            workspace_secrets.clone(),
-        )),
-        // Package #4 Task C5: `egret.sql`'s port.
-        query_port.clone(),
-    )
-    .await
-    .map_err(|e| anyhow::anyhow!("workflow.container_runner: {e}"))?;
-    let workflow_runtime = egret_workflow::runtime::spawn_with_logs(
-        db.pool.clone(),
-        workflow_handlers,
-        egret_workflow::RuntimeConfig {
-            enabled: config.workflow.worker_enabled,
-            tick_interval: std::time::Duration::from_secs(config.workflow.tick_interval_secs),
-            batch: config.workflow.batch,
-            max_concurrent_runs: config.workflow.max_concurrent_runs,
-            reaper_interval: std::time::Duration::from_secs(config.workflow.reaper_interval_secs),
-            working_timeout: std::time::Duration::from_secs(config.workflow.working_timeout_s),
-            container_default_timeout: std::time::Duration::from_secs(
-                config.workflow.container_default_timeout_s,
-            ),
-            kill_poll: std::time::Duration::from_millis(config.workflow.kill_poll_ms),
-            shutdown_drain: egret_workflow::runtime::DEFAULT_SHUTDOWN_DRAIN,
-            scheduler_enabled: config.workflow.scheduler_enabled,
-            trigger_interval: std::time::Duration::from_secs(config.workflow.trigger_interval_secs),
-            log_limits: egret_workflow::logs::LogLimits {
-                run_max_lines: config.workflow.log_run_max_lines,
-                run_max_bytes: config.workflow.log_run_max_bytes,
-            },
-            // Saturated at i32::MAX days. NOT "for ever": above about 2.4
-            // million days `now() - make_interval(days => n)` is out of
-            // Postgres's timestamp range, and every prune pass fails (and is
-            // logged). `0` is the way to keep lines for ever.
-            log_retention_days: i32::try_from(config.workflow.log_retention_days)
-                .unwrap_or(i32::MAX),
-        },
-        reaper_cancel.clone(),
-    );
-    // W9b Task 8 fix round 1: the hourly sweep of namespace-file staging
-    // objects a crash left behind (older than 24 h). On every replica with a
-    // store, worker or not: the namespace file API uploads through staging
-    // wherever it is served, and two sweeps of one row are no-ops.
-    if let Some(fs) = egret_workflow::storage::current() {
-        egret_workflow::storage::nsfiles::staging::spawn_staging_sweeper(
-            db.pool.clone(),
-            fs.clone(),
-            egret_workflow::storage::nsfiles::staging::StagingSweepConfig::default(),
-            reaper_cancel.clone(),
-        );
-        // Workflow debt D6: the hourly sweep of the `_wd/{block}/` snapshots
-        // a crash, a forced kill or a failed discard left, 24 h after the
-        // block ended. On every replica with a store: a pass takes an
-        // advisory lock, so one sweep runs per database at a time.
-        egret_workflow::storage::wd_sweep::spawn_wd_sweeper(
-            db.pool.clone(),
-            fs.clone(),
-            egret_workflow::storage::wd_sweep::WdSweepConfig::default(),
-            reaper_cancel.clone(),
-        );
-        // W9c spec §11: the hourly KV expiry sweep, its first pass an hour
-        // after start, over every workspace. On every replica with a store:
-        // each key is try-locked, so two replicas never sweep one key twice.
-        egret_workflow::storage::kv::sweep::spawn_kv_expiry_sweeper(
-            db.pool.clone(),
-            fs.clone(),
-            Default::default(),
-            reaper_cancel.clone(),
-        );
-    }
     // SIGTERM or SIGINT (`shutdown_signal` observes both) stops every
     // background loop on `reaper_cancel` -- the automation ticker and the
     // workflow runtime -- at the signal, while the HTTP server drains.
@@ -4254,77 +4011,6 @@ async fn serve(config: Config) -> anyhow::Result<()> {
                 Ok(None) => {}
                 Err(e) => return Err(anyhow::anyhow!("dbt.pod.tls: {e}")),
             }
-            if let Err(e) = m.reconcile().await {
-                tracing::warn!(error = %e, "dbt: session reconcile failed");
-            }
-            // Commands whose owner is gone have no watcher any more: cancel them at their
-            // pod (the sessions were just adopted) and end the rows.
-            let orphans = egret_dbt::InvocationRepo::new(db.clone()).owned_by(dbt_replica.id());
-            match egret_dbt::reclaim_orphans(&orphans, &m, true).await {
-                Ok(0) => {}
-                Ok(n) => tracing::warn!(commands = n, "dbt: orphaned commands ended"),
-                Err(e) => tracing::warn!(error = %e, "dbt: invocation reconcile failed"),
-            }
-            let reaper = m.clone();
-            // The heartbeat has its own task: the sweeps below call the cluster and can run for
-            // longer than the 30 s lease, which must not make a live replica look dead.
-            let beat = dbt_replica.clone();
-            tokio::spawn(async move {
-                let mut t = tokio::time::interval(egret_dbt::BEAT_EVERY);
-                loop {
-                    t.tick().await;
-                    if let Err(e) = beat.beat().await {
-                        tracing::warn!(error = %e, "dbt: replica heartbeat failed");
-                    }
-                }
-            });
-            let removed_every = (config.dbt.removed_user_sweep_minutes * 2).max(1);
-            tokio::spawn(async move {
-                let mut t = tokio::time::interval(std::time::Duration::from_secs(30));
-                let mut tick = 0u64;
-                loop {
-                    t.tick().await;
-                    tick += 1;
-                    // Take over rows of a replica that stopped heart-beating.
-                    if let Err(e) = reaper.sweep().await {
-                        tracing::warn!(error = %e, "dbt: session sweep failed");
-                    }
-                    if let Err(e) = egret_dbt::reclaim_orphans(&orphans, &reaper, false).await {
-                        tracing::warn!(error = %e, "dbt: command sweep failed");
-                    }
-                    if tick.is_multiple_of(2) {
-                        match reaper.reap_idle().await {
-                            Ok(0) => {}
-                            Ok(n) => tracing::info!(reaped = n, "dbt: idle sessions stopped"),
-                            Err(e) => tracing::warn!(error = %e, "dbt: idle reaper failed"),
-                        }
-                    }
-                    // Personal-schema grants of deleted or deactivated users.
-                    if tick.is_multiple_of(removed_every) {
-                        match reaper.reap_removed_users().await {
-                            Ok((0, 0)) => {}
-                            Ok((done, failed)) => tracing::info!(
-                                revoked = done,
-                                failed,
-                                "dbt: removed users' personal schema grants swept"
-                            ),
-                            Err(e) => tracing::warn!(error = %e, "dbt: removed-user sweep failed"),
-                        }
-                    }
-                    // Every 10 minutes: working copies of projects that no longer exist.
-                    if tick.is_multiple_of(20) {
-                        match reaper.reap_orphan_volumes().await {
-                            Ok(0) => {}
-                            Ok(n) => {
-                                tracing::info!(projects = n, "dbt: orphan working copies removed")
-                            }
-                            Err(e) => {
-                                tracing::warn!(error = %e, "dbt: orphan volume reaper failed")
-                            }
-                        }
-                    }
-                }
-            });
             Some(m)
         }
         "none" | "" => None,
@@ -4396,7 +4082,45 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             secrets: std::sync::Arc::new(workspace_secrets.clone()),
             scope: storage_scope_of(&config),
         });
-    let dbt = Some(egret_dbt::DbtState {
+    let dbt_steps = {
+        let mut reg = egret_dbt::step_exec::StepRegistry::standard(
+            egret_egress::SsrfPolicy {
+                allow_hosts: config.automation.webhook_allow_hosts.clone(),
+            },
+            std::sync::Arc::new(egret_egress::SystemResolver),
+            std::sync::Arc::new(workspace_secrets.clone()),
+            std::sync::Arc::new(egret_dbt::step_exec::PdpStepAccess {
+                pdp: pdp.clone(),
+                db: db.clone(),
+            }),
+        );
+        let engine_sql: std::sync::Arc<dyn egret_dbt::WapSql> =
+            std::sync::Arc::new(egret_dbt::AdaptiveEngineSql::new(
+                egret_dbt::EngineDirectory::new(db.clone()),
+                dbt_tokens_ci.clone(),
+            ));
+        reg.register(std::sync::Arc::new(
+            egret_dbt::pipeline_sql::SqlQueryExecutor {
+                db: db.clone(),
+                sql: engine_sql.clone(),
+            },
+        ));
+        reg.register(std::sync::Arc::new(egret_dbt::pipeline_wait::WaitSqlStep {
+            db: db.clone(),
+            sql: engine_sql,
+        }));
+        reg.register(std::sync::Arc::new(
+            egret_dbt::pipeline_wait::WaitObjectStep {
+                probe: object_probe.clone(),
+                access: std::sync::Arc::new(egret_dbt::step_exec::PdpStepAccess {
+                    pdp: pdp.clone(),
+                    db: db.clone(),
+                }),
+            },
+        ));
+        reg
+    };
+    let dbt = egret_dbt::DbtState {
         plan_key: std::sync::Arc::new(
             <sha2::Sha256 as sha2::Digest>::digest(
                 [
@@ -4442,47 +4166,6 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         .with_max_concurrent(config.dbt.max_concurrent_runs_per_workspace)
         .with_history_retention(i64::from(config.dbt.history_retention_days))
         .with_wap_opt(wap)
-        .with_step_registry({
-            let mut reg = egret_dbt::step_exec::StepRegistry::standard(
-                egret_egress::SsrfPolicy {
-                    allow_hosts: config.automation.webhook_allow_hosts.clone(),
-                },
-                std::sync::Arc::new(egret_egress::SystemResolver),
-                std::sync::Arc::new(workspace_secrets.clone()),
-                std::sync::Arc::new(egret_dbt::step_exec::PdpStepAccess {
-                    pdp: pdp.clone(),
-                    db: db.clone(),
-                }),
-            );
-            let engine_sql: std::sync::Arc<dyn egret_dbt::WapSql> =
-                std::sync::Arc::new(egret_dbt::AdaptiveEngineSql::new(
-                    egret_dbt::EngineDirectory::new(db.clone()),
-                    dbt_tokens_ci.clone(),
-                ));
-            reg.register(std::sync::Arc::new(
-                egret_dbt::pipeline_sql::SqlQueryExecutor {
-                    db: db.clone(),
-                    sql: engine_sql.clone(),
-                },
-            ));
-            reg.register(std::sync::Arc::new(egret_dbt::pipeline_wait::WaitSqlStep {
-                db: db.clone(),
-                sql: engine_sql,
-            }));
-            reg.register(std::sync::Arc::new(
-                egret_dbt::pipeline_wait::WaitObjectStep {
-                    probe: object_probe.clone(),
-                    access: std::sync::Arc::new(egret_dbt::step_exec::PdpStepAccess {
-                        pdp: pdp.clone(),
-                        db: db.clone(),
-                    }),
-                },
-            ));
-            if let Some(port) = egret_workflow::script_step::current() {
-                reg = reg.with_script(port, std::sync::Arc::new(workspace_secrets.clone()));
-            }
-            reg
-        })
         .with_notify_access(
             std::sync::Arc::new(egret_dbt::step_exec::PdpStepAccess {
                 pdp: pdp.clone(),
@@ -4515,8 +4198,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         preview_enabled: config.dbt.preview_enabled,
         release_hook: Default::default(),
         asset_hook: Default::default(),
-        script: egret_workflow::script_step::current()
-            .map(|p| p as std::sync::Arc<dyn egret_dbt_api::ports::ScriptRunPort>),
+        script: None,
         objects: Some(object_probe.clone()),
         engine_sql: Some(std::sync::Arc::new(egret_dbt::AdaptiveEngineSql::new(
             egret_dbt::EngineDirectory::new(db.clone()),
@@ -4532,142 +4214,35 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         public_url: config.automation.browser_base_url(),
         hooks: egret_dbt::Hooks::new(config.dbt.webhooks_enabled),
         planning: egret_dbt::planning::Planning::new(db.clone()),
-        flows: Some(std::sync::Arc::new(
-            egret_workflow::managed::HiddenJobFlows::new(db.clone()),
-        )),
-        pipeline_flows: Some(std::sync::Arc::new(
-            egret_workflow::managed::HiddenPipelineFlows::new(db.clone()),
-        )),
-    });
+        flows: None,
+        pipeline_flows: None,
+    };
 
-    if let Some(d) = &dbt {
-        d.jobs.spawn_maintenance(std::time::Duration::from_secs(5));
-        {
-            let notifier: std::sync::Arc<dyn egret_dbt::WapScheduleNotifier> =
-                std::sync::Arc::new(egret_bin::wap_schedule_notify::RedeployScheduleNotifier {
-                    db: db.clone(),
-                    smtp: egret_automation::deliver::smtp_config::SmtpConfigRepo::new(
-                        db.clone(),
-                        secrets.clone(),
-                    ),
-                    transport: std::sync::Arc::new(egret_bin::dbt_notify::RealTransport),
-                });
-            let runner = egret_dbt::RedeployScheduleRunner::new(
-                db.clone(),
-                d.pdp.clone(),
-                Some(notifier),
-                Some(audit_sink.clone()),
-                egret_dbt::RedeployScheduleOptions::default(),
-            );
-            egret_dbt::spawn_redeploy_schedule_runner(runner, reaper_cancel.child_token());
-        }
-        let _ = d
-            .asset_hook
-            .set(std::sync::Arc::new(egret_dbt::AssetTriggerEvaluator::new(
-                d.jobs.clone(),
-            )));
-        egret_dbt::spawn_cr_reconciler(d.clone(), std::time::Duration::from_secs(300));
-        // CI: commit statuses, the runner, the schema cleaner. They run only where an executor
-        // exists (`dbt.job_executor` is not `none`); queued runs wait otherwise.
-        let outbox =
-            egret_dbt::StatusOutbox::new(db.clone(), workspace_secrets.clone(), d.githosts.clone())
-                .with_public_url(&config.automation.browser_base_url());
-        {
-            let outbox = outbox.clone();
-            tokio::spawn(async move {
-                loop {
-                    if let Err(e) = outbox.tick().await {
-                        tracing::warn!(error = %e, "ci status outbox tick failed");
-                    }
-                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-                }
-            });
-        }
-        if let Some(exec) = dbt_exec.clone() {
-            let guard: std::sync::Arc<dyn egret_dbt::CiSchemaGuard> =
-                std::sync::Arc::new(egret_dbt::RangerCiGuard::new(
-                    db.clone(),
-                    Some(audit_sink.clone()),
-                    std::time::Duration::from_secs(30),
-                ));
-            let runner = std::sync::Arc::new(
-                egret_dbt::CiRunner::new(
-                    db.clone(),
-                    exec,
-                    guard.clone(),
-                    dbt_tokens_ci.clone(),
-                    egret_dbt::EngineDirectory::new(db.clone()),
-                    outbox,
-                    audit_sink.clone(),
-                    std::time::Duration::from_secs(30 * 60),
-                )
-                .with_engine_sql(std::sync::Arc::new(
-                    egret_dbt::AdaptiveEngineSql::new(
-                        egret_dbt::EngineDirectory::new(db.clone()),
-                        dbt_tokens_ci.clone(),
-                    ),
-                )),
-            );
-            let _ = d.release_hook.set(runner.clone());
-            let cleaner = egret_dbt::CiCleaner::new(
-                db.clone(),
-                std::sync::Arc::new(egret_dbt::AdaptiveEngineSql::new(
-                    egret_dbt::EngineDirectory::new(db.clone()),
-                    dbt_tokens_ci,
-                )),
-                guard,
-                audit_sink.clone(),
-                config.dbt.ci_stale_days as i32,
-            );
-            tokio::spawn(async move {
-                let mut n = 0u64;
-                loop {
-                    if let Err(e) = runner.tick().await {
-                        tracing::warn!(error = %e, "ci runner tick failed");
-                    }
-                    if n.is_multiple_of(6) {
-                        if let Err(e) = runner.reap().await {
-                            tracing::warn!(error = %e, "ci reaper failed");
-                        }
-                        if let Err(e) = cleaner.sweep(None).await {
-                            tracing::warn!(error = %e, "ci schema sweep failed");
-                        }
-                    }
-                    n += 1;
-                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                }
-            });
-        }
-        // `io.egret.dbt.RunJob` (the task of that flow) starts runs through this port. The
-        // workflow worker was built before dbt, so it is installed now.
-        egret_workflow::worker::handlers::dbt_run_job::install(std::sync::Arc::new(
-            egret_dbt::ScheduledJobs::new(d.jobs.clone()),
-        ));
-        egret_workflow::worker::handlers::dbt_run_pipeline::install(std::sync::Arc::new(
-            egret_dbt::ScheduledPipelines::new(d.jobs.clone(), db.clone()),
-        ));
-        // R1.5 PR 5a: the tasks of an engine-driven pipeline run (environments with
-        // `engine_runtime` on); the same object serves both ports.
-        egret_workflow::worker::handlers::dbt_engine_run::install(std::sync::Arc::new(
-            egret_dbt::ScheduledPipelines::new(d.jobs.clone(), db.clone()),
-        ));
-        if let Some(flows) = &d.pipeline_flows {
-            // R1.5 PR 5b: manual, backfill and asset runs start on the engine where it is on.
-            d.jobs.set_pipeline_flows(flows.clone());
-            egret_dbt::pipeline_flows::spawn_reconciler(
-                db.clone(),
-                flows.clone(),
-                std::time::Duration::from_secs(300),
-            );
-        }
-        if let Some(flows) = &d.flows {
-            egret_dbt::spawn_reconciler(
-                d.jobs.clone(),
-                flows.clone(),
-                std::time::Duration::from_secs(300),
-            );
-        }
-    }
+    // The workflow runtime, the dbt ports and every dbt loop. `main` wires none of them itself.
+    let background = egret_bin::background::start(egret_bin::background::Parts {
+        db: db.clone(),
+        workflow: config.workflow.clone(),
+        object_store: workflow_files,
+        bucket: config.storage.bucket.clone(),
+        secrets_crypto,
+        workflow_secrets: std::sync::Arc::new(
+            egret_bin::workflow_secrets::WorkspaceSecretSource::new(workspace_secrets.clone()),
+        ),
+        query: query_port.clone(),
+        dbt,
+        steps: dbt_steps,
+        executor: dbt_exec,
+        smtp: egret_automation::deliver::smtp_config::SmtpConfigRepo::new(
+            db.clone(),
+            secrets.clone(),
+        ),
+        replica: dbt_replica.clone(),
+        removed_user_sweep_minutes: config.dbt.removed_user_sweep_minutes,
+        shutdown: reaper_cancel.clone(),
+    })
+    .await?;
+    let workflow_runtime = background.runtime;
+    let dbt = Some(background.dbt);
 
     let app_state = AppState {
         db: Some(db),

@@ -97,3 +97,7 @@ tower.workspace = true
 # the real guard in front of lakekeeper's real router on an in-memory
 # warehouse, which only `test-utils` exposes (`create_memory_warehouse`).
 egret-catalog-engine = { workspace = true, features = ["test-utils"] }
+# `tests/hidden_dbt_wiring.rs` mounts egret-dbt's own route fixtures (`tests/common`) on the
+# in-memory object store.
+egret-storage = { workspace = true, features = ["test-util"] }
+hmac = "0.12"

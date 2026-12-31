@@ -3412,6 +3412,7 @@ dependencies = [
  "egret-workspace",
  "futures-util",
  "hex",
+ "hmac 0.12.1",
  "k8s-openapi",
  "kube",
  "reqwest 0.12.28",
