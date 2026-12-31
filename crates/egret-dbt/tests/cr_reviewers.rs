@@ -425,6 +425,48 @@ async fn an_owner_the_policy_requires_is_listed_and_stays() {
 }
 
 #[tokio::test]
+async fn an_owner_from_outside_the_workspace_is_not_named() {
+    let c = setup().await;
+    // A user with no grant in this workspace.
+    let owner = c.fx.member("ws_editor").await;
+    for sql in [
+        "UPDATE users SET name = 'Outside Person' WHERE id = $1",
+        "DELETE FROM access_grants WHERE principal_id = $1",
+    ] {
+        sqlx::query(sql)
+            .bind(owner.id)
+            .execute(&c.fx.db.pool)
+            .await
+            .unwrap();
+    }
+    let n = c.open(&c.author, "feat-a").await;
+    forge_files(&c.repo, n as i32, &[("models/a.sql", "added", 1, 0)]);
+    common::forge_file(
+        &c.repo,
+        "egret.yml",
+        &json!({
+        "version": 1,
+        "review": {"required_approvals": 1, "dismiss_stale": true, "allow_self_approval": false,
+                   "model_extending": {"required_approvals": 1, "require": []}},
+        "merge": {"methods": ["squash"], "require_mergeable": true},
+        "checks": {"required": [], "custom": []},
+        "owners": [{"paths": ["models/**"], "owners": [format!("user:{}", owner.id)],
+                    "approvals": 1}],
+        "project_owners": [], "protected_paths": [],
+        "design_gate": {"enabled": false, "path": "designs/", "status": "approved", "require": "changed"},
+    })
+        .to_string(),
+    );
+    for tail in ["/files", "/reviewers", "/gate", ""] {
+        let (s, b) = c.get(&c.admin, n, tail).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        assert!(!b.to_string().contains("Outside Person"), "{tail}: {b}");
+    }
+    let (_, b) = c.get(&c.admin, n, "/reviewers").await;
+    assert_eq!(b["items"][0]["person"]["display_name"], "Unknown user", "{b}");
+}
+
+#[tokio::test]
 async fn two_saves_at_once_leave_one_of_the_two_sets() {
     let c = setup().await;
     let one = c.fx.member("ws_editor").await;
