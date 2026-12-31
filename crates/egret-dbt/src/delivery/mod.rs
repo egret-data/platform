@@ -7,5 +7,6 @@
 
 pub mod contents;
 pub mod graph;
+pub mod reverts;
 pub mod stage;
 pub mod worker;

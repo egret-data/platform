@@ -26,9 +26,14 @@ const MARK_LEN: usize = 39;
 
 /// The first ten different issue numbers named by a closing keyword, in the order they appear.
 pub fn closes_in_text(body: &str) -> Vec<i32> {
+    scan_keywords(&visible_text(body))
+}
+
+/// The text of a description as the page shows it, one line per visible line.
+pub(crate) fn visible_text(body: &str) -> String {
     let mut visible = String::with_capacity(body.len());
     scan_visible(body, Reading::ClosingWords, &mut visible);
-    scan_keywords(&visible)
+    visible
 }
 
 /// The people named by the text, each once, in order of appearance. The page draws a mention

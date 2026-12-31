@@ -445,6 +445,10 @@ impl ChangeRepo {
         .fetch_optional(&mut *tx)
         .await
         .map_err(internal)?;
+        let is_new = cur.is_none();
+        let changed = cur
+            .as_ref()
+            .is_some_and(|old| old.description != pr.body || old.base_branch != pr.base_branch);
         let old_state = cur.as_ref().map(|old| PrState {
             status: old.status.clone(),
             body: old.description.clone(),
@@ -606,6 +610,22 @@ impl ChangeRepo {
                 .await
                 .map_err(internal)?;
         }
+        crate::delivery::reverts::on_pull_request(
+            &mut tx,
+            &crate::delivery::reverts::RevertSeen {
+                project,
+                cr: id,
+                number: pr.number,
+                repo: &pr.base_repo,
+                was_merged: was_merged.is_some_and(|(merged, _)| merged),
+                is_new,
+                base_is_default: pr.base_branch == default_branch,
+                body: pr.body.as_deref(),
+                changed,
+            },
+        )
+        .await
+        .map_err(internal)?;
         // The planning hook runs in this transaction: an error of the hook fails the whole
         // write, so the pull request never ends up merged in Egret with its effect lost.
         crate::planning::links::on_pull_request(
