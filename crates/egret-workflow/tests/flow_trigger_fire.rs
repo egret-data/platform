@@ -1514,10 +1514,15 @@ async fn an_event_whose_transaction_always_fails_is_given_up() {
 
 // ── A bounded pass (final review I3) ────────────────────────────────────────
 
-/// A pass stops at `MAX_PASS_DURATION` (1 s) and leaves the rest to the next
-/// one. Three events whose fires are each held ~0.6 s: the pass that has
-/// spent 1.2 s after its second event stops there, and the next pass takes the
-/// third. Before the cap, one pass took all three, however long they took.
+/// A pass stops at its time cap (`MAX_PASS_DURATION`, 1 s, by default) and
+/// leaves the rest to the next one. Three events whose fires are each held 2 s
+/// under a 4 s cap: the pass has spent 4 s after its second event and stops
+/// there, and the next pass takes the third. Before the cap, one pass took all
+/// three, however long they took.
+///
+/// The cap is twice the hold so that a slow machine has 2 s to spare on the
+/// first event: under the default cap it had 0.4 s, and a pass that took one
+/// event only failed the test.
 #[tokio::test]
 async fn a_pass_stops_at_its_time_cap_and_the_next_pass_goes_on() {
     let Some(fx) = fx().await else { return };
@@ -1531,7 +1536,7 @@ async fn a_pass_stops_at_its_time_cap_and_the_next_pass_goes_on() {
     let ddl = [
         format!(
             "CREATE FUNCTION public.w13_slow_{hex}() RETURNS trigger LANGUAGE plpgsql AS \
-             $$ BEGIN PERFORM pg_sleep(0.6); RETURN NEW; END $$"
+             $$ BEGIN PERFORM pg_sleep(2); RETURN NEW; END $$"
         ),
         format!(
             "CREATE TRIGGER w13_slow_{hex} BEFORE INSERT ON workflow.executions \
@@ -1544,8 +1549,23 @@ async fn a_pass_stops_at_its_time_cap_and_the_next_pass_goes_on() {
             .await
             .unwrap();
     }
-    let first = fx.pass().await;
-    let second = fx.pass().await;
+    assert_eq!(
+        PassLimits::default().max_duration,
+        std::time::Duration::from_secs(1),
+        "the cap a pass has in production"
+    );
+    let limits = PassLimits {
+        max_duration: std::time::Duration::from_secs(4),
+        ..PassLimits::default()
+    };
+    let cancel = CancellationToken::new();
+    let pass = || async {
+        process_events_with(&fx.db.pool, &limits, &cancel)
+            .await
+            .expect("a pass")
+    };
+    let first = pass().await;
+    let second = pass().await;
     for d in [
         format!("DROP TRIGGER w13_slow_{hex} ON workflow.executions"),
         format!("DROP FUNCTION public.w13_slow_{hex}()"),
