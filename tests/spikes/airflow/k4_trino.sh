@@ -83,12 +83,12 @@ pod_log() { k -n "af-$1" logs "$(pod_of "$1" "$2")" -c base 2>/dev/null | python
 # ------------------------------------------------------------------------------ short
 short_part() {
   local i env schema pod log raw ui token rendered xcoms n
+  local -A raws uis tokens
   say "dbt in a worker pod, both environments"
   tri a k4_trino_whoami who 120
   tri b k4_trino_whoami who 120
+  # Both pods hold at the same time and for a short while only: read the two before any wait.
   for i in a b; do
-    env=$([ "$i" = a ] && echo shop-prod || echo shop-staging)
-    schema=${env/-/_}
     raw=""
     for _ in $(seq 140); do
       pod=$(pod_of "$i" k4_trino_whoami || true)
@@ -99,6 +99,12 @@ short_part() {
     # Read while the pod holds: the UI has the log only then, and the token is in its /tmp.
     ui=$(get "$i" /api/v2/dags/k4_trino_whoami/dagRuns/who/taskInstances/dbt/logs/1 || true)
     token=$(k -n "af-$i" exec "${pod:-none}" -c base -- cat /tmp/k4-token || true)
+    raws[$i]=$raw uis[$i]=$ui tokens[$i]=$token
+  done
+  for i in a b; do
+    env=$([ "$i" = a ] && echo shop-prod || echo shop-staging)
+    schema=${env/-/_}
+    raw=${raws[$i]} ui=${uis[$i]} token=${tokens[$i]}
     python3 -I "$DIR/lib/k4_redact.py" <<<"$raw" >"$A0_OUT/whoami-$env.log"
     log=$(grep -E 'K4_' "$A0_OUT/whoami-$env.log" || true)
     printf '%s\n' "$log"
