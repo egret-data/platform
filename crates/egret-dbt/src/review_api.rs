@@ -1315,12 +1315,7 @@ async fn get_cr_diff(
     let ws = ctx.workspace_id.0;
     let cr = cr_of(&st, ws, id, n).await?;
     let (host, repo, _p) = crate::cr_api::open_host(&st, ws, id).await?;
-    crate::gate_ops::confirm_head(&st, ws, &*host, &repo, &cr).await?;
-    let listed = host
-        .list_pr_files(&repo, n, crate::gate_ops::FILE_CAP)
-        .await
-        .map_err(crate::cr_api::host_error)?;
-    crate::gate_ops::confirm_head(&st, ws, &*host, &repo, &cr).await?;
+    let listed = crate::gate_ops::files_at_head(&st, ws, &*host, &repo, &cr).await?;
     let f = listed
         .files
         .into_iter()

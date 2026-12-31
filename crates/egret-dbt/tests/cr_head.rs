@@ -183,6 +183,60 @@ async fn a_push_that_lands_during_the_fetch_stores_nothing() {
     assert_eq!(c.head(n).await, NEXT);
 }
 
+fn listed(path: &str, status: &str) -> egret_dbt::githost::ChangedFile {
+    egret_dbt::githost::ChangedFile {
+        path: path.into(),
+        status: status.into(),
+        previous_path: None,
+        additions: 1,
+        deletions: 0,
+        patch: Some("@@ -1 +1 @@".into()),
+        blob_url: None,
+    }
+}
+
+async fn stored(c: &Ctx) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM dbt.cr_snapshots")
+        .fetch_one(&c.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_push_forced_back_during_the_fetch_is_not_stored_or_shown_as_the_old_head() {
+    let c = setup().await;
+    let n = c.open(&c.author, "feat-a").await;
+    let a = c.head(n).await;
+    c.files(n, "models/a.sql");
+    for tail in ["/files", "/diff?path=models/b.sql"] {
+        refs(&c.repo, |r| {
+            r.flip_during_files = Some((NEXT.into(), vec![listed("models/b.sql", "added")]))
+        });
+        outdated(&c.get(n, tail).await);
+    }
+    assert_eq!(stored(&c).await, 0);
+    assert_eq!(c.head(n).await, a);
+    let (s, b) = c.get(n, "/files").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["files"][0]["path"], "models/a.sql", "{b}");
+}
+
+#[tokio::test]
+async fn a_list_of_nothing_but_removals_is_read_by_comparing_the_commits() {
+    let c = setup().await;
+    let n = c.open(&c.author, "feat-a").await;
+    forge_files(&c.repo, n as i32, &[("models/a.sql", "removed", 0, 1)]);
+    // It names no commit, so a list of another one cannot be told apart by itself.
+    refs(&c.repo, |r| {
+        r.flip_during_files = Some((NEXT.into(), vec![listed("models/b.sql", "removed")]))
+    });
+    let (s, b) = c.get(n, "/files").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["files"].as_array().unwrap().len(), 1, "{b}");
+    assert_eq!(b["files"][0]["path"], "models/a.sql", "{b}");
+    assert_eq!(refs(&c.repo, |r| r.compares), 1);
+}
+
 #[tokio::test]
 async fn a_review_of_a_head_the_host_has_left_takes_the_new_head_in() {
     let c = setup().await;

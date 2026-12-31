@@ -2,6 +2,8 @@
 //! the stored policy, the file snapshot, the change class, the reviews, CI and owners. The
 //! decision itself is `gate::evaluate_merge_gate`; nothing here decides.
 
+use std::collections::HashSet;
+
 use chrono::Utc;
 use egret_core::http::ApiError;
 use egret_core::WorkspaceContext;
@@ -12,7 +14,7 @@ use uuid::Uuid;
 use crate::change_store::CrRow;
 use crate::error::{DbtHttpError, DbtResult};
 use crate::gate::*;
-use crate::githost::{ChangedFile, GitHost, PrInfo};
+use crate::githost::{ChangedFile, ChangedFiles, GitHost, PrInfo};
 use crate::policy;
 use crate::routes::DbtState;
 
@@ -238,23 +240,63 @@ pub(crate) async fn take_in(st: &DbtState, ws: Uuid, cr: &CrRow, pr: &PrInfo) ->
 
 /// Refuses with `review_head_changed` when the host's head is no longer `cr.head_sha`. What the
 /// host lists for a pull request belongs to the head it has at that moment, so it is asked before
-/// and after a fetch whose result is shown or stored as `cr.head_sha`.
-pub(crate) async fn confirm_head(
+/// and after a fetch whose result is shown or stored as `cr.head_sha`. Answers the pull request.
+async fn confirm_head(
     st: &DbtState,
     ws: Uuid,
     host: &dyn GitHost,
     repo: &str,
     cr: &CrRow,
-) -> DbtResult<()> {
+) -> DbtResult<PrInfo> {
     let pr = host
         .get_pr(repo, cr.number)
         .await
         .map_err(crate::cr_api::host_error)?;
     if pr.head_sha == cr.head_sha {
-        return Ok(());
+        return Ok(pr);
     }
     take_in(st, ws, cr, &pr).await?;
     Err(ApiError::Domain(DbtHttpError::ReviewHeadChanged))
+}
+
+/// The host's file list of the change request, proven to be of `cr.head_sha`: the head is the
+/// same before and after, which a push that is forced back in between passes, so the entries
+/// must name that commit too. A list of nothing but removals names none; it is then read by
+/// comparing the two commits. The host compares at most [`crate::githost::MAX_COMPARE_FILES`] files: past that
+/// the pull request's list is kept whole, so no file is dropped, and must hold all of those.
+pub(crate) async fn files_at_head(
+    st: &DbtState,
+    ws: Uuid,
+    host: &dyn GitHost,
+    repo: &str,
+    cr: &CrRow,
+) -> DbtResult<ChangedFiles> {
+    let pr = confirm_head(st, ws, host, repo, cr).await?;
+    let listed = host
+        .list_pr_files(repo, cr.number, FILE_CAP)
+        .await
+        .map_err(crate::cr_api::host_error)?;
+    confirm_head(st, ws, host, repo, cr).await?;
+    let moved = || ApiError::Domain(DbtHttpError::ReviewHeadChanged);
+    if listed.named_heads.iter().any(|h| *h != cr.head_sha) {
+        return Err(moved());
+    }
+    let base = pr.base_sha.as_deref().or(cr.base_sha.as_deref());
+    let (true, Some(base)) = (listed.named_heads.is_empty(), base) else {
+        return Ok(listed);
+    };
+    let exact = host
+        .compare_files(repo, base, &cr.head_sha)
+        .await
+        .map_err(crate::cr_api::host_error)?;
+    if !exact.truncated {
+        return Ok(exact);
+    }
+    let paths: HashSet<&str> = listed.files.iter().map(|f| f.path.as_str()).collect();
+    if exact.files.iter().any(|f| !paths.contains(f.path.as_str())) {
+        return Err(moved());
+    }
+    Ok(listed)
 }
 
 /// The files of the change request at its head, from the snapshot or, once per head, the host.
@@ -271,11 +313,7 @@ pub(crate) async fn files_of(
         let design = serde_json::from_value(s.design_records).unwrap_or_default();
         return Ok((files, s.truncated, design));
     }
-    confirm_head(st, ws, host, repo, cr).await?;
-    let listed = host
-        .list_pr_files(repo, cr.number, FILE_CAP)
-        .await
-        .map_err(crate::cr_api::host_error)?;
+    let listed = files_at_head(st, ws, host, repo, cr).await?;
     let files = snap_files(&listed.files);
     let mut design = Vec::new();
     if pol.design_gate.enabled {
@@ -295,7 +333,6 @@ pub(crate) async fn files_of(
             });
         }
     }
-    confirm_head(st, ws, host, repo, cr).await?;
     st.changes
         .put_snapshot(
             cr.id,

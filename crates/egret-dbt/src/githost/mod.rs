@@ -152,7 +152,13 @@ pub struct ChangedFiles {
     pub files: Vec<ChangedFile>,
     /// More files existed than the cap.
     pub truncated: bool,
+    /// The commits the entries name as theirs (GitHub: the `ref` of `contents_url`). Removed
+    /// files name the base, so they are left out: empty for a list of nothing but removals.
+    pub named_heads: Vec<String>,
 }
+
+/// GitHub lists at most this many files for a comparison of two commits.
+pub const MAX_COMPARE_FILES: usize = 300;
 
 /// A file at a commit, up to a size.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,6 +254,15 @@ pub trait GitHost: Send + Sync {
         repo: &str,
         number: i32,
         cap: usize,
+    ) -> GitHostResult<ChangedFiles>;
+    /// The files `head` changes since it left `base` (both commits), at most
+    /// [`MAX_COMPARE_FILES`]; `truncated` when there may be more. `named_heads` is empty: the
+    /// commits are the ones asked for.
+    async fn compare_files(
+        &self,
+        repo: &str,
+        base: &str,
+        head: &str,
     ) -> GitHostResult<ChangedFiles>;
     /// A file at `sha`; `None` when it does not exist there or is larger than `max_bytes`.
     async fn get_file(
