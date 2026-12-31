@@ -876,7 +876,7 @@ export class FakeDbtServer {
       status_publish: "ok",
       token_check: { ok: true, scopes: ["repo:status", "pull_requests:write"], checked_at: "2026-12-08T07:00:00Z" },
     };
-    const base = { host: { kind: "github", url: "https://github.com/acme/shop/pull/", mergeable: true }, base_branch: "main", created_at: "2026-12-07T09:00:00Z", updated_at: "2026-12-08T07:40:00Z", sync: { state: "ok", last_synced_at: "2026-12-08T07:40:00Z" } };
+    const base = { delivery: null, reverted_by: null, host: { kind: "github", url: "https://github.com/acme/shop/pull/", mergeable: true }, base_branch: "main", created_at: "2026-12-07T09:00:00Z", updated_at: "2026-12-08T07:40:00Z", sync: { state: "ok", last_synced_at: "2026-12-08T07:40:00Z" } };
     const mk = (n: number, o: Record<string, any>) => ({ id: `cr${n}`, number: n, ...base, host: { ...base.host, url: `${base.host.url}${n}` }, ...o });
     this.changeRequests = [
       mk(12, { title: "Add orders_daily model", status: "open", head_branch: "feature/orders-daily", head_sha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", author: { user: { id: this.userId, display_name: "Linh Tran" }, host_login: "linhtran" }, ci: { state: "passed", run_id: "run12b", head_sha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", finished_at: "2026-12-08T07:40:00Z" }, schema: { name: "ci_cr12", state: "active" }, description: "Daily rollup of orders for finance." }),

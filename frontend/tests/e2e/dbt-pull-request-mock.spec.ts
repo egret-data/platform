@@ -12,7 +12,11 @@ const ENABLED = process.env.EGRET_E2E_DBT_MOCK === "1";
 const SHOTS = process.env.EGRET_E2E_SHOTS ?? "/tmp/dbt-pull-request-shots";
 const PERMS = ["dbt:read", "dbt:cr:read", "dbt:cr:create", "dbt:review", "dbt:merge"];
 
-async function open(page: Page, path: string, { theme = "light", width = 1440 } = {}) {
+async function open(
+  page: Page,
+  path: string,
+  { theme = "light", width = 1440, tweak }: { theme?: string; width?: number; tweak?: (s: FakeDbtServer) => void } = {},
+) {
   const server = new FakeDbtServer({ permissions: PERMS });
   server.seedChangeRequests();
   server.seedReviewGate();
@@ -25,6 +29,7 @@ async function open(page: Page, path: string, { theme = "light", width = 1440 } 
     actor: { id: "u2", display_name: "Minh Pham" },
     comment: { body_md: `A long line without a break: ${"analytics.marts.revenue_by_region_".repeat(5)}`, edited_at: null, deleted: false, can_edit: false, can_delete: false },
   });
+  tweak?.(server);
   await page.route((u) => u.pathname.startsWith("/api/"), async (route) => {
     const req = route.request();
     const url = new URL(req.url());
@@ -77,6 +82,34 @@ test.describe("pull request page on the mock API", () => {
       await page.getByRole("button", { name: "Review changes" }).click();
       await expect(page.getByTestId("review-form")).toBeVisible();
       await check("files-changed");
+    });
+  }
+
+  for (const [theme, width] of [["light", 1440], ["dark", 1440], ["light", 360], ["dark", 360]] as const) {
+    test(`the head says where a merged change is running, ${theme} ${width}`, async ({ page }) => {
+      const long = "feature/book-refunds-on-the-day-of-the-order-instead-of-the-day-they-are-paid";
+      for (const [name, over, text] of [
+        ["production", { delivery: "production" }, "Live in production"],
+        ["staging", { delivery: "staging" }, "In staging"],
+        ["reverted", { delivery: "reverted", reverted_by: 55 }, "Reverted by #55"],
+      ] as const) {
+        await page.unrouteAll();
+        await open(page, "changes/p1/10", {
+          theme,
+          width,
+          tweak: (s) => Object.assign(s.changeRequests.find((c) => c.number === 10)!, over, { head_branch: long }),
+        });
+        const line = page.getByTestId("cr-delivery");
+        await expect(line).toHaveText(text);
+        expect(await noSideScroll(page), `${name} scrolls sideways`).toBe(true);
+        await page.waitForTimeout(300);
+        await assertNoAxeViolations(page, `head ${name} ${theme} ${width}`, "main");
+        await page.locator("main header").screenshot({ path: `${SHOTS}/head-${name}-${theme}-${width}.png` });
+      }
+      await expect(page.getByTestId("cr-delivery").getByRole("link", { name: "#55" })).toHaveAttribute(
+        "href",
+        "/pipelines/acme/changes/p1/55",
+      );
     });
   }
 

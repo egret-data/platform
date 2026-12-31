@@ -251,6 +251,7 @@ export default function ChangeRequestPage() {
         back={back}
         cr={detail}
         commits={commits}
+        pullHref={(number) => `/pipelines/${ws}/changes/${projectId}/${number}`}
         onRename={
           cr.status === "open" && cr.viewer_can.edit
             ? async (title, expected_title) => {

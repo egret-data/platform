@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, type LucideIcon } from "lucide-react";
 import type { DbtChangeRequestDetailDto, DbtCrAuthor } from "@/api/generated/model";
 import { useDbtListCrCommits } from "@/api/generated/dbt/dbt";
@@ -11,6 +12,7 @@ import { BackLink } from "@/components/layout/DetailHeader";
 import { PageTitle } from "@/components/layout/PageTitle";
 import { crLabel } from "@/routes/dbt/changes/crStatus";
 import { personName } from "@/routes/dbt/deploy/deployStatus";
+import { deliveryText } from "@/routes/pipelines/planning/planUi";
 import { cn } from "@/lib/utils";
 
 type PrState = "open" | "draft" | "merged" | "closed";
@@ -130,6 +132,7 @@ export function PrHeader({
   commits,
   actions,
   onRename,
+  pullHref,
 }: {
   back: { to: string; label: string };
   cr: DbtChangeRequestDetailDto;
@@ -137,6 +140,8 @@ export function PrHeader({
   actions?: ReactNode;
   /** Set for who may edit an open pull request. */
   onRename?: (title: string, expected: string) => Promise<void>;
+  /** The page of another pull request of the same dbt project. */
+  pullHref: (number: number) => string;
 }) {
   const state: PrState = cr.status === "open" && cr.draft ? "draft" : cr.status;
   const look = STATE_LOOK[state];
@@ -144,6 +149,8 @@ export function PrHeader({
   // Only the person the merge is recorded under is said to have merged.
   const merger = cr.timeline.items.find((e) => e.kind === "merged")?.actor;
   const who = cr.status === "merged" ? (merger ? personName(merger) : null) : authorName(cr.author);
+  const stage = cr.status === "merged" ? deliveryText(cr) : null;
+  const revertedBy = cr.delivery === "reverted" ? cr.reverted_by : null;
   const verb = cr.status === "merged" ? `merged ${what} into` : `wants to merge ${what} into`;
   const branch = (name: string) => <code className="inline-block max-w-full break-all rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">{name}</code>;
   return (
@@ -171,6 +178,20 @@ export function PrHeader({
           {branch(cr.base_branch)} from {branch(cr.head_branch)}
         </p>
       </div>
+      {stage ? (
+        <p data-testid="cr-delivery" className="mt-2 text-sm text-muted-foreground">
+          {revertedBy === null ? (
+            stage
+          ) : (
+            <>
+              Reverted by{" "}
+              <Link to={pullHref(revertedBy)} className="font-medium text-foreground underline">
+                #{revertedBy}
+              </Link>
+            </>
+          )}
+        </p>
+      ) : null}
     </header>
   );
 }
