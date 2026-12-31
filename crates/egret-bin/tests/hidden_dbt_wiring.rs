@@ -107,6 +107,7 @@ const LOOPS: &[&str] = &[
     "dbt-engine-runs",
     "dbt-job-flow-reconciler",
     "dbt-pipeline-flow-reconciler",
+    "dbt-plan-mail",
     "dbt-redeploy-schedules",
     "dbt-replica-heartbeat",
     "dbt-run-job-port",

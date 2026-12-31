@@ -242,6 +242,23 @@ fn dbt_loops(
     d.jobs.spawn_maintenance(Duration::from_secs(5));
     loops.push("dbt-run-maintenance");
 
+    // Mail for planning mentions, assignments and review requests (A10 T6).
+    crate::dbt_plan_mail::spawn(
+        crate::dbt_plan_mail::PlanMailer {
+            db: db.clone(),
+            pdp: d.pdp.clone(),
+            smtp: smtp.clone(),
+            transport: Arc::new(crate::dbt_notify::RealTransport),
+            // The address people use, the same one the git host calls.
+            base_url: d.public_url.clone(),
+            send_limit: crate::dbt_plan_mail::SEND_LIMIT,
+            turn_budget: crate::dbt_plan_mail::TURN_BUDGET,
+            pruned_at: Default::default(),
+        },
+        shutdown.child_token(),
+    );
+    loops.push("dbt-plan-mail");
+
     let notifier: Arc<dyn egret_dbt::WapScheduleNotifier> =
         Arc::new(crate::wap_schedule_notify::RedeployScheduleNotifier {
             db: db.clone(),
