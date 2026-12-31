@@ -103,16 +103,21 @@ impl TaskHandler for RunPipeline {
         {
             Ok(ScheduledStart::Queued(run)) => run,
             Ok(ScheduledStart::OverlapSkipped(run)) => {
+                tracing::info!(workspace = %ws, environment = %env, pipeline = %pipeline, reason = "overlap_skipped", "dbt flow started no run");
                 return Ok(Outcome::succeeded_with(serde_json::json!({
                     "run_id": run, "overlap_skipped": true,
                 })));
             }
             Ok(ScheduledStart::NotRunnable(why)) => {
+                tracing::info!(workspace = %ws, environment = %env, pipeline = %pipeline, reason = %why, "dbt flow started no run");
                 return Ok(Outcome::succeeded_with(serde_json::json!({
                     "skipped": why,
                 })));
             }
-            Err(e) => return Ok(Outcome::failed_with(format!("{TYPE_ID}: {e}"))),
+            Err(e) => {
+                tracing::warn!(workspace = %ws, environment = %env, pipeline = %pipeline, reason = %e, "dbt flow could not start a run");
+                return Ok(Outcome::failed_with(format!("{TYPE_ID}: {e}")));
+            }
         };
         self.runs.lock().expect("runs").insert(Self::key(task), run);
         let outcome = loop {

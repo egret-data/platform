@@ -3102,6 +3102,62 @@ async fn a_superseded_iterations_delete_true_container_is_swept_at_once() {
 
 type Case = fn() -> Pin<Box<dyn Future<Output = ()> + Send>>;
 
+/// **A dbt `script.container` step runs with no network** and leaves no container behind.
+async fn a_script_step_runs_without_network() {
+    use egret_config::{PluginConfiguration, PluginConfigurationValues, PluginConfigurations};
+    use egret_dbt_api::ports::{ScriptRun, ScriptRunPort};
+    let runner = egret_workflow::script_step::ScriptStepRunner::new(
+        Arc::new(DockerRunner::new()),
+        RunnerKind::Docker,
+        Arc::new(FixedFeatureState(true)),
+        PluginConfigurations(vec![PluginConfiguration {
+            r#type: RunnerKind::Docker.fqcn().to_string(),
+            values: PluginConfigurationValues {
+                allowed_images: Some(vec![SHELL_IMAGE.into()]),
+                allowed_types: None,
+            },
+        }]),
+    );
+    let workspace = Uuid::new_v4();
+    let got = runner
+        .run(&ScriptRun {
+            workspace,
+            run: Uuid::new_v4(),
+            step_id: "load".into(),
+            attempt: 1,
+            image: SHELL_IMAGE.into(),
+            commands: vec![
+                "echo \"interfaces: $(ls /sys/class/net | tr '\\n' ' ')\"".into(),
+                "if wget -T 3 -q -O /dev/null http://1.1.1.1; then echo reached; else echo blocked; fi"
+                    .into(),
+            ],
+            env: Default::default(),
+            secret_env: Default::default(),
+        })
+        .await
+        .expect("the step runs");
+    assert_eq!(got.exit_code, 0);
+    assert!(
+        got.log_tail
+            .lines()
+            .any(|l| l.trim_end() == "interfaces: lo"),
+        "{}",
+        got.log_tail
+    );
+    assert!(
+        got.log_tail.lines().any(|l| l == "blocked"),
+        "{}",
+        got.log_tail
+    );
+    let left = std::process::Command::new("docker")
+        .args(["ps", "-aq", "--filter"])
+        .arg(format!("label=egret.io/workspace-id={workspace}"))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("docker ps");
+    assert!(left.status.success() && left.stdout.is_empty(), "{left:?}");
+}
+
 macro_rules! case {
     ($f:ident) => {
         (stringify!($f), (|| Box::pin($f())) as Case)
@@ -3142,6 +3198,7 @@ fn daemon_cases() -> Vec<(&'static str, Case)> {
         case!(a_kill_survives_the_worker_dying),
         case!(a_loop_until_body_with_delete_false_runs_a_new_container_each_iteration),
         case!(a_superseded_iterations_delete_true_container_is_swept_at_once),
+        case!(a_script_step_runs_without_network),
     ]
 }
 
