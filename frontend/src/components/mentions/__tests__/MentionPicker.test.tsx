@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { useRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { MentionCandidate } from "@/api/generated/model";
-import { CommentBox } from "../CommentBox";
+import { CommentBox } from "@/components/sheets/collab/comments/CommentBox";
 import { narrow, useMentionPicker, type FindPeople } from "../MentionPicker";
 import { encodeMentions, type MentionDraft } from "../mentionText";
 

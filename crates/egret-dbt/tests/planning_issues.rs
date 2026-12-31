@@ -1128,69 +1128,6 @@ async fn query_count_is_fixed() {
     );
 }
 
-/// One captured statement: the thread that emitted it and its text.
-type Captured = (std::thread::ThreadId, String);
-type QueryLog = std::sync::Mutex<Vec<Captured>>;
-
-/// Every `sqlx::query` statement of this process, with the thread that emitted it. A global
-/// subscriber is installed once so parallel tests cannot hide the callsite from each other.
-static QUERY_LOG: std::sync::OnceLock<std::sync::Arc<QueryLog>> = std::sync::OnceLock::new();
-
-#[derive(Clone)]
-struct QueryCapture(std::sync::Arc<QueryLog>);
-
-impl<S> tracing_subscriber::Layer<S> for QueryCapture
-where
-    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
-{
-    fn on_event(
-        &self,
-        event: &tracing::Event<'_>,
-        _ctx: tracing_subscriber::layer::Context<'_, S>,
-    ) {
-        if event.metadata().target() != "sqlx::query" {
-            return;
-        }
-        struct Sql(String);
-        impl tracing::field::Visit for Sql {
-            fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
-                if matches!(f.name(), "summary" | "db.statement") {
-                    self.0.push_str(&format!("{v:?} "));
-                }
-            }
-            fn record_str(&mut self, f: &tracing::field::Field, v: &str) {
-                if matches!(f.name(), "summary" | "db.statement") {
-                    self.0.push_str(v);
-                    self.0.push(' ');
-                }
-            }
-        }
-        let mut sql = Sql(String::new());
-        event.record(&mut sql);
-        self.0
-            .lock()
-            .unwrap()
-            .push((std::thread::current().id(), sql.0));
-    }
-}
-
-fn install_query_capture() {
-    use tracing_subscriber::layer::SubscriberExt;
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let seen = QUERY_LOG
-            .get_or_init(|| std::sync::Arc::new(std::sync::Mutex::new(Vec::new())))
-            .clone();
-        let subscriber =
-            tracing_subscriber::registry().with(tracing_subscriber::Layer::with_filter(
-                QueryCapture(seen),
-                tracing_subscriber::filter::Targets::new()
-                    .with_target("sqlx::query", tracing::Level::TRACE),
-            ));
-        let _ = tracing::subscriber::set_global_default(subscriber);
-    });
-}
-
 // ── Timeline, comments and their events (T2a-3) ─────────────────────────────
 
 async fn timeline(
@@ -2142,21 +2079,34 @@ async fn sixteen_concurrent_creates_with_an_assignee_finish_on_a_pool_of_five() 
 
 /// Runs `fut` and counts the statements its thread emitted.
 async fn count_statements<T>(fut: impl std::future::Future<Output = T>) -> (T, usize) {
-    install_query_capture();
-    let me = std::thread::current().id();
-    let log = QUERY_LOG.get().expect("installed");
-    let before = log
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(thread, _)| *thread == me)
-        .count();
-    let out = fut.await;
-    let after = log
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(thread, _)| *thread == me)
-        .count();
-    (out, after - before)
+    let (out, statements) = egret_test_db::statements::capture(fut).await;
+    (out, statements.len())
+}
+
+#[tokio::test]
+async fn what_was_deleted_is_neither_named_nor_counted() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+    let (_, parent) = create(&fx, &writer, json!({"title": "Parent"})).await;
+    let pn = parent["number"].as_i64().unwrap() as i32;
+    let (s, child) = create(&fx, &writer, json!({"title": "KidTitle", "parent": pn})).await;
+    assert_eq!(s, 201, "{child}");
+    let (s, c) = add_comment(&fx, &writer, pn, "note").await;
+    assert_eq!(s, 201, "{c}");
+    let (s, b) = fx
+        .send(
+            "DELETE",
+            &format!("/plan/comments/{}", c["id"].as_str().unwrap()),
+            Some(&writer),
+            true,
+        )
+        .await;
+    assert!(s.is_success(), "{b}");
+    let (s, b) = delete(&fx, &writer, child["number"].as_i64().unwrap() as i32).await;
+    assert!(s.is_success(), "{b}");
+    let (s, page) = timeline(&fx, &writer, pn, "").await;
+    assert_eq!(s, 200, "{page}");
+    assert!(!page.to_string().contains("KidTitle"), "{page}");
+    let (_, one) = get(&fx, &writer, pn).await;
+    assert_eq!(one["comments_count"], 0, "{one}");
 }

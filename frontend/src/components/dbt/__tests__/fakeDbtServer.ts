@@ -313,6 +313,8 @@ export class FakeDbtServer {
       if (!this.permissions.includes("dbt:cr:read")) return err(403, "forbidden", "You need the dbt:cr:read permission.");
       return this.crCommitsReply ?? { status: 200, body: { items: this.crCommits.get(n) ?? [], truncated: this.crCommitsTruncated } };
     }
+    // Opening the page marks its mentions and requests as read.
+    if (sub === "read" && method === "POST") return { status: 204, body: undefined };
     const m = /^comments(?:\/([^/]+))?$/.exec(sub);
     if (!m) return null;
     for (const perm of ["dbt:cr:read", "dbt:cr:create"]) if (!this.permissions.includes(perm)) return err(403, "forbidden", `You need the ${perm} permission.`);

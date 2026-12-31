@@ -115,6 +115,46 @@ fn same_repository(a: &str, b: &str, github: bool) -> bool {
     }
 }
 
+/// Whether writing `next` points the project at another repository; refused when it has a
+/// change request. The project row is locked first: `apply_pr` holds it `FOR SHARE` while it
+/// writes one.
+async fn check_move(
+    tx: &mut sqlx::PgConnection,
+    ws: Uuid,
+    id: Uuid,
+    next: &str,
+    connected: bool,
+) -> DbtResult<bool> {
+    let internal = |e: sqlx::Error| DbtApiError::from(Error::Internal(e.into()));
+    let held: Option<String> = sqlx::query_scalar(
+        "SELECT repo_url FROM dbt.projects WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(ws)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal)?;
+    // A project that is gone answers 404 from the update itself.
+    let Some(held) = held.filter(|held| held != next) else {
+        return Ok(false);
+    };
+    let used: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM dbt.change_requests WHERE project_id = $1)",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(internal)?;
+    // Only a GitHub connection writes change requests, so their names ignore case.
+    if same_repository(&held, next, used || connected) {
+        return Ok(false);
+    }
+    if used {
+        return Err(ApiError::Domain(DbtHttpError::ProjectRepositoryInUse));
+    }
+    Ok(true)
+}
+
 /// The repository host must not be internal address space (operator allow-list applies).
 pub(crate) async fn check_repo_host(st: &DbtState, url: &str) -> DbtResult<()> {
     match git::vet_remote(url, &st.egress_policy, &*st.resolver).await {
@@ -484,12 +524,7 @@ pub async fn update(
         Some(m) if target_changed => m.plan_grant_revocation(&cur).await?,
         _ => Vec::new(),
     };
-    let repo_to_other = if next.repo_url != cur.repo_url {
-        let github = st.changes.git_host(ws, id).await?.is_some();
-        !same_repository(&cur.repo_url, &next.repo_url, github)
-    } else {
-        false
-    };
+    let connected = next.repo_url != cur.repo_url && st.changes.git_host(ws, id).await?.is_some();
     let mut tx = st
         .projects
         .db()
@@ -497,10 +532,12 @@ pub async fn update(
         .begin()
         .await
         .map_err(|e| DbtApiError::from(Error::Internal(e.into())))?;
+    // Change requests are keyed by their number in the repository, so a project that has one
+    // keeps its repository.
+    let moves = check_move(&mut tx, ws, id, &next.repo_url, connected).await?;
     let updated = st.projects.update(&mut tx, ws, id, &next).await?;
-    if repo_to_other {
-        crate::planning::links::detach_project_repository(&mut tx, ws, id, ctx.principal.user_id.0)
-            .await?;
+    if moves {
+        crate::planning::links::drop_project_branches(&mut tx, ws, id).await?;
     }
     tx.commit()
         .await

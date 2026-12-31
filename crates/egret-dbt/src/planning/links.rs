@@ -637,7 +637,7 @@ pub async fn link(
     cr: i32,
     issue: i32,
     by: Uuid,
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
     let (cr_id, issue_id, issue_number) = lock_pair(&mut *tx, ws, project, cr, issue).await?;
     let sources: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT source FROM dbt.plan_links \
@@ -681,7 +681,7 @@ pub async fn link(
             .into());
         }
     }
-    sqlx::query(
+    let inserted = sqlx::query(
         "INSERT INTO dbt.plan_links \
            (issue_id, change_request_id, project_id, workspace_id, source, created_by) \
          VALUES ($1, $2, $3, $4, 'person', $5) ON CONFLICT DO NOTHING",
@@ -693,6 +693,7 @@ pub async fn link(
     .bind(by)
     .execute(&mut *tx)
     .await?;
+    let inserted = inserted.rows_affected() > 0;
     if pair_is_new {
         store::event(
             &mut *tx,
@@ -714,7 +715,7 @@ pub async fn link(
         )
         .await?;
     }
-    Ok(())
+    Ok(inserted)
 }
 
 /// Removes the person and branch links of a pair. A link made by the description cannot be
@@ -778,84 +779,13 @@ pub async fn unlink(
     Ok(())
 }
 
-/// Removes every link of this project's not-merged change requests and every branch row of the
-/// project, writing one unlink event on each side for every pair that disappears. Called in the
-/// project update's transaction when the repository URL moves to a different repository.
-pub async fn detach_project_repository(
+/// Removes every branch row of the project, in the project update's transaction when a project
+/// without change requests moves to another repository.
+pub async fn drop_project_branches(
     tx: &mut PgConnection,
     ws: Uuid,
     project: Uuid,
-    by: Uuid,
 ) -> Result<(), StoreError> {
-    let crs: Vec<(Uuid, i32)> = sqlx::query_as(
-        "SELECT id, number FROM dbt.change_requests \
-         WHERE project_id = $1 AND status <> 'merged' ORDER BY number FOR UPDATE",
-    )
-    .bind(project)
-    .fetch_all(&mut *tx)
-    .await?;
-    let cr_ids: Vec<Uuid> = crs.iter().map(|(id, _)| *id).collect();
-    if !cr_ids.is_empty() {
-        let issue_ids: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT DISTINCT issue_id FROM dbt.plan_links \
-             WHERE workspace_id = $1 AND project_id = $2 AND change_request_id = ANY($3)",
-        )
-        .bind(ws)
-        .bind(project)
-        .bind(&cr_ids)
-        .fetch_all(&mut *tx)
-        .await?;
-        if !issue_ids.is_empty() {
-            store::lock_issues(&mut *tx, ws, &issue_ids).await?;
-        }
-        let pairs: Vec<(Uuid, i32, Uuid, i32)> = sqlx::query_as(
-            "SELECT l.issue_id, i.number, l.change_request_id, c.number \
-               FROM dbt.plan_links l \
-               JOIN dbt.plan_issues i \
-                 ON i.id = l.issue_id AND i.workspace_id = l.workspace_id \
-               JOIN dbt.change_requests c \
-                 ON c.id = l.change_request_id AND c.project_id = l.project_id \
-              WHERE l.workspace_id = $1 AND l.project_id = $2 \
-                AND l.change_request_id = ANY($3) AND i.deleted_at IS NULL \
-              GROUP BY l.issue_id, i.number, l.change_request_id, c.number \
-              ORDER BY i.number, c.number",
-        )
-        .bind(ws)
-        .bind(project)
-        .bind(&cr_ids)
-        .fetch_all(&mut *tx)
-        .await?;
-        for (issue_id, issue_number, cr_id, cr_number) in pairs {
-            store::event(
-                &mut *tx,
-                ws,
-                issue_id,
-                Some(by),
-                "pull_request_unlinked",
-                json!({ "project_id": project, "change_request": cr_number }),
-            )
-            .await?;
-            cr_event(
-                &mut *tx,
-                ws,
-                project,
-                cr_id,
-                Some(by),
-                "issue_unlinked",
-                json!({ "issue": issue_number }),
-            )
-            .await?;
-        }
-        sqlx::query(
-            "DELETE FROM dbt.plan_links \
-             WHERE workspace_id = $1 AND project_id = $2 AND change_request_id = ANY($3)",
-        )
-        .bind(ws)
-        .bind(project)
-        .bind(&cr_ids)
-        .execute(&mut *tx)
-        .await?;
-    }
     sqlx::query("DELETE FROM dbt.plan_branches WHERE workspace_id = $1 AND project_id = $2")
         .bind(ws)
         .bind(project)

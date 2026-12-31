@@ -2,9 +2,11 @@ import { Component, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Link } from "react-router-dom";
+import type { DbtPlanningPerson } from "@/api/generated/model";
 import { classifyHref, safeUrlTransform } from "@/components/dbt/markdownSafe";
 import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
+import { FORMER_MEMBER } from "./mentions";
 import { issuePath } from "./planUi";
 
 const ISSUE_REF = /(?<![A-Za-z0-9])EG-([1-9]\d*)(?![0-9])/gi;
@@ -232,6 +234,106 @@ function remarkIssueLinks(ws: string) {
   };
 }
 
+const MENTION = /@\[([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\]/g;
+/** Where a mark is only text, as the server reads it (`mentions_in_text`): it tells nobody, so nothing is drawn. */
+const NO_MENTIONS = new Set(["code", "inlineCode", "html", "image", "definition", "blockquote", "footnoteDefinition"]);
+/** One inline tag, read as the server reads it (`html_tag` in `planning/text.rs`). */
+const INLINE_TAG = /^<(\/?)([A-Za-z][A-Za-z0-9-]*)((?:[\s/][\s\S]*)?)>$/;
+/** Their children are inline: an `html` node there is one tag. Elsewhere it is an HTML block, which changes nothing. */
+const INLINE_PARENTS = new Set(["paragraph", "heading", "tableCell", "emphasis", "strong", "delete", "link", "linkReference"]);
+/** The end of one of these closes whatever `<code>` or `<pre>` was left open inside it. */
+const RAW_ENDS = new Set(["paragraph", "heading", "list", "listItem", "table", "tableRow", "tableCell", "blockquote"]);
+
+/** How one inline tag changes the number of open `<code>` and `<pre>`; a self-closing tag does not. */
+function rawChange(html: string): -1 | 0 | 1 {
+  const tag = INLINE_TAG.exec(html.trim());
+  const name = tag?.[2]!.toLowerCase();
+  if (!tag || (name !== "code" && name !== "pre")) return 0;
+  if (tag[1]) return -1;
+  return tag[3]!.trimEnd().endsWith("/") ? 0 : 1;
+}
+
+/** A mark, a white space, or the start of an address. */
+const WORD_PARTS = new RegExp(`${MENTION.source}|(\\p{White_Space})|https?://|www\\.`, "giu");
+
+/**
+ * The people whose every mark in the source is stuck to a web address: there it is part of the address, so it names
+ * nobody. A mark is stuck when the unbroken word before it (back to white space) holds `http://`, `https://` or
+ * `www.`. One pass; the same rule as `never_named` in `planning/text.rs`.
+ */
+export function neverNamed(source: string): Set<string> {
+  const stuck = new Set<string>();
+  const free = new Set<string>();
+  let inAddress = false;
+  for (const [, id, end] of source.matchAll(WORD_PARTS)) {
+    if (id !== undefined) (inAddress ? stuck : free).add(id.toLowerCase());
+    else inAddress = end === undefined;
+  }
+  return new Set([...stuck].filter((id) => !free.has(id)));
+}
+
+/** The marks of `text` written as "@Name", for where no Markdown is drawn. */
+function namedPlain(text: string, people: readonly DbtPlanningPerson[]): string {
+  const names = new Map(people.map((p) => [p.id.toLowerCase(), p.display_name]));
+  return text.replace(MENTION, (mark, id: string) => {
+    const name = names.get(id.toLowerCase());
+    return name === undefined ? mark : `@${name}`;
+  });
+}
+
+/**
+ * `@[<user id>]` becomes "@Name", for the people the server named and only where a mention counts. A person who has left
+ * reads "@Former member" as plain text.
+ */
+function remarkMentions(people: readonly DbtPlanningPerson[]) {
+  const names = new Map(people.map((p) => [p.id.toLowerCase(), p.display_name]));
+  const split = (value: string): MdNode[] => {
+    const parts: MdNode[] = [];
+    let last = 0;
+    for (const match of value.matchAll(MENTION)) {
+      const id = match[1]!.toLowerCase();
+      const name = names.get(id);
+      if (name === undefined) continue;
+      if (match.index > last) parts.push({ type: "text", value: value.slice(last, match.index) });
+      const text = { type: "text", value: `@${name}` };
+      parts.push(
+        name === FORMER_MEMBER
+          ? text
+          : {
+              type: "mention",
+              data: { hName: "span", hProperties: { className: "font-medium text-primary", "data-mention": id }, hChildren: [text] },
+            },
+      );
+      last = match.index + match[0].length;
+    }
+    if (parts.length === 0) return [{ type: "text", value }];
+    if (last < value.length) parts.push({ type: "text", value: value.slice(last) });
+    return parts;
+  };
+  // Inside an inline `<code>` or `<pre>` the text is not a mention either. The count runs over
+  // the whole block, in and out of emphasis and links.
+  const walk = (node: MdNode, open: { raw: number }) => {
+    if (!Array.isArray(node.children)) return;
+    const next: MdNode[] = [];
+    for (const child of node.children) {
+      if (child.type === "html" && INLINE_PARENTS.has(node.type ?? "")) {
+        open.raw = Math.max(0, open.raw + rawChange(child.value ?? ""));
+      }
+      if (open.raw === 0 && child.type === "text" && typeof child.value === "string") {
+        next.push(...split(child.value));
+        continue;
+      }
+      if (child.type && !NO_MENTIONS.has(child.type)) walk(child, open);
+      if (child.type && RAW_ENDS.has(child.type)) open.raw = 0;
+      next.push(child);
+    }
+    node.children = next;
+  };
+  return () => {
+    return (tree: unknown) => walk(tree as MdNode, { raw: 0 });
+  };
+}
+
 function PlainText({ text, note }: { text: string; note: string }) {
   return (
     <div className="grid gap-2">
@@ -277,7 +379,7 @@ export class MarkdownErrorBoundary extends Component<
 const ROOT_CLASS =
   "min-w-0 break-words text-sm leading-relaxed [&>*+*]:mt-4 [&_blockquote>*+*]:mt-4 [&_li>*+*]:mt-4 [&_a]:text-primary [&_a]:underline [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_pre_code]:bg-transparent [&_pre_code]:p-0";
 
-function MarkdownBody({ text, ws }: { text: string; ws: string }) {
+function MarkdownBody({ text, ws, mentions }: { text: string; ws: string; mentions: readonly DbtPlanningPerson[] }) {
   const internalUrl = (url: string, key: string, node?: { properties?: Record<string, unknown> }): string | null =>
     key === "href" && node?.properties && "data-egret-issue" in node.properties ? url : safeUrlTransform(url);
 
@@ -348,7 +450,7 @@ function MarkdownBody({ text, ws }: { text: string; ws: string }) {
 
   return (
     <ReactMarkdown
-      remarkPlugins={[remarkGfm, remarkMarkdownLimits, remarkIssueLinks(ws)]}
+      remarkPlugins={[remarkGfm, remarkMarkdownLimits, remarkIssueLinks(ws), remarkMentions(mentions)]}
       urlTransform={internalUrl}
       components={components}
     >
@@ -369,19 +471,24 @@ export function PlanMarkdown({
   text,
   ws,
   className,
+  mentions,
 }: {
   text: string;
   ws: string;
+  /** The people the server says this text mentions. */
+  mentions?: readonly DbtPlanningPerson[] | null;
   className?: string;
 }) {
   const limit = planMarkdownLimit(text);
+  const stuck = neverNamed(text);
+  const named = (mentions ?? []).filter((p) => !stuck.has(p.id.toLowerCase()));
   return (
     <div className={cn(ROOT_CLASS, className)}>
       {limit !== null ? (
-        <PlainText text={text} note={limitNote(limit)} />
+        <PlainText text={namedPlain(text, named)} note={limitNote(limit)} />
       ) : (
-        <MarkdownErrorBoundary key={text} text={text}>
-          <MarkdownBody text={text} ws={ws} />
+        <MarkdownErrorBoundary key={text} text={namedPlain(text, named)}>
+          <MarkdownBody text={text} ws={ws} mentions={named} />
         </MarkdownErrorBoundary>
       )}
     </div>

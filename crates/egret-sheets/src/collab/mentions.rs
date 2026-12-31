@@ -25,6 +25,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use egret_core::authz::{AuthTarget, ObjectRef, Resource, Subject};
 use egret_core::http::ApiError;
 use egret_core::ids::WorkspaceId;
+pub(crate) use egret_core::mentions::marked;
 use egret_core::{Error, WorkspaceContext};
 use egret_workspace::context::for_user;
 use futures_util::StreamExt;
@@ -67,30 +68,6 @@ fn db(e: sqlx::Error) -> ApiError<SheetsHttpError> {
 
 fn invalid(field: &str, message: &str) -> ApiError<SheetsHttpError> {
     ValidationError::new(field, message).into()
-}
-
-// ---------------------------------------------------------------------------------------------
-// The marker
-// ---------------------------------------------------------------------------------------------
-
-/// The ids of the `@[<uuid>]` marks of `body`, each once, in order of appearance.
-pub(crate) fn marked(body: &str) -> Vec<Uuid> {
-    let mut out: Vec<Uuid> = Vec::new();
-    let mut rest = body;
-    while let Some(at) = rest.find("@[") {
-        rest = &rest[at + 2..];
-        // A mark is exactly `@[` + 36 characters + `]`; anything else is plain text, and the
-        // scan goes on right after the `@[` so a broken mark never hides the next one.
-        let Some(id) = rest.get(..36).filter(|_| rest[36..].starts_with(']')) else {
-            continue;
-        };
-        if let Ok(id) = Uuid::parse_str(id) {
-            if !out.contains(&id) {
-                out.push(id);
-            }
-        }
-    }
-    out
 }
 
 // ---------------------------------------------------------------------------------------------

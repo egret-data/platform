@@ -100,6 +100,14 @@ pub fn change_router() -> Router<DbtState> {
             post(crate::cr_conversation::create_cr_comment),
         )
         .route(
+            &format!("{P}/change-requests/{{n}}/comments/people"),
+            get(crate::cr_conversation::list_cr_mention_people),
+        )
+        .route(
+            &format!("{P}/change-requests/{{n}}/read"),
+            post(crate::cr_conversation::read_cr),
+        )
+        .route(
             &format!("{P}/change-requests/{{n}}/comments/{{comment}}"),
             patch(crate::cr_conversation::update_cr_comment)
                 .delete(crate::cr_conversation::delete_cr_comment),
@@ -856,6 +864,8 @@ async fn preview_change_request(
         crate::cr_conversation::create_cr_comment,
         crate::cr_conversation::update_cr_comment,
         crate::cr_conversation::delete_cr_comment,
+        crate::cr_conversation::list_cr_mention_people,
+        crate::cr_conversation::read_cr,
         get_git_host,
         put_git_host,
         delete_git_host,

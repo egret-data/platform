@@ -418,7 +418,7 @@ mod tests {
     /// and the next poll, is the SERVER's, not the client's idleness. Each
     /// gap here is longer than the timeout, and each chunk comes 50 ms after
     /// it is asked for: nothing times out.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn time_the_reader_spends_elsewhere_is_not_client_idleness() {
         let idle = Duration::from_millis(200);
         let flag = Arc::new(AtomicBool::new(false));

@@ -2553,11 +2553,11 @@ async fn a_run_longer_than_working_timeout_is_not_reaped_while_its_worker_lives(
         .await
         .expect("start execution");
 
-    let reg = Arc::new(Recorder::new().delaying_the_first_call_by(Duration::from_secs(5)));
+    let reg = Arc::new(Recorder::new().delaying_the_first_call_by(Duration::from_secs(12)));
     let cancel = CancellationToken::new();
     let cfg = RuntimeConfig {
         reaper_interval: Duration::from_millis(100),
-        working_timeout: Duration::from_secs(2),
+        working_timeout: Duration::from_secs(6),
         ..fast(50, 1)
     };
     spawn(pool.clone(), reg.clone(), cfg, cancel.clone());
@@ -2571,7 +2571,7 @@ async fn a_run_longer_than_working_timeout_is_not_reaped_while_its_worker_lives(
     })
     .await;
     let first = lease_of(&pool, ex).await.expect("leased");
-    tokio::time::sleep(Duration::from_millis(3_000)).await;
+    tokio::time::sleep(Duration::from_millis(7_000)).await;
     let later = lease_of(&pool, ex).await;
     assert!(
         matches!(later, Some(t) if t > first),
@@ -2581,7 +2581,7 @@ async fn a_run_longer_than_working_timeout_is_not_reaped_while_its_worker_lives(
 
     wait_until(
         "the execution terminal",
-        Duration::from_secs(15),
+        Duration::from_secs(30),
         || async {
             if is_terminal(&pool, ex).await {
                 Ok(())

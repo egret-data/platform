@@ -16,6 +16,8 @@ use crate::change_store::{encode_cursor, CrFilter, CrRow, EventRow};
 use crate::error::{DbtHttpError, DbtResult};
 use crate::githost::{GitHost, GitHostError, NewPr, PrInfo, PrPatch, PrState};
 use crate::planning::links::Heard;
+use crate::planning::people;
+use crate::planning::text::mentions_in_text;
 use crate::projects::credential;
 use crate::routes::DbtState;
 use crate::{DBT_CI_PREVIEW, DBT_CI_RUN, DBT_MANAGE};
@@ -248,7 +250,30 @@ pub(crate) fn event_dto(
         at: e.at,
         comment,
         review,
+        mentions: Vec::new(),
     }
+}
+
+/// Fills `mentions` of the comments among `events`.
+pub(crate) async fn name_mentions(
+    st: &DbtState,
+    ws: Uuid,
+    events: &mut [DbtCrEvent],
+) -> DbtResult<()> {
+    let named: Vec<Vec<Uuid>> = events
+        .iter()
+        .map(|e| {
+            let body = e.comment.as_ref().and_then(|c| c.body_md.as_deref());
+            body.map(mentions_in_text).unwrap_or_default()
+        })
+        .collect();
+    let names = people::member_names(&st.planning.db.pool, ws, &named.concat())
+        .await
+        .map_err(|e| egret_core::Error::Internal(e.into()))?;
+    for (event, named) in events.iter_mut().zip(named) {
+        event.mentions = people::mentioned(&named, &names);
+    }
+    Ok(())
 }
 
 /// Whether the caller may read plans (`dbt:plan:read`); decides what the pull request timeline
@@ -359,14 +384,16 @@ async fn timeline_page(
     };
     name_reviewers(st, ws, &mut rows).await?;
     let who = Commenter::of(st, ctx).await;
+    let mut items: Vec<DbtCrEvent> = rows
+        .into_iter()
+        .map(|e| {
+            let review = shown(&e).and_then(|id| reviews.remove(&id));
+            event_dto(e, &who, review)
+        })
+        .collect();
+    name_mentions(st, ws, &mut items).await?;
     Ok(DbtCrEventPage {
-        items: rows
-            .into_iter()
-            .map(|e| {
-                let review = shown(&e).and_then(|id| reviews.remove(&id));
-                event_dto(e, &who, review)
-            })
-            .collect(),
+        items,
         next_cursor: next,
     })
 }
@@ -536,10 +563,21 @@ pub async fn create(
         })?;
     let user = ctx.principal.user_id.0;
     let applied = st
-        .apply_pr_settled(ws, project, &pr, Some(user), Some(user), Heard::Other, None)
+        .apply_pr_settled(
+            ws,
+            project,
+            &repo,
+            &pr,
+            Some(user),
+            Some(user),
+            Heard::Other,
+            None,
+        )
         .await
         .map_err(|e| match e {
-            Error::Conflict(_) => ApiError::Domain(DbtHttpError::ChangeRequestExists),
+            Error::Conflict(m) if m == crate::change_store::BRANCH_TAKEN => {
+                ApiError::Domain(DbtHttpError::ChangeRequestExists)
+            }
             e => e.into(),
         })?;
     audit(
@@ -615,7 +653,7 @@ pub async fn update(
                     .as_ref()
                     .is_some_and(|d| lines(d) != description)
             {
-                st.apply_pr_settled(ws, project, &now, None, None, Heard::Other, None)
+                st.apply_pr_settled(ws, project, &repo, &now, None, None, Heard::Other, None)
                     .await?;
                 return Err(ApiError::Domain(DbtHttpError::ChangeRequestTextStale {
                     title: now.title,
@@ -646,8 +684,17 @@ pub async fn update(
             host.set_draft(&node, d).await.map_err(host_error)?;
             pr = host.get_pr(&repo, n).await.map_err(host_error)?;
         }
-        st.apply_pr_settled(ws, project, &pr, None, Some(v.user), Heard::Other, None)
-            .await?;
+        st.apply_pr_settled(
+            ws,
+            project,
+            &repo,
+            &pr,
+            None,
+            Some(v.user),
+            Heard::Other,
+            None,
+        )
+        .await?;
     }
     if let Some(target) = link {
         let new_id = target.as_ref().map(|d| d.id);
@@ -734,8 +781,17 @@ pub async fn set_open(
             )
             .await
             .map_err(host_error)?;
-        st.apply_pr_settled(ws, project, &pr, None, Some(v.user), Heard::Other, None)
-            .await?;
+        st.apply_pr_settled(
+            ws,
+            project,
+            &repo,
+            &pr,
+            None,
+            Some(v.user),
+            Heard::Other,
+            None,
+        )
+        .await?;
         if !open {
             st.changes.set_closed_by(cur.id, v.user).await?;
         }
@@ -766,7 +822,7 @@ pub async fn sync(
     let (host, repo, _) = open_host(st, ws, project).await?;
     match host.get_pr(&repo, n).await {
         Ok(pr) => {
-            st.apply_pr_settled(ws, project, &pr, None, None, Heard::Other, None)
+            st.apply_pr_settled(ws, project, &repo, &pr, None, None, Heard::Other, None)
                 .await?;
         }
         Err(e) => {
@@ -801,7 +857,7 @@ pub async fn reconcile_project(st: &DbtState, ws: Uuid, project: Uuid) -> Result
         let mut first_error: Option<String> = None;
         for pr in open.iter().filter(|p| !p.from_fork()) {
             match st
-                .apply_pr_settled(ws, project, pr, None, None, Heard::Other, None)
+                .apply_pr_settled(ws, project, &repo, pr, None, None, Heard::Other, None)
                 .await
             {
                 Ok(a) => {
@@ -853,7 +909,7 @@ pub async fn reconcile_project(st: &DbtState, ws: Uuid, project: Uuid) -> Result
                 }
             };
             if let Err(e) = st
-                .apply_pr_settled(ws, project, &pr, None, None, Heard::Other, None)
+                .apply_pr_settled(ws, project, &repo, &pr, None, None, Heard::Other, None)
                 .await
             {
                 tracing::warn!(

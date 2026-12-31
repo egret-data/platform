@@ -1,5 +1,6 @@
 //! GitHub (and GitHub Enterprise) through the egress guard.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use egret_egress::{EgressError, EgressOptions, RequestSpec, Resolver, SsrfPolicy};
@@ -256,6 +257,54 @@ fn parse_file(f: &Value) -> Option<ChangedFile> {
     })
 }
 
+/// Most trees read to compare two commits.
+const MAX_TREE_READS: usize = 400;
+
+/// One entry of a directory's tree.
+#[derive(PartialEq, Eq)]
+struct TreeEntry {
+    dir: bool,
+    mode: String,
+    sha: String,
+}
+
+impl GitHubHost {
+    /// The entries of one directory; `sha` is a tree's, or a commit's for its root. `None`
+    /// when the host cuts the answer.
+    async fn tree(
+        &self,
+        repo: &str,
+        sha: &str,
+    ) -> GitHostResult<Option<BTreeMap<String, TreeEntry>>> {
+        let (_, _, v) = self
+            .call(
+                Method::GET,
+                &format!("/repos/{repo}/git/trees/{}", encode(sha)),
+                None,
+            )
+            .await?;
+        if v.get("truncated").and_then(Value::as_bool) == Some(true) {
+            return Ok(None);
+        }
+        let Some(items) = v.get("tree").and_then(Value::as_array) else {
+            return Err(GitHostError::Host("tree without entries".into()));
+        };
+        Ok(Some(
+            items
+                .iter()
+                .filter_map(|e| {
+                    let entry = TreeEntry {
+                        dir: s(e, "type").as_deref() == Some("tree"),
+                        mode: s(e, "mode").unwrap_or_default(),
+                        sha: s(e, "sha")?,
+                    };
+                    Some((s(e, "path")?, entry))
+                })
+                .collect(),
+        ))
+    }
+}
+
 /// The commit an entry of a pull request's file list was read at.
 fn named_head(f: &Value, status: &str) -> Option<String> {
     if status == "removed" {
@@ -480,6 +529,90 @@ impl GitHost for GitHubHost {
         Ok(ChangedFiles {
             files: items.iter().filter_map(parse_file).collect(),
             truncated: items.len() >= MAX_COMPARE_FILES,
+            named_heads: Vec::new(),
+        })
+    }
+
+    async fn tree_changes(
+        &self,
+        repo: &str,
+        base: &str,
+        head: &str,
+    ) -> GitHostResult<ChangedFiles> {
+        let (_, _, v) = self
+            .call(
+                Method::GET,
+                &format!(
+                    "/repos/{repo}/compare/{}...{}?per_page=1",
+                    encode(base),
+                    encode(head)
+                ),
+                None,
+            )
+            .await?;
+        let fork = v
+            .pointer("/merge_base_commit/sha")
+            .and_then(Value::as_str)
+            .ok_or_else(|| GitHostError::Host("comparison without a merge base".into()))?;
+
+        let mut files = Vec::new();
+        let mut reads = 0;
+        // (path of the directory, its tree before, its tree after)
+        let mut dirs = vec![(
+            String::new(),
+            Some(fork.to_string()),
+            Some(head.to_string()),
+        )];
+        while let Some((prefix, old, new)) = dirs.pop() {
+            let mut sides = [BTreeMap::new(), BTreeMap::new()];
+            for (side, sha) in sides.iter_mut().zip([old, new]) {
+                let Some(sha) = sha else { continue };
+                reads += 1;
+                let tree = match reads <= MAX_TREE_READS {
+                    true => self.tree(repo, &sha).await?,
+                    false => None,
+                };
+                let Some(tree) = tree else {
+                    return Ok(ChangedFiles {
+                        files,
+                        truncated: true,
+                        named_heads: Vec::new(),
+                    });
+                };
+                *side = tree;
+            }
+            let [old, new] = sides;
+            let names: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+            for name in names {
+                let (a, b) = (old.get(name), new.get(name));
+                if a == b {
+                    continue;
+                }
+                let path = format!("{prefix}{name}");
+                let dir = |e: Option<&TreeEntry>| e.filter(|e| e.dir).map(|e| e.sha.clone());
+                if dir(a).is_some() || dir(b).is_some() {
+                    dirs.push((format!("{path}/"), dir(a), dir(b)));
+                }
+                let status = match (a.filter(|e| !e.dir), b.filter(|e| !e.dir)) {
+                    (Some(_), Some(_)) => "modified",
+                    (Some(_), None) => "removed",
+                    (None, Some(_)) => "added",
+                    (None, None) => continue,
+                };
+                files.push(ChangedFile {
+                    path,
+                    status: status.into(),
+                    previous_path: None,
+                    additions: 0,
+                    deletions: 0,
+                    patch: None,
+                    blob_url: None,
+                });
+            }
+        }
+        Ok(ChangedFiles {
+            files,
+            truncated: false,
             named_heads: Vec::new(),
         })
     }

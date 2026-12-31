@@ -72,6 +72,13 @@ fn is_bidi_control(c: char) -> bool {
     )
 }
 
+/// A title written elsewhere, without the characters [`clean_title`] refuses.
+pub(crate) fn without_controls(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control() && !is_bidi_control(*c))
+        .collect()
+}
+
 /// Trims one single-line text and checks it: 1 to `max` characters, no control or hidden
 /// format characters. `field` names it in `plan_text_too_long` details.
 pub fn clean_text(s: &str, field: &'static str, max: u32) -> Result<String, PlanError> {

@@ -141,6 +141,8 @@ async function open() {
   return view;
 }
 
+const dump = () => Object.fromEntries(Array.from({ length: sessionStorage.length }, (_, i) => [sessionStorage.key(i)!, sessionStorage.getItem(sessionStorage.key(i)!)!]));
+
 async function typeCell(text: string) {
   const canvas = await waitFor(() => {
     const el = grid();
@@ -405,4 +407,58 @@ describe("co-editing switched on or off while a sheet is open", () => {
     await waitFor(() => expect(loadUnsent("u1", WORKBOOK)).toBeNull());
     expect(screen.queryByRole("button", { name: "Copy all" })).toBeNull();
   });
+
+  it.each(["the write is refused", "the write lands and another waits behind it"])("keeps nothing after access is revoked with one editor when %s later", async how => {
+    mode = "lease";
+    await open();
+    const answers: ((response: Response) => void)[] = [];
+    cellHandler = () => new Promise<Response>(resolve => { answers.push(resolve); });
+    await typeCell("salary 9000");
+    await waitFor(() => expect(answers).toHaveLength(1));
+    if (how !== "the write is refused") await typeCell("bonus 500");
+    expect(sessionStorage.length).toBeGreaterThan(0);
+    act(() => push("revoked", {}));
+    await screen.findByText("You no longer have access to this workbook.");
+    await waitFor(() => expect(sessionStorage.length).toBe(0));
+    const landed = { rev: server.rev + 1, version: server.workbook.version, changed: [], styles: [], inverse: [], rows: 20, cols: 10, reload: false };
+    act(() => answers[0]!(how === "the write is refused" ? json(404, { error: "Not found", code: "not_found" }) : json(200, landed)));
+    await wait(1000);
+    expect(dump()).toEqual({});
+  });
+
+  it("keeps nothing after access is revoked while co-editing is still being turned off", async () => {
+    mode = "coedit";
+    await open();
+    let fail = () => {};
+    let entered = false;
+    cellHandler = () =>
+      new Promise<Response>((_resolve, reject) => {
+        entered = true;
+        fail = () => reject(new TypeError("Failed to fetch"));
+      });
+    await typeCell("salary 9000");
+    await waitFor(() => expect(entered).toBe(true));
+    mode = "lease";
+    act(() => push("resync", { reason: "mode" }));
+    await wait(50);
+    act(() => push("revoked", {}));
+    await screen.findByText("You no longer have access to this workbook.");
+    await waitFor(() => expect(sessionStorage.length).toBe(0));
+    fail();
+    await wait(1000);
+    expect(dump()).toEqual({});
+  });
+
+  it("keeps edits again once a workbook that was closed to this person opens again", async () => {
+    mode = "lease";
+    const view = await open();
+    act(() => push("revoked", {}));
+    await screen.findByText("You no longer have access to this workbook.");
+    view.unmount();
+    await open();
+    cellHandler = () => new Promise<Response>(() => {});
+    await typeCell("typed after");
+    await waitFor(() => expect(Object.values(dump()).join()).toContain("typed after"));
+  });
 });
+

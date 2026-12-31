@@ -23,6 +23,7 @@ pub enum DbtHttpError {
     BranchWithoutCommits,
     /// 409: an open change request already exists for the head.
     ChangeRequestExists,
+    ProjectRepositoryInUse,
     /// 404: no such change request.
     ChangeRequestNotFound,
     /// 409: the change request is merged.
@@ -388,6 +389,7 @@ impl DbtHttpError {
             Self::GitHostNotConnected
             | Self::DbtVersionUnavailable(_)
             | Self::ChangeRequestExists
+            | Self::ProjectRepositoryInUse
             | Self::ChangeRequestMerged
             | Self::CiNotConfigured
             | Self::CiInProgress
@@ -515,6 +517,7 @@ impl DbtHttpError {
             Self::BaseEqualsHead => codes::BASE_EQUALS_HEAD,
             Self::BranchWithoutCommits => codes::BRANCH_WITHOUT_COMMITS,
             Self::ChangeRequestExists => codes::CHANGE_REQUEST_EXISTS,
+            Self::ProjectRepositoryInUse => codes::PROJECT_REPOSITORY_IN_USE,
             Self::ChangeRequestNotFound => codes::CHANGE_REQUEST_NOT_FOUND,
             Self::ChangeRequestMerged => codes::CHANGE_REQUEST_MERGED,
             Self::CiNotConfigured => codes::CI_NOT_CONFIGURED,
@@ -694,6 +697,9 @@ impl DbtHttpError {
                 "Push a commit to this branch first, then create the pull request."
             }
             Self::ChangeRequestExists => "an open pull request already exists for this branch",
+            Self::ProjectRepositoryInUse => {
+                "This project already has pull requests. Create a new dbt project for another repository."
+            }
             Self::ChangeRequestNotFound => "pull request not found",
             Self::ChangeRequestMerged => "the pull request is already merged",
             Self::CiNotConfigured => "the project has no CI environment",
@@ -1047,6 +1053,11 @@ mod tests {
                 "change_request_exists",
             ),
             (
+                DbtHttpError::ProjectRepositoryInUse,
+                409,
+                "project_repository_in_use",
+            ),
+            (
                 DbtHttpError::ChangeRequestNotFound,
                 404,
                 "change_request_not_found",
@@ -1251,6 +1262,7 @@ mod tests {
             DbtHttpError::SelfOverride,
             DbtHttpError::FileNotInDiff,
             DbtHttpError::ChangeRequestExists,
+            DbtHttpError::ProjectRepositoryInUse,
             DbtHttpError::ChangeRequestNotFound,
             DbtHttpError::ChangeRequestMerged,
         ] {

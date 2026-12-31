@@ -66,6 +66,58 @@ pub async fn can_read_plans(st: &DbtState, ws: Uuid, user: Uuid) -> Result<bool,
     allowed(egret_core::authz::require(&*st.pdp, &ctx, DBT_PLAN_READ).await)
 }
 
+/// The name shown for somebody a text names who is not a member of the workspace (any more),
+/// and for an id nobody has.
+pub const FORMER_MEMBER: &str = "Former member";
+
+/// The names of those of `ids` who are active members of `ws` now.
+pub async fn member_names(
+    pool: &sqlx::PgPool,
+    ws: Uuid,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, String>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(concat!(
+        "SELECT u.id, u.name FROM users u \
+          WHERE u.id = ANY($2) AND u.status = 'active' AND u.provider <> 'service' \
+            AND NOT EXISTS (SELECT 1 FROM service_accounts sa WHERE sa.user_id = u.id) \
+            AND EXISTS ( \
+              SELECT 1 FROM access_grants ag LEFT JOIN roles r ON r.id = ag.role_id \
+               WHERE ((ag.scope_type = 'workspace' AND ag.scope_id = $1) \
+                      OR (ag.scope_type = 'platform' AND r.name = 'platform_admin')) \
+                 AND ",
+        egret_auth::live_allow_grant!("ag"),
+        " AND ((ag.principal_type = 'user' AND ag.principal_id = u.id) \
+                      OR (ag.principal_type = 'group' AND ag.principal_id IN ( \
+                            SELECT ug.group_id FROM user_groups ug WHERE ug.user_id = u.id))))"
+    ))
+    .bind(ws)
+    .bind(ids)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, name)| (id, display_name(&name)))
+        .collect())
+}
+
+/// The `mentions` of an answer: every person the text names, in order, each with the name the
+/// workspace may see.
+pub fn mentioned(ids: &[Uuid], names: &HashMap<Uuid, String>) -> Vec<DbtPlanningPerson> {
+    ids.iter()
+        .map(|id| DbtPlanningPerson {
+            id: *id,
+            display_name: names
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| FORMER_MEMBER.to_string()),
+            hint: None,
+        })
+        .collect()
+}
+
 /// Escapes the LIKE metacharacters so `%` and `_` in a search are literal characters.
 fn like_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());

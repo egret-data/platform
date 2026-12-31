@@ -359,3 +359,18 @@ async fn the_list_filters_by_status_mine_and_branch_and_keeps_its_cursor() {
     seen.sort();
     assert_eq!(seen, vec![1, 3]);
 }
+
+#[tokio::test]
+async fn a_title_from_the_host_keeps_no_direction_or_control_characters() {
+    let c = setup().await;
+    let au = c.fx.member("ws_editor").await;
+    let (s, b) = c.open(&au, "feat-a").await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    common::forge_change(&c.repo, 1, |pr| pr.title = "a\u{202E}b\u{7}c".into());
+    let (s, b) =
+        c.fx.send_json("POST", &c.url(1, "/sync"), Some(&au), true, "{}")
+            .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (_, d) = c.fx.send("GET", &c.url(1, ""), Some(&au), false).await;
+    assert_eq!(d["title"], "abc", "{d}");
+}

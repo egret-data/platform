@@ -264,6 +264,11 @@ pub trait GitHost: Send + Sync {
         base: &str,
         head: &str,
     ) -> GitHostResult<ChangedFiles>;
+    /// Every file that differs between `head` and the commit it left `base` at, read from the
+    /// trees, so none is cut off; `truncated` when there are too many directories to read. Only
+    /// `path` and `status` are filled.
+    async fn tree_changes(&self, repo: &str, base: &str, head: &str)
+        -> GitHostResult<ChangedFiles>;
     /// A file at `sha`; `None` when it does not exist there or is larger than `max_bytes`.
     async fn get_file(
         &self,

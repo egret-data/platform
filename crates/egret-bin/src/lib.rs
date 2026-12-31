@@ -3,6 +3,7 @@
 pub mod backfill_catalog_sa;
 pub mod bootstrap;
 pub mod dbt_notify;
+pub mod dbt_plan_mail;
 pub mod engine_minter;
 pub mod identity;
 pub mod pipeline_object_probe;

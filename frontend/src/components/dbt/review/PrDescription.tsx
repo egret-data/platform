@@ -18,6 +18,7 @@ export function PrDescription({ ws, projectId, cr }: { ws: string; projectId: st
     <CommentCard
       as="div"
       ws={ws}
+      find={null}
       verb="opened"
       editLabel="Edit description"
       saveFallback="Could not save the description. Try again."

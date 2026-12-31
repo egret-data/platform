@@ -1,7 +1,7 @@
 import { ApiError } from "@/api/client";
 import type { CommentAnchor, CommentPage, MentionCandidatesRequest, RowKey } from "@/api/generated/model";
 import { sheetsGetRowKey, sheetsListRowComments, sheetsListRowMentionCandidates, sheetsPutRowKey } from "@/api/generated/sheets/sheets";
-import type { FindPeople } from "./MentionPicker";
+import type { FindPeople } from "@/components/mentions/MentionPicker";
 import { asCandidates, createCommentsClient, type CommentsClient } from "./useComments";
 
 export interface RowTable {

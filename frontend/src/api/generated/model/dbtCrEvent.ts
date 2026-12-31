@@ -7,6 +7,7 @@
  */
 import type { DbtCrComment } from './dbtCrComment';
 import type { DbtCrTimelineReview } from './dbtCrTimelineReview';
+import type { DbtPlanningPerson } from './dbtPlanningPerson';
 import type { DbtUserRef } from './dbtUserRef';
 
 /**
@@ -26,4 +27,6 @@ export interface DbtCrEvent {
   at: string;
   comment?: null | DbtCrComment;
   review?: null | DbtCrTimelineReview;
+  /** People named in the comment; empty for every other kind. */
+  mentions?: DbtPlanningPerson[];
 }

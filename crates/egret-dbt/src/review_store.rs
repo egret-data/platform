@@ -5,6 +5,7 @@
 use chrono::{DateTime, Utc};
 use egret_core::{Error, Result};
 use sqlx::{FromRow, Postgres, Transaction};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::change_store::{internal, ChangeRepo};
@@ -59,6 +60,20 @@ impl From<Error> for ReviewWrite {
 
 fn db(e: sqlx::Error) -> ReviewWrite {
     ReviewWrite::Db(internal(e))
+}
+
+/// SQL: the user `u` belongs to the workspace `$1`, directly or through a group.
+macro_rules! member_of_workspace {
+    () => {
+        "(EXISTS (SELECT 1 FROM access_grants g WHERE g.scope_type = 'workspace' \
+                  AND g.scope_id = $1 AND g.principal_type = 'user' AND g.principal_id = u.id \
+                  AND (g.expires_at IS NULL OR g.expires_at > now())) \
+          OR EXISTS (SELECT 1 FROM access_grants g \
+                     JOIN user_groups ug ON ug.group_id = g.principal_id \
+                     WHERE g.scope_type = 'workspace' AND g.scope_id = $1 \
+                       AND g.principal_type = 'group' AND ug.user_id = u.id \
+                       AND (g.expires_at IS NULL OR g.expires_at > now())))"
+    };
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -470,21 +485,25 @@ impl ChangeRepo {
     }
 
     /// Display name and the confirmed host login of users. A pull request page shows the name, so
-    /// it is never an email address: the name without `@`, else the login.
+    /// it is never an email address: the name without `@`, else the login. Only people of the
+    /// workspace are named; anyone else is `Unknown user`.
     pub async fn user_labels(
         &self,
         ws: Uuid,
         ids: &[Uuid],
     ) -> Result<Vec<(Uuid, String, Option<String>)>> {
-        sqlx::query_as(
-            "SELECT u.id, COALESCE(CASE WHEN btrim(u.name) = '' OR u.name LIKE '%@%' THEN NULL \
-                    ELSE btrim(u.name) END, i.login, 'Unknown user'), i.login \
+        sqlx::query_as(concat!(
+            "SELECT u.id, CASE WHEN ",
+            member_of_workspace!(),
+            " THEN COALESCE(CASE WHEN btrim(u.name) = '' OR u.name LIKE '%@%' THEN NULL \
+                    ELSE btrim(u.name) END, i.login, 'Unknown user') \
+                    ELSE 'Unknown user' END, i.login \
                FROM users u \
                LEFT JOIN LATERAL (SELECT h.login FROM dbt.host_identities h \
                       WHERE h.workspace_id = $1 AND h.user_id = u.id AND h.host_kind = 'github' \
                       ORDER BY h.confirmed_at LIMIT 1) i ON true \
-              WHERE u.id = ANY($2)",
-        )
+              WHERE u.id = ANY($2)"
+        ))
         .bind(ws)
         .bind(ids)
         .fetch_all(&self.db.pool)
@@ -494,18 +513,11 @@ impl ChangeRepo {
 
     /// Whether the user belongs to the workspace, directly or through a group.
     pub async fn is_workspace_user(&self, ws: Uuid, user: Uuid) -> Result<bool> {
-        sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM users u WHERE u.id = $2 AND ( \
-               EXISTS (SELECT 1 FROM access_grants g WHERE g.scope_type = 'workspace' \
-                       AND g.scope_id = $1 AND g.principal_type = 'user' \
-                       AND g.principal_id = u.id \
-                       AND (g.expires_at IS NULL OR g.expires_at > now())) \
-               OR EXISTS (SELECT 1 FROM access_grants g \
-                          JOIN user_groups ug ON ug.group_id = g.principal_id \
-                          WHERE g.scope_type = 'workspace' AND g.scope_id = $1 \
-                            AND g.principal_type = 'group' AND ug.user_id = u.id \
-                            AND (g.expires_at IS NULL OR g.expires_at > now()))))",
-        )
+        sqlx::query_scalar(concat!(
+            "SELECT EXISTS (SELECT 1 FROM users u WHERE u.id = $2 AND ",
+            member_of_workspace!(),
+            ")"
+        ))
         .bind(ws)
         .bind(user)
         .fetch_one(&self.db.pool)
@@ -514,19 +526,33 @@ impl ChangeRepo {
     }
 
     pub async fn list_identities(&self, ws: Uuid) -> Result<Vec<IdentityRow>> {
-        sqlx::query_as(
-            "SELECT hi.login, hi.user_id, COALESCE(NULLIF(u.name, ''), u.email::text) AS user_name, \
-               hi.confirmed_by, COALESCE(NULLIF(c.name, ''), c.email::text) AS confirmed_by_name, \
-               hi.confirmed_at \
-             FROM dbt.host_identities hi JOIN users u ON u.id = hi.user_id \
-             LEFT JOIN users c ON c.id = hi.confirmed_by \
+        let mut rows: Vec<IdentityRow> = sqlx::query_as(
+            "SELECT hi.login, hi.user_id, NULL::text AS user_name, \
+               hi.confirmed_by, NULL::text AS confirmed_by_name, hi.confirmed_at \
+             FROM dbt.host_identities hi \
              WHERE hi.workspace_id = $1 AND hi.host_kind = 'github' \
              ORDER BY lower(hi.login)",
         )
         .bind(ws)
         .fetch_all(&self.db.pool)
         .await
-        .map_err(internal)
+        .map_err(internal)?;
+        let ids: Vec<Uuid> = rows
+            .iter()
+            .flat_map(|r| [Some(r.user_id), r.confirmed_by])
+            .flatten()
+            .collect();
+        let labels: HashMap<Uuid, String> = self
+            .user_labels(ws, &ids)
+            .await?
+            .into_iter()
+            .map(|(id, name, _)| (id, name))
+            .collect();
+        for row in &mut rows {
+            row.user_name = labels.get(&row.user_id).cloned();
+            row.confirmed_by_name = row.confirmed_by.and_then(|id| labels.get(&id).cloned());
+        }
+        Ok(rows)
     }
 
     pub async fn put_identity(

@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::error::{DbtApiError, DbtHttpError, DbtResult};
 use crate::planning::errors::{PlanError, StoreError};
 use crate::planning::read::{self, Reader};
-use crate::planning::{need_read, need_write, people, store};
+use crate::planning::{mentioning, need_read, need_write, notices, people, rules, store};
 use crate::routes::DbtState;
 use crate::DBT_MANAGE;
 
@@ -37,6 +37,7 @@ pub(crate) fn router() -> Router<DbtState> {
             axum::routing::patch(update_comment).delete(delete_comment),
         )
         .route("/ws/{workspace}/dbt/plan/people", get(list_people))
+        .route("/ws/{workspace}/dbt/plan/issues/{n}/read", post(read_issue))
 }
 
 fn internal(e: sqlx::Error) -> DbtApiError {
@@ -147,7 +148,7 @@ pub(crate) async fn issue_timeline(
         (status = 403, description = "Missing dbt:read or dbt:plan:write, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "No such issue in this workspace", body = ErrorBody),
         (status = 409, description = "`plan_limit_reached` (2,000 comments on the issue)", body = ErrorBody),
-        (status = 422, description = "`plan_text_too_long` (`details.field`, `details.max`) or `plan_person_not_allowed`", body = ErrorBody),
+        (status = 422, description = "`plan_text_too_long` or `plan_too_many` (`details.field`, `details.max`), or `plan_person_not_allowed`", body = ErrorBody),
         (status = 429, description = "More than 30 comments a minute by this person", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -164,8 +165,11 @@ pub(crate) async fn create_comment(
     let ws = ctx.workspace_id.0;
     let by = ctx.principal.user_id.0;
     charge_comment(&st, ws, by)?;
+    rules::check_comment(&req.body_md)?;
+    let mut checked = Vec::new();
+    mentioning::check_readers(&st, ws, by, "", &req.body_md, &mut checked).await?;
     let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
-    let written = store::create_comment(&mut tx, ws, by, n, req.body_md).await?;
+    let written = store::create_comment(&mut tx, ws, by, n, req.body_md, &checked).await?;
     tx.commit().await.map_err(internal)?;
     audit_comment(
         &st,
@@ -196,7 +200,7 @@ pub(crate) async fn create_comment(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:plan:write, or 403 `plan_not_author`", body = ErrorBody),
         (status = 404, description = "No such comment in this workspace", body = ErrorBody),
-        (status = 422, description = "`plan_text_too_long` (`details.field`, `details.max`)", body = ErrorBody),
+        (status = 422, description = "`plan_text_too_long` or `plan_too_many` (`details.field`, `details.max`), or `plan_person_not_allowed`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -212,8 +216,25 @@ pub(crate) async fn update_comment(
     let ws = ctx.workspace_id.0;
     let by = ctx.principal.user_id.0;
     charge_comment(&st, ws, by)?;
+    rules::check_comment(&req.body_md)?;
+    // Only the author's own live comment is compared; the store answers every other case.
+    let old: Option<String> = sqlx::query_scalar(
+        "SELECT body_md FROM dbt.plan_timeline \
+         WHERE workspace_id = $1 AND id = $2 AND actor = $3 AND kind = 'comment' \
+           AND deleted_at IS NULL",
+    )
+    .bind(ws)
+    .bind(id)
+    .bind(by)
+    .fetch_optional(&st.planning.db.pool)
+    .await
+    .map_err(internal)?;
+    let mut checked = Vec::new();
+    if let Some(old) = old {
+        mentioning::check_readers(&st, ws, by, &old, &req.body_md, &mut checked).await?;
+    }
     let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
-    let written = store::update_comment(&mut tx, ws, by, id, req.body_md).await?;
+    let written = store::update_comment(&mut tx, ws, by, id, req.body_md, &checked).await?;
     tx.commit().await.map_err(internal)?;
     audit_comment(
         &st,
@@ -307,4 +328,49 @@ pub(crate) async fn list_people(
     }
     let people = people::search_people(&st, ctx.workspace_id.0, q.as_deref()).await?;
     Ok(Json(DbtPlanningPersonList { people }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/plan/issues/{n}/read",
+    summary = "Mark an issue as read",
+    description = "Marks the caller's own notices of this issue (mentions and assignments) as read, so that no mail follows for them. Changes nothing anybody else sees.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("n" = i32, Path, description = "Issue number (shown as EG-<n>)"),
+    ),
+    responses(
+        (status = 204, description = "Marked"),
+        (status = 400, description = "Invalid issue number (`invalid_input`)", body = ErrorBody),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:plan:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "No such issue in this workspace", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn read_issue(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, n)): Path<(String, String)>,
+) -> DbtResult<StatusCode> {
+    need_read(&st, &ctx).await?;
+    let n = number(&n, "issue number")?;
+    let ws = ctx.workspace_id.0;
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM dbt.plan_issues \
+         WHERE workspace_id = $1 AND number = $2 AND deleted_at IS NULL",
+    )
+    .bind(ws)
+    .bind(n)
+    .fetch_optional(&st.planning.db.pool)
+    .await
+    .map_err(internal)?;
+    let Some(id) = id else {
+        return Err(StoreError::NotFound.into());
+    };
+    notices::mark_issue_read(&st.planning.db.pool, ws, id, ctx.principal.user_id.0)
+        .await
+        .map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
 }

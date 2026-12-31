@@ -3,7 +3,7 @@
 
 mod common;
 use axum::http::StatusCode;
-use common::{engine, forge_change, forge_files, refs, Fixture, User};
+use common::{engine, forge_change, forge_files, forge_listed, refs, Fixture, User};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -235,6 +235,39 @@ async fn a_list_of_nothing_but_removals_is_read_by_comparing_the_commits() {
     assert_eq!(b["files"].as_array().unwrap().len(), 1, "{b}");
     assert_eq!(b["files"][0]["path"], "models/a.sql", "{b}");
     assert_eq!(refs(&c.repo, |r| r.compares), 1);
+}
+
+#[tokio::test]
+async fn a_long_list_of_removals_must_be_exactly_what_the_commits_differ_by() {
+    let c = setup().await;
+    let n = c.open(&c.author, "feat-a").await;
+    let path = |i: usize| format!("models/f{i:04}.sql");
+    let changed: Vec<_> = (0..301).map(|i| listed(&path(i), "modified")).collect();
+    let removed: Vec<_> = (0..300).map(|i| listed(&path(i), "removed")).collect();
+    forge_listed(&c.repo, n as i32, changed);
+    refs(&c.repo, |r| {
+        r.flip_during_files = Some((NEXT.into(), removed))
+    });
+    outdated(&c.get(n, "/files").await);
+    assert_eq!(stored(&c).await, 0);
+}
+
+#[tokio::test]
+async fn a_long_list_of_removals_that_matches_the_commits_is_kept_whole() {
+    let c = setup().await;
+    let n = c.open(&c.author, "feat-a").await;
+    let removed = (0..450)
+        .map(|i| listed(&format!("models/f{i:04}.sql"), "removed"))
+        .collect();
+    forge_listed(&c.repo, n as i32, removed);
+    let (s, b) = c.get(n, "/files").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(
+        b["files"].as_array().unwrap().len(),
+        450,
+        "{}",
+        b["truncated"]
+    );
 }
 
 #[tokio::test]

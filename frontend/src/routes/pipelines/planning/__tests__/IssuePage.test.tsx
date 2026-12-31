@@ -44,6 +44,7 @@ const TIMELINE_FIXTURE = JSON.parse(
 const h = vi.hoisted(() => ({
   perms: new Set<string>(),
   calls: [] as { method: string; path: string; body: unknown }[],
+  reads: [] as string[],
   reply: (_method: string, _path: string, _body: unknown): unknown => undefined,
 }));
 
@@ -62,6 +63,11 @@ vi.mock("@/api/client", async (orig) => {
     const method = (init?.method ?? "GET").toUpperCase();
     const raw = init?.body;
     const body = typeof raw === "string" ? JSON.parse(raw) : undefined;
+    // Opening an issue marks it as read; those calls are kept apart from the writes the tests count.
+    if (method === "POST" && path.endsWith("/read")) {
+      h.reads.push(path);
+      return undefined as unknown;
+    }
     h.calls.push({ method, path, body });
     const r = h.reply(method, path, body);
     if (r instanceof Error) throw r;
@@ -249,6 +255,7 @@ beforeEach(() => {
   sessionStorage.clear();
   h.perms = new Set(["dbt:read", "dbt:plan:read", "dbt:plan:write", "dbt:cr:read"]);
   h.calls = [];
+  h.reads = [];
   resetServer();
   h.reply = (method, path, body) => defaults(method, path, body);
 });
@@ -1998,5 +2005,65 @@ describe("Issue page states and keys", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent("Book refunds on the day of the order");
+  });
+});
+
+describe("mentions", () => {
+  const ID = PERSON.minh.id;
+  const commentArea = () => screen.getByLabelText("Comment") as HTMLTextAreaElement;
+  const answers = (description: string, mentions = [PERSON.minh]) => {
+    h.reply = (method, path, body) => {
+      const { pathname } = new URL(path, "http://x");
+      if (method === "GET" && pathname === "/ws/acme/dbt/plan/people") return { people: [PERSON.minh] };
+      if (method === "GET" && pathname === "/ws/acme/dbt/plan/issues/3") return { ...current, description, mentions };
+      return defaults(method, path, body);
+    };
+  };
+
+  it("marks the issue as read when it opens", async () => {
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await waitFor(() => expect(h.reads).toEqual(["/ws/acme/dbt/plan/issues/3/read"]));
+  });
+
+  it("offers people after @, shows the name in the box and sends the mark", async () => {
+    const user = userEvent.setup();
+    answers("Plain");
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.type(commentArea(), "ping @mi");
+    await user.click(await screen.findByRole("option", { name: "minh" }));
+    expect(commentArea()).toHaveValue("ping @minh ");
+    const key = Object.keys(sessionStorage).find((k) => k.endsWith(":acme:3:comment"))!;
+    expect(sessionStorage.getItem(key)).toBe(`ping @[${ID}] `);
+    await user.click(screen.getByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(h.calls.find((c) => c.method === "POST")?.body).toEqual({ body_md: `ping @[${ID}]` }));
+  });
+
+  it("restores a kept comment draft with the name", async () => {
+    const user = userEvent.setup();
+    answers("Plain");
+    const first = renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await user.type(commentArea(), "@mi");
+    await user.click(await screen.findByRole("option", { name: "minh" }));
+    first.unmount();
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    await waitFor(() => expect(commentArea()).toHaveValue("@minh "));
+  });
+
+  it("edits a description with names and leaves a mark in code as written", async () => {
+    const user = userEvent.setup();
+    const stored = `ask @[${ID}], not \`@[${PERSON.ha.id}]\``;
+    answers(stored);
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    expect(await screen.findByText("@minh")).toHaveAttribute("data-mention", ID);
+    await user.click(screen.getByRole("button", { name: "Edit description" }));
+    expect(screen.getByLabelText("Description")).toHaveValue(`ask @minh, not \`@[${PERSON.ha.id}]\``);
+    await user.type(screen.getByLabelText("Description"), "!");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(patchCalls()[0]?.body).toMatchObject({ description: `${stored}!` }));
   });
 });

@@ -28,14 +28,16 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { MentionTextarea } from "@/components/mentions/MentionTextarea";
+import type { FindPeople } from "@/components/mentions/MentionPicker";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Textarea } from "@/components/ui/textarea";
 import { errorText } from "@/lib/errorText";
 import { cn } from "@/lib/utils";
 import { timeAgo } from "@/lib/relativeTime";
 import { PersonAvatar, LabelChip, PullRequestIcon } from "./IssueBadges";
 import { PlanMarkdown } from "./PlanMarkdown";
+import { issueMentionFinder, mentionPeople } from "./mentions";
 import {
   REASON_LABEL,
   STATUS_LABEL,
@@ -236,6 +238,7 @@ export interface CommentEntry {
   id: string;
   actor: DbtPlanningTimelineEntry["actor"];
   body_md?: string | null;
+  mentions?: DbtPlanningTimelineEntry["mentions"];
   created_at: string;
   edited_at?: string | null;
   deleted?: boolean | null;
@@ -256,8 +259,11 @@ export function CommentCard({
   onStartEdit,
   describeError,
   as: Card = "li",
+  find,
 }: {
   ws: string;
+  /** Who `@` offers while editing. */
+  find: FindPeople | null;
   entry: CommentEntry;
   onSave: (body: string) => Promise<unknown>;
   onDelete?: () => Promise<unknown>;
@@ -361,12 +367,14 @@ export function CommentCard({
             <Label htmlFor={`edit-comment-${entry.id}`} className="sr-only">
               {editLabel}
             </Label>
-            <Textarea
+            <MentionTextarea
+              find={find}
+              people={mentionPeople(entry.mentions)}
               id={`edit-comment-${entry.id}`}
               aria-label={editLabel}
               rows={4}
               value={draft}
-              onChange={(event) => setDraft(event.target.value)}
+              onChange={setDraft}
               onCompositionStart={() => {
                 composing.current = true;
               }}
@@ -403,7 +411,7 @@ export function CommentCard({
           emptyText && !entry.body_md?.trim() ? (
             <p className="text-sm italic text-muted-foreground">{emptyText}</p>
           ) : (
-            <PlanMarkdown text={entry.body_md ?? ""} ws={ws} />
+            <PlanMarkdown text={entry.body_md ?? ""} ws={ws} mentions={entry.mentions} />
           )
         )}
         {error ? (
@@ -442,6 +450,7 @@ function CommentItem({ ws, entry }: { ws: string; entry: DbtPlanningTimelineEntr
     <CommentCard
       ws={ws}
       entry={entry}
+      find={issueMentionFinder(ws)}
       onSave={(body) => update.mutateAsync({ workspace: ws, comment: entry.id, data: { body_md: body } })}
       onDelete={() => remove.mutateAsync({ workspace: ws, comment: entry.id })}
     />

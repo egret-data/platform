@@ -532,7 +532,16 @@ async fn connecting_a_repository_closes_nothing() {
         };
         c.fx.state
             .changes
-            .apply_pr(c.fx.ws.0, c.pid, &pr, None, None, Heard::Other, None)
+            .apply_pr(
+                c.fx.ws.0,
+                c.pid,
+                &c.repo,
+                &pr,
+                None,
+                None,
+                Heard::Other,
+                None,
+            )
             .await
             .expect("sync stores the old merged pull request");
         assert!(c.pending(number).await);

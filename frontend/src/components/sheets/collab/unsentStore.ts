@@ -110,12 +110,27 @@ function remove(key: string): void {
   }
 }
 
+/** The workbooks that were closed to their user while this page was open (access taken away, or moved to Trash). */
+const shut = new Set<string>();
+
+/** The workbook closed to this user: drops their copies of it, and a write that answers later keeps nothing. */
+export function shutUnsent(user: string, wb: string): void {
+  shut.add(keyOf(user, wb));
+  clearUnsent(user, wb);
+}
+
+/** The workbook opened for this user again: their edits are kept as before. */
+export function reopenUnsent(user: string, wb: string): void {
+  shut.delete(keyOf(user, wb));
+}
+
 /**
  * Keeps `u` for this user and workbook, replacing any earlier copy. `too_large` when it is over 1 MB or the storage
  * is full or forbidden: the copy is then not kept, and the older copy stays.
  */
 export function saveUnsent(user: string, wb: string, u: Unsent): "saved" | "too_large" {
   const key = keyOf(user, wb);
+  if (shut.has(key)) return "saved";
   const text = JSON.stringify(u);
   let result: "saved" | "too_large" = "saved";
   if (new TextEncoder().encode(text).length > UNSENT_MAX_BYTES) {
@@ -247,7 +262,7 @@ function fitCoeditUnsent(value: CoeditUnsentTab): CoeditUnsentTab | null {
  */
 export function saveCoeditUnsent(user: string, wb: string, tab: string, value: CoeditUnsentTab | null): "saved" | "trimmed" | "too_large" {
   const key = coeditKeyOf(user, wb, tab);
-  if (value === null || (value.writes.length === 0 && value.kept === undefined)) {
+  if (shut.has(keyOf(user, wb)) || value === null || (value.writes.length === 0 && value.kept === undefined)) {
     remove(key);
     return "saved";
   }

@@ -4065,6 +4065,23 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         .with_gate(sheets_service.gate.clone()),
         sheets: sheets_service,
     });
+    // Mail for planning mentions, assignments and review requests (A10 T6).
+    egret_bin::dbt_plan_mail::spawn(
+        egret_bin::dbt_plan_mail::PlanMailer {
+            db: db.clone(),
+            pdp: pdp.clone(),
+            smtp: egret_automation::deliver::smtp_config::SmtpConfigRepo::new(
+                db.clone(),
+                secrets.clone(),
+            ),
+            transport: std::sync::Arc::new(egret_bin::dbt_notify::RealTransport),
+            base_url: config.automation.browser_base_url(),
+            send_limit: egret_bin::dbt_plan_mail::SEND_LIMIT,
+            turn_budget: egret_bin::dbt_plan_mail::TURN_BUDGET,
+            pruned_at: Default::default(),
+        },
+        reaper_cancel.child_token(),
+    );
     // Expired import uploads: their objects and rows go every 5 minutes.
     if let Some(api) = &sheets_api {
         egret_sheets::coedit::sweep::spawn_sweeper(db.clone());

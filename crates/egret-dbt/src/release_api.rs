@@ -857,7 +857,7 @@ async fn cancel_deployment(
     get,
     path = "/api/ws/{workspace}/dbt/inbox",
     summary = "Home inbox",
-    description = "What needs the caller: deployments waiting for their approval and failed runs of jobs they own (both need `dbt:release:read`), and pull requests (`dbt:read`; `kind: change_request`, `status`: `changes_requested`, `approved`, `merge_blocked_by_host`, `needs_review`, `override_used`, `policy_invalid`).",
+    description = "What needs the caller: deployments waiting for their approval and failed runs of jobs they own (both need `dbt:release:read`), and pull requests (`dbt:read`; `kind: change_request`, `status`: `changes_requested`, `approved`, `merge_blocked_by_host`, `needs_review`, `override_used`, `policy_invalid`), and the caller's unread mentions and assignments (`kind: plan_notice`, `status`: `mentioned` or `assigned`; one item per issue or pull request).",
     tag = "dbt",
     params(WorkspacePath),
     responses(
@@ -897,9 +897,10 @@ async fn inbox(
     let manages_policy = egret_core::authz::require(&*st.pdp, &ctx, DBT_POLICY_MANAGE)
         .await
         .is_ok();
-    let can_review = egret_core::authz::require(&*st.pdp, &ctx, crate::DBT_CR_READ)
+    let reads_crs = egret_core::authz::require(&*st.pdp, &ctx, crate::DBT_CR_READ)
         .await
-        .is_ok()
+        .is_ok();
+    let can_review = reads_crs
         && egret_core::authz::require(&*st.pdp, &ctx, crate::DBT_REVIEW)
             .await
             .is_ok();
@@ -910,9 +911,27 @@ async fn inbox(
             &slug,
             user,
             manages_policy,
+            reads_crs,
             can_review,
         )
         .await?,
+    );
+    // Mentions and assignments: each side only for somebody who may open it now, so a failed
+    // check leaves those items out.
+    let reads_plans = egret_core::authz::require(&*st.pdp, &ctx, crate::DBT_PLAN_READ)
+        .await
+        .is_ok();
+    items.extend(
+        crate::planning::notices::inbox_items(
+            &st.projects.db().pool,
+            ws,
+            &slug,
+            user,
+            reads_plans,
+            reads_crs,
+        )
+        .await
+        .map_err(|e| egret_core::http::ApiError::from(egret_core::Error::Internal(e.into())))?,
     );
     // Lateness of a source is shown to whoever can read the runs (the Health page it opens).
     if egret_core::authz::require(&*st.pdp, &ctx, DBT_RUN_READ)

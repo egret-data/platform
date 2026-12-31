@@ -295,3 +295,24 @@ async fn an_override_and_a_broken_policy_go_to_the_policy_managers_only() {
     // An editor holds no `dbt:policy:manage`.
     assert!(c.inbox(&au).await.is_empty());
 }
+
+#[tokio::test]
+async fn pull_requests_are_not_listed_to_someone_who_cannot_read_them() {
+    let c = setup().await;
+    let au = c.fx.member("ws_editor").await;
+    let n = c.open(&au, "feat-a").await;
+    let head = c.head(n).await;
+    let rv = c.fx.member("ws_editor").await;
+    let (s, r) = c.review(&rv, n, "approve", &head).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!(Ctx::statuses(&c.inbox(&au).await), ["approved"]);
+    sqlx::query(
+        "UPDATE access_grants SET role_id = (SELECT id FROM roles \
+          WHERE scope = 'workspace' AND name = 'dbt_only_read') WHERE principal_id = $1",
+    )
+    .bind(au.id)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    assert!(c.inbox(&au).await.is_empty());
+}

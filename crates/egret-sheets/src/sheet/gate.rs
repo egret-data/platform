@@ -94,7 +94,9 @@ impl EvalGate {
     }
 
     /// Record a calculation of `workbook` for `refresh_min_ms`.
-    fn record_calc(&self, workbook: Uuid, took: std::time::Duration) {
+    /// Public for tests, which need a calculation of a known length.
+    #[doc(hidden)]
+    pub fn record_calc(&self, workbook: Uuid, took: std::time::Duration) {
         self.last_calc
             .lock()
             .unwrap_or_else(|p| p.into_inner())

@@ -190,6 +190,7 @@ pub mod codes {
     pub const BRANCH_WITHOUT_COMMITS: &str = "branch_without_commits";
     /// 409: an open change request already exists for the head.
     pub const CHANGE_REQUEST_EXISTS: &str = "change_request_exists";
+    pub const PROJECT_REPOSITORY_IN_USE: &str = "project_repository_in_use";
     /// 404: no such change request.
     pub const CHANGE_REQUEST_NOT_FOUND: &str = "change_request_not_found";
     /// 409: the change request is merged.

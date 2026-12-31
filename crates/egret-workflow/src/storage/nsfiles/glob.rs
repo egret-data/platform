@@ -573,7 +573,7 @@ mod tests {
     #[test]
     fn a_thousand_patterns_are_refused_quickly_naming_the_cap() {
         let list: Vec<String> = (0..1000).map(|i| format!(r"regex:\w{{20}}{i}")).collect();
-        let started = std::time::Instant::now();
+        let started = egret_test_db::cpu::Timer::start();
         let err = PathMatcher::new(&list, &[]).unwrap_err();
         let took = started.elapsed();
         assert!(
@@ -602,7 +602,7 @@ mod tests {
         PathMatcher::new(&one(a), &[]).expect("a alone is under the limit");
         PathMatcher::new(&one(b), &[]).expect("b alone is under the limit");
         let both = vec![a.to_string(), b.to_string()];
-        let started = std::time::Instant::now();
+        let started = egret_test_db::cpu::Timer::start();
         let err = PathMatcher::new(&both, &[]).unwrap_err();
         assert!(
             err.contains("the 2 include patterns together compile to more than")

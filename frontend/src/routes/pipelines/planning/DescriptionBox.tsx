@@ -7,13 +7,15 @@ import { planningKeys } from "@/api/planning";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
+import { MentionTextarea } from "@/components/mentions/MentionTextarea";
+import { decodeMentions } from "@/components/mentions/mentionText";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
 import { timeAgo } from "@/lib/relativeTime";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 import { PersonAvatar } from "./IssueBadges";
 import { PlanMarkdown } from "./PlanMarkdown";
-import { clearPlanDraft, planDraftKey, readPlanDraft, writePlanDraft, type PlanDraft } from "./planDrafts";
+import { clearPlanDraft, planDraftKey, planDraftNamesKey, readPlanDraft, writePlanDraft, type PlanDraft } from "./planDrafts";
+import { issueMentionFinder, mentionPeople } from "./mentions";
 import { personName, planErrorMessage, staleCurrent, type StaleCurrent } from "./planUi";
 
 /** The 409 conflict UI: both texts side by side, visible and copyable, nothing overwritten silently. */
@@ -192,6 +194,8 @@ export function DescriptionBox({
         text_version: conflict.version,
       },
     });
+    // The answer to the refused save names nobody: read the people of a mention in their text.
+    if (conflict.description.includes("@[")) void qc.invalidateQueries({ queryKey: planningKeys.issue(ws, issue.number) });
     if (key) clearPlanDraft(key);
     setStoredDraft(null);
     setEditing(false);
@@ -227,8 +231,8 @@ export function DescriptionBox({
         {editing ? (
           conflict ? (
             <TextConflict
-              mine={draft}
-              theirs={conflict.description}
+              mine={decodeMentions(draft, mentionPeople(issue.mentions), true).text}
+              theirs={decodeMentions(conflict.description, mentionPeople(issue.mentions), true).text}
               busy={saving}
               onKeepMine={() => void save(draft, conflict.version)}
               onUseTheirs={useTheirs}
@@ -245,11 +249,14 @@ export function DescriptionBox({
               <Label htmlFor={`issue-description-${issue.number}`} className="sr-only">
                 Description
               </Label>
-              <Textarea
+              <MentionTextarea
+                find={issueMentionFinder(ws)}
+                people={mentionPeople(issue.mentions)}
+                namesKey={key === null ? undefined : planDraftNamesKey(key)}
                 id={`issue-description-${issue.number}`}
                 rows={5}
                 value={draft}
-                onChange={(event) => change(event.target.value)}
+                onChange={change}
                 onCompositionStart={() => {
                   composing.current = true;
                 }}
@@ -282,7 +289,7 @@ export function DescriptionBox({
           )
         ) : (
           issue.description ? (
-            <PlanMarkdown text={issue.description} ws={ws} />
+            <PlanMarkdown text={issue.description} ws={ws} mentions={issue.mentions} />
           ) : (
             <p className="text-sm italic text-muted-foreground">No description provided.</p>
           )

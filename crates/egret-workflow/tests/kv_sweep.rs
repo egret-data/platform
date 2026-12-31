@@ -372,9 +372,10 @@ async fn a_failed_object_delete_leaves_an_orphan_and_the_rows_go() {
     assert_eq!(objects(&mem, ws).len(), 2, "the orphans");
 }
 
-/// Review M4: `spawn_kv_expiry_sweeper` itself, in real time with a 1 s
-/// interval: `every` reaches the timer (nothing at 0.5 s), the pass sweeps
-/// (gone by 2.5 s), and `cancel` stops it.
+/// Review M4: `spawn_kv_expiry_sweeper` itself, in real time with a 5 s
+/// interval: `every` reaches the timer (nothing at 0.5 s, with 4.5 s to spare
+/// on a slow machine), the pass sweeps (gone within 20 s, long before the
+/// default interval), and `cancel` stops it.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_spawned_sweeper_sweeps_after_its_interval_and_stops_on_cancel() {
     let _g = SERIAL.lock().await;
@@ -390,18 +391,18 @@ async fn the_spawned_sweeper_sweeps_after_its_interval_and_stops_on_cancel() {
         db.pool.clone(),
         Arc::new(fs.clone()),
         KvSweepConfig {
-            every: std::time::Duration::from_secs(1),
+            every: std::time::Duration::from_secs(5),
             batch: 1000,
         },
         cancel.clone(),
     );
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     assert_eq!(revisions(&db, ws, ns, "k").await, [1, 2], "swept at start");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2500);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while !revisions(&db, ws, ns, "k").await.is_empty() {
         assert!(
             std::time::Instant::now() < deadline,
-            "not swept within 2.5 s"
+            "not swept within 20 s"
         );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }

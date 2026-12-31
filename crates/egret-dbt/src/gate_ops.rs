@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::change_store::CrRow;
 use crate::error::{DbtHttpError, DbtResult};
 use crate::gate::*;
-use crate::githost::{ChangedFile, ChangedFiles, GitHost, PrInfo};
+use crate::githost::{ChangedFile, ChangedFiles, GitHost, GitHostError, PrInfo};
 use crate::policy;
 use crate::routes::DbtState;
 
@@ -229,10 +229,16 @@ pub(crate) fn design_status(text: &str) -> Option<String> {
 }
 
 /// Takes a head Egret does not have yet in, as a webhook would.
-pub(crate) async fn take_in(st: &DbtState, ws: Uuid, cr: &CrRow, pr: &PrInfo) -> DbtResult<()> {
+pub(crate) async fn take_in(
+    st: &DbtState,
+    ws: Uuid,
+    cr: &CrRow,
+    repo: &str,
+    pr: &PrInfo,
+) -> DbtResult<()> {
     if pr.head_sha != cr.head_sha {
         let heard = crate::planning::links::Heard::Other;
-        st.apply_pr_settled(ws, cr.project_id, pr, None, None, heard, None)
+        st.apply_pr_settled(ws, cr.project_id, repo, pr, None, None, heard, None)
             .await?;
     }
     Ok(())
@@ -255,7 +261,7 @@ async fn confirm_head(
     if pr.head_sha == cr.head_sha {
         return Ok(pr);
     }
-    take_in(st, ws, cr, &pr).await?;
+    take_in(st, ws, cr, repo, &pr).await?;
     Err(ApiError::Domain(DbtHttpError::ReviewHeadChanged))
 }
 
@@ -263,7 +269,7 @@ async fn confirm_head(
 /// same before and after, which a push that is forced back in between passes, so the entries
 /// must name that commit too. A list of nothing but removals names none; it is then read by
 /// comparing the two commits. The host compares at most [`crate::githost::MAX_COMPARE_FILES`] files: past that
-/// the pull request's list is kept whole, so no file is dropped, and must hold all of those.
+/// the pull request's list is kept, and must be what the two commits' trees differ by.
 pub(crate) async fn files_at_head(
     st: &DbtState,
     ws: Uuid,
@@ -292,8 +298,27 @@ pub(crate) async fn files_at_head(
     if !exact.truncated {
         return Ok(exact);
     }
+    let all = host
+        .tree_changes(repo, base, &cr.head_sha)
+        .await
+        .map_err(crate::cr_api::host_error)?;
+    if all.truncated {
+        return Err(crate::cr_api::host_error(GitHostError::Host(
+            "too many directories to compare".into(),
+        )));
+    }
     let paths: HashSet<&str> = listed.files.iter().map(|f| f.path.as_str()).collect();
-    if exact.files.iter().any(|f| !paths.contains(f.path.as_str())) {
+    let removed: HashSet<&str> = all
+        .files
+        .iter()
+        .filter(|f| f.status == "removed")
+        .map(|f| f.path.as_str())
+        .collect();
+    // A list cut at its cap holds only a part of them.
+    let same = removed.len() == all.files.len()
+        && paths.is_subset(&removed)
+        && (listed.truncated || paths.len() == removed.len());
+    if !same {
         return Err(moved());
     }
     Ok(listed)

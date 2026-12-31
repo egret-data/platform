@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import CommentsPanel, { type CommentsPanelProps } from "../CommentsPanel";
 import { commentErrorText, type Comments } from "../useComments";
 import { ApiError } from "@/api/client";
-import type { MentionDraft } from "../mentionText";
+import type { MentionDraft } from "@/components/mentions/mentionText";
 import { thread } from "./fixtures";
 
 function comments(over: Partial<Comments> = {}): Comments {

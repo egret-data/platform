@@ -81,16 +81,18 @@ describe("tabs of a pull request", () => {
     ["plan", "Plan"],
   ])("opens the old link ?tab=%s on %s", async (tab, name) => {
     setup(tab, READ);
-    await screen.findByRole("tab", { name }, LONG);
-    expect(selected()).toBe(name);
+    // A tab gets its count once its data is loaded, before or after this looks.
+    const withCount = new RegExp(`^${name}( \\d+)?$`);
+    await screen.findByRole("tab", { name: withCount }, LONG);
+    expect(selected()).toMatch(withCount);
   });
 
   it("moves between tabs with the arrow keys and keeps the tab in the URL", async () => {
     const user = userEvent.setup();
     setup("", READ);
-    (await screen.findByRole("tab", { name: "Conversation" }, LONG)).focus();
+    (await screen.findByRole("tab", { name: /^Conversation( \d+)?$/ }, LONG)).focus();
     await user.keyboard("{ArrowRight}");
-    await waitFor(() => expect(selected()).toBe("Commits"));
+    await waitFor(() => expect(selected()).toMatch(/^Commits( \d+)?$/));
     expect(screen.getByTestId("search").textContent).toBe("?tab=commits");
     await user.keyboard("{ArrowLeft}");
     await waitFor(() => expect(screen.getByTestId("search").textContent).toBe(""));

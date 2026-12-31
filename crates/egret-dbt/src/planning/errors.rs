@@ -148,7 +148,7 @@ impl PlanError {
             Self::LabelNotFound => "the label was not found".into(),
             Self::MilestoneNotFound => "the milestone was not found".into(),
             Self::PersonNotAllowed => {
-                "that person cannot be assigned or mentioned: they do not exist or cannot read plans".into()
+                "that person cannot be assigned or mentioned: they do not exist or have no access".into()
             }
             Self::NoGitHost => {
                 "this dbt project has no GitHub connection, so no branch can be created".into()

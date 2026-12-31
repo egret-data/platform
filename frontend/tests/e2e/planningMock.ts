@@ -236,6 +236,8 @@ export class PlanningMock implements PlanningAnswer {
   handle(method: string, url: URL, body: unknown): Reply {
     const path = url.pathname.replace(/^\/api(?=\/)/, "");
     const req: PlanningRequest = { method, path, query: url.searchParams, body };
+    // Opening an issue marks it as read; kept out of `requests`, which the tests read for writes.
+    if (method === "POST" && new RegExp(`^/ws/${WS}/dbt/plan/issues/\\d+/read$`).test(path)) return { status: 204 };
     this.requests.push(req);
     const custom = this.answer?.(req);
     if (custom) return custom;

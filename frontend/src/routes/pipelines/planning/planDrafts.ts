@@ -59,8 +59,12 @@ export function writePlanDraft(key: string, value: string, saved: string, versio
   }
 }
 
+/** Where the names of the people mentioned in a kept draft go; it goes away with the draft. */
+export const planDraftNamesKey = (key: string) => `${key}:names`;
+
 export function clearPlanDraft(key: string): void {
   remove(key);
+  remove(planDraftNamesKey(key));
 }
 
 export function clearAllPlanDrafts(): void {

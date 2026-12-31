@@ -16,6 +16,7 @@ use crate::planning::errors::{PlanError, StoreError};
 use crate::planning::people;
 use crate::planning::read::{self, Reader};
 use crate::planning::store::{self, IssuePatch, NewIssue};
+use crate::planning::{mentioning, rules};
 use crate::planning::{need_read, need_write};
 use crate::routes::DbtState;
 use crate::DBT_MANAGE;
@@ -105,9 +106,13 @@ pub(crate) async fn create_issue(
             return Err(PlanError::PersonNotAllowed.into());
         }
     }
+    let description = req.description.unwrap_or_default();
+    rules::check_description(&description)?;
+    let mut checked = assignees.clone();
+    mentioning::check_readers(&st, ws, by, "", &description, &mut checked).await?;
     let new = NewIssue {
         title: req.title,
-        description: req.description.unwrap_or_default(),
+        description,
         r#type: req.r#type,
         status: req.status.unwrap_or(DbtPlanningStatus::Todo),
         parent: req.parent,
@@ -116,7 +121,7 @@ pub(crate) async fn create_issue(
         labels: req.labels.unwrap_or_default(),
     };
     let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
-    let written = store::create(&mut tx, ws, by, new, &assignees).await?;
+    let written = store::create(&mut tx, ws, by, new, &checked).await?;
     tx.commit().await.map_err(internal)?;
     audit(
         &st,
@@ -247,6 +252,21 @@ pub(crate) async fn update_issue(
                     checked.push(*uid);
                 }
             }
+        }
+    }
+    if let Some(description) = &patch.description {
+        rules::check_description(description)?;
+        let old: Option<String> = sqlx::query_scalar(
+            "SELECT description FROM dbt.plan_issues \
+             WHERE workspace_id = $1 AND number = $2 AND deleted_at IS NULL",
+        )
+        .bind(ws)
+        .bind(n)
+        .fetch_optional(&st.planning.db.pool)
+        .await
+        .map_err(internal)?;
+        if let Some(old) = old {
+            mentioning::check_readers(&st, ws, by, &old, description, &mut checked).await?;
         }
     }
     let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;

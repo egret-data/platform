@@ -533,3 +533,60 @@ async fn a_file_list_names_its_commit_and_two_commits_can_be_compared() {
     assert_eq!(exact.files[0].path, "a.sql");
     assert!(!exact.truncated);
 }
+
+#[tokio::test]
+async fn the_difference_of_two_commits_is_read_from_their_trees() {
+    let trees = |sha: &str| match sha {
+        "fork" => json!([
+            {"path": "models", "type": "tree", "mode": "040000", "sha": "m1"},
+            {"path": "gone", "type": "tree", "mode": "040000", "sha": "g1"},
+            {"path": "same", "type": "tree", "mode": "040000", "sha": "s1"},
+            {"path": "run.sh", "type": "blob", "mode": "100644", "sha": "r1"},
+        ]),
+        "head" => json!([
+            {"path": "models", "type": "tree", "mode": "040000", "sha": "m2"},
+            {"path": "same", "type": "tree", "mode": "040000", "sha": "s1"},
+            {"path": "run.sh", "type": "blob", "mode": "100755", "sha": "r1"},
+        ]),
+        "m1" => json!([{"path": "a.sql", "type": "blob", "mode": "100644", "sha": "a1"}]),
+        "m2" => json!([{"path": "b.sql", "type": "blob", "mode": "100644", "sha": "b1"}]),
+        "g1" => json!([{"path": "c.sql", "type": "blob", "mode": "100644", "sha": "c1"}]),
+        _ => panic!("tree {sha} is the same on both sides"),
+    };
+    let app = Router::new()
+        .route(
+            "/repos/acme/shop/compare/{range}",
+            get(|| async { Json(json!({"merge_base_commit": {"sha": "fork"}})) }),
+        )
+        .route(
+            "/repos/acme/shop/git/trees/{sha}",
+            get(
+                move |axum::extract::Path(sha): axum::extract::Path<String>| {
+                    let body = json!({"tree": trees(&sha), "truncated": false});
+                    async move { Json(body) }
+                },
+            ),
+        );
+    let api = serve(app).await;
+
+    let all = host(&api)
+        .tree_changes("acme/shop", "base", "head")
+        .await
+        .unwrap();
+    let mut got: Vec<_> = all
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.status.as_str()))
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            ("gone/c.sql", "removed"),
+            ("models/a.sql", "removed"),
+            ("models/b.sql", "added"),
+            ("run.sh", "modified"),
+        ]
+    );
+    assert!(!all.truncated);
+}

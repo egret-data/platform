@@ -325,7 +325,8 @@ pub struct DbtPlanningIssueDetail {
     /// The branches no pull request has been opened from yet; empty for a reader without
     /// `dbt:cr:read`.
     pub branches: Vec<DbtPlanningBranch>,
-    /// People named in the description; empty before T6.
+    /// People named in the description, in order. Somebody who is not a member of the workspace
+    /// any more reads "Former member".
     pub mentions: Vec<DbtPlanningPerson>,
     pub viewer: DbtPlanningViewer,
 }
@@ -441,7 +442,7 @@ pub struct DbtPlanningTimelineEntry {
     pub pull_request: Option<DbtPlanningPullRef>,
     #[schema(required = true)]
     pub body_md: Option<String>,
-    /// People named in the comment; empty before T6.
+    /// People named in the comment, in order, as in the description of an issue.
     pub mentions: Vec<DbtPlanningPerson>,
     pub created_at: DateTime<Utc>,
     #[schema(required = true)]

@@ -394,6 +394,9 @@ pub enum DbtInboxKind {
     BackfillApproval,
     /// A source or model the caller has a freshness alert on is past its limit (P4.5).
     FreshnessLate,
+    /// The caller was mentioned in, or assigned to, an issue or a pull request and has not
+    /// opened it since (A10 T6). `status` is `mentioned` or `assigned`.
+    PlanNotice,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

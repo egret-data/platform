@@ -1,4 +1,6 @@
-//! Closing keywords in the description of a pull request (spec section 7.1).
+//! What planning reads out of Markdown: closing keywords in the description of a pull request
+//! (spec section 7.1) and `@[<user id>]` mentions in issues and comments (slice A10 T6). A
+//! mention is read like a closing word, and one more thing hides it: a quoted block.
 //!
 //! `EG-9` is an Egret issue; `#9` is a GitHub number and is never read. Only the text the
 //! page shows is read: pulldown-cmark (CommonMark, with tables, strikethrough and footnotes,
@@ -7,7 +9,10 @@
 //! a comment on the same line (a one-line `<!-- note --> Closes EG-9`) is visible and read.
 //! Keywords count only on one visible line of one block.
 
+use std::collections::HashSet;
+
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use uuid::Uuid;
 
 const KEYWORDS: [&str; 9] = [
     "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
@@ -16,12 +21,34 @@ const MAX_ISSUES: usize = 10;
 /// Stands in for visible content that is not a character (a code span, an image): it keeps
 /// a keyword before it from reaching a key after it.
 const HIDDEN: char = '\u{FFFC}';
+/// The bytes of one `@[<user id>]`.
+const MARK_LEN: usize = 39;
 
 /// The first ten different issue numbers named by a closing keyword, in the order they appear.
 pub fn closes_in_text(body: &str) -> Vec<i32> {
     let mut visible = String::with_capacity(body.len());
-    scan_visible(body, &mut visible);
+    scan_visible(body, Reading::ClosingWords, &mut visible);
     scan_keywords(&visible)
+}
+
+/// The people named by the text, each once, in order of appearance. The page draws a mention
+/// only for these, so a person is told exactly when the mention is shown.
+pub fn mentions_in_text(body: &str) -> Vec<Uuid> {
+    let mut visible = String::with_capacity(body.len());
+    // A lone carriage return ends a line in CommonMark and on the page; the parser misses some.
+    let lines = body.replace("\r\n", "\n").replace('\r', "\n");
+    scan_visible(&lines, Reading::Mentions, &mut visible);
+    let stuck = never_named(body);
+    let mut people = egret_core::mentions::marked(&visible);
+    people.retain(|id| !stuck.contains(id));
+    people
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    ClosingWords,
+    /// Quoted blocks and HTML blocks are hidden too, and a mark must not span formatting.
+    Mentions,
 }
 
 fn push_sep(out: &mut String) {
@@ -35,14 +62,14 @@ fn visible(
     html_block: usize,
     image: usize,
     raw_code: usize,
-    footnote: usize,
+    hidden_block: usize,
 ) -> bool {
-    code_block == 0 && html_block == 0 && image == 0 && raw_code == 0 && footnote == 0
+    code_block == 0 && html_block == 0 && image == 0 && raw_code == 0 && hidden_block == 0
 }
 
 /// Appends the visible text of `body` to `out`, with a newline at every block boundary and
 /// every soft or hard line break. Ignored inline content leaves [`HIDDEN`] behind.
-fn scan_visible(body: &str, out: &mut String) {
+fn scan_visible(body: &str, reading: Reading, out: &mut String) {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_FOOTNOTES;
     let mut code_block = 0usize;
@@ -50,7 +77,7 @@ fn scan_visible(body: &str, out: &mut String) {
     let mut html_raw = String::new();
     let mut image = 0usize;
     let mut raw_code = 0usize;
-    let mut footnote = 0usize;
+    let mut hidden_block = 0usize;
     for (event, _range) in Parser::new_ext(body, options).into_offset_iter() {
         match event {
             Event::Start(tag) => match tag {
@@ -60,18 +87,28 @@ fn scan_visible(body: &str, out: &mut String) {
                     html_raw.clear();
                 }
                 Tag::FootnoteDefinition(_) => {
-                    footnote += 1;
+                    hidden_block += 1;
                     push_sep(out);
                 }
                 Tag::Image { .. } => {
-                    if visible(code_block, html_block, image, raw_code, footnote) {
+                    if visible(code_block, html_block, image, raw_code, hidden_block) {
                         out.push(HIDDEN);
                     }
                     image += 1;
                 }
+                Tag::BlockQuote(_) => {
+                    if reading == Reading::Mentions {
+                        hidden_block += 1;
+                    }
+                    push_sep(out);
+                }
+                Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. }
+                    if reading == Reading::Mentions =>
+                {
+                    out.push(HIDDEN)
+                }
                 Tag::Paragraph
                 | Tag::Heading { .. }
-                | Tag::BlockQuote(_)
                 | Tag::List(_)
                 | Tag::Item
                 | Tag::DefinitionList
@@ -91,18 +128,31 @@ fn scan_visible(body: &str, out: &mut String) {
                 }
                 TagEnd::HtmlBlock => {
                     html_block = html_block.saturating_sub(1);
-                    scan_html_block(&html_raw, out);
+                    if reading == Reading::ClosingWords {
+                        scan_html_block(&html_raw, out);
+                    }
                     html_raw.clear();
                     push_sep(out);
                 }
                 TagEnd::FootnoteDefinition => {
-                    footnote = footnote.saturating_sub(1);
+                    hidden_block = hidden_block.saturating_sub(1);
                     push_sep(out);
                 }
                 TagEnd::Image => image = image.saturating_sub(1),
+                TagEnd::BlockQuote(_) => {
+                    if reading == Reading::Mentions {
+                        hidden_block = hidden_block.saturating_sub(1);
+                    }
+                    raw_code = 0;
+                    push_sep(out);
+                }
+                TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link
+                    if reading == Reading::Mentions =>
+                {
+                    out.push(HIDDEN)
+                }
                 TagEnd::Paragraph
                 | TagEnd::Heading(_)
-                | TagEnd::BlockQuote(_)
                 | TagEnd::List(_)
                 | TagEnd::Item
                 | TagEnd::DefinitionList
@@ -119,22 +169,22 @@ fn scan_visible(body: &str, out: &mut String) {
                 _ => {}
             },
             Event::InlineHtml(html) => {
-                if code_block == 0 && html_block == 0 && image == 0 && footnote == 0 {
+                if code_block == 0 && html_block == 0 && image == 0 && hidden_block == 0 {
                     handle_inline_html(&html, out, &mut raw_code);
                 }
             }
             Event::Text(text) => {
-                if visible(code_block, html_block, image, raw_code, footnote) {
+                if visible(code_block, html_block, image, raw_code, hidden_block) {
                     out.push_str(&text);
                 }
             }
             Event::Code(_) => {
-                if visible(code_block, html_block, image, raw_code, footnote) {
+                if visible(code_block, html_block, image, raw_code, hidden_block) {
                     out.push(HIDDEN);
                 }
             }
             Event::SoftBreak | Event::HardBreak => {
-                if visible(code_block, html_block, image, raw_code, footnote) {
+                if visible(code_block, html_block, image, raw_code, hidden_block) {
                     push_sep(out);
                 }
             }
@@ -143,7 +193,7 @@ fn scan_visible(body: &str, out: &mut String) {
             | Event::FootnoteReference(_)
             | Event::InlineMath(_)
             | Event::DisplayMath(_) => {
-                if visible(code_block, html_block, image, raw_code, footnote) {
+                if visible(code_block, html_block, image, raw_code, hidden_block) {
                     out.push(HIDDEN);
                 }
             }
@@ -155,6 +205,46 @@ fn scan_visible(body: &str, out: &mut String) {
             }
         }
     }
+}
+
+/// The people whose every mark in the source is stuck to a web address
+/// (`http://e.test/@[id]`): there it is part of the address, so it names nobody. A mark is stuck
+/// when the unbroken word before it (back to white space) holds `http://`, `https://` or `www.`.
+/// One pass over the text. The page has the same rule (`neverNamed` in `PlanMarkdown.tsx`), so both agree.
+fn never_named(source: &str) -> HashSet<Uuid> {
+    let mut stuck = HashSet::new();
+    let mut free = HashSet::new();
+    let bytes = source.as_bytes();
+    let mut in_address = false;
+    let mut next = 0;
+    for (at, c) in source.char_indices() {
+        if at < next {
+            continue;
+        }
+        if let Some(mark) = source.get(at..at + MARK_LEN) {
+            if mark.starts_with("@[") {
+                if let Some(id) = egret_core::mentions::marked(mark).pop() {
+                    if in_address {
+                        stuck.insert(id);
+                    } else {
+                        free.insert(id);
+                    }
+                    next = at + MARK_LEN;
+                    continue;
+                }
+            }
+        }
+        if c.is_whitespace() {
+            in_address = false;
+        } else {
+            let read = &bytes[..at + c.len_utf8()];
+            in_address |= ["http://", "https://", "www."].iter().any(|start| {
+                read.len() >= start.len()
+                    && read[read.len() - start.len()..].eq_ignore_ascii_case(start.as_bytes())
+            });
+        }
+    }
+    &stuck - &free
 }
 
 /// An HTML block that is an HTML comment: its own content is hidden, but visible text after a
@@ -378,8 +468,73 @@ fn scan_keywords(text: &str) -> Vec<i32> {
 
 #[cfg(test)]
 mod tests {
-    use super::closes_in_text;
-    use std::time::{Duration, Instant};
+    use super::{closes_in_text, mentions_in_text};
+    use std::time::Duration;
+    use uuid::Uuid;
+
+    /// The same cases the page's tests read, so shown and told cannot drift apart.
+    #[test]
+    fn mentions_are_read_as_the_page_shows_them() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            name: String,
+            body: String,
+            mentions: Vec<Uuid>,
+        }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../tests/fixtures/plan_mentions.json")).unwrap();
+        assert!(cases.len() > 10);
+        for case in cases {
+            assert_eq!(
+                mentions_in_text(&case.body),
+                case.mentions,
+                "{}: {:?}",
+                case.name,
+                case.body
+            );
+        }
+    }
+
+    /// About `len` bytes of each text that once made a mark cost a scan of what came before it.
+    fn mark_heavy(len: usize) -> [(&'static str, String); 4] {
+        let mark = "@[11111111-1111-4111-8111-111111111111]";
+        let repeated = |unit: &str, len: usize| {
+            let unit = format!("{unit}{mark}");
+            unit.repeat(len / unit.len())
+        };
+        [
+            (
+                "addresses, then marks",
+                "http://a.".repeat(len / 18) + "](x" + &mark.repeat(len / 2 / mark.len()),
+            ),
+            ("open tags", repeated("<a", len)),
+            ("link targets", repeated("](http://a", len)),
+            ("CDATA openings", repeated("<![CDATA[", len)),
+        ]
+    }
+
+    /// The best of a few runs, so that a busy machine does not decide.
+    fn work(body: &str) -> Duration {
+        (0..5)
+            .map(|_| {
+                let start = egret_test_db::cpu::Timer::start();
+                std::hint::black_box(mentions_in_text(std::hint::black_box(body)));
+                start.elapsed()
+            })
+            .min()
+            .unwrap_or_default()
+    }
+
+    /// Four times the text costs about four times the work, not sixteen or sixty-four.
+    #[test]
+    fn reading_mentions_grows_with_the_text() {
+        for ((name, small), (_, large)) in mark_heavy(15_000).into_iter().zip(mark_heavy(60_000)) {
+            // Below the floor a run is too short to compare.
+            let (few, many) = (work(&small).max(Duration::from_millis(5)), work(&large));
+            eprintln!("{name}: {few:?} -> {many:?}");
+            assert!(many < few * 10, "{name}: {few:?} -> {many:?}");
+        }
+    }
 
     fn closes(body: &str, want: &[i32]) {
         assert_eq!(closes_in_text(body), want, "input: {body:?}");
@@ -539,7 +694,7 @@ mod tests {
         let mut fence = String::from("Closes EG-9\n");
         fence.push_str(&"`".repeat(60_000));
         fence.push_str("\nCloses EG-10");
-        let started = Instant::now();
+        let started = egret_test_db::cpu::Timer::start();
         let got = closes_in_text(&fence);
         let took = started.elapsed();
         assert_eq!(got, vec![9]);
@@ -548,7 +703,7 @@ mod tests {
         let mut inline = String::from("Closes EG-9 ");
         inline.push_str(&"`".repeat(60_000));
         inline.push_str("\nCloses EG-10");
-        let started = Instant::now();
+        let started = egret_test_db::cpu::Timer::start();
         let got = closes_in_text(&inline);
         let took = started.elapsed();
         assert_eq!(got, vec![9, 10]);
@@ -634,7 +789,7 @@ mod tests {
     #[test]
     fn hostile_nesting_does_not_overflow() {
         for body in [">".repeat(60_000), "- ".repeat(60_000)] {
-            let started = Instant::now();
+            let started = egret_test_db::cpu::Timer::start();
             let got = closes_in_text(&body);
             let took = started.elapsed();
             eprintln!("hostile {} bytes in {took:?}", body.len());
@@ -650,10 +805,10 @@ mod tests {
         let one_mb = unit.repeat(1_048_576 / unit.len() + 1);
         assert!(sixty_k.len() >= 65_536 && one_mb.len() >= 1_048_576);
 
-        let started = Instant::now();
+        let started = egret_test_db::cpu::Timer::start();
         assert_eq!(closes_in_text(&sixty_k), vec![9]);
         let small = started.elapsed();
-        let started = Instant::now();
+        let started = egret_test_db::cpu::Timer::start();
         assert_eq!(closes_in_text(&one_mb), vec![9]);
         let large = started.elapsed();
         eprintln!("closes_in_text: 64 KB in {small:?}, 1 MB in {large:?}");
@@ -667,7 +822,7 @@ mod tests {
             runs.push_str("Closes EG-9 ");
             n += 1;
         }
-        let started = Instant::now();
+        let started = egret_test_db::cpu::Timer::start();
         assert_eq!(closes_in_text(&runs), vec![9]);
         let took = started.elapsed();
         assert!(took < Duration::from_millis(100), "runs took {took:?}");
