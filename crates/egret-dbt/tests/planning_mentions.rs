@@ -340,3 +340,71 @@ async fn asking_for_a_review_stores_a_notice_and_taking_it_back_removes_it() {
     assert_eq!(s, StatusCode::OK, "{b}");
     assert_eq!(notices(&c).await, vec![]);
 }
+
+/// `(status, title, href)` of the caller's mention and assignment items.
+async fn inbox(c: &LinkCtx, who: &User) -> Vec<(String, String, String)> {
+    let (s, b) = get(c, who, "/inbox").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    b["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["kind"] == "plan_notice")
+        .map(|i| {
+            let text = |k: &str| i[k].as_str().unwrap().to_string();
+            (text("status"), text("title"), text("href"))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_inbox_has_one_item_per_issue_until_it_is_opened() {
+    let c = ctx().await;
+    let n = c.issue(&c.writer, "Fix the load").await;
+    assert_eq!(describe(&c, n, mark(c.reader.id)).await.0, StatusCode::OK);
+    let body = json!({"assignees": [c.reader.id]});
+    assert_eq!(c.patch_issue(&c.writer, n, body).await.0, StatusCode::OK);
+    let href = format!("/pipelines/{}/issues/EG-{n}", c.fx.slug);
+    let one = ("assigned".into(), format!("EG-{n} Fix the load"), href);
+    assert_eq!(inbox(&c, &c.reader).await, vec![one]);
+    assert_eq!(inbox(&c, &c.writer).await, vec![]);
+    let at = format!("/plan/issues/{n}/read");
+    let (s, _) = c.fx.send("POST", &at, Some(&c.reader), true).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(inbox(&c, &c.reader).await, vec![]);
+}
+
+#[tokio::test]
+async fn the_inbox_drops_what_the_person_can_no_longer_see() {
+    let c = ctx().await;
+    let n = c.issue(&c.writer, "t").await;
+    assert_eq!(describe(&c, n, mark(c.reader.id)).await.0, StatusCode::OK);
+    let base = pr(&c).await;
+    let at = format!("{base}/comments");
+    let body = json!({"body_md": mark(c.blind.id)});
+    assert_eq!(
+        call(&c, "POST", &at, &c.admin, body).await.0,
+        StatusCode::CREATED
+    );
+    let href = format!("/pipelines/{}/changes/{}/1", c.fx.slug, c.pid);
+    let one = ("mentioned".into(), "#1 PR".into(), href);
+    assert_eq!(inbox(&c, &c.blind).await, vec![one]);
+    assert_eq!(inbox(&c, &c.reader).await.len(), 1);
+    // Plan access is taken away: `dbt:read` stays, the item goes.
+    for (who, role) in [(&c.reader, "dbt_d_none"), (&c.blind, "dbt_d_none")] {
+        sqlx::query(
+            "UPDATE access_grants SET role_id = (SELECT id FROM roles WHERE name = $2) \
+             WHERE principal_id = $1 AND scope_id = $3",
+        )
+        .bind(who.id)
+        .bind(role)
+        .bind(c.fx.ws.0)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    }
+    let fresh = c.fx.send("GET", "/inbox", Some(&c.reader), false).await;
+    assert_eq!(fresh.0, StatusCode::OK, "{}", fresh.1);
+    assert_eq!(inbox(&c, &c.reader).await, vec![]);
+    assert_eq!(inbox(&c, &c.blind).await, vec![]);
+}

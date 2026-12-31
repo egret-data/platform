@@ -5,8 +5,12 @@
 //! own row locks, and takes people in the order of their ids, so two writes cannot deadlock on
 //! the notices.
 
+use chrono::{DateTime, Utc};
+use egret_dbt_api::{DbtInboxItem, DbtInboxKind};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
+
+use crate::release_store::change_request_href;
 
 /// What a notice is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -240,4 +244,71 @@ pub async fn mark_cr_read(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// Newest issues, and newest pull requests, the Home inbox lists.
+const INBOX_LIMIT: i64 = 50;
+
+/// The unread mentions and assignments of one person, one item per issue or pull request.
+/// `issues` and `pull_requests` say what the person may see now; the other side is left out.
+/// A review request makes no item: the pull request's own `needs_review` already says it.
+pub(crate) async fn inbox_items(
+    pool: &PgPool,
+    ws: Uuid,
+    slug: &str,
+    user: Uuid,
+    issues: bool,
+    pull_requests: bool,
+) -> Result<Vec<DbtInboxItem>, sqlx::Error> {
+    let item = |status: &str, title, updated_at, href| DbtInboxItem {
+        kind: DbtInboxKind::PlanNotice,
+        title,
+        status: status.into(),
+        waiting_on: None,
+        updated_at,
+        href,
+    };
+    let mut out = Vec::new();
+    if issues {
+        let rows: Vec<(i32, String, bool, DateTime<Utc>)> = sqlx::query_as(
+            "SELECT i.number, i.title, bool_or(n.reason = 'assigned'), max(n.created_at) \
+               FROM dbt.plan_notices n \
+               JOIN dbt.plan_issues i ON i.id = n.issue_id AND i.deleted_at IS NULL \
+              WHERE n.user_id = $1 AND n.workspace_id = $2 AND n.read_at IS NULL \
+                AND n.reason IN ('mentioned', 'assigned') \
+              GROUP BY i.id ORDER BY max(n.created_at) DESC LIMIT $3",
+        )
+        .bind(user)
+        .bind(ws)
+        .bind(INBOX_LIMIT)
+        .fetch_all(pool)
+        .await?;
+        for (number, title, assigned, at) in rows {
+            let status = if assigned { "assigned" } else { "mentioned" };
+            let href = format!("/pipelines/{slug}/issues/EG-{number}");
+            out.push(item(status, format!("EG-{number} {title}"), at, href));
+        }
+    }
+    if pull_requests {
+        let rows: Vec<(Uuid, i32, String, DateTime<Utc>)> = sqlx::query_as(
+            "SELECT c.project_id, c.number, c.title, max(n.created_at) \
+               FROM dbt.plan_notices n \
+               JOIN dbt.change_requests c ON c.id = n.cr_id \
+               JOIN dbt.projects p ON p.id = c.project_id \
+                AND p.workspace_id = n.workspace_id \
+              WHERE n.user_id = $1 AND n.workspace_id = $2 AND n.read_at IS NULL \
+                AND n.reason = 'mentioned' \
+              GROUP BY c.id ORDER BY max(n.created_at) DESC LIMIT $3",
+        )
+        .bind(user)
+        .bind(ws)
+        .bind(INBOX_LIMIT)
+        .fetch_all(pool)
+        .await?;
+        for (project, number, title, at) in rows {
+            let href = change_request_href(slug, project, number);
+            out.push(item("mentioned", format!("#{number} {title}"), at, href));
+        }
+    }
+    Ok(out)
 }
