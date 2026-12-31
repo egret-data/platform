@@ -679,7 +679,8 @@ async fn an_author_without_a_name_is_never_shown_by_email() {
                 .await;
         assert_eq!(s, StatusCode::OK, "{gate}");
         assert!(
-            gate.to_string().contains(r#""display_name":"Unknown user""#),
+            gate.to_string()
+                .contains(r#""display_name":"Unknown user""#),
             "{name:?}: {gate}"
         );
         assert!(!gate.to_string().contains('@'), "{name:?}: {gate}");
