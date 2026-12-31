@@ -43,6 +43,27 @@ describe("mentions in planning Markdown", () => {
     expect(drawn(el)).toEqual([]);
   });
 
+  it("names people in a text too large to format", () => {
+    const other = "22222222-2222-4222-8222-222222222222";
+    const el = render(
+      <MemoryRouter>
+        <PlanMarkdown
+          text={`${"> ".repeat(40)}hi @[${id}] and @[${other}]`}
+          ws="acme"
+          mentions={[{ id, display_name: "Minh", hint: null }]}
+        />
+      </MemoryRouter>,
+    ).container;
+    expect(el).toHaveTextContent("shown as plain text");
+    expect(el).toHaveTextContent(`hi @Minh and @[${other}]`);
+  });
+
+  it("names people when the parsed text turns out too large", () => {
+    const el = show(`${"a\n\n".repeat(11000)}hi @[${id}]`);
+    expect(el).toHaveTextContent("shown as plain text");
+    expect(el).toHaveTextContent("hi @Minh");
+  });
+
   it("leaves a mark nobody was named for as written", () => {
     const el = render(
       <MemoryRouter>

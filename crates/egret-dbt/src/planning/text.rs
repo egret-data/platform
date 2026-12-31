@@ -9,6 +9,8 @@
 //! a comment on the same line (a one-line `<!-- note --> Closes EG-9`) is visible and read.
 //! Keywords count only on one visible line of one block.
 
+use std::collections::HashSet;
+
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use uuid::Uuid;
 
@@ -19,6 +21,8 @@ const MAX_ISSUES: usize = 10;
 /// Stands in for visible content that is not a character (a code span, an image): it keeps
 /// a keyword before it from reaching a key after it.
 const HIDDEN: char = '\u{FFFC}';
+/// The bytes of one `@[<user id>]`.
+const MARK_LEN: usize = 39;
 
 /// The first ten different issue numbers named by a closing keyword, in the order they appear.
 pub fn closes_in_text(body: &str) -> Vec<i32> {
@@ -31,8 +35,13 @@ pub fn closes_in_text(body: &str) -> Vec<i32> {
 /// only for these, so a person is told exactly when the mention is shown.
 pub fn mentions_in_text(body: &str) -> Vec<Uuid> {
     let mut visible = String::with_capacity(body.len());
-    scan_visible(body, Reading::Mentions, &mut visible);
-    egret_core::mentions::marked(&visible)
+    // A lone carriage return ends a line in CommonMark and on the page; the parser misses some.
+    let lines = body.replace("\r\n", "\n").replace('\r', "\n");
+    scan_visible(&lines, Reading::Mentions, &mut visible);
+    let stuck = never_named(body);
+    let mut people = egret_core::mentions::marked(&visible);
+    people.retain(|id| !stuck.contains(id));
+    people
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -196,6 +205,113 @@ fn scan_visible(body: &str, reading: Reading, out: &mut String) {
             }
         }
     }
+}
+
+/// The people whose every mark in the source is stuck to a bare address
+/// (`http://e.test/@[id]`) or lies in a `<![CDATA[` section, where the two Markdown parsers
+/// disagree: it names nobody. The page reads the source by the same rule (`neverNamed` in
+/// `PlanMarkdown.tsx`), so both always agree.
+fn never_named(source: &str) -> HashSet<Uuid> {
+    let mut stuck = HashSet::new();
+    let mut free = HashSet::new();
+    for (at, _) in source.match_indices("@[") {
+        let Some(mark) = source.get(at..at + MARK_LEN) else {
+            continue;
+        };
+        for id in egret_core::mentions::marked(mark) {
+            let before = &source[..at];
+            let in_cdata = before.rfind("<![CDATA[").is_some_and(|open| {
+                let lead = before[..open].trim_end_matches(' ');
+                // The page does not see a `]]>` that follows another `]`.
+                !before[open..]
+                    .match_indices("]]>")
+                    .any(|(close, _)| !before[..open + close].ends_with(']'))
+                    // A section that opens its line needs no end to reach the mark.
+                    && (lead.is_empty()
+                        || lead.ends_with(['\r', '\n'])
+                        || source[at..].contains("]]>"))
+            });
+            if in_cdata || after_broken_link(before) || in_address(before, &source[at + MARK_LEN..])
+            {
+                stuck.insert(id);
+            } else {
+                free.insert(id);
+            }
+        }
+    }
+    &stuck - &free
+}
+
+/// Whether the line before a mark holds an address the page reads past a `<` that the parser
+/// here reads as markup: `http://x\\<tag>`, or an unclosed `<http://x<tag>`.
+fn after_broken_link(before: &str) -> bool {
+    let line = &before[before.rfind(['\r', '\n']).map_or(0, |at| at + 1)..];
+    line.match_indices('<').any(|(at, _)| {
+        let word = line[..at].rsplit([' ', '\t']).next().unwrap_or_default();
+        let word = word.to_ascii_lowercase();
+        let angle = word
+            .rfind('<')
+            .map(|open| &word[open + 1..])
+            .is_some_and(|w| {
+                !w.contains('>') && (w.starts_with("http://") || w.starts_with("https://"))
+            });
+        angle
+            || (word.ends_with('\\')
+                && ["http://", "https://", "www."]
+                    .iter()
+                    .any(|s| word.contains(s)))
+    })
+}
+
+/// Whether what follows `before` is still part of an `http://`, `https://` or `www.` address:
+/// no space, line break or HTML tag lies between. The target of a Markdown link and an address
+/// in angle brackets are links of their own and end where they close.
+fn in_address(before: &str, after: &str) -> bool {
+    let spaced = before.rfind([' ', '\t', '\r', '\n']).map_or(0, |at| at + 1);
+    let mut run = &before[spaced..];
+    if let Some(end) = last_tag_end(run) {
+        run = &run[end..];
+    }
+    let closed = after
+        .find([' ', '\t', '\r', '\n', '<', '>'])
+        .is_some_and(|at| after[at..].starts_with('>'));
+    run.char_indices().any(|(at, _)| {
+        let (head, rest) = run.split_at(at);
+        let starts = |prefix: &str| {
+            rest.get(..prefix.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+        };
+        let previous = head.chars().next_back();
+        let (scheme, host) = if starts("www.") && !previous.is_some_and(char::is_alphanumeric) {
+            (false, 0)
+        } else if previous.is_some_and(|c| c.is_ascii_alphabetic()) {
+            return false;
+        } else if starts("http://") {
+            (true, 7)
+        } else if starts("https://") {
+            (true, 8)
+        } else {
+            return false;
+        };
+        let link_text = head.ends_with('[') && after.starts_with("](");
+        !link_text
+            && rest[host..].starts_with(|c: char| c.is_alphanumeric() || c == '-')
+            && !(scheme && closed && head.ends_with('<'))
+            && !rest.contains("](")
+            && !(head.ends_with("](") && rest.contains(')'))
+    })
+}
+
+/// Where the last HTML tag of `run` ends.
+fn last_tag_end(run: &str) -> Option<usize> {
+    run.match_indices('<')
+        // An escaped `<` opens no tag.
+        .filter(|(start, _)| !run[..*start].ends_with('\\'))
+        .filter_map(|(start, _)| {
+            let end = start + run[start..].find('>')? + 1;
+            html_tag(&run[start..end]).map(|_| end)
+        })
+        .next_back()
 }
 
 /// An HTML block that is an HTML comment: its own content is hidden, but visible text after a

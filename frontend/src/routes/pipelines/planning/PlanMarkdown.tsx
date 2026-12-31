@@ -237,7 +237,76 @@ function remarkIssueLinks(ws: string) {
 const MENTION = /@\[([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\]/g;
 /** Where a mark is only text, as the server reads it (`mentions_in_text`): it tells nobody, so nothing is drawn. */
 const NO_MENTIONS = new Set(["code", "inlineCode", "html", "image", "definition", "blockquote", "footnoteDefinition"]);
-const RAW_CODE = /^<(\/?)(?:code|pre)(?=[\s/>])/i;
+/** One inline tag, read as the server reads it (`html_tag` in `planning/text.rs`). */
+const INLINE_TAG = /^<(\/?)([A-Za-z][A-Za-z0-9-]*)((?:[\s/][\s\S]*)?)>$/;
+/** Their children are inline: an `html` node there is one tag. Elsewhere it is an HTML block, which changes nothing. */
+const INLINE_PARENTS = new Set(["paragraph", "heading", "tableCell", "emphasis", "strong", "delete", "link", "linkReference"]);
+/** The end of one of these closes whatever `<code>` or `<pre>` was left open inside it. */
+const RAW_ENDS = new Set(["paragraph", "heading", "list", "listItem", "table", "tableRow", "tableCell", "blockquote"]);
+
+/** How one inline tag changes the number of open `<code>` and `<pre>`; a self-closing tag does not. */
+function rawChange(html: string): -1 | 0 | 1 {
+  const tag = INLINE_TAG.exec(html.trim());
+  const name = tag?.[2]!.toLowerCase();
+  if (!tag || (name !== "code" && name !== "pre")) return 0;
+  if (tag[1]) return -1;
+  return tag[3]!.trimEnd().endsWith("/") ? 0 : 1;
+}
+
+/** Where an address starts: `www.` not after a letter or digit, `http(s)://` not after a Latin letter. */
+const ADDRESS = /(?<![\p{L}\p{N}])www\.(?=[\p{L}\p{N}-])|(?<![A-Za-z])https?:\/\/(?=[\p{L}\p{N}-])/giu;
+const TAG = /(?<!\\)<\/?[A-Za-z][A-Za-z0-9-]*(?:[\s/][^>]*)?>/g;
+
+/** An address on the mark's line that the page reads past a `<` the server reads as markup (`after_broken_link`). */
+const BROKEN_LINK = /(?:<https?:\/\/[^ \t\r\n>]*|(?:https?:\/\/|www\.)[^ \t\r\n]*\\)<[^\r\n]*$/i;
+
+/**
+ * Whether what follows `before` is still part of an address: no space, line break or HTML tag lies between. The same
+ * rule as `in_address` in `planning/text.rs`.
+ */
+function inAddress(before: string, after: string): boolean {
+  let run = /[^ \t\r\n]*$/.exec(before)![0];
+  const tag = [...run.matchAll(TAG)].at(-1);
+  if (tag) run = run.slice(tag.index + tag[0].length);
+  const closed = /^[^ \t\r\n<>]*>/.test(after);
+  return [...run.matchAll(ADDRESS)].some((address) => {
+    const head = run.slice(0, address.index);
+    const rest = run.slice(address.index);
+    const scheme = address[0].endsWith("/");
+    const linkText = head.endsWith("[") && after.startsWith("](");
+    return !linkText && !(scheme && closed && head.endsWith("<")) && !rest.includes("](") && !(head.endsWith("](") && rest.includes(")"));
+  });
+}
+
+/**
+ * The people whose every mark in the source is stuck to a bare address or lies in a `<![CDATA[` section, where the two
+ * Markdown parsers disagree: it names nobody. The same rule as `never_named` in `planning/text.rs`.
+ */
+function neverNamed(source: string): Set<string> {
+  const stuck = new Set<string>();
+  const free = new Set<string>();
+  for (const mark of source.matchAll(MENTION)) {
+    const before = source.slice(0, mark.index);
+    const open = before.lastIndexOf("<![CDATA[");
+    // The page does not see a `]]>` that follows another `]`; a section that opens its line needs no end.
+    const inCdata =
+      open >= 0 &&
+      !/(?<!\])\]\]>/.test(before.slice(open)) &&
+      (/(^|[\r\n]) *$/.test(before.slice(0, open)) || source.includes("]]>", mark.index));
+    const found = inCdata || BROKEN_LINK.test(before) || inAddress(before, source.slice(mark.index + mark[0].length));
+    (found ? stuck : free).add(mark[1]!.toLowerCase());
+  }
+  return new Set([...stuck].filter((id) => !free.has(id)));
+}
+
+/** The marks of `text` written as "@Name", for where no Markdown is drawn. */
+function namedPlain(text: string, people: readonly DbtPlanningPerson[]): string {
+  const names = new Map(people.map((p) => [p.id.toLowerCase(), p.display_name]));
+  return text.replace(MENTION, (mark, id: string) => {
+    const name = names.get(id.toLowerCase());
+    return name === undefined ? mark : `@${name}`;
+  });
+}
 
 /**
  * `@[<user id>]` becomes "@Name", for the people the server named and only where a mention counts. A person who has left
@@ -268,27 +337,27 @@ function remarkMentions(people: readonly DbtPlanningPerson[]) {
     if (last < value.length) parts.push({ type: "text", value: value.slice(last) });
     return parts;
   };
-  const walk = (node: MdNode) => {
+  // Inside an inline `<code>` or `<pre>` the text is not a mention either. The count runs over
+  // the whole block, in and out of emphasis and links.
+  const walk = (node: MdNode, open: { raw: number }) => {
     if (!Array.isArray(node.children)) return;
     const next: MdNode[] = [];
-    // Inside an HTML `<code>` or `<pre>` of the same block the text is not a mention either.
-    let raw = 0;
     for (const child of node.children) {
-      if (child.type === "html") {
-        const tag = RAW_CODE.exec(child.value ?? "");
-        if (tag) raw = tag[1] ? Math.max(0, raw - 1) : raw + 1;
+      if (child.type === "html" && INLINE_PARENTS.has(node.type ?? "")) {
+        open.raw = Math.max(0, open.raw + rawChange(child.value ?? ""));
       }
-      if (raw === 0 && child.type === "text" && typeof child.value === "string") {
+      if (open.raw === 0 && child.type === "text" && typeof child.value === "string") {
         next.push(...split(child.value));
         continue;
       }
-      if (raw === 0 && child.type && !NO_MENTIONS.has(child.type)) walk(child);
+      if (child.type && !NO_MENTIONS.has(child.type)) walk(child, open);
+      if (child.type && RAW_ENDS.has(child.type)) open.raw = 0;
       next.push(child);
     }
     node.children = next;
   };
   return () => {
-    return (tree: unknown) => walk(tree as MdNode);
+    return (tree: unknown) => walk(tree as MdNode, { raw: 0 });
   };
 }
 
@@ -438,13 +507,15 @@ export function PlanMarkdown({
   className?: string;
 }) {
   const limit = planMarkdownLimit(text);
+  const stuck = neverNamed(text);
+  const named = (mentions ?? []).filter((p) => !stuck.has(p.id.toLowerCase()));
   return (
     <div className={cn(ROOT_CLASS, className)}>
       {limit !== null ? (
-        <PlainText text={text} note={limitNote(limit)} />
+        <PlainText text={namedPlain(text, named)} note={limitNote(limit)} />
       ) : (
-        <MarkdownErrorBoundary key={text} text={text}>
-          <MarkdownBody text={text} ws={ws} mentions={mentions ?? []} />
+        <MarkdownErrorBoundary key={text} text={namedPlain(text, named)}>
+          <MarkdownBody text={text} ws={ws} mentions={named} />
         </MarkdownErrorBoundary>
       )}
     </div>
