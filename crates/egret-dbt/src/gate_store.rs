@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use egret_core::Result;
 use serde_json::Value;
 use sqlx::FromRow;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::change_store::{internal, ChangeRepo};
@@ -189,6 +190,56 @@ impl ChangeRepo {
             .map_err(internal),
             _ => Ok(vec![]),
         }
+    }
+
+    /// [`Self::resolve_owner`] for many names, in two statements however many there are.
+    pub async fn resolve_owners(
+        &self,
+        ws: Uuid,
+        specs: &[String],
+    ) -> Result<HashMap<String, Vec<Uuid>>> {
+        let mut out: HashMap<String, Vec<Uuid>> = HashMap::new();
+        let (mut groups, mut roles) = (Vec::new(), Vec::new());
+        for spec in specs {
+            match spec.split_once(':') {
+                Some(("user", v)) => {
+                    out.insert(spec.clone(), Uuid::parse_str(v).into_iter().collect());
+                }
+                Some(("group", v)) => groups.push(v),
+                Some(("role", v)) => roles.push(v),
+                _ => {}
+            }
+        }
+        for (name, user) in sqlx::query_as::<_, (String, Uuid)>(
+            "SELECT g.name, ug.user_id FROM user_groups ug JOIN groups g ON g.id = ug.group_id \
+             WHERE g.name = ANY($1)",
+        )
+        .bind(&groups)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)?
+        {
+            out.entry(format!("group:{name}")).or_default().push(user);
+        }
+        for (name, user) in sqlx::query_as::<_, (String, Uuid)>(
+            "SELECT r.name, ag.principal_id FROM access_grants ag JOIN roles r ON r.id = ag.role_id \
+              WHERE r.name = ANY($1) AND ag.principal_type = 'user' \
+                AND (ag.scope_type = 'platform' OR (ag.scope_type = 'workspace' AND ag.scope_id = $2)) \
+             UNION \
+             SELECT r.name, ug.user_id FROM access_grants ag JOIN roles r ON r.id = ag.role_id \
+               JOIN user_groups ug ON ug.group_id = ag.principal_id \
+              WHERE r.name = ANY($1) AND ag.principal_type = 'group' \
+                AND (ag.scope_type = 'platform' OR (ag.scope_type = 'workspace' AND ag.scope_id = $2))",
+        )
+        .bind(&roles)
+        .bind(ws)
+        .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)?
+        {
+            out.entry(format!("role:{name}")).or_default().push(user);
+        }
+        Ok(out)
     }
 
     pub async fn class_row(&self, cr: Uuid) -> Result<ClassRow> {

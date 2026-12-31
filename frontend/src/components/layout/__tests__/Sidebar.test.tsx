@@ -1151,3 +1151,20 @@ describe("Sidebar – Sheets entry", () => {
     await waitFor(() => expect(screen.queryByRole("link", { name: "Sheets" })).not.toBeInTheDocument());
   });
 });
+
+describe("Sidebar – open pull requests badge", () => {
+  test("asks for the open requests of the workspace and shows their number", async () => {
+    const asked: URL[] = [];
+    renderSidebar("/pipelines/eng/home", ADMIN_ME, (input) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), "http://egret.test");
+      if (url.pathname !== "/api/ws/eng/dbt/change-requests") return new Promise(() => {});
+      asked.push(url);
+      return Promise.resolve(
+        new Response(JSON.stringify({ items: [], next_cursor: null, open: 3, closed: 4 }), { headers: { "content-type": "application/json" } }),
+      );
+    });
+    expect(await screen.findByTestId("sidebar-changes-count")).toHaveTextContent("3 open");
+    expect(asked[0].searchParams.get("q")).toBe("is:open");
+    expect(asked[0].searchParams.get("limit")).toBe("1");
+  });
+});

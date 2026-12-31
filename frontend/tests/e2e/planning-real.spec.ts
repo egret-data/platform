@@ -471,23 +471,26 @@ test.describe("Plan screens on the real backend", () => {
       });
       expect(mergePrRes.status, JSON.stringify(mergePrRes.body)).toBe(201);
       const mergePr = mergePrRes.body.number;
-      const mergeHead = mergePrRes.body.head_sha;
       const linkedFromDescription = await api<IssueDto>(page, "GET", `/dbt/plan/issues/${mergeParent}`);
       expect(linkedFromDescription.body.pull_requests?.map((p) => p.number)).toEqual([mergePr]);
       expect(linkedFromDescription.body.pull_requests?.[0]?.from_description).toBe(true);
 
       seedCi(mergePr);
-      const approved = await reviewerPage.request.post(
-        `/api/ws/${WS}/dbt/projects/${PID}/change-requests/${mergePr}/reviews`,
-        { headers: await csrf(reviewerPage.context()), data: { verdict: "approve", head_sha: mergeHead } },
-      );
-      expect(approved.status(), await approved.text()).toBe(200);
+      // The reviewer comments and approves on the pull request page.
+      const remark = `Looks good, one question ${RUN}`;
+      await reviewerPage.goto(`/pipelines/${WS}/changes/${PID}/${mergePr}`);
+      await reviewerPage.getByRole("textbox", { name: "Comment" }).fill(remark);
+      await reviewerPage.getByRole("button", { name: "Comment", exact: true }).click();
+      await expect(reviewerPage.getByTestId("cr-timeline")).toContainText(remark);
+      await reviewerPage.getByTestId("review-form").getByRole("button", { name: "Approve" }).click();
+      await expect(reviewerPage.getByTestId("cr-timeline")).toContainText("approved these changes");
       await expect
         .poll(async () => (await api<{ can_merge: boolean }>(page, "GET", `/dbt/projects/${PID}/change-requests/${mergePr}/gate`)).body.can_merge)
         .toBe(true);
 
       await page.goto(`/pipelines/${WS}/changes/${PID}/${mergePr}`);
       await expect(page.getByRole("heading", { level: 1 })).toContainText(`#${mergePr}`);
+      await expect(page.getByTestId("cr-timeline")).toContainText(remark);
       const prLinked = page.locator('[data-name="Linked issues"]');
       await expect(prLinked).toContainText("Successfully merging this pull request may close these issues.");
       await expect(prLinked.getByRole("link", { name: `EG-${mergeParent} E2E merge ${RUN}` })).toBeVisible();
@@ -611,7 +614,7 @@ test.describe("Plan screens on the real backend", () => {
       const prIssues = page.locator('[data-name="Linked issues"]');
       await expect(prIssues.getByRole("link", { name: `EG-${linkIssue} E2E link ${RUN}` })).toBeVisible();
       await expect(page.getByRole("region", { name: "Timeline" })).toContainText(
-        "Linked an issue that may be closed by this pull request",
+        "linked an issue that may be closed by this pull request",
       );
       await prIssues.getByRole("button", { name: `Unlink EG-${linkIssue}` }).click();
       await expect(prIssues).toContainText("No linked issues.");
@@ -653,6 +656,27 @@ test.describe("Plan screens on the real backend", () => {
       const linkedByBranch = (await api<IssueDto & { branches: unknown[] }>(page, "GET", `/dbt/plan/issues/${branchIssue}`)).body;
       expect(linkedByBranch.pull_requests?.map((p) => p.number)).toEqual([branchPr]);
       expect(linkedByBranch.branches).toEqual([]);
+
+      // ── 10c. New pull request from the list: the branch is searched on the host ───────────
+      const listBranch = `e2e-list-${RUN}`;
+      const listTitle = `E2E from the list ${RUN}`;
+      pushBranch(repo, listBranch);
+      await page.goto(`/pipelines/${WS}/changes`);
+      await page.getByRole("button", { name: "New pull request" }).click();
+      const listDialog = page.getByRole("dialog");
+      await listDialog.getByLabel("Branch to merge").fill("e2e-list-");
+      await listDialog.getByRole("button", { name: listBranch, exact: true }).click();
+      await listDialog.getByLabel("Title").fill(listTitle);
+      await listDialog.getByRole("button", { name: "Create pull request" }).click();
+      await page.waitForURL(new RegExp(`/changes/${PID}/\\d+$`));
+      const listNumber = Number(page.url().split("/").pop());
+      await page.goto(`/pipelines/${WS}/changes`);
+      const listRow = page.getByTestId(`cr-row-${listNumber}`);
+      await expect(listRow).toContainText(listTitle);
+      await expect(listRow).toContainText(`#${listNumber}`);
+      await page.getByRole("textbox", { name: "Search" }).fill(`is:open ${RUN} list`);
+      await page.getByRole("textbox", { name: "Search" }).press("Enter");
+      await expect(listRow).toBeVisible();
 
       // ── 11. Reader sees no controls; a writer without dbt:cr:read sees only the count ─────
       const readerPage = await signInAs(browser, base, READER, USER_PASSWORD);

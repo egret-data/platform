@@ -2,6 +2,8 @@
 //! host-login identity map and the `egret/review` commit status. The gate, merge, diff views,
 //! policy and classification routes are real too and none answers 501. The shapes are final; see `egret-dbt-api::review` and `drafts/p4.3-api-contract.md`.
 
+use std::collections::{HashMap, HashSet};
+
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -18,6 +20,7 @@ use uuid::Uuid;
 use crate::change_api::need_to;
 use crate::change_store::CrRow;
 use crate::error::{DbtHttpError, DbtResult};
+use crate::gate::ReviewFact;
 use crate::review_store::{IdentityRow, ReviewRow, ReviewWrite};
 use crate::routes::DbtState;
 use crate::{
@@ -120,42 +123,79 @@ pub(crate) async fn evaluate(
     rows: Vec<ReviewRow>,
 ) -> Vec<Evaluated> {
     let authors = author_users(st, ws, cr).await.unwrap_or_default();
-    let mut perm: std::collections::HashMap<Uuid, bool> = Default::default();
-    let mut seen: std::collections::HashSet<String> = Default::default();
+    let mut may_review: HashMap<Uuid, bool> = Default::default();
+    for row in &rows {
+        if let Some(u) = row.user_id {
+            if needs_permission(&cr.head_sha, &cr.author_login, &authors, row)
+                && !may_review.contains_key(&u)
+            {
+                let ok = holds_review(st, ws, u).await;
+                may_review.insert(u, ok);
+            }
+        }
+    }
+    judge(&cr.head_sha, &cr.author_login, &authors, &may_review, rows)
+}
+
+/// The first reason a review does not count, from the review itself.
+fn own_reason(
+    head_sha: &str,
+    author_login: &str,
+    authors: &[Uuid],
+    row: &ReviewRow,
+) -> Option<DbtReviewNotCounted> {
+    if row.state == "dismissed" {
+        Some(DbtReviewNotCounted::Dismissed)
+    } else if row.state == "stale" || row.head_sha != head_sha {
+        Some(DbtReviewNotCounted::Stale)
+    } else if row.verdict == "comment" {
+        None
+    } else if row
+        .login
+        .as_deref()
+        .is_some_and(|l| l.eq_ignore_ascii_case(author_login))
+        || row.user_id.is_some_and(|u| authors.contains(&u))
+    {
+        Some(DbtReviewNotCounted::Author)
+    } else if row.user_id.is_none() {
+        Some(DbtReviewNotCounted::UnmappedLogin)
+    } else {
+        None
+    }
+}
+
+/// Whether the answer for this review depends on its reviewer holding `dbt:review`.
+pub(crate) fn needs_permission(
+    head_sha: &str,
+    author_login: &str,
+    authors: &[Uuid],
+    row: &ReviewRow,
+) -> bool {
+    row.verdict != "comment" && own_reason(head_sha, author_login, authors, row).is_none()
+}
+
+/// The rule of which reviews count, without a database: the merge gate and the pull request list
+/// share it. `rows` is newest first; `may_review` says who holds `dbt:review`.
+pub(crate) fn judge(
+    head_sha: &str,
+    author_login: &str,
+    authors: &[Uuid],
+    may_review: &HashMap<Uuid, bool>,
+    rows: Vec<ReviewRow>,
+) -> Vec<Evaluated> {
+    let mut seen: HashSet<Uuid> = Default::default();
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
-        let reason = if row.state == "dismissed" {
-            Some(DbtReviewNotCounted::Dismissed)
-        } else if row.state == "stale" || row.head_sha != cr.head_sha {
-            Some(DbtReviewNotCounted::Stale)
-        } else if row.verdict == "comment" {
-            None
-        } else if row
-            .login
-            .as_deref()
-            .is_some_and(|l| l.eq_ignore_ascii_case(&cr.author_login))
-            || row.user_id.is_some_and(|u| authors.contains(&u))
-        {
-            Some(DbtReviewNotCounted::Author)
-        } else if let Some(u) = row.user_id {
-            let ok = match perm.get(&u) {
-                Some(b) => *b,
-                None => {
-                    let b = holds_review(st, ws, u).await;
-                    perm.insert(u, b);
-                    b
+        let mut reason = own_reason(head_sha, author_login, authors, &row);
+        if reason.is_none() && row.verdict != "comment" {
+            if let Some(u) = row.user_id {
+                if !may_review.get(&u).copied().unwrap_or(false) {
+                    reason = Some(DbtReviewNotCounted::MissingPermission);
+                } else if !seen.insert(u) {
+                    reason = Some(DbtReviewNotCounted::Dismissed);
                 }
-            };
-            if !ok {
-                Some(DbtReviewNotCounted::MissingPermission)
-            } else if !seen.insert(u.to_string()) {
-                Some(DbtReviewNotCounted::Dismissed)
-            } else {
-                None
             }
-        } else {
-            Some(DbtReviewNotCounted::UnmappedLogin)
-        };
+        }
         let counts = reason.is_none() && row.verdict != "comment";
         out.push(Evaluated {
             row,
@@ -166,6 +206,26 @@ pub(crate) async fn evaluate(
     out
 }
 
+/// The reviews as the gate's rules read them: comments left out.
+pub(crate) fn review_facts(evals: Vec<Evaluated>) -> Vec<ReviewFact> {
+    evals
+        .into_iter()
+        .filter(|e| e.row.verdict != "comment")
+        .map(|e| ReviewFact {
+            verdict: if e.row.verdict == "request_changes" {
+                "changes_requested".into()
+            } else {
+                e.row.verdict.clone()
+            },
+            counted: e.counts,
+            reviewer: e.row.user_id.map(|id| DbtUserRef {
+                id,
+                display_name: e.row.user_name.clone().unwrap_or_default(),
+            }),
+        })
+        .collect()
+}
+
 fn user_ref(id: Option<Uuid>, name: Option<String>) -> Option<DbtUserRef> {
     id.map(|id| DbtUserRef {
         id,
@@ -173,20 +233,45 @@ fn user_ref(id: Option<Uuid>, name: Option<String>) -> Option<DbtUserRef> {
     })
 }
 
+fn verdict_of(s: &str) -> DbtReviewVerdict {
+    match s {
+        "approve" => DbtReviewVerdict::Approve,
+        "request_changes" => DbtReviewVerdict::RequestChanges,
+        _ => DbtReviewVerdict::Comment,
+    }
+}
+
+fn state_of(s: &str) -> DbtReviewState {
+    match s {
+        "stale" => DbtReviewState::Stale,
+        "dismissed" => DbtReviewState::Dismissed,
+        _ => DbtReviewState::Active,
+    }
+}
+
+/// A review as a timeline entry carries it.
+pub(crate) fn timeline_review(r: ReviewRow) -> DbtCrTimelineReview {
+    DbtCrTimelineReview {
+        id: r.id,
+        verdict: verdict_of(&r.verdict),
+        state: state_of(&r.state),
+        reviewer: DbtReviewer {
+            user: user_ref(r.user_id, r.user_name),
+            host_login: r.login,
+        },
+        head_sha: r.head_sha,
+        body: r.body,
+        dismiss_reason: r.dismiss_reason,
+        submitted_at: r.submitted_at,
+    }
+}
+
 fn review_dto(e: Evaluated) -> DbtCrReview {
     let r = e.row;
     DbtCrReview {
         id: r.id,
-        verdict: match r.verdict.as_str() {
-            "approve" => DbtReviewVerdict::Approve,
-            "request_changes" => DbtReviewVerdict::RequestChanges,
-            _ => DbtReviewVerdict::Comment,
-        },
-        state: match r.state.as_str() {
-            "stale" => DbtReviewState::Stale,
-            "dismissed" => DbtReviewState::Dismissed,
-            _ => DbtReviewState::Active,
-        },
+        verdict: verdict_of(&r.verdict),
+        state: state_of(&r.state),
         reviewer: DbtReviewer {
             user: user_ref(r.user_id, r.user_name),
             host_login: r.login,

@@ -384,7 +384,7 @@ pub async fn sweep_red_wap_schemas(
           WHERE d.status = 'failed' AND d.wap ? 'schemas' AND NOT d.wap ? 'swept_at' \
             AND d.finished_at < now() - make_interval(secs => $1) \
             AND ($2::uuid IS NULL OR p.workspace_id = $2) \
-          ORDER BY d.finished_at LIMIT 50",
+          ORDER BY (d.wap->>'sweep_failed_at')::float8 NULLS FIRST, d.finished_at LIMIT 50",
     )
     .bind(older_than.as_secs_f64())
     .bind(only_workspace)
@@ -470,7 +470,17 @@ pub async fn sweep_red_wap_schemas(
             dropped.push(schema.to_string());
         }
         if failed {
-            continue; // retried on the next pass
+            // Retried on a later pass, after everything that has not failed: otherwise fifty
+            // that always fail would keep every newer one out of the batch.
+            sqlx::query(
+                "UPDATE dbt.deployments SET wap = jsonb_set(wap, '{sweep_failed_at}', \
+                        to_jsonb(extract(epoch FROM clock_timestamp()))) \
+                 WHERE id = $1",
+            )
+            .bind(id)
+            .execute(pool)
+            .await?;
+            continue;
         }
         sqlx::query(
             "UPDATE dbt.deployments SET wap = jsonb_set(wap, '{swept_at}', to_jsonb(now()::text)) \

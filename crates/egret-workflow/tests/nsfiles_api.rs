@@ -1635,6 +1635,11 @@ fn python_entries(zip: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
         let src = dir.join("W9bExportRead.java");
         std::fs::write(&src, JAVA_READ).unwrap();
         let o = std::process::Command::new("java")
+            .args([
+                "-XX:-UsePerfData",
+                "-Xlog:disable",
+                "-Xlog:all=warning:stderr",
+            ])
             .arg("-Dstdout.encoding=UTF-8")
             .arg(&src)
             .arg(&p)

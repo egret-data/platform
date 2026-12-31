@@ -93,7 +93,7 @@ export function IssuesOfPullRequest({
   return (
     <section data-name="Linked issues" className="space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-base font-semibold">Linked issues</h2>
+        <h2 className="text-base font-semibold">Development</h2>
         {links?.can_edit && canWrite ? (
           <Popover open={open} onOpenChange={setOpen}>
             <PopoverTrigger asChild>

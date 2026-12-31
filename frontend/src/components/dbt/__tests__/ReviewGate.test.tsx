@@ -119,7 +119,7 @@ describe("merge status bar", () => {
     const pill = await screen.findByTestId("ci-pill", undefined, LONG);
     expect(pill.textContent).toBe("CI passed");
     await userEvent.click(pill);
-    await waitFor(() => expect(screen.getByRole("tab", { name: "Checks" }).getAttribute("data-state")).toBe("active"));
+    await waitFor(() => expect(screen.getByRole("tab", { name: /^Checks/ }).getAttribute("data-state")).toBe("active"));
   });
 
   it("offers the fix as a button that opens the matching tab", async () => {
@@ -159,10 +159,10 @@ describe("reviews", () => {
     setup(crPath(13, "reviews"), REVIEWER);
     expect(await screen.findByTestId("reviews-empty", undefined, LONG)).toBeTruthy();
     expect(screen.getByTestId("reviewer-list").textContent).toContain("finance-data (group)");
-    await userEvent.click(within(screen.getByTestId("reviews-panel")).getByRole("button", { name: "Approve" }));
+    await userEvent.click(within(screen.getByTestId("review-form")).getByRole("button", { name: "Approve" }));
     const row = await screen.findByTestId("review-rv1", undefined, LONG);
     expect(row.textContent).toContain("Linh Tran");
-    expect(row.textContent).toContain("Approved");
+    expect(row.textContent).toContain("approved these changes");
     const body = server.calls.find((c) => c.method === "POST" && c.path.endsWith("/reviews"))!.body as Record<string, unknown>;
     expect(body).toMatchObject({ verdict: "approve", head_sha: cr13().head_sha });
     await waitFor(() => expect(screen.getByTestId("req-approvals").textContent).toContain("Met"));
@@ -184,16 +184,19 @@ describe("reviews", () => {
   it("explains why an old review does not count", async () => {
     setup(crPath(13, "reviews"), REVIEWER, (s) => {
       s.rg.reviews.set(13, [{ id: "old", verdict: "approve", state: "stale", reviewer: { user: { id: "u3", display_name: "Mai Le" }, host_login: null }, source: "egret", head_sha: "0000000aaaa", body: null, submitted_at: "2026-12-08T08:00:00Z", dismissed_by: null, dismiss_reason: null, counts_toward_gate: false, not_counted_reason: "stale" }]);
+      // A review is drawn where the timeline says it was given.
+      s.addCrEvent(13, { id: "e-old", kind: "review_submitted", at: "2026-12-08T08:00:00Z", review: { id: "old", verdict: "approve", state: "stale", reviewer: { user: { id: "u3", display_name: "Mai Le" }, host_login: null }, head_sha: "0000000aaaa", body: null, dismiss_reason: null, submitted_at: "2026-12-08T08:00:00Z" } });
     });
     const row = await screen.findByTestId("review-old", undefined, LONG);
     expect(row.textContent).toContain("Out of date");
-    expect(row.textContent).toContain("new commits were pushed after this review");
+    // Why it does not count comes from the review list, which may answer after the timeline.
+    await waitFor(() => expect(row.textContent).toContain("new commits were pushed after this review"), LONG);
   });
 
   it("tells a reviewer without the permission, and the author, that they cannot review", async () => {
     setup(crPath(13, "reviews"), READ);
     expect(await screen.findByTestId("review-no-permission", undefined, LONG)).toBeTruthy();
-    expect(within(screen.getByTestId("reviews-panel")).queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.queryByTestId("review-form")).toBeNull();
   });
 });
 
@@ -218,7 +221,7 @@ describe("merge", () => {
       </QueryClientProvider>,
     );
     await screen.findByTestId("reviews-empty", undefined, LONG);
-    await userEvent.click(within(screen.getByTestId("reviews-panel")).getByRole("button", { name: "Approve" }));
+    await userEvent.click(within(screen.getByTestId("review-form")).getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(screen.getByTestId("gate-headline").textContent).toBe("Ready to merge"));
     await userEvent.click(screen.getByTestId("merge-open"));
     await userEvent.click(screen.getByTestId("merge-confirm"));
@@ -231,7 +234,7 @@ describe("merge", () => {
   it("merges when the rules are met", async () => {
     setup(crPath(13, "reviews"), MERGER, ready);
     await screen.findByTestId("reviews-empty", undefined, LONG);
-    await userEvent.click(within(screen.getByTestId("reviews-panel")).getByRole("button", { name: "Approve" }));
+    await userEvent.click(within(screen.getByTestId("review-form")).getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(screen.getByTestId("gate-headline").textContent).toBe("Ready to merge"));
     await userEvent.click(screen.getByTestId("merge-open"));
     await userEvent.click(screen.getByRole("radio", { name: "Squash and merge" }));
@@ -245,7 +248,7 @@ describe("merge", () => {
   it("on 409 gate_not_satisfied shows what is missing now instead of a generic error", async () => {
     setup(crPath(13, "reviews"), MERGER, ready);
     await screen.findByTestId("reviews-empty", undefined, LONG);
-    await userEvent.click(within(screen.getByTestId("reviews-panel")).getByRole("button", { name: "Approve" }));
+    await userEvent.click(within(screen.getByTestId("review-form")).getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(screen.getByTestId("gate-headline").textContent).toBe("Ready to merge"));
     // A check turns red after the page loaded: the button is still "Merge pull request" for the loaded gate.
     cr13().ci = { ...cr13().ci, state: "failed" };
@@ -296,7 +299,7 @@ describe("merge", () => {
   it("goes from 409 to override: the refusal lists the gaps, then the override is available", async () => {
     setup(crPath(13, "reviews"), MERGER, (s) => { ready(s); s.rg.allowOverride = true; }, { platformPermissions: ["dbt:gate:override"] });
     await screen.findByTestId("reviews-empty", undefined, LONG);
-    await userEvent.click(within(screen.getByTestId("reviews-panel")).getByRole("button", { name: "Approve" }));
+    await userEvent.click(within(screen.getByTestId("review-form")).getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(screen.getByTestId("gate-headline").textContent).toBe("Ready to merge"));
     cr13().ci = { ...cr13().ci, state: "failed" };
     await userEvent.click(screen.getByTestId("merge-open"));

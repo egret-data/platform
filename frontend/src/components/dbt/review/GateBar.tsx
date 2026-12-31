@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlertTriangle, CheckCircle2, ExternalLink, RotateCw } from "lucide-react";
+import { AlertTriangle, CircleCheck, ExternalLink, RotateCw } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -12,8 +12,9 @@ import { CiNotConfigured } from "@/components/dbt/ci/CiNotConfigured";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { Forbidden } from "@/routes/Forbidden";
 import { MergeControl } from "@/components/dbt/review/MergeControl";
-import { gateProgress, shortSha } from "@/components/dbt/review/reviewStatus";
-import { GateRequirementRow } from "@/components/dbt/review/GateRequirementRow";
+import { gateHeadline, gateProgress, shortSha } from "@/components/dbt/review/reviewStatus";
+import { PrRuleRow, mergeLines } from "@/components/dbt/review/PrRuleRow";
+import { cn } from "@/lib/utils";
 import { projectTabPath } from "@/components/dbt/review/reviewStatus";
 import type { DbtDesignRefDto } from "@/api/generated/model";
 import { designPath } from "@/routes/pipelines/designs/designUi";
@@ -116,7 +117,7 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab, design, onLinkDesig
   const { met, total } = gateProgress(gate);
   const merged = cr.status === "merged";
   const closed = cr.status === "closed";
-  const headline = merged ? "Merged" : closed ? "Closed, not merged" : gate.can_merge ? "Ready to merge" : gate.next_step?.text ?? "Not ready to merge";
+  const headline = gateHeadline(cr, gate);
   const done = merged || gate.can_merge;
   const refresh = () => Promise.all([qc.invalidateQueries({ queryKey: getDbtGetGateQueryKey(ws, projectId, cr.number) }), qc.invalidateQueries({ queryKey: getDbtGetChangeRequestQueryKey(ws, projectId, cr.number) })]);
 
@@ -139,7 +140,7 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab, design, onLinkDesig
   // Every unmet rule that is fixed by running CI again shares this one button.
   const needsRerun = !settled && cr.viewer_can.rerun_ci && openReqs.some((r) => r.fix?.action.kind === "rerun_ci" || r.fix?.action.kind === "open_check");
   const renderReq = (r: DbtGateRequirement) => (
-    <GateRequirementRow
+    <PrRuleRow
       key={r.id}
       r={r}
       hideFixText={settled || r.fix?.text === gate.next_step?.text}
@@ -151,38 +152,47 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab, design, onLinkDesig
     />
   );
 
+  const lines = settled ? [] : mergeLines(gate.requirements);
+  // The rules already shown by their line are not listed again under it.
+  const inLines = new Set(lines.flatMap((l) => l.open.map((r) => r.id)));
+  const showActions = cr.status === "open" || needsRerun;
+
   return (
-    <section aria-label="Merge status" className="mb-6 rounded-lg border" data-testid="gate-bar">
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b p-4">
-        <div className="min-w-0 space-y-1">
-          {!done ? <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Next step</p> : null}
-          <p className="flex items-start gap-2 text-base font-medium" data-testid="gate-headline">
-            {done ? <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-success" aria-hidden /> : <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-highlight" aria-hidden />}
-            <span className="min-w-0 break-words">{headline}</span>
+    <section aria-label="Merge status" className={cn("mb-6 rounded-md border", cr.status === "open" && gate.can_merge && "border-success")} data-testid="gate-bar">
+      <div className="flex items-start gap-3 border-b px-4 py-3">
+        {done ? <CircleCheck className="mt-0.5 size-5 shrink-0 text-success" aria-hidden /> : <AlertTriangle className="mt-0.5 size-5 shrink-0 text-highlight" aria-hidden />}
+        <div className="min-w-0 flex-1">
+          <p className="break-words text-sm font-semibold" data-testid="gate-headline">
+            {headline}
           </p>
           {!merged && !closed ? (
-            <p className="text-sm text-muted-foreground">
-              {met} of {total} rules met on commit <span className="font-mono text-xs">{shortSha(gate.head_sha)}</span>
+            <p className="text-xs text-muted-foreground">
+              {met} of {total} rules met on commit <span className="font-mono">{shortSha(gate.head_sha)}</span>
               {(gate.classification.overridden_to ?? gate.classification.class) === "model_extending" ? " · This change adds public models, so it needs more review." : (gate.classification.overridden_to ?? gate.classification.class) === "unknown" ? " · Egret could not tell what this change does, so it needs more review." : ""}
             </p>
           ) : null}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {needsRerun ? (
-            <Button size="sm" variant="outline" disabled={rerun.isPending} onClick={() => void doRerun()} data-testid="gate-rerun">
-              <RotateCw className="mr-1 h-4 w-4" aria-hidden /> Re-run checks
-            </Button>
-          ) : null}
-          {cr.status === "open" ? <MergeControl ws={ws} projectId={projectId} cr={cr} gate={gate} /> : null}
-        </div>
       </div>
 
       {notConfigured ? <div className="border-b p-4"><CiNotConfigured ws={ws} projectId={projectId} /></div> : null}
-      <ul className="divide-y" aria-label="Merge rules">
-        {openReqs.map((r) => renderReq(r))}
+      <ul className="divide-y empty:hidden" aria-label="Merge rules">
+        {lines.map((l) =>
+          l.open.length > 0 ? (
+            l.open.map((r) => renderReq(r))
+          ) : (
+            <li key={l.id} className="flex items-start gap-3 px-4 py-3">
+              <CircleCheck className="mt-0.5 size-5 shrink-0 text-success" aria-hidden />
+              <div className="min-w-0">
+                <p className="text-sm font-semibold">{l.title}</p>
+                <p className="text-xs text-muted-foreground">{l.text}</p>
+              </div>
+            </li>
+          ),
+        )}
+        {openReqs.filter((r) => !inLines.has(r.id)).map((r) => renderReq(r))}
       </ul>
       {metReqs.length > 0 ? (
-        <details className="group border-t" open={openReqs.length === 0 && !settled} data-testid="met-rules">
+        <details className={cn("group", !settled && "border-t")} data-testid="met-rules">
           <summary className="cursor-pointer px-4 py-3 text-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
             {settled ? `Rules when the change was ${merged ? "merged" : "closed"}: ${met} of ${total} met` : `${metReqs.length} rule${metReqs.length === 1 ? "" : "s"} met`}
           </summary>
@@ -192,6 +202,23 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab, design, onLinkDesig
         </details>
       ) : null}
 
+      {showActions ? (
+        <div className="space-y-2 border-t px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {cr.status === "open" ? <MergeControl ws={ws} projectId={projectId} cr={cr} gate={gate} /> : null}
+            {needsRerun ? (
+              <Button size="sm" variant="outline" disabled={rerun.isPending} onClick={() => void doRerun()} data-testid="gate-rerun">
+                <RotateCw className="mr-1 h-4 w-4" aria-hidden /> Re-run checks
+              </Button>
+            ) : null}
+          </div>
+          {cr.status === "open" && gate.viewer?.can_review === false ? (
+            <p className="text-xs text-muted-foreground" data-testid="review-no-permission">
+              You cannot review this change. You wrote it, or you do not have the dbt:review permission.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2 text-xs text-muted-foreground">
         <span>
           {gate.policy.source === "egret_yml" ? (

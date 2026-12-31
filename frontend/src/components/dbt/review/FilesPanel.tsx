@@ -1,11 +1,12 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ExternalLink } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
 import type { StatusTone } from "@/components/ui/status-badge";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
-import { useDbtGetCrDiff, useDbtListCrFiles } from "@/api/generated/dbt/dbt";
+import { getDbtGetCrDiffQueryKey, getDbtListCrFilesQueryKey, useDbtGetCrDiff, useDbtListCrFiles } from "@/api/generated/dbt/dbt";
+import { NewCommitsNotice } from "@/components/dbt/review/NewCommitsNotice";
 import type { DbtCrFile, DbtFileChangeStatus } from "@/api/generated/model";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { Forbidden } from "@/routes/Forbidden";
@@ -14,6 +15,9 @@ import { ownerLabel } from "@/components/dbt/review/reviewStatus";
 
 const STATUS_LABEL: Record<DbtFileChangeStatus, string> = { added: "Added", modified: "Modified", removed: "Removed", renamed: "Renamed" };
 const STATUS_TONE: Record<DbtFileChangeStatus, StatusTone> = { added: "success", modified: "primary", removed: "destructive", renamed: "neutral" };
+
+/** The file list of one head commit. */
+export const filesKey = (ws: string, projectId: string, n: number, sha: string) => [...getDbtListCrFilesQueryKey(ws, projectId, n), sha];
 
 /** A patch, one line per row, tinted by `+` and `-`. The patch is text from the host; it is never parsed as HTML. */
 export function PatchView({ patch }: { patch: string }) {
@@ -33,8 +37,18 @@ export function PatchView({ patch }: { patch: string }) {
   );
 }
 
-function DiffOf({ ws, projectId, n, path, fallbackUrl }: { ws: string; projectId: string; n: number; path: string; fallbackUrl: string | null }) {
-  const q = useDbtGetCrDiff(ws, projectId, n, { path }, { query: { retry: false } });
+/** The commit on screen, and how to move on once newer ones arrived. */
+export interface ShownCommit {
+  sha: string;
+  moved: boolean;
+  onReload: () => void;
+}
+
+function DiffOf({ ws, projectId, n, path, fallbackUrl, shown }: { ws: string; projectId: string; n: number; path: string; fallbackUrl: string | null; shown: ShownCommit }) {
+  // Kept per commit on screen, so a push does not rewrite a diff somebody is reading.
+  const q = useDbtGetCrDiff(ws, projectId, n, { path }, {
+    query: { queryKey: [...getDbtGetCrDiffQueryKey(ws, projectId, n, { path }), shown.sha], retry: false, staleTime: Infinity },
+  });
   if (q.isLoading) return <ListSkeleton rows={4} cols={1} />;
   const d = q.data?.status === 200 ? q.data.data : undefined;
   if (q.isError || !d) {
@@ -49,6 +63,8 @@ function DiffOf({ ws, projectId, n, path, fallbackUrl }: { ws: string; projectId
       </Alert>
     );
   }
+  // First opened after the push: what the host answers is not the commit on screen.
+  if (shown.moved && d.head_sha !== shown.sha) return <NewCommitsNotice onReload={shown.onReload} />;
   const host = safeHostUrl(d.host_url) ?? fallbackUrl;
   if (d.language === "redacted") {
     // The server never serves credentials or keys as a diff (`.env`, `profiles.yml`, `*.pem`, `secrets/`).
@@ -83,7 +99,7 @@ function DiffOf({ ws, projectId, n, path, fallbackUrl }: { ws: string; projectId
   );
 }
 
-function FileRow({ f, open, onToggle, ws, projectId, n, hostUrl }: { f: DbtCrFile; open: boolean; onToggle: () => void; ws: string; projectId: string; n: number; hostUrl: string | null }) {
+function FileRow({ f, open, onToggle, ws, projectId, n, hostUrl, shown }: { f: DbtCrFile; open: boolean; onToggle: () => void; ws: string; projectId: string; n: number; hostUrl: string | null; shown: ShownCommit }) {
   return (
     <li className="py-2" data-testid={`file-${f.path}`}>
       <button type="button" onClick={onToggle} aria-expanded={open} className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-1 py-1 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
@@ -111,7 +127,7 @@ function FileRow({ f, open, onToggle, ws, projectId, n, hostUrl }: { f: DbtCrFil
               ) : null}
             </p>
           ) : (
-            <DiffOf ws={ws} projectId={projectId} n={n} path={f.path} fallbackUrl={hostUrl} />
+            <DiffOf ws={ws} projectId={projectId} n={n} path={f.path} fallbackUrl={hostUrl} shown={shown} />
           )}
         </div>
       ) : null}
@@ -119,15 +135,33 @@ function FileRow({ f, open, onToggle, ws, projectId, n, hostUrl }: { f: DbtCrFil
   );
 }
 
-/** Files changed by the change request, each opening its diff. */
-export function FilesPanel({ ws, projectId, n, hostUrl }: { ws: string; projectId: string; n: number; hostUrl: string | null }) {
-  const q = useDbtListCrFiles(ws, projectId, n, { query: { retry: false } });
+/**
+ * Files changed by the change request, each opening its diff. `action` stands on the line of the file
+ * count, and `below` right under that line.
+ */
+export function FilesPanel({ ws, projectId, n, hostUrl, shown, action, below }: { ws: string; projectId: string; n: number; hostUrl: string | null; shown: ShownCommit; action?: ReactNode; below?: ReactNode }) {
+  const q = useDbtListCrFiles(ws, projectId, n, { query: { queryKey: filesKey(ws, projectId, n, shown.sha), retry: false, staleTime: Infinity } });
   const [openPath, setOpenPath] = useState<string | null>(null);
-  if (q.isLoading) return <ListSkeleton rows={5} cols={2} />;
+  // The line stays while the files load, fail or are none: a review does not wait for them.
+  const framed = (summary: ReactNode, content: ReactNode) => (
+    <div className="space-y-3">
+      {summary || action ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>{summary}</div>
+          {action}
+        </div>
+      ) : null}
+      {shown.moved ? <NewCommitsNotice onReload={shown.onReload} /> : null}
+      {below}
+      {content}
+    </div>
+  );
+  if (q.isLoading) return framed(null, <ListSkeleton rows={5} cols={2} />);
   const data = q.data?.status === 200 ? q.data.data : undefined;
   if (q.isError || !data) {
     if (dbtErrorKind(q.error) === "forbidden") return <Forbidden level="section" reason="You need the dbt:cr:read permission to see the files of a pull request." />;
-    return (
+    return framed(
+      null,
       <Alert variant="destructive">
         <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
           <span>{dbtErrorMessage(q.error, "Could not load the files.")}</span>
@@ -135,17 +169,17 @@ export function FilesPanel({ ws, projectId, n, hostUrl }: { ws: string; projectI
             Try again
           </Button>
         </AlertDescription>
-      </Alert>
+      </Alert>,
     );
   }
-  if (data.files.length === 0) return <p className="text-sm text-muted-foreground" data-testid="files-empty">This pull request has no file changes yet.</p>;
+  if (data.files.length === 0) return framed(null, <p className="text-sm text-muted-foreground" data-testid="files-empty">This pull request has no file changes yet.</p>);
   const adds = data.files.reduce((a, f) => a + f.additions, 0);
   const dels = data.files.reduce((a, f) => a + f.deletions, 0);
-  return (
-    <div className="space-y-3">
-      <p className="text-sm text-muted-foreground">
-        {data.files.length} file{data.files.length === 1 ? "" : "s"} changed, <span className="text-success">+{adds}</span> <span className="text-destructive">−{dels}</span>
-      </p>
+  return framed(
+    <p className="text-sm text-muted-foreground">
+      {data.files.length} file{data.files.length === 1 ? "" : "s"} changed, <span className="text-success">+{adds}</span> <span className="text-destructive">−{dels}</span>
+    </p>,
+    <>
       {data.truncated ? (
         <Alert>
           <AlertDescription>The host lists at most 3000 files. The rest are on the Git host.</AlertDescription>
@@ -153,9 +187,9 @@ export function FilesPanel({ ws, projectId, n, hostUrl }: { ws: string; projectI
       ) : null}
       <ul className="divide-y rounded-md border px-3" aria-label="Changed files">
         {data.files.map((f) => (
-          <FileRow key={f.path} f={f} open={openPath === f.path} onToggle={() => setOpenPath(openPath === f.path ? null : f.path)} ws={ws} projectId={projectId} n={n} hostUrl={hostUrl} />
+          <FileRow key={f.path} f={f} open={openPath === f.path} onToggle={() => setOpenPath(openPath === f.path ? null : f.path)} ws={ws} projectId={projectId} n={n} hostUrl={hostUrl} shown={shown} />
         ))}
       </ul>
-    </div>
+    </>,
   );
 }

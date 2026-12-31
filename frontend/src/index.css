@@ -142,6 +142,9 @@
   --highlight-foreground: oklch(0.28 0.06 65);
   --success: oklch(0.55 0.14 155);
   --success-foreground: oklch(0.99 0 0);
+  /* The green fill of a button: `--success` under its own text is 4.42:1, below the 4.5:1 a label needs. */
+  --success-solid: oklch(0.52 0.14 155);
+  --success-solid-hover: oklch(0.47 0.13 155);
 
   /* Issue state solids of the issue page and list (spec 10.3): white ink at 4.5:1 in both
      themes; pinned by planLabelContrast.test.ts. */
@@ -231,6 +234,8 @@
   --highlight-foreground: oklch(0.22 0.05 70);
   --success: oklch(0.72 0.14 155);
   --success-foreground: oklch(0.18 0.04 155);
+  --success-solid: oklch(0.72 0.14 155);
+  --success-solid-hover: oklch(0.67 0.14 155);
 
   /* Issue state solids in dark mode. */
   --issue-open: oklch(0.5 0.15 152);
@@ -303,6 +308,8 @@
   --color-highlight-foreground: var(--highlight-foreground);
   --color-success: var(--success);
   --color-success-foreground: var(--success-foreground);
+  --color-success-solid: var(--success-solid);
+  --color-success-solid-hover: var(--success-solid-hover);
   --color-issue-open: var(--issue-open);
   --color-issue-open-foreground: var(--issue-open-foreground);
   --color-issue-closed: var(--issue-closed);

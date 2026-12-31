@@ -31,9 +31,9 @@ pub struct ReviewRow {
 
 const REVIEW_SELECT: &str = "SELECT r.id, r.verdict, r.state, r.source, \
     COALESCE(r.reviewer_user_id, hi.user_id) AS user_id, \
-    COALESCE(NULLIF(u.name, ''), u.email::text) AS user_name, r.reviewer_login AS login, \
+    COALESCE(CASE WHEN btrim(u.name) = '' OR u.name LIKE '%@%' THEN NULL ELSE btrim(u.name) END, NULLIF(r.reviewer_login, ''), 'Unknown user') AS user_name, r.reviewer_login AS login, \
     r.head_sha, r.body, r.submitted_at, r.dismissed_by, \
-    COALESCE(NULLIF(du.name, ''), du.email::text) AS dismissed_by_name, r.dismiss_reason \
+    COALESCE(CASE WHEN btrim(du.name) = '' OR du.name LIKE '%@%' THEN NULL ELSE btrim(du.name) END, 'Unknown user') AS dismissed_by_name, r.dismiss_reason \
     FROM dbt.cr_reviews r JOIN dbt.projects p ON p.id = r.project_id \
     LEFT JOIN dbt.host_identities hi ON hi.workspace_id = p.workspace_id \
         AND hi.host_kind = 'github' AND r.reviewer_user_id IS NULL \
@@ -126,12 +126,46 @@ pub(crate) async fn mark_stale(
     Ok(ids.len())
 }
 
+/// A review with the change request it belongs to, for reading many change requests at once.
+#[derive(Debug, FromRow)]
+pub struct CrReviewRow {
+    pub cr_id: Uuid,
+    #[sqlx(flatten)]
+    pub row: ReviewRow,
+}
+
 impl ChangeRepo {
+    /// The reviews of many change requests in one statement, newest first.
+    pub async fn list_reviews_many(&self, ws: Uuid, crs: &[Uuid]) -> Result<Vec<CrReviewRow>> {
+        let q = REVIEW_SELECT
+            .replacen("SELECT ", "SELECT r.cr_id, ", 1)
+            .replacen("r.cr_id = $2", "r.cr_id = ANY($2)", 1);
+        let q = format!("{q} ORDER BY r.submitted_at DESC, r.id DESC");
+        sqlx::query_as(sqlx::AssertSqlSafe(q))
+            .bind(ws)
+            .bind(crs)
+            .fetch_all(&self.db.pool)
+            .await
+            .map_err(internal)
+    }
+
     pub async fn list_reviews(&self, ws: Uuid, cr: Uuid) -> Result<Vec<ReviewRow>> {
         let q = format!("{REVIEW_SELECT} ORDER BY r.submitted_at DESC, r.id DESC");
         sqlx::query_as(sqlx::AssertSqlSafe(q))
             .bind(ws)
             .bind(cr)
+            .fetch_all(&self.db.pool)
+            .await
+            .map_err(internal)
+    }
+
+    /// The reviews with these ids, in one query.
+    pub async fn reviews_by_id(&self, ws: Uuid, cr: Uuid, ids: &[Uuid]) -> Result<Vec<ReviewRow>> {
+        let q = format!("{REVIEW_SELECT} AND r.id = ANY($3)");
+        sqlx::query_as(sqlx::AssertSqlSafe(q))
+            .bind(ws)
+            .bind(cr)
+            .bind(ids)
             .fetch_all(&self.db.pool)
             .await
             .map_err(internal)
@@ -435,18 +469,21 @@ impl ChangeRepo {
         .map_err(internal)
     }
 
-    /// Display name (the name, else the email) and the confirmed host login of users.
+    /// Display name and the confirmed host login of users. A pull request page shows the name, so
+    /// it is never an email address: the name without `@`, else the login.
     pub async fn user_labels(
         &self,
         ws: Uuid,
         ids: &[Uuid],
     ) -> Result<Vec<(Uuid, String, Option<String>)>> {
         sqlx::query_as(
-            "SELECT u.id, COALESCE(NULLIF(u.name, ''), u.email::text), \
-                    (SELECT h.login FROM dbt.host_identities h \
+            "SELECT u.id, COALESCE(CASE WHEN btrim(u.name) = '' OR u.name LIKE '%@%' THEN NULL \
+                    ELSE btrim(u.name) END, i.login, 'Unknown user'), i.login \
+               FROM users u \
+               LEFT JOIN LATERAL (SELECT h.login FROM dbt.host_identities h \
                       WHERE h.workspace_id = $1 AND h.user_id = u.id AND h.host_kind = 'github' \
-                      ORDER BY h.confirmed_at LIMIT 1) \
-               FROM users u WHERE u.id = ANY($2)",
+                      ORDER BY h.confirmed_at LIMIT 1) i ON true \
+              WHERE u.id = ANY($2)",
         )
         .bind(ws)
         .bind(ids)

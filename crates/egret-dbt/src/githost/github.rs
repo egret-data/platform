@@ -9,8 +9,8 @@ use serde_json::{json, Value};
 
 use super::{
     merge_refusal, ChangedFile, ChangedFiles, FileContent, GitHost, GitHostError, GitHostResult,
-    HostReview, HostReviewState, MergeOutcome, NewPr, PrInfo, PrPatch, PrState, StatusState,
-    TokenInfo,
+    HostCommit, HostReview, HostReviewState, MergeOutcome, NewPr, PrInfo, PrPatch, PrState,
+    StatusState, TokenInfo, MAX_PR_COMMITS,
 };
 
 const DEFAULT_API: &str = "https://api.github.com";
@@ -210,6 +210,24 @@ fn parse_review(v: &Value) -> Option<HostReview> {
 
 fn pr_or_err(v: &Value) -> GitHostResult<PrInfo> {
     parse_pr(v).ok_or_else(|| GitHostError::Host("unexpected pull request shape".into()))
+}
+
+fn host_commit(v: &Value) -> Option<HostCommit> {
+    let commit = v.get("commit")?;
+    let date = commit.get("committer").and_then(|c| s(c, "date"))?;
+    let message = s(commit, "message").unwrap_or_default();
+    Some(HostCommit {
+        sha: s(v, "sha")?,
+        message_first_line: message.lines().next().unwrap_or_default().to_string(),
+        author_name: commit
+            .get("author")
+            .and_then(|a| s(a, "name"))
+            .unwrap_or_default(),
+        author_login: v.get("author").and_then(|a| s(a, "login")),
+        committed_at: chrono::DateTime::parse_from_rfc3339(&date)
+            .ok()?
+            .with_timezone(&chrono::Utc),
+    })
 }
 
 #[async_trait::async_trait]
@@ -495,6 +513,68 @@ impl GitHost for GitHubHost {
             Err(GitHostError::NotFound) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    async fn list_branches(&self, repo: &str, prefix: &str) -> GitHostResult<(Vec<String>, bool)> {
+        let shape = || GitHostError::Host("unexpected branch list shape".into());
+        // GitHub's branch list has no search: a prefix is asked of `matching-refs`, which
+        // answers every ref that starts with it.
+        if !prefix.is_empty() {
+            let path = format!(
+                "/repos/{repo}/git/matching-refs/heads/{}",
+                encode_path(prefix)
+            );
+            let (_, _, v) = self.call(Method::GET, &path, None).await?;
+            let names = v
+                .as_array()
+                .ok_or_else(shape)?
+                .iter()
+                .filter_map(|r| s(r, "ref"))
+                .filter_map(|r| r.strip_prefix("refs/heads/").map(str::to_string))
+                .collect();
+            return Ok((names, false));
+        }
+        let mut names = Vec::new();
+        for page in 1..=3 {
+            let path = format!("/repos/{repo}/branches?per_page=100&page={page}");
+            let (_, _, v) = self.call(Method::GET, &path, None).await?;
+            let list = v.as_array().ok_or_else(shape)?;
+            names.extend(list.iter().filter_map(|b| s(b, "name")));
+            if list.len() < 100 {
+                return Ok((names, false));
+            }
+        }
+        Ok((names, true))
+    }
+
+    async fn list_commits(
+        &self,
+        repo: &str,
+        number: i32,
+    ) -> GitHostResult<(Vec<HostCommit>, bool)> {
+        let shape = || GitHostError::Host("unexpected commit list shape".into());
+        let mut commits = Vec::new();
+        for page in 1..=3 {
+            let path = format!("/repos/{repo}/pulls/{number}/commits?per_page=100&page={page}");
+            let (_, _, v) = self.call(Method::GET, &path, None).await?;
+            let list = v.as_array().ok_or_else(shape)?;
+            for c in list {
+                commits.push(host_commit(c).ok_or_else(shape)?);
+            }
+            if list.len() < 100 {
+                break;
+            }
+        }
+        // GitHub stops at 250 without saying so: the pull request itself has the count.
+        let more = if commits.len() >= MAX_PR_COMMITS {
+            let path = format!("/repos/{repo}/pulls/{number}");
+            let (_, _, v) = self.call(Method::GET, &path, None).await?;
+            v.get("commits").and_then(Value::as_u64).ok_or_else(shape)? > MAX_PR_COMMITS as u64
+        } else {
+            false
+        };
+        commits.truncate(MAX_PR_COMMITS);
+        Ok((commits, more))
     }
 
     async fn create_branch(&self, repo: &str, name: &str, sha: &str) -> GitHostResult<()> {

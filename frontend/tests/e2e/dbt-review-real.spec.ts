@@ -89,16 +89,21 @@ test.describe("dbt review UI on the real backend", () => {
     await reviewer.setViewportSize({ width: 1440, height: 900 });
     await reviewer.goto(`/explore/default/dbt/changes/${PID}/${n}`);
     // The server reads the changed files the first time somebody opens Files; owner rules wait for that.
-    await reviewer.getByRole("tab", { name: "Files" }).click();
+    await reviewer.getByRole("tab", { name: "Files changed" }).click();
     await expect(reviewer.getByTestId("file-models/marts/orders_daily.sql")).toBeVisible();
-    await reviewer.getByRole("tab", { name: "Reviews" }).click();
-    await reviewer.getByTestId("reviews-panel").getByRole("button", { name: "Approve" }).click();
+    await reviewer.getByRole("tab", { name: "Conversation" }).click();
+    await reviewer.getByRole("textbox", { name: "Comment" }).fill("Does the email column need masking?");
+    await reviewer.keyboard.press("Control+Enter");
+    await expect(reviewer.getByTestId("cr-timeline")).toContainText("Does the email column need masking?");
+    // A comment changes nothing for the gate.
+    await expect(reviewer.getByTestId("gate-bar").getByTestId("req-approvals")).toContainText("Not met");
+    await reviewer.getByTestId("review-form").getByRole("button", { name: "Approve" }).click();
     await expect(reviewer.getByTestId("gate-bar").getByTestId("gate-headline")).toHaveText("Ready to merge");
     await shot(reviewer, "02-reviews-approved-reviewer-view");
 
     await page.reload();
     await expect(page.getByTestId("gate-headline")).toHaveText("Ready to merge");
-    await page.getByRole("tab", { name: "Reviews" }).click();
+    await page.getByRole("tab", { name: "Conversation" }).click();
     await shot(page, "03-reviews-author-view");
 
     // A check turns red after the page loaded: Merge still looks available, the server says 409.
@@ -125,11 +130,11 @@ test.describe("dbt review UI on the real backend", () => {
     await reviewer.setViewportSize({ width: 1440, height: 900 });
     await reviewer.goto(`/explore/default/dbt/changes/${PID}/${n}`);
     // The server reads the changed files the first time somebody opens Files; owner rules wait for that.
-    await reviewer.getByRole("tab", { name: "Files" }).click();
+    await reviewer.getByRole("tab", { name: "Files changed" }).click();
     await expect(reviewer.getByTestId("file-models/marts/orders_daily.sql")).toBeVisible();
-    await reviewer.getByRole("tab", { name: "Reviews" }).click();
-    await reviewer.getByTestId("reviews-panel").getByRole("button", { name: "Approve" }).click();
-    await expect(reviewer.getByTestId("reviews-panel")).toContainText("Approved");
+    await reviewer.getByRole("tab", { name: "Conversation" }).click();
+    await reviewer.getByTestId("review-form").getByRole("button", { name: "Approve" }).click();
+    await expect(reviewer.getByTestId("cr-timeline")).toContainText("approved these changes");
     await expect(reviewer.getByTestId("gate-headline")).not.toContainText("review it");
     await expect(reviewer.getByTestId("gate-headline")).not.toHaveText("Ready to merge");
     await shot(reviewer, "07-red-check-blocked");
@@ -150,7 +155,9 @@ test.describe("dbt review UI on the real backend", () => {
     await loginLocalAdmin(page);
     const n = await newCr(page, "feat: files and diff");
     await page.goto(`/explore/default/dbt/changes/${PID}/${n}`);
-    await page.getByRole("tab", { name: "Files" }).click();
+    await page.getByRole("tab", { name: "Commits" }).click();
+    await expect(page.getByRole("list", { name: "Commits" }).getByRole("listitem").first()).toBeVisible();
+    await page.getByRole("tab", { name: "Files changed" }).click();
     const row = page.getByTestId("file-models/marts/orders_daily.sql");
     await expect(row).toBeVisible();
     await shot(page, "10-files");

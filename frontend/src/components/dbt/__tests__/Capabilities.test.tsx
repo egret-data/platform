@@ -177,7 +177,7 @@ describe("data diff and preview controls follow the project's capabilities", () 
       s.seedChangeRequests();
       s.seedDataDiff("ok");
     });
-    expect(await screen.findByText("#12 Add orders_daily model", undefined, LONG)).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "Add orders_daily model #12" }, LONG)).toBeTruthy();
     expect(screen.queryByRole("tab", { name: "Preview" })).toBeNull();
     expect(screen.queryByTestId("cr-preview")).toBeNull();
     cleanup();

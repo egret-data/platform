@@ -427,3 +427,70 @@ async fn the_reasons_of_a_validation_failure_are_kept() {
         "{e:?}"
     );
 }
+
+/// A fake pull request with `total` commits, of which GitHub lists at most 250.
+fn commits_app(total: usize, seen: Arc<Mutex<Vec<String>>>) -> Router {
+    Router::new()
+        .route(
+            "/repos/acme/shop/pulls/7/commits",
+            get(
+                move |axum::extract::RawQuery(q): axum::extract::RawQuery| async move {
+                    let q = q.unwrap_or_default();
+                    seen.lock().unwrap().push(q.clone());
+                    let page: usize = q.rsplit("page=").next().unwrap().parse().unwrap();
+                    let list: Vec<Value> = (0..total.min(250))
+                        .skip((page - 1) * 100)
+                        .take(100)
+                        .map(|i| {
+                            json!({
+                                "sha": format!("{i:040x}"),
+                                "commit": {
+                                    "message": format!("subject {i}\n\nbody"),
+                                    "author": {"name": "Some One", "date": "2026-01-01T00:00:00Z"},
+                                    "committer": {"date": "2026-01-02T03:04:05Z"},
+                                },
+                                "author": if i == 0 { json!({"login": "alice"}) } else { Value::Null },
+                            })
+                        })
+                        .collect();
+                    Json(json!(list))
+                },
+            ),
+        )
+        .route(
+            "/repos/acme/shop/pulls/7",
+            get(move || async move {
+                let mut pr = pr_json(7, "acme/shop");
+                pr["commits"] = json!(total);
+                Json(pr)
+            }),
+        )
+}
+
+#[tokio::test]
+async fn commits_are_read_in_pages_and_say_when_github_cut_them() {
+    for (total, pages, truncated) in [
+        (0, 1, false),
+        (101, 2, false),
+        (250, 3, false),
+        (251, 3, true),
+    ] {
+        let seen: Arc<Mutex<Vec<String>>> = Default::default();
+        let h = host(&serve(commits_app(total, seen.clone())).await);
+        let (commits, more) = h.list_commits("acme/shop", 7).await.unwrap();
+        assert_eq!(commits.len(), total.min(250), "{total}");
+        assert_eq!(more, truncated, "{total}");
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), pages, "{total}: {seen:?}");
+        assert_eq!(seen[0], "per_page=100&page=1");
+        if let Some(first) = commits.first() {
+            assert_eq!(first.message_first_line, "subject 0");
+            assert_eq!(first.author_name, "Some One");
+            assert_eq!(first.author_login.as_deref(), Some("alice"));
+            assert_eq!(first.committed_at.to_rfc3339(), "2026-01-02T03:04:05+00:00");
+        }
+        if let Some(second) = commits.get(1) {
+            assert_eq!(second.author_login, None);
+        }
+    }
+}

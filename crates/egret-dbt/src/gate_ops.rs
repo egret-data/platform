@@ -310,22 +310,7 @@ pub(crate) async fn gate_input(
     let ws = ctx.workspace_id.0;
     let rows = st.changes.list_reviews(ws, cr.id).await?;
     let evals = crate::review_api::evaluate(st, ws, cr, rows).await;
-    let reviews = evals
-        .into_iter()
-        .filter(|e| e.row.verdict != "comment")
-        .map(|e| ReviewFact {
-            verdict: if e.row.verdict == "request_changes" {
-                "changes_requested".into()
-            } else {
-                e.row.verdict.clone()
-            },
-            counted: e.counts,
-            reviewer: e.row.user_id.map(|id| DbtUserRef {
-                id,
-                display_name: e.row.user_name.clone().unwrap_or_default(),
-            }),
-        })
-        .collect();
+    let reviews = crate::review_api::review_facts(evals);
     let ci = st
         .changes
         .ci_for_head(cr.id, &cr.head_sha)

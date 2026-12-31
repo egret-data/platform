@@ -5,6 +5,7 @@
 //! egret view of one pull request on the project's git host; its `number` is the host's PR number.
 //! See `drafts/p4.2-api-contract.md` (sections 1 to 3).
 
+use crate::planning::{DbtPlanningIssueRef, DbtPlanningProjectRef, DbtPlanningPullState};
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
@@ -226,7 +227,8 @@ pub struct DbtChangeRequestDto {
 /// `head_updated`, `ci_queued`, `ci_started`, `ci_passed`, `ci_failed`, `ci_errored`,
 /// `ci_cancelled`, `ci_superseded`, `status_publish_failed`, `merged`, `closed`, `reopened`,
 /// `sync_conflict`, `schema_dropped`, `webhook_ignored_fork`, `design_linked`, `design_unlinked`
-/// (`data.design` is the design's name).
+/// (`data.design` is the design's name), `comment` (see `comment`), `review_submitted`,
+/// `review_synced`, `review_dismissed`, `review_stale` (see `review`).
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtCrEvent {
     pub id: Uuid,
@@ -236,6 +238,63 @@ pub struct DbtCrEvent {
     /// Kind-specific details (a sha, a check name, a reason); never a secret.
     pub data: serde_json::Value,
     pub at: DateTime<Utc>,
+    /// The text of a `comment` entry; `null` for every other kind.
+    pub comment: Option<DbtCrComment>,
+    /// The review of a `review_submitted` or `review_synced` entry; `null` otherwise.
+    pub review: Option<DbtCrTimelineReview>,
+}
+
+/// A comment on a pull request. It is stored in Egret only, never counts for the merge gate and
+/// never changes a review.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtCrComment {
+    /// Markdown; `null` once deleted.
+    pub body_md: Option<String>,
+    pub edited_at: Option<DateTime<Utc>>,
+    pub deleted: bool,
+    pub can_edit: bool,
+    pub can_delete: bool,
+}
+
+/// A review as the timeline shows it. Whether it counts for the merge gate is in the list of
+/// reviews.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtCrTimelineReview {
+    pub id: Uuid,
+    pub reviewer: crate::DbtReviewer,
+    pub verdict: crate::DbtReviewVerdict,
+    pub state: crate::DbtReviewState,
+    pub head_sha: String,
+    pub body: Option<String>,
+    pub dismiss_reason: Option<String>,
+    pub submitted_at: DateTime<Utc>,
+}
+
+/// Body of a new or edited pull request comment.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DbtCrCommentRequest {
+    /// Markdown, at most 10,000 characters.
+    pub body_md: String,
+}
+
+/// One commit of a pull request.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtCommit {
+    pub sha: String,
+    pub message_first_line: String,
+    pub author_name: String,
+    /// The account on the Git host; `null` when the commit's address belongs to none.
+    pub author_login: Option<String>,
+    pub committed_at: DateTime<Utc>,
+}
+
+/// The commits of a pull request, oldest first, at most 250.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtCommitList {
+    pub items: Vec<DbtCommit>,
+    /// The pull request has more commits than these.
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -528,4 +587,53 @@ pub struct DbtCrPreviewDto {
     pub truncated: bool,
     pub schema: String,
     pub ci_run_id: Uuid,
+}
+
+/// Where the review of a pull request stands, by the rules of the merge gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtPullRequestReview {
+    Required,
+    Approved,
+    ChangesRequested,
+}
+
+/// One pull request in the list of the workspace.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPullRequest {
+    pub project: DbtPlanningProjectRef,
+    pub number: i32,
+    pub title: String,
+    pub state: DbtPlanningPullState,
+    pub author: DbtCrAuthor,
+    pub created_at: DateTime<Utc>,
+    #[schema(required = true)]
+    pub merged_at: Option<DateTime<Utc>>,
+    #[schema(required = true)]
+    pub closed_at: Option<DateTime<Utc>>,
+    /// `null` when no review is asked for: merged, closed, draft, or a policy that needs none.
+    #[schema(required = true)]
+    pub review: Option<DbtPullRequestReview>,
+    /// The linked issues; `null` without `dbt:plan:read`.
+    #[schema(required = true)]
+    pub issues: Option<Vec<DbtPlanningIssueRef>>,
+    pub ci: DbtCiState,
+}
+
+/// A page of the pull request list. `open` and `closed` count the whole search without `is:`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtPullRequestPage {
+    pub items: Vec<DbtPullRequest>,
+    #[schema(required = true)]
+    pub next_cursor: Option<String>,
+    pub open: i32,
+    pub closed: i32,
+}
+
+/// Branch names of a project's repository.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtBranchList {
+    /// At most 100, the default branch first.
+    pub items: Vec<String>,
+    pub truncated: bool,
 }

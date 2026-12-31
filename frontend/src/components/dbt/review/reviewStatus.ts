@@ -82,3 +82,13 @@ export const shortSha = (sha: string | null | undefined) => (sha ? sha.slice(0, 
 
 /** The project page opened on one of its tabs. */
 export const projectTabPath = (ws: string, projectId: string, tab: string) => `/pipelines/${ws}/projects/${projectId}?tab=${tab}`;
+
+/** The one line that says the state of a pull request's merge, on the merge box and above the tabs. */
+export function gateHeadline(cr: { status: string }, gate: { can_merge: boolean; next_step?: { text: string } | null }): string {
+  if (cr.status === "merged") return "Merged";
+  if (cr.status === "closed") return "Closed, not merged";
+  return gate.can_merge ? "Ready to merge" : (gate.next_step?.text ?? "Not ready to merge");
+}
+
+/** The green button of a pull request (Merge, Review changes). */
+export const GREEN_BUTTON = "bg-success-solid text-success-foreground hover:bg-success-solid-hover";

@@ -188,7 +188,7 @@ pub(crate) async fn remove_branch(
         "dbt_plan_issue:remove_branch",
         "dbt_plan_issue",
         Some(issue.to_string()),
-        serde_json::json!({"issue_number": n, "project_id": req.project_id}),
+        serde_json::json!({"issue_number": n, "project_id": req.project_id, "name": req.name}),
     ));
     Ok(StatusCode::NO_CONTENT)
 }

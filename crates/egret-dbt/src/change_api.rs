@@ -5,7 +5,7 @@ use axum::body::Bytes;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use egret_core::http::{ApiError, ErrorBody};
 use egret_core::{WorkspaceContext, WorkspacePath};
@@ -68,6 +68,14 @@ pub fn change_router() -> Router<DbtState> {
     const P: &str = "/ws/{workspace}/dbt/projects/{id}";
     Router::new()
         .route(
+            "/ws/{workspace}/dbt/change-requests",
+            get(crate::pr_list::list_pull_requests),
+        )
+        .route(
+            &format!("{P}/branches"),
+            get(crate::branch_list::list_branches),
+        )
+        .route(
             &format!("{P}/git-host"),
             get(get_git_host).put(put_git_host).delete(delete_git_host),
         )
@@ -82,6 +90,19 @@ pub fn change_router() -> Router<DbtState> {
         .route(
             &format!("{P}/change-requests/{{n}}"),
             get(get_change_request).patch(update_change_request),
+        )
+        .route(
+            &format!("{P}/change-requests/{{n}}/commits"),
+            get(crate::cr_conversation::list_cr_commits),
+        )
+        .route(
+            &format!("{P}/change-requests/{{n}}/comments"),
+            post(crate::cr_conversation::create_cr_comment),
+        )
+        .route(
+            &format!("{P}/change-requests/{{n}}/comments/{{comment}}"),
+            patch(crate::cr_conversation::update_cr_comment)
+                .delete(crate::cr_conversation::delete_cr_comment),
         )
         .route(
             &format!("{P}/change-requests/{{n}}/close"),
@@ -829,6 +850,12 @@ async fn preview_change_request(
 #[derive(utoipa::OpenApi)]
 #[openapi(
     paths(
+        crate::pr_list::list_pull_requests,
+        crate::branch_list::list_branches,
+        crate::cr_conversation::list_cr_commits,
+        crate::cr_conversation::create_cr_comment,
+        crate::cr_conversation::update_cr_comment,
+        crate::cr_conversation::delete_cr_comment,
         get_git_host,
         put_git_host,
         delete_git_host,
@@ -874,6 +901,11 @@ async fn preview_change_request(
         DbtChangeRequestDto,
         DbtCrEvent,
         DbtCrEventPage,
+        DbtCrComment,
+        DbtCrTimelineReview,
+        DbtCrCommentRequest,
+        DbtCommit,
+        DbtCommitList,
         DbtChangeRequestDetailDto,
         DbtChangeRequestPage,
         DbtCreateChangeRequestRequest,
@@ -899,6 +931,10 @@ async fn preview_change_request(
         DbtCrPreviewRequest,
         DbtCrPreviewColumn,
         DbtCrPreviewDto,
+        DbtPullRequestReview,
+        DbtPullRequest,
+        DbtPullRequestPage,
+        DbtBranchList,
     ))
 )]
 pub struct ChangeApi;

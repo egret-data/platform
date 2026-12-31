@@ -2,6 +2,7 @@
 //! every write goes to the git host first and the answer is what is stored, so the two cannot
 //! drift apart. The reconcile pass catches what happened on the host while nobody watched.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -103,9 +104,9 @@ fn user_ref(id: Option<Uuid>, name: Option<String>) -> Option<DbtUserRef> {
     })
 }
 
-fn to_dto(r: CrRow, v: &Viewer, with_description: bool) -> DbtChangeRequestDto {
-    let open = r.status == "open";
-    let ci_state = match r.ci_status.as_deref() {
+/// The stored status of a CI run; no run is `none`.
+pub(crate) fn ci_state(status: Option<&str>) -> DbtCiState {
+    match status {
         Some("queued") => DbtCiState::Queued,
         Some("running") => DbtCiState::Running,
         Some("passed") => DbtCiState::Passed,
@@ -113,7 +114,12 @@ fn to_dto(r: CrRow, v: &Viewer, with_description: bool) -> DbtChangeRequestDto {
         Some("errored") => DbtCiState::Errored,
         Some("cancelled") => DbtCiState::Cancelled,
         _ => DbtCiState::None,
-    };
+    }
+}
+
+fn to_dto(r: CrRow, v: &Viewer, with_description: bool) -> DbtChangeRequestDto {
+    let open = r.status == "open";
+    let ci_state = ci_state(r.ci_status.as_deref());
     let can = DbtCrViewerCan {
         edit: open && can_act(v, &r),
         close: open && can_act(v, &r),
@@ -189,13 +195,59 @@ fn limit_of(q: Option<u32>) -> i64 {
     i64::from(q.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT))
 }
 
-fn event_dto(e: EventRow) -> DbtCrEvent {
+/// What the caller may do with the comments of a timeline.
+pub(crate) struct Commenter {
+    pub user: Uuid,
+    /// `dbt:manage`: may delete anyone's comment.
+    pub manages: bool,
+    /// `dbt:cr:create`: may write comments at all.
+    writes: bool,
+}
+
+impl Commenter {
+    pub(crate) async fn of(st: &DbtState, ctx: &WorkspaceContext) -> Self {
+        let has = |p: &'static str| async move {
+            egret_core::authz::require(&*st.pdp, ctx, p).await.is_ok()
+        };
+        Self {
+            user: ctx.principal.user_id.0,
+            manages: has(DBT_MANAGE).await,
+            writes: has(crate::DBT_CR_CREATE).await,
+        }
+    }
+}
+
+pub(crate) fn event_dto(
+    e: EventRow,
+    who: &Commenter,
+    review: Option<DbtCrTimelineReview>,
+) -> DbtCrEvent {
+    let mine = e.actor == Some(who.user);
+    let mut data = e.data;
+    let comment = (e.kind == "comment").then(|| {
+        let stored = std::mem::replace(&mut data, serde_json::json!({}));
+        let deleted = stored.get("deleted").is_some();
+        DbtCrComment {
+            body_md: stored
+                .get("body_md")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            edited_at: stored
+                .get("edited_at")
+                .and_then(|v| serde_json::from_value(v.clone()).ok()),
+            deleted,
+            can_edit: !deleted && who.writes && mine,
+            can_delete: !deleted && who.writes && (mine || who.manages),
+        }
+    });
     DbtCrEvent {
         id: e.id,
         kind: e.kind,
         actor: user_ref(e.actor, e.actor_name),
-        data: e.data,
+        data,
         at: e.at,
+        comment,
+        review,
     }
 }
 
@@ -213,6 +265,7 @@ fn is_issue_event(kind: &str) -> bool {
 
 async fn timeline_page(
     st: &DbtState,
+    ctx: &WorkspaceContext,
     ws: Uuid,
     cr: Uuid,
     limit: i64,
@@ -260,8 +313,33 @@ async fn timeline_page(
             }
         }
     }
+    // The reviews of the page in one query. `review_stale` and `review_dismissed` also name a
+    // review; they stay one-line entries.
+    let shown = |e: &EventRow| {
+        matches!(e.kind.as_str(), "review_submitted" | "review_synced")
+            .then(|| e.data.get("review_id")?.as_str()?.parse::<Uuid>().ok())
+            .flatten()
+    };
+    let ids: Vec<Uuid> = rows.iter().filter_map(shown).collect();
+    let mut reviews: HashMap<Uuid, DbtCrTimelineReview> = if ids.is_empty() {
+        HashMap::new()
+    } else {
+        st.changes
+            .reviews_by_id(ws, cr, &ids)
+            .await?
+            .into_iter()
+            .map(|r| (r.id, crate::review_api::timeline_review(r)))
+            .collect()
+    };
+    let who = Commenter::of(st, ctx).await;
     Ok(DbtCrEventPage {
-        items: rows.into_iter().map(event_dto).collect(),
+        items: rows
+            .into_iter()
+            .map(|e| {
+                let review = shown(&e).and_then(|id| reviews.remove(&id));
+                event_dto(e, &who, review)
+            })
+            .collect(),
         next_cursor: next,
     })
 }
@@ -335,7 +413,7 @@ pub async fn get(
     let plan_read = can_read_plans(st, ctx).await;
     Ok(DbtChangeRequestDetailDto {
         change_request: to_dto(r, &v, true),
-        timeline: timeline_page(st, ws, id, TIMELINE_ON_DETAIL, None, plan_read).await?,
+        timeline: timeline_page(st, ctx, ws, id, TIMELINE_ON_DETAIL, None, plan_read).await?,
     })
 }
 
@@ -351,7 +429,7 @@ pub async fn timeline(
     st.projects.get(ws, project).await?;
     let r = row(st, ctx, project, n).await?;
     let plan_read = can_read_plans(st, ctx).await;
-    timeline_page(st, ws, r.id, limit_of(limit), cursor, plan_read).await
+    timeline_page(st, ctx, ws, r.id, limit_of(limit), cursor, plan_read).await
 }
 
 pub async fn create(

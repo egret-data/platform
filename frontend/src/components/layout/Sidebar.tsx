@@ -1,4 +1,4 @@
-import { useDbtListChangeRequests, useDbtListProjects } from "@/api/generated/dbt/dbt";
+import { useOpenPullRequestCount } from "@/api/pullRequests";
 import { forwardRef, useState } from "react";
 import { NavLink, type NavLinkProps, useLocation, useParams } from "react-router-dom";
 import {
@@ -84,19 +84,15 @@ export function pipelinesSection(pathname: string, base: string): PipelinesSecti
 }
 
 /**
- * How many change requests of the first project are open, from the list endpoint (there is no
- * count route). Says nothing while it loads or when the server cannot answer.
+ * How many pull requests of the workspace are open. Says nothing while it loads or when the server
+ * cannot answer.
  */
 function OpenChangesCount({ ws }: { ws: string }) {
-  const projects = useDbtListProjects(ws, { query: { retry: false, staleTime: 30_000 } });
-  const first = projects.data?.status === 200 ? projects.data.data[0]?.id : undefined;
-  const crs = useDbtListChangeRequests(ws, first ?? "", { status: "open", limit: 100 }, { query: { retry: false, enabled: !!first, staleTime: 30_000 } });
-  const page = crs.data?.status === 200 ? crs.data.data : undefined;
-  if (!page || page.items.length === 0) return null;
-  const text = `${page.items.length}${page.next_cursor ? "+" : ""}`;
+  const open = useOpenPullRequestCount(ws);
+  if (!open) return null;
   return (
     <span data-testid="sidebar-changes-count" className="ml-auto rounded-full bg-muted px-1.5 text-xs tabular-nums text-muted-foreground">
-      {text}
+      {open}
       <span className="sr-only"> open</span>
     </span>
   );

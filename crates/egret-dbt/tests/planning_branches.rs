@@ -539,6 +539,105 @@ async fn remove(c: &LinkCtx, who: &User, n: i32, body: Value) -> (StatusCode, Va
 }
 
 #[tokio::test]
+async fn a_pull_request_seen_before_the_branch_is_recorded_is_linked() {
+    let (c, who, n) = setup("x").await;
+    let hold = Arc::new(tokio::sync::Semaphore::new(0));
+    refs(&c.repo, |r| r.hold = Some(hold.clone()));
+    let meanwhile = async {
+        while host_calls(&c).is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let pr = c.open_pr("early", None, DEFAULT_BRANCH, false);
+        assert_eq!(c.opened("d1", pr).await.0, StatusCode::OK);
+        assert!(c.links().await.is_empty(), "not confirmed yet");
+        hold.add_permits(1);
+        pr
+    };
+    let ((s, b), pr) = tokio::join!(create(&c, &who, n, json!({"name": "early"})), meanwhile);
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    assert_eq!(c.links().await, vec![(n, pr, "branch".into())]);
+    assert!(rows(&c).await.is_empty(), "the branch has done its work");
+    let linked = c
+        .issue_events(n)
+        .await
+        .into_iter()
+        .filter(|(e, _, _)| e == "pull_request_linked")
+        .count();
+    assert_eq!(linked, 1);
+}
+
+/// Runs `while_waiting` after the branch was sent to the host and before it is confirmed.
+async fn before_the_branch_is_confirmed<T>(
+    c: &LinkCtx,
+    who: &User,
+    n: i32,
+    while_waiting: impl AsyncFnOnce() -> T,
+) -> T {
+    let hold = Arc::new(tokio::sync::Semaphore::new(0));
+    refs(&c.repo, |r| r.hold = Some(hold.clone()));
+    let meanwhile = async {
+        while host_calls(c).is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let out = while_waiting().await;
+        hold.add_permits(1);
+        out
+    };
+    let ((s, b), out) = tokio::join!(create(c, who, n, json!({"name": "early"})), meanwhile);
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    out
+}
+
+#[tokio::test]
+async fn a_pull_request_that_already_names_the_issue_is_linked_once() {
+    let (c, who, n) = setup("x").await;
+    let text = format!("Closes EG-{n}");
+    let pr = before_the_branch_is_confirmed(&c, &who, n, async || {
+        let pr = c.open_pr("early", Some(&text), DEFAULT_BRANCH, false);
+        assert_eq!(c.opened("d1", pr).await.0, StatusCode::OK);
+        pr
+    })
+    .await;
+    assert!(
+        c.links().await.contains(&(n, pr, "description".into())),
+        "{:?}",
+        c.links().await
+    );
+    let linked = c
+        .issue_events(n)
+        .await
+        .into_iter()
+        .filter(|(e, _, _)| e == "pull_request_linked")
+        .count();
+    assert_eq!(linked, 1);
+    let seen = c
+        .cr_events(pr)
+        .await
+        .into_iter()
+        .filter(|(e, _, _)| e == "issue_linked")
+        .count();
+    assert_eq!(seen, 1);
+}
+
+/// Only the first pull request of a branch links it, also when it came and went unconfirmed.
+#[tokio::test]
+async fn a_first_pull_request_already_merged_uses_up_the_branch() {
+    let (c, who, n) = setup("x").await;
+    before_the_branch_is_confirmed(&c, &who, n, async || {
+        let pr = c.open_pr("early", None, DEFAULT_BRANCH, false);
+        assert_eq!(c.opened("d1", pr).await.0, StatusCode::OK);
+        c.merge_on_host(pr);
+        assert_eq!(c.merged_delivery("d2", pr).await.0, StatusCode::OK);
+    })
+    .await;
+    assert!(c.links().await.is_empty());
+    assert!(rows(&c).await.is_empty());
+    let next = c.open_pr("early", None, DEFAULT_BRANCH, false);
+    assert_eq!(c.opened("d3", next).await.0, StatusCode::OK);
+    assert!(c.links().await.is_empty(), "{:?}", c.links().await);
+}
+
+#[tokio::test]
 async fn removing_a_branch_from_the_issue_leaves_it_on_the_host() {
     let (c, who, n) = setup("x").await;
     let (s, b) = create(&c, &who, n, json!({"name": "gone"})).await;
@@ -567,6 +666,10 @@ async fn removing_a_branch_from_the_issue_leaves_it_on_the_host() {
             .filter(|e| e.contains("dbt_plan_issue:remove_branch"))
             .collect();
     assert_eq!(audit.len(), 1);
+    assert!(
+        audit[0].contains("gone"),
+        "the row names the branch: {audit:?}"
+    );
     let (_, t) = c.issue_timeline(&who, n).await;
     let entry = t["items"]
         .as_array()

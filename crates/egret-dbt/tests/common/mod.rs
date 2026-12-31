@@ -1382,6 +1382,10 @@ pub fn forge_open(repo: &str, head: &str, from_fork: bool) -> i32 {
 /// The branches of one fake repository besides `main`, and how it answers the next calls.
 #[derive(Default)]
 pub struct FakeRefs {
+    /// Branch lists asked for.
+    pub lists: usize,
+    /// The answer to a branch list.
+    pub list_fails: Option<egret_dbt::githost::GitHostError>,
     pub branches: std::collections::HashMap<String, String>,
     pub no_default: bool,
     /// `create_branch` answers this error; `true`: the branch stands on the host all the same.
@@ -1394,6 +1398,12 @@ pub struct FakeRefs {
     pub pr_fails: Option<egret_dbt::githost::GitHostError>,
     /// `create_branch` calls as (name, sha).
     pub calls: Vec<(String, String)>,
+    /// How many commits every pull request of the repository has.
+    pub commits: usize,
+    /// The author name of those commits, "Some One" when unset.
+    pub author_name: Option<String>,
+    /// The answer to a commit list.
+    pub commits_fail: Option<egret_dbt::githost::GitHostError>,
 }
 
 pub static REFS: std::sync::LazyLock<
@@ -1428,6 +1438,51 @@ impl egret_dbt::githost::GitHostFactory for FakeGitHosts {
 
 #[async_trait::async_trait]
 impl egret_dbt::githost::GitHost for FakeHost {
+    async fn list_commits(
+        &self,
+        repo: &str,
+        _number: i32,
+    ) -> egret_dbt::githost::GitHostResult<(Vec<egret_dbt::githost::HostCommit>, bool)> {
+        refs(repo, |r| {
+            if let Some(e) = r.commits_fail.clone() {
+                return Err(e);
+            }
+            let max = egret_dbt::githost::MAX_PR_COMMITS;
+            let items = (1..=r.commits.min(max))
+                .map(|i| egret_dbt::githost::HostCommit {
+                    sha: format!("{i:040x}"),
+                    message_first_line: format!("commit {i}"),
+                    author_name: r.author_name.clone().unwrap_or_else(|| "Some One".into()),
+                    author_login: (i == 1).then(|| "someone".to_string()),
+                    committed_at: chrono::DateTime::from_timestamp(1_700_000_000 + i as i64, 0)
+                        .unwrap(),
+                })
+                .collect();
+            Ok((items, r.commits > max))
+        })
+    }
+    async fn list_branches(
+        &self,
+        repo: &str,
+        prefix: &str,
+    ) -> egret_dbt::githost::GitHostResult<(Vec<String>, bool)> {
+        refs(repo, |r| {
+            r.lists += 1;
+            if let Some(e) = r.list_fails.clone() {
+                return Err(e);
+            }
+            let mut names: Vec<String> = r.branches.keys().cloned().collect();
+            names.push("main".into());
+            names.retain(|n| n.starts_with(prefix));
+            names.sort();
+            // As the real host: 3 pages without a prefix, everything with one.
+            let more = prefix.is_empty() && names.len() > 300;
+            if more {
+                names.truncate(300);
+            }
+            Ok((names, more))
+        })
+    }
     async fn branch_sha(
         &self,
         repo: &str,

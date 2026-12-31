@@ -230,8 +230,8 @@ pub struct EventRow {
 const CR_SELECT: &str = "SELECT cr.id, cr.project_id, cr.number, cr.title, cr.description, \
     cr.status, cr.draft, cr.head_branch, cr.base_branch, cr.head_sha, cr.base_sha, cr.host_url, \
     cr.mergeable, cr.author_login, cr.author_user_id, \
-    COALESCE(NULLIF(au.name, ''), au.email::text) AS author_name, cr.merged_sha, cr.merged_at, \
-    cr.closed_at, cr.closed_by, COALESCE(NULLIF(cu.name, ''), cu.email::text) AS closed_by_name, \
+    COALESCE(CASE WHEN btrim(au.name) = '' OR au.name LIKE '%@%' THEN NULL ELSE btrim(au.name) END, NULLIF(cr.author_login, ''), 'Unknown user') AS author_name, cr.merged_sha, cr.merged_at, \
+    cr.closed_at, cr.closed_by, COALESCE(CASE WHEN btrim(cu.name) = '' OR cu.name LIKE '%@%' THEN NULL ELSE btrim(cu.name) END, 'Unknown user') AS closed_by_name, \
     cr.schema_name, cr.schema_state, cr.sync_state, cr.last_synced_at, cr.created_at, \
     cr.updated_at, ci.status AS ci_status, ci.id AS ci_id, ci.head_sha AS ci_head, \
     ci.finished_at AS ci_finished, \
@@ -239,7 +239,7 @@ const CR_SELECT: &str = "SELECT cr.id, cr.project_id, cr.number, cr.title, cr.de
           AND cr.number = ANY(r.change_requests) ORDER BY r.created_at) AS release_ids, \
     cr.design_id, d.name AS design_name, d.title AS design_title, d.state AS design_state, \
     d.approved_revision AS design_approved_revision, d.approved_by AS design_approved_by, \
-    COALESCE(NULLIF(du.name, ''), du.email::text) AS design_approved_by_name, \
+    COALESCE(CASE WHEN btrim(du.name) = '' OR du.name LIKE '%@%' THEN NULL ELSE btrim(du.name) END, 'Unknown user') AS design_approved_by_name, \
     d.approved_at AS design_approved_at \
     FROM dbt.change_requests cr JOIN dbt.projects p ON p.id = cr.project_id \
     LEFT JOIN dbt.designs d ON d.id = cr.design_id AND d.project_id = cr.project_id \
@@ -668,7 +668,7 @@ impl ChangeRepo {
             None => (None, None),
         };
         sqlx::query_as(
-            "SELECT e.id, e.kind, e.actor, COALESCE(NULLIF(u.name, ''), u.email::text) AS actor_name, \
+            "SELECT e.id, e.kind, e.actor, COALESCE(CASE WHEN btrim(u.name) = '' OR u.name LIKE '%@%' THEN NULL ELSE btrim(u.name) END, 'Unknown user') AS actor_name, \
                     e.data, e.at \
              FROM dbt.change_request_events e JOIN dbt.projects p ON p.id = e.project_id \
              LEFT JOIN users u ON u.id = e.actor \
@@ -684,6 +684,23 @@ impl ChangeRepo {
         .bind(hide_issue_events)
         .bind(limit)
         .fetch_all(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// One timeline row of a pull request of this workspace.
+    pub async fn event(&self, ws: Uuid, cr: Uuid, id: Uuid) -> Result<Option<EventRow>> {
+        sqlx::query_as(
+            "SELECT e.id, e.kind, e.actor, COALESCE(CASE WHEN btrim(u.name) = '' OR u.name LIKE '%@%' THEN NULL ELSE btrim(u.name) END, 'Unknown user') AS actor_name, \
+                    e.data, e.at \
+             FROM dbt.change_request_events e JOIN dbt.projects p ON p.id = e.project_id \
+             LEFT JOIN users u ON u.id = e.actor \
+             WHERE p.workspace_id = $1 AND e.cr_id = $2 AND e.id = $3",
+        )
+        .bind(ws)
+        .bind(cr)
+        .bind(id)
+        .fetch_optional(&self.db.pool)
         .await
         .map_err(internal)
     }

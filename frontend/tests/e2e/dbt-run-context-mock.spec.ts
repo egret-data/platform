@@ -10,7 +10,7 @@ import { RUNS_NOW } from "../../src/components/dbt/__tests__/fakeWorkspaceRuns";
  */
 const ENABLED = process.env.EGRET_E2E_DBT_MOCK === "1";
 const SHOTS = process.env.EGRET_E2E_SHOTS ?? "/tmp/dbt-run-context-shots";
-const PERMS = ["dbt:read", "dbt:develop", "dbt:environment:read", "dbt:environment:manage"];
+const PERMS = ["dbt:read", "dbt:develop", "dbt:environment:read", "dbt:environment:manage", "secret:use"];
 
 async function mockApi(page: Page, server: FakeDbtServer) {
   await page.route((u) => u.pathname.startsWith("/api/"), async (route) => {
