@@ -536,3 +536,79 @@ async fn reviews_do_not_cross_workspaces() {
     assert_eq!(s, StatusCode::OK);
     assert!(l["items"].as_array().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn the_identity_list_uses_the_workspace_display_names() {
+    let c = setup().await;
+    let outsider = c.fx.platform_admin().await;
+    let reader = c.fx.member("ws_admin").await;
+    let blank = c.fx.member("ws_viewer").await;
+    let address = c.fx.member("ws_viewer").await;
+    let named = c.fx.member("ws_viewer").await;
+    let left = c.fx.member("ws_viewer").await;
+    for (user, name) in [
+        (&blank, "  "),
+        (&address, "someone@corp.example"),
+        (&named, "Nam Named"),
+        (&left, "Lee Left"),
+        (&outsider, "Olga Outsider"),
+    ] {
+        sqlx::query("UPDATE users SET name = $2 WHERE id = $1")
+            .bind(user.id)
+            .bind(name)
+            .execute(&c.fx.db.pool)
+            .await
+            .unwrap();
+    }
+    let drop_grants = async |user: Uuid| {
+        sqlx::query(
+            "DELETE FROM access_grants WHERE principal_id = $1 AND scope_type = 'workspace'",
+        )
+        .bind(user)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    };
+    for (login, user) in [
+        ("blank-login", &blank),
+        ("address-login", &address),
+        ("named-login", &named),
+        ("left-login", &left),
+    ] {
+        let (s, b) = c.put(&outsider, login, user.id).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+    }
+    drop_grants(outsider.id).await;
+    drop_grants(left.id).await;
+    // The answer to a write follows the same rule.
+    let (s, put) = c.put(&outsider, "blank-login", blank.id).await;
+    assert_eq!(s, StatusCode::OK, "{put}");
+    assert_eq!(put["user"]["display_name"], "blank-login", "{put}");
+    assert_eq!(put["confirmed_by"]["display_name"], "Unknown user", "{put}");
+
+    let (s, list) =
+        c.fx.send("GET", "/host-identities", Some(&reader), false)
+            .await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    let names: Vec<(&str, &str, &str)> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["login"].as_str().unwrap(),
+                i["user"]["display_name"].as_str().unwrap(),
+                i["confirmed_by"]["display_name"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("address-login", "address-login", "Unknown user"),
+            ("blank-login", "blank-login", "Unknown user"),
+            ("left-login", "Unknown user", "Unknown user"),
+            ("named-login", "Nam Named", "Unknown user"),
+        ]
+    );
+}
