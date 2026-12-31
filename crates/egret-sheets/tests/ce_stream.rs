@@ -558,9 +558,9 @@ async fn with_one_editor_at_a_time_no_edits_are_sent() {
 }
 
 #[tokio::test]
-async fn edits_and_the_edit_state_say_the_same_wait() {
+async fn edits_and_the_rev_beside_them_say_the_same_wait() {
     let (f, wb) = bench().await;
-    let (mut sse, hello) = open(&f, wb, &f.viewer_tok, Uuid::new_v4(), "").await;
+    let (mut sse, _) = open(&f, wb, &f.viewer_tok, Uuid::new_v4(), "").await;
     write(
         &f,
         wb,
@@ -571,7 +571,11 @@ async fn edits_and_the_edit_state_say_the_same_wait() {
     )
     .await;
     let edits = sse.until("edits").await.0;
-    assert_eq!(edits.data["refresh_min_ms"], hello["refresh_min_ms"]);
+    // Not `hello`: the write is a calculation of its own, and on a busy machine it is slow
+    // enough to lengthen the wait. The `rev` of the same snapshot is sent right after.
+    let rev = sse.until("rev").await.0;
+    assert_eq!(rev.data["rev"], edits.data["rev"], "{rev:?}");
+    assert_eq!(edits.data["refresh_min_ms"], rev.data["refresh_min_ms"]);
     assert!(edits.data["refresh_min_ms"].as_u64().unwrap() >= 250);
 }
 
