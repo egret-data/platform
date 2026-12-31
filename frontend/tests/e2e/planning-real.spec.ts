@@ -210,13 +210,16 @@ function seedCi(crNumber: number): void {
   sql(`INSERT INTO dbt.ci_artifacts (run_id, name, content) VALUES ('${run}', 'manifest.json', convert_to('${MANIFEST_B}', 'UTF8'))`);
 }
 
-/** Push a fresh branch to the stub's git repo over its HTTP smart transport. */
-function pushBranch(repo: string, branch: string): void {
+/**
+ * Push a commit to the stub's git repo over its HTTP smart transport, on a fresh branch, or on top of one
+ * that already stands there (`existing`).
+ */
+function pushBranch(repo: string, branch: string, existing = false): void {
   const dir = mkdtempSync(join(tmpdir(), "a10-t4f-branch-"));
   const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
   try {
     execFileSync("git", ["clone", "-q", `${STUB}/${repo}.git`, dir], { env });
-    execFileSync("git", ["checkout", "-q", "-b", branch], { cwd: dir, env });
+    execFileSync("git", existing ? ["checkout", "-q", branch] : ["checkout", "-q", "-b", branch], { cwd: dir, env });
     execFileSync(
       "git",
       ["-c", "user.name=e2e", "-c", "user.email=e2e@egret.local", "commit", "-q", "--allow-empty", "-m", `e2e: ${branch}`],
@@ -595,7 +598,7 @@ test.describe("Plan screens on the real backend", () => {
 
       await page.goto(`/pipelines/${WS}/issues/EG-${linkIssue}`);
       const dev = page.locator('[data-name="Development"]');
-      await expect(dev).toContainText("No linked pull requests");
+      await expect(dev).toContainText("Create a branch for this issue or link a pull request.");
       await dev.getByRole("button", { name: "Edit development" }).click();
       await page.getByRole("menuitemcheckbox", { name: new RegExp(`#${linkPr}\\b`) }).click();
       await expect(dev.getByRole("link", { name: `#${linkPr} ${linkPrTitle}` })).toBeVisible();
@@ -620,6 +623,36 @@ test.describe("Plan screens on the real backend", () => {
       await expect(prIssues.getByRole("link", { name: `EG-${linkIssue} E2E link ${RUN}` })).toBeVisible();
       await page.goto(`/pipelines/${WS}/issues/EG-${linkIssue}`);
       await expect(page.locator('[data-name="Development"]').getByRole("link", { name: `#${linkPr} ${linkPrTitle}` })).toBeVisible();
+
+      // ── 10b. Create a branch from an issue, open its pull request, and the two are linked ──
+      const branchIssueRes = await api<IssueDto>(page, "POST", "/dbt/plan/issues", { title: `E2E branch ${RUN}` });
+      const branchIssue = branchIssueRes.body.number;
+      const branchName = `${branchIssue}-e2e-branch-${RUN}`;
+      await page.goto(`/pipelines/${WS}/issues/EG-${branchIssue}`);
+      const branchDev = page.locator('[data-name="Development"]');
+      await branchDev.getByRole("button", { name: "Create a branch" }).click();
+      const branchDialog = page.getByRole("dialog", { name: "Create a branch" });
+      await expect(branchDialog.getByLabel("Branch name")).toHaveValue(branchName);
+      await branchDialog.getByRole("button", { name: "Create branch" }).click();
+      await expect(branchDev.getByRole("button", { name: `Copy git command for ${branchName}` })).toBeVisible();
+      const onHost = await page.request.get(`${STUB}/repos/${repo}/git/ref/heads/${branchName}`, {
+        headers: { Authorization: "Bearer stub-token" },
+      });
+      expect(onHost.status(), await onHost.text()).toBe(200);
+      // A new branch has nothing to merge yet: put a commit on it before opening the pull request.
+      pushBranch(repo, branchName, true);
+      await branchDev.getByRole("button", { name: "Create pull request" }).click();
+      const prDialog = page.getByRole("dialog", { name: "Open a pull request" });
+      await expect(prDialog.getByLabel("Description (optional)")).toHaveValue(`Closes EG-${branchIssue}`);
+      await prDialog.getByRole("button", { name: "Create pull request" }).click();
+      await page.waitForURL(new RegExp(`/changes/${PID}/\\d+$`));
+      const branchPr = Number(/\/(\d+)$/.exec(page.url())![1]);
+      await expect(
+        page.locator('[data-name="Linked issues"]').getByRole("link", { name: `EG-${branchIssue} E2E branch ${RUN}` }),
+      ).toBeVisible();
+      const linkedByBranch = (await api<IssueDto & { branches: unknown[] }>(page, "GET", `/dbt/plan/issues/${branchIssue}`)).body;
+      expect(linkedByBranch.pull_requests?.map((p) => p.number)).toEqual([branchPr]);
+      expect(linkedByBranch.branches).toEqual([]);
 
       // ── 11. Reader sees no controls; a writer without dbt:cr:read sees only the count ─────
       const readerPage = await signInAs(browser, base, READER, USER_PASSWORD);

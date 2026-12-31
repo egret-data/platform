@@ -296,7 +296,7 @@ export const issueDetail = (over: Partial<DbtPlanningIssueDetail> = {}): DbtPlan
     children: [],
     branches: [],
     mentions: [],
-    viewer: { can_edit: true, can_delete: true, can_link: true, can_create_branch: false },
+    viewer: { can_edit: true, can_delete: true, can_link: true, can_create_branch: false, branch_projects: null, branch_name: null },
     ...over,
   };
 };

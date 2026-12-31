@@ -590,6 +590,42 @@
     "can_delete": false
   },
   {
+    "id": "00000000-0000-4000-8000-000000000020",
+    "kind": "event",
+    "actor": {
+      "id": "11111111-1111-4111-8111-111111111111",
+      "display_name": "Minh",
+      "hint": null
+    },
+    "event": "branch_removed",
+    "data": {
+      "from": null,
+      "to": null,
+      "label": null,
+      "person": null,
+      "milestone_from": null,
+      "milestone_to": null,
+      "issue": null,
+      "reason": null,
+      "branch": {
+        "project": {
+          "id": "77777777-7777-4777-8777-777777777777",
+          "name": "shop"
+        },
+        "name": "9-change-fct-revenue"
+      },
+      "by_pull_request": false
+    },
+    "pull_request": null,
+    "body_md": null,
+    "mentions": [],
+    "created_at": "2026-12-29T02:20:00Z",
+    "edited_at": null,
+    "deleted": false,
+    "can_edit": false,
+    "can_delete": false
+  },
+  {
     "id": "00000000-0000-4000-8000-000000000018",
     "kind": "comment",
     "actor": {

@@ -397,6 +397,33 @@ impl DeployRepo {
     }
 
     pub async fn delete_environment(&self, ws: Uuid, project: Uuid, env: Uuid) -> Result<()> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        let found: Option<Uuid> = sqlx::query_scalar(
+            "SELECT e.id FROM dbt.environments e JOIN dbt.projects p ON p.id = e.project_id \
+             WHERE p.workspace_id = $1 AND p.id = $2 AND e.id = $3",
+        )
+        .bind(ws)
+        .bind(project)
+        .bind(env)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?;
+        if found.is_none() {
+            return Err(Error::NotFound("dbt environment".into()));
+        }
+        // Same lock order as record_adoption: every deployment row before the environment row.
+        let _locks: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM dbt.deployments WHERE environment_id = $1 ORDER BY id FOR UPDATE",
+        )
+        .bind(env)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(internal)?;
+        sqlx::query("SELECT id FROM dbt.environments WHERE id = $1 FOR UPDATE")
+            .bind(env)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
         let n = sqlx::query(
             "DELETE FROM dbt.environments e USING dbt.projects p WHERE p.id = e.project_id \
              AND p.workspace_id = $1 AND p.id = $2 AND e.id = $3",
@@ -404,7 +431,7 @@ impl DeployRepo {
         .bind(ws)
         .bind(project)
         .bind(env)
-        .execute(&self.db.pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| match &e {
             // A job was created between the check and the delete: RESTRICT holds the line.
@@ -417,6 +444,7 @@ impl DeployRepo {
         if n == 0 {
             return Err(Error::NotFound("dbt environment".into()));
         }
+        tx.commit().await.map_err(internal)?;
         Ok(())
     }
 

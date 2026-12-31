@@ -31,4 +31,5 @@ export const DbtPlanningTimelineEvent = {
   pull_request_linked: 'pull_request_linked',
   pull_request_unlinked: 'pull_request_unlinked',
   branch_created: 'branch_created',
+  branch_removed: 'branch_removed',
 } as const;

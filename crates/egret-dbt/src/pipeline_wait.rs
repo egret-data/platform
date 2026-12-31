@@ -391,6 +391,7 @@ impl StepExecutor for WaitHttpStep {
                 read_timeout: None,
                 max_redirects: 5,
                 follow_redirects: true,
+                keep_method: false,
             };
             let mut resp =
                 match egret_egress::send(&self.policy, &*self.resolver, &options, spec).await {

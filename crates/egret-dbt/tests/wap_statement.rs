@@ -6,7 +6,7 @@ use axum::extract::State;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use common::{engine, FakeTokens, Fixture};
-use egret_dbt::{EngineDirectory, TrinoEngineSql, WapSql, WapTarget};
+use egret_dbt::{AdaptiveEngineSql, EngineDirectory, TrinoEngineSql, WapSql, WapTarget};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,6 +21,8 @@ struct Trino {
     polls: Arc<AtomicU32>,
     cancelled: Arc<Mutex<u32>>,
     tokens: Arc<Mutex<Vec<String>>>,
+    statements: Arc<Mutex<Vec<String>>>,
+    engines: Arc<Mutex<Option<EngineDirectory>>>,
 }
 
 /// Polls `ok` until it holds, up to a limit generous enough for a busy machine.
@@ -40,7 +42,12 @@ fn running(t: &Trino) -> Json<Value> {
     Json(json!({"nextUri": format!("{base}/next")}))
 }
 
-async fn start(State(t): State<Trino>, headers: axum::http::HeaderMap) -> Json<Value> {
+async fn start(
+    State(t): State<Trino>,
+    headers: axum::http::HeaderMap,
+    body: String,
+) -> Json<Value> {
+    t.statements.lock().unwrap().push(body);
     let auth = headers.get("authorization").unwrap().to_str().unwrap();
     t.tokens.lock().unwrap().push(auth.to_string());
     running(&t)
@@ -85,7 +92,9 @@ async fn setup(polls_left: Option<u32>) -> (Trino, TrinoEngineSql, WapTarget) {
         .execute(&fx.db.pool)
         .await
         .unwrap();
-    let sql = TrinoEngineSql::new(EngineDirectory::new(fx.db.clone()), Arc::new(FakeTokens));
+    let engines = EngineDirectory::new(fx.db.clone());
+    *fake.engines.lock().unwrap() = Some(engines.clone());
+    let sql = TrinoEngineSql::new(engines, Arc::new(FakeTokens));
     let target = WapTarget {
         workspace: fx.ws.0,
         database,
@@ -155,5 +164,21 @@ async fn a_slow_statement_within_its_limit_finishes_with_a_token_that_outlasts_i
     assert_eq!(
         *fake.tokens.lock().unwrap(),
         ["Bearer TEST-SERVICE-JWT-ttl21660"]
+    );
+}
+
+/// Production lists through `AdaptiveEngineSql`: the tables to adopt must be base tables only,
+/// and a materialized view (which Trino lists as one) must not be among them.
+#[tokio::test]
+async fn the_adoption_lists_neither_views_nor_materialized_views() {
+    let (fake, _, t) = setup(Some(0)).await;
+    let engines = fake.engines.lock().unwrap().clone().unwrap();
+    let sql = AdaptiveEngineSql::new(engines, Arc::new(FakeTokens));
+    sql.base_tables_in(&t, "mart").await.unwrap();
+    let sent = fake.statements.lock().unwrap().join("\n");
+    assert!(sent.contains("table_type = 'BASE TABLE'"), "{sent}");
+    assert!(
+        sent.contains("system.metadata.materialized_views"),
+        "{sent}"
     );
 }

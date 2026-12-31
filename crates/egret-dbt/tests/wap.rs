@@ -193,21 +193,75 @@ async fn recording_an_adoption_marks_the_environment_and_keeps_one_ref_row() {
     let env = c.env("staging").await;
     let rel = c.release('a').await;
     let (env_id, rel_id): (Uuid, Uuid) = (env.parse().unwrap(), rel.parse().unwrap());
-    let pool = c.fx.db.pool.clone();
-    let a = egret_dbt::WapAdopted {
-        schema: "staging__r1".into(),
-        renamed: vec!["orders".into()],
-        resumed: vec![],
-        views: 1,
-    };
-    egret_dbt::record_adoption(&pool, env_id, rel_id, &a)
+    // Safe publish on, then the first deployment whose worker runs adoption.
+    let (s, _) = c.wap(&env, &c.admin, true).await;
+    assert_eq!(s, StatusCode::OK);
+    let (code, d) = c.deploy(&env, &rel, json!({"confirm_adopt": true})).await;
+    assert_eq!(code, StatusCode::CREATED, "{d}");
+    let dep: Uuid = d["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(d["status"], "deploying", "{d}");
+    assert_eq!(d["phase"], "granting", "{d}");
+    sqlx::query("UPDATE dbt.deployments SET wap = wap || '{\"claim\":\"c1\"}' WHERE id = $1")
+        .bind(dep)
+        .execute(&c.fx.db.pool)
         .await
         .unwrap();
+    let pool = c.fx.db.pool.clone();
+    let marker = egret_dbt::AdoptionMarker {
+        tables: vec![egret_dbt::AdoptionTable {
+            name: "orders".into(),
+            schema: "staging__r1".into(),
+        }],
+    };
+    egret_dbt::save_adoption_marker(&pool, dep, "c1", env_id, &marker)
+        .await
+        .unwrap();
+    let marked: Value =
+        sqlx::query_scalar("SELECT wap->'adopting' FROM dbt.environments WHERE id = $1")
+            .bind(env_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        marked,
+        json!({"tables": [{"name": "orders", "schema": "staging__r1"}]})
+    );
+    let refused_marker =
+        egret_dbt::save_adoption_marker(&pool, dep, "another", env_id, &marker).await;
+    assert!(refused_marker.is_err(), "the marker needs the claim");
+    let counts = std::collections::BTreeMap::from([("staging__r1".to_string(), 1usize)]);
+    let a = egret_dbt::WapAdopted {
+        schemas: vec!["staging__r1".into()],
+        renamed: vec![egret_dbt::AdoptionTable {
+            name: "orders".into(),
+            schema: "staging__r1".into(),
+        }],
+        resumed: vec![],
+        views: 1,
+        views_by_schema: counts,
+    };
+    let first = json!({"staging.orders": "staging__r1"});
+    egret_dbt::record_adoption(&pool, dep, "c1", env_id, rel_id, &a, &first)
+        .await
+        .unwrap();
+    let three = json!({"staging.orders": "staging__r1", "staging.customers": "staging__r1"});
     egret_dbt::record_adoption(
         &pool,
+        dep,
+        "c1",
         env_id,
         rel_id,
-        &egret_dbt::WapAdopted { views: 3, ..a },
+        &egret_dbt::WapAdopted {
+            schemas: a.schemas.clone(),
+            renamed: a.renamed.clone(),
+            resumed: a.resumed.clone(),
+            views: 3,
+            views_by_schema: std::collections::BTreeMap::from([(
+                "staging__r1".to_string(),
+                3usize,
+            )]),
+        },
+        &three,
     )
     .await
     .unwrap();
@@ -222,11 +276,94 @@ async fn recording_an_adoption_marks_the_environment_and_keeps_one_ref_row() {
     let (_, e) = c
         .call("GET", &format!("/environments/{env}"), &c.admin, json!({}))
         .await;
-    assert_eq!(e["wap"], json!({"enabled": false, "adopted": true}));
-    // Adopted: turning WAP on no longer asks for the confirmation on a deployment.
-    c.wap(&env, &c.admin, true).await;
+    assert_eq!(e["wap"], json!({"enabled": true, "adopted": true}));
+    let seeded: Value =
+        sqlx::query_scalar("SELECT wap->'views' FROM dbt.environments WHERE id = $1")
+            .bind(env_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        seeded, three,
+        "the views map is seeded with the adoption record"
+    );
+    let marker_after: Option<Value> =
+        sqlx::query_scalar("SELECT wap->'adopting' FROM dbt.environments WHERE id = $1")
+            .bind(env_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        marker_after.is_none(),
+        "the marker was not removed: {marker_after:?}"
+    );
+    // A worker whose claim is gone writes neither the environment nor the ledger.
+    let refused =
+        egret_dbt::record_adoption(&pool, dep, "another", env_id, rel_id, &a, &json!({})).await;
+    assert!(refused.is_err(), "the claim guard must refuse");
+    let after: Value =
+        sqlx::query_scalar("SELECT wap->'views' FROM dbt.environments WHERE id = $1")
+            .bind(env_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(after, three, "nothing was written without the claim");
+    sqlx::query("UPDATE dbt.deployments SET status = 'failed', phase = NULL WHERE id = $1")
+        .bind(dep)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Adopted: a new deployment no longer asks for the confirmation.
     let (s, d) = c.deploy(&env, &rel, json!({})).await;
     assert_eq!(s, StatusCode::CREATED, "{d}");
+}
+
+#[tokio::test]
+async fn switching_wap_off_and_on_keeps_the_adoption_marker() {
+    let c = setup().await;
+    let env = c.env("staging").await;
+    let rel = c.release('a').await;
+    let env_id: Uuid = env.parse().unwrap();
+    let (s, _) = c.wap(&env, &c.admin, true).await;
+    assert_eq!(s, StatusCode::OK);
+    let (code, d) = c.deploy(&env, &rel, json!({"confirm_adopt": true})).await;
+    assert_eq!(code, StatusCode::CREATED, "{d}");
+    let dep: Uuid = d["id"].as_str().unwrap().parse().unwrap();
+    sqlx::query("UPDATE dbt.deployments SET wap = wap || '{\"claim\":\"c1\"}' WHERE id = $1")
+        .bind(dep)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let marker = egret_dbt::AdoptionMarker {
+        tables: vec![
+            egret_dbt::AdoptionTable {
+                name: "orders".into(),
+                schema: "staging__r1".into(),
+            },
+            egret_dbt::AdoptionTable {
+                name: "customers".into(),
+                schema: "staging__r1".into(),
+            },
+        ],
+    };
+    egret_dbt::save_adoption_marker(&c.fx.db.pool, dep, "c1", env_id, &marker)
+        .await
+        .unwrap();
+    for enabled in [false, true] {
+        let (s, e) = c.wap(&env, &c.admin, enabled).await;
+        assert_eq!(s, StatusCode::OK, "{e}");
+        let marked: Value =
+            sqlx::query_scalar("SELECT wap->'adopting' FROM dbt.environments WHERE id = $1")
+                .bind(env_id)
+                .fetch_one(&c.fx.db.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            serde_json::from_value::<egret_dbt::AdoptionMarker>(marked).unwrap(),
+            marker,
+            "switching enabled={enabled} dropped the marker"
+        );
+    }
 }
 
 // ---- garbage collection by reference ----------------------------------------------------------
@@ -237,6 +374,10 @@ use std::sync::Mutex;
 struct Engine {
     dropped: Mutex<Vec<String>>,
     fail: Mutex<Vec<String>>,
+    /// Base tables per schema (`base_tables_in`).
+    base: Mutex<std::collections::BTreeMap<String, Vec<String>>>,
+    /// Every relation (tables and views) per schema (`tables_in`).
+    relations: Mutex<std::collections::BTreeMap<String, Vec<String>>>,
 }
 
 #[async_trait::async_trait]
@@ -256,8 +397,27 @@ impl egret_dbt::WapSql for Engine {
             truncated: false,
         })
     }
-    async fn tables_in(&self, _: &egret_dbt::WapTarget, _: &str) -> Result<Vec<String>, String> {
-        Ok(vec![])
+    async fn tables_in(&self, _: &egret_dbt::WapTarget, s: &str) -> Result<Vec<String>, String> {
+        Ok(self
+            .relations
+            .lock()
+            .unwrap()
+            .get(s)
+            .cloned()
+            .unwrap_or_default())
+    }
+    async fn base_tables_in(
+        &self,
+        _: &egret_dbt::WapTarget,
+        s: &str,
+    ) -> Result<Vec<String>, String> {
+        Ok(self
+            .base
+            .lock()
+            .unwrap()
+            .get(s)
+            .cloned()
+            .unwrap_or_default())
     }
     async fn drop_wap_schema(&self, _: &egret_dbt::WapTarget, s: &str) -> Result<(), String> {
         if self.fail.lock().unwrap().iter().any(|f| f == s) {
@@ -379,6 +539,106 @@ async fn gc_keeps_the_active_release_and_the_two_before_it_and_drops_the_rest() 
     // Idempotent.
     let again = w.run(&e, &g).await;
     assert!(again.dropped.is_empty());
+}
+
+#[tokio::test]
+async fn gc_keeps_a_release_schema_with_base_tables_that_have_no_published_name() {
+    let c = setup().await;
+    let env = c.env("mart").await;
+    let env_id: Uuid = env.parse().unwrap();
+    let rel = c.release('a').await;
+    let rel_id: Uuid = rel.parse().unwrap();
+    sqlx::query(
+        "INSERT INTO dbt.release_schema_refs (release_id, environment_id, schema_name) \
+         VALUES ($1, $2, 'mart__r1')",
+    )
+    .bind(rel_id)
+    .bind(env_id)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+    let e = Engine::default();
+    e.base.lock().unwrap().insert(
+        "mart__r1".into(),
+        vec!["lookup_hand".into(), "orders".into()],
+    );
+    let g = Guard::default();
+    let out = egret_dbt::collect_wap_schemas(
+        &c.fx.db.pool,
+        &e,
+        &g,
+        Some(&c.fx.audit_sink()),
+        &egret_dbt::GcEnv {
+            workspace: c.fx.ws.0,
+            project: c.project,
+            environment: env_id,
+            database: Uuid::new_v4(),
+            catalog: "analytics".into(),
+            run_as: "svc_dbt_ws_mart".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(out.dropped.is_empty(), "{out:?}");
+    assert!(e.dropped.lock().unwrap().is_empty());
+    assert!(
+        g.0.lock().unwrap().is_empty(),
+        "no revoke for a kept schema"
+    );
+    assert_eq!(out.failed.len(), 1, "{out:?}");
+    assert_eq!(out.failed[0].0, "mart__r1", "{out:?}");
+    let why = &out.failed[0].1;
+    assert!(why.contains("lookup_hand"), "{why}");
+    assert!(why.contains("orders"), "{why}");
+
+    // A published view for lookup_hand still leaves orders unreachable.
+    e.relations
+        .lock()
+        .unwrap()
+        .insert("mart".into(), vec!["lookup_hand".into()]);
+    let out = egret_dbt::collect_wap_schemas(
+        &c.fx.db.pool,
+        &e,
+        &g,
+        Some(&c.fx.audit_sink()),
+        &egret_dbt::GcEnv {
+            workspace: c.fx.ws.0,
+            project: c.project,
+            environment: env_id,
+            database: Uuid::new_v4(),
+            catalog: "analytics".into(),
+            run_as: "svc_dbt_ws_mart".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(out.dropped.is_empty(), "{out:?}");
+    assert!(out.failed[0].1.contains("orders"), "{out:?}");
+    assert!(!out.failed[0].1.contains("lookup_hand"), "{out:?}");
+
+    // Once both names are published, the schema can go.
+    e.relations
+        .lock()
+        .unwrap()
+        .insert("mart".into(), vec!["lookup_hand".into(), "orders".into()]);
+    let out = egret_dbt::collect_wap_schemas(
+        &c.fx.db.pool,
+        &e,
+        &g,
+        Some(&c.fx.audit_sink()),
+        &egret_dbt::GcEnv {
+            workspace: c.fx.ws.0,
+            project: c.project,
+            environment: env_id,
+            database: Uuid::new_v4(),
+            catalog: "analytics".into(),
+            run_as: "svc_dbt_ws_mart".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.dropped, ["mart__r1"], "{out:?}");
+    assert!(out.failed.is_empty(), "{out:?}");
 }
 
 #[tokio::test]

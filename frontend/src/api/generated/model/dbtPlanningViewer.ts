@@ -5,6 +5,7 @@
  * egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.
  * OpenAPI spec version: 0.1.0
  */
+import type { DbtPlanningProjectRef } from './dbtPlanningProjectRef';
 
 /**
  * What the caller may do with an issue right now; `false` means the control is not shown.
@@ -13,6 +14,20 @@ export interface DbtPlanningViewer {
   can_edit: boolean;
   can_delete: boolean;
   can_link: boolean;
-  /** `false` before T7. */
+  /**
+     * The caller may create a branch now: the rights and at least one dbt project with a
+     * GitHub connection.
+     */
   can_create_branch: boolean;
+  /**
+     * The dbt projects a branch can be created in, by name; `null` for a caller without the
+     * rights to create one, empty when no project has a GitHub connection.
+     * @nullable
+     */
+  branch_projects: DbtPlanningProjectRef[] | null;
+  /**
+     * The name a new branch gets when none is given; `null` as `branch_projects`.
+     * @nullable
+     */
+  branch_name: string | null;
 }

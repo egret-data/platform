@@ -167,13 +167,14 @@ pub use ci_guard::{
 };
 pub use ci_status::StatusOutbox;
 pub use engine_sql::{
-    engine_gate, require_runnable_engine, require_supported_engine, EngineSql, Selected,
-    TrinoEngineSql,
+    engine_gate, require_runnable_engine, require_supported_engine, trino_base_tables_sql,
+    EngineSql, Selected, TrinoEngineSql,
 };
 pub use engine_sql_starrocks::{AdaptiveEngineSql, StarRocksEngineSql};
 pub use pool_store::PoolRepo;
 pub use wap_adopt::{
-    adopt as adopt_wap, record_adoption, Retry, WapAdopted, WapError, WapSql, WapTarget,
+    adopt as adopt_wap, record_adoption, save_adoption_marker, AdoptionMarker, AdoptionTable,
+    Retry, WapAdopted, WapError, WapSql, WapTarget,
 };
 pub use wap_build::{PodWapBuilder, WAP_LIMIT_S};
 pub use wap_gc::{collect as collect_wap_schemas, sweep_red_wap_schemas, GcEnv, GcOutcome};

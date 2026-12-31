@@ -53,7 +53,7 @@ fn audit(
 }
 
 /// Counts this write against the person's 60 issue writes a minute.
-fn charge_write(st: &DbtState, ws: Uuid, user: Uuid) -> DbtResult<()> {
+pub(crate) fn charge_write(st: &DbtState, ws: Uuid, user: Uuid) -> DbtResult<()> {
     if st.planning.issue_writes.admit(ws, user) {
         Ok(())
     } else {
@@ -134,7 +134,7 @@ pub(crate) async fn create_issue(
     get,
     path = "/api/ws/{workspace}/dbt/plan/issues/{n}",
     summary = "Get an issue",
-    description = "The issue, its description, parent, children and viewer flags. Unknown, deleted and in another workspace are the same 404. `pull_requests` is `null` for a reader without `dbt:cr:read` (`pull_requests_count` stays); `branches` is empty and pull request events are left out.",
+    description = "The issue, its description, parent, children and viewer flags. Unknown, deleted and in another workspace are the same 404. `pull_requests` is `null` for a reader without `dbt:cr:read` (`pull_requests_count` stays); `branches` lists the branches created here that no pull request has been opened from and pull request events are left out.",
     tag = "dbt",
     params(
         WorkspacePath,

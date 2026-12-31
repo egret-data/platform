@@ -326,6 +326,7 @@ impl RunNotifier for DbtNotifier {
                     read_timeout: None,
                     max_redirects: 0,
                     follow_redirects: false,
+                    keep_method: false,
                 };
                 let res = egret_egress::send(&self.policy, self.resolver.as_ref(), &options, spec)
                     .await

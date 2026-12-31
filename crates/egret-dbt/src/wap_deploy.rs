@@ -20,7 +20,11 @@ use uuid::Uuid;
 
 use crate::ci_guard::{wap_build_schema_name, wap_schema_name, CiSchemaGuard, CiSchemaRequest};
 use crate::release_store::ReleaseRepo;
-use crate::wap_adopt::{adopt, create_view, ident, record_adoption, Retry, WapSql, WapTarget};
+use crate::wap_adopt::{
+    adopt, collision_message, create_missing_view, create_view, ident, record_adoption,
+    save_adoption_marker, AdoptOwner, AdoptionMarker, AdoptionTable, Retry, WapError, WapSql,
+    WapTarget,
+};
 use crate::wap_gc::{collect, GcEnv};
 
 pub use crate::ci_guard::GRANT_NOT_EFFECTIVE;
@@ -301,12 +305,36 @@ pub async fn drive_due(
     Ok(ids.len())
 }
 
+#[async_trait::async_trait]
+impl<'a, 'b> AdoptOwner for Machine<'a, 'b> {
+    async fn held(&self) -> Result<bool, sqlx::Error> {
+        self.owned().await
+    }
+}
+
 struct Machine<'a, 'b> {
     deps: &'a DeployDeps<'b>,
     job: DeployJob,
     /// Who holds the deployment; every change checks it.
     claim: String,
     phase_at_start: String,
+}
+
+/// How a `create_view` failure during publish is treated: a lost claim and a database error
+/// propagate (the worker is taken up again); a refused view is a publish failure.
+#[derive(Debug, PartialEq, Eq)]
+enum ViewMoveError {
+    Lost,
+    Database(String),
+    Failed(String),
+}
+
+fn view_move_error(e: WapError) -> ViewMoveError {
+    match e {
+        WapError::Lost => ViewMoveError::Lost,
+        WapError::Database(m) => ViewMoveError::Database(m),
+        other => ViewMoveError::Failed(other.to_string()),
+    }
 }
 
 /// Why the machine stopped: the phase, the code in `error` and a line for the timeline.
@@ -336,6 +364,26 @@ fn line(s: &str) -> String {
 fn rights_refused(e: &str) -> bool {
     let e = e.to_ascii_lowercase();
     e.contains("access denied") || e.contains("permission denied") || e.contains("not authorized")
+}
+
+/// The refusal for the first table of `marker` whose name egret would not put in a statement:
+/// such a name must never be recorded, or no later deployment could finish the adoption.
+fn unusable_name(catalog: &str, base: &str, marker: &AdoptionMarker) -> Option<String> {
+    let table = marker.tables.iter().find(|t| ident(&t.name).is_err())?;
+    Some(format!(
+        "rename the table {catalog}.{base}.{} and deploy again: safe publish only takes names of \
+         a-z, 0-9 and _, at most 63 characters",
+        table.name
+    ))
+}
+
+/// The refusal when a release schema cannot be shown to be this environment's own.
+fn shared_schema_message(catalog: &str, base: &str, schema: &str) -> String {
+    format!(
+        "another environment publishes to the same schema {catalog}.{base} and the tables of \
+         {catalog}.{schema} cannot be shown to be this environment's: give each environment its \
+         own schema, then deploy again"
+    )
 }
 
 /// Puts the reader's sentence before the engine's own line, where the 300-character cut cannot
@@ -631,10 +679,270 @@ impl<'a, 'b> Machine<'a, 'b> {
         self.fail(Stop {
             phase,
             error: "worker_lost",
-            kind: None,
+            kind: Some("worker_lost"),
             detail: "the worker running the deployment stopped".into(),
         })
         .await
+    }
+
+    /// The environment's unfinished adoption marker, when it has one.
+    async fn adoption_marker(&self) -> R<Option<AdoptionMarker>> {
+        let raw: Option<Value> =
+            sqlx::query_scalar("SELECT wap->'adopting' FROM dbt.environments WHERE id = $1")
+                .bind(self.job.environment)
+                .fetch_optional(self.deps.pool)
+                .await?
+                .flatten();
+        Ok(raw.and_then(|v| serde_json::from_value(v).ok()))
+    }
+
+    /// The marker for a fresh adoption, or, when the old code left tables in an earlier release
+    /// schema without a marker, the one derived from that release's manifest.
+    async fn derive_adoption(&self, target: &WapTarget) -> Result<AdoptionMarker, String> {
+        let j = &self.job;
+        let base_tables = self
+            .deps
+            .sql
+            .base_tables_in(target, &j.schema)
+            .await
+            .map_err(|e| {
+                format!(
+                    "could not read the tables of {}.{}: {e}",
+                    j.catalog, j.schema
+                )
+            })?;
+        let include_self = self.phase_at_start == "writing";
+        let earlier: Vec<i32> = sqlx::query_scalar(
+            "SELECT DISTINCT r.number FROM dbt.deployments d \
+               JOIN dbt.releases r ON r.id = d.release_id \
+              WHERE d.environment_id = $1 AND d.project_id = $2 \
+                AND (d.id <> $3 OR $4::bool) \
+                AND d.requested_at <= \
+                    (SELECT requested_at FROM dbt.deployments WHERE id = $3) \
+                AND (d.wap ?| array['schemas', 'abandoned'] OR d.failed_phase = 'writing' \
+                     OR d.id = $3) \
+              ORDER BY r.number",
+        )
+        .bind(j.environment)
+        .bind(j.project)
+        .bind(j.deployment)
+        .bind(include_self)
+        .fetch_all(self.deps.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        let mut candidates: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+            std::collections::BTreeMap::new();
+        for number in earlier {
+            let schema = crate::ci_guard::wap_schema_name(&j.schema, number);
+            let raw = self
+                .deps
+                .sql
+                .base_tables_in(target, &schema)
+                .await
+                .map_err(|e| format!("could not read the tables of {}.{schema}: {e}", j.catalog))?;
+            if raw.is_empty() {
+                continue;
+            }
+            if self.claimed_by_another(&schema, number).await? {
+                return Err(shared_schema_message(&j.catalog, &j.schema, &schema));
+            }
+            candidates
+                .entry(schema)
+                .or_default()
+                .extend(raw.into_iter().map(|t| t.to_ascii_lowercase()));
+        }
+        let mut name_schemas: std::collections::BTreeMap<String, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for (schema, tables) in &candidates {
+            for name in tables {
+                name_schemas
+                    .entry(name.clone())
+                    .or_default()
+                    .push(schema.clone());
+            }
+        }
+        for (name, schemas) in &name_schemas {
+            if schemas.len() > 1 {
+                let said: Vec<String> = schemas
+                    .iter()
+                    .map(|s| format!("{}.{s}.{name}", j.catalog))
+                    .collect();
+                return Err(format!(
+                    "cannot decide the pending adoption: the table {}.{} sits in more than one \
+                     release schema: {}",
+                    j.catalog,
+                    name,
+                    said.join(" and ")
+                ));
+            }
+        }
+        let published_names: std::collections::BTreeSet<String> =
+            base_tables.iter().map(|b| b.to_ascii_lowercase()).collect();
+        for (name, schemas) in &name_schemas {
+            if published_names.contains(name) {
+                if let Some(schema) = schemas.first() {
+                    return Err(collision_message(&j.catalog, &j.schema, schema, name));
+                }
+            }
+        }
+        let default_schema = if candidates.len() == 1 {
+            candidates.keys().next().cloned().unwrap_or_default()
+        } else {
+            j.adopt_schema(&j.schema)
+        };
+        // New tables move into `default_schema`: never into another environment's.
+        if base_tables
+            .iter()
+            .any(|b| !name_schemas.contains_key(&b.to_ascii_lowercase()))
+            && !candidates.contains_key(&default_schema)
+            && self.claimed_by_another(&default_schema, j.number).await?
+        {
+            return Err(shared_schema_message(
+                &j.catalog,
+                &j.schema,
+                &default_schema,
+            ));
+        }
+        let mut entries: Vec<AdoptionTable> = Vec::new();
+        for (schema, tables) in &candidates {
+            for name in tables {
+                entries.push(AdoptionTable {
+                    name: name.clone(),
+                    schema: schema.clone(),
+                });
+            }
+        }
+        let candidate_names: std::collections::BTreeSet<String> =
+            name_schemas.into_keys().collect();
+        for b in base_tables {
+            let b = b.to_ascii_lowercase();
+            if !candidate_names.contains(&b) {
+                entries.push(AdoptionTable {
+                    name: b,
+                    schema: default_schema.clone(),
+                });
+            }
+        }
+        entries.sort_by(|a, b| a.name.cmp(&b.name).then(a.schema.cmp(&b.schema)));
+        Ok(AdoptionMarker { tables: entries })
+    }
+
+    /// Whether another environment publishing to the same catalog and schema, on the same engine
+    /// database, may have written the release schema `schema` of release number `number`.
+    async fn claimed_by_another(&self, schema: &str, number: i32) -> Result<bool, String> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM dbt.environments me \
+               JOIN dbt.projects mp ON mp.id = me.project_id \
+               JOIN dbt.projects p ON p.engine_database_id = mp.engine_database_id \
+               JOIN dbt.environments e ON e.project_id = p.id AND e.id <> me.id \
+                AND e.target_catalog = me.target_catalog \
+                AND e.target_schema = me.target_schema \
+              WHERE me.id = $1 AND ( \
+                EXISTS (SELECT 1 FROM dbt.release_schema_refs x \
+                   WHERE x.environment_id = e.id AND x.schema_name = $2 AND x.dropped_at IS NULL) \
+                OR e.wap->'adopting'->>'schema' = $2 \
+                OR e.wap->'adopting'->'tables' @> \
+                   jsonb_build_array(jsonb_build_object('schema', $2::text)) \
+                OR EXISTS (SELECT 1 FROM jsonb_each_text(COALESCE(e.wap->'views', '{}'::jsonb)) v \
+                   WHERE v.value = $2) \
+                OR EXISTS (SELECT 1 FROM dbt.deployments d \
+                     JOIN dbt.releases r ON r.id = d.release_id \
+                   WHERE d.environment_id = e.id AND (d.wap->'schemas' ? $2 \
+                     OR d.wap->'abandoned' ? $2 \
+                     OR (r.number = $3 AND (d.wap ?| array['schemas', 'abandoned'] \
+                          OR d.failed_phase = 'writing'))))))",
+        )
+        .bind(self.job.environment)
+        .bind(schema)
+        .bind(number)
+        .fetch_one(self.deps.pool)
+        .await
+        .map_err(|e| e.to_string())
+    }
+
+    /// Restores, best effort, the published views of the marker's tables that already moved into
+    /// their release schema. Returns `None` when the environment has no marker, else the names
+    /// that are still missing after trying each one on its own.
+    async fn restore_adoption_views(&self) -> R<Option<Vec<String>>> {
+        let Some(marker) = self.adoption_marker().await? else {
+            return Ok(None);
+        };
+        let j = &self.job;
+        let t = j.target();
+        let base = &j.schema;
+        let key = |name: &str| format!("{base}.{name}");
+        let all_missing = || {
+            let mut v: Vec<String> = marker.tables.iter().map(|x| key(&x.name)).collect();
+            v.sort();
+            v.dedup();
+            v
+        };
+        let Ok(catalog) = ident(&j.catalog) else {
+            return Ok(Some(all_missing()));
+        };
+        let mut have: std::collections::BTreeMap<String, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for schema in marker
+            .tables
+            .iter()
+            .map(|x| x.schema.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+        {
+            if ident(&schema).is_err() {
+                continue;
+            }
+            if let Ok(found) = self.deps.sql.base_tables_in(&t, &schema).await {
+                have.insert(schema, found);
+            }
+        }
+        let mut counts: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        for table in &marker.tables {
+            *counts.entry(table.name.clone()).or_insert(0) += 1;
+        }
+        let mut missing = Vec::new();
+        for table in &marker.tables {
+            if counts.get(&table.name).copied().unwrap_or(0) > 1 {
+                missing.push(key(&table.name));
+                continue;
+            }
+            if ident(&table.name).is_err() {
+                continue;
+            }
+            let Some(found) = have.get(&table.schema) else {
+                missing.push(key(&table.name));
+                continue;
+            };
+            if !found.iter().any(|h| h == &table.name) {
+                continue;
+            }
+            if create_missing_view(
+                self.deps.sql,
+                &t,
+                catalog,
+                base,
+                &table.schema,
+                &table.name,
+                self.deps.retry,
+                self,
+            )
+            .await
+            .is_err()
+            {
+                missing.push(key(&table.name));
+            }
+        }
+        // A name that exists in the published schema is not missing, whatever failed above.
+        if !missing.is_empty() {
+            if let Ok(have) = self.deps.sql.tables_in(&t, base).await {
+                let have: std::collections::BTreeSet<String> =
+                    have.iter().map(|n| key(&n.to_ascii_lowercase())).collect();
+                missing.retain(|m| !have.contains(m));
+            }
+        }
+        missing.sort();
+        missing.dedup();
+        Ok(Some(missing))
     }
 
     /// Writes down what is about to move (the plan, where every view points now, and a ledger row
@@ -779,14 +1087,28 @@ impl<'a, 'b> Machine<'a, 'b> {
                 )));
             };
             self.alive().await?;
-            let moved =
-                match create_view(d.sql, &target, &j.catalog, base, schema, name, d.retry).await {
-                    Ok(()) => repo
-                        .record_published_view(j.deployment, key, schema)
-                        .await
-                        .map_err(|e| (true, format!("could not record the published view: {e:?}"))),
-                    Err(e) => Err((false, e.to_string())),
-                };
+            let moved = match create_view(
+                d.sql,
+                &target,
+                &j.catalog,
+                base,
+                schema,
+                name,
+                d.retry,
+                Some(self),
+            )
+            .await
+            {
+                Ok(()) => repo
+                    .record_published_view(j.deployment, key, schema)
+                    .await
+                    .map_err(|e| (true, format!("could not record the published view: {e:?}"))),
+                Err(e) => match view_move_error(e) {
+                    ViewMoveError::Lost => return Err(sqlx::Error::RowNotFound),
+                    ViewMoveError::Database(m) => return Err(sqlx::Error::Protocol(m)),
+                    ViewMoveError::Failed(e) => Err((false, e)),
+                },
+            };
             if let Err((view_moved, e)) = moved {
                 self.revert(&plan[..i + usize::from(view_moved)]).await?;
                 return Ok(Err(Stop::new("publishing", "publish_failed", e)));
@@ -815,12 +1137,27 @@ impl<'a, 'b> Machine<'a, 'b> {
             self.alive().await?;
             let back = match before.get(key).and_then(Value::as_str) {
                 Some(old) => {
-                    match create_view(d.sql, &target, &j.catalog, base, old, name, d.retry).await {
+                    match create_view(
+                        d.sql,
+                        &target,
+                        &j.catalog,
+                        base,
+                        old,
+                        name,
+                        d.retry,
+                        Some(self),
+                    )
+                    .await
+                    {
                         Ok(()) => repo
                             .record_published_view(j.deployment, key, old)
                             .await
                             .is_ok(),
-                        Err(_) => false,
+                        Err(e) => match view_move_error(e) {
+                            ViewMoveError::Lost => return Err(sqlx::Error::RowNotFound),
+                            ViewMoveError::Database(m) => return Err(sqlx::Error::Protocol(m)),
+                            ViewMoveError::Failed(_) => false,
+                        },
                     }
                 }
                 None => match ident(&j.catalog) {
@@ -961,27 +1298,147 @@ impl<'a, 'b> Machine<'a, 'b> {
         self.phase("writing").await?;
         let target = j.target();
         if !j.adopted {
-            // First deployment of the environment: its tables move into this release's schema
-            // and the published names become views (the caller confirmed with `confirm_adopt`).
-            let tables = match d.sql.tables_in(&target, &j.schema).await {
-                Ok(t) => t,
-                Err(e) => return Ok(Err(stop("writing", "adopt_failed", e))),
+            // First deployment of the environment: its tables move into the recorded release
+            // schema and the published names become views (the caller confirmed with
+            // `confirm_adopt`). Every later deployment of the environment finishes the adoption
+            // its marker names first.
+            let existing = self.adoption_marker().await?;
+            let refused = |detail: String| Stop {
+                kind: Some("adopt_failed"),
+                ..stop("writing", "adopt_failed", detail)
             };
-            let a = match adopt(d.sql, &target, &j.schema, j.number, &tables, d.retry).await {
+            let marker = match existing {
+                Some(mut m) => {
+                    // The published schema is listed before the release schemas, so a table
+                    // renamed in between is still seen in one of them. A listing that fails
+                    // stops here: an engine error never means a table is gone.
+                    let unread = |schema: &str, e: String| {
+                        refused(format!(
+                            "could not read the tables of {}.{schema}: {e}",
+                            j.catalog
+                        ))
+                    };
+                    let published: std::collections::BTreeSet<String> =
+                        match d.sql.base_tables_in(&target, &j.schema).await {
+                            Ok(v) => v.into_iter().map(|b| b.to_ascii_lowercase()).collect(),
+                            Err(e) => return Ok(Err(unread(&j.schema, e))),
+                        };
+                    let mut released: std::collections::BTreeMap<String, Vec<String>> =
+                        std::collections::BTreeMap::new();
+                    for t in &m.tables {
+                        if released.contains_key(&t.schema) {
+                            continue;
+                        }
+                        match d.sql.base_tables_in(&target, &t.schema).await {
+                            Ok(v) => released.insert(t.schema.clone(), v),
+                            Err(e) => return Ok(Err(unread(&t.schema, e))),
+                        };
+                    }
+                    let mut schemas: Vec<String> = released.keys().cloned().collect();
+                    schemas.sort();
+                    let chosen = if schemas.len() == 1 {
+                        schemas[0].clone()
+                    } else {
+                        j.adopt_schema(&j.schema)
+                    };
+                    // A recorded table that is in neither schema was dropped or renamed: it
+                    // leaves the adoption (a new name joins it below as an ordinary table).
+                    let mut gone: Vec<String> = Vec::new();
+                    m.tables.retain(|t| {
+                        let there = published.contains(&t.name)
+                            || released
+                                .get(&t.schema)
+                                .is_some_and(|h| h.iter().any(|n| n.eq_ignore_ascii_case(&t.name)));
+                        if !there {
+                            gone.push(t.name.clone());
+                        }
+                        there
+                    });
+                    // Tables a direct run made in the published schema while the marker existed
+                    // belong to this adoption too: add them to the list and record them.
+                    let mut known: std::collections::BTreeSet<String> =
+                        m.tables.iter().map(|t| t.name.clone()).collect();
+                    let mut added = false;
+                    for b in published {
+                        if known.insert(b.clone()) {
+                            m.tables.push(AdoptionTable {
+                                name: b,
+                                schema: chosen.clone(),
+                            });
+                            added = true;
+                        }
+                    }
+                    if let Some(why) = unusable_name(&j.catalog, &j.schema, &m) {
+                        return Ok(Err(refused(why)));
+                    }
+                    if added || !gone.is_empty() {
+                        m.tables
+                            .sort_by(|a, b| a.name.cmp(&b.name).then(a.schema.cmp(&b.schema)));
+                        save_adoption_marker(d.pool, j.deployment, &self.claim, j.environment, &m)
+                            .await?;
+                    }
+                    for name in gone {
+                        self.event(
+                            "adoption_table_gone",
+                            Some(line(&format!(
+                                "{}.{}.{name} no longer exists as a table: removed from the \
+                                 adoption",
+                                j.catalog, j.schema
+                            ))),
+                        )
+                        .await?;
+                    }
+                    m
+                }
+                None => {
+                    let m = match self.derive_adoption(&target).await {
+                        Ok(m) => m,
+                        Err(e) => return Ok(Err(refused(e))),
+                    };
+                    if let Some(why) = unusable_name(&j.catalog, &j.schema, &m) {
+                        return Ok(Err(refused(why)));
+                    }
+                    save_adoption_marker(d.pool, j.deployment, &self.claim, j.environment, &m)
+                        .await?;
+                    m
+                }
+            };
+            let a = match adopt(d.sql, &target, &j.schema, &marker, d.retry, self).await {
                 Ok(a) => a,
-                Err(e) => return Ok(Err(stop("writing", "adopt_failed", e.to_string()))),
+                Err(WapError::Lost) => return Err(sqlx::Error::RowNotFound),
+                // The claim could not be asked: leave the deployment be; it is taken up again
+                // when the heartbeat is old instead of being failed for a database blip.
+                Err(WapError::Database(m)) => return Err(sqlx::Error::Protocol(m)),
+                Err(e) => {
+                    return Ok(Err(Stop {
+                        kind: Some("adopt_failed"),
+                        ..stop("writing", "adopt_failed", e.to_string())
+                    }))
+                }
             };
-            record_adoption(d.pool, j.environment, j.release, &a).await?;
-            let seeded: serde_json::Map<String, Value> = tables
+            // Every recorded table (renamed now or resumed from the release schema) keeps its
+            // published name. The adopted flag, the views map and the ledger row are written
+            // in one transaction guarded by this worker's claim; the marker is removed there.
+            let views: serde_json::Map<String, Value> = a
+                .renamed
                 .iter()
-                .map(|t| (format!("{}.{t}", j.schema), Value::String(a.schema.clone())))
+                .chain(a.resumed.iter())
+                .map(|t| {
+                    (
+                        format!("{}.{}", j.schema, t.name),
+                        Value::String(t.schema.clone()),
+                    )
+                })
                 .collect();
-            sqlx::query(
-                "UPDATE dbt.environments SET wap = jsonb_set(wap, '{views}', $2) WHERE id = $1",
+            record_adoption(
+                d.pool,
+                j.deployment,
+                &self.claim,
+                j.environment,
+                j.release,
+                &a,
+                &Value::Object(views),
             )
-            .bind(j.environment)
-            .bind(Value::Object(seeded))
-            .execute(d.pool)
             .await?;
         }
         self.event("write_started", None).await?;
@@ -1280,7 +1737,22 @@ impl<'a, 'b> Machine<'a, 'b> {
         Ok(())
     }
 
-    async fn fail(&self, s: Stop) -> R<()> {
+    async fn fail(&self, mut s: Stop) -> R<()> {
+        let base = line(&s.detail);
+        s.detail = base;
+        let mut missing_now: Option<Vec<String>> = None;
+        if let Ok(Some(missing)) = self.restore_adoption_views().await {
+            if missing.is_empty() {
+                s.detail = format!("{} Every published name is readable.", s.detail);
+            } else {
+                s.detail = format!(
+                    "{} Published names still missing: {}",
+                    s.detail,
+                    missing.join(", ")
+                );
+                missing_now = Some(missing);
+            }
+        }
         let n = sqlx::query(
             "UPDATE dbt.deployments SET status = 'failed', failed_phase = $2, phase = NULL, \
              error = $3, finished_at = now(), updated_at = now() \
@@ -1298,6 +1770,15 @@ impl<'a, 'b> Machine<'a, 'b> {
         }
         if let Some(k) = s.kind {
             self.event(k, Some(s.detail.clone())).await?;
+        } else if let Some(missing) = missing_now {
+            self.event(
+                "adoption_unrestored",
+                Some(format!(
+                    "Published names still missing: {}",
+                    missing.join(", ")
+                )),
+            )
+            .await?;
         }
         self.emit(
             self.job.workspace,
@@ -1370,4 +1851,22 @@ pub(crate) fn phase_events(v: &Value) -> Vec<DbtDeploymentPhaseEvent> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_database_error_at_the_claim_check_is_neither_lost_nor_a_failed_view() {
+        assert_eq!(
+            view_move_error(WapError::Database("connection reset".into())),
+            ViewMoveError::Database("connection reset".into())
+        );
+        assert_eq!(view_move_error(WapError::Lost), ViewMoveError::Lost);
+        assert_eq!(
+            view_move_error(WapError::Engine("Table exists".into())),
+            ViewMoveError::Failed("the engine refused the statement: Table exists".into())
+        );
+    }
 }

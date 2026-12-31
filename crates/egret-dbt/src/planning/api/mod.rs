@@ -4,6 +4,7 @@
 //! so two tasks never edit one file. Every handler checks its permissions before it reads the
 //! path, the query or the body, and answers 501 until its task lands the real handler.
 
+pub mod branches;
 pub mod issues;
 pub mod labels;
 pub mod links;
@@ -106,11 +107,14 @@ pub fn planning_router() -> Router<DbtState> {
         .merge(labels::router())
         .merge(milestones::router())
         .merge(links::router())
+        .merge(branches::router())
 }
 
 #[derive(OpenApi)]
 #[openapi(
     paths(
+        branches::create_branch,
+        branches::remove_branch,
         issues::create_issue,
         issues::get_issue,
         issues::update_issue,
@@ -174,6 +178,8 @@ pub fn planning_router() -> Router<DbtState> {
         DbtPlanningIssueLink,
         DbtPlanningIssueLinkList,
         DbtPlanningCreateIssue,
+        DbtPlanningCreateBranch,
+        DbtPlanningRemoveBranch,
         DbtPlanningUpdateIssue,
         DbtPlanningCreateComment,
         DbtPlanningUpdateComment,

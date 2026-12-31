@@ -20,6 +20,7 @@ pub enum DbtHttpError {
     BranchNotOnRemote,
     /// 422: base and head are the same branch.
     BaseEqualsHead,
+    BranchWithoutCommits,
     /// 409: an open change request already exists for the head.
     ChangeRequestExists,
     /// 404: no such change request.
@@ -284,7 +285,10 @@ pub enum DbtHttpError {
     PolicyForbids,
     /// 422: the commit is not on the project's default branch, or not in the repository (a
     /// single-branch clone cannot tell the two apart).
-    CommitNotOnDefaultBranch { sha7: String, branch: String },
+    CommitNotOnDefaultBranch {
+        sha7: String,
+        branch: String,
+    },
     /// 422: the first clone (or fetch) failed. Carries a fixed, redacted reason; the raw git
     /// message (host, user, path, sometimes a credential) is never shown.
     CloneFailed(&'static str),
@@ -406,6 +410,7 @@ impl DbtHttpError {
             | Self::GitHostUnauthorized
             | Self::BranchNotOnRemote
             | Self::BaseEqualsHead
+            | Self::BranchWithoutCommits
             | Self::ProtectedBranch
             | Self::PersonalSchemaUnsupported
             | Self::RepoHostBlocked
@@ -494,6 +499,7 @@ impl DbtHttpError {
             Self::GitHostError => codes::GIT_HOST_ERROR,
             Self::BranchNotOnRemote => codes::BRANCH_NOT_ON_REMOTE,
             Self::BaseEqualsHead => codes::BASE_EQUALS_HEAD,
+            Self::BranchWithoutCommits => codes::BRANCH_WITHOUT_COMMITS,
             Self::ChangeRequestExists => codes::CHANGE_REQUEST_EXISTS,
             Self::ChangeRequestNotFound => codes::CHANGE_REQUEST_NOT_FOUND,
             Self::ChangeRequestMerged => codes::CHANGE_REQUEST_MERGED,
@@ -665,6 +671,9 @@ impl DbtHttpError {
             Self::GitHostError => "the git host returned an error",
             Self::BranchNotOnRemote => "the branch is not on the remote; push it first",
             Self::BaseEqualsHead => "the base and head branches are the same",
+            Self::BranchWithoutCommits => {
+                "Push a commit to this branch first, then create the pull request."
+            }
             Self::ChangeRequestExists => "an open pull request already exists for this branch",
             Self::ChangeRequestNotFound => "pull request not found",
             Self::ChangeRequestMerged => "the pull request is already merged",
@@ -991,6 +1000,11 @@ mod tests {
             (DbtHttpError::GitHostError, 502, "git_host_error"),
             (DbtHttpError::BranchNotOnRemote, 422, "branch_not_on_remote"),
             (DbtHttpError::BaseEqualsHead, 422, "base_equals_head"),
+            (
+                DbtHttpError::BranchWithoutCommits,
+                422,
+                "branch_without_commits",
+            ),
             (
                 DbtHttpError::ChangeRequestExists,
                 409,

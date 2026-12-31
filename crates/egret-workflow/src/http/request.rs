@@ -102,6 +102,7 @@ impl HttpEgress {
                 read_timeout: Some(opts.read_idle_timeout),
                 max_redirects: self.max_redirects,
                 follow_redirects: opts.follow_redirects,
+                keep_method: false,
             },
         )
     }

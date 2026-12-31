@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+use crate::planning::branches::CONFIRMED;
 use crate::planning::errors::{PlanError, StoreError};
 use crate::planning::store::{self, Actor};
 use crate::planning::text::closes_in_text;
@@ -194,15 +195,16 @@ pub async fn on_pull_request(tx: &mut PgConnection, seen: &PrSeen<'_>) -> Result
     // First sight: a branch made for an issue links it, once. Its issue joins the lock
     // statement below; the row is deleted only after the issues are locked.
     let branch_candidate: Option<Uuid> = if as_new {
-        sqlx::query_scalar(
-            "SELECT issue_id FROM dbt.plan_branches \
-             WHERE workspace_id = $1 AND project_id = $2 AND name = $3",
-        )
-        .bind(seen.ws)
-        .bind(seen.project)
-        .bind(seen.head)
-        .fetch_optional(&mut *tx)
-        .await?
+        let sql = format!(
+            "SELECT b.issue_id FROM dbt.plan_branches b \
+             WHERE b.workspace_id = $1 AND b.project_id = $2 AND b.name = $3 AND {CONFIRMED}"
+        );
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(seen.ws)
+            .bind(seen.project)
+            .bind(seen.head)
+            .fetch_optional(&mut *tx)
+            .await?
     } else {
         None
     };
@@ -235,16 +237,17 @@ pub async fn on_pull_request(tx: &mut PgConnection, seen: &PrSeen<'_>) -> Result
     let locked = store::lock_issues(&mut *tx, seen.ws, &ids).await?;
     // The branch row is deleted after the issue locks, in the same order as issue delete.
     let branch_issue: Option<Uuid> = if branch_candidate.is_some() {
-        sqlx::query_scalar(
-            "DELETE FROM dbt.plan_branches \
-             WHERE workspace_id = $1 AND project_id = $2 AND name = $3 \
-             RETURNING issue_id",
-        )
-        .bind(seen.ws)
-        .bind(seen.project)
-        .bind(seen.head)
-        .fetch_optional(&mut *tx)
-        .await?
+        let sql = format!(
+            "DELETE FROM dbt.plan_branches b \
+             WHERE b.workspace_id = $1 AND b.project_id = $2 AND b.name = $3 AND {CONFIRMED} \
+             RETURNING b.issue_id"
+        );
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(seen.ws)
+            .bind(seen.project)
+            .bind(seen.head)
+            .fetch_optional(&mut *tx)
+            .await?
     } else {
         None
     };

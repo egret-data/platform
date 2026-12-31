@@ -787,6 +787,7 @@ async fn an_issue_hides_pull_requests_without_cr_read() {
     let who = Reader {
         user: c.reader.id,
         manages: false,
+        develop: false,
         write: false,
         cr: false,
         env: false,

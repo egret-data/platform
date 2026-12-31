@@ -26,6 +26,7 @@ export function CreateChangeRequestDialog({
   onOpenChange,
   onCreated,
   canPush,
+  initialDescription = "",
 }: {
   ws: string;
   projectId: string;
@@ -36,12 +37,13 @@ export function CreateChangeRequestDialog({
   onCreated: (cr: DbtChangeRequestDto) => void;
   /** The Studio session can push the branch; without one the dialog can only say so. */
   canPush: boolean;
+  initialDescription?: string;
 }) {
   const qc = useQueryClient();
   const create = useDbtCreateChangeRequest();
   const push = useDbtGitPush();
   const [title, setTitle] = useState(branch.replace(/[-_/]+/g, " ").trim());
-  const [description, setDescription] = useState("");
+  const [description, setDescription] = useState(initialDescription);
   const [base, setBase] = useState(defaultBase);
   const [draft, setDraft] = useState(false);
   const [error, setError] = useState<unknown>(null);

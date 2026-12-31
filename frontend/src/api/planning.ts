@@ -2,6 +2,8 @@ import { keepPreviousData, useInfiniteQuery, useQueryClient } from "@tanstack/re
 import {
   dbtIssueTimeline,
   dbtListIssues,
+  useDbtCreateBranch,
+  useDbtRemoveBranch,
   useDbtCreateComment,
   useDbtCreateIssue,
   useDbtCreateLabel,
@@ -320,6 +322,22 @@ export function usePlanningDeleteIssue(ws: string) {
         void qc.invalidateQueries({ queryKey: planningKeys.all(ws) });
       },
     },
+  });
+}
+
+/** Create a branch for an issue; the caller's await ends once the issue shows it. */
+export function usePlanningCreateBranch(ws: string) {
+  const qc = useQueryClient();
+  return useDbtCreateBranch({
+    mutation: { onSuccess: () => qc.invalidateQueries({ queryKey: planningKeys.all(ws) }) },
+  });
+}
+
+/** Take a branch off an issue. A refusal also refreshes: the branch may be gone already. */
+export function usePlanningRemoveBranch(ws: string) {
+  const qc = useQueryClient();
+  return useDbtRemoveBranch({
+    mutation: { onSettled: () => qc.invalidateQueries({ queryKey: planningKeys.all(ws) }) },
   });
 }
 

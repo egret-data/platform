@@ -82,6 +82,8 @@ impl GitHubHost {
         }
         let options = EgressOptions {
             max_redirects: 3,
+            // A write redirected into a GET would read a success it never made.
+            keep_method: true,
             ..EgressOptions::default()
         };
         let resp = egret_egress::send(&self.policy, self.resolver.as_ref(), &options, spec)
@@ -94,23 +96,36 @@ impl GitHubHost {
         let headers = resp.headers().clone();
         let bytes = resp.bytes().await.map_err(|_| GitHostError::Unreachable)?;
         let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        // GitHub's secondary rate limit may name itself only in the message.
+        let said = value.get("message").and_then(Value::as_str).unwrap_or("");
+        let limited = headers
+            .get("x-ratelimit-remaining")
+            .and_then(|v| v.to_str().ok())
+            == Some("0")
+            || headers.contains_key("retry-after")
+            || said.contains("secondary rate limit")
+            || said.contains("abuse detection");
         match status.as_u16() {
             200..=299 => Ok((status, headers, value)),
             401 => Err(GitHostError::Unauthorized),
-            403 if headers
-                .get("x-ratelimit-remaining")
-                .and_then(|v| v.to_str().ok())
-                != Some("0") =>
-            {
-                Err(GitHostError::Unauthorized)
-            }
+            403 if !limited => Err(GitHostError::Unauthorized),
             404 => Err(GitHostError::NotFound),
             code => {
-                let msg = value
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .replace(&self.token, "[redacted]");
+                let mut msg = said.to_string();
+                // A validation failure says why in `errors`, not in `message`.
+                for reason in value
+                    .get("errors")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|e| e.get("message").and_then(Value::as_str))
+                {
+                    msg = format!("{msg}: {reason}");
+                }
+                if code == 403 && !msg.contains("rate limit") {
+                    msg = format!("rate limit: {msg}");
+                }
+                let msg = msg.replace(&self.token, "[redacted]");
                 let msg: String = msg.chars().take(200).collect();
                 Err(GitHostError::Host(
                     format!("{code} {msg}").trim().to_string(),
@@ -118,6 +133,15 @@ impl GitHubHost {
             }
         }
     }
+}
+
+fn encode(x: &str) -> String {
+    url::form_urlencoded::byte_serialize(x.as_bytes()).collect()
+}
+
+/// Each segment percent-encoded, the slashes between them kept.
+fn encode_path(path: &str) -> String {
+    path.split('/').map(encode).collect::<Vec<_>>().join("/")
 }
 
 fn s(v: &Value, k: &str) -> Option<String> {
@@ -395,15 +419,13 @@ impl GitHost for GitHubHost {
         sha: &str,
         max_bytes: usize,
     ) -> GitHostResult<Option<FileContent>> {
-        let enc = |x: &str| url::form_urlencoded::byte_serialize(x.as_bytes()).collect::<String>();
-        let path_enc: Vec<String> = path.split('/').map(enc).collect();
         let r = self
             .call(
                 Method::GET,
                 &format!(
                     "/repos/{repo}/contents/{}?ref={}",
-                    path_enc.join("/"),
-                    enc(sha)
+                    encode_path(path),
+                    encode(sha)
                 ),
                 None,
             )
@@ -459,6 +481,41 @@ impl GitHost for GitHubHost {
             },
             Err(e) => merge_refusal(&e).ok_or(e),
         }
+    }
+
+    async fn branch_sha(&self, repo: &str, branch: &str) -> GitHostResult<Option<String>> {
+        // `git/ref/` (singular) answers for exactly this name, never for names that start with it.
+        let path = format!("/repos/{repo}/git/ref/heads/{}", encode_path(branch));
+        match self.call(Method::GET, &path, None).await {
+            Ok((_, _, v)) => v
+                .get("object")
+                .and_then(|o| s(o, "sha"))
+                .map(Some)
+                .ok_or_else(|| GitHostError::Host("unexpected ref shape".into())),
+            Err(GitHostError::NotFound) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn create_branch(&self, repo: &str, name: &str, sha: &str) -> GitHostResult<()> {
+        let wanted = format!("refs/heads/{name}");
+        let (status, _, v) = self
+            .call(
+                Method::POST,
+                &format!("/repos/{repo}/git/refs"),
+                Some(json!({"ref": wanted, "sha": sha})),
+            )
+            .await?;
+        let made = s(&v, "ref").as_deref() == Some(wanted.as_str())
+            && v.get("object").and_then(|o| s(o, "sha")).as_deref() == Some(sha);
+        if status != StatusCode::CREATED || !made {
+            // The status goes first: a caller reads it to tell an unknown outcome.
+            return Err(GitHostError::Host(format!(
+                "{} the answer does not say the branch was created",
+                status.as_u16()
+            )));
+        }
+        Ok(())
     }
 
     async fn set_status(

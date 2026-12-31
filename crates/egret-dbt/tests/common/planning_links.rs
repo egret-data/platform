@@ -482,7 +482,24 @@ impl LinkCtx {
         });
     }
 
+    /// A branch whose creation is confirmed: the reservation and the entry written after it.
     pub async fn add_branch(&self, head: &str, issue: i32) {
+        self.add_unconfirmed_branch(head, issue).await;
+        sqlx::query(
+            "INSERT INTO dbt.plan_timeline (issue_id, workspace_id, kind, event, data) \
+             SELECT b.issue_id, b.workspace_id, 'event', 'branch_created', \
+                    jsonb_build_object('project_id', b.project_id, 'name', b.name) \
+             FROM dbt.plan_branches b WHERE b.project_id = $1 AND b.name = $2",
+        )
+        .bind(self.pid)
+        .bind(head)
+        .execute(&self.fx.db.pool)
+        .await
+        .expect("branch_created entry");
+    }
+
+    /// What a request that died after its insert leaves behind.
+    pub async fn add_unconfirmed_branch(&self, head: &str, issue: i32) {
         sqlx::query(
             "INSERT INTO dbt.plan_branches (project_id, workspace_id, name, issue_id, created_by) \
              SELECT p.id, p.workspace_id, $3, i.id, NULL FROM dbt.projects p \

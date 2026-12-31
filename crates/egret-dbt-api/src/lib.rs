@@ -187,6 +187,7 @@ pub mod codes {
     pub const BRANCH_NOT_ON_REMOTE: &str = "branch_not_on_remote";
     /// 422: base and head are the same branch.
     pub const BASE_EQUALS_HEAD: &str = "base_equals_head";
+    pub const BRANCH_WITHOUT_COMMITS: &str = "branch_without_commits";
     /// 409: an open change request already exists for the head.
     pub const CHANGE_REQUEST_EXISTS: &str = "change_request_exists";
     /// 404: no such change request.
