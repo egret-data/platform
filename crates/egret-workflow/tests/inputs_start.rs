@@ -366,67 +366,6 @@ async fn a_secret_validator_sees_the_clear_value_and_the_stored_value_is_sealed(
     assert_eq!(fx.executions().await, 1);
 }
 
-// ── A webhook ───────────────────────────────────────────────────────────────
-
-/// A webhook's rendered `inputs` are checked: a bad one answers 400 with the
-/// message (Kestra: 422, empty body -- recorded divergence D3) and starts
-/// nothing. Control: a valid rendered value starts, coerced.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_webhook_whose_rendered_inputs_are_refused_answers_400() {
-    let Some(fx) = fx().await else { return };
-    let hook = |id: &str, key: &str, value: &str| {
-        format!(
-            "id: {id}\nnamespace: {NS}\ninputs:\n  - id: n\n    type: INT\n\
-             tasks:\n  - id: say\n    type: io.kestra.plugin.core.log.Log\n    message: hi\n\
-             triggers:\n  - id: hook\n    type: io.kestra.plugin.core.trigger.Webhook\n    \
-             key: {key}\n    inputs:\n      n: \"{value}\"\n"
-        )
-    };
-    let bad = fx.flow(&hook("hook-bad", "bad-key", "{{ flow.id }}")).await;
-    let good = fx.flow(&hook("hook-good", "good-key", "4{{ 2 }}")).await;
-    let app = common::webhook_app(&fx.db).await;
-    let url = |flow: &str, key: &str| {
-        format!(
-            "/workflows/v1/{}/executions/webhook/{NS}/{flow}/{key}",
-            fx.ws
-        )
-    };
-
-    let res = common::anon(
-        &app,
-        "POST",
-        &url("hook-bad", "bad-key"),
-        Some("application/json"),
-        b"{}",
-    )
-    .await;
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-    let body = common::json(res).await;
-    assert_eq!(
-        body["error"],
-        "invalid input: Invalid value for input `n`. Cause: Cannot convert value 'hook-bad' to \
-         Integer",
-    );
-    assert_eq!(fx.executions_of(bad).await, 0);
-
-    let res = common::anon(
-        &app,
-        "POST",
-        &url("hook-good", "good-key"),
-        Some("application/json"),
-        b"{}",
-    )
-    .await;
-    assert_eq!(res.status(), StatusCode::OK, "control");
-    let stored: Value =
-        sqlx::query_scalar("SELECT inputs FROM workflow.executions WHERE flow_id = $1")
-            .bind(good)
-            .fetch_one(&fx.db.pool)
-            .await
-            .unwrap();
-    assert_eq!(stored, json!({"n": 42}));
-}
-
 // ── A schedule fire ─────────────────────────────────────────────────────────
 
 /// A schedule whose literal `inputs` break the declaration is refused at fire

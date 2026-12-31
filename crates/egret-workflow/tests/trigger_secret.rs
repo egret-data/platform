@@ -12,7 +12,6 @@ mod common;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use axum::http::StatusCode;
 use egret_workflow::flow_trigger::process_events;
 use egret_workflow::runners::secrets::{self, SecretError, SecretSource};
 use egret_workflow::worker::{tick, Handlers};
@@ -85,80 +84,6 @@ async fn state_of(pool: &sqlx::PgPool, ex: Uuid, task: &str) -> String {
 
 fn ns() -> String {
     format!("trg.{}", Uuid::new_v4().simple())
-}
-
-#[tokio::test]
-async fn a_webhook_input_resolves_secret_sealed_and_never_stored_in_clear() {
-    let _serial = SERIAL.lock().await;
-    let Some(db) = common::db().await else { return };
-    let _ = secrets::install(Arc::new(Token));
-    egret_workflow::secret_inputs::install_for_tests();
-    let (ws, user) = common::seed_workspace(&db).await;
-    let ns = ns();
-    let flow = |value: &str| {
-        format!(
-            "id: hook\nnamespace: {ns}\ninputs:\n  - id: x\n    type: STRING\n\
-             tasks:\n  - id: real\n    type: io.kestra.plugin.core.log.Log\n    \
-             message: \"got {{{{ inputs.x }}}}\"\n    runIf: \"{{{{ inputs.x == '{SENTINEL}' }}}}\"\n\
-             triggers:\n  - id: w\n    type: io.kestra.plugin.core.trigger.Webhook\n    key: fx-key\n    \
-             inputs:\n      x: \"{value}\"\n"
-        )
-    };
-    common::seed_flow(&db, ws, user, &flow("{{ secret('TOKEN') }}"), "draft").await;
-    let app = common::webhook_app(&db).await;
-    let url = format!("/workflows/v1/{ws}/executions/webhook/{ns}/hook/fx-key");
-
-    let res = common::anon(&app, "POST", &url, Some("application/json"), b"{}").await;
-    assert_eq!(res.status(), StatusCode::OK);
-    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    assert!(
-        !String::from_utf8_lossy(&body).contains(SENTINEL),
-        "the response does not echo the value"
-    );
-    let ex: Uuid = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .parse()
-        .unwrap();
-    settle_all(&db.pool).await;
-
-    let inputs: serde_json::Value =
-        sqlx::query_scalar("SELECT inputs FROM workflow.executions WHERE id = $1")
-            .bind(ex)
-            .fetch_one(&db.pool)
-            .await
-            .unwrap();
-    assert_eq!(inputs["x"], egret_workflow::secret_inputs::MASK, "sealed");
-    assert_eq!(
-        state_of(&db.pool, ex, "real").await,
-        "SUCCESS",
-        "the downstream render saw the REAL value"
-    );
-    assert_eq!(leaks(&db.pool, &[ex]).await, 0, "no stored row holds it");
-}
-
-#[tokio::test]
-async fn a_webhook_input_naming_a_missing_secret_is_refused_without_a_value() {
-    let _serial = SERIAL.lock().await;
-    let Some(db) = common::db().await else { return };
-    let _ = secrets::install(Arc::new(Token));
-    egret_workflow::secret_inputs::install_for_tests();
-    let (ws, user) = common::seed_workspace(&db).await;
-    let ns = ns();
-    let src = format!(
-        "id: hook\nnamespace: {ns}\ninputs:\n  - id: x\n    type: STRING\n\
-         tasks:\n  - id: real\n    type: io.kestra.plugin.core.log.Log\n    message: hi\n\
-         triggers:\n  - id: w\n    type: io.kestra.plugin.core.trigger.Webhook\n    key: fx-key\n    \
-         inputs:\n      x: \"{{{{ secret('NOPE') }}}}\"\n"
-    );
-    common::seed_flow(&db, ws, user, &src, "draft").await;
-    let app = common::webhook_app(&db).await;
-    let url = format!("/workflows/v1/{ws}/executions/webhook/{ns}/hook/fx-key");
-    let res = common::anon(&app, "POST", &url, Some("application/json"), b"{}").await;
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(common::execution_count(&db, ws).await, 0);
 }
 
 /// The control: a Webhook's `key:` is a credential compared per request and
@@ -314,36 +239,6 @@ async fn an_undeclared_flow_trigger_input_from_secret_is_sealed_too() {
             .unwrap();
     assert_eq!(inputs["y"], egret_workflow::secret_inputs::MASK, "{inputs}");
     assert_eq!(leaks(&db.pool, &[ex, src_ex]).await, 0);
-}
-
-/// A render error on a webhook input names the secret's use but never a value.
-#[tokio::test]
-async fn a_webhook_input_render_error_does_not_echo_the_value() {
-    let _serial = SERIAL.lock().await;
-    let Some(db) = common::db().await else { return };
-    let _ = secrets::install(Arc::new(Token));
-    egret_workflow::secret_inputs::install_for_tests();
-    let (ws, user) = common::seed_workspace(&db).await;
-    let ns = ns();
-    let src = format!(
-        "id: hook\nnamespace: {ns}\ninputs:\n  - id: x\n    type: STRING\n\
-         tasks:\n  - id: real\n    type: io.kestra.plugin.core.log.Log\n    message: hi\n\
-         triggers:\n  - id: w\n    type: io.kestra.plugin.core.trigger.Webhook\n    key: fx-key\n    \
-         inputs:\n      x: \"{{{{ secret('TOKEN') | number }}}}\"\n"
-    );
-    common::seed_flow(&db, ws, user, &src, "draft").await;
-    let app = common::webhook_app(&db).await;
-    let url = format!("/workflows/v1/{ws}/executions/webhook/{ns}/hook/fx-key");
-    let res = common::anon(&app, "POST", &url, Some("application/json"), b"{}").await;
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    assert!(
-        !String::from_utf8_lossy(&body).contains(SENTINEL),
-        "{}",
-        String::from_utf8_lossy(&body)
-    );
 }
 
 /// A templated key renders to a name the seal set cannot know from the source.

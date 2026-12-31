@@ -1784,39 +1784,18 @@ fn default_starrocks() -> StarRocksSettings {
 /// `[workflow]` — what a deployment may switch on or off about the workflow
 /// engine.
 ///
-/// Eight keys: the webhook exposure lever (W6 Task 7), the five the runtime
-/// loops read (W10 Task 2) and the scheduler's two (W12). It is a section
+/// Among them the five the runtime loops read (W10 Task 2) and the scheduler's two (W12). It is a section
 /// rather than a bare env var because
 /// **`EGRET_<SECTION>__<KEY>` is this deployment's convention**
 /// (`EGRET_CATALOG__ENABLED`, `EGRET_OIDC__ENABLED`, `EGRET_RANGER__ENABLED`
 /// in `deploy/helm/egret/templates/configmap-env.yaml`), and W6 Task 7 fix
-/// round 2 first shipped it as a flat `EGRET_WORKFLOW_WEBHOOKS_ENABLED` read
+/// round 2 first shipped one as a flat `EGRET_WORKFLOW_WEBHOOKS_ENABLED` read
 /// with `std::env::var` — outside the config type, outside the chart, and
 /// outside the convention. Fix round 3's Minors 2 and 3.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct WorkflowConfig {
-    /// **The exposure lever for the anonymous webhook surface (W6 Task 7), and
-    /// it defaults to `false`.**
-    ///
-    /// `POST /workflows/v1/{ws}/executions/webhook/{namespace}/{flow}/{key}` is
-    /// unauthenticated by construction — the key in the path is the whole
-    /// credential — and its security review's verdict is *not approved for
-    /// exposure*. When this is false the routes are **not mounted at all**, so
-    /// their URLs answer exactly as a URL nobody ever wrote does.
-    ///
-    /// Off is the only safe default for a surface whose own doc says it should
-    /// not be exposed; an operator who wants it says so once, deliberately.
-    /// `EGRET_WORKFLOW__WEBHOOKS_ENABLED=true`.
-    ///
-    /// It gates only that group. Workflow **management**
-    /// (`/api/ws/{workspace}/workflows/...`, session-authenticated) is
-    /// unaffected.
-    #[serde(default)]
-    pub webhooks_enabled: bool,
-
     /// **The switch that makes the workflow engine actually run, and it
-    /// defaults to `false` for [`WorkflowConfig::webhooks_enabled`]'s own
-    /// argument.**
+    /// defaults to `false`.**
     ///
     /// Until W10 Task 2 `worker::claim::tick` had **no production caller** at
     /// all: a webhook or an API call created an execution row and nothing ever
@@ -2920,7 +2899,6 @@ fn default_log_run_max_bytes() -> u64 {
 /// the one key that goes through `default_worker_enabled` to say so.
 fn default_workflow() -> WorkflowConfig {
     WorkflowConfig {
-        webhooks_enabled: false,
         worker_enabled: default_worker_enabled(),
         tick_interval_secs: default_tick_interval_secs(),
         batch: default_batch(),
@@ -6253,7 +6231,7 @@ values = { allowed-images = [] }
     fn governance_opa_is_on_by_default() {
         figment::Jail::expect_with(|jail| {
             // A TOML with no `[governance]` section at all.
-            jail.create_file("egret.toml", "[workflow]\nwebhooks_enabled = false\n")?;
+            jail.create_file("egret.toml", "[workflow]\nworker_enabled = false\n")?;
             let c: Config = Config::figment().extract().expect("defaults");
             assert!(
                 c.governance.opa.enabled,
@@ -6673,149 +6651,20 @@ values = { allowed-images = [] }
         });
     }
 
-    #[test]
-    fn the_webhook_lever_defaults_off_and_refuses_what_it_cannot_parse() {
-        // **Every arm below counts its own iterations and the counts are
-        // asserted at the end.** Fix round 4, Minor 1: the arm this replaces
-        // was `if let Ok(..)` over three values that are all errors, so its
-        // body never ran and `assert!(false)` inside it passed. A test whose
-        // arm cannot execute is worse than no test, and the only cheap way to
-        // know is to count.
-        let mut accepted = 0usize;
-        let mut refused = 0usize;
-        let mut padded = 0usize;
-
-        // 1. The default.
-        figment::Jail::expect_with(|_jail| {
-            let c: Config = Config::figment().extract().expect("defaults");
-            assert!(
-                !c.workflow.webhooks_enabled,
-                "the anonymous webhook surface must default to OFF"
-            );
-            Ok(())
-        });
-
-        // 2. The two spellings that ARE accepted, both directions.
-        for (spelling, expected) in [("true", true), ("false", false)] {
-            figment::Jail::expect_with(|jail| {
-                jail.set_env("EGRET_WORKFLOW__WEBHOOKS_ENABLED", spelling);
-                let c: Config = Config::figment()
-                    .extract()
-                    .unwrap_or_else(|e| panic!("`{spelling}` must parse: {e}"));
-                assert_eq!(c.workflow.webhooks_enabled, expected);
-                accepted += 1;
-                Ok(())
-            });
-        }
-
-        // 3. Everything else is a STARTUP ERROR, not a silent `false`.
-        //
-        // The first three are round 2's accepted spellings: this arm is the
-        // running record of what changed. The rest include the review's own
-        // fullwidth and zero-width-space probes.
-        for spelling in [
-            "1",
-            "on",
-            "yes", // round 2 accepted these
-            "TRUE",
-            "True",
-            "FALSE",
-            "ＴＲＵＥ",
-            "tRuE\u{200b}", // case and lookalikes
-            "yep",
-            "enabled",
-            "2",
-            "", // junk
-        ] {
-            figment::Jail::expect_with(|jail| {
-                jail.set_env("EGRET_WORKFLOW__WEBHOOKS_ENABLED", spelling);
-                match Config::figment().extract::<Config>() {
-                    Err(_) => refused += 1,
-                    Ok(c) => panic!(
-                        "{spelling:?} was ACCEPTED as {} -- it must be a startup error, so an \
-                         operator who mistyped finds out at boot and a typo can never turn an \
-                         anonymous surface on",
-                        c.workflow.webhooks_enabled
-                    ),
-                }
-                Ok(())
-            });
-        }
-
-        // 3b. **Whitespace padding IS tolerated**, and that is a measurement
-        //     rather than a design choice: figment trims before parsing, so
-        //     `" true"` is `true`. Recorded because nothing else in this test
-        //     says it, and because a reader of arm 3 would otherwise conclude
-        //     the parser is byte-exact. It is the benign direction -- the value
-        //     is unambiguous either way -- and it is a spelling round 2's
-        //     `matches!` also accepted, so it is not part of what changed.
-        for spelling in [" true", "true ", "\ttrue\n"] {
-            figment::Jail::expect_with(|jail| {
-                jail.set_env("EGRET_WORKFLOW__WEBHOOKS_ENABLED", spelling);
-                let c: Config = Config::figment()
-                    .extract()
-                    .unwrap_or_else(|e| panic!("{spelling:?} must parse: {e}"));
-                assert!(c.workflow.webhooks_enabled, "{spelling:?}");
-                padded += 1;
-                Ok(())
-            });
-        }
-
-        // 4. **The chart can only emit a legal spelling**, which is what makes
-        //    the strictness above safe rather than a trap. Helm renders a Go
-        //    bool as lowercase `true`/`false`; the assertion is that the
-        //    template interpolates the value rather than hard-coding a word
-        //    this parser would refuse.
-        let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../deploy/helm/egret/templates/configmap-env.yaml");
-        let src = std::fs::read_to_string(&chart)
-            .unwrap_or_else(|e| panic!("cannot read {}: {e}", chart.display()));
-        assert!(
-            src.contains(
-                r#"EGRET_WORKFLOW__WEBHOOKS_ENABLED: "{{ .Values.workflow.webhooksEnabled }}""#
-            ),
-            "the chart must interpolate the Go bool, not a literal this parser would refuse"
-        );
-        let values = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../deploy/helm/egret/values.yaml");
-        let vsrc = std::fs::read_to_string(&values).expect("values.yaml");
-        assert!(
-            vsrc.contains("webhooksEnabled: false"),
-            "and the chart's default must be off"
-        );
-
-        // The counts. Without these every loop above is `if let`-shaped dead
-        // code away from asserting nothing, which is exactly what Minor 1 was.
-        assert_eq!(accepted, 2, "arm 2 did not run for both spellings");
-        assert_eq!(refused, 12, "arm 3 did not run for every refused spelling");
-        assert_eq!(padded, 3, "arm 3b did not run");
-    }
-
-    /// **The OTHER lever, W10 Task 2: `worker_enabled` defaults off, is read
-    /// through the section convention, and the chart can emit it.**
-    ///
-    /// A second test rather than a widened first one, because the two levers
-    /// gate different things and a shared test would make "which one is off"
-    /// unreadable in a failure message.
-    ///
-    /// The strictness arm is the same parser as above — `bool` via figment —
-    /// and is spot-checked rather than re-enumerated: what is worth asserting
-    /// separately is that the **key spelling** works, because W6 Task 7 fix
-    /// round 2 shipped its sibling as a flat `EGRET_WORKFLOW_WEBHOOKS_ENABLED`
-    /// read with `std::env::var`, outside the config type and outside the
-    /// chart. A key that is silently never read looks exactly like a key an
-    /// operator set to `false`.
+    /// **W10 Task 2: `worker_enabled` defaults off, is read through the section
+    /// convention, and the chart can emit it.** A key that is silently never read
+    /// looks exactly like a key an operator set to `false`.
     ///
     /// **The four tuning knobs are asserted here too**, and for a reason the
     /// lever does not need: each has a `#[serde(default = ...)]` of its own, so
-    /// an `[workflow]` section that names only `webhooks_enabled` must still
+    /// an `[workflow]` section that names only one key must still
     /// produce all five. That is the arm a plain field would fail.
     #[test]
     fn the_worker_lever_defaults_off_and_is_read_through_the_section_convention() {
         let mut accepted = 0usize;
 
         // 1. The default, and the ruling: a loop that has never run in
-        //    production is opt-in, for the webhook lever's own reason.
+        //    production is opt-in.
         figment::Jail::expect_with(|_jail| {
             let c: Config = Config::figment().extract().expect("defaults");
             assert!(
@@ -6840,15 +6689,12 @@ values = { allowed-images = [] }
                     c.workflow.worker_enabled, expected,
                     "EGRET_WORKFLOW__WORKER_ENABLED={spelling} was not read"
                 );
-                // ...and it must not have disturbed the lever beside it.
-                assert!(!c.workflow.webhooks_enabled);
                 accepted += 1;
                 Ok(())
             });
         }
 
-        // 3. A junk value is a STARTUP ERROR, not a silent `false`, exactly as
-        //    for the webhook lever: an operator who mistyped finds out at boot
+        // 3. A junk value is a STARTUP ERROR, not a silent `false`: an operator who mistyped finds out at boot
         //    rather than by wondering why nothing runs.
         figment::Jail::expect_with(|jail| {
             jail.set_env("EGRET_WORKFLOW__WORKER_ENABLED", "yes");
@@ -6866,16 +6712,14 @@ values = { allowed-images = [] }
         //    six. This is what the per-field `#[serde(default = ...)]`s buy and
         //    a plain field would fail here.
         figment::Jail::expect_with(|jail| {
-            jail.create_file("egret.toml", "[workflow]\nwebhooks_enabled = true\n")?;
+            jail.create_file("egret.toml", "[workflow]\nbatch = 3\n")?;
             let c: Config = Config::figment().extract().expect("partial section");
-            assert!(c.workflow.webhooks_enabled, "the key that WAS named");
-            assert!(!c.workflow.worker_enabled, "and the five that were not");
-            assert_eq!(c.workflow.batch, 8);
+            assert_eq!(c.workflow.batch, 3, "the key that WAS named");
+            assert!(!c.workflow.worker_enabled, "and the ones that were not");
             Ok(())
         });
 
-        // 5. The chart can emit it, and its default is off. Same argument as
-        //    the webhook lever's arm 4: strict parsing is only safe when the
+        // 5. The chart can emit it, and its default is off. Strict parsing is only safe when the
         //    one producer a deployment has can only emit a legal spelling.
         let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../deploy/helm/egret/templates/configmap-env.yaml");

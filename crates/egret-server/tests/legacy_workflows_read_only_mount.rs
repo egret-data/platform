@@ -135,8 +135,6 @@ async fn fixture() -> Option<Fixture> {
         export_total_timeout: egret_workflow::routes::EXPORT_TOTAL_TIMEOUT,
         trigger_flags: Default::default(),
         follow_poll_interval: egret_workflow::http::follow::FOLLOW_POLL_INTERVAL,
-        webhook_wait_poll_interval: egret_workflow::webhook_routes::WEBHOOK_WAIT_POLL_INTERVAL,
-        webhook_wait_cap: egret_workflow::webhook_routes::WEBHOOK_WAIT_CAP,
     };
     Some(Fixture {
         ws,
@@ -256,8 +254,6 @@ fn lazy_workflow_state() -> egret_workflow::WorkflowState {
         export_total_timeout: egret_workflow::routes::EXPORT_TOTAL_TIMEOUT,
         trigger_flags: Default::default(),
         follow_poll_interval: egret_workflow::http::follow::FOLLOW_POLL_INTERVAL,
-        webhook_wait_poll_interval: egret_workflow::webhook_routes::WEBHOOK_WAIT_POLL_INTERVAL,
-        webhook_wait_cap: egret_workflow::webhook_routes::WEBHOOK_WAIT_CAP,
     }
 }
 

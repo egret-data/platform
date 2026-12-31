@@ -364,40 +364,6 @@ async fn the_api_start_refuses_and_writes_no_execution() {
     assert_eq!(executions_of_ws(&fx.db, fx.ws).await, 0);
 }
 
-/// A webhook fire is refused the same way, and starts nothing.
-#[tokio::test]
-async fn a_webhook_start_is_refused_the_same_way() {
-    let Some(fx) = fx().await else { return };
-    let ns = fresh_ns();
-    let hook = "triggers:\n  - id: hook\n    type: io.kestra.plugin.core.trigger.Webhook\n    \
-                key: the-key\n";
-    common::seed_flow(
-        &fx.db,
-        fx.ws,
-        fx.user,
-        &unserved_flow(&ns, "f", hook),
-        "draft",
-    )
-    .await;
-    let app = common::webhook_app(&fx.db).await;
-
-    let res = common::anon(
-        &app,
-        "POST",
-        &format!("/workflows/v1/{}/executions/webhook/{ns}/f/the-key", fx.ws),
-        Some("application/json"),
-        b"{}",
-    )
-    .await;
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-    let body = common::body_text(res).await;
-    assert!(
-        body.contains(START_REFUSAL) && body.contains(NO_HANDLER),
-        "{body}"
-    );
-    assert_eq!(executions_of_ws(&fx.db, fx.ws).await, 0);
-}
-
 /// A replay of an execution of it (one written before this deployment
 /// refused the type) is refused the same way, and starts nothing.
 #[tokio::test]

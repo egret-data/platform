@@ -10,10 +10,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use axum::Router;
-use egret_core::authz::{Decision, Pdp, Resource, Subject};
 use egret_metastore::Db;
 use egret_server::{build_router, AppState};
-use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -79,23 +77,15 @@ async fn a_404_fallback_carries_a_request_id() {
 }
 
 #[tokio::test]
-async fn a_500_from_a_handler_carries_a_request_id() {
-    let uri = format!(
-        "/workflows/v1/{}/executions/webhook/fx.hooks/fx-flow/fx-key",
-        Uuid::new_v4()
-    );
-    let req = Request::builder()
-        .method("POST")
-        .uri(uri)
-        .header("content-type", "application/json")
-        .body(Body::from("{}"))
-        .unwrap();
-    let res = send(app_with_workflow_webhook(), req).await;
-    assert_eq!(
-        res.status(),
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "expected the webhook handler to fail its first database step"
-    );
+async fn a_5xx_from_a_handler_carries_a_request_id() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(250))
+        .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
+        .expect("lazy pool");
+    let mut state = AppState::without_db();
+    state.db = Some(Db { pool });
+    let res = send(build_router(state), get("/readyz")).await;
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
     uuid_request_id(&res);
 }
 
@@ -164,77 +154,4 @@ async fn two_requests_get_different_ids() {
     let first = uuid_request_id(&send(app.clone(), get("/healthz")).await);
     let second = uuid_request_id(&send(app, get("/healthz")).await);
     assert_ne!(first, second);
-}
-
-// --- Minimal workflow state for the composed router's 500 path -----------------
-//
-// The same construction `workflow_webhook_mount.rs` uses: a lazy pool pointing
-// at a port nothing listens on, with a short acquire timeout so the webhook
-// handler's first database step fails quickly with its own 500.
-
-struct DenyPdp;
-
-#[async_trait::async_trait]
-impl Pdp for DenyPdp {
-    async fn authorize(
-        &self,
-        _s: &Subject,
-        _a: &str,
-        _r: &Resource,
-    ) -> egret_core::Result<Decision> {
-        Ok(Decision {
-            allow: false,
-            reasons: vec![],
-        })
-    }
-}
-
-struct UnreachableRefs;
-
-#[async_trait::async_trait]
-impl egret_workflow::WorkflowRefPort for UnreachableRefs {
-    async fn workspace_of(
-        &self,
-        _kind: egret_workflow::RefKind,
-        _name_or_id: &str,
-    ) -> Result<Option<(Uuid, Uuid)>, egret_core::Error> {
-        unreachable!("a request-id test must never resolve a reference")
-    }
-}
-
-fn app_with_workflow_webhook() -> Router {
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .acquire_timeout(Duration::from_millis(250))
-        .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
-        .expect("lazy pool");
-    let db = Db { pool };
-    let state = egret_workflow::WorkflowState {
-        db: db.clone(),
-        repo: egret_workflow::FlowRepo::new(db.clone()),
-        executions: egret_workflow::ExecutionRepo::new(db.clone()),
-        logs: egret_workflow::logs::LogRepo::new(db.pool.clone()),
-        refs: Arc::new(UnreachableRefs),
-        sessions: egret_auth::session::SessionService::new(
-            db.clone(),
-            chrono::Duration::hours(24),
-            chrono::Duration::minutes(60),
-        ),
-        workspaces: egret_workspace::workspaces::WorkspaceRepo::new(db.clone()),
-        authz: egret_workspace::rbac::Authorizer::new(db.clone()),
-        pdp: Arc::new(DenyPdp),
-        audit: egret_audit::AuditSink::new(16).0,
-        scripts: Default::default(),
-        upload_idle_timeout: egret_workflow::routes::UPLOAD_IDLE_TIMEOUT,
-        upload_total_timeout: egret_workflow::routes::UPLOAD_TOTAL_TIMEOUT,
-        export_total_timeout: egret_workflow::routes::EXPORT_TOTAL_TIMEOUT,
-        trigger_flags: Default::default(),
-        follow_poll_interval: egret_workflow::http::follow::FOLLOW_POLL_INTERVAL,
-        webhook_wait_poll_interval: egret_workflow::webhook_routes::WEBHOOK_WAIT_POLL_INTERVAL,
-        webhook_wait_cap: egret_workflow::webhook_routes::WEBHOOK_WAIT_CAP,
-    };
-    build_router(
-        AppState::without_db()
-            .with_workflow(state)
-            .with_workflow_webhooks(),
-    )
 }

@@ -136,7 +136,6 @@ pub mod trigger;
 
 /// The anonymous webhook surface (W6 Task 7). Mounted OUTSIDE `/api` and
 /// outside the CSRF layer -- see the module doc.
-pub mod webhook_routes;
 // W3b Task 2: the claim loop and the reaper -- the FIRST real caller of
 // `advance()`. `pub` for the same reason `executor` is: `tests/worker.rs` is an
 // integration test and sees only the public API.
@@ -153,11 +152,6 @@ pub use repo::{
 pub use routes::{management_router, openapi, WorkflowState};
 pub use runners::{render_str, render_typed, rewrite, RenderContext, RenderError, RewriteError};
 pub use runtime::RuntimeConfig;
-pub use webhook_routes::{
-    webhook_router, webhook_router_with_guard, WebhookGuard, WebhookResponse,
-    MAX_WEBHOOK_BODY_BYTES, WEBHOOK_ATTEMPTS_PER_WINDOW, WEBHOOK_ATTEMPT_WINDOW,
-    WEBHOOK_MAX_CONCURRENCY,
-};
 // Task 6: `RefKind` moved to `egret-workflow-api` so `WorkflowRefPort` (also
 // re-exported here) can name it without this crate's engine dependencies.
 // Re-exported at the crate root -- not just via `spec::registry::RefKind` --

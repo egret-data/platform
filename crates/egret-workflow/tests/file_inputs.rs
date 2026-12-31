@@ -1398,36 +1398,6 @@ async fn prune_index(fx: &Fx, execution: Uuid) {
     assert_eq!(n, 1, "the uploaded file's row");
 }
 
-/// **Verified, not changed: a webhook whose rendered FILE input is not a
-/// readable URI is a 4xx naming the input, never a 500**
-/// (`start_execution_in`'s `InvalidInput` through the webhook's `?`).
-#[tokio::test]
-async fn a_webhook_whose_file_input_is_not_a_readable_uri_is_a_4xx() {
-    let Some(fx) = fx().await else { return };
-    let src = format!(
-        "id: hooked\nnamespace: {NS}\ninputs:\n  - id: f\n    type: FILE\n\
-         triggers:\n  - id: hook\n    type: io.kestra.plugin.core.trigger.Webhook\n    key: hook-key\n    \
-         inputs:\n      f: \"not a uri\"\n\
-         tasks:\n  - id: l\n    type: io.kestra.plugin.core.log.Log\n    message: hi\n"
-    );
-    fx.flow(&src).await;
-    let hooks = common::webhook_app(&fx.db).await;
-    let res = common::anon(
-        &hooks,
-        "POST",
-        &format!(
-            "/workflows/v1/{}/executions/webhook/{NS}/hooked/hook-key",
-            fx.ws
-        ),
-        Some("application/json"),
-        b"{}",
-    )
-    .await;
-    let msg = refusal(res, 400).await;
-    assert!(msg.contains("input `f`"), "{msg}");
-    assert_eq!(fx.executions().await, 0);
-}
-
 /// **Verified, not changed: a Flow trigger whose FILE input is not readable
 /// is a deterministic refusal** (`scheduler::start::classify(InvalidInput)`
 /// = `Refused` → `Fate::Broken`): nothing fires, and the event is done with

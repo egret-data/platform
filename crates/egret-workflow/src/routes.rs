@@ -289,16 +289,6 @@ pub struct WorkflowState {
     /// field so a test can drive the loop in milliseconds, exactly as
     /// [`Self::upload_idle_timeout`] does.
     pub follow_poll_interval: std::time::Duration,
-    /// Package 11c Task 4: how often a `wait: true` webhook re-reads
-    /// `workflow.execution_is_idle` while it holds the response open --
-    /// [`crate::webhook_routes::WEBHOOK_WAIT_POLL_INTERVAL`] (1 s) in
-    /// production; a field so a test can drive the wait in milliseconds.
-    pub webhook_wait_poll_interval: std::time::Duration,
-    /// Package 11c Task 4: how long a `wait: true` webhook holds the response
-    /// open before degrading to the fire-and-forget shape --
-    /// [`crate::webhook_routes::WEBHOOK_WAIT_CAP`] (55 s) in production; a field
-    /// so a "cap elapsed" test can reach the cap without the wall-clock wait.
-    pub webhook_wait_cap: std::time::Duration,
 }
 
 impl FromRef<WorkflowState> for SessionService {
@@ -2958,7 +2948,7 @@ async fn delete_flow_revisions(
     require_flow(&st, &ctx, id, WF_MANAGE).await?;
     refuse_managed(&st, &ctx, id).await?;
     let mut versions = Vec::new();
-    for (k, v) in crate::webhook_routes::parse_query(raw.as_deref()) {
+    for (k, v) in parse_query(raw.as_deref()) {
         if k == "revisions" {
             versions.push(v.parse::<i32>().map_err(|_| {
                 Error::InvalidInput(format!("revisions must be whole numbers, got `{v}`"))
@@ -3090,7 +3080,7 @@ impl axum::response::IntoResponse for GraphRouteError {
 /// Every `subflows` value of the query string, in order (`?subflows=a&subflows=b`,
 /// each percent-decoded). Unknown keys are ignored.
 fn subflows_param(raw: Option<&str>) -> std::collections::BTreeSet<String> {
-    crate::webhook_routes::parse_query(raw)
+    parse_query(raw)
         .into_iter()
         .filter(|(k, _)| k == "subflows")
         .map(|(_, v)| v)
@@ -11453,5 +11443,83 @@ mod log_download_tests {
         // Assert
         assert_eq!(items.len(), 1, "one error item, then the end");
         assert!(items[0].is_err());
+    }
+}
+
+/// `URIBuilder(uri).getQueryParams()` — split on `&`, then on the **first**
+/// `=`, percent-decoding both halves and treating `+` as a space.
+///
+/// Written out rather than taken from `serde_urlencoded`, because that crate
+/// deserialises into a map and a map cannot hold `?a=1&a=2`, which is the one
+/// shape this function exists to preserve.
+pub(crate) fn parse_query(raw: Option<&str>) -> Vec<(String, String)> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    raw.split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| match pair.split_once('=') {
+            Some((k, v)) => (percent_decode(k), percent_decode(v)),
+            // `?flag` with no `=` is a name with an empty value, which is what
+            // `URIBuilder` produces for it too.
+            None => (percent_decode(pair), String::new()),
+        })
+        .collect()
+}
+
+/// Percent-decoding with `+` as a space, lossy on invalid UTF-8.
+///
+/// Lossy rather than failing: a webhook must not 400 on a query string it can
+/// still route, and the key itself never comes through here -- it is a path
+/// segment axum has already decoded.
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            // **Byte arithmetic, never string slicing.**
+            //
+            // Fix round 1, Important 4: this read `&s[i + 1..i + 3]`, which
+            // PANICS when those offsets are not char boundaries -- `?a=%1é` was
+            // enough, and it unwound the connection task on an anonymous public
+            // endpoint. The doc immediately above promises "lossy rather than
+            // failing"; slicing a `str` by byte offset cannot keep that promise,
+            // so the two hex digits are decoded from the bytes directly.
+            b'%' if i + 2 < bytes.len() => {
+                match (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) {
+                    (Some(hi), Some(lo)) => {
+                        out.push(hi << 4 | lo);
+                        i += 3;
+                    }
+                    // A malformed escape is a literal `%`, not an error.
+                    _ => {
+                        out.push(b'%');
+                        i += 1;
+                    }
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// One hex digit, or `None`. Written out because `u8::from_str_radix` takes a
+/// `&str`, and slicing one out of a `&[u8]` at an arbitrary offset panics.
+#[must_use]
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
 }

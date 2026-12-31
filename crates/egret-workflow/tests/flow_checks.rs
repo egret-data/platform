@@ -396,43 +396,6 @@ async fn a_flow_without_checks_is_unaffected() {
     assert!(fx.logs(id).await.iter().all(|(l, _)| *l < WARN));
 }
 
-// ── A webhook ───────────────────────────────────────────────────────────────
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_blocked_webhook_start_answers_400_with_the_message() {
-    let Some(fx) = fx().await else { return };
-    let hook = "triggers:\n  - id: hook\n    type: io.kestra.plugin.core.trigger.Webhook\n    \
-                key: k\n";
-    let src = flow_src(
-        "hook-block",
-        &check("{{ false }}", "webhook not allowed", "BLOCK_EXECUTION"),
-        hook,
-    );
-    let flow = fx.flow(&src).await;
-    let app = common::webhook_app(&fx.db).await;
-    let res = common::anon(
-        &app,
-        "POST",
-        &format!(
-            "/workflows/v1/{}/executions/webhook/{NS}/hook-block/k",
-            fx.ws
-        ),
-        Some("application/json"),
-        b"{}",
-    )
-    .await;
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-    let body = common::json(res).await;
-    assert!(
-        body["error"]
-            .as_str()
-            .unwrap()
-            .contains("webhook not allowed"),
-        "{body}"
-    );
-    assert_eq!(fx.executions_of(flow).await, 0);
-}
-
 // ── A schedule fire ─────────────────────────────────────────────────────────
 
 /// BLOCK on a tick: no execution, and the trigger STAYS on the queue (a block

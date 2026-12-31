@@ -52,12 +52,8 @@
 //! is the whole of the security model**: the key in the path is the only
 //! credential, which is why [`keys_match`] is written the way it is.
 //!
-//! egret's equivalent is [`crate::webhook_routes`], and it differs in exactly
-//! one structural way: Kestra's `{tenant}` is resolved by
-//! `tenantService.resolveTenant()` from the *request*, and egret's
-//! `{workspace}` is a slug in the path that is resolved to a workspace id and
-//! then used to scope **every** subsequent lookup. See that module for the two
-//! places the scoping is load-bearing.
+//! egret serves no webhook route, so no caller reaches this module's request
+//! side; a flow may still declare the trigger.
 //!
 //! ## 2. The key comparison — `ExecutionController.lambda$findWebhook$2`
 //!
@@ -165,10 +161,10 @@
 //!   `Flux<Event<Execution>>` and the response is held open until the execution
 //!   terminates. egret reproduces the *outcome* without the stream: the route
 //!   bounds-polls `workflow.execution_is_idle` and then answers with the
-//!   terminal execution's outputs/status/content-type (see
-//!   [`crate::webhook_routes`]). The one deliberate divergence is a **cap**:
+//!   terminal execution's outputs/status/content-type (in the
+//!   removed route). The one deliberate divergence is a **cap**:
 //!   Kestra waits forever (`followExecution().last()` has no timeout), egret
-//!   bounds the wait at [`crate::webhook_routes::WEBHOOK_WAIT_CAP`] and, on
+//!   bounded the wait and, on
 //!   reaching it, degrades to the fire-and-forget shape with the execution's
 //!   current (non-terminal) state. `wait: false` (the default) still gets the
 //!   `CREATED` response immediately.
@@ -324,8 +320,7 @@ pub struct ExecutionTrigger {
 /// nothing to a caller that has not already authenticated itself with the key.
 ///
 /// `wait:`, `returnOutputs:`, `responseContentType:` and `responseCode:` are no
-/// longer here: package 11c Task 4 implements them (see the module doc and
-/// [`crate::webhook_routes`]). What remains is what genuinely has no egret
+/// longer here: package 11c Task 4 implements them (see the module doc). What remains is what genuinely has no egret
 /// behaviour yet, and both are refused at request time by [`build_output`]
 /// rather than by a declaration-only predicate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -553,8 +548,7 @@ pub fn render_key(trigger: &Trigger, webhook: &Webhook, kcx: &KeyContext) -> Opt
 /// trigger and then refuses it with a 409 naming it
 /// (`Cannot execute webhook: the trigger 'offhook' is disabled.`, measured), so
 /// filtering it out here would turn that 409 into a 404 and lose the operator's
-/// only clue. The refusal is the caller's job — see
-/// [`crate::webhook_routes`].
+/// only clue. The refusal is the caller's job.
 #[must_use]
 pub fn find<'a>(
     triggers: &'a [Trigger],
