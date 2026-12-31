@@ -1551,8 +1551,8 @@ describe("Delete issue and Development", () => {
     expect(within(dev).getByRole("img", { name: "Merged" })).toBeInTheDocument();
     expect(within(dev).getByRole("img", { name: "Closed" })).toBeInTheDocument();
     expect(within(dev).getByRole("link", { name: /#50/ })).toHaveAttribute("href", "/pipelines/acme/changes/p1/50");
-    expect(within(dev).getAllByText("Core data").length).toBeGreaterThan(0);
-    expect(within(dev).getByText("Ops")).toBeInTheDocument();
+    expect(within(dev).getByText("#50 · Core data")).toBeInTheDocument();
+    expect(within(dev).getByText("#51 · Ops")).toBeInTheDocument();
   });
 
   const staged = (number: number, over: Parameters<typeof pullRef>[0]) =>
@@ -1567,7 +1567,7 @@ describe("Delete issue and Development", () => {
   const lineOf = (number: number) =>
     within(development()).getByRole("link", { name: new RegExp(`#${number} `) }).parentElement!;
 
-  it("says under each title where a merged change is running, and nothing when there is nothing to say", async () => {
+  it("says the number under each title, with where a merged change is running when known", async () => {
     projectsData = [projectDto({ id: "p1", name: "Core data" })];
     const pulls = [
       staged(45, { delivery: "production" }),
@@ -1584,10 +1584,13 @@ describe("Delete issue and Development", () => {
     expect(within(lineOf(45)).getByText("#45 · Live in production")).toHaveClass("text-muted-foreground");
     expect(within(lineOf(46)).getByText("#46 · In staging")).toBeInTheDocument();
     expect(within(lineOf(47)).getByText("#47 · Reverted by #55")).toBeInTheDocument();
-    for (const n of [48, 49, 51]) expect(lineOf(n).children).toHaveLength(1);
+    for (const n of [48, 49, 51]) expect(within(lineOf(n)).getByText(`#${n}`)).toBeInTheDocument();
+    // The number is on the second line only; the link still says it to a screen reader.
+    const link = within(development()).getByRole("link", { name: "#45 Change 45" });
+    expect(link).toHaveTextContent(/^Change 45$/);
   });
 
-  it("names the dbt project instead of the number when there are several", async () => {
+  it("names the dbt project after the number when there are several", async () => {
     const pulls = [
       staged(45, { delivery: "production" }),
       staged(46, { delivery: null, project: { id: "p2", name: "Ops" } }),
@@ -1595,8 +1598,8 @@ describe("Delete issue and Development", () => {
     resetServer({ pull_requests: pulls, pull_requests_count: 2 });
     renderPage();
     await screen.findByRole("heading", { level: 1 });
-    expect(within(lineOf(45)).getByText("Core data · Live in production")).toBeInTheDocument();
-    expect(within(lineOf(46)).getByText("Ops")).toBeInTheDocument();
+    expect(within(lineOf(45)).getByText("#45 · Core data · Live in production")).toBeInTheDocument();
+    expect(within(lineOf(46)).getByText("#46 · Ops")).toBeInTheDocument();
   });
 
   it("changes the line after a refetch and keeps the open menu", async () => {

@@ -271,8 +271,10 @@ export function DevelopmentBlock({ ws, issue }: { ws: string; issue: DbtPlanning
           <ul className="grid gap-2">
             {pullRequests.map((pr) => {
               const stage = deliveryText(pr);
-              const source = multipleProjects ? pr.project.name : null;
-              const detail = stage ? `${source ?? `#${pr.number}`} · ${stage}` : source;
+              const title = pr.title.trim() || "Untitled pull request";
+              const detail = [`#${pr.number}`, multipleProjects ? pr.project.name : null, stage]
+                .filter(Boolean)
+                .join(" · ");
               return (
                 <li key={`${pr.project.id}-${pr.number}`} className="flex items-start gap-2">
                   <span className="mt-0.5 inline-flex shrink-0">
@@ -281,13 +283,12 @@ export function DevelopmentBlock({ ws, issue }: { ws: string; issue: DbtPlanning
                   <div className="min-w-0 flex-1">
                     <Link
                       to={pr.href}
+                      aria-label={`#${pr.number} ${title}`}
                       className="block break-words font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                     >
-                      #{pr.number} {pr.title.trim() || "Untitled pull request"}
+                      {title}
                     </Link>
-                    {detail ? (
-                      <span className="mt-0.5 block break-words text-xs text-muted-foreground">{detail}</span>
-                    ) : null}
+                    <span className="mt-0.5 block break-words text-xs text-muted-foreground">{detail}</span>
                   </div>
                 </li>
               );
