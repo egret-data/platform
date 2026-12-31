@@ -303,6 +303,7 @@ async fn load_all(
     let comments: HashMap<Uuid, i32> = sqlx::query_as::<_, (Uuid, i32)>(
         "SELECT issue_id, count(*)::int4 FROM dbt.plan_timeline \
          WHERE workspace_id = $1 AND issue_id = ANY($2) AND kind = 'comment' \
+           AND deleted_at IS NULL \
          GROUP BY issue_id",
     )
     .bind(ws)
@@ -814,7 +815,7 @@ async fn load_timeline_ctx(
     let issues: HashMap<Uuid, DbtPlanningIssueRef> =
         sqlx::query_as::<_, (Uuid, i32, String, String, Option<String>)>(
             "SELECT id, number, title, status, close_reason FROM dbt.plan_issues \
-             WHERE workspace_id = $1 AND id = ANY($2)",
+             WHERE workspace_id = $1 AND id = ANY($2) AND deleted_at IS NULL",
         )
         .bind(ws)
         .bind(&issue_ids)

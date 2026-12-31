@@ -2082,3 +2082,31 @@ async fn count_statements<T>(fut: impl std::future::Future<Output = T>) -> (T, u
     let (out, statements) = egret_test_db::statements::capture(fut).await;
     (out, statements.len())
 }
+
+#[tokio::test]
+async fn what_was_deleted_is_neither_named_nor_counted() {
+    let fx = setup().await;
+    let writer = fx.member("dbt_plan_writer").await;
+    let (_, parent) = create(&fx, &writer, json!({"title": "Parent"})).await;
+    let pn = parent["number"].as_i64().unwrap() as i32;
+    let (s, child) = create(&fx, &writer, json!({"title": "KidTitle", "parent": pn})).await;
+    assert_eq!(s, 201, "{child}");
+    let (s, c) = add_comment(&fx, &writer, pn, "note").await;
+    assert_eq!(s, 201, "{c}");
+    let (s, b) = fx
+        .send(
+            "DELETE",
+            &format!("/plan/comments/{}", c["id"].as_str().unwrap()),
+            Some(&writer),
+            true,
+        )
+        .await;
+    assert!(s.is_success(), "{b}");
+    let (s, b) = delete(&fx, &writer, child["number"].as_i64().unwrap() as i32).await;
+    assert!(s.is_success(), "{b}");
+    let (s, page) = timeline(&fx, &writer, pn, "").await;
+    assert_eq!(s, 200, "{page}");
+    assert!(!page.to_string().contains("KidTitle"), "{page}");
+    let (_, one) = get(&fx, &writer, pn).await;
+    assert_eq!(one["comments_count"], 0, "{one}");
+}
