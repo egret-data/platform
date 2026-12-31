@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { PersonAvatar, PullRequestIcon, StateIcon, SubIssueProgress } from "./IssueBadges";
 import { NewIssueDialog } from "./NewIssueDialog";
-import { issuePath, planErrorMessage } from "./planUi";
+import { deliveryText, issuePath, planErrorMessage, pullRequestName } from "./planUi";
 
 function excludedNumbers(issue: DbtPlanningIssueDetail, items: readonly DbtPlanningIssue[]): Set<number> {
   const parentOf = new Map<number, number | null>();
@@ -161,19 +161,21 @@ export function SubIssues({ ws, issue, canEdit }: { ws: string; issue: DbtPlanni
                   </span>
                 ) : null
               ) : prs.length > 0 ? (
-                prs.map((pr) => (
-                  <Link
-                    key={`${pr.project.id}-${pr.number}`}
-                    to={pr.href}
-                    title={pr.title}
-                    className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:underline"
-                  >
-                    <span aria-hidden="true" className="inline-flex">
-                      <PullRequestIcon state={pr.state} />
-                    </span>
-                    #{pr.number}
-                  </Link>
-                ))
+                prs.map((pr) => {
+                  const stage = deliveryText(pr);
+                  return (
+                    <Link
+                      key={`${pr.project.id}-${pr.number}`}
+                      to={pr.href}
+                      title={stage ? `${pr.title} · ${stage}` : pr.title}
+                      aria-label={`${pullRequestName(pr.state, stage)}, #${pr.number}`}
+                      className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:underline"
+                    >
+                      <PullRequestIcon state={pr.state} delivery={stage} />
+                      #{pr.number}
+                    </Link>
+                  );
+                })
               ) : null}
               <span className="flex -space-x-1.5">
                 {child.assignees.map((person) => (

@@ -390,6 +390,62 @@ test.describe("Issue Development and pull request linked issues", () => {
   });
 });
 
+/** Three merged pull requests of one dbt project, one for each stage that is said. */
+function stageMock(): PlanningMock {
+  const pull = (number: number, title: string, delivery: "production" | "staging" | "reverted", by: number | null) => ({
+    project: { id: "p1", name: "Core data" },
+    number,
+    title,
+    state: "merged" as const,
+    delivery,
+    reverted_by: by,
+    from_description: true,
+    href: `/pipelines/${WS}/changes/p1/${number}`,
+  });
+  const mock = issueMock({
+    pull_requests: [
+      pull(45, "Add not_negative test to fct_revenue", "production", null),
+      pull(50, "Book refunds on the order day", "staging", null),
+      pull(52, "Load exchange rates every day", "reverted", 55),
+    ],
+    pull_requests_count: 3,
+    children: [
+      {
+        ...ISSUES.find((i) => i.number === 9)!,
+        pull_requests: [pull(45, "Add not_negative test to fct_revenue", "production", null)],
+        pull_requests_count: 1,
+      },
+    ],
+  });
+  mock.projects = [projectDto({ id: "p1", name: "Core data" })];
+  return mock;
+}
+
+test.describe("Where a linked pull request is running", () => {
+  test.skip(!ENABLED, "opt-in: EGRET_E2E_PLANNING_MOCK=1 (mock API, Vite dev server)");
+  test.use({ deviceScaleFactor: 2 });
+
+  for (const theme of ["light", "dark"] as const) {
+    for (const width of [1440, 360]) {
+      test(`Development and Sub-issues name the stage, ${theme} ${width}`, async ({ page }) => {
+        const clean = await openIssue(page, { theme, width, mock: stageMock() });
+        const dev = page.locator('[data-name="Development"]');
+        await expect(dev.getByText("#45 · Live in production")).toBeVisible();
+        await expect(dev.getByText("#50 · In staging")).toBeVisible();
+        await expect(dev.getByText("#52 · Reverted by #55")).toBeVisible();
+        const sub = page.locator('[data-name="Sub-issues"]').getByRole("link", { name: "Merged, live in production, #45" });
+        await expect(sub).toHaveText("#45");
+        await assertNoAxeViolations(page, `issue stages ${theme} ${width}`, "[data-page-width]");
+        expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
+        if (SHOTS) await dev.screenshot({ path: `${SHOTS}/stage-development-${theme}-${width}.png` });
+        expect(clean.external).toEqual([]);
+        expect(clean.pageErrors).toEqual([]);
+        expect(clean.consoleErrors).toEqual([]);
+      });
+    }
+  }
+});
+
 const BRANCH = "3-book-refunds-on-the-day-of-the-order";
 
 /** An issue with no pull request and no branch yet; the first name is taken, as GitHub would say. */

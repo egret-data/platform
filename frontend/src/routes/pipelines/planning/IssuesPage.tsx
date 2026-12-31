@@ -35,7 +35,7 @@ import { SearchBox } from "./SearchBox";
 import { hasTerm, toggleTerm } from "./searchTerms";
 import { usePlanShortcuts } from "./usePlanShortcuts";
 import { useSearch } from "./useSearch";
-import { PLAN_READ_REASON, REASON_LABEL, issuePath } from "./planUi";
+import { PLAN_READ_REASON, REASON_LABEL, deliveryText, issuePath } from "./planUi";
 
 type TabState = "open" | "closed";
 
@@ -333,7 +333,7 @@ function IssueRow({
               title="Linked pull requests"
               className="inline-flex items-center gap-1 hover:underline"
             >
-              <PullRequestIcon state={prs[0]!.state} />
+              <PullRequestIcon state={prs[0]!.state} delivery={deliveryText(prs[0]!)} />
               <span className="tabular-nums">{prs.length}</span>
             </Link>
           ) : null}

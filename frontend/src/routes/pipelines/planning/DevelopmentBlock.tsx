@@ -26,7 +26,7 @@ import { cn } from "@/lib/utils";
 import { BranchList } from "./BranchList";
 import { CreateBranchDialog } from "./CreateBranchDialog";
 import { PullRequestIcon } from "./IssueBadges";
-import { planErrorMessage } from "./planUi";
+import { deliveryText, planErrorMessage } from "./planUi";
 
 const NO_GIT_CONNECTION = "No dbt project here has a GitHub connection, so no pull request can be linked.";
 const NO_GIT_CONNECTION_AT_ALL =
@@ -269,24 +269,29 @@ export function DevelopmentBlock({ ws, issue }: { ws: string; issue: DbtPlanning
           )
         ) : pullRequests.length > 0 ? (
           <ul className="grid gap-2">
-            {pullRequests.map((pr) => (
-              <li key={`${pr.project.id}-${pr.number}`} className="flex items-start gap-2">
-                <span className="mt-0.5 inline-flex shrink-0">
-                  <PullRequestIcon state={pr.state} />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <Link
-                    to={pr.href}
-                    className="block break-words font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                  >
-                    #{pr.number} {pr.title.trim() || "Untitled pull request"}
-                  </Link>
-                  {multipleProjects ? (
-                    <span className="mt-0.5 block text-xs text-muted-foreground">{pr.project.name}</span>
-                  ) : null}
-                </div>
-              </li>
-            ))}
+            {pullRequests.map((pr) => {
+              const stage = deliveryText(pr);
+              const source = multipleProjects ? pr.project.name : null;
+              const detail = stage ? `${source ?? `#${pr.number}`} · ${stage}` : source;
+              return (
+                <li key={`${pr.project.id}-${pr.number}`} className="flex items-start gap-2">
+                  <span className="mt-0.5 inline-flex shrink-0">
+                    <PullRequestIcon state={pr.state} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <Link
+                      to={pr.href}
+                      className="block break-words font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                    >
+                      #{pr.number} {pr.title.trim() || "Untitled pull request"}
+                    </Link>
+                    {detail ? (
+                      <span className="mt-0.5 block break-words text-xs text-muted-foreground">{detail}</span>
+                    ) : null}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         ) : noConnection ? (
           <p className="text-muted-foreground">

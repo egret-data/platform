@@ -9,6 +9,7 @@ import {
   STATUS_LABEL,
   TYPE_LABEL,
   boardPath,
+  deliveryText,
   issuePath,
   issuesPath,
   milestonesPath,
@@ -40,6 +41,27 @@ describe("paths", () => {
     expect(issuePath("acme", 9)).toBe("/pipelines/acme/issues/EG-9");
     expect(boardPath("acme")).toBe("/pipelines/acme/board");
     expect(milestonesPath("acme")).toBe("/pipelines/acme/milestones");
+  });
+});
+
+describe("deliveryText", () => {
+  it.each([
+    ["production", null, "Live in production"],
+    ["staging", null, "In staging"],
+    ["reverted", 55, "Reverted by #55"],
+    ["reverted", null, "Reverted"],
+    ["merged", null, null],
+    ["pending", null, null],
+    [null, null, null],
+  ] as const)("says %s (reverted by %s) as %s", (delivery, reverted_by, text) => {
+    expect(deliveryText({ delivery, reverted_by })).toBe(text);
+  });
+
+  it("says nothing for a value this build does not know", () => {
+    // A newer server; `toString` is on every object and must not count as a known value either.
+    for (const delivery of ["canary", "toString"]) {
+      expect(deliveryText({ delivery: delivery as never, reverted_by: null })).toBeNull();
+    }
   });
 });
 

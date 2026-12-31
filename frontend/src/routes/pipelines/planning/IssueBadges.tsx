@@ -2,7 +2,7 @@ import type { DbtPlanningIssue, DbtPlanningIssueType, DbtPlanningLabel, DbtPlann
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { cn } from "@/lib/utils";
 import { CircleCheck, CircleDot, CircleSlash, GitMerge, GitPullRequest } from "lucide-react";
-import { REASON_LABEL, TYPE_LABEL, labelName, personName } from "./planUi";
+import { REASON_LABEL, TYPE_LABEL, labelName, personName, pullRequestName } from "./planUi";
 
 /** "Open", "Closed", "Closed as not planned" or "Closed as duplicate" (FE-A11Y-4). */
 export function issueStateText(issue: Pick<DbtPlanningIssue, "state" | "close_reason">): string {
@@ -188,8 +188,16 @@ const PULL_ICON_CLASS: Record<DbtPlanningPullState, string> = {
   closed: "text-destructive",
 };
 
-export function PullRequestIcon({ state, size = 14 }: { state: DbtPlanningPullState; size?: number }) {
-  const label = state === "merged" ? "Merged" : state.charAt(0).toUpperCase() + state.slice(1);
+export function PullRequestIcon({
+  state,
+  delivery,
+  size = 14,
+}: {
+  state: DbtPlanningPullState;
+  delivery?: string | null;
+  size?: number;
+}) {
+  const label = pullRequestName(state, delivery);
   const Icon = state === "merged" ? GitMerge : GitPullRequest;
   return (
     <span role="img" aria-label={label} className="inline-flex shrink-0 items-center">
