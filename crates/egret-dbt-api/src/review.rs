@@ -586,3 +586,46 @@ pub struct DbtMergeErrorBody {
     pub code: Option<String>,
     pub gate: Option<DbtMergeGate>,
 }
+
+// ── Asking for reviews ──────────────────────────────────────────────────────
+
+/// What a reviewer said about the current head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtCrReviewerState {
+    Waiting,
+    Approved,
+    ChangesRequested,
+    Commented,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtCrReviewer {
+    /// `null` for a host login nobody mapped to a user.
+    #[schema(required = true)]
+    pub person: Option<crate::DbtPlanningPerson>,
+    #[schema(required = true)]
+    pub login: Option<String>,
+    pub state: DbtCrReviewerState,
+    /// The policy rule that requires this person; such a reviewer cannot be removed.
+    #[schema(required = true)]
+    pub by_rule: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtCrReviewers {
+    pub items: Vec<DbtCrReviewer>,
+    /// The caller may change who is asked.
+    pub can_edit: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtCrReviewerCandidates {
+    pub people: Vec<crate::DbtPlanningPerson>,
+}
+
+/// Body of `PUT .../reviewers`: the whole set of asked people.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtSetCrReviewersRequest {
+    pub user_ids: Vec<Uuid>,
+}

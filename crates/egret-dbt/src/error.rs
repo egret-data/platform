@@ -164,6 +164,15 @@ pub enum DbtHttpError {
     DataDiffNotFound,
     /// 409: the data diff is still running.
     DataDiffRunning,
+    /// 422: the person cannot be asked to review. The same answer as for an unknown id.
+    ReviewerNotAllowed,
+    /// 422: more reviewers than a pull request takes.
+    ReviewersTooMany,
+    /// 409: the title or description changed on the host since the caller read it.
+    ChangeRequestTextStale {
+        title: String,
+        description: String,
+    },
     /// 409: the merge gate is not satisfied.
     GateNotSatisfied,
     /// 409: the change request has a newer commit than the one you saw; reload it.
@@ -354,6 +363,8 @@ impl DbtHttpError {
             | Self::DayInvalid
             | Self::DaysOutOfRange => StatusCode::UNPROCESSABLE_ENTITY,
             Self::InvalidCursor | Self::KindNotSupported => StatusCode::BAD_REQUEST,
+            Self::ReviewerNotAllowed | Self::ReviewersTooMany => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::ChangeRequestTextStale { .. } => StatusCode::CONFLICT,
             Self::GateNotSatisfied
             | Self::MergeHeadChanged
             | Self::MergeConflict
@@ -476,6 +487,9 @@ impl DbtHttpError {
             Self::FreshnessCheckRunning => codes::FRESHNESS_CHECK_RUNNING,
             Self::DataDiffNotFound => codes::DATA_DIFF_NOT_FOUND,
             Self::DataDiffRunning => codes::DATA_DIFF_RUNNING,
+            Self::ReviewerNotAllowed => codes::PLAN_PERSON_NOT_ALLOWED,
+            Self::ReviewersTooMany => codes::PLAN_TOO_MANY,
+            Self::ChangeRequestTextStale { .. } => codes::CHANGE_REQUEST_TEXT_STALE,
             Self::GateNotSatisfied => codes::GATE_NOT_SATISFIED,
             Self::MergeHeadChanged => codes::MERGE_HEAD_CHANGED,
             Self::MergeConflict => codes::MERGE_CONFLICT,
@@ -648,6 +662,11 @@ impl DbtHttpError {
             Self::FreshnessCheckRunning => "a freshness check is already running here",
             Self::DataDiffNotFound => "the pull request has no data diff result yet",
             Self::DataDiffRunning => "the data diff is still running",
+            Self::ReviewerNotAllowed => "this person cannot be asked to review",
+            Self::ReviewersTooMany => "at most 10 people can be asked",
+            Self::ChangeRequestTextStale { .. } => {
+                "the pull request title or description changed since you opened it"
+            }
             Self::GateNotSatisfied => "the merge gate is not satisfied",
             Self::MergeHeadChanged => "the pull request has a newer commit than the one you saw; reload it",
             Self::MergeConflict => "the host cannot merge this pull request (conflicts)",
@@ -791,6 +810,9 @@ impl DbtHttpError {
                 "missing": m,
                 "build_select": build_select(m),
             })),
+            Self::ChangeRequestTextStale { title, description } => {
+                Some(serde_json::json!({"title": title, "description": description}))
+            }
             Self::Design { details, .. } => details.clone(),
             Self::Plan { details, .. } => details.clone(),
             _ => None,
@@ -965,6 +987,20 @@ mod tests {
                 "change_request_not_open",
             ),
             (DbtHttpError::ReviewHeadChanged, 409, "review_head_changed"),
+            (
+                DbtHttpError::ReviewerNotAllowed,
+                422,
+                "plan_person_not_allowed",
+            ),
+            (DbtHttpError::ReviewersTooMany, 422, "plan_too_many"),
+            (
+                DbtHttpError::ChangeRequestTextStale {
+                    title: String::new(),
+                    description: String::new(),
+                },
+                409,
+                "change_request_text_stale",
+            ),
             (DbtHttpError::SelfReview, 403, "self_review"),
             (DbtHttpError::ReviewNotFound, 404, "review_not_found"),
             (DbtHttpError::OverrideDisabled, 403, "override_disabled"),

@@ -10,6 +10,7 @@
 //! | `approved`              | the author                          | an open CR has an active approval, none against |
 //! | `merge_blocked_by_host` | the author                          | the host refused the merge (branch protection) |
 //! | `needs_review`          | a user named in an `owners` rule    | an open CR touches the rule's paths and the user has not reviewed this head |
+//! | `needs_review`          | a user asked to review              | an open CR, nothing said about its head yet |
 //! | `override_used`         | holders of `dbt:policy:manage`      | a CR merged in the last 7 days past an unmet gate |
 //! | `policy_invalid`        | holders of `dbt:policy:manage`      | `egret.yml` on the default branch has errors |
 //!
@@ -68,6 +69,7 @@ pub(crate) async fn items(
     slug: &str,
     user: Uuid,
     manages_policy: bool,
+    can_review: bool,
 ) -> DbtResult<Vec<DbtInboxItem>> {
     let mut out = Vec::new();
 
@@ -149,6 +151,41 @@ pub(crate) async fn items(
                 at,
                 change_request_href(slug, project, n),
             ));
+        }
+    }
+
+    // Asked to review and nothing said about this head yet. Someone who lost access sees none.
+    if can_review {
+        let rows: Vec<(Uuid, i32, String, DateTime<Utc>)> = sqlx::query_as(
+            "SELECT cr.project_id, cr.number, cr.title, cr.updated_at \
+               FROM dbt.cr_review_requests q \
+               JOIN dbt.change_requests cr ON cr.id = q.cr_id \
+               JOIN dbt.projects p ON p.id = cr.project_id \
+              WHERE p.workspace_id = $1 AND q.user_id = $2 AND cr.status = 'open' \
+                AND NOT EXISTS (SELECT 1 FROM dbt.cr_reviews v WHERE v.cr_id = cr.id \
+                      AND v.reviewer_user_id = $2 AND v.head_sha = cr.head_sha \
+                      AND v.state = 'active') \
+              ORDER BY cr.updated_at DESC LIMIT 100",
+        )
+        .bind(ws)
+        .bind(user)
+        .fetch_all(pool)
+        .await
+        .map_err(internal)?;
+        for (project, n, title, at) in rows {
+            let href = change_request_href(slug, project, n);
+            // Also an owner of a changed path: one item.
+            if !out
+                .iter()
+                .any(|i| i.status == "needs_review" && i.href == href)
+            {
+                out.push(item(
+                    "needs_review",
+                    format!("#{n} {title}: needs your review"),
+                    at,
+                    href,
+                ));
+            }
         }
     }
 

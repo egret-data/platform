@@ -263,6 +263,32 @@ fn is_issue_event(kind: &str) -> bool {
     matches!(kind, "issue_linked" | "issue_unlinked")
 }
 
+/// The review request entries keep the person's id; the name is read with the page.
+async fn name_reviewers(st: &DbtState, ws: Uuid, rows: &mut [EventRow]) -> DbtResult<()> {
+    let of = |e: &EventRow| {
+        matches!(
+            e.kind.as_str(),
+            "review_requested" | "review_request_removed"
+        )
+        .then(|| e.data.get("reviewer_id")?.as_str()?.parse::<Uuid>().ok())
+        .flatten()
+    };
+    let ids: Vec<Uuid> = rows.iter().filter_map(of).collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let labels = st.changes.user_labels(ws, &ids).await?;
+    for e in rows {
+        if let Some(id) = of(e) {
+            let name = labels.iter().find(|l| l.0 == id).map(|l| l.1.as_str());
+            e.data = serde_json::json!({
+                "reviewer": {"id": id, "display_name": name.unwrap_or("Unknown user")}
+            });
+        }
+    }
+    Ok(())
+}
+
 async fn timeline_page(
     st: &DbtState,
     ctx: &WorkspaceContext,
@@ -331,6 +357,7 @@ async fn timeline_page(
             .map(|r| (r.id, crate::review_api::timeline_review(r)))
             .collect()
     };
+    name_reviewers(st, ws, &mut rows).await?;
     let who = Commenter::of(st, ctx).await;
     Ok(DbtCrEventPage {
         items: rows
@@ -577,6 +604,25 @@ pub async fn update(
     };
     if touches_host {
         let (host, repo, _) = open_host(st, ws, project).await?;
+        if req.expected_title.is_some() || req.expected_description.is_some() {
+            // The host has no conditional write, so this narrows the window, it does not close it.
+            let now = host.get_pr(&repo, n).await.map_err(host_error)?;
+            let lines = |s: &str| s.replace("\r\n", "\n");
+            let description = lines(now.body.as_deref().unwrap_or_default());
+            if req.expected_title.as_ref().is_some_and(|t| *t != now.title)
+                || req
+                    .expected_description
+                    .as_ref()
+                    .is_some_and(|d| lines(d) != description)
+            {
+                st.apply_pr_settled(ws, project, &now, None, None, Heard::Other, None)
+                    .await?;
+                return Err(ApiError::Domain(DbtHttpError::ChangeRequestTextStale {
+                    title: now.title,
+                    description,
+                }));
+            }
+        }
         let mut pr = if req.title.is_some() || req.description.is_some() {
             host.update_pr(
                 &repo,

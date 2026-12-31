@@ -65,6 +65,7 @@ mod policy;
 mod pr_list;
 mod review_api;
 mod review_store;
+mod reviewers;
 pub mod run_operation;
 pub mod step_exec;
 pub mod step_http;

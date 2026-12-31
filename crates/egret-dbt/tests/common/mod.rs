@@ -266,6 +266,10 @@ async fn seed_roles(db: &Db) {
         ),
         ("dbt_d_none".into(), vec!["dbt:read"]),
         (
+            "dbt_cr_manage_only".into(),
+            vec!["dbt:read", "dbt:manage", "dbt:cr:read"],
+        ),
+        (
             "dbt_d_noread".into(),
             vec!["dbt:design:read", "dbt:design:write", "dbt:design:approve"],
         ),

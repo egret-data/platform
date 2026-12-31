@@ -157,6 +157,7 @@ pub fn dbt_router() -> Router<DbtState> {
         .merge(crate::wap_schedule::api::schedule_router())
         .merge(crate::change_api::change_router())
         .merge(crate::review_api::review_router())
+        .merge(crate::reviewers::reviewer_router())
         .merge(crate::design_api::design_router())
         .merge(crate::pipeline_api::pipeline_router())
         .merge(crate::external_asset_api::external_asset_router())
@@ -1743,6 +1744,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     api.merge(crate::wap_schedule::api::ScheduleApi::openapi());
     api.merge(crate::change_api::ChangeApi::openapi());
     api.merge(crate::review_api::ReviewApi::openapi());
+    api.merge(crate::reviewers::ReviewersApi::openapi());
     api.merge(crate::design_api::DesignApi::openapi());
     api.merge(crate::pipeline_api::PipelineApi::openapi());
     api.merge(crate::external_asset_api::ExternalAssetApi::openapi());

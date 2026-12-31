@@ -224,6 +224,8 @@ pub mod codes {
     pub const MERGE_METHOD_NOT_ALLOWED: &str = "merge_method_not_allowed";
     /// 409: another merge of this change request is running.
     pub const MERGE_IN_PROGRESS: &str = "merge_in_progress";
+    /// 409: the title or description changed on the host since the caller read it.
+    pub const CHANGE_REQUEST_TEXT_STALE: &str = "change_request_text_stale";
     /// 409: the change request is merged or closed.
     pub const CHANGE_REQUEST_NOT_OPEN: &str = "change_request_not_open";
     /// 409: the review was sent for an older head.
