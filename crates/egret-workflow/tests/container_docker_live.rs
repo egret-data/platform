@@ -3121,7 +3121,10 @@ async fn a_script_step_runs_without_network() {
             attempt: 1,
             image: SHELL_IMAGE.into(),
             commands: vec![
-                "echo \"interfaces: $(ls /sys/class/net | tr '\\n' ' ')\"".into(),
+                // The devices that hold a route, IPv4 and IPv6, other than loopback.
+                "echo \"routes out: $( (tail -n +2 /proc/net/route | cut -f1; \\
+                 awk '{print $10}' /proc/net/ipv6_route) | grep -vx lo | tr '\\n' ' ')\""
+                    .into(),
                 "if wget -T 3 -q -O /dev/null http://1.1.1.1; then echo reached; else echo blocked; fi"
                     .into(),
             ],
@@ -3131,19 +3134,14 @@ async fn a_script_step_runs_without_network() {
         .await
         .expect("the step runs");
     assert_eq!(got.exit_code, 0);
-    // The kernel may put its own tunnel devices (`tunl0`) in every namespace;
-    // a container on a network gets an `eth` one.
-    let interfaces = got
+    // Not a list of interface names: the kernel may put its own tunnel devices (`tunl0`) in
+    // every namespace. No device but loopback holds a route.
+    let routes = got
         .log_tail
         .lines()
-        .find_map(|l| l.strip_prefix("interfaces:"))
-        .expect("the step lists its interfaces");
-    assert!(
-        interfaces.split_whitespace().any(|i| i == "lo")
-            && !interfaces.split_whitespace().any(|i| i.starts_with("eth")),
-        "{}",
-        got.log_tail
-    );
+        .find_map(|l| l.strip_prefix("routes out:"))
+        .expect("the step lists its routes");
+    assert_eq!(routes.trim(), "", "{}", got.log_tail);
     assert!(
         got.log_tail.lines().any(|l| l == "blocked"),
         "{}",

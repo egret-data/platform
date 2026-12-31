@@ -22,14 +22,17 @@ use egret_dbt_api::ports::{
     StepResult, StepStopReason,
 };
 use egret_metastore::Db;
+use egret_storage::ObjectStore as _;
 use egret_workflow::managed::{HiddenJobFlows, HiddenPipelineFlows};
 use egret_workflow::scripts::RunnerKind;
+use egret_workflow::storage::{index_input_files, uri, Caps, FileStore, StoredFile};
 use egret_workflow::worker::commands::DockerRunner;
 use egret_workflow::worker::handlers::script::FixedFeatureState;
 use egret_workflow::worker::handlers::{dbt_engine_run, dbt_run_job, dbt_run_pipeline};
 use egret_workflow::worker::Registry;
 use egret_workflow::{runtime, scheduler, script_step, worker};
 use sqlx::PgPool;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 // ── The recording dbt side ──────────────────────────────────────────────────────────────────
@@ -55,6 +58,10 @@ struct Seen {
     bound: Vec<Option<Uuid>>,
     finished: Vec<ExecutionEnd>,
     cancels: Vec<StepStopReason>,
+    /// A job run that stays `Active` until it is cancelled.
+    hold_job: bool,
+    queued: Vec<Uuid>,
+    job_cancels: Vec<Uuid>,
     /// Step id -> attempts up to this number end `error`.
     failing: HashMap<String, i32>,
     /// A step that never answers until `cancel_step`.
@@ -111,12 +118,21 @@ impl DbtJobPort for Jobs {
             return Err(egret_core::Error::Conflict("not the job's own flow".into()));
         }
         self.0.with(ws, |s| s.jobs.push((job, execution)));
-        self.0.scheduled(ws)
+        let start = self.0.scheduled(ws)?;
+        if let ScheduledStart::Queued(run) = start {
+            self.0.with(ws, |s| s.queued.push(run));
+        }
+        Ok(start)
     }
-    async fn progress(&self, _: Uuid, _: Uuid) -> egret_core::Result<RunProgress> {
-        Ok(finished())
+    async fn progress(&self, ws: Uuid, _: Uuid) -> egret_core::Result<RunProgress> {
+        Ok(if self.0.with(ws, |s| s.hold_job) {
+            RunProgress::Active
+        } else {
+            finished()
+        })
     }
-    async fn cancel(&self, _: Uuid, _: Uuid) -> egret_core::Result<()> {
+    async fn cancel(&self, ws: Uuid, run: Uuid) -> egret_core::Result<()> {
+        self.0.with(ws, |s| s.job_cancels.push(run));
         Ok(())
     }
 }
@@ -569,6 +585,33 @@ async fn cancel_kills_the_execution_and_its_step(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
+async fn cancel_of_a_running_job_cancels_its_dbt_run(pool: PgPool) {
+    let w = world(pool).await;
+    w.job().await;
+    w.dbt.with(w.ws, |s| s.hold_job = true);
+    w.fire().await;
+    let kill = async {
+        while w.dbt.with(w.ws, |s| s.queued.is_empty()) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let (execution, _) = w.executions().await.remove(0);
+        worker::kill_execution(&w.pool, w.ws, execution, true)
+            .await
+            .expect("kill");
+    };
+    let (executions, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(w.drive(), kill)
+    })
+    .await
+    .expect("the killed execution ends");
+    assert_eq!(states(&executions), ["KILLED"]);
+    let (queued, cancelled) = w
+        .dbt
+        .with(w.ws, |s| (s.queued.clone(), s.job_cancels.clone()));
+    assert_eq!(cancelled, queued, "dbt cancels that run, once");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
 async fn dbt_recognises_only_its_own_flow(pool: PgPool) {
     let w = world(pool).await;
     let (job, other) = (w.job().await, w.job().await);
@@ -760,4 +803,188 @@ async fn kubernetes_still_refuses_a_script_step() {
         got.unwrap_err(),
         ScriptRunError::Refused(ScriptRefusal::NetworkNotEnforceable)
     );
+}
+
+// ── The loops of the real runtime ───────────────────────────────────────────────────────────
+
+/// The runtime as `egret_bin::background` starts it: claim loop, scheduler and pruners.
+async fn start_runtime(w: &World, cancel: CancellationToken) -> runtime::RuntimeHandle {
+    let handlers = runtime::handlers_for(
+        &config(ContainerRunner::None),
+        w.pool.clone(),
+        Arc::new(NoSecrets),
+        Arc::new(NoQuery),
+    )
+    .await
+    .expect("handlers")
+    .0;
+    runtime::spawn_with_logs(
+        w.pool.clone(),
+        handlers,
+        egret_workflow::RuntimeConfig {
+            enabled: true,
+            tick_interval: Duration::from_millis(100),
+            batch: 16,
+            max_concurrent_runs: 4,
+            reaper_interval: Duration::from_secs(30),
+            working_timeout: Duration::from_secs(60),
+            container_default_timeout: Duration::from_secs(60),
+            kill_poll: Duration::from_millis(100),
+            shutdown_drain: Duration::from_secs(1),
+            scheduler_enabled: true,
+            trigger_interval: Duration::from_millis(200),
+            log_limits: egret_workflow::logs::LogLimits {
+                run_max_lines: 1000,
+                run_max_bytes: 1 << 20,
+            },
+            log_retention_days: 1,
+        },
+        cancel,
+    )
+}
+
+/// Poll `sql` (one boolean, bound to the workspace) until it is true.
+async fn until(w: &World, what: &str, sql: &'static str) {
+    for _ in 0..1500 {
+        let done: bool = sqlx::query_scalar(sql)
+            .bind(w.ws)
+            .fetch_one(&w.pool)
+            .await
+            .expect(what);
+        if done {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("never: {what}");
+}
+
+/// No due date is written by hand: the sync sets it, the scheduler loop fires on it and moves it
+/// on, and the next one fires too. Takes up to two minutes of wall clock.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_schedule_fires_again_and_again_by_itself(pool: PgPool) {
+    let w = world(pool).await;
+    w.job().await;
+    const NEXT: &str = "SELECT extract(epoch FROM next_evaluation_date)::float8 \
+         FROM workflow.triggers WHERE flow_id IN \
+         (SELECT id FROM workflow.flows WHERE workspace_id = $1)";
+    let next = || {
+        sqlx::query_scalar::<_, f64>(NEXT)
+            .bind(w.ws)
+            .fetch_one(&w.pool)
+    };
+    until(
+        &w,
+        "a new schedule lies in the future",
+        "SELECT bool_and(coalesce(next_evaluation_date > now(), false)) FROM workflow.triggers \
+          WHERE flow_id IN (SELECT id FROM workflow.flows WHERE workspace_id = $1)",
+    )
+    .await;
+    let first = next().await.expect("a due date");
+    let cancel = CancellationToken::new();
+    let _runtime = start_runtime(&w, cancel.clone()).await;
+    until(
+        &w,
+        "the first fire ends",
+        "SELECT count(*) >= 1 FROM workflow.executions WHERE workspace_id = $1 AND state = 'SUCCESS'",
+    )
+    .await;
+    assert!(next().await.unwrap() > first, "the trigger moves on");
+    until(
+        &w,
+        "the second fire ends",
+        "SELECT count(*) >= 2 FROM workflow.executions WHERE workspace_id = $1 AND state = 'SUCCESS'",
+    )
+    .await;
+    assert!(w.dbt.with(w.ws, |s| s.jobs.len()) >= 2);
+    cancel.cancel();
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn old_logs_and_files_of_a_hidden_flow_are_pruned(pool: PgPool) {
+    let w = world(pool).await;
+    // Two schedules, so one fire gives two executions.
+    let spec = w.spec("daily", false, &["* * * * *", "* * * * *"]);
+    w.sync_pipeline(&spec).await;
+    w.fire().await;
+    let executions = w.drive().await;
+    assert_eq!(executions.len(), 2);
+    let (old, new) = (executions[0].0, executions[1].0);
+
+    let store = Arc::new(egret_storage::MemStore::default());
+    let files = Arc::new(FileStore {
+        store: store.clone(),
+        bucket: "egret".into(),
+        prefix: "workflow/".into(),
+        caps: Caps::default(),
+        retention_days: 1,
+    });
+    assert!(egret_workflow::storage::install(files.clone()).is_ok());
+    let mut objects = Vec::new();
+    for execution in [old, new] {
+        let uri = uri::input_uri(
+            "egret.dbt.pipeline",
+            &format!("pipe-{}-daily", spec.environment),
+            execution,
+            "state",
+            "manifest.json",
+        )
+        .unwrap();
+        let object = files.object_uri(w.ws, &uri).unwrap();
+        store.put(&object, b"abc".to_vec()).await.unwrap();
+        let mut conn = w.pool.acquire().await.unwrap();
+        index_input_files(&mut conn, w.ws, execution, &[StoredFile { uri, size: 3 }])
+            .await
+            .expect("index the file");
+        objects.push(object);
+    }
+    for (execution, days, line) in [(old, 3, "old"), (new, 0, "new"), (new, 3, "old too")] {
+        sqlx::query(
+            "INSERT INTO workflow.task_logs (workspace_id, execution_id, level, ts, message) \
+             VALUES ($1, $2, 2, now() - make_interval(days => $3), $4)",
+        )
+        .bind(w.ws)
+        .bind(execution)
+        .bind(days)
+        .bind(line)
+        .execute(&w.pool)
+        .await
+        .unwrap();
+    }
+    for sql in [
+        "UPDATE workflow.task_runs SET started_at = now() - interval '3 days', \
+            ended_at = now() - interval '3 days', updated_at = now() - interval '3 days' \
+          WHERE execution_id = $1",
+        "UPDATE workflow.executions SET started_at = now() - interval '3 days', \
+            ended_at = now() - interval '3 days', updated_at = now() - interval '3 days' \
+          WHERE id = $1",
+    ] {
+        sqlx::query(sql).bind(old).execute(&w.pool).await.unwrap();
+    }
+
+    let cancel = CancellationToken::new();
+    let _runtime = start_runtime(&w, cancel.clone()).await;
+    until(
+        &w,
+        "the old log lines and file index are pruned",
+        "SELECT NOT EXISTS (SELECT 1 FROM workflow.task_logs WHERE workspace_id = $1 \
+                             AND message LIKE 'old%') \
+            AND (SELECT count(*) FROM workflow.execution_files WHERE workspace_id = $1) = 1",
+    )
+    .await;
+    cancel.cancel();
+    let kept: Vec<String> = sqlx::query_scalar(
+        "SELECT message FROM workflow.task_logs WHERE workspace_id = $1 AND message IN ('new', 'old', 'old too')",
+    )
+    .bind(w.ws)
+    .fetch_all(&w.pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, ["new"]);
+    assert_eq!(
+        store.head(&objects[0]).await.unwrap(),
+        None,
+        "old file gone"
+    );
+    assert_eq!(store.head(&objects[1]).await.unwrap(), Some(3), "new kept");
 }
