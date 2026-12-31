@@ -694,7 +694,7 @@ mod tests {
         let mut fence = String::from("Closes EG-9\n");
         fence.push_str(&"`".repeat(60_000));
         fence.push_str("\nCloses EG-10");
-        let started = Instant::now();
+        let started = egret_test_db::cpu::Timer::start();
         let got = closes_in_text(&fence);
         let took = started.elapsed();
         assert_eq!(got, vec![9]);
@@ -703,7 +703,7 @@ mod tests {
         let mut inline = String::from("Closes EG-9 ");
         inline.push_str(&"`".repeat(60_000));
         inline.push_str("\nCloses EG-10");
-        let started = Instant::now();
+        let started = egret_test_db::cpu::Timer::start();
         let got = closes_in_text(&inline);
         let took = started.elapsed();
         assert_eq!(got, vec![9, 10]);
@@ -789,7 +789,7 @@ mod tests {
     #[test]
     fn hostile_nesting_does_not_overflow() {
         for body in [">".repeat(60_000), "- ".repeat(60_000)] {
-            let started = Instant::now();
+            let started = egret_test_db::cpu::Timer::start();
             let got = closes_in_text(&body);
             let took = started.elapsed();
             eprintln!("hostile {} bytes in {took:?}", body.len());
@@ -805,10 +805,10 @@ mod tests {
         let one_mb = unit.repeat(1_048_576 / unit.len() + 1);
         assert!(sixty_k.len() >= 65_536 && one_mb.len() >= 1_048_576);
 
-        let started = Instant::now();
+        let started = egret_test_db::cpu::Timer::start();
         assert_eq!(closes_in_text(&sixty_k), vec![9]);
         let small = started.elapsed();
-        let started = Instant::now();
+        let started = egret_test_db::cpu::Timer::start();
         assert_eq!(closes_in_text(&one_mb), vec![9]);
         let large = started.elapsed();
         eprintln!("closes_in_text: 64 KB in {small:?}, 1 MB in {large:?}");
@@ -822,7 +822,7 @@ mod tests {
             runs.push_str("Closes EG-9 ");
             n += 1;
         }
-        let started = Instant::now();
+        let started = egret_test_db::cpu::Timer::start();
         assert_eq!(closes_in_text(&runs), vec![9]);
         let took = started.elapsed();
         assert!(took < Duration::from_millis(100), "runs took {took:?}");

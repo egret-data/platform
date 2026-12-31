@@ -1938,25 +1938,26 @@ async fn a_best_effort_burst_beyond_the_cap_explains_once_and_never_waits() {
         return;
     };
     let names = ["b0", "b1", "b2", "b3"];
-    let start = Instant::now();
-    let (first, rest) = tokio::join!(
-        env.create(names[0], "SELECT id, ssn FROM pii WHERE SLOW1"),
-        async {
-            // The first commit holds the permit across its 1.5 s EXPLAIN.
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            let started = Instant::now();
-            let sql = "SELECT id, ssn FROM pii WHERE SLOW1";
-            let (a, b, c) = tokio::join!(
+    // The first commit keeps the permit, its EXPLAIN unanswered, until the other three have
+    // been answered: one that waited for it would never come back.
+    let (entered, release) = env.arm_explain_gate("GATED");
+    let sql = "SELECT id, ssn FROM pii WHERE GATED";
+    let (first, others) = tokio::join!(env.create(names[0], sql), async {
+        entered.notified().await;
+        let others = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(
                 env.create(names[1], sql),
                 env.create(names[2], sql),
                 env.create(names[3], sql)
-            );
-            (vec![a, b, c], started.elapsed())
-        }
-    );
-    let (others, others_took) = rest;
+            )
+        })
+        .await;
+        release.notify_one();
+        others
+    });
+    let (a, b, c) = others.expect("the commits past the cap waited");
     assert_eq!(first.0, StatusCode::OK, "{}", first.1);
-    for (status, body) in &others {
+    for (status, body) in [&a, &b, &c] {
         assert_eq!(*status, StatusCode::OK, "{body}");
     }
     assert_eq!(
@@ -1964,11 +1965,6 @@ async fn a_best_effort_burst_beyond_the_cap_explains_once_and_never_waits() {
         1,
         "only the commit holding the permit runs an EXPLAIN"
     );
-    assert!(
-        others_took < Duration::from_millis(1200),
-        "the commits past the cap waited: {others_took:?}"
-    );
-    assert!(start.elapsed() < Duration::from_secs(5));
     assert_eq!(
         env.lineage(names[0]).await,
         computed(&["pii"], &env.catalog)

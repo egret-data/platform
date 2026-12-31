@@ -3168,7 +3168,7 @@ mod tests {
             .stack_size(crate::runners::env::RENDER_STACK_BYTES)
             .spawn(|| {
                 let deep = format!("{}yyyy{}", "[".repeat(39_000), "]".repeat(39_000));
-                let start = std::time::Instant::now();
+                let start = egret_test_db::cpu::Timer::start();
                 let parsed = Pattern::parse(&deep).expect("parses");
                 let _ = parsed.parse_text("2024", &Zone::resolve(Some("UTC")).expect("utc"));
                 assert!(

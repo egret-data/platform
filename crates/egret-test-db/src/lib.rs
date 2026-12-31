@@ -47,6 +47,7 @@
 //! once and linked once, which is what removes that whole class of problem — see
 //! [`process_db_name`] for the part of the old workaround that is still worth keeping.
 
+pub mod cpu;
 pub mod statements;
 
 use egret_metastore::{Db, MIGRATOR};

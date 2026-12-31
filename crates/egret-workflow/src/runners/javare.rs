@@ -2409,7 +2409,7 @@ mod tests {
     /// rather than a sentence.
     #[test]
     fn a_catastrophic_java_pattern_is_answered_instead_of_timed_out() {
-        let started = std::time::Instant::now();
+        let started = egret_test_db::cpu::Timer::start();
         let subject = "a".repeat(40) + "!";
         assert!(!matches("(a+)+b", &subject));
         assert!(

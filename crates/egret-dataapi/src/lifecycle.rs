@@ -6923,7 +6923,7 @@ mod tests {
             .map(|i| StatementSpec::from_sql(format!("s{i}"), sql.clone()))
             .collect();
 
-        let started = std::time::Instant::now();
+        let started = egret_test_db::cpu::Timer::start();
         let got = validate_endpoint(
             &statements,
             &params,
@@ -8957,7 +8957,7 @@ mod tests {
             ));
             params.push(param(&format!("p{i}"), ParamType::Boolean));
         }
-        let started = std::time::Instant::now();
+        let started = egret_test_db::cpu::Timer::start();
         let got = validate_definition(
             &sql,
             &params,

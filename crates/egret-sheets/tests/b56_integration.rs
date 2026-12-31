@@ -1130,8 +1130,9 @@ async fn refresh_evicts_an_index_built_by_a_window_alone() {
 
 #[tokio::test]
 async fn a_failed_key_probe_is_remembered_briefly_then_retried() {
-    // The failure TTL is capped by the key ttl, so a short ttl keeps this fast.
-    let f = fixture_full(Builds::Plain, Some(Duration::from_millis(1500))).await;
+    // The TTLs run on tokio's clock, which the test moves itself: how long the requests take
+    // decides nothing.
+    let f = fixture_full(Builds::Plain, Some(Duration::from_secs(60))).await;
     let wb = f.sorted_workbook().await;
     let session = f.open(wb, &f.owner_tok).await;
     f.engine.probe_fail.store(true, Ordering::SeqCst);
@@ -1153,7 +1154,9 @@ async fn a_failed_key_probe_is_remembered_briefly_then_retried() {
 
     // Past it the engine has recovered: the probe runs again and the window
     // orders by the key alone instead of the all-column fallback.
-    tokio::time::sleep(Duration::from_millis(1700)).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::resume();
     let (s, v) = f.window_ready(wb, &f.owner_tok, &session, 800_000, 1).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert!(f.engine.probes.load(Ordering::SeqCst) > probes, "re-probed");
@@ -1161,7 +1164,7 @@ async fn a_failed_key_probe_is_remembered_briefly_then_retried() {
 
 #[tokio::test]
 async fn a_proven_key_expires_after_the_ttl() {
-    let f = fixture_full(Builds::Plain, Some(Duration::from_millis(1500))).await;
+    let f = fixture_full(Builds::Plain, Some(Duration::from_secs(60))).await;
     f.engine.id_unique.store(true, Ordering::SeqCst);
     let wb = f.sorted_workbook().await;
     let session = f.open(wb, &f.owner_tok).await;
@@ -1179,7 +1182,9 @@ async fn a_proven_key_expires_after_the_ttl() {
     // The row filter widened: `id` is no longer unique. Past the ttl the proof
     // is re-checked and the window falls back to a total order.
     f.engine.id_unique.store(false, Ordering::SeqCst);
-    tokio::time::sleep(Duration::from_millis(1700)).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::resume();
     let (s, _) = f.window_ready(wb, &f.owner_tok, &session, 800_000, 1).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(f.engine.probes.load(Ordering::SeqCst), 2, "re-probed");

@@ -1025,7 +1025,7 @@ mod tests {
         assert_eq!(cmp_decimal("1", &long), None);
         let huge = "9".repeat(5_000_000);
         let w = number(NumOp::Gt, &huge, None);
-        let start = std::time::Instant::now();
+        let start = egret_test_db::cpu::Timer::start();
         for _ in 0..20 {
             assert!(!matches(&w, &n(&huge)));
             assert!(!matches(&w, &n("1")));
