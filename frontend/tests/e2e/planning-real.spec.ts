@@ -483,7 +483,7 @@ test.describe("Plan screens on the real backend", () => {
       await reviewerPage.getByRole("button", { name: "Comment", exact: true }).click();
       await expect(reviewerPage.getByTestId("cr-timeline")).toContainText(remark);
       await reviewerPage.getByTestId("review-form").getByRole("button", { name: "Approve" }).click();
-      await expect(reviewerPage.getByTestId("cr-timeline")).toContainText("Approved");
+      await expect(reviewerPage.getByTestId("cr-timeline")).toContainText("approved these changes");
       await expect
         .poll(async () => (await api<{ can_merge: boolean }>(page, "GET", `/dbt/projects/${PID}/change-requests/${mergePr}/gate`)).body.can_merge)
         .toBe(true);
@@ -614,7 +614,7 @@ test.describe("Plan screens on the real backend", () => {
       const prIssues = page.locator('[data-name="Linked issues"]');
       await expect(prIssues.getByRole("link", { name: `EG-${linkIssue} E2E link ${RUN}` })).toBeVisible();
       await expect(page.getByRole("region", { name: "Timeline" })).toContainText(
-        "Linked an issue that may be closed by this pull request",
+        "linked an issue that may be closed by this pull request",
       );
       await prIssues.getByRole("button", { name: `Unlink EG-${linkIssue}` }).click();
       await expect(prIssues).toContainText("No linked issues.");

@@ -58,11 +58,11 @@ export function MergeControl({ ws, projectId, cr, gate }: { ws: string; projectI
   const mayOpen = open || gate.viewer.can_merge || gate.viewer.can_override;
   if (!mayOpen) {
     return (
-      <div className="flex max-w-xs flex-col items-start gap-1 sm:items-end" data-testid="merge-disabled">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1" data-testid="merge-disabled">
         <Button size="sm" disabled>
           Merge pull request
         </Button>
-        {gate.viewer.why_not_merge ? <p className="text-xs text-muted-foreground sm:text-right">{gate.viewer.why_not_merge}</p> : null}
+        {gate.viewer.why_not_merge ? <p className="min-w-0 text-xs text-muted-foreground">{gate.viewer.why_not_merge}</p> : null}
       </div>
     );
   }
@@ -111,7 +111,7 @@ export function MergeControl({ ws, projectId, cr, gate }: { ws: string; projectI
 
   return (
     <>
-      <Button size="sm" variant={gate.viewer.can_merge ? "default" : "outline"} onClick={() => { setOverride(!gate.viewer.can_merge); setOpen(true); }} data-testid="merge-open">
+      <Button size="sm" variant={gate.viewer.can_merge ? "default" : "outline"} className={gate.viewer.can_merge ? "bg-success text-success-foreground hover:bg-success/90" : undefined} onClick={() => { setOverride(!gate.viewer.can_merge); setOpen(true); }} data-testid="merge-open">
         {gate.viewer.can_merge ? "Merge pull request" : "Merge with override…"}
       </Button>
       <Dialog open={open} onOpenChange={changeOpen}>

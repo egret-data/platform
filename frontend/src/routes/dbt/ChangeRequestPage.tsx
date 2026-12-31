@@ -3,7 +3,20 @@ import { useEffect, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlertTriangle, CheckCircle2, ExternalLink, RefreshCw } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ClipboardList,
+  ExternalLink,
+  Eye,
+  FileDiff,
+  GitCommitHorizontal,
+  ListChecks,
+  MessageSquare,
+  RefreshCw,
+  Zap,
+  type LucideIcon,
+} from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
@@ -21,6 +34,7 @@ import {
   useDbtGetGate,
   useDbtGetCiRun,
   useDbtGetProject,
+  useDbtListCrFiles,
   useDbtListReviews,
   useDbtReopenChangeRequest,
   useDbtSyncChangeRequest,
@@ -40,16 +54,15 @@ import { Reviewers } from "@/components/dbt/review/Reviewers";
 import { PrCommentBox, PrTimeline } from "@/components/dbt/review/Conversation";
 import { CommitsPanel } from "@/components/dbt/changes/CommitsPanel";
 import { gateHeadline } from "@/components/dbt/review/reviewStatus";
+import { PrDescription } from "@/components/dbt/review/PrDescription";
+import { PrHeader, useKnownCommitCount } from "@/components/dbt/review/PrHeader";
 import { PreviewPanel } from "@/components/dbt/changes/PreviewPanel";
 import { supportsPreview } from "@/components/dbt/engineSupport";
 import { CrDesignCard } from "@/routes/pipelines/designs/CrDesignCard";
 import { IssuesOfPullRequest } from "@/routes/pipelines/planning/IssuesOfPullRequest";
-import { personName } from "@/routes/dbt/deploy/deployStatus";
 import {
   CI_STATE_LABEL,
   CI_STATE_TONE,
-  CR_STATUS_LABEL,
-  CR_STATUS_TONE,
   SCHEMA_STATE_LABEL,
   SCHEMA_STATE_TONE,
   changesPath,
@@ -57,6 +70,7 @@ import {
   crLabel,
   hasSchema,
   isCiActive,
+  orderedChecks,
   safeHostUrl,
 } from "@/routes/dbt/changes/crStatus";
 
@@ -66,6 +80,22 @@ const TABS: readonly PageTab[] = ["conversation", "commits", "checks", "files", 
 /** The tab of a `?tab=` value. Links made before the reviews moved into the conversation still work. */
 function tabOf(value: string | null): PageTab {
   return TABS.find((t) => t === value) ?? "conversation";
+}
+
+/** A tab of the page: its icon, its name, and a count where one is already loaded. */
+function PageTabTrigger({ value, icon: Icon, label, count }: { value: PageTab; icon: LucideIcon; label: string; count?: string | number | null }) {
+  return (
+    <TabsTrigger value={value}>
+      <Icon aria-hidden="true" />
+      {label}
+      {count ? (
+        <>
+          {" "}
+          <span className="rounded-full bg-muted px-1.5 text-xs font-medium tabular-nums text-muted-foreground">{count}</span>
+        </>
+      ) : null}
+    </TabsTrigger>
+  );
 }
 
 /** One pull request: the conversation with its merge box, commits, CI checks, files, plan, and a preview for who may. */
@@ -114,13 +144,18 @@ export default function ChangeRequestPage() {
   const reviewsQuery = useDbtListReviews(ws, projectId, n, { query: { retry: false, enabled: cr !== undefined } });
   const projectQuery = useDbtGetProject(ws, projectId, { query: { retry: false } });
   const project = projectQuery.data?.status === 200 ? projectQuery.data.data : undefined;
+  const commits = useKnownCommitCount(ws, projectId, n);
+  // Read what Files changed loaded; no request only for a number.
+  const filesQuery = useDbtListCrFiles(ws, projectId, n, { query: { enabled: false, retry: false } });
+  const files = filesQuery.data?.status === 200 ? filesQuery.data.data : undefined;
   const back = { to: changesPath(ws, projectId), label: "Pull requests" };
 
   useEffect(() => {
     if (!jump || tab !== "conversation") return;
     // The content of a tab mounts one render after the tab changes, so look for the target after that.
     const timer = setTimeout(() => {
-      const target = document.getElementById(jump);
+      // Someone who may not review has no form: the merge box says why.
+      const target = document.getElementById(jump) ?? (jump === "your-review-h" && gate ? document.getElementById("merge-box") : null);
       if (!target) return;
       target.scrollIntoView?.({ block: "start" });
       target.focus({ preventScroll: true });
@@ -180,23 +215,18 @@ export default function ChangeRequestPage() {
     }
   };
   const reviewList = reviewsQuery.data?.status === 200 ? reviewsQuery.data.data.items : undefined;
+  const detail = cr as DbtChangeRequestDetailDto;
+  // Only a whole timeline can be counted.
+  const comments = detail.timeline.next_cursor ? null : detail.timeline.items.filter((e) => e.comment && !e.comment.deleted).length;
+  const mayReview = cr.status === "open" && gate?.viewer.can_review === true;
+  const canComment = can("dbt:cr:create");
 
   return (
     <PageContainer width="narrow">
-      <DetailHeader
+      <PrHeader
         back={back}
-        title={`${crLabel(cr.number)} ${cr.title}`}
-        status={
-          <span className="flex items-center gap-2">
-            <StatusBadge tone={CR_STATUS_TONE[cr.status]}>{CR_STATUS_LABEL[cr.status]}</StatusBadge>
-            {cr.draft ? <StatusBadge tone="neutral">Draft</StatusBadge> : null}
-          </span>
-        }
-        description={
-          <span className="font-mono text-xs">
-            {cr.head_branch} → {cr.base_branch}
-          </span>
-        }
+        cr={detail}
+        commits={commits}
         actions={
           <>
             {hostUrl ? (
@@ -262,13 +292,13 @@ export default function ChangeRequestPage() {
       <Tabs value={tab === "preview" && !showPreview ? "conversation" : tab} onValueChange={setTab}>
         <div className="flex items-center gap-x-4 border-b">
           <TabsList variant="underline" aria-label="Pull request sections" className="min-w-0 flex-1 border-b-0">
-            <TabsTrigger value="conversation">Conversation</TabsTrigger>
-            <TabsTrigger value="commits">Commits</TabsTrigger>
-            <TabsTrigger value="checks">Checks</TabsTrigger>
-            <TabsTrigger value="files">Files changed</TabsTrigger>
-            <TabsTrigger value="impact">Impact</TabsTrigger>
-            <TabsTrigger value="plan">Plan</TabsTrigger>
-            {showPreview ? <TabsTrigger value="preview">Preview</TabsTrigger> : null}
+            <PageTabTrigger value="conversation" icon={MessageSquare} label="Conversation" count={comments} />
+            <PageTabTrigger value="commits" icon={GitCommitHorizontal} label="Commits" count={commits?.text} />
+            <PageTabTrigger value="checks" icon={ListChecks} label="Checks" count={run ? orderedChecks(run).length : null} />
+            <PageTabTrigger value="files" icon={FileDiff} label="Files changed" count={files?.files.length} />
+            <PageTabTrigger value="impact" icon={Zap} label="Impact" />
+            <PageTabTrigger value="plan" icon={ClipboardList} label="Plan" />
+            {showPreview ? <PageTabTrigger value="preview" icon={Eye} label="Preview" /> : null}
           </TabsList>
           <button type="button" className="shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" data-testid="ci-pill" aria-label={`${CI_STATE_LABEL[cr.ci.state]}. Open checks`} onClick={() => setTab("checks")}>
             <StatusBadge tone={CI_STATE_TONE[cr.ci.state]}>{CI_STATE_LABEL[cr.ci.state]}</StatusBadge>
@@ -276,39 +306,11 @@ export default function ChangeRequestPage() {
         </div>
 
         <TabsContent value="conversation" className="pt-4">
-          <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_16rem]">
-            <div className="min-w-0 space-y-8">
-              {cr.description ? <p className="whitespace-pre-wrap break-words text-sm">{cr.description}</p> : null}
-              <dl className="grid grid-cols-[8rem_1fr] gap-x-4 gap-y-2 text-sm">
-                <dt className="text-muted-foreground">Author</dt>
-                <dd>{cr.author.user ? personName(cr.author.user) : cr.author.host_login}</dd>
-                <dt className="text-muted-foreground">Head commit</dt>
-                <dd className="font-mono text-xs">{cr.head_sha.slice(0, 7)}</dd>
-                <dt className="text-muted-foreground">CI</dt>
-                <dd>
-                  <StatusBadge tone={CI_STATE_TONE[cr.ci.state]}>{CI_STATE_LABEL[cr.ci.state]}</StatusBadge>
-                </dd>
-                {hasSchema(cr) ? (
-                  <>
-                    <dt className="text-muted-foreground">CI schema</dt>
-                    <dd data-testid="cr-schema" className="flex flex-wrap items-center gap-2">
-                      {cr.schema.name ? <span className="font-mono text-xs">{cr.schema.name}</span> : null}
-                      <StatusBadge tone={SCHEMA_STATE_TONE[cr.schema.state]}>{SCHEMA_STATE_LABEL[cr.schema.state]}</StatusBadge>
-                    </dd>
-                  </>
-                ) : null}
-                {cr.host.mergeable === false ? (
-                  <>
-                    <dt className="text-muted-foreground">Merge</dt>
-                    <dd>Has conflicts with {cr.base_branch}; resolve them on {hostName}.</dd>
-                  </>
-                ) : null}
-              </dl>
-              <section aria-labelledby="cr-timeline-h" className="space-y-3">
-                <h2 id="cr-timeline-h" className="text-base font-semibold">
-                  Timeline
-                </h2>
-                <PrTimeline ws={ws} projectId={projectId} cr={cr as DbtChangeRequestDetailDto} showIssues={can("dbt:plan:read")} />
+          <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_16rem]">
+            <div className="min-w-0 space-y-4">
+              <PrDescription ws={ws} projectId={projectId} cr={cr} />
+              <section aria-label="Timeline">
+                <PrTimeline ws={ws} projectId={projectId} cr={detail} showIssues={can("dbt:plan:read")} />
               </section>
               <div id="merge-box" tabIndex={-1} className="scroll-mt-16 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                 <GateBar
@@ -322,12 +324,36 @@ export default function ChangeRequestPage() {
                 />
               </div>
               <ReviewForm ws={ws} projectId={projectId} cr={cr} gate={gate} draft={review} />
-              {can("dbt:cr:create") ? <PrCommentBox ws={ws} projectId={projectId} n={n} /> : null}
+              {canComment ? <PrCommentBox ws={ws} projectId={projectId} n={n} onClose={actions.close ? () => setClosing(true) : undefined} /> : null}
             </div>
-            <aside aria-label="Pull request details" className="min-w-0 space-y-6">
-              <Reviewers gate={gate} noReviews={reviewList?.length === 0} />
-              <CrDesignCard ws={ws} projectId={projectId} n={n} design={cr.design} pickerOpen={linkOpen} onPickerOpenChange={setLinkOpen} />
+            <aside aria-label="Pull request details" className="min-w-0 space-y-4 divide-y [&>*:not(:first-child)]:pt-4">
+              <Reviewers gate={gate} reviews={reviewList} />
               <IssuesOfPullRequest ws={ws} projectId={projectId} crNumber={n} merged={cr.status === "merged"} />
+              <CrDesignCard ws={ws} projectId={projectId} n={n} design={cr.design} pickerOpen={linkOpen} onPickerOpenChange={setLinkOpen} />
+              <section aria-labelledby="cr-details-h" className="space-y-2">
+                <h2 id="cr-details-h" className="text-base font-semibold">
+                  Details
+                </h2>
+                <dl className="grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
+                  <dt className="text-muted-foreground">Head commit</dt>
+                  <dd className="font-mono text-xs">{cr.head_sha.slice(0, 7)}</dd>
+                  {hasSchema(cr) ? (
+                    <>
+                      <dt className="text-muted-foreground">CI schema</dt>
+                      <dd data-testid="cr-schema" className="flex flex-wrap items-center gap-2">
+                        {cr.schema.name ? <span className="break-all font-mono text-xs">{cr.schema.name}</span> : null}
+                        <StatusBadge tone={SCHEMA_STATE_TONE[cr.schema.state]}>{SCHEMA_STATE_LABEL[cr.schema.state]}</StatusBadge>
+                      </dd>
+                    </>
+                  ) : null}
+                  {cr.host.mergeable === false ? (
+                    <>
+                      <dt className="text-muted-foreground">Merge</dt>
+                      <dd>Has conflicts with {cr.base_branch}; resolve them on {hostName}.</dd>
+                    </>
+                  ) : null}
+                </dl>
+              </section>
             </aside>
           </div>
         </TabsContent>
@@ -338,21 +364,26 @@ export default function ChangeRequestPage() {
           <ChecksPanel ws={ws} projectId={projectId} cr={cr} run={run} onPreviewRows={showPreview ? (name) => { setPreviewModel(name); setTab("preview"); } : undefined} />
         </TabsContent>
         <TabsContent value="files" className="space-y-4 pt-4">
-          {cr.status === "open" ? (
-            <div className="space-y-4">
-              <div className="flex justify-end">
-                <Button size="sm" variant="outline" aria-expanded={reviewing} onClick={() => setReviewing((v) => !v)}>
+          <FilesPanel
+            ws={ws}
+            projectId={projectId}
+            n={n}
+            hostUrl={hostUrl}
+            action={
+              mayReview ? (
+                <Button size="sm" className="bg-success text-success-foreground hover:bg-success/90" aria-expanded={reviewing} onClick={() => setReviewing((v) => !v)}>
                   Review changes
                 </Button>
-              </div>
-              {reviewing ? (
+              ) : null
+            }
+            below={
+              mayReview && reviewing ? (
                 <div className="rounded-md border p-4">
                   <ReviewForm ws={ws} projectId={projectId} cr={cr} gate={gate} draft={review} />
                 </div>
-              ) : null}
-            </div>
-          ) : null}
-          <FilesPanel ws={ws} projectId={projectId} n={n} hostUrl={hostUrl} />
+              ) : null
+            }
+          />
         </TabsContent>
         <TabsContent value="impact" className="pt-4">
           <ImpactPanel ws={ws} projectId={projectId} n={n} />

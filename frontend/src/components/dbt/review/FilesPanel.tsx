@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ExternalLink } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -119,15 +119,32 @@ function FileRow({ f, open, onToggle, ws, projectId, n, hostUrl }: { f: DbtCrFil
   );
 }
 
-/** Files changed by the change request, each opening its diff. */
-export function FilesPanel({ ws, projectId, n, hostUrl }: { ws: string; projectId: string; n: number; hostUrl: string | null }) {
+/**
+ * Files changed by the change request, each opening its diff. `action` stands on the line of the file
+ * count, and `below` right under that line.
+ */
+export function FilesPanel({ ws, projectId, n, hostUrl, action, below }: { ws: string; projectId: string; n: number; hostUrl: string | null; action?: ReactNode; below?: ReactNode }) {
   const q = useDbtListCrFiles(ws, projectId, n, { query: { retry: false } });
   const [openPath, setOpenPath] = useState<string | null>(null);
-  if (q.isLoading) return <ListSkeleton rows={5} cols={2} />;
+  // The line stays while the files load, fail or are none: a review does not wait for them.
+  const framed = (summary: ReactNode, content: ReactNode) => (
+    <div className="space-y-3">
+      {summary || action ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>{summary}</div>
+          {action}
+        </div>
+      ) : null}
+      {below}
+      {content}
+    </div>
+  );
+  if (q.isLoading) return framed(null, <ListSkeleton rows={5} cols={2} />);
   const data = q.data?.status === 200 ? q.data.data : undefined;
   if (q.isError || !data) {
     if (dbtErrorKind(q.error) === "forbidden") return <Forbidden level="section" reason="You need the dbt:cr:read permission to see the files of a pull request." />;
-    return (
+    return framed(
+      null,
       <Alert variant="destructive">
         <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
           <span>{dbtErrorMessage(q.error, "Could not load the files.")}</span>
@@ -135,17 +152,17 @@ export function FilesPanel({ ws, projectId, n, hostUrl }: { ws: string; projectI
             Try again
           </Button>
         </AlertDescription>
-      </Alert>
+      </Alert>,
     );
   }
-  if (data.files.length === 0) return <p className="text-sm text-muted-foreground" data-testid="files-empty">This pull request has no file changes yet.</p>;
+  if (data.files.length === 0) return framed(null, <p className="text-sm text-muted-foreground" data-testid="files-empty">This pull request has no file changes yet.</p>);
   const adds = data.files.reduce((a, f) => a + f.additions, 0);
   const dels = data.files.reduce((a, f) => a + f.deletions, 0);
-  return (
-    <div className="space-y-3">
-      <p className="text-sm text-muted-foreground">
-        {data.files.length} file{data.files.length === 1 ? "" : "s"} changed, <span className="text-success">+{adds}</span> <span className="text-destructive">−{dels}</span>
-      </p>
+  return framed(
+    <p className="text-sm text-muted-foreground">
+      {data.files.length} file{data.files.length === 1 ? "" : "s"} changed, <span className="text-success">+{adds}</span> <span className="text-destructive">−{dels}</span>
+    </p>,
+    <>
       {data.truncated ? (
         <Alert>
           <AlertDescription>The host lists at most 3000 files. The rest are on the Git host.</AlertDescription>
@@ -156,6 +173,6 @@ export function FilesPanel({ ws, projectId, n, hostUrl }: { ws: string; projectI
           <FileRow key={f.path} f={f} open={openPath === f.path} onToggle={() => setOpenPath(openPath === f.path ? null : f.path)} ws={ws} projectId={projectId} n={n} hostUrl={hostUrl} />
         ))}
       </ul>
-    </div>
+    </>,
   );
 }

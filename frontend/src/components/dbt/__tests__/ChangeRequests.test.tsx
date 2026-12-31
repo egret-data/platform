@@ -212,9 +212,9 @@ describe("New pull request from the list", () => {
 describe("Pull request page", () => {
   it("shows the overview with its timeline, the CI schema and a link to the host", async () => {
     setup("changes/p1/12");
-    expect(await screen.findByText("#12 Add orders_daily model", undefined, LONG)).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "Add orders_daily model #12" }, undefined, LONG)).toBeTruthy();
     const timeline = within(screen.getByTestId("cr-timeline"));
-    expect(timeline.getByText("Opened")).toBeTruthy();
+    expect(timeline.getByText(/opened this pull request|^Opened$/i)).toBeTruthy();
     expect(timeline.getByText("New commit pushed (a1b2c3d)")).toBeTruthy();
     expect(within(screen.getByTestId("cr-schema")).getByText("ci_cr12")).toBeTruthy();
     const link = screen.getByRole("link", { name: /View on GitHub/ });
@@ -225,7 +225,7 @@ describe("Pull request page", () => {
     setup("changes/p1/12", ALL, (s) => {
       s.changeRequests[0].host.url = "javascript:alert(1)";
     });
-    await screen.findByText("#12 Add orders_daily model", undefined, LONG);
+    await screen.findByRole("heading", { level: 1, name: "Add orders_daily model #12" }, undefined, LONG);
     expect(screen.queryByRole("link", { name: /View on/ })).toBeNull();
   });
 
@@ -312,7 +312,7 @@ describe("Pull request page", () => {
 
   it("shows Preview only when the server allows it (guard: viewer_can.preview)", async () => {
     setup("changes/p1/12", ["dbt:read", "dbt:cr:read"]);
-    await screen.findByText("#12 Add orders_daily model", undefined, LONG);
+    await screen.findByRole("heading", { level: 1, name: "Add orders_daily model #12" }, undefined, LONG);
     expect(screen.queryByRole("tab", { name: "Preview" })).toBeNull();
     cleanup();
     setup("changes/p1/12?tab=preview");
@@ -523,7 +523,7 @@ describe("Linked issues on a pull request", () => {
         body: { error: "Unknown search term: bogus", code: "plan_search_invalid", details: { term: "bogus" } },
       });
     });
-    await screen.findByText("Linked issues", undefined, LONG);
+    await screen.findByText("Development", undefined, LONG);
     await userEvent.click(await screen.findByRole("button", { name: "Link an issue" }, LONG));
     await userEvent.type(await screen.findByLabelText("Search issues"), "bogus");
     expect(await screen.findByText("Unknown search term: bogus", undefined, LONG)).toBeTruthy();
@@ -534,7 +534,7 @@ describe("Linked issues on a pull request", () => {
     setup("changes/p1/12", ALL_PLAN, (s) => {
       s.addPlanIssue(3, "Book refunds on the day of the order");
     });
-    await screen.findByText("Linked issues", undefined, LONG);
+    await screen.findByText("Development", undefined, LONG);
     await userEvent.click(await screen.findByRole("button", { name: "Link an issue" }, LONG));
     await userEvent.type(await screen.findByLabelText("Search issues"), "refund");
     await userEvent.click(await screen.findByRole("button", { name: /EG-3 Book refunds/ }));
@@ -571,8 +571,8 @@ describe("Linked issues on a pull request", () => {
         actor: { id: "u2", display_name: "Minh Pham" },
       });
     });
-    await screen.findByText("#12 Add orders_daily model", undefined, LONG);
-    expect(screen.queryByText("Linked issues")).toBeNull();
+    await screen.findByRole("heading", { level: 1, name: "Add orders_daily model #12" }, undefined, LONG);
+    expect(screen.queryByText("Development")).toBeNull();
     expect(screen.queryByText(/linked an issue/i)).toBeNull();
     expect(server.calls.some((c) => c.path.endsWith("/change-requests/12/issues"))).toBe(false);
   });
@@ -587,9 +587,9 @@ describe("Linked issues on a pull request", () => {
       );
     });
     const timeline = await screen.findByTestId("cr-timeline", undefined, LONG);
-    expect(within(timeline).getByText(/Linked an issue that may be closed by this pull request/)).toBeTruthy();
+    expect(within(timeline).getByText(/^linked an issue that may be closed by this pull request/i)).toBeTruthy();
     expect(within(timeline).getByRole("link", { name: /EG-9 Change fct_revenue/ })).toHaveAttribute("href", "/pipelines/acme/issues/EG-9");
-    expect(within(timeline).getByText(/Unlinked an issue that may be closed by this pull request/)).toBeTruthy();
+    expect(within(timeline).getByText(/^unlinked an issue that may be closed by this pull request/i)).toBeTruthy();
     expect(within(timeline).getByRole("link", { name: /EG-8 Agree on the rule with Finance/ })).toBeTruthy();
   });
 
@@ -599,7 +599,7 @@ describe("Linked issues on a pull request", () => {
     });
     expect(await screen.findByRole("link", { name: "Orders daily" }, LONG)).toBeTruthy();
     expect(screen.getByTestId("cr-design-card")).toBeTruthy();
-    expect(screen.getByText("Linked issues")).toBeTruthy();
+    expect(screen.getByText("Development")).toBeTruthy();
   });
 });
 

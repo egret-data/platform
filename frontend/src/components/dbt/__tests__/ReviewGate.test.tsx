@@ -119,7 +119,7 @@ describe("merge status bar", () => {
     const pill = await screen.findByTestId("ci-pill", undefined, LONG);
     expect(pill.textContent).toBe("CI passed");
     await userEvent.click(pill);
-    await waitFor(() => expect(screen.getByRole("tab", { name: "Checks" }).getAttribute("data-state")).toBe("active"));
+    await waitFor(() => expect(screen.getByRole("tab", { name: /^Checks/ }).getAttribute("data-state")).toBe("active"));
   });
 
   it("offers the fix as a button that opens the matching tab", async () => {
@@ -162,7 +162,7 @@ describe("reviews", () => {
     await userEvent.click(within(screen.getByTestId("review-form")).getByRole("button", { name: "Approve" }));
     const row = await screen.findByTestId("review-rv1", undefined, LONG);
     expect(row.textContent).toContain("Linh Tran");
-    expect(row.textContent).toContain("Approved");
+    expect(row.textContent).toContain("approved these changes");
     const body = server.calls.find((c) => c.method === "POST" && c.path.endsWith("/reviews"))!.body as Record<string, unknown>;
     expect(body).toMatchObject({ verdict: "approve", head_sha: cr13().head_sha });
     await waitFor(() => expect(screen.getByTestId("req-approvals").textContent).toContain("Met"));
@@ -196,7 +196,7 @@ describe("reviews", () => {
   it("tells a reviewer without the permission, and the author, that they cannot review", async () => {
     setup(crPath(13, "reviews"), READ);
     expect(await screen.findByTestId("review-no-permission", undefined, LONG)).toBeTruthy();
-    expect(within(screen.getByTestId("review-form")).queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.queryByTestId("review-form")).toBeNull();
   });
 });
 

@@ -105,7 +105,7 @@ test.describe("dbt review UI on the mock API", () => {
     await expect(page.getByTestId("merge-open")).toHaveCount(0);
     await page.getByRole("tab", { name: "Conversation" }).click();
     await expect(page.getByTestId("review-no-permission")).toBeVisible();
-    await expect(page.getByTestId("review-form").getByRole("button", { name: "Approve" })).toHaveCount(0);
+    await expect(page.getByTestId("review-form")).toHaveCount(0);
   });
 
   test("a user without dbt:cr:read gets no gate", async ({ page }) => {

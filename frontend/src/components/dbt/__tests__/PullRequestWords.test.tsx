@@ -153,16 +153,16 @@ describe("the word pull request", () => {
     // The page and its tabs.
     cleanup();
     renderRoutes("changes/p1/12");
-    expect(await screen.findByText("#12 Add orders_daily model", undefined, LONG)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Add orders_daily model #12" }, undefined, LONG)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Pull requests" }).getAttribute("href")).toBe(`/pipelines/${WS}/changes?project=${PROJECT}`);
     expectNoChangeRequest("the page");
     for (const tab of ["Commits", "Checks", "Files changed", "Impact", "Plan", "Conversation"]) {
-      await userEvent.click(screen.getByRole("tab", { name: tab }));
-      await waitFor(() => expect(screen.getByRole("tab", { name: tab })).toHaveAttribute("aria-selected", "true"));
+      await userEvent.click(screen.getByRole("tab", { name: new RegExp(`^${tab}`) }));
+      await waitFor(() => expect(screen.getByRole("tab", { name: new RegExp(`^${tab}`) })).toHaveAttribute("aria-selected", "true"));
       expectNoChangeRequest(`the page, ${tab} tab`);
     }
     // Files tab with no files yet.
-    await userEvent.click(screen.getByRole("tab", { name: "Files changed" }));
+    await userEvent.click(screen.getByRole("tab", { name: /^Files changed/ }));
     expect(await screen.findByTestId("files-empty")).toBeInTheDocument();
     expectNoChangeRequest("the page, empty files");
 
@@ -181,7 +181,7 @@ describe("the word pull request", () => {
     // The close dialog and its toast.
     cleanup();
     renderRoutes("changes/p1/12");
-    await screen.findByText("#12 Add orders_daily model", undefined, LONG);
+    await screen.findByRole("heading", { level: 1, name: "Add orders_daily model #12" }, undefined, LONG);
     await userEvent.click(screen.getByRole("button", { name: "Close" }));
     const closeDialog = await screen.findByRole("alertdialog");
     expectNoChangeRequest("the close dialog");
@@ -286,14 +286,14 @@ describe("the word pull request", () => {
     // /changes/:projectId/:n: the page.
     cleanup();
     renderRoutes(`changes/${PROJECT}/12`);
-    expect(await screen.findByText("#12 Add orders_daily model", undefined, LONG)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Add orders_daily model #12" }, undefined, LONG)).toBeInTheDocument();
     expect(screen.getByTestId("where").textContent).toBe(`/pipelines/${WS}/changes/${PROJECT}/12`);
 
     // ?tab=reviews, from before the reviews moved, opens the conversation.
     cleanup();
     renderRoutes(`changes/${PROJECT}/12?tab=reviews`);
-    const form = await screen.findByTestId("review-form", undefined, LONG);
-    expect(within(form).getByRole("heading", { name: "Your review" })).toBeInTheDocument();
+    // Its author has no review form; the merge box says why.
+    expect(await screen.findByTestId("review-no-permission", undefined, LONG)).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Conversation" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("where").textContent).toBe(`/pipelines/${WS}/changes/${PROJECT}/12?tab=reviews`);
     void list;

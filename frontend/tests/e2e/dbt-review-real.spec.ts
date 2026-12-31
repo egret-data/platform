@@ -134,7 +134,7 @@ test.describe("dbt review UI on the real backend", () => {
     await expect(reviewer.getByTestId("file-models/marts/orders_daily.sql")).toBeVisible();
     await reviewer.getByRole("tab", { name: "Conversation" }).click();
     await reviewer.getByTestId("review-form").getByRole("button", { name: "Approve" }).click();
-    await expect(reviewer.getByTestId("cr-timeline")).toContainText("Approved");
+    await expect(reviewer.getByTestId("cr-timeline")).toContainText("approved these changes");
     await expect(reviewer.getByTestId("gate-headline")).not.toContainText("review it");
     await expect(reviewer.getByTestId("gate-headline")).not.toHaveText("Ready to merge");
     await shot(reviewer, "07-red-check-blocked");

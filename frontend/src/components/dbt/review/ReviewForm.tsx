@@ -45,9 +45,8 @@ export function ReviewForm({
   const submit = useDbtSubmitReview();
   const { verdict, setVerdict, body, setBody, error, setError } = draft;
   const needsBody = verdict === "request_changes" && body.trim() === "";
-  const canReview = gate?.viewer.can_review ?? false;
-
-  if (cr.status !== "open") return null;
+  // Only who may review sees the form; the merge box says in one line why someone may not.
+  if (cr.status !== "open" || !gate?.viewer.can_review) return null;
 
   async function send() {
     if (!gate) return;
@@ -75,39 +74,31 @@ export function ReviewForm({
       <h2 id="your-review-h" tabIndex={-1} className="text-base font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
         Your review
       </h2>
-      {!canReview ? (
-        <p className="text-sm text-muted-foreground" data-testid="review-no-permission">
-          {cr.author.user && gate && !gate.viewer.can_review ? "You cannot review this change. You wrote it, or you do not have the dbt:review permission." : "Loading…"}
-        </p>
-      ) : (
-        <>
-          {error ? (
-            <Alert variant="destructive" role="alert">
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          ) : null}
-          <RadioGroup value={verdict} onValueChange={(v) => setVerdict(v as DbtReviewVerdict)} aria-label="Verdict" className="gap-2">
-            {(["approve", "request_changes", "comment"] as const).map((v) => (
-              <div key={v} className="flex items-center gap-2">
-                <RadioGroupItem id={`verdict-${v}`} value={v} />
-                <Label htmlFor={`verdict-${v}`} className="font-normal">
-                  {v === "approve" ? "Approve" : v === "request_changes" ? "Request changes" : "Comment only"}
-                </Label>
-              </div>
-            ))}
-          </RadioGroup>
-          <div className="space-y-1">
-            <Label htmlFor="review-body">{verdict === "request_changes" ? "What should change?" : "Note (optional)"}</Label>
-            <Textarea id="review-body" value={body} onChange={(e) => setBody(e.target.value)} />
+      {error ? (
+        <Alert variant="destructive" role="alert">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : null}
+      <RadioGroup value={verdict} onValueChange={(v) => setVerdict(v as DbtReviewVerdict)} aria-label="Verdict" className="gap-2">
+        {(["approve", "request_changes", "comment"] as const).map((v) => (
+          <div key={v} className="flex items-center gap-2">
+            <RadioGroupItem id={`verdict-${v}`} value={v} />
+            <Label htmlFor={`verdict-${v}`} className="font-normal">
+              {v === "approve" ? "Approve" : v === "request_changes" ? "Request changes" : "Comment only"}
+            </Label>
           </div>
-          <Button size="sm" disabled={needsBody || submit.isPending} onClick={() => void send()}>
-            {submit.isPending ? "Sending…" : verdict === "approve" ? "Approve" : verdict === "request_changes" ? "Request changes" : "Comment"}
-          </Button>
-          <p className="text-xs text-muted-foreground">
-            Applies to commit <span className="font-mono">{shortSha(gate?.head_sha)}</span>. A new commit makes it out of date.
-          </p>
-        </>
-      )}
+        ))}
+      </RadioGroup>
+      <div className="space-y-1">
+        <Label htmlFor="review-body">{verdict === "request_changes" ? "What should change?" : "Note (optional)"}</Label>
+        <Textarea id="review-body" value={body} onChange={(e) => setBody(e.target.value)} />
+      </div>
+      <Button size="sm" disabled={needsBody || submit.isPending} onClick={() => void send()}>
+        {submit.isPending ? "Sending…" : verdict === "approve" ? "Approve" : verdict === "request_changes" ? "Request changes" : "Comment"}
+      </Button>
+      <p className="text-xs text-muted-foreground">
+        Applies to commit <span className="font-mono">{shortSha(gate?.head_sha)}</span>. A new commit makes it out of date.
+      </p>
     </section>
   );
 }

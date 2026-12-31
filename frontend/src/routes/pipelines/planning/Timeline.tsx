@@ -32,6 +32,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { errorText } from "@/lib/errorText";
+import { cn } from "@/lib/utils";
 import { timeAgo } from "@/lib/relativeTime";
 import { PersonAvatar, LabelChip, PullRequestIcon } from "./IssueBadges";
 import { PlanMarkdown } from "./PlanMarkdown";
@@ -248,11 +249,24 @@ export function CommentCard({
   entry,
   onSave,
   onDelete,
+  verb = "commented",
+  editLabel = "Edit comment",
+  saveFallback = "Could not save the comment. Try again.",
+  emptyText,
+  as: Card = "li",
 }: {
   ws: string;
   entry: CommentEntry;
   onSave: (body: string) => Promise<unknown>;
-  onDelete: () => Promise<unknown>;
+  onDelete?: () => Promise<unknown>;
+  /** What the person did, after their name: a description is "opened". */
+  verb?: string;
+  editLabel?: string;
+  saveFallback?: string;
+  /** Shown when there is no text. */
+  emptyText?: string;
+  /** `div` for a card that stands outside a timeline list. */
+  as?: "li" | "div";
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(entry.body_md ?? "");
@@ -280,7 +294,7 @@ export function CommentCard({
       await onSave(clean);
       setEditing(false);
     } catch (e) {
-      setError(planErrorMessage(e, "Could not save the comment. Try again."));
+      setError(planErrorMessage(e, saveFallback));
     } finally {
       setSaving(false);
     }
@@ -289,7 +303,7 @@ export function CommentCard({
   const confirmDelete = async () => {
     setError(null);
     try {
-      await onDelete();
+      await onDelete?.();
     } catch (e) {
       setError(planErrorMessage(e, "Could not delete the comment. Try again."));
     }
@@ -310,15 +324,15 @@ export function CommentCard({
   }
 
   return (
-    <li data-name={`comment ${entry.id}`} className="my-2 rounded-md border border-border">
+    <Card data-name={`comment ${entry.id}`} className="my-2 rounded-md border border-border">
       <div className="flex flex-wrap items-center gap-2 rounded-t-md border-b border-border bg-muted/40 px-3 py-2 text-sm">
         {entry.actor ? <PersonAvatar person={entry.actor} decorative className="h-6 w-6 text-xs" /> : null}
         <span className="font-semibold">{actor}</span>
-        <span className="text-muted-foreground">commented {timeAgo(entry.created_at)}</span>
+        <span className="text-muted-foreground">{verb} {timeAgo(entry.created_at)}</span>
         {entry.edited_at ? <span className="text-xs text-muted-foreground">· edited</span> : null}
         <span className="ml-auto flex items-center gap-1">
           {entry.can_edit ? (
-            <Button type="button" variant="ghost" size="sm" aria-label="Edit comment" onClick={start}>
+            <Button type="button" variant="ghost" size="sm" aria-label={editLabel} onClick={start}>
               Edit
             </Button>
           ) : null}
@@ -339,11 +353,11 @@ export function CommentCard({
             }}
           >
             <Label htmlFor={`edit-comment-${entry.id}`} className="sr-only">
-              Edit comment
+              {editLabel}
             </Label>
             <Textarea
               id={`edit-comment-${entry.id}`}
-              aria-label="Edit comment"
+              aria-label={editLabel}
               rows={4}
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
@@ -380,7 +394,11 @@ export function CommentCard({
             </div>
           </form>
         ) : (
-          <PlanMarkdown text={entry.body_md ?? ""} ws={ws} />
+          emptyText && !entry.body_md?.trim() ? (
+            <p className="text-sm italic text-muted-foreground">{emptyText}</p>
+          ) : (
+            <PlanMarkdown text={entry.body_md ?? ""} ws={ws} />
+          )
         )}
         {error ? (
           <Alert variant="destructive">
@@ -407,7 +425,7 @@ export function CommentCard({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </li>
+    </Card>
   );
 }
 
@@ -485,30 +503,33 @@ export function Timeline({ ws, issueNumber }: { ws: string; issueNumber: number 
   );
 }
 
+/** The round icon in front of a timeline line. */
+export function EventCircle({ icon: Icon, className }: { icon: LucideIcon; className?: string }) {
+  return (
+    <span aria-hidden="true" className={cn("grid size-7 shrink-0 place-items-center rounded-full", className ?? "bg-muted text-muted-foreground")}>
+      <Icon className="size-3.5" />
+    </span>
+  );
+}
+
 /** One line of a timeline that is not a comment. */
 export function EventRow({
   name,
   icon: Icon = Circle,
   special = false,
+  circleClass,
   children,
 }: {
   name: string;
   icon?: LucideIcon;
   special?: boolean;
+  /** Token classes of the circle, when the event has a colour of its own. */
+  circleClass?: string;
   children: ReactNode;
 }) {
   return (
     <li data-name={`event ${name}`} className="flex items-start gap-2 py-2 pl-4 text-sm text-muted-foreground">
-      <span
-        aria-hidden="true"
-        className={
-          special
-            ? "grid size-7 shrink-0 place-items-center rounded-full bg-issue-closed text-issue-closed-foreground"
-            : "grid size-7 shrink-0 place-items-center rounded-full bg-muted text-muted-foreground"
-        }
-      >
-        <Icon className="size-3.5" />
-      </span>
+      <EventCircle icon={Icon} className={circleClass ?? (special ? "bg-issue-closed text-issue-closed-foreground" : undefined)} />
       <div className="min-w-0 flex-1 break-words">
         <span className="inline-flex flex-wrap items-center gap-1.5">{children}</span>
       </div>

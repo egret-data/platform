@@ -296,12 +296,12 @@ test.describe("Issue Development and pull request linked issues", () => {
       },
     );
     const clean = await openPr(page, { server });
-    await expect(page.getByText("Linked issues")).toBeVisible();
+    await expect(page.locator('[data-name="Linked issues"]').getByRole("heading", { name: "Development" })).toBeVisible();
     await expect(page.getByText("Successfully merging this pull request may close these issues.")).toBeVisible();
     await expect(page.locator('[data-name="Linked issues"]').getByRole("link", { name: /EG-9 Change fct_revenue/ })).toBeVisible();
     await expect(page.getByTestId("cr-design-card")).toBeVisible();
     const timeline = page.getByTestId("cr-timeline");
-    await expect(timeline).toContainText("Linked an issue that may be closed by this pull request");
+    await expect(timeline).toContainText("linked an issue that may be closed by this pull request");
     await expect(timeline.getByRole("link", { name: /EG-9 Change fct_revenue/ })).toBeVisible();
     await expect(timeline).toContainText("Agree on the rule with Finance");
     await page.getByRole("button", { name: "Link an issue" }).click();
@@ -354,7 +354,7 @@ test.describe("Issue Development and pull request linked issues", () => {
       data: { issue: { number: 9, key: "EG-9", title: "Change fct_revenue", state: "open", close_reason: null, status: "todo" } },
     });
     await openPr(page, { server: hidden, path: "/12" });
-    await expect(page.getByText("Linked issues")).toHaveCount(0);
+    await expect(page.locator('[data-name="Linked issues"]').getByRole("heading", { name: "Development" })).toHaveCount(0);
     await expect(page.getByText(/linked an issue that may be closed/i)).toHaveCount(0);
   });
 
@@ -377,7 +377,7 @@ test.describe("Issue Development and pull request linked issues", () => {
         server.addPlanIssue(9, "Change fct_revenue");
         server.seedPlanLinks(12, [{ issue: { number: 9, title: "Change fct_revenue" } }]);
         const pr = await openPr(page, { theme, width, height: 900, server });
-        await expect(page.getByText("Linked issues")).toBeVisible();
+        await expect(page.locator('[data-name="Linked issues"]').getByRole("heading", { name: "Development" })).toBeVisible();
         await assertNoAxeViolations(page, `pull request linked issues ${theme} ${width}`, "[data-page-width]");
         expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
         await growToFullMain(page);

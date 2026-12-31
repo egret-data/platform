@@ -62,6 +62,7 @@ const said = (id: string, user: string, body: string, at = "2026-12-09T08:00:00Z
   comment: { body_md: body, edited_at: null, deleted: false, can_edit: false, can_delete: false },
 });
 const box = () => screen.findByRole("textbox", { name: "Comment" }, LONG);
+const commit = (i: number) => ({ sha: `${i}`.padStart(40, "a"), message_first_line: `Change number ${i}`, author_name: "Minh Pham", author_login: i === 1 ? "minhpham" : null, committed_at: "2026-12-08T08:00:00Z" });
 
 describe("tabs of a pull request", () => {
   it("are Conversation, Commits, Checks, Files changed, then Impact and Plan", async () => {
@@ -122,7 +123,7 @@ describe("conversation", () => {
     setup("", REVIEWER);
     const bar = await screen.findByTestId("gate-bar", undefined, LONG);
     const composer = await box();
-    const heading = screen.getByRole("heading", { name: "Timeline" });
+    const heading = screen.getByRole("region", { name: "Timeline" });
     const after = (a: Node, b: Node) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
     expect(after(heading, bar)).toBe(true);
     expect(after(bar, composer)).toBe(true);
@@ -266,7 +267,6 @@ describe("review", () => {
 });
 
 describe("commits", () => {
-  const commit = (i: number) => ({ sha: `${i}`.padStart(40, "a"), message_first_line: `Change number ${i}`, author_name: "Minh Pham", author_login: i === 1 ? "minhpham" : null, committed_at: "2026-12-08T08:00:00Z" });
 
   it("lists them oldest first with who and which", async () => {
     setup("commits", READ, (s) => s.crCommits.set(13, [commit(1), commit(2)]));
@@ -301,5 +301,51 @@ describe("commits", () => {
   it("has an empty state", async () => {
     setup("commits", READ);
     expect(await screen.findByText("This pull request has no commits.", undefined, LONG)).toBeTruthy();
+  });
+});
+
+describe("the page reads like the issue page", () => {
+  it("puts the number behind the title, then the state and who wants to merge what into what", async () => {
+    setup("", READ);
+    expect(await screen.findByRole("heading", { level: 1, name: "Add revenue_by_region mart #13" }, LONG)).toBeTruthy();
+    const state = screen.getByTestId("cr-state");
+    expect(state.textContent).toBe("Open");
+    expect(state.parentElement!.textContent).toMatch(/wants to merge commits into main from /);
+  });
+
+  it("puts the number of commits in that sentence once the Commits tab knows it", async () => {
+    const user = userEvent.setup();
+    setup("", READ, (s) => { s.crCommits.set(13, [commit(1), commit(2)]); });
+    await screen.findByTestId("cr-state", undefined, LONG);
+    expect(calls("GET", /\/commits$/)).toHaveLength(0);
+    await user.click(screen.getByRole("tab", { name: "Commits" }));
+    await screen.findByRole("list", { name: "Commits" }, LONG);
+    expect(screen.getByTestId("cr-state").parentElement!.textContent).toContain("wants to merge 2 commits into");
+    expect(screen.getByRole("tab", { name: /^Commits/ }).textContent).toBe("Commits 2");
+  });
+
+  it("starts the conversation with the description and has no Timeline heading", async () => {
+    setup("", READ);
+    const timeline = await screen.findByRole("region", { name: "Timeline" }, LONG);
+    expect(screen.queryByRole("heading", { name: "Timeline" })).toBeNull();
+    const card = screen.getByText("opened", { exact: false, selector: "span" });
+    expect(card.compareDocumentPosition(timeline) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("names who did an event, in front of what they did", async () => {
+    setup("", READ, (s) => { s.addCrEvent(13, { id: "push", kind: "head_updated", actor: { id: "u2", display_name: "Minh Pham" } }); });
+    const timeline = await screen.findByTestId("cr-timeline", undefined, LONG);
+    expect(timeline.textContent).toContain("Minh Pham pushed a new commit");
+  });
+
+  it("closes from beside Comment, after asking", async () => {
+    const user = userEvent.setup();
+    setup("", REVIEWER);
+    const composer = await box();
+    const close = screen.getByRole("button", { name: "Close pull request" });
+    expect(composer.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await user.click(close);
+    expect(await screen.findByRole("alertdialog", { name: "Close #13?" }, LONG)).toBeTruthy();
+    expect(calls("POST", /\/close$/)).toHaveLength(0);
   });
 });
