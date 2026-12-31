@@ -558,7 +558,11 @@ impl GitHost for GitHubHost {
         let mut files = Vec::new();
         let mut reads = 0;
         // (path of the directory, its tree before, its tree after)
-        let mut dirs = vec![(String::new(), Some(fork.to_string()), Some(head.to_string()))];
+        let mut dirs = vec![(
+            String::new(),
+            Some(fork.to_string()),
+            Some(head.to_string()),
+        )];
         while let Some((prefix, old, new)) = dirs.pop() {
             let mut sides = [BTreeMap::new(), BTreeMap::new()];
             for (side, sha) in sides.iter_mut().zip([old, new]) {

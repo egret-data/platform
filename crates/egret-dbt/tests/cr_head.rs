@@ -245,7 +245,9 @@ async fn a_long_list_of_removals_must_be_exactly_what_the_commits_differ_by() {
     let changed: Vec<_> = (0..301).map(|i| listed(&path(i), "modified")).collect();
     let removed: Vec<_> = (0..300).map(|i| listed(&path(i), "removed")).collect();
     forge_listed(&c.repo, n as i32, changed);
-    refs(&c.repo, |r| r.flip_during_files = Some((NEXT.into(), removed)));
+    refs(&c.repo, |r| {
+        r.flip_during_files = Some((NEXT.into(), removed))
+    });
     outdated(&c.get(n, "/files").await);
     assert_eq!(stored(&c).await, 0);
 }
@@ -260,7 +262,12 @@ async fn a_long_list_of_removals_that_matches_the_commits_is_kept_whole() {
     forge_listed(&c.repo, n as i32, removed);
     let (s, b) = c.get(n, "/files").await;
     assert_eq!(s, StatusCode::OK, "{b}");
-    assert_eq!(b["files"].as_array().unwrap().len(), 450, "{}", b["truncated"]);
+    assert_eq!(
+        b["files"].as_array().unwrap().len(),
+        450,
+        "{}",
+        b["truncated"]
+    );
 }
 
 #[tokio::test]

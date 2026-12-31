@@ -560,14 +560,19 @@ async fn the_difference_of_two_commits_is_read_from_their_trees() {
         )
         .route(
             "/repos/acme/shop/git/trees/{sha}",
-            get(move |axum::extract::Path(sha): axum::extract::Path<String>| {
-                let body = json!({"tree": trees(&sha), "truncated": false});
-                async move { Json(body) }
-            }),
+            get(
+                move |axum::extract::Path(sha): axum::extract::Path<String>| {
+                    let body = json!({"tree": trees(&sha), "truncated": false});
+                    async move { Json(body) }
+                },
+            ),
         );
     let api = serve(app).await;
 
-    let all = host(&api).tree_changes("acme/shop", "base", "head").await.unwrap();
+    let all = host(&api)
+        .tree_changes("acme/shop", "base", "head")
+        .await
+        .unwrap();
     let mut got: Vec<_> = all
         .files
         .iter()
