@@ -3,15 +3,16 @@
 //! decision itself is `gate::evaluate_merge_gate`; nothing here decides.
 
 use chrono::Utc;
+use egret_core::http::ApiError;
 use egret_core::WorkspaceContext;
 use egret_dbt_api::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::change_store::CrRow;
-use crate::error::DbtResult;
+use crate::error::{DbtHttpError, DbtResult};
 use crate::gate::*;
-use crate::githost::{ChangedFile, GitHost};
+use crate::githost::{ChangedFile, GitHost, PrInfo};
 use crate::policy;
 use crate::routes::DbtState;
 
@@ -225,9 +226,41 @@ pub(crate) fn design_status(text: &str) -> Option<String> {
     None
 }
 
+/// Takes a head Egret does not have yet in, as a webhook would.
+pub(crate) async fn take_in(st: &DbtState, ws: Uuid, cr: &CrRow, pr: &PrInfo) -> DbtResult<()> {
+    if pr.head_sha != cr.head_sha {
+        let heard = crate::planning::links::Heard::Other;
+        st.apply_pr_settled(ws, cr.project_id, pr, None, None, heard, None)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Refuses with `review_head_changed` when the host's head is no longer `cr.head_sha`. What the
+/// host lists for a pull request belongs to the head it has at that moment, so it is asked before
+/// and after a fetch whose result is shown or stored as `cr.head_sha`.
+pub(crate) async fn confirm_head(
+    st: &DbtState,
+    ws: Uuid,
+    host: &dyn GitHost,
+    repo: &str,
+    cr: &CrRow,
+) -> DbtResult<()> {
+    let pr = host
+        .get_pr(repo, cr.number)
+        .await
+        .map_err(crate::cr_api::host_error)?;
+    if pr.head_sha == cr.head_sha {
+        return Ok(());
+    }
+    take_in(st, ws, cr, &pr).await?;
+    Err(ApiError::Domain(DbtHttpError::ReviewHeadChanged))
+}
+
 /// The files of the change request at its head, from the snapshot or, once per head, the host.
 pub(crate) async fn files_of(
     st: &DbtState,
+    ws: Uuid,
     host: &dyn GitHost,
     repo: &str,
     cr: &CrRow,
@@ -238,6 +271,7 @@ pub(crate) async fn files_of(
         let design = serde_json::from_value(s.design_records).unwrap_or_default();
         return Ok((files, s.truncated, design));
     }
+    confirm_head(st, ws, host, repo, cr).await?;
     let listed = host
         .list_pr_files(repo, cr.number, FILE_CAP)
         .await
@@ -261,6 +295,7 @@ pub(crate) async fn files_of(
             });
         }
     }
+    confirm_head(st, ws, host, repo, cr).await?;
     st.changes
         .put_snapshot(
             cr.id,

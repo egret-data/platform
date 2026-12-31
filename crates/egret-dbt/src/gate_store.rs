@@ -118,7 +118,7 @@ impl ChangeRepo {
     pub async fn snapshot(&self, cr: Uuid, head: &str) -> Result<Option<SnapshotRow>> {
         sqlx::query_as(
             "SELECT files, truncated, design_records FROM dbt.cr_snapshots \
-             WHERE cr_id = $1 AND head_sha = $2",
+             WHERE cr_id = $1 AND head_sha = $2 AND verified",
         )
         .bind(cr)
         .bind(head)
@@ -137,10 +137,11 @@ impl ChangeRepo {
         design: &Value,
     ) -> Result<()> {
         sqlx::query(
-            "INSERT INTO dbt.cr_snapshots (cr_id, project_id, head_sha, files, truncated, design_records) \
-             VALUES ($1, $2, $3, $4, $5, $6) \
+            "INSERT INTO dbt.cr_snapshots \
+               (cr_id, project_id, head_sha, files, truncated, design_records, verified) \
+             VALUES ($1, $2, $3, $4, $5, $6, true) \
              ON CONFLICT (cr_id, head_sha) DO UPDATE SET files = $4, truncated = $5, \
-               design_records = $6, fetched_at = now()",
+               design_records = $6, verified = true, fetched_at = now()",
         )
         .bind(cr)
         .bind(project)

@@ -54121,8 +54121,28 @@
               }
             }
           },
+          "409": {
+            "description": "`review_head_changed`: the host has a newer head, now taken in; reload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`git_host_unreachable`, `git_host_unauthorized` or `git_host_error`",
             "content": {
               "application/json": {
                 "schema": {
@@ -54230,8 +54250,28 @@
               }
             }
           },
+          "409": {
+            "description": "`review_head_changed`: the host has a newer head, now taken in; reload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`git_host_unreachable`, `git_host_unauthorized` or `git_host_error`",
             "content": {
               "application/json": {
                 "schema": {
@@ -55228,6 +55268,16 @@
           },
           "500": {
             "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`approve` only: the host could not be asked for the head",
             "content": {
               "application/json": {
                 "schema": {

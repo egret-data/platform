@@ -1404,6 +1404,13 @@ pub struct FakeRefs {
     pub author_name: Option<String>,
     /// The answer to a commit list.
     pub commits_fail: Option<egret_dbt::githost::GitHostError>,
+    /// The answer to a pull request read.
+    pub read_fails: Option<egret_dbt::githost::GitHostError>,
+    /// A push that lands while the next file list is read: the new head of the pull request.
+    pub push_during_files: Option<String>,
+    /// Pull request reads and file list reads asked for.
+    pub pr_reads: usize,
+    pub file_lists: usize,
 }
 
 pub static REFS: std::sync::LazyLock<
@@ -1579,6 +1586,12 @@ impl egret_dbt::githost::GitHost for FakeHost {
         repo: &str,
         n: i32,
     ) -> egret_dbt::githost::GitHostResult<egret_dbt::githost::PrInfo> {
+        if let Some(e) = refs(repo, |r| {
+            r.pr_reads += 1;
+            r.read_fails.clone()
+        }) {
+            return Err(e);
+        }
         forge_get(repo, n).ok_or(egret_dbt::githost::GitHostError::NotFound)
     }
     async fn update_pr(
@@ -1651,6 +1664,12 @@ impl egret_dbt::githost::GitHost for FakeHost {
             .get(&(repo.to_string(), n))
             .cloned()
             .unwrap_or_default();
+        if let Some(sha) = refs(repo, |r| {
+            r.file_lists += 1;
+            r.push_during_files.take()
+        }) {
+            forge_change(repo, n, |pr| pr.head_sha = sha);
+        }
         Ok(egret_dbt::githost::ChangedFiles {
             truncated: all.len() > cap,
             files: all.into_iter().take(cap).collect(),

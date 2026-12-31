@@ -10944,15 +10944,25 @@ export type dbtGetCrDiffResponse404 = {
   status: 404
 }
 
+export type dbtGetCrDiffResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
 export type dbtGetCrDiffResponse500 = {
   data: ErrorBody
   status: 500
 }
 
+export type dbtGetCrDiffResponse502 = {
+  data: ErrorBody
+  status: 502
+}
+
 export type dbtGetCrDiffResponseSuccess = (dbtGetCrDiffResponse200) & {
   headers: Headers;
 };
-export type dbtGetCrDiffResponseError = (dbtGetCrDiffResponse401 | dbtGetCrDiffResponse403 | dbtGetCrDiffResponse404 | dbtGetCrDiffResponse500) & {
+export type dbtGetCrDiffResponseError = (dbtGetCrDiffResponse401 | dbtGetCrDiffResponse403 | dbtGetCrDiffResponse404 | dbtGetCrDiffResponse409 | dbtGetCrDiffResponse500 | dbtGetCrDiffResponse502) & {
   headers: Headers;
 };
 
@@ -11110,15 +11120,25 @@ export type dbtListCrFilesResponse404 = {
   status: 404
 }
 
+export type dbtListCrFilesResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
 export type dbtListCrFilesResponse500 = {
   data: ErrorBody
   status: 500
 }
 
+export type dbtListCrFilesResponse502 = {
+  data: ErrorBody
+  status: 502
+}
+
 export type dbtListCrFilesResponseSuccess = (dbtListCrFilesResponse200) & {
   headers: Headers;
 };
-export type dbtListCrFilesResponseError = (dbtListCrFilesResponse401 | dbtListCrFilesResponse403 | dbtListCrFilesResponse404 | dbtListCrFilesResponse500) & {
+export type dbtListCrFilesResponseError = (dbtListCrFilesResponse401 | dbtListCrFilesResponse403 | dbtListCrFilesResponse404 | dbtListCrFilesResponse409 | dbtListCrFilesResponse500 | dbtListCrFilesResponse502) & {
   headers: Headers;
 };
 
@@ -12244,10 +12264,15 @@ export type dbtSubmitReviewResponse500 = {
   status: 500
 }
 
+export type dbtSubmitReviewResponse502 = {
+  data: ErrorBody
+  status: 502
+}
+
 export type dbtSubmitReviewResponseSuccess = (dbtSubmitReviewResponse200) & {
   headers: Headers;
 };
-export type dbtSubmitReviewResponseError = (dbtSubmitReviewResponse400 | dbtSubmitReviewResponse401 | dbtSubmitReviewResponse403 | dbtSubmitReviewResponse404 | dbtSubmitReviewResponse409 | dbtSubmitReviewResponse500) & {
+export type dbtSubmitReviewResponseError = (dbtSubmitReviewResponse400 | dbtSubmitReviewResponse401 | dbtSubmitReviewResponse403 | dbtSubmitReviewResponse404 | dbtSubmitReviewResponse409 | dbtSubmitReviewResponse500 | dbtSubmitReviewResponse502) & {
   headers: Headers;
 };
 
