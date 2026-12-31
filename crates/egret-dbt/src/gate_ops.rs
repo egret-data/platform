@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::change_store::CrRow;
 use crate::error::{DbtHttpError, DbtResult};
 use crate::gate::*;
-use crate::githost::{ChangedFile, ChangedFiles, GitHost, PrInfo};
+use crate::githost::{ChangedFile, ChangedFiles, GitHost, GitHostError, PrInfo};
 use crate::policy;
 use crate::routes::DbtState;
 
@@ -263,7 +263,7 @@ async fn confirm_head(
 /// same before and after, which a push that is forced back in between passes, so the entries
 /// must name that commit too. A list of nothing but removals names none; it is then read by
 /// comparing the two commits. The host compares at most [`crate::githost::MAX_COMPARE_FILES`] files: past that
-/// the pull request's list is kept whole, so no file is dropped, and must hold all of those.
+/// the pull request's list is kept, and must be what the two commits' trees differ by.
 pub(crate) async fn files_at_head(
     st: &DbtState,
     ws: Uuid,
@@ -292,8 +292,27 @@ pub(crate) async fn files_at_head(
     if !exact.truncated {
         return Ok(exact);
     }
+    let all = host
+        .tree_changes(repo, base, &cr.head_sha)
+        .await
+        .map_err(crate::cr_api::host_error)?;
+    if all.truncated {
+        return Err(crate::cr_api::host_error(GitHostError::Host(
+            "too many directories to compare".into(),
+        )));
+    }
     let paths: HashSet<&str> = listed.files.iter().map(|f| f.path.as_str()).collect();
-    if exact.files.iter().any(|f| !paths.contains(f.path.as_str())) {
+    let removed: HashSet<&str> = all
+        .files
+        .iter()
+        .filter(|f| f.status == "removed")
+        .map(|f| f.path.as_str())
+        .collect();
+    // A list cut at its cap holds only a part of them.
+    let same = removed.len() == all.files.len()
+        && paths.is_subset(&removed)
+        && (listed.truncated || paths.len() == removed.len());
+    if !same {
         return Err(moved());
     }
     Ok(listed)

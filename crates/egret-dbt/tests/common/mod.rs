@@ -1726,6 +1726,32 @@ impl egret_dbt::githost::GitHost for FakeHost {
             named_heads: Vec::new(),
         })
     }
+    async fn tree_changes(
+        &self,
+        repo: &str,
+        _base: &str,
+        head: &str,
+    ) -> egret_dbt::githost::GitHostResult<egret_dbt::githost::ChangedFiles> {
+        let n = FORGE
+            .lock()
+            .unwrap()
+            .get(repo)
+            .and_then(|l| l.iter().find(|p| p.head_sha == head).map(|p| p.number));
+        let files = n
+            .and_then(|n| {
+                PR_FILES
+                    .lock()
+                    .unwrap()
+                    .get(&(repo.to_string(), n))
+                    .cloned()
+            })
+            .unwrap_or_default();
+        Ok(egret_dbt::githost::ChangedFiles {
+            files,
+            truncated: false,
+            named_heads: Vec::new(),
+        })
+    }
     async fn get_file(
         &self,
         repo: &str,
@@ -1902,6 +1928,12 @@ pub fn forge_files(repo: &str, n: i32, files: &[(&str, &str, i32, i32)]) {
         })
         .collect();
     PR_FILES.lock().unwrap().insert((repo.into(), n), v);
+}
+
+/// [`forge_files`] with whole entries, for lists a tuple per file would not say.
+#[allow(dead_code)]
+pub fn forge_listed(repo: &str, n: i32, files: Vec<egret_dbt::githost::ChangedFile>) {
+    PR_FILES.lock().unwrap().insert((repo.into(), n), files);
 }
 
 /// A file's text at any commit (the fake does not version files).
