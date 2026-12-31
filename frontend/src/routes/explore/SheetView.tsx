@@ -134,7 +134,7 @@ import { FORMAT_CHOICES } from "@/components/sheets/doc/formatCell";
 import { hostKey } from "@/components/sheets/doc/viewedTab";
 import { useWorkbookEditor, type SaveStatus, type WorkbookEditorCoedit } from "@/components/sheets/doc/useWorkbookEditor";
 import { forgetWorkbook } from "@/components/sheets/collab/forgetWorkbook";
-import { clearUnsent, clearUnsentWorkbook, loadUnsent, onUnsentChange, saveUnsent, splitByTab, entriesOf, type Unsent } from "@/components/sheets/collab/unsentStore";
+import { clearUnsentWorkbook, loadUnsent, onUnsentChange, reopenUnsent, saveUnsent, shutUnsent, splitByTab, entriesOf, type Unsent } from "@/components/sheets/collab/unsentStore";
 import { useActiveTab } from "@/components/sheets/collab/useActiveTab";
 import { useWorkbookLive } from "@/components/sheets/collab/useWorkbookLive";
 import { PresenceAvatars } from "@/components/sheets/coedit/PresenceAvatars";
@@ -314,7 +314,16 @@ const chartJump = (object: string, { r, c }: Anchor) => ({ r0: r, c0: c, r1: r, 
 export default function SheetView() {
   const { workspace: ws = "", id = "" } = useParams();
   const [closed, setClosed] = useState<{ ws: string; id: string; why: "revoked" | "trashed" } | null>(null);
-  const onClosed = useCallback((why: "revoked" | "trashed") => setClosed({ ws, id, why }), [ws, id]);
+  const { me } = useAuth();
+  const userId = me?.user_id ?? null;
+  const onClosed = useCallback(
+    (why: "revoked" | "trashed") => {
+      // Before the sentence is on the page: no kept text of this workbook stays in this browser, and none comes back.
+      if (userId !== null) shutUnsent(userId, id);
+      setClosed({ ws, id, why });
+    },
+    [ws, id, userId],
+  );
   if (closed !== null && closed.ws === ws && closed.id === id) return <WorkbookClosed ws={ws} id={id} why={closed.why} />;
   return <WorkbookLoader ws={ws} id={id} onClosed={onClosed} />;
 }
@@ -325,13 +334,9 @@ export default function SheetView() {
  */
 function WorkbookClosed({ ws, id, why }: { ws: string; id: string; why: "revoked" | "trashed" }) {
   const queryClient = useQueryClient();
-  const { me } = useAuth();
-  const userId = me?.user_id ?? null;
   useEffect(() => {
     forgetWorkbook(queryClient, ws, id);
-    // No kept text of this workbook stays in this browser either.
-    if (userId !== null) clearUnsent(userId, id);
-  }, [queryClient, ws, id, userId]);
+  }, [queryClient, ws, id]);
   return (
     <PageContainer>
       <BackLink ws={ws} />
@@ -786,6 +791,10 @@ function Workbench({
   }, [coeditRegistry]);
   const coeditWorkbook = useCoeditWorkbook(coeditRegistry);
   const userId = me?.user_id ?? null;
+  // Before any effect that keeps or restores edits: this person may have been closed out of the workbook earlier on this page.
+  useLayoutEffect(() => {
+    if (userId !== null) reopenUnsent(userId, id);
+  }, [userId, id]);
   useEffect(() => {
     if (userId === null) return;
     const read = () => {

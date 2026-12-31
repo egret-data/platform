@@ -356,9 +356,17 @@ describe("unsent co-edit writes (T16 fix)", () => {
     await openCoedit();
     await type("salary 9000");
     await waitFor(() => expect(cellsPosts.length).toBe(1));
+    expect(sessionStorage.length).toBeGreaterThan(0);
+    // What storage holds when the sentence reaches the page: a mutation observer runs before React's later effects.
+    let keptWithSentence: number | null = null;
+    const observer = new MutationObserver(() => {
+      if (keptWithSentence === null && document.querySelector("[data-name='workbook-closed']") !== null) keptWithSentence = sessionStorage.length;
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
     act(() => push("revoked", {}));
     await screen.findByText("You no longer have access to this workbook.");
-    expect(sessionStorage.length).toBe(0);
+    observer.disconnect();
+    expect(keptWithSentence).toBe(0);
     act(() => fail!());
     await wait(1000);
     expect(sessionStorage.length).toBe(0);
