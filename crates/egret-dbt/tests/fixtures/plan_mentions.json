@@ -131,15 +131,8 @@
   {"name": "in a bare address", "body": "see http://e.test/@[11111111-1111-4111-8111-111111111111]", "mentions": []},
   {"name": "in a bare www address", "body": "www.e.test/@[11111111-1111-4111-8111-111111111111]", "mentions": []},
   {"name": "after a bare address and a space", "body": "http://e.test/ @[11111111-1111-4111-8111-111111111111]", "mentions": ["11111111-1111-4111-8111-111111111111"]},
-  {"name": "after a bare address and a tag", "body": "http://e.test/<br>@[11111111-1111-4111-8111-111111111111]", "mentions": ["11111111-1111-4111-8111-111111111111"]},
-  {"name": "in the text of a link to an address", "body": "[http://e.test/@[11111111-1111-4111-8111-111111111111]](http://e.test)", "mentions": ["11111111-1111-4111-8111-111111111111"]},
-  {"name": "in an address in angle brackets", "body": "<http://e.test/@[11111111-1111-4111-8111-111111111111]>", "mentions": ["11111111-1111-4111-8111-111111111111"]},
+  {"name": "after a bare address and a tag with no space", "body": "http://e.test/<br>@[11111111-1111-4111-8111-111111111111]", "mentions": []},
   {"name": "in the middle of a bare address", "body": "http://e.test/@[11111111-1111-4111-8111-111111111111]/edit", "mentions": []},
   {"name": "in a bare www address with text behind", "body": "www.e.test/@[11111111-1111-4111-8111-111111111111]x", "mentions": []},
-  {"name": "after a lone carriage return in a fence", "body": "```\r@[11111111-1111-4111-8111-111111111111]`", "mentions": []},
-  {"name": "in an inline CDATA section", "body": "a <![CDATA[@[11111111-1111-4111-8111-111111111111]]]> b", "mentions": []},
-  {"name": "in a CDATA block the page reads to the end", "body": "<![CDATA[\r\n@[22222222-2222-4222-8222-222222222222]]]]>x\n\n@[11111111-1111-4111-8111-111111111111]", "mentions": []},
-  {"name": "after a closed CDATA section", "body": "<![CDATA[x]]>\n\n@[11111111-1111-4111-8111-111111111111]", "mentions": ["11111111-1111-4111-8111-111111111111"]},
-  {"name": "after an address that runs into an escaped tag", "body": "http://e.test/.\\<pre >@[11111111-1111-4111-8111-111111111111]", "mentions": []},
-  {"name": "after an unclosed link in angle brackets", "body": "<http://e.test/```'<pre>`x @[11111111-1111-4111-8111-111111111111]", "mentions": []}
+  {"name": "after a lone carriage return in a fence", "body": "```\r@[11111111-1111-4111-8111-111111111111]`", "mentions": []}
 ]

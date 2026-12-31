@@ -73,3 +73,37 @@ describe("mentions in planning Markdown", () => {
     expect(el).toHaveTextContent(`@[${id}]`);
   });
 });
+
+describe("marks in a long text", () => {
+  const ID = "11111111-1111-4111-8111-111111111111";
+  const mark = `@[${ID}]`;
+  const repeated = (unit: string, len: number) => (unit + mark).repeat(Math.floor(len / (unit + mark).length));
+  // Texts that once made a mark cost a scan of what came before it; `reading_mentions_grows_with_the_text` has them too.
+  const texts: [string, (len: number) => string][] = [
+    ["addresses, then marks", (len) => "http://a.".repeat(Math.floor(len / 18)) + "](x" + mark.repeat(Math.floor(len / 2 / mark.length))],
+    ["open tags", (len) => repeated("<a", len)],
+    ["link targets", (len) => repeated("](http://a", len)],
+    ["CDATA openings", (len) => repeated("<![CDATA[", len)],
+  ];
+  // The best of a few runs, so that a busy machine does not decide.
+  const work = (text: string) =>
+    Math.min(
+      ...[0, 1, 2].map(() => {
+        const start = performance.now();
+        const view = render(
+          <MemoryRouter>
+            <PlanMarkdown text={text} ws="acme" mentions={[{ id: ID, display_name: "Minh", hint: null }]} />
+          </MemoryRouter>,
+        );
+        const took = performance.now() - start;
+        view.unmount();
+        return took;
+      }),
+    );
+
+  it.each(texts)("cost grows with the text: %s", (_, make) => {
+    // Below the floor a run is too short to compare. Four times the text, not sixteen times the work.
+    const few = Math.max(work(make(15_000)), 100);
+    expect(work(make(60_000))).toBeLessThan(few * 10);
+  }, 120_000);
+});

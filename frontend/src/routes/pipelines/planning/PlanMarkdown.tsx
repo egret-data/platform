@@ -253,48 +253,21 @@ function rawChange(html: string): -1 | 0 | 1 {
   return tag[3]!.trimEnd().endsWith("/") ? 0 : 1;
 }
 
-/** Where an address starts: `www.` not after a letter or digit, `http(s)://` not after a Latin letter. */
-const ADDRESS = /(?<![\p{L}\p{N}])www\.(?=[\p{L}\p{N}-])|(?<![A-Za-z])https?:\/\/(?=[\p{L}\p{N}-])/giu;
-const TAG = /(?<!\\)<\/?[A-Za-z][A-Za-z0-9-]*(?:[\s/][^>]*)?>/g;
-
-/** An address on the mark's line that the page reads past a `<` the server reads as markup (`after_broken_link`). */
-const BROKEN_LINK = /(?:<https?:\/\/[^ \t\r\n>]*|(?:https?:\/\/|www\.)[^ \t\r\n]*\\)<[^\r\n]*$/i;
+/** A mark, a white space, or the start of an address. */
+const WORD_PARTS = new RegExp(`${MENTION.source}|(\\p{White_Space})|https?://|www\\.`, "giu");
 
 /**
- * Whether what follows `before` is still part of an address: no space, line break or HTML tag lies between. The same
- * rule as `in_address` in `planning/text.rs`.
+ * The people whose every mark in the source is stuck to a web address: there it is part of the address, so it names
+ * nobody. A mark is stuck when the unbroken word before it (back to white space) holds `http://`, `https://` or
+ * `www.`. One pass; the same rule as `never_named` in `planning/text.rs`.
  */
-function inAddress(before: string, after: string): boolean {
-  let run = /[^ \t\r\n]*$/.exec(before)![0];
-  const tag = [...run.matchAll(TAG)].at(-1);
-  if (tag) run = run.slice(tag.index + tag[0].length);
-  const closed = /^[^ \t\r\n<>]*>/.test(after);
-  return [...run.matchAll(ADDRESS)].some((address) => {
-    const head = run.slice(0, address.index);
-    const rest = run.slice(address.index);
-    const scheme = address[0].endsWith("/");
-    const linkText = head.endsWith("[") && after.startsWith("](");
-    return !linkText && !(scheme && closed && head.endsWith("<")) && !rest.includes("](") && !(head.endsWith("](") && rest.includes(")"));
-  });
-}
-
-/**
- * The people whose every mark in the source is stuck to a bare address or lies in a `<![CDATA[` section, where the two
- * Markdown parsers disagree: it names nobody. The same rule as `never_named` in `planning/text.rs`.
- */
-function neverNamed(source: string): Set<string> {
+export function neverNamed(source: string): Set<string> {
   const stuck = new Set<string>();
   const free = new Set<string>();
-  for (const mark of source.matchAll(MENTION)) {
-    const before = source.slice(0, mark.index);
-    const open = before.lastIndexOf("<![CDATA[");
-    // The page does not see a `]]>` that follows another `]`; a section that opens its line needs no end.
-    const inCdata =
-      open >= 0 &&
-      !/(?<!\])\]\]>/.test(before.slice(open)) &&
-      (/(^|[\r\n]) *$/.test(before.slice(0, open)) || source.includes("]]>", mark.index));
-    const found = inCdata || BROKEN_LINK.test(before) || inAddress(before, source.slice(mark.index + mark[0].length));
-    (found ? stuck : free).add(mark[1]!.toLowerCase());
+  let inAddress = false;
+  for (const [, id, end] of source.matchAll(WORD_PARTS)) {
+    if (id !== undefined) (inAddress ? stuck : free).add(id.toLowerCase());
+    else inAddress = end === undefined;
   }
   return new Set([...stuck].filter((id) => !free.has(id)));
 }
