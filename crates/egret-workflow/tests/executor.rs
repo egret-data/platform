@@ -10098,8 +10098,9 @@ async fn drive_slowly(source: &str, before_tick: std::time::Duration) -> Trace {
     }
 }
 
-/// What [`WALL_CLOCK_RETRIES`] guarantee on any machine: at most the four
-/// attempts `maxDuration` can hold, and a `FAILED` end.
+/// What [`WALL_CLOCK_RETRIES`] guarantee: at least one retry, at most the four
+/// attempts `maxDuration` can hold, and a `FAILED` end. A first retry is lost
+/// only if the run loses over 5 s of its window before it.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_wall_clock_retries_stop_within_their_max_duration() {
     let side = egret_side().await;
@@ -10115,7 +10116,7 @@ async fn the_wall_clock_retries_stop_within_their_max_duration() {
         assert_eq!(t.runs.len(), 1, "{}", entry.id);
         assert_eq!(t.runs[0].state.last().map(String::as_str), Some("FAILED"));
         assert!(
-            (1..=4).contains(&t.runs[0].attempts.len()),
+            (2..=4).contains(&t.runs[0].attempts.len()),
             "{}: {:?}",
             entry.id,
             t.runs[0].attempts
