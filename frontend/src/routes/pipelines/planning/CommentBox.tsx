@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, CircleDot } from "lucide-react";
 import { useMe } from "@/api/hooks";
 import type {
@@ -27,18 +27,29 @@ const CLOSE_REASONS: { value: DbtPlanningCloseReason; label: string; hint: strin
   { value: "duplicate", label: "Duplicate", hint: "Duplicate of another issue" },
 ];
 
-export function CommentBox({
-  ws,
-  issue,
-  patch,
+/** What the buttons beside "Comment" may do with the box. */
+export interface CommentComposerActions {
+  saving: boolean;
+  hasText: boolean;
+  /** Sends the typed text, if any, keeping whatever is typed while it is on the way. */
+  send: () => Promise<void>;
+  /** Runs one action at a time, showing the server's message when it fails. */
+  run: (action: () => Promise<unknown>, fallback: string) => Promise<void>;
+}
+
+/** The comment box of an issue and of a pull request: draft, unsaved warning, Ctrl/Cmd+Enter. */
+export function CommentComposer({
+  id,
+  draftKey: key,
+  onSend,
+  actions,
 }: {
-  ws: string;
-  issue: DbtPlanningIssueDetail;
-  patch: (data: DbtPlanningUpdateIssue) => Promise<DbtPlanningIssueDetail | undefined>;
+  id: string;
+  /** Where the draft is kept; `null` while the signed-in user is not known. */
+  draftKey: string | null;
+  onSend: (body: string) => Promise<unknown>;
+  actions?: (box: CommentComposerActions) => ReactNode;
 }) {
-  const create = usePlanningCreateComment(ws);
-  const me = useMe();
-  const key = me.data?.user_id ? planDraftKey(me.data.user_id, ws, issue.number, "comment") : null;
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -63,11 +74,11 @@ export function CommentBox({
     if (key) writePlanDraft(key, value, "", null);
   };
 
-  const sendOnly = async (): Promise<boolean> => {
+  const send = async (): Promise<void> => {
     const sent = text;
     const clean = sent.trim();
-    if (!clean) return true;
-    await create.mutateAsync({ workspace: ws, n: issue.number, data: { body_md: clean } });
+    if (!clean) return;
+    await onSend(clean);
     const current = latestText.current;
     if (current === sent) {
       if (key) clearPlanDraft(key);
@@ -79,58 +90,27 @@ export function CommentBox({
       setText(rest);
       if (key) writePlanDraft(key, rest, "", null);
     }
-    return true;
+  };
+
+  const run = async (action: () => Promise<unknown>, fallback: string) => {
+    if (busy.current) return;
+    busy.current = true;
+    setSaving(true);
+    setError(null);
+    try {
+      await action();
+    } catch (e) {
+      setError(planErrorMessage(e, fallback));
+    } finally {
+      busy.current = false;
+      setSaving(false);
+    }
   };
 
   const comment = async () => {
-    if (busy.current) return;
     if (!text.trim()) return;
-    busy.current = true;
-    setSaving(true);
-    setError(null);
-    try {
-      await sendOnly();
-    } catch (e) {
-      setError(planErrorMessage(e, "Could not send the comment. Try again."));
-    } finally {
-      busy.current = false;
-      setSaving(false);
-    }
+    await run(send, "Could not send the comment. Try again.");
   };
-
-  const closeWith = async (reason: DbtPlanningCloseReason) => {
-    if (busy.current) return;
-    busy.current = true;
-    setSaving(true);
-    setError(null);
-    try {
-      await sendOnly();
-      await patch({ status: "done", close_reason: reason });
-    } catch (e) {
-      setError(planErrorMessage(e, "Could not close the issue. Try again."));
-    } finally {
-      busy.current = false;
-      setSaving(false);
-    }
-  };
-
-  const reopen = async () => {
-    if (busy.current) return;
-    busy.current = true;
-    setSaving(true);
-    setError(null);
-    try {
-      await patch({ status: "todo" });
-    } catch (e) {
-      setError(planErrorMessage(e, "Could not reopen the issue. Try again."));
-    } finally {
-      busy.current = false;
-      setSaving(false);
-    }
-  };
-
-  const closed = issue.state === "closed";
-  const hasText = text.trim().length > 0;
 
   return (
     <form
@@ -147,11 +127,11 @@ export function CommentBox({
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       ) : null}
-      <Label htmlFor={`issue-comment-${issue.number}`} className="sr-only">
+      <Label htmlFor={id} className="sr-only">
         Comment
       </Label>
       <Textarea
-        id={`issue-comment-${issue.number}`}
+        id={id}
         aria-label="Comment"
         placeholder="Use Markdown to format your comment"
         rows={4}
@@ -171,8 +151,42 @@ export function CommentBox({
         }}
       />
       <div className="flex flex-wrap justify-end gap-2">
-        {closed ? (
-          <Button type="button" variant="outline" size="sm" disabled={saving} onClick={() => void reopen()}>
+        {actions?.({ saving, hasText: text.trim().length > 0, send, run })}
+        <Button type="submit" size="sm" disabled={saving}>
+          Comment
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+export function CommentBox({
+  ws,
+  issue,
+  patch,
+}: {
+  ws: string;
+  issue: DbtPlanningIssueDetail;
+  patch: (data: DbtPlanningUpdateIssue) => Promise<DbtPlanningIssueDetail | undefined>;
+}) {
+  const create = usePlanningCreateComment(ws);
+  const me = useMe();
+  const key = me.data?.user_id ? planDraftKey(me.data.user_id, ws, issue.number, "comment") : null;
+  const closed = issue.state === "closed";
+
+  return (
+    <CommentComposer
+      id={`issue-comment-${issue.number}`}
+      draftKey={key}
+      onSend={(body) => create.mutateAsync({ workspace: ws, n: issue.number, data: { body_md: body } })}
+      actions={({ saving, hasText, send, run }) => {
+        const closeWith = (reason: DbtPlanningCloseReason) =>
+          void run(async () => {
+            await send();
+            await patch({ status: "done", close_reason: reason });
+          }, "Could not close the issue. Try again.");
+        return closed ? (
+          <Button type="button" variant="outline" size="sm" disabled={saving} onClick={() => void run(() => patch({ status: "todo" }), "Could not reopen the issue. Try again.")}>
             <CircleDot aria-hidden="true" className="size-3.5 text-success" />
             Reopen issue
           </Button>
@@ -184,7 +198,7 @@ export function CommentBox({
               size="sm"
               disabled={saving}
               className="rounded-r-none"
-              onClick={() => void closeWith("completed")}
+              onClick={() => closeWith("completed")}
             >
               {hasText ? "Close with comment" : "Close issue"}
             </Button>
@@ -204,7 +218,7 @@ export function CommentBox({
               <DropdownMenuContent align="end" className="w-72">
                 <p className="border-b border-border px-3 py-2 text-sm font-semibold">Close as</p>
                 {CLOSE_REASONS.map((reason) => (
-                  <DropdownMenuItem key={reason.value} onSelect={() => void closeWith(reason.value)}>
+                  <DropdownMenuItem key={reason.value} onSelect={() => closeWith(reason.value)}>
                     <span className="grid gap-0.5">
                       <span>{reason.label}</span>
                       <span className="text-xs text-muted-foreground">{reason.hint}</span>
@@ -214,11 +228,8 @@ export function CommentBox({
               </DropdownMenuContent>
             </DropdownMenu>
           </span>
-        )}
-        <Button type="submit" size="sm" disabled={saving}>
-          Comment
-        </Button>
-      </div>
-    </form>
+        );
+      }}
+    />
   );
 }

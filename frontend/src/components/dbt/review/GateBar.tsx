@@ -12,7 +12,7 @@ import { CiNotConfigured } from "@/components/dbt/ci/CiNotConfigured";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { Forbidden } from "@/routes/Forbidden";
 import { MergeControl } from "@/components/dbt/review/MergeControl";
-import { gateProgress, shortSha } from "@/components/dbt/review/reviewStatus";
+import { gateHeadline, gateProgress, shortSha } from "@/components/dbt/review/reviewStatus";
 import { GateRequirementRow } from "@/components/dbt/review/GateRequirementRow";
 import { projectTabPath } from "@/components/dbt/review/reviewStatus";
 import type { DbtDesignRefDto } from "@/api/generated/model";
@@ -116,7 +116,7 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab, design, onLinkDesig
   const { met, total } = gateProgress(gate);
   const merged = cr.status === "merged";
   const closed = cr.status === "closed";
-  const headline = merged ? "Merged" : closed ? "Closed, not merged" : gate.can_merge ? "Ready to merge" : gate.next_step?.text ?? "Not ready to merge";
+  const headline = gateHeadline(cr, gate);
   const done = merged || gate.can_merge;
   const refresh = () => Promise.all([qc.invalidateQueries({ queryKey: getDbtGetGateQueryKey(ws, projectId, cr.number) }), qc.invalidateQueries({ queryKey: getDbtGetChangeRequestQueryKey(ws, projectId, cr.number) })]);
 
