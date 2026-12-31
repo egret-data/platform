@@ -370,6 +370,7 @@ async fn create_release(
         change_requests,
         changelog,
         pipelines,
+        history: report.history,
     };
     let (dto, ev) = releases
         .create_release(ws, id, ctx.principal.user_id.0, &new)

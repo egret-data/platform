@@ -8,6 +8,8 @@
 //! who may call a route (`dbt:read` / `dbt:develop` / `dbt:manage`), that the `dbt` feature is
 //! off by default, and that the router and the OpenAPI document declare the same routes.
 
+pub mod delivery;
+pub mod git_repo;
 pub mod planning_links;
 pub mod pod;
 pub mod rig;
@@ -171,6 +173,7 @@ impl egret_dbt::CommitInspector for FakeCommits {
             log: vec![head.clone(), earlier],
             head,
             pipelines,
+            history: egret_dbt::delivery::graph::History::Unreadable,
         })
     }
 }
@@ -748,6 +751,13 @@ impl Fixture {
     }
 
     /// The same fixture whose save-time subdirectory probe is `probe`.
+    #[allow(dead_code)]
+    pub fn with_commits(mut self, commits: Arc<dyn egret_dbt::CommitInspector>) -> Self {
+        self.state.commits = commits;
+        self.router = router_of(&self.state);
+        self
+    }
+
     #[allow(dead_code)]
     pub fn with_subdirectories(mut self, probe: Arc<dyn egret_dbt::SubdirectoryProbe>) -> Self {
         self.state.subdirectories = probe;

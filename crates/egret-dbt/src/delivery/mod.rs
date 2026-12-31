@@ -5,5 +5,6 @@
 //! A failure here never fails a release, a deployment or the sync of a pull request, with one
 //! exception: a database error inside `apply_pr` fails that write.
 
+pub mod contents;
 pub mod graph;
 pub mod stage;

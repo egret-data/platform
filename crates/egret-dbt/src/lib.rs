@@ -27,12 +27,11 @@ mod ci_store;
 mod cr_api;
 mod cr_conversation;
 pub mod data_diff;
+pub mod delivery;
 mod deploy_api;
 mod deploy_gate;
 mod deploy_store;
 mod deploy_validate;
-#[allow(dead_code)]
-pub mod delivery;
 mod design_api;
 mod design_store;
 mod engine;
@@ -201,6 +200,8 @@ pub use engine::{
     STARROCKS_ADAPTER_PIN,
 };
 pub use error::{DbtApiError, DbtHttpError, DbtResult};
+#[doc(hidden)]
+pub use git::inspect_with;
 pub use git::{
     BranchProbe, CommitInspector, CommitMeta, CommitReport, GitBranchProbe, GitCommitInspector,
     GitCredential, GitSubdirectoryProbe, GitSubdirectoryProbeWithTimeout, InspectError,
