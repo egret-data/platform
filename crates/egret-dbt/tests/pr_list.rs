@@ -544,6 +544,78 @@ async fn the_statement_count_does_not_grow_with_the_page() {
     }
 }
 
+/// The 5 s limit holds for the whole request, the deciding of the review states included, and not
+/// only for the first query.
+#[tokio::test]
+async fn a_list_that_takes_too_long_to_decide_is_a_timeout() {
+    let c = ctx().await;
+    let cr = insert(&c, pr(&c, 1)).await;
+    minor(&c, cr).await;
+    let mut held = c.fx.db.pool.begin().await.unwrap();
+    // Read only while the review states are decided.
+    sqlx::query("LOCK TABLE dbt.project_policy IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    for q in ["", "review:required"] {
+        let (s, b) = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            list(&c, &c.writer, &[("q", q)]),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{q:?}: no answer within 15 s"));
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{q:?}: {b}");
+        assert_eq!(b["code"], "plan_search_timeout", "{q:?}: {b}");
+    }
+}
+
+#[tokio::test]
+async fn the_owners_of_a_policy_are_read_in_a_fixed_number_of_statements() {
+    let c = ctx().await;
+    let cr = insert(&c, pr(&c, 1)).await;
+    minor(&c, cr).await;
+    let mut seen = Vec::new();
+    for owners in [
+        vec!["group:a", "role:ws_admin"],
+        vec![
+            "group:a",
+            "group:b",
+            "group:c",
+            "role:ws_admin",
+            "role:ws_editor",
+        ],
+    ] {
+        sqlx::query(
+            "INSERT INTO dbt.project_policy (project_id, doc, errors, loaded_at) \
+             VALUES ($1, $2, '[]', now()) \
+             ON CONFLICT (project_id) DO UPDATE SET doc = EXCLUDED.doc",
+        )
+        .bind(c.pid)
+        .bind(serde_json::json!({
+            "version": 1,
+            "review": {"required_approvals": 1, "dismiss_stale": true, "allow_self_approval": false,
+                       "model_extending": {"required_approvals": 2, "require": []}},
+            "merge": {"methods": ["squash"], "require_mergeable": true},
+            "checks": {"required": [], "custom": []},
+            "owners": [], "project_owners": owners, "protected_paths": [],
+            "design_gate": {"enabled": false, "path": "designs/", "status": "approved", "require": "changed"},
+        }))
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+        search(&c, "").await;
+        let ((s, b), texts) = count_statements_text(list(&c, &c.writer, &[])).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        seen.push(
+            texts
+                .iter()
+                .filter(|t| t.contains("dbt.") || t.contains("user_groups"))
+                .count(),
+        );
+    }
+    assert_eq!(seen[0], seen[1], "{seen:?}");
+}
+
 /// Five thousand pull requests of two projects, every tenth one reviewed.
 async fn five_thousand(c: &LinkCtx) {
     let dev = c.fx.member("ws_editor").await;

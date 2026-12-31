@@ -5,7 +5,8 @@
 //! not stored: it is decided with the functions of the merge gate, from what is already in the
 //! database. So a `review:` term is applied to every pull request the other terms match.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use axum::extract::{RawQuery, State};
 use axum::Json;
@@ -244,6 +245,22 @@ fn add_state(w: &mut Where, s: &PrSearch) {
     }
 }
 
+/// What a pull request needs to have a review state at all, so that only those are decided.
+/// `open` and `closed` count both states, so the `is:` terms cannot narrow this.
+fn add_review_needs(w: &mut Where, wanted: DbtPullRequestReview) {
+    let has = |verdict: &str| {
+        format!(
+            "EXISTS (SELECT 1 FROM dbt.cr_reviews rv WHERE rv.cr_id = cr.id \
+             AND rv.verdict = '{verdict}')"
+        )
+    };
+    match wanted {
+        DbtPullRequestReview::Required => w.and("cr.status = 'open' AND NOT cr.draft"),
+        DbtPullRequestReview::Approved => w.and(has("approve")),
+        DbtPullRequestReview::ChangesRequested => w.and(has("request_changes")),
+    }
+}
+
 fn in_state(r: &Row, s: &PrSearch) -> bool {
     let is = match s.is {
         Some(Is::Open) => r.status == "open",
@@ -275,6 +292,19 @@ fn db_error(e: sqlx::Error) -> StoreError {
     StoreError::Db(e)
 }
 
+/// Gives the worker back now and then while many pull requests are decided, so that one request
+/// does not hold it and the time limit can end the request.
+struct Turns(Instant);
+
+impl Turns {
+    async fn take(&mut self) {
+        if self.0.elapsed() >= Duration::from_millis(5) {
+            tokio::task::yield_now().await;
+            self.0 = Instant::now();
+        }
+    }
+}
+
 /// The review state of each of `rows`, in a fixed number of statements (the owners of a policy
 /// add one per name it lists).
 async fn verdicts(
@@ -283,6 +313,7 @@ async fn verdicts(
     rows: &[&Row],
 ) -> DbtResult<HashMap<Uuid, DbtPullRequestReview>> {
     let db = &st.changes.db;
+    let mut turns = Turns(Instant::now());
     let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
     let mut reviews: HashMap<Uuid, Vec<crate::review_store::ReviewRow>> = HashMap::new();
     for r in st.changes.list_reviews_many(ws, &ids).await? {
@@ -383,20 +414,18 @@ async fn verdicts(
             crate::policy::apply_floor(&doc, &floor).0
         });
     }
-    let mut specs: BTreeMap<String, Vec<Uuid>> = BTreeMap::new();
-    for p in policies.values() {
-        for spec in p
-            .owners
-            .iter()
-            .flat_map(|r| r.owners.iter())
-            .chain(p.project_owners.iter())
-        {
-            specs.entry(spec.clone()).or_default();
-        }
-    }
-    for (spec, users) in &mut specs {
-        *users = st.changes.resolve_owner(ws, spec).await?;
-    }
+    let names: BTreeSet<String> = policies
+        .values()
+        .flat_map(|p| {
+            p.owners
+                .iter()
+                .flat_map(|r| r.owners.iter())
+                .chain(p.project_owners.iter())
+        })
+        .cloned()
+        .collect();
+    let names: Vec<String> = names.into_iter().collect();
+    let specs = st.changes.resolve_owners(ws, &names).await?;
     let resolve = |names: &[String]| -> Vec<Uuid> {
         names
             .iter()
@@ -406,6 +435,7 @@ async fn verdicts(
 
     let mut facts: HashMap<Uuid, Vec<ReviewFact>> = HashMap::new();
     for r in rows {
+        turns.take().await;
         let evals = crate::review_api::judge(
             &r.head_sha,
             &r.author_login,
@@ -421,7 +451,8 @@ async fn verdicts(
         .filter(|(_, f)| f.iter().any(|f| f.counted && f.verdict == "approve"))
         .map(|(id, _)| *id)
         .collect();
-    let files: HashMap<Uuid, Vec<String>> = sqlx::query_as::<_, (Uuid, serde_json::Value)>(
+    let mut files: HashMap<Uuid, Vec<String>> = HashMap::new();
+    for (id, snapshot) in sqlx::query_as::<_, (Uuid, serde_json::Value)>(
         "SELECT s.cr_id, s.files FROM dbt.cr_snapshots s \
            JOIN dbt.change_requests c ON c.id = s.cr_id AND c.head_sha = s.head_sha \
           WHERE s.cr_id = ANY($1)",
@@ -430,17 +461,17 @@ async fn verdicts(
     .fetch_all(&db.pool)
     .await
     .map_err(db_error)?
-    .into_iter()
-    .map(|(id, files)| {
-        let files: Vec<crate::gate_ops::SnapFile> =
-            serde_json::from_value(files).unwrap_or_default();
-        (id, files.into_iter().map(|f| f.path).collect())
-    })
-    .collect();
+    {
+        turns.take().await;
+        let snapshot: Vec<crate::gate_ops::SnapFile> =
+            serde_json::from_value(snapshot).unwrap_or_default();
+        files.insert(id, snapshot.into_iter().map(|f| f.path).collect());
+    }
 
     let no_labels = BTreeMap::new();
     let mut out = HashMap::new();
     for r in rows {
+        turns.take().await;
         let Some(policy) = policies.get(&r.project_id) else {
             continue;
         };
@@ -497,7 +528,8 @@ async fn page(
     let mut tx = begin_search(db).await?;
     let (mut rows, open, closed, mut review) = if let Some(wanted) = search.review {
         // The verdict is not a column: read every match of the other terms, then decide.
-        let w = base_where(ws, me, search);
+        let mut w = base_where(ws, me, search);
+        add_review_needs(&mut w, wanted);
         let all: Vec<Row> = fetch(
             &mut tx,
             format!(
@@ -674,5 +706,10 @@ pub(crate) async fn list_pull_requests(
     let cursor = value(&query, "cursor")
         .map(|c| decode_cursor(ws, &search, &c))
         .transpose()?;
-    Ok(Json(page(&st, &ctx, &search, cursor, limit).await?))
+    // One limit for the whole request: the queries and the deciding of the review states.
+    let limit_of_all = Duration::from_millis(search::SEARCH_TIMEOUT_MS);
+    let page = tokio::time::timeout(limit_of_all, page(&st, &ctx, &search, cursor, limit))
+        .await
+        .map_err(|_| PlanError::SearchTimeout)??;
+    Ok(Json(page))
 }
