@@ -667,7 +667,7 @@ fn reachable_defs(root: &Value, defs: &Map<String, Value>) -> BTreeSet<String> {
 }
 
 /// A deployment that lets every gated type through: a Docker runner whose
-/// `allowed-images` is `*`, and no `kestra` entry (every catalog class).
+/// `allowed-images` is `*`.
 pub fn permissive_deployment() -> crate::scripts::ScriptSettings {
     use egret_config::{PluginConfiguration, PluginConfigurationValues, PluginConfigurations};
     crate::scripts::ScriptSettings {
@@ -675,7 +675,6 @@ pub fn permissive_deployment() -> crate::scripts::ScriptSettings {
             r#type: crate::scripts::DOCKER_RUNNER.to_string(),
             values: PluginConfigurationValues {
                 allowed_images: Some(vec!["*".to_string()]),
-                ..Default::default()
             },
         }]),
         default_runner: Some(crate::scripts::RunnerKind::Docker),
