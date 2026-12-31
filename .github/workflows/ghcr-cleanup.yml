@@ -58,7 +58,6 @@ jobs:
           - egret-frontend
           - egret-renderer
           - egret-apps
-          - egret-plugin-host
           - egret-task-helper
     steps:
       - name: Keep the newest three main images

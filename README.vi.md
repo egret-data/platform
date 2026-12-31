@@ -130,7 +130,6 @@ migrations/   migration của sqlx
 deploy/       Dockerfile, Docker demo stack, Helm chart, cấu hình Keycloak và engine
 apps-image/   image runtime cho Data Apps (marimo)
 renderer/     bộ render PDF và PNG dùng cho report
-plugin-host/  host JVM chạy các plugin của workflow
 docs/         ghi chú kiến trúc, spec và plan (tiếng Anh là bản gốc, tiếng Việt là bản tham khảo)
 ```
 
