@@ -68,24 +68,6 @@ pub(crate) async fn read(
     .map_err(db_err)
 }
 
-/// The same, `FOR UPDATE` (the routes and `sync`, after the trigger row).
-pub(crate) async fn read_for_update(
-    conn: &mut PgConnection,
-    flow: Uuid,
-    trigger: &str,
-) -> Result<Option<BackfillRow>> {
-    sqlx::query_as(concat!(
-        "SELECT ",
-        backfill_cols!(),
-        " FROM workflow.trigger_backfills WHERE flow_id = $1 AND trigger_id = $2 FOR UPDATE"
-    ))
-    .bind(flow)
-    .bind(trigger)
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(db_err)
-}
-
 /// Every backfill row of `flow`, `FOR UPDATE`, in `trigger_id` order
 /// (`sync`, after the flow's trigger rows: the lock order of §3.11).
 pub(crate) async fn read_flow_for_update(
