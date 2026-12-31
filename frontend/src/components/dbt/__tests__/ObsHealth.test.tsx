@@ -127,6 +127,8 @@ describe("Health", () => {
     open("health", undefined, (s) => s.failAlways.set(`POST /runs/${RUN(1)}/rerun`, { status: 503, body: { error: "x", code: "dbt_not_configured" } }));
     const row = await screen.findByTestId("failure-test.shop.unique_orders_id", undefined, LONG);
     await user.click(within(row).getByRole("button", { name: /Rerun unique_orders_id from failed/ }));
+    // The request first: when the message is missing, this says whether the click or the message was lost.
+    await vi.waitFor(() => expect(sent("POST", `/runs/${RUN(1)}/rerun`)).toHaveLength(1), LONG);
     expect(await screen.findByText(DBT_NOT_CONFIGURED_MESSAGE, undefined, LONG)).toBeTruthy();
   });
 

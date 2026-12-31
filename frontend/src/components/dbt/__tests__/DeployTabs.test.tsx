@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { fill } from "@/test/fill";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -469,25 +470,28 @@ describe("Jobs tab", () => {
     expect(sent("POST", "/jobs")[0].body).toMatchObject({ schedule: { cron: "0 6 * * *" } });
   });
 
+  // The 20 s of this file is only a hang guard. This dialog test is about 1.1 s of queries and re-renders when
+  // quiet, spread over a dozen steps, and took 20.8 s on a loaded nightly runner: no single wait to give an event.
   it("blocks a schedule the server refuses and shows its reason", async () => {
+    const user = userEvent.setup();
     open("jobs", ALL, withEnv);
     const btn = await screen.findByRole("button", { name: /Job/ }, LONG);
     await vi.waitFor(() => expect((btn as HTMLButtonElement).disabled).toBe(false), LONG);
-    await userEvent.click(btn);
-    await userEvent.type(screen.getByLabelText("Name"), "fast");
-    await userEvent.click(screen.getByRole("combobox", { name: "Environment" }));
-    await userEvent.click(screen.getByRole("option", { name: /prod/ }));
-    await userEvent.click(screen.getByRole("switch", { name: "Run on a schedule" }));
+    await user.click(btn);
+    await fill(user, screen.getByLabelText("Name"), "fast");
+    await user.click(screen.getByRole("combobox", { name: "Environment" }));
+    await user.click(screen.getByRole("option", { name: /prod/ }));
+    await user.click(screen.getByRole("switch", { name: "Run on a schedule" }));
     await screen.findByText("Next runs:", undefined, LONG);
-    await userEvent.click(screen.getByRole("button", { name: "Write the cron expression instead" }));
+    await user.click(screen.getByRole("button", { name: "Write the cron expression instead" }));
     const cron = screen.getByLabelText("Cron expression");
-    await userEvent.clear(cron);
-    await userEvent.type(cron, "* * * * *");
+    await user.clear(cron);
+    await fill(user, cron, "* * * * *");
     expect(await screen.findByText(/more often than every 5 minutes/, undefined, LONG)).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Create" }));
     expect(await screen.findByText("Fix the schedule first, or turn it off.")).toBeTruthy();
     expect(sent("POST", "/jobs")).toHaveLength(0);
-  });
+  }, 60_000);
 
   it("turning the schedule off on an edit sends clear_schedule", async () => {
     open("jobs", ALL, () => {

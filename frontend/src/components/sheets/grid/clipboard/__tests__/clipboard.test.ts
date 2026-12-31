@@ -19,6 +19,30 @@ import {
 } from "../excelHtml.js";
 import { FIXTURES, FIXTURE_DIR, blank, boolean, date, error, grid, num, text } from "./clipboardFixtures.js";
 
+/**
+ * A span bomb must be refused before its spans are expanded, so it may not cost much more than the same
+ * number of 1x1 cells. A limit in milliseconds measured the machine (3863 ms against 2000 on a loaded
+ * runner, 70 ms when quiet). Both sides are timed here, under the same load, and the fastest run of each counts.
+ */
+function expectNoCostlierThanPlain(bomb: () => void, plain: () => void, times = 5): void {
+  const timed = (fn: () => void): number => {
+    const started = performance.now();
+    fn();
+    return performance.now() - started;
+  };
+  let fastestBomb = Infinity;
+  let fastestPlain = Infinity;
+  let round = 0;
+  do {
+    fastestPlain = Math.min(fastestPlain, timed(plain));
+    fastestBomb = Math.min(fastestBomb, timed(bomb));
+  } while (++round < 5 && fastestBomb > times * fastestPlain);
+  expect(fastestBomb).toBeLessThanOrEqual(times * fastestPlain);
+}
+
+/** Only stops a hung parse: the two tests that time both sides parse two big documents, up to five times. */
+const HANG_GUARD_MS = 60_000;
+
 const fixtureText = (file: string): string => fs.readFileSync(path.join(FIXTURE_DIR, file), "utf8");
 
 function clipboardErrorCode(fn: () => unknown): string {
@@ -320,21 +344,25 @@ describe("clipboard rework regressions (Excel realism, serial dates, wrappers, l
     });
   }
 
-  it("rejects a 100k colspan=1000 bomb with ClipboardError(too_large) in under two seconds", () => {
+  it("rejects a 100k colspan=1000 bomb with ClipboardError(too_large) without expanding it", () => {
     const colspanBomb = `<table><tr>${"<td colspan=1000></td>".repeat(100_000)}</tr></table>`;
+    const plain = `<table><tr>${"<td colspan=1></td>".repeat(100_000)}</tr></table>`;
     expect(colspanBomb.length).toBeLessThan(MAX_CLIPBOARD_BYTES);
-    const started = performance.now();
-    expect(clipboardErrorCode(() => parseExcelHtml(colspanBomb))).toBe("too_large");
-    expect(performance.now() - started).toBeLessThan(2000);
-  });
+    expectNoCostlierThanPlain(
+      () => expect(clipboardErrorCode(() => parseExcelHtml(colspanBomb))).toBe("too_large"),
+      () => parseExcelHtml(plain),
+    );
+  }, HANG_GUARD_MS);
 
-  it("rejects a 20k colspan=1000 rowspan=1000 bomb with ClipboardError(too_large) in under two seconds", () => {
+  it("rejects a 20k colspan=1000 rowspan=1000 bomb with ClipboardError(too_large) without expanding it", () => {
     const spanAreaBomb = `<table><tr>${"<td colspan=1000 rowspan=1000></td>".repeat(20_000)}</tr></table>`;
+    const plain = `<table><tr>${"<td colspan=1 rowspan=1></td>".repeat(20_000)}</tr></table>`;
     expect(spanAreaBomb.length).toBeLessThan(MAX_CLIPBOARD_BYTES);
-    const started = performance.now();
-    expect(clipboardErrorCode(() => parseExcelHtml(spanAreaBomb))).toBe("too_large");
-    expect(performance.now() - started).toBeLessThan(2000);
-  });
+    expectNoCostlierThanPlain(
+      () => expect(clipboardErrorCode(() => parseExcelHtml(spanAreaBomb))).toBe("too_large"),
+      () => parseExcelHtml(plain),
+    );
+  }, HANG_GUARD_MS);
 
   it("parseClipboard falls back to TSV or throws ClipboardError on span bombs, never RangeError", () => {
     const colspanBomb = `<table><tr>${"<td colspan=1000></td>".repeat(100_000)}</tr></table>`;
