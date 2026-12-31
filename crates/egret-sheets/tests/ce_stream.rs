@@ -684,3 +684,33 @@ async fn the_nil_client_opens_no_stream_and_says_no_presence() {
     let (s, v) = say(&f, wb, &f.owner_tok, at(Uuid::nil(), "s1", Value::Null)).await;
     assert_eq!(s, 400, "{v}");
 }
+
+/// C6, on a write heard live: its `edits` carry the wait of the calculation this replica last ran.
+/// The write goes through another replica, so its own calculation is not the one recorded here.
+#[tokio::test]
+async fn a_live_edit_carries_the_wait_of_a_slow_calculation() {
+    let (f, wb) = bench().await;
+    let mut other = f.state.clone();
+    other.sheets = Default::default();
+    other.sheets.coedit_ready = true;
+    other.sheets.doc_schema = 2;
+    let gate = other.sheets.gate.clone();
+    other.hub =
+        LiveHub::new(other.db.clone(), 1000, CancellationToken::new()).with_gate(gate.clone());
+    let app = egret_sheets::sheets_app(other.clone());
+    let tok = &f.viewer_tok;
+    let (mut sse, _) = open_on(&f, &app, &other.hub, wb, tok, Uuid::new_v4(), "").await;
+    gate.record_calc(wb, Duration::from_millis(1500));
+    write(
+        &f,
+        wb,
+        &f.owner_tok,
+        Uuid::new_v4(),
+        "s1",
+        json!([put(0, 0, "x")]),
+    )
+    .await;
+    let edits = sse.until("edits").await.0;
+    // Twice 1.5 s for the one open stream.
+    assert_eq!(edits.data["refresh_min_ms"], json!(3000), "{edits:?}");
+}
