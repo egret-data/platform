@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use common::planning_links::{ctx, ctx_in, sign, LinkCtx, DEFAULT_BRANCH};
 use common::User;
 use egret_dbt::planning::errors::{PlanError, StoreError};
+use egret_dbt::planning::links::Heard;
 use egret_dbt::planning::read::{self, Reader};
 use serde_json::json;
 use uuid::Uuid;
@@ -920,103 +921,172 @@ async fn deleting_the_issue_during_the_first_sight_of_its_branch_never_deadlocks
     assert_eq!(left, 0, "the branch row is gone");
 }
 
-#[tokio::test]
-async fn changing_repo_url_to_another_repository_removes_old_links_and_branches() {
-    let c = ctx().await;
-    let i_open_desc = c.issue(&c.writer, "by description").await;
-    let i_open_person = c.issue(&c.writer, "by person").await;
-    let i_branch = c.issue(&c.writer, "by branch").await;
-    let i_merged = c.issue(&c.writer, "merged one").await;
-    let i_closed = c.issue(&c.writer, "closed one").await;
+async fn patch_project(c: &LinkCtx, body: serde_json::Value) -> (StatusCode, serde_json::Value) {
+    c.fx.send_json(
+        "PATCH",
+        &format!("/projects/{}", c.pid),
+        Some(&c.admin),
+        true,
+        &body.to_string(),
+    )
+    .await
+}
 
-    // Not merged: description and person links stay until the repository changes.
-    let n_open = c.open_pr("open-branch", Some("Closes EG-1"), DEFAULT_BRANCH, false);
-    assert_eq!(c.opened("d1", n_open).await.0, StatusCode::OK);
-    c.link(n_open, i_open_person, c.writer.id).await.unwrap();
-    // A branch waiting for its first pull request.
-    c.add_branch("feat-old", i_branch).await;
-    // Closed without merging is also not merged.
-    let n_closed = c.open_pr("closed-branch", Some("Closes EG-5"), DEFAULT_BRANCH, false);
-    assert_eq!(c.opened("d2", n_closed).await.0, StatusCode::OK);
-    c.pr_edit(n_closed, |pr| {
-        pr.state = egret_dbt::githost::PrState::Closed
-    });
+async fn project_row(c: &LinkCtx) -> (String, String) {
+    sqlx::query_as("SELECT name, repo_url FROM dbt.projects WHERE id = $1")
+        .bind(c.pid)
+        .fetch_one(&c.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+fn another_repository() -> String {
+    format!(
+        "https://git.example.test/acme/other-{}.git",
+        Uuid::new_v4().simple()
+    )
+}
+
+fn assert_in_use(s: StatusCode, b: &serde_json::Value) {
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "project_repository_in_use", "{b}");
     assert_eq!(
-        c.hook("pull_request", "d3", "closed", n_closed, false)
-            .await
-            .0,
-        StatusCode::OK
+        b["error"],
+        "This project already has pull requests. Create a new dbt project for another repository.",
+        "{b}"
     );
-    // A merged pull request keeps its links.
-    let n_merged = c.open_pr("merged-branch", Some("Closes EG-4"), DEFAULT_BRANCH, false);
-    assert_eq!(c.opened("d4", n_merged).await.0, StatusCode::OK);
-    c.merge_on_host(n_merged);
-    assert_eq!(c.merged_delivery("d5", n_merged).await.0, StatusCode::OK);
-    assert_eq!(c.links().await.len(), 4);
+}
 
-    // Another spelling of the same repository keeps them.
+#[tokio::test]
+async fn a_project_with_pull_requests_cannot_move_to_another_repository() {
+    let c = ctx().await;
+    let i_open = c.issue(&c.writer, "open").await;
+    let i_branch = c.issue(&c.writer, "by branch").await;
+    let n = c.open_pr("open-branch", Some("Closes EG-1"), DEFAULT_BRANCH, false);
+    assert_eq!(c.opened("d1", n).await.0, StatusCode::OK);
+    c.add_branch("feat-old", i_branch).await;
+    let links = c.links().await;
+    let history = c.cr_events(n).await;
+    let before = project_row(&c).await;
+
+    // Nothing of the same PATCH is written.
+    let (s, b) = patch_project(
+        &c,
+        json!({"repo_url": another_repository(), "name": "renamed"}),
+    )
+    .await;
+    assert_in_use(s, &b);
+    assert_eq!(project_row(&c).await, before);
+    assert_eq!(c.links().await, links);
+    assert_eq!(c.cr_events(n).await, history);
+    assert_eq!(c.branch_row("feat-old").await, Some(i_branch));
+
+    // Another spelling of the same repository is no move.
     for variant in [
         format!("https://git.example.test/{}/", c.repo),
         format!("https://GIT.EXAMPLE.TEST/{}.git/", c.repo),
+        format!("ssh://git@git.example.test/{}.git", c.repo),
     ] {
-        let (s, b) =
-            c.fx.send_json(
-                "PATCH",
-                &format!("/projects/{}", c.pid),
-                Some(&c.admin),
-                true,
-                &json!({"repo_url": variant}).to_string(),
-            )
-            .await;
+        let (s, b) = patch_project(&c, json!({"repo_url": variant})).await;
         assert_eq!(s, StatusCode::OK, "{variant}: {b}");
-        assert_eq!(b["repo_url"], variant, "{b}");
-        assert_eq!(c.links().await.len(), 4, "{variant} keeps links");
+        assert_eq!(c.links().await, links, "{variant} keeps links");
         assert_eq!(c.branch_row("feat-old").await, Some(i_branch));
     }
 
-    // Another repository removes the links of not-merged pull requests and all branches, with
-    // unlink events on both sides.
-    let other = format!(
-        "https://git.example.test/acme/other-{}.git",
-        Uuid::new_v4().simple()
-    );
-    let (s, b) =
-        c.fx.send_json(
-            "PATCH",
-            &format!("/projects/{}", c.pid),
-            Some(&c.admin),
-            true,
-            &json!({"repo_url": other}).to_string(),
-        )
-        .await;
+    // The pull request of the project still closes its issue.
+    c.merge_on_host(n);
+    assert_eq!(c.merged_delivery("d2", n).await.0, StatusCode::OK);
+    assert_eq!(c.issue_row(i_open).await.status, "done");
+
+    // A merged pull request is enough to refuse.
+    let (s, b) = patch_project(&c, json!({"repo_url": another_repository()})).await;
+    assert_in_use(s, &b);
+}
+
+#[tokio::test]
+async fn a_closed_pull_request_is_enough_to_refuse_a_move() {
+    let c = ctx().await;
+    let n = c.open_pr("closed-branch", None, DEFAULT_BRANCH, false);
+    c.pr_edit(n, |pr| pr.state = egret_dbt::githost::PrState::Closed);
+    assert_eq!(c.opened("d1", n).await.0, StatusCode::OK);
+    assert_eq!(c.cr_status(n).await, "closed");
+    let (s, b) = patch_project(&c, json!({"repo_url": another_repository()})).await;
+    assert_in_use(s, &b);
+}
+
+#[tokio::test]
+async fn a_project_without_pull_requests_can_move_and_forgets_its_branches() {
+    let c = ctx().await;
+    let i = c.issue(&c.writer, "by branch").await;
+    c.add_branch("feat-old", i).await;
+    let other = another_repository();
+    let (s, b) = patch_project(&c, json!({"repo_url": other})).await;
     assert_eq!(s, StatusCode::OK, "{b}");
-    assert_eq!(
-        c.links().await,
-        vec![(i_merged, n_merged, "description".into())],
-        "only the merged pull request keeps its link"
-    );
+    assert_eq!(b["repo_url"], other, "{b}");
     assert_eq!(c.branch_row("feat-old").await, None);
-    for issue in [i_open_desc, i_open_person, i_closed] {
-        let events = c.issue_events(issue).await;
-        assert!(
-            events
-                .iter()
-                .any(|(kind, _, _)| kind == "pull_request_unlinked"),
-            "issue {issue} has an unlink event: {events:?}"
-        );
-    }
-    for n in [n_open, n_closed] {
-        let events = c.cr_events(n).await;
-        assert!(
-            events.iter().any(|(kind, _, _)| kind == "issue_unlinked"),
-            "pull request {n} has an unlink event: {events:?}"
-        );
-    }
-    assert!(!c
-        .issue_events(i_merged)
+}
+
+#[tokio::test]
+async fn a_move_waits_for_a_pull_request_being_written() {
+    let c = std::sync::Arc::new(ctx().await);
+    // What `apply_pr` holds while it writes the first pull request.
+    let mut writing = c.fx.db.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM dbt.projects WHERE id = $1 FOR SHARE")
+        .bind(c.pid)
+        .execute(&mut *writing)
         .await
-        .iter()
-        .any(|(kind, _, _)| kind == "pull_request_unlinked"));
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO dbt.change_requests (project_id, number, title, head_branch, base_branch, \
+           head_sha, host_url, author_login) VALUES ($1, 1, 't', 'f', 'main', $2, 'u', 'a')",
+    )
+    .bind(c.pid)
+    .bind("a".repeat(40))
+    .execute(&mut *writing)
+    .await
+    .unwrap();
+    let before = project_row(&c).await;
+    let other = c.clone();
+    let patch = tokio::spawn(async move {
+        patch_project(&other, json!({"repo_url": another_repository()})).await
+    });
+    c.wait_blocked(1).await;
+    writing.commit().await.unwrap();
+    let (s, b) = patch.await.unwrap();
+    assert_in_use(s, &b);
+    assert_eq!(project_row(&c).await, before);
+}
+
+#[tokio::test]
+async fn a_pull_request_read_before_a_move_is_not_written_after_it() {
+    let c = ctx().await;
+    let n = c.open_pr("f", None, DEFAULT_BRANCH, false);
+    // Read from the host while the project still pointed at the old repository.
+    let mut read = None;
+    c.pr_edit(n, |pr| read = Some(pr.clone()));
+    let pr = read.unwrap();
+    let (s, b) = patch_project(&c, json!({"repo_url": another_repository()})).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let written =
+        c.fx.state
+            .changes
+            .apply_pr(
+                c.fx.ws.0,
+                c.pid,
+                &c.repo,
+                &pr,
+                None,
+                None,
+                Heard::Other,
+                None,
+            )
+            .await;
+    assert!(
+        matches!(written, Err(egret_core::Error::Conflict(_))),
+        "{:?}",
+        written.err()
+    );
+    assert_eq!(c.cr_count(n).await, 0);
 }
 
 #[tokio::test]

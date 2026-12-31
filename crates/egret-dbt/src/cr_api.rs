@@ -563,10 +563,21 @@ pub async fn create(
         })?;
     let user = ctx.principal.user_id.0;
     let applied = st
-        .apply_pr_settled(ws, project, &pr, Some(user), Some(user), Heard::Other, None)
+        .apply_pr_settled(
+            ws,
+            project,
+            &repo,
+            &pr,
+            Some(user),
+            Some(user),
+            Heard::Other,
+            None,
+        )
         .await
         .map_err(|e| match e {
-            Error::Conflict(_) => ApiError::Domain(DbtHttpError::ChangeRequestExists),
+            Error::Conflict(m) if m == crate::change_store::BRANCH_TAKEN => {
+                ApiError::Domain(DbtHttpError::ChangeRequestExists)
+            }
             e => e.into(),
         })?;
     audit(
@@ -642,7 +653,7 @@ pub async fn update(
                     .as_ref()
                     .is_some_and(|d| lines(d) != description)
             {
-                st.apply_pr_settled(ws, project, &now, None, None, Heard::Other, None)
+                st.apply_pr_settled(ws, project, &repo, &now, None, None, Heard::Other, None)
                     .await?;
                 return Err(ApiError::Domain(DbtHttpError::ChangeRequestTextStale {
                     title: now.title,
@@ -673,8 +684,17 @@ pub async fn update(
             host.set_draft(&node, d).await.map_err(host_error)?;
             pr = host.get_pr(&repo, n).await.map_err(host_error)?;
         }
-        st.apply_pr_settled(ws, project, &pr, None, Some(v.user), Heard::Other, None)
-            .await?;
+        st.apply_pr_settled(
+            ws,
+            project,
+            &repo,
+            &pr,
+            None,
+            Some(v.user),
+            Heard::Other,
+            None,
+        )
+        .await?;
     }
     if let Some(target) = link {
         let new_id = target.as_ref().map(|d| d.id);
@@ -761,8 +781,17 @@ pub async fn set_open(
             )
             .await
             .map_err(host_error)?;
-        st.apply_pr_settled(ws, project, &pr, None, Some(v.user), Heard::Other, None)
-            .await?;
+        st.apply_pr_settled(
+            ws,
+            project,
+            &repo,
+            &pr,
+            None,
+            Some(v.user),
+            Heard::Other,
+            None,
+        )
+        .await?;
         if !open {
             st.changes.set_closed_by(cur.id, v.user).await?;
         }
@@ -793,7 +822,7 @@ pub async fn sync(
     let (host, repo, _) = open_host(st, ws, project).await?;
     match host.get_pr(&repo, n).await {
         Ok(pr) => {
-            st.apply_pr_settled(ws, project, &pr, None, None, Heard::Other, None)
+            st.apply_pr_settled(ws, project, &repo, &pr, None, None, Heard::Other, None)
                 .await?;
         }
         Err(e) => {
@@ -828,7 +857,7 @@ pub async fn reconcile_project(st: &DbtState, ws: Uuid, project: Uuid) -> Result
         let mut first_error: Option<String> = None;
         for pr in open.iter().filter(|p| !p.from_fork()) {
             match st
-                .apply_pr_settled(ws, project, pr, None, None, Heard::Other, None)
+                .apply_pr_settled(ws, project, &repo, pr, None, None, Heard::Other, None)
                 .await
             {
                 Ok(a) => {
@@ -880,7 +909,7 @@ pub async fn reconcile_project(st: &DbtState, ws: Uuid, project: Uuid) -> Result
                 }
             };
             if let Err(e) = st
-                .apply_pr_settled(ws, project, &pr, None, None, Heard::Other, None)
+                .apply_pr_settled(ws, project, &repo, &pr, None, None, Heard::Other, None)
                 .await
             {
                 tracing::warn!(

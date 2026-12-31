@@ -27,6 +27,7 @@ export type DbtErrorKind =
   | "secret_not_found"
   | "git_secret_bind_forbidden"
   | "git_host_change_requires_bind"
+  | "project_repository_in_use"
   | "environment_has_jobs"
   | "production_environment_exists"
   | "job_is_deferred_to"
@@ -134,6 +135,7 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "secret_not_found":
     case "git_secret_bind_forbidden":
     case "git_host_change_requires_bind":
+    case "project_repository_in_use":
     case "environment_has_jobs":
     case "production_environment_exists":
     case "job_is_deferred_to":
@@ -304,6 +306,8 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
       return "A secret with this name already exists in this workspace. Choose another name.";
     case "secret_in_use":
       return "A project still uses this git secret. Detach it from the project, or choose another secret there, then delete it.";
+    case "project_repository_in_use":
+      return "This project already has pull requests. Create a new dbt project for another repository.";
     case "git_secret_bind_forbidden":
       return "You can manage dbt projects, but not use workspace secrets (secret:use), so a git secret cannot be created or deleted. Ask a workspace admin to grant it.";
     case "feature_disabled":

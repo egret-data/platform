@@ -49638,7 +49638,7 @@
             }
           },
           "409": {
-            "description": "A project with this name already exists",
+            "description": "A project with this name already exists, or (`code` `project_repository_in_use`) `repo_url` names another repository and the project already has pull requests",
             "content": {
               "application/json": {
                 "schema": {

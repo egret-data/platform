@@ -411,6 +411,7 @@ impl DbtState {
         &self,
         ws: Uuid,
         project: Uuid,
+        asked: &str,
         pr: &crate::githost::PrInfo,
         author_user: Option<Uuid>,
         actor: Option<Uuid>,
@@ -419,7 +420,7 @@ impl DbtState {
     ) -> egret_core::Result<crate::change_store::Applied> {
         let a = self
             .changes
-            .apply_pr(ws, project, pr, author_user, actor, heard, merged_by)
+            .apply_pr(ws, project, asked, pr, author_user, actor, heard, merged_by)
             .await?;
         if pr.state == crate::githost::PrState::Open
             && a.kinds
@@ -580,12 +581,13 @@ async fn submit_review(
         Ok((host, repo, _p)) => host
             .get_pr(&repo, n)
             .await
+            .map(|pr| (repo, pr))
             .map_err(crate::cr_api::host_error),
         Err(e) => Err(e),
     };
     match on_host {
-        Ok(pr) => {
-            crate::gate_ops::take_in(&st, ws, &cr, &pr).await?;
+        Ok((repo, pr)) => {
+            crate::gate_ops::take_in(&st, ws, &cr, &repo, &pr).await?;
             if pr.head_sha != req.head_sha.trim() {
                 return Err(ApiError::Domain(DbtHttpError::ReviewHeadChanged));
             }
@@ -901,6 +903,7 @@ async fn merge_attempt(
                     .apply_pr_settled(
                         ws,
                         project,
+                        &repo,
                         &pr,
                         None,
                         None,
@@ -919,6 +922,7 @@ async fn merge_attempt(
                     .apply_pr_settled(
                         ws,
                         project,
+                        &repo,
                         &pr,
                         None,
                         None,
@@ -947,6 +951,7 @@ async fn merge_attempt(
                     .apply_pr_settled(
                         ws,
                         project,
+                        &repo,
                         &pr,
                         None,
                         None,
@@ -990,6 +995,7 @@ async fn merge_attempt(
             .apply_pr_settled(
                 ws,
                 project,
+                &repo,
                 &pr,
                 None,
                 Some(me),

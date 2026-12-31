@@ -229,10 +229,16 @@ pub(crate) fn design_status(text: &str) -> Option<String> {
 }
 
 /// Takes a head Egret does not have yet in, as a webhook would.
-pub(crate) async fn take_in(st: &DbtState, ws: Uuid, cr: &CrRow, pr: &PrInfo) -> DbtResult<()> {
+pub(crate) async fn take_in(
+    st: &DbtState,
+    ws: Uuid,
+    cr: &CrRow,
+    repo: &str,
+    pr: &PrInfo,
+) -> DbtResult<()> {
     if pr.head_sha != cr.head_sha {
         let heard = crate::planning::links::Heard::Other;
-        st.apply_pr_settled(ws, cr.project_id, pr, None, None, heard, None)
+        st.apply_pr_settled(ws, cr.project_id, repo, pr, None, None, heard, None)
             .await?;
     }
     Ok(())
@@ -255,7 +261,7 @@ async fn confirm_head(
     if pr.head_sha == cr.head_sha {
         return Ok(pr);
     }
-    take_in(st, ws, cr, &pr).await?;
+    take_in(st, ws, cr, repo, &pr).await?;
     Err(ApiError::Domain(DbtHttpError::ReviewHeadChanged))
 }
 

@@ -38,6 +38,9 @@ const COLS: &str = "h.project_id, h.kind, h.api_base_url, h.token_secret_id, h.w
     h.webhook_secret_prev_id, h.prev_expires_at, h.last_delivery_at, h.last_delivery_status, \
     h.status_publish, h.token_ok, h.token_scopes, h.token_checked_at";
 
+/// The conflict of a second open change request for one branch.
+pub(crate) const BRANCH_TAKEN: &str = "an open pull request exists for this branch";
+
 impl ChangeRepo {
     pub fn new(db: Db) -> Self {
         Self { db }
@@ -374,12 +377,14 @@ impl ChangeRepo {
     /// who caused it (`None` for the host, the webhook or the reconcile pass). `heard` says how
     /// the merge was heard, and `merged_by` names the person who merged it in Egret, if any.
     /// The planning hook runs in this transaction, right before the commit; an error of the hook
-    /// fails the whole write.
+    /// fails the whole write. `asked` is the `owner/name` the pull request was read from: a
+    /// change request is not created once the project points at another repository.
     #[allow(clippy::too_many_arguments)]
     pub async fn apply_pr(
         &self,
         ws: Uuid,
         project: Uuid,
+        asked: &str,
         pr: &PrInfo,
         author_user: Option<Uuid>,
         actor: Option<Uuid>,
@@ -387,13 +392,13 @@ impl ChangeRepo {
         merged_by: Option<Uuid>,
     ) -> Result<Applied> {
         match self
-            .apply_pr_once(ws, project, pr, author_user, actor, heard, merged_by)
+            .apply_pr_once(ws, project, asked, pr, author_user, actor, heard, merged_by)
             .await
         {
-            Err(Error::Conflict(msg)) if msg == "an open pull request exists for this branch" => {
+            Err(Error::Conflict(msg)) if msg == BRANCH_TAKEN => {
                 // Two first sights at once: the other transaction inserted the row. Run once
                 // more against it so a merge delivery still closes the linked issues.
-                self.apply_pr_once(ws, project, pr, author_user, actor, heard, merged_by)
+                self.apply_pr_once(ws, project, asked, pr, author_user, actor, heard, merged_by)
                     .await
             }
             other => other,
@@ -405,6 +410,7 @@ impl ChangeRepo {
         &self,
         ws: Uuid,
         project: Uuid,
+        asked: &str,
         pr: &PrInfo,
         author_user: Option<Uuid>,
         actor: Option<Uuid>,
@@ -416,15 +422,16 @@ impl ChangeRepo {
             ..pr.clone()
         };
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
-        let default_branch: Option<String> = sqlx::query_scalar(
-            "SELECT default_branch FROM dbt.projects WHERE id = $1 AND workspace_id = $2 FOR SHARE",
+        let held: Option<(String, String)> = sqlx::query_as(
+            "SELECT default_branch, repo_url FROM dbt.projects \
+             WHERE id = $1 AND workspace_id = $2 FOR SHARE",
         )
         .bind(project)
         .bind(ws)
         .fetch_optional(&mut *tx)
         .await
         .map_err(internal)?;
-        let Some(default_branch) = default_branch else {
+        let Some((default_branch, repo_url)) = held else {
             return Err(Error::NotFound("dbt project".into()));
         };
         let status = status_of(pr);
@@ -448,6 +455,13 @@ impl ChangeRepo {
         let mut events: Vec<(&'static str, serde_json::Value)> = Vec::new();
         let (id, created) = match cur {
             None => {
+                if !crate::githost::repo_slug(&repo_url)
+                    .is_some_and(|now| now.eq_ignore_ascii_case(asked))
+                {
+                    return Err(Error::Conflict(
+                        "the project moved to another repository".into(),
+                    ));
+                }
                 let id: Uuid = sqlx::query_scalar(
                     "INSERT INTO dbt.change_requests (project_id, number, title, description, \
                        status, draft, head_branch, base_branch, head_sha, base_sha, host_url, \
@@ -476,7 +490,7 @@ impl ChangeRepo {
                 .await
                 .map_err(|e| match e {
                     sqlx::Error::Database(d) if d.is_unique_violation() => {
-                        Error::Conflict("an open pull request exists for this branch".into())
+                        Error::Conflict(BRANCH_TAKEN.into())
                     }
                     e => internal(e),
                 })?;

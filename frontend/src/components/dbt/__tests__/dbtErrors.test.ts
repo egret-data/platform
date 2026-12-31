@@ -35,6 +35,11 @@ describe("dbtErrorKind", () => {
 });
 
 describe("dbtErrorMessage", () => {
+  it("says to create a new project when the repository cannot change", () => {
+    expect(dbtErrorMessage(new ApiError(409, "refused", "project_repository_in_use"), "fallback")).toBe(
+      "This project already has pull requests. Create a new dbt project for another repository.",
+    );
+  });
   it("says what to do for a protected branch", () => {
     expect(dbtErrorMessage(new ApiError(422, "refused", "protected_branch"), "fallback")).toMatch(/Create a new branch/);
   });

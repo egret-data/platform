@@ -248,7 +248,7 @@ async fn process(
         crate::planning::links::Heard::Other
     };
     let applied = st
-        .apply_pr_settled(ws, project, &pr, None, None, heard, None)
+        .apply_pr_settled(ws, project, &repo, &pr, None, None, heard, None)
         .await?;
     if review_event {
         // The payload only says that a review moved; what is stored is read back from the host.
