@@ -159,7 +159,7 @@ describe("reviews", () => {
     setup(crPath(13, "reviews"), REVIEWER);
     expect(await screen.findByTestId("reviews-empty", undefined, LONG)).toBeTruthy();
     expect(screen.getByTestId("reviewer-list").textContent).toContain("finance-data (group)");
-    await userEvent.click(within(screen.getByTestId("reviews-panel")).getByRole("button", { name: "Approve" }));
+    await userEvent.click(within(screen.getByTestId("review-form")).getByRole("button", { name: "Approve" }));
     const row = await screen.findByTestId("review-rv1", undefined, LONG);
     expect(row.textContent).toContain("Linh Tran");
     expect(row.textContent).toContain("Approved");
@@ -193,7 +193,7 @@ describe("reviews", () => {
   it("tells a reviewer without the permission, and the author, that they cannot review", async () => {
     setup(crPath(13, "reviews"), READ);
     expect(await screen.findByTestId("review-no-permission", undefined, LONG)).toBeTruthy();
-    expect(within(screen.getByTestId("reviews-panel")).queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(within(screen.getByTestId("review-form")).queryByRole("button", { name: "Approve" })).toBeNull();
   });
 });
 
@@ -218,7 +218,7 @@ describe("merge", () => {
       </QueryClientProvider>,
     );
     await screen.findByTestId("reviews-empty", undefined, LONG);
-    await userEvent.click(within(screen.getByTestId("reviews-panel")).getByRole("button", { name: "Approve" }));
+    await userEvent.click(within(screen.getByTestId("review-form")).getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(screen.getByTestId("gate-headline").textContent).toBe("Ready to merge"));
     await userEvent.click(screen.getByTestId("merge-open"));
     await userEvent.click(screen.getByTestId("merge-confirm"));
@@ -231,7 +231,7 @@ describe("merge", () => {
   it("merges when the rules are met", async () => {
     setup(crPath(13, "reviews"), MERGER, ready);
     await screen.findByTestId("reviews-empty", undefined, LONG);
-    await userEvent.click(within(screen.getByTestId("reviews-panel")).getByRole("button", { name: "Approve" }));
+    await userEvent.click(within(screen.getByTestId("review-form")).getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(screen.getByTestId("gate-headline").textContent).toBe("Ready to merge"));
     await userEvent.click(screen.getByTestId("merge-open"));
     await userEvent.click(screen.getByRole("radio", { name: "Squash and merge" }));
@@ -245,7 +245,7 @@ describe("merge", () => {
   it("on 409 gate_not_satisfied shows what is missing now instead of a generic error", async () => {
     setup(crPath(13, "reviews"), MERGER, ready);
     await screen.findByTestId("reviews-empty", undefined, LONG);
-    await userEvent.click(within(screen.getByTestId("reviews-panel")).getByRole("button", { name: "Approve" }));
+    await userEvent.click(within(screen.getByTestId("review-form")).getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(screen.getByTestId("gate-headline").textContent).toBe("Ready to merge"));
     // A check turns red after the page loaded: the button is still "Merge pull request" for the loaded gate.
     cr13().ci = { ...cr13().ci, state: "failed" };
@@ -296,7 +296,7 @@ describe("merge", () => {
   it("goes from 409 to override: the refusal lists the gaps, then the override is available", async () => {
     setup(crPath(13, "reviews"), MERGER, (s) => { ready(s); s.rg.allowOverride = true; }, { platformPermissions: ["dbt:gate:override"] });
     await screen.findByTestId("reviews-empty", undefined, LONG);
-    await userEvent.click(within(screen.getByTestId("reviews-panel")).getByRole("button", { name: "Approve" }));
+    await userEvent.click(within(screen.getByTestId("review-form")).getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(screen.getByTestId("gate-headline").textContent).toBe("Ready to merge"));
     cr13().ci = { ...cr13().ci, state: "failed" };
     await userEvent.click(screen.getByTestId("merge-open"));

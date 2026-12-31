@@ -247,6 +247,8 @@ export function handleReviewGate(s: FakeDbtServer, method: string, rel: string, 
     }
     const row = { id: `rv${st.nextReview++}`, verdict: b.verdict, state: "active", reviewer: { user: userRef(s), host_login: null }, source: "egret", head_sha: c.head_sha, body: b.body ?? null, submitted_at: "2026-12-09T08:05:00Z", dismissed_by: null, dismiss_reason: null, counts_toward_gate: b.verdict !== "comment", not_counted_reason: null };
     st.reviews.set(n, [row, ...list]);
+    const { id, verdict, state: rowState, reviewer, head_sha, body, dismiss_reason, submitted_at } = row;
+    s.addCrEvent(n, { id: `e-${id}`, kind: "review_submitted", actor: reviewer.user, at: submitted_at, review: { id, verdict, state: rowState, reviewer, head_sha, body, dismiss_reason, submitted_at } });
     return { status: 200, body: row };
   }
   if (what === "merge" && method === "POST") {

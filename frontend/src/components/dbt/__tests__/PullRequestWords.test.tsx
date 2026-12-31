@@ -156,13 +156,13 @@ describe("the word pull request", () => {
     expect(await screen.findByText("#12 Add orders_daily model", undefined, LONG)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Pull requests" }).getAttribute("href")).toBe(`/pipelines/${WS}/changes?project=${PROJECT}`);
     expectNoChangeRequest("the page");
-    for (const tab of ["Files", "Impact", "Reviews", "Checks", "Plan"]) {
+    for (const tab of ["Commits", "Checks", "Files changed", "Impact", "Plan", "Conversation"]) {
       await userEvent.click(screen.getByRole("tab", { name: tab }));
       await waitFor(() => expect(screen.getByRole("tab", { name: tab })).toHaveAttribute("aria-selected", "true"));
       expectNoChangeRequest(`the page, ${tab} tab`);
     }
     // Files tab with no files yet.
-    await userEvent.click(screen.getByRole("tab", { name: "Files" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Files changed" }));
     expect(await screen.findByTestId("files-empty")).toBeInTheDocument();
     expectNoChangeRequest("the page, empty files");
 
@@ -289,12 +289,12 @@ describe("the word pull request", () => {
     expect(await screen.findByText("#12 Add orders_daily model", undefined, LONG)).toBeInTheDocument();
     expect(screen.getByTestId("where").textContent).toBe(`/pipelines/${WS}/changes/${PROJECT}/12`);
 
-    // ?tab=reviews still selects the Reviews tab.
+    // ?tab=reviews, from before the reviews moved, opens the conversation.
     cleanup();
     renderRoutes(`changes/${PROJECT}/12?tab=reviews`);
-    const reviews = await screen.findByTestId("reviews-panel", undefined, LONG);
-    expect(within(reviews).getByRole("heading", { name: "Reviews" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Reviews" })).toHaveAttribute("aria-selected", "true");
+    const form = await screen.findByTestId("review-form", undefined, LONG);
+    expect(within(form).getByRole("heading", { name: "Your review" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Conversation" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("where").textContent).toBe(`/pipelines/${WS}/changes/${PROJECT}/12?tab=reviews`);
     void list;
   });
