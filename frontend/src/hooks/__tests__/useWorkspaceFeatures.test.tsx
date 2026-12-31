@@ -51,7 +51,6 @@ describe("useWorkspaceFeatures", () => {
       "apps",
       "alerts",
       "data_api",
-      "workflows",
       "dbt",
     ]);
   });

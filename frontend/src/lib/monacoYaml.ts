@@ -1,50 +1,18 @@
 /**
- * `monaco-yaml` for the flow editor: schema completion, hover and structural
- * errors as you type (spec §5.2).
+ * `monaco-yaml` for dbt Studio: completion, hover and structural errors in `.yml` files.
  *
- * This module is reached ONLY through the `import()` in `CodeTab.tsx`, after
- * Monaco itself has loaded, so `monaco-yaml` gets its own lazy chunk and no
- * page but the flow editor downloads it. Its worker is wired where Monaco's
+ * This module is reached ONLY through the `import()` in `monacoDbt.ts`, so
+ * `monaco-yaml` gets its own lazy chunk. Its worker is wired where Monaco's
  * own is, in `src/lib/monaco.ts` (`label === "yaml"`).
- * `scripts/assert-monaco-lazy.mjs` fails if either reaches the entry chunk or
- * the Workflows area's own chunk.
+ * `scripts/assert-monaco-lazy.mjs` fails if either reaches the entry chunk.
  *
- * The setup follows Kestra's `yamlLanguageConfigurator.ts`: one
- * `configureMonacoYaml` instance for the app, updated in place (Kestra notes
- * that configuring again stacks a second instance that cannot be turned off).
+ * One `configureMonacoYaml` instance for the app: configuring again stacks a
+ * second instance that cannot be turned off.
  */
 import type { Monaco } from "@monaco-editor/react";
-import { configureMonacoYaml, type JSONSchema, type MonacoYaml } from "monaco-yaml";
-
-/**
- * The models the flow schema attaches to. Same string as `FLOW_MODEL_GLOB` in
- * `components/workflows/editor/flowModel.ts`, repeated here so this module (shared by the flow editor
- * and dbt Studio) does not import the Workflows area; a test pins the two together.
- */
-export const FLOW_MODEL_GLOB = "inmemory://egret/flow/*.yaml";
+import { configureMonacoYaml, type MonacoYaml } from "monaco-yaml";
 
 let instance: MonacoYaml | null = null;
-/** The ETag the instance was last configured with; `undefined` before the first call. */
-let configured: string | null | undefined;
-
-type Input = {
-  schema: unknown;
-  /** The schema response's `ETag`; null when there is no schema (its fetch failed). */
-  etag: string | null;
-  workspace: string;
-};
-
-function schemas({ schema, workspace }: Input) {
-  if (!schema) return [];
-  return [
-    {
-      // Shown as the source in hover cards; never fetched (`enableSchemaRequest: false`).
-      uri: `${window.location.origin}/api/ws/${encodeURIComponent(workspace)}/workflows/schema`,
-      fileMatch: [FLOW_MODEL_GLOB],
-      schema: schema as JSONSchema,
-    },
-  ];
-}
 
 type WorkerRequest = { label: string; moduleId: string; createData: unknown };
 
@@ -80,12 +48,7 @@ function forMonacoYaml(monaco: Monaco): Monaco {
   return { ...monaco, editor: { ...monaco.editor, createWebWorker } };
 }
 
-/**
- * The shared `monaco-yaml` instance with no schemas: structural errors and
- * hover only. Other editors that hold YAML (the dbt Studio's) call this rather
- * than `configureMonacoYaml`, because a second instance cannot be turned off
- * (see the header). A later `configureFlowYaml` updates this same instance.
- */
+/** The shared `monaco-yaml` instance with no schemas: structural errors, hover and completion. */
 export function ensureYaml(monaco: Monaco): void {
   if (instance) return;
   instance = configureMonacoYaml(forMonacoYaml(monaco) as never, {
@@ -95,22 +58,4 @@ export function ensureYaml(monaco: Monaco): void {
     validate: true,
     schemas: [],
   });
-}
-
-/** Configure `monaco-yaml` for the flow models, once per schema ETag. */
-export function configureFlowYaml(monaco: Monaco, input: Input): void {
-  if (!instance) {
-    instance = configureMonacoYaml(forMonacoYaml(monaco) as never, {
-      enableSchemaRequest: false,
-      completion: true,
-      hover: true,
-      validate: true,
-      schemas: schemas(input),
-    });
-    configured = input.etag;
-    return;
-  }
-  if (input.etag === configured) return;
-  instance.update({ schemas: schemas(input) });
-  configured = input.etag;
 }

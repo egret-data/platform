@@ -19,7 +19,7 @@ vi.setConfig({ testTimeout: 20000 });
 
 const READ = ["dbt:read", "dbt:environment:read", "dbt:release:read", "dbt:job:read", "dbt:run:read"];
 const MANAGE = [...READ, "dbt:environment:manage"];
-const LABEL = /Run scheduled pipelines on the Workflows engine in prod/;
+const LABEL = /Run scheduled pipelines step by step in prod/;
 
 let server: FakeDbtServer;
 beforeEach(() => localStorage.clear());
@@ -75,11 +75,11 @@ function open(permissions: string[], seed?: (s: FakeDbtServer) => void) {
 }
 const patches = () => server.calls.filter((c) => c.method === "PATCH" && c.path.endsWith("/environments/env1"));
 
-describe("Workflows engine switch on the Environments tab", () => {
+describe("Step-by-step switch on the Environments tab", () => {
   it("shows the state read-only, with no switch, without dbt:environment:manage", async () => {
     open(READ, (s) => s.environments.push(env({ engine_runtime: true })));
     const row = await screen.findByTestId("engine-runtime-prod", undefined, LONG);
-    expect(row).toHaveTextContent("Scheduled pipelines run on the Workflows engine");
+    expect(row).toHaveTextContent("Scheduled pipelines run on Egret's pipeline engine");
     expect(row).toHaveAttribute("data-state", "on");
     expect(screen.queryByRole("switch", { name: LABEL })).toBeNull();
     expect(screen.getByTestId("engine-runtime-explainer").textContent).toContain("Run now, backfills and asset runs keep running the way they did");
@@ -97,7 +97,7 @@ describe("Workflows engine switch on the Environments tab", () => {
     await userEvent.click(sw);
     await waitFor(() => expect(patches()).toHaveLength(1), LONG);
     expect(patches()[0].body).toEqual({ engine_runtime: true });
-    expect(await screen.findByText(/will run on the Workflows engine within a few minutes/, undefined, LONG)).toBeTruthy();
+    expect(await screen.findByText(/will run on Egret's pipeline engine within a few minutes/, undefined, LONG)).toBeTruthy();
     await waitFor(() => expect(screen.getByRole("switch", { name: LABEL })).toHaveAttribute("aria-checked", "true"), LONG);
   });
 
@@ -108,7 +108,7 @@ describe("Workflows engine switch on the Environments tab", () => {
     await userEvent.click(sw);
     await waitFor(() => expect(patches()).toHaveLength(1), LONG);
     expect(patches()[0].body).toEqual({ engine_runtime: false });
-    expect(await screen.findByText(/will stop running on the Workflows engine within a few minutes/, undefined, LONG)).toBeTruthy();
+    expect(await screen.findByText(/will stop running on Egret's pipeline engine within a few minutes/, undefined, LONG)).toBeTruthy();
   });
 
   it("a failed save toasts the server's reason and leaves the switch where it was", async () => {

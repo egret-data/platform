@@ -722,7 +722,6 @@ jobs:
       - run: npm run test:bundle:sheets
       - run: npm run test:bundle:coedit
       - run: npm run test:bundle:dbt
-      - run: npm run test:bundle:workflows
       - run: npm run test:bundle:governance-overview
       - run: npm run test:bundle:governance-engines
       - run: npm run test:bundle:governance-classification

@@ -11,7 +11,7 @@ describe("LazyRouteArea", () => {
     let resolve!: (m: { default: () => React.JSX.Element }) => void;
     const Area = lazy(() => new Promise<{ default: () => React.JSX.Element }>((r) => (resolve = r)));
     render(
-      <LazyRouteArea area="Workflows" fallback={<p>loading area</p>}>
+      <LazyRouteArea area="Lineage" fallback={<p>loading area</p>}>
         <Area />
       </LazyRouteArea>,
     );
@@ -28,14 +28,14 @@ describe("LazyRouteArea", () => {
     render(
       <div data-testid="app-root">
         <nav>sidebar stays</nav>
-        <LazyRouteArea area="Workflows" fallback={<p>loading area</p>}>
+        <LazyRouteArea area="Lineage" fallback={<p>loading area</p>}>
           <Area />
         </LazyRouteArea>
       </div>,
     );
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("The Workflows pages could not be loaded");
+    expect(alert).toHaveTextContent("The Lineage pages could not be loaded");
     expect(alert).toHaveTextContent("Reload the page to try again.");
     // The raw exception is not shown (FE-COPY-2).
     expect(alert).not.toHaveTextContent("dynamically imported module");
@@ -50,7 +50,7 @@ describe("LazyRouteArea", () => {
     vi.spyOn(window, "location", "get").mockReturnValue({ ...window.location, reload });
     const Area = lazy(() => Promise.reject(new Error("chunk gone")));
     render(
-      <LazyRouteArea area="Workflows" fallback={null}>
+      <LazyRouteArea area="Lineage" fallback={null}>
         <Area />
       </LazyRouteArea>,
     );

@@ -1,61 +1,30 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const update = vi.fn();
-const configureMonacoYaml = vi.fn((..._a: unknown[]) => ({ update, dispose: vi.fn(), getOptions: vi.fn() }));
+const configureMonacoYaml = vi.fn((..._a: unknown[]) => ({ update: vi.fn(), dispose: vi.fn(), getOptions: vi.fn() }));
 vi.mock("monaco-yaml", () => ({ configureMonacoYaml: (...a: unknown[]) => configureMonacoYaml(...a) }));
 
 const lowLevelCreateWebWorker = vi.fn((opts: unknown) => ({ opts }));
 const monaco = { tag: "monaco", editor: { createWebWorker: lowLevelCreateWebWorker, other: "kept" } };
-const schemaA = { title: "A" };
-const schemaB = { title: "B" };
 
 beforeEach(() => {
   vi.resetModules();
   lowLevelCreateWebWorker.mockClear();
   configureMonacoYaml.mockClear();
-  update.mockClear();
 });
 
 /** A fresh module per test: the instance is module state, as in the app. */
 const load = () => import("@/lib/monacoYaml");
 
-describe("configureFlowYaml", () => {
-  it("configures monaco-yaml once, for the flow models, with the served schema", async () => {
-    const { configureFlowYaml } = await load();
-    configureFlowYaml(monaco as never, { schema: schemaA, etag: '"a"', workspace: "ws1" });
+describe("ensureYaml", () => {
+  it("studio_yaml_still_completes: configures monaco-yaml once, with completion and no schema", async () => {
+    const { ensureYaml } = await load();
+    ensureYaml(monaco as never);
+    ensureYaml(monaco as never);
     expect(configureMonacoYaml).toHaveBeenCalledTimes(1);
     const [m, opts] = configureMonacoYaml.mock.calls[0] as [typeof monaco, Record<string, unknown>];
     expect(m.tag).toBe("monaco");
     expect(m.editor.other).toBe("kept");
-    expect(opts).toMatchObject({ enableSchemaRequest: false, completion: true, hover: true, validate: true });
-    expect(opts.schemas).toEqual([
-      {
-        uri: `${window.location.origin}/api/ws/ws1/workflows/schema`,
-        fileMatch: ["inmemory://egret/flow/*.yaml"],
-        schema: schemaA,
-      },
-    ]);
-  });
-
-  it("does nothing again for the same ETag, and updates in place for a new one", async () => {
-    const { configureFlowYaml } = await load();
-    configureFlowYaml(monaco as never, { schema: schemaA, etag: '"a"', workspace: "ws1" });
-    configureFlowYaml(monaco as never, { schema: { ...schemaA }, etag: '"a"', workspace: "ws1" });
-    expect(configureMonacoYaml).toHaveBeenCalledTimes(1);
-    expect(update).not.toHaveBeenCalled();
-
-    configureFlowYaml(monaco as never, { schema: schemaB, etag: '"b"', workspace: "ws1" });
-    expect(configureMonacoYaml).toHaveBeenCalledTimes(1);
-    expect(update).toHaveBeenCalledTimes(1);
-    expect((update.mock.calls[0][0] as { schemas: { schema: unknown }[] }).schemas[0].schema).toBe(schemaB);
-  });
-
-  it("without a schema, still gives YAML checks, with no schema attached", async () => {
-    const { configureFlowYaml } = await load();
-    configureFlowYaml(monaco as never, { schema: null, etag: null, workspace: "ws1" });
-    expect((configureMonacoYaml.mock.calls[0][1] as { schemas: unknown[] }).schemas).toEqual([]);
-    configureFlowYaml(monaco as never, { schema: schemaA, etag: '"a"', workspace: "ws1" });
-    expect(update).toHaveBeenCalledTimes(1);
+    expect(opts).toMatchObject({ enableSchemaRequest: false, completion: true, hover: true, validate: true, schemas: [] });
   });
 });
 
@@ -65,8 +34,8 @@ describe("the worker monaco-yaml starts", () => {
     const worker = { postMessage: (m: unknown) => posted.push(m) };
     const getWorker = vi.fn(() => worker);
     (self as unknown as { MonacoEnvironment: unknown }).MonacoEnvironment = { getWorker };
-    const { configureFlowYaml } = await load();
-    configureFlowYaml(monaco as never, { schema: null, etag: null, workspace: "ws1" });
+    const { ensureYaml } = await load();
+    ensureYaml(monaco as never);
     const passed = configureMonacoYaml.mock.calls[0][0] as { editor: { createWebWorker: (o: unknown) => unknown } };
     const createData = { completion: true };
 
@@ -105,18 +74,10 @@ describe("the versions the worker adapter and the Vite alias were written for", 
     const actual = Object.fromEntries(Object.keys(expected).map((p) => [p, installed(p)]));
     expect(
       actual,
-      "A Monaco package changed version. Re-check in a browser that the flow editor's YAML worker starts " +
-        "(completion after `type: `, no \"Missing requestHandler\" in the console): the createWebWorker " +
+      "A Monaco package changed version. Re-check in a browser that the Studio's YAML worker starts " +
+        "(completion in a .yml file in dbt Studio, no \"Missing requestHandler\" in the console): the createWebWorker " +
         "adapter in lib/monacoYaml.ts and the editor.worker alias in vite.config.ts " +
         "were written for these versions. Then update this list.",
     ).toEqual(expected);
-  });
-});
-
-describe("FLOW_MODEL_GLOB", () => {
-  it("is the flow editor's glob", async () => {
-    const { FLOW_MODEL_GLOB } = await load();
-    const flow = await import("@/components/workflows/editor/flowModel");
-    expect(FLOW_MODEL_GLOB).toBe(flow.FLOW_MODEL_GLOB);
   });
 });

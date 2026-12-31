@@ -115,14 +115,14 @@ test.describe("dbt safe publish on the mock API", () => {
     timeline: tl({ error: "audit_failed", phases: [{ kind: "audit_failed", at: "2026-12-06T07:01:00Z", detail: "unique_orders_id: 3 rows failed" }] }),
   };
 
-  test("the Workflows engine switch saves with PATCH and reads back; no permission, no switch", async ({ page }) => {
+  test("the pipeline engine switch saves with PATCH and reads back; no permission, no switch", async ({ page }) => {
     const server = fresh([...PERMS, "dbt:environment:manage"]);
     await mockApi(page, server);
     await go(page, `${PROJECT}?tab=environments`);
-    const sw = page.getByRole("switch", { name: /Run scheduled pipelines on the Workflows engine in prod/ });
+    const sw = page.getByRole("switch", { name: /Run scheduled pipelines step by step in prod/ });
     await expect(sw).toHaveAttribute("aria-checked", "false");
     await sw.click();
-    await expect(page.getByText(/will run on the Workflows engine within a few minutes/)).toBeVisible();
+    await expect(page.getByText(/will run on Egret's pipeline engine within a few minutes/)).toBeVisible();
     await expect(sw).toHaveAttribute("aria-checked", "true");
     const patches = server.calls.filter((c) => c.method === "PATCH" && c.path.endsWith("/environments/env1"));
     expect(patches).toHaveLength(1);
@@ -134,8 +134,8 @@ test.describe("dbt safe publish on the mock API", () => {
     await page.unroute(() => true).catch(() => undefined);
     await mockApi(page, ro);
     await go(page, `${PROJECT}?tab=environments`);
-    await expect(page.getByTestId("engine-runtime-prod")).toContainText("Scheduled pipelines run on the Workflows engine");
-    await expect(page.getByRole("switch", { name: /Workflows engine/ })).toHaveCount(0);
+    await expect(page.getByTestId("engine-runtime-prod")).toContainText("Scheduled pipelines run on Egret's pipeline engine");
+    await expect(page.getByRole("switch", { name: /step by step/ })).toHaveCount(0);
   });
 
   test("a deployment that went through shows all five steps done", async ({ page }) => {

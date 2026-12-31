@@ -61,7 +61,7 @@ test.describe("#1350 dbt Environments and Jobs layout, mock API", () => {
       await page.screenshot({ path: `${SHOTS}/environments-${engine}-${width}-${theme}.png` });
       const note = engine === "starrocks" ? page.getByTestId("wap-unavailable-prod") : page.getByText("The first deployment moves the existing tables.");
       const label = page.getByTestId("engine-runtime-prod").locator("span").last();
-      expect(await lines(label), "lines of the Workflows engine label").toBeLessThanOrEqual(3);
+      expect(await lines(label), "lines of the engine switch label").toBeLessThanOrEqual(3);
       if (width >= 768) {
         const actions = await box(page.getByRole("button", { name: "Who can deploy to prod" }).locator("xpath=ancestor::td"));
         expect((await box(note)).right, "the safe publish note ends before the actions").toBeLessThanOrEqual(actions.x);

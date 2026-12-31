@@ -1081,43 +1081,21 @@ describe("Sidebar – Pipelines Connections follows the databases list permissio
   });
 });
 
-describe("Sidebar – Legacy workflows (R1.5 PR8)", () => {
-  const VIEWER: Me = { user_id: "2", email: "viewer@example.com", platform_roles: [], permissions: [] };
-  const serve = (features: string[], permissions: string[]) => () =>
-    Promise.resolve(
-      new Response(JSON.stringify([{ id: "1", slug: "eng", name: "Engineering", features, permissions }]), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      }),
-    );
-
-  test("Pipelines stays the main entry and Legacy workflows sits in its own last group", async () => {
-    renderSidebar("/pipelines/eng", VIEWER, serve(["dbt", "workflows"], ["dbt:read", "dbt:run:read", "workflow:manage"]));
-    const legacy = await screen.findByRole("link", { name: "Legacy workflows" });
-    expect(legacy).toHaveAttribute("href", "/pipelines/eng/legacy-workflows");
-    expect(screen.getByRole("link", { name: "Pipelines" })).toHaveAttribute("href", "/pipelines/eng");
-    const text = screen.getByTestId("app-sidebar").textContent ?? "";
-    expect(text.indexOf("Legacy")).toBeGreaterThan(text.indexOf("Setup"));
-    expect(text.indexOf("Operate")).toBeLessThan(text.indexOf("Legacy"));
-  });
-
-  test("it needs the workflows entitlement", async () => {
-    renderSidebar("/pipelines/eng", VIEWER, serve(["dbt"], ["dbt:read", "workflow:manage"]));
-    await waitFor(() => expect(screen.queryByRole("link", { name: "Legacy workflows" })).not.toBeInTheDocument());
-    expect(screen.getByRole("link", { name: "Pipelines" })).toBeInTheDocument();
-    expect(screen.queryByText("Legacy")).not.toBeInTheDocument();
-  });
-
-  test("it needs workflow:manage, as the page does", async () => {
-    renderSidebar("/pipelines/eng", VIEWER, serve(["dbt", "workflows"], ["dbt:read", "workflow:read"]));
-    await waitFor(() => expect(screen.queryByRole("link", { name: "Legacy workflows" })).not.toBeInTheDocument());
-    expect(screen.getByRole("link", { name: "Pipelines" })).toBeInTheDocument();
-  });
-
-  test("Explore has no entry for it", async () => {
-    renderSidebar("/explore/eng/sql-lab", VIEWER, serve(["sql_lab", "dbt", "workflows"], ["workflow:manage", "dbt:read"]));
-    await screen.findByRole("link", { name: "Workspace settings" });
-    expect(screen.queryByRole("link", { name: "Legacy workflows" })).not.toBeInTheDocument();
+describe("Sidebar – no legacy workflows", () => {
+  test("no_legacy_entry_for_an_administrator: every permission and switch, no Legacy and no Workflows", async () => {
+    const all = () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify([{ id: "1", slug: "eng", name: "Engineering", features: ["dbt", "workflows"], permissions: ["dbt:read", "dbt:run:read", "workflow:manage", "workflow:read"] }]),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+    for (const path of ["/pipelines/eng", "/explore/eng/sql-lab"]) {
+      const view = renderSidebar(path, ADMIN_ME, all);
+      await screen.findByRole("link", { name: path.startsWith("/pipelines") ? "Pipelines" : "Workspace settings" });
+      expect(screen.queryByText(/legacy|workflows/i)).not.toBeInTheDocument();
+      view.unmount();
+    }
   });
 });
 

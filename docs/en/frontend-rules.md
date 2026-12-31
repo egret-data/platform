@@ -55,7 +55,7 @@ A detail, form or editor page's header is `DetailHeader`: back link (`BackLink`,
 - `pill` (the default): the sections of a page (a dataset's Columns / Metrics, an alert's sections, a catalog's tabs, a flow's Edit / Revisions / Executions / Triggers).
 - `underline`: panels inside an editor or a tool (the chart editor's Data / Display, SQL Lab's Results / History, an endpoint's sections, the dashboard info panel).
 
-A tab strip made of router links uses `tabsListClass(variant)` and `tabsTriggerClass(variant)`, which style `aria-current="page"` like an active trigger. An icon in a trigger is spaced by the component; do not add margins. Allowed hand-written strips are document tabs a user opens, closes, renames or drags: `DashboardTabBar` (`frontend/src/components/chart/dashboard/DashboardTabBar.tsx`), `PanelTabStrip` (`frontend/src/components/workflows/panels/PanelTabStrip.tsx`) and the open-files strip in `NamespaceFiles` (`frontend/src/components/workflows/namespaces/files/NamespaceFiles.tsx`). The Data API statement switcher (`frontend/src/routes/explore/dataapi/detail/Query.tsx`) is a plain `role="tab"` element so that a disabled `fieldset` cannot disable it, and wears `tabsTriggerClass("underline")`.
+A tab strip made of router links uses `tabsListClass(variant)` and `tabsTriggerClass(variant)`, which style `aria-current="page"` like an active trigger. An icon in a trigger is spaced by the component; do not add margins. Allowed hand-written strips are document tabs a user opens, closes, renames or drags: `DashboardTabBar` (`frontend/src/components/chart/dashboard/DashboardTabBar.tsx`). The Data API statement switcher (`frontend/src/routes/explore/dataapi/detail/Query.tsx`) is a plain `role="tab"` element so that a disabled `fieldset` cannot disable it, and wears `tabsTriggerClass("underline")`.
 **Do this:** `frontend/src/components/ui/tabs.tsx`; router-link tabs: `frontend/src/routes/explore/dataapi/EndpointDetail.tsx`. **Checked by:** review and test (`frontend/src/components/layout/__tests__/pageFrame.test.tsx`). **Why:** KI-216: five tab styles for the same job.
 
 #### FE-PAGE-10 — Small screens: the rail, scrolling tables, wrapping tabs · MUST
@@ -139,7 +139,7 @@ An object's name in a list or table is a link to that object, painted the same e
 
 #### FE-VISUAL-8 — A status is a `StatusBadge` · MUST
 A state (active, archived, disabled, allow, deny, success, failed, paused, live) is shown with `StatusBadge`: a light tint of a state token (`success`, `destructive`, `highlight`, `primary`, `neutral`, `inactive`), the ink in `--foreground`, the word in sentence case (`active` renders *Active*). Never a solid fill (`backgroundColor: var(--success)`), never a dot with plain text, never `Badge`'s raw-palette `success`/`warning`/`processing` variants for a state. A type or a count (`s3`, `trino`, `built-in`, `3`) is not a status and stays a plain `Badge`.
-**Do this:** `frontend/src/components/ui/status-badge.tsx` (`StatusBadge`, `STATUS_TONE`); with a glyph: `frontend/src/components/workflows/StateChip.tsx`. **Checked by:** review and test (`frontend/src/components/layout/__tests__/pageFrame.test.tsx`); the ink contrast is measured by `frontend/tests/e2e/dataapi-badge-ink.spec.ts` (through `routes/explore/dataapi/chipTone.ts`, which reads `STATUS_TONE`). **Why:** KI-222: a solid green *active* in Control Plane, a tinted *Active* in Explore, a dot in settings.
+**Do this:** `frontend/src/components/ui/status-badge.tsx` (`StatusBadge`, `STATUS_TONE`). **Checked by:** review and test (`frontend/src/components/layout/__tests__/pageFrame.test.tsx`); the ink contrast is measured by `frontend/tests/e2e/dataapi-badge-ink.spec.ts` (through `routes/explore/dataapi/chipTone.ts`, which reads `STATUS_TONE`). **Why:** KI-222: a solid green *active* in Control Plane, a tinted *Active* in Explore, a dot in settings.
 
 ## 5. Forms (FE-FORM)
 
@@ -169,7 +169,7 @@ The API client is regenerated with `npm run gen:api`, never with bare `orval`, w
 A new endpoint is consumed through its orval-generated hook. A hand-written query key comes from a per-domain key factory (`queryKeys.ts` in the domain's folder), prefixed with the domain's name.
 - **Exception.** A generated orval fetcher (never a hand-written `fetch`) may be called directly when the call needs a cursor across pages, an abort signal per request, or parameters computed at fetch time. Each such call site carries a one-line comment naming its reason.
 
-**Do this:** `frontend/src/routes/control-plane/queryKeys.ts`; an exception: `frontend/src/components/workflows/executions/logs/useLogFollow.ts` (a cursor across pages). **Checked by:** review.
+**Do this:** `frontend/src/routes/control-plane/queryKeys.ts`. **Checked by:** review.
 
 #### FE-DATA-3 — `localStorage` holds preferences only · MUST
 Server data is never cached in `localStorage`. `localStorage` holds per-viewer preferences only (theme, a collapsed panel), and every access is wrapped so the page works without it.
@@ -178,12 +178,12 @@ Server data is never cached in `localStorage`. `localStorage` holds per-viewer p
 ## 7. Routing (FE-ROUTE)
 
 #### FE-ROUTE-1 — Routes live in `App.tsx`, behind their guard · MUST
-Routes are declared in `frontend/src/App.tsx`, or in a lazy area module that `App.tsx` mounts (the area's sub-routes must live there, or `App.tsx` would import its pages eagerly; for example `frontend/src/routes/workflows/WorkflowsRoutes.tsx`). A route is wrapped in the guard its area needs (`RequireFeature`, `RequirePermission`, `RequireGlobalAdmin`). A redirect uses an absolute path.
+Routes are declared in `frontend/src/App.tsx`, or in a lazy area module that `App.tsx` mounts (the area's sub-routes must live there, or `App.tsx` would import its pages eagerly; for example `frontend/src/routes/pipelines/PipelinesRoutes.tsx`). A route is wrapped in the guard its area needs (`RequireFeature`, `RequirePermission`, `RequireGlobalAdmin`). A redirect uses an absolute path.
 **Do this:** `frontend/src/auth/guards.tsx`. **Checked by:** review.
 
 #### FE-ROUTE-2 — New feature areas are lazy · MUST
-Every new feature area, starting with Workflow, is code-split with `React.lazy` and `Suspense`, with a skeleton fallback.
-**Do this:** a route area: `workflows/*` in `frontend/src/App.tsx` (`lazy(() => import("@/routes/workflows/WorkflowsRoutes"))` inside `LazyRouteArea`, `frontend/src/components/layout/LazyRouteArea.tsx`: `Suspense` with a skeleton fallback, under an error boundary so a chunk that fails to load shows a reload instead of a blank app); a component: `frontend/src/components/monaco/MonacoEditor.tsx`. **Checked by:** test: a bundle test per lazy area, `npm run test:bundle:workflows` (`frontend/scripts/assert-workflows-lazy.mjs`) for the Workflows modules it lists, one marker per module, `npm run test:bundle:governance-data` (`frontend/scripts/assert-governance-data-lazy.mjs`) for the Governance Data area, `npm run test:bundle:governance-people` (`frontend/scripts/assert-governance-people-lazy.mjs`) for the Governance People area, `npm run test:bundle:governance-overview` (`frontend/scripts/assert-governance-overview-lazy.mjs`) for the Governance Overview, `npm run test:bundle:governance-engines` (`frontend/scripts/assert-governance-engines-lazy.mjs`) for the Governance Engine & policy area, `npm run test:bundle:governance-classification` (`frontend/scripts/assert-governance-classification-lazy.mjs`) for the Governance Classification area, and `npm run test:bundle:monaco` (`frontend/scripts/assert-monaco-lazy.mjs`) for Monaco.
+Every new feature area is code-split with `React.lazy` and `Suspense`, with a skeleton fallback.
+**Do this:** a route area: `pipelines/:ws/*` in `frontend/src/App.tsx` (`lazy(() => import("@/routes/pipelines/PipelinesRoutes"))` inside `LazyRouteArea`, `frontend/src/components/layout/LazyRouteArea.tsx`: `Suspense` with a skeleton fallback, under an error boundary so a chunk that fails to load shows a reload instead of a blank app); a component: `frontend/src/components/monaco/MonacoEditor.tsx`. **Checked by:** test: a bundle test per lazy area, `npm run test:bundle:governance-data` (`frontend/scripts/assert-governance-data-lazy.mjs`) for the Governance Data area, `npm run test:bundle:governance-people` (`frontend/scripts/assert-governance-people-lazy.mjs`) for the Governance People area, `npm run test:bundle:governance-overview` (`frontend/scripts/assert-governance-overview-lazy.mjs`) for the Governance Overview, `npm run test:bundle:governance-engines` (`frontend/scripts/assert-governance-engines-lazy.mjs`) for the Governance Engine & policy area, `npm run test:bundle:governance-classification` (`frontend/scripts/assert-governance-classification-lazy.mjs`) for the Governance Classification area, and `npm run test:bundle:monaco` (`frontend/scripts/assert-monaco-lazy.mjs`) for Monaco.
 
 #### FE-ROUTE-3 — Kebab-case, workspace-scoped URLs · MUST
 URLs are kebab-case and workspace-scoped under `/explore/:workspace/…`.
@@ -201,7 +201,7 @@ Focus uses the shared ring (`focus-visible:ring-2 focus-visible:ring-ring`). A f
 
 #### FE-A11Y-3 — Everything clickable works from the keyboard · MUST
 Every clickable element works from the keyboard. A non-button element made clickable gets a role, `tabIndex` and Enter/Space handling. An icon-only button has an `aria-label`. A scrollable `role="log"` region takes `tabIndex={0}`, so the keyboard can scroll it (axe's `scrollable-region-focusable`); a windowed list keeps the row holding focus rendered.
-**Do this:** `frontend/src/components/ui/icon-button.tsx` for an icon-only button; `frontend/src/components/workflows/executions/logs/LogView.tsx` for a scrollable log. **Checked by:** review.
+**Do this:** `frontend/src/components/ui/icon-button.tsx` for an icon-only button; `frontend/src/components/dbt/studio/LogViewer.tsx` for a scrollable log. **Checked by:** review.
 
 #### FE-A11Y-4 — Never colour alone · MUST
 Information is never carried by colour alone; charts keep their line styles, markers and `aria` description (FE-VISUAL-6).
@@ -237,8 +237,7 @@ Plurals are written out by the page (`SummaryStrip`'s `singular`), not built by 
 
 #### FE-REF-1 — egret's visuals, the source product's flow · MUST
 The visual system is egret's. Structure and interaction flow copy the area's source product:
-- BI (charts, dashboards, tables, settings panels): Metabase, including the settings panel's tab split and row shape;
-- Workflow: Kestra.
+- BI (charts, dashboards, tables, settings panels): Metabase, including the settings panel's tab split and row shape.
 
 **Do this:** example: `frontend/src/components/chart/settings/` (the Metabase-shaped settings panel). **Checked by:** review.
 
@@ -269,7 +268,7 @@ Every frontend change passes, from `frontend/`:
 - `npx tsc -b`
 - `npm run test`
 - `npm run build`
-- the bundle tests the change touches (`npm run test:bundle`, `test:bundle:xlsx`, `test:bundle:csp`, `test:bundle:monaco`, `test:bundle:workflows`, `test:bundle:governance-data`, `test:bundle:governance-people`, `test:bundle:governance-overview`, `test:bundle:governance-engines`, `test:bundle:governance-classification`)
+- the bundle tests the change touches (`npm run test:bundle`, `test:bundle:xlsx`, `test:bundle:csp`, `test:bundle:monaco`, `test:bundle:governance-data`, `test:bundle:governance-people`, `test:bundle:governance-overview`, `test:bundle:governance-engines`, `test:bundle:governance-classification`)
 
 **Do this:** the scripts in `frontend/package.json`. **Checked by:** review: the reviewer confirms the gate ran.
 
@@ -321,7 +320,7 @@ Every rule a reviewer must confirm is here: either lint cannot check it, or its 
 - [ ] FE-COPY-2 — Errors say what happened and what to do; no raw exception or stack trace.
 - [ ] FE-COPY-3 — Copy that names a control has a test that the control exists under that name.
 - [ ] FE-COPY-4 — Pages write their own plurals.
-- [ ] FE-REF-1 — egret's visual system; the source product's structure and flow (Metabase for BI, Kestra for Workflow).
+- [ ] FE-REF-1 — egret's visual system; the source product's structure and flow (Metabase for BI).
 - [ ] FE-REF-2 — Compared against a running instance; deliberate differences recorded in the spec.
 - [ ] FE-TEST-1 — Tests render the real component, assert through the DOM, do not copy the expression, and use fixtures that can fail.
 - [ ] FE-TEST-2 — Painted results verified in a real browser.
@@ -364,7 +363,7 @@ Counted on 2026-12-23. These are **grep counts, not an inventory**: each is a ro
 | FE-STATE-2 | "Loading…" texts; spinners used for content (not counted) | (4) 29 lines |
 | FE-STATE-3 | hand-written "No X" empty texts, and dashed empty blocks | (5) 9 lines of the form `"No <word> yet\|found`; (6) 19 `border-dashed` lines |
 | FE-DATA-2 | the `cp` and `control-plane` key prefixes for one domain | (7) 33 `["cp"` lines; (8) 49 `["control-plane"` lines |
-| FE-ROUTE-2 | `App.tsx` lazy-loads only some areas (governance data, lineage, pipelines, dbt pools, workflow engine settings, overview, people); the rest are still eager imports | (9) 15 `lazy(` lines in `App.tsx` |
+| FE-ROUTE-2 | `App.tsx` lazy-loads only some areas (governance data, lineage, pipelines, dbt pools, overview, people); the rest are still eager imports | (9) 15 `lazy(` lines in `App.tsx` |
 | FE-FORM-3 | the browser's own date and time inputs (`type="date"`, `datetime-local`, `time`, `month`) that the shared pickers have not replaced yet (17 on 2026-10-23 after U2; cleared by KI-275/276; 7 native `type="date"`/`type="time"` inputs found on 2026-12-23, all in the dbt deploy, pipeline and alert screens) | (11) 7 lines |
 | docs | `docs/vi/ui-conventions.md` has drifted from `docs/en/ui-conventions.md` | (10) 664 lines against 2,227 |
 
@@ -382,4 +381,4 @@ wc -l ../docs/vi/ui-conventions.md ../docs/en/ui-conventions.md                 
 grep -rn 'type="\(date\|datetime-local\|time\|month\)"' src --include='*.tsx' | grep -v __tests__ | wc -l            # (11)
 ```
 
-**Narrowed greps (2026-10-10, W7a final review).** Greps (3) and (5) used to count compliant code, so W7a's compliant additions read as new debt (FE-PAGE-4 from 19 to 21, FE-STATE-3 from 20 to 22). They now skip comment lines, and (5) skips `title=` lines, which are `EmptyState` titles (the compliant form). On the same narrowed greps the counts before W7a were 16 and 6. The one W7a line still counted by (3) is compliant: the namespace-grouped `<table>` in `src/routes/workflows/FlowsList.tsx`, an allowed specialised grid with its FE-PAGE-4 comment.
+**Narrowed greps (2026-10-10, W7a final review).** Greps (3) and (5) used to count compliant code, so W7a's compliant additions read as new debt (FE-PAGE-4 from 19 to 21, FE-STATE-3 from 20 to 22). They now skip comment lines, and (5) skips `title=` lines, which are `EmptyState` titles (the compliant form). On the same narrowed greps the counts before W7a were 16 and 6. The one W7a line still counted by (3) is compliant: the namespace-grouped `<table>` in the flow list (since removed), an allowed specialised grid with its FE-PAGE-4 comment.

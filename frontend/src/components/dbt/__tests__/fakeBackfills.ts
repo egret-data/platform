@@ -199,7 +199,7 @@ export class FakeBackfills {
     if (!partitioned && b.partition) return err(422, "partition_not_supported", "This pipeline has no partitions.");
     if (partitioned && (b.partition < START || b.partition > TODAY)) return err(422, "partition_invalid", `Choose a day from ${START} to ${TODAY}.`);
     if (b.full_refresh && env === "production" && b.confirm !== name) return err(422, "confirmation_required", "Type the pipeline name to confirm a full refresh in production.");
-    if (this.engineRuntimeOff) return err(409, "engine_runtime_required", "this pipeline has steps that run on the Workflows engine, which is off for this environment");
+    if (this.engineRuntimeOff) return err(409, "engine_runtime_required", "this pipeline has steps that only Egret's pipeline engine runs, which is off for this environment");
     if (this.overlap) return err(409, "pipeline_overlap_skipped", "A run is already in progress.", { run_id: "r-running" });
     if (partitioned && this.states.get(b.partition) === "running") return err(409, "partition_running", "That partition is already running.", { run_id: "r-running" });
     const id = `run-now-${this.nextRun++}`;

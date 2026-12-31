@@ -134,8 +134,7 @@ const byName = <T extends { name: string }>(a: T, b: T) => a.name.localeCompare(
  * The expanded set is in memory too, and opens itself down to the object the
  * URL names.
  *
- * The tree is a WAI-ARIA treegrid in row focus mode, as the workflows
- * namespaces list (`routes/workflows/NamespacesList.tsx`): one row takes Tab
+ * The tree is a WAI-ARIA treegrid in row focus mode: one row takes Tab
  * (roving `tabIndex`); Up/Down move, Home/End jump, Right expands or enters,
  * Left collapses or goes to the parent, Enter opens the node (on a row that
  * says a level was not listed, Enter goes to the path box; on a failed level,

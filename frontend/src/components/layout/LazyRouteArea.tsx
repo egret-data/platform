@@ -57,7 +57,7 @@ class LazyAreaErrorBoundary extends React.Component<
  * boundary around `Suspense`, so a slow chunk shows `fallback` and a failed
  * one shows a reload, never a blank page (FE-ROUTE-2).
  *
- * `area` names the area in the error ("The Workflows pages could not be
+ * `area` names the area in the error ("The Pipelines pages could not be
  * loaded"), so the reader knows what failed and that the rest of the app is
  * fine.
  */

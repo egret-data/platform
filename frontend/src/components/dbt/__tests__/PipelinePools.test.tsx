@@ -1,4 +1,3 @@
-import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -13,7 +12,6 @@ vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
 import PoolsPage from "@/routes/dbt/pools/PoolsPage";
 import PoolDetailPage from "@/routes/dbt/pools/PoolDetailPage";
-import { LegacyWorkflowsRedirect } from "@/routes/explore/settings/WorkflowEngine";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
 import { RUNS_NOW } from "./fakeWorkspaceRuns";
 import { PROD_ENV_ID, STG_ENV_ID } from "./fakeBackfills";
@@ -49,8 +47,6 @@ function setup(path: string, permissions: string[] = ADMIN, tweak?: (s: FakeDbtS
             <Route path="/explore/:workspace/dbt/*" element={<DbtRoutes />} />
             <Route path="/explore/:workspace/settings/pools" element={<PoolsPage />} />
             <Route path="/explore/:workspace/settings/pools/:name" element={<PoolDetailPage />} />
-            <Route path="/explore/:workspace/workflows/*" element={<LegacyWorkflowsRedirect />} />
-            <Route path={`${legacyWorkflowsBase(":workspace")}/*`} element={<p>engine</p>} />
           </Routes>
         </MemoryRouter>
       </TooltipProvider>
@@ -358,13 +354,5 @@ describe("Home health cards", () => {
     setup(`/explore/${WS}/dbt/home`, ADMIN, (s) => { s.failAlways.set("GET /pipelines", { status: 501, body: { error: { code: "not_implemented", message: "x" }, code: "not_implemented", message: "x" } }); });
     expect(await screen.findByTestId("card-failing-unavailable", {}, LONG)).toBeTruthy();
     expect(screen.getByRole("heading", { name: "My work" })).toBeTruthy();
-  });
-});
-
-describe("Old Workflows links", () => {
-  it("land on the same page under Pipelines → Legacy workflows, keeping the query", async () => {
-    setup(`/explore/${WS}/workflows/executions/abc?tab=logs`);
-    await screen.findByText("engine", {}, LONG);
-    expect(screen.getByTestId("where").textContent).toBe(`${legacyWorkflowsBase(WS)}/executions/abc?tab=logs`);
   });
 });

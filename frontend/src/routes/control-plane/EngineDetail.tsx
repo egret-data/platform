@@ -507,8 +507,7 @@ export default function EngineDetail() {
 }
 
 // The Query log tab loads when it is opened: only StarRocks engines have it, and
-// its copy and code stay out of the entry chunk this page is part of (the
-// workflows bundle test marks its own module by the "Last 24 hours" label).
+// its copy and code stay out of the entry chunk this page is part of.
 const QueryLogTab = lazy(() => import("./QueryLogTab").then((m) => ({ default: m.QueryLogTab })));
 
 /** The valid top-level `?tab=` values (drives normalization of stale/legacy

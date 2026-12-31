@@ -5,7 +5,7 @@ import {
   Activity, HeartPulse, Bot, ChevronDown, ChevronRight, CircleDot, Columns3, Compass, Database, GitPullRequest, Home, Rocket,
   FolderKanban, Gauge, HardDrive, History, KeyRound, Library, ListChecks, type LucideIcon, Milestone,
   PanelLeftClose, PanelLeftOpen, PencilRuler, Plug, ScrollText, Server, Settings, Share2, ShieldCheck,
-  Archive, Cable, Table2, Tags, TerminalSquare, UserCog, Users, UsersRound, Workflow,
+  Cable, Table2, Tags, TerminalSquare, UserCog, Users, UsersRound, Workflow,
 } from "lucide-react";
 import {
   Tooltip,
@@ -178,12 +178,6 @@ const PIPELINES_GROUPS: NavGroup[] = [
       { label: "Connections", icon: Cable, to: "connections", section: "connections", feature: "dbt", wsPerm: CONNECTIONS_PERMS },
       { label: "Settings", icon: Settings, to: "settings", section: "settings", feature: "dbt", wsPerm: "dbt:read" },
     ],
-  },
-  {
-    // Secondary, last: the old workflow engine's flows, kept read-only for what still runs on it (R1.5 PR8).
-    // Shown only where the workspace still has the `workflows` entitlement and the reader manages the engine.
-    heading: "Legacy",
-    items: [{ label: "Legacy workflows", icon: Archive, to: "legacy-workflows", feature: "workflows", wsPerm: "workflow:manage" }],
   },
 ];
 

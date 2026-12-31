@@ -7,7 +7,7 @@
  * lineage graph) through a second `lazy()`. The project list and form need none of it.
  *
  *   NEITHER VITEST NOR `vite dev` CODE-SPLITS. Every unit test passes with the Studio eager or
- *   lazy; the property exists only in a production build (same reason as `assert-workflows-lazy.mjs`,
+ *   lazy; the property exists only in a production build (same reason as `assert-xlsx-lazy.mjs`,
  *   `assert-monaco-lazy.mjs`).
  *
  * Markers are string literals that survive minification and that nothing outside the area spells:
