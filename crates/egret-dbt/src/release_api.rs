@@ -911,6 +911,7 @@ async fn inbox(
             &slug,
             user,
             manages_policy,
+            reads_crs,
             can_review,
         )
         .await?,

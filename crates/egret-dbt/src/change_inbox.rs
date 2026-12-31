@@ -69,97 +69,101 @@ pub(crate) async fn items(
     slug: &str,
     user: Uuid,
     manages_policy: bool,
+    can_read_cr: bool,
     can_review: bool,
 ) -> DbtResult<Vec<DbtInboxItem>> {
     let mut out = Vec::new();
 
-    // The author's own open change requests.
-    let rows: Vec<AuthorRow> = sqlx::query_as(
-        "SELECT cr.project_id, cr.number, cr.title, cr.host_block_reason, \
-                EXISTS (SELECT 1 FROM dbt.cr_reviews v WHERE v.cr_id = cr.id \
-                          AND v.state = 'active' AND v.verdict = 'request_changes'), \
-                EXISTS (SELECT 1 FROM dbt.cr_reviews v WHERE v.cr_id = cr.id \
-                          AND v.state = 'active' AND v.verdict = 'approve'), \
-                cr.updated_at \
-           FROM dbt.change_requests cr JOIN dbt.projects p ON p.id = cr.project_id \
-          WHERE p.workspace_id = $1 AND cr.status = 'open' AND cr.author_user_id = $2 \
-          ORDER BY cr.updated_at DESC LIMIT 50",
-    )
-    .bind(ws)
-    .bind(user)
-    .fetch_all(pool)
-    .await
-    .map_err(internal)?;
-    for (project, n, title, blocked, changes, approved, at) in rows {
-        if let Some(st) = author_status(blocked.is_some(), changes, approved) {
-            let t = match st {
-                "merge_blocked_by_host" => format!("#{n} {title}: the host blocks the merge"),
-                "changes_requested" => format!("#{n} {title}: changes requested"),
-                _ => format!("#{n} {title}: approved"),
-            };
-            out.push(item(st, t, at, change_request_href(slug, project, n)));
+    // Both name pull requests, so only for someone who may read them.
+    if can_read_cr {
+        // The author's own open change requests.
+        let rows: Vec<AuthorRow> = sqlx::query_as(
+            "SELECT cr.project_id, cr.number, cr.title, cr.host_block_reason, \
+                    EXISTS (SELECT 1 FROM dbt.cr_reviews v WHERE v.cr_id = cr.id \
+                              AND v.state = 'active' AND v.verdict = 'request_changes'), \
+                    EXISTS (SELECT 1 FROM dbt.cr_reviews v WHERE v.cr_id = cr.id \
+                              AND v.state = 'active' AND v.verdict = 'approve'), \
+                    cr.updated_at \
+               FROM dbt.change_requests cr JOIN dbt.projects p ON p.id = cr.project_id \
+              WHERE p.workspace_id = $1 AND cr.status = 'open' AND cr.author_user_id = $2 \
+              ORDER BY cr.updated_at DESC LIMIT 50",
+        )
+        .bind(ws)
+        .bind(user)
+        .fetch_all(pool)
+        .await
+        .map_err(internal)?;
+        for (project, n, title, blocked, changes, approved, at) in rows {
+            if let Some(st) = author_status(blocked.is_some(), changes, approved) {
+                let t = match st {
+                    "merge_blocked_by_host" => format!("#{n} {title}: the host blocks the merge"),
+                    "changes_requested" => format!("#{n} {title}: changes requested"),
+                    _ => format!("#{n} {title}: approved"),
+                };
+                out.push(item(st, t, at, change_request_href(slug, project, n)));
+            }
         }
-    }
 
-    // Open change requests whose owner rule names the caller and that they have not reviewed.
-    type OwnerRow = (
-        Uuid,
-        i32,
-        String,
-        serde_json::Value,
-        serde_json::Value,
-        DateTime<Utc>,
-        bool,
-    );
-    let rows: Vec<OwnerRow> = sqlx::query_as(
-        "SELECT cr.project_id, cr.number, cr.title, pp.doc -> 'owners', s.files, cr.updated_at, \
-                s.verified \
-           FROM dbt.change_requests cr \
-           JOIN dbt.projects p ON p.id = cr.project_id \
-           JOIN dbt.project_policy pp ON pp.project_id = cr.project_id \
-           JOIN dbt.cr_snapshots s ON s.cr_id = cr.id AND s.head_sha = cr.head_sha \
-          WHERE p.workspace_id = $1 AND cr.status = 'open' AND NOT cr.draft \
-            AND cr.author_user_id IS DISTINCT FROM $2 \
-            AND pp.doc -> 'owners' @> jsonb_build_array(jsonb_build_object('owners', \
-                  jsonb_build_array('user:' || $2::text))) \
-            AND NOT EXISTS (SELECT 1 FROM dbt.cr_reviews v WHERE v.cr_id = cr.id \
-                  AND v.reviewer_user_id = $2 AND v.head_sha = cr.head_sha \
-                  AND v.verdict IN ('approve','request_changes') AND v.state = 'active') \
-          ORDER BY cr.updated_at DESC LIMIT 100",
-    )
-    .bind(ws)
-    .bind(user)
-    .fetch_all(pool)
-    .await
-    .map_err(internal)?;
-    let me = format!("user:{user}");
-    for (project, n, title, owners, files, at, verified) in rows {
-        let paths: Vec<String> = files
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|f| f.get("path").and_then(|p| p.as_str()).map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let owners: Vec<DbtOwnerRule> = serde_json::from_value(owners).unwrap_or_default();
-        let mine = owners
-            .iter()
-            .any(|r| r.owners.contains(&me) && paths.iter().any(|p| any_match(&r.paths, p)));
-        // An unverified list may be that of another commit, so it rules nobody in or out.
-        // Opening the pull request reads the files again.
-        if mine || !verified {
-            let ask = if verified {
-                "needs your review"
-            } else {
-                "may need your review, open it to check the files"
-            };
-            out.push(item(
-                "needs_review",
-                format!("#{n} {title}: {ask}"),
-                at,
-                change_request_href(slug, project, n),
-            ));
+        // Open change requests whose owner rule names the caller and that they have not reviewed.
+        type OwnerRow = (
+            Uuid,
+            i32,
+            String,
+            serde_json::Value,
+            serde_json::Value,
+            DateTime<Utc>,
+            bool,
+        );
+        let rows: Vec<OwnerRow> = sqlx::query_as(
+            "SELECT cr.project_id, cr.number, cr.title, pp.doc -> 'owners', s.files, cr.updated_at, \
+                    s.verified \
+               FROM dbt.change_requests cr \
+               JOIN dbt.projects p ON p.id = cr.project_id \
+               JOIN dbt.project_policy pp ON pp.project_id = cr.project_id \
+               JOIN dbt.cr_snapshots s ON s.cr_id = cr.id AND s.head_sha = cr.head_sha \
+              WHERE p.workspace_id = $1 AND cr.status = 'open' AND NOT cr.draft \
+                AND cr.author_user_id IS DISTINCT FROM $2 \
+                AND pp.doc -> 'owners' @> jsonb_build_array(jsonb_build_object('owners', \
+                      jsonb_build_array('user:' || $2::text))) \
+                AND NOT EXISTS (SELECT 1 FROM dbt.cr_reviews v WHERE v.cr_id = cr.id \
+                      AND v.reviewer_user_id = $2 AND v.head_sha = cr.head_sha \
+                      AND v.verdict IN ('approve','request_changes') AND v.state = 'active') \
+              ORDER BY cr.updated_at DESC LIMIT 100",
+        )
+        .bind(ws)
+        .bind(user)
+        .fetch_all(pool)
+        .await
+        .map_err(internal)?;
+        let me = format!("user:{user}");
+        for (project, n, title, owners, files, at, verified) in rows {
+            let paths: Vec<String> = files
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|f| f.get("path").and_then(|p| p.as_str()).map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let owners: Vec<DbtOwnerRule> = serde_json::from_value(owners).unwrap_or_default();
+            let mine = owners
+                .iter()
+                .any(|r| r.owners.contains(&me) && paths.iter().any(|p| any_match(&r.paths, p)));
+            // An unverified list may be that of another commit, so it rules nobody in or out.
+            // Opening the pull request reads the files again.
+            if mine || !verified {
+                let ask = if verified {
+                    "needs your review"
+                } else {
+                    "may need your review, open it to check the files"
+                };
+                out.push(item(
+                    "needs_review",
+                    format!("#{n} {title}: {ask}"),
+                    at,
+                    change_request_href(slug, project, n),
+                ));
+            }
         }
     }
 
