@@ -74,26 +74,35 @@ class Gate:
         return environment
 
     # ------------------------------------------------------------------ the broker
-    def engine_token(self, namespace: str, account: str, environment: str) -> dict:
+    def engine_token(self, namespace: str, account: str, environment: str,
+                     lifetime: int | None = None) -> dict:
         if account != WORKER:
             raise Refused(401, "not_a_worker")
         if environment != self._environment_of(namespace):
             raise Refused(403, "environment_not_mapped")
         user = "svc_dbt_" + environment.replace("-", "_")
+        lifetime = lifetime or self.engine_lifetime
         now = int(time.time())
         token = jwt.encode(
             {"sub": user, "aud": self.engine_audience, "iss": "egret-broker", "iat": now,
-             "nbf": now, "exp": now + self.engine_lifetime, "jti": uuid.uuid4().hex},
+             "nbf": now, "exp": now + lifetime, "jti": uuid.uuid4().hex},
             self.engine_key, algorithm="RS256", headers={"kid": "egret-engine-1"})
-        return {"token": token, "user": user, "expires_in": self.engine_lifetime}
+        return {"token": token, "user": user, "expires_in": lifetime}
 
     def connection(self, namespace: str, account: str, environment: str, name: str) -> dict:
         """The environment's connection of that name. Its password is a fresh engine token,
-        unless the connection has its own (the spike's masking canary)."""
+        unless the connection has its own (the spike's masking canary). `lifetime` gives this
+        connection's token its own, and `token_extra` also puts the token in that key of
+        `extra`, where Cosmos's JWT profile mapping reads it."""
         grant = self.engine_token(namespace, account, environment)
         known = self.connections.get(environment, {}).get(name)
         if known is None:
             raise Refused(404, "unknown_connection")
+        known = dict(known)
+        if lifetime := known.pop("lifetime", None):
+            grant = self.engine_token(namespace, account, environment, lifetime)
+        if key := known.pop("token_extra", None):
+            known["extra"] = json.dumps({**known.get("extra", {}), key: grant["token"]})
         return {"password": grant["token"], **known, "login": grant["user"]}
 
     # ------------------------------------------------------------------ releases

@@ -54,6 +54,12 @@ MUTATIONS = [  # (what is removed, file, old, new, test)
      "SecretsBackendTest.test_a_refusal_is_final_and_names_no_token"),
     ("backend: unknown name", BACKEND, "if exc.code == 404:\n                return None\n            ", "",
      "SecretsBackendTest.test_an_unknown_name_is_left_to_other_backends"),
+    ("connection's own lifetime", GATE, 'if lifetime := known.pop("lifetime", None):',
+     'if lifetime := known.pop("lifetime", None) and None:',
+     "ConnectionTest.test_a_connection_can_give_its_token_a_lifetime_of_its_own"),
+    ("token in extra", GATE, 'if key := known.pop("token_extra", None):',
+     'if key := known.pop("token_extra", None) and None:',
+     "ConnectionTest.test_a_connection_can_carry_the_token_in_extra_too"),
 ]
 
 

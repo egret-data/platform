@@ -1,0 +1,8 @@
+name: egret_k4
+version: "1.0"
+profile: egret
+model-paths: [models]
+macro-paths: [macros]
+models:
+  egret_k4:
+    +materialized: table

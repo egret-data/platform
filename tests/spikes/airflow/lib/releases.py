@@ -2,7 +2,8 @@
 """Builds a K-3 release archive.  releases.py <release> <variant> <out.tar.gz>; prints SHA-256.
 
 Variants: ok, broken (syntax error in the main DAG), slow (the other DAG outlives the parse
-timeout), path_escape, link, large (1,000 models and 50 MB of packages), k4 (the probe Dag only).
+timeout), path_escape, link, large (1,000 models and 50 MB of packages), k4 (the probe Dag only),
+k4trino (the Trino Dags and their dbt project).
 """
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ import sys
 import tarfile
 from pathlib import Path
 
-VARIANTS = ("ok", "broken", "slow", "path_escape", "link", "large", "k4")
+VARIANTS = ("ok", "broken", "slow", "path_escape", "link", "large", "k4", "k4trino")
 HERE = Path(__file__).resolve().parent
 TEMPLATES = next(p for p in (HERE.parent / "releases", Path("/releases")) if p.is_dir())
 
@@ -34,6 +35,12 @@ def build(release: str, variant: str = "ok") -> bytes:
     if variant == "k4":
         probe = (TEMPLATES / "k4_probe.py").read_text().replace("__RELEASE__", release)
         files = {"k4_probe.py": probe.encode()}
+    if variant == "k4trino":
+        dag = (TEMPLATES / "k4_trino_dag.py").read_text().replace("__RELEASE__", release)
+        project = TEMPLATES / "k4_trino_dbt"
+        files = {"k4_trino.py": dag.encode()}
+        files.update({f"dbt/{p.relative_to(project)}": p.read_bytes()
+                      for p in sorted(project.rglob("*")) if p.is_file()})
     if variant == "large":
         for i in range(1000):
             sql = f"select {i} as id from {{{{ ref('model_{max(i - 1, 0)}') }}}}\n"

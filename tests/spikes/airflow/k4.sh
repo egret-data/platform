@@ -96,7 +96,7 @@ pins() { measure "$1: $(egret_log | python3 -I "$DIR/lib/k4_audit.py")"; }
 fx() { k -n egret-fake exec -i deploy/fake-egret -- python3 /app/fake_egret.py "$@"; }
 publish() { # publish <environment> <release>: upload, do not move the pointer
   local sha
-  sha=$(python3 "$DIR/lib/releases.py" "$2" k4 "$A0_STATE_DIR/k4/$1-$2.tar.gz")
+  sha=$(python3 "$DIR/lib/releases.py" "$2" "${K4_VARIANT:-k4}" "$A0_STATE_DIR/k4/$1-$2.tar.gz")
   fx put "$1" "$2" "$sha" <"$A0_STATE_DIR/k4/$1-$2.tar.gz"
 }
 point() { fx point "$1" "$2" </dev/null; }
@@ -146,7 +146,7 @@ k create namespace egret-fake
 k get --raw /openid/v1/jwks >"$A0_STATE_DIR/k4/jwks.json"
 issuer=$(k get --raw /.well-known/openid-configuration | json 'd["issuer"]')
 [ -n "$issuer" ] || { echo "the cluster published no issuer" >&2; exit 1; }
-python3 -I "$DIR/lib/k4_config.py" "$issuer" >"$A0_STATE_DIR/k4/identity.json"
+python3 -I "$DIR/lib/k4_config.py" "$issuer" ${K4_LONG_LIFETIME:+"$K4_LONG_LIFETIME"} >"$A0_STATE_DIR/k4/identity.json"
 k -n egret-fake create configmap fake-egret-app \
   --from-file=fake_egret.py="$DIR/broker/fake_egret.py" --from-file=identity.py="$DIR/broker/identity.py"
 k -n egret-fake create configmap fake-egret-identity \
@@ -181,11 +181,13 @@ for i in a b; do
 done
 for i in a b; do
   for _ in $(seq 60); do
-    [ "$(get "$i" /api/v2/dags/k4_probe | json 'd["is_stale"]')" = False ] && break
+    [ "$(get "$i" "/api/v2/dags/${K4_DAG:-k4_probe}" | json 'd["is_stale"]')" = False ] && break
     sleep 3
   done
-  expect "probe_dag_is_parsed_in_$i" False "$(get "$i" /api/v2/dags/k4_probe | json 'd["is_stale"]')"
+  expect "probe_dag_is_parsed_in_$i" False "$(get "$i" "/api/v2/dags/${K4_DAG:-k4_probe}" | json 'd["is_stale"]')"
 done
+# k4_trino.sh sources this file for everything above: the two instances, Egret, the helpers.
+[ -z "${K4_SETUP_ONLY:-}" ] || return 0
 
 # ------------------------------------------------------- the riskiest assumption first
 say "are hostname and bundle version set when a task pod fetches?"

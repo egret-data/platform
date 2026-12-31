@@ -1,0 +1,27 @@
+{
+  "catalogs": [
+    {"user": "admin|svc_dbt_shop_(prod|staging)", "catalog": "memory", "allow": "all"},
+    {"user": "admin|svc_dbt_shop_(prod|staging)", "catalog": "system", "allow": "read-only"},
+    {"allow": "none"}
+  ],
+  "schemas": [
+    {"user": "admin", "owner": true},
+    {"user": "svc_dbt_shop_prod", "catalog": "memory", "schema": "shop_prod", "owner": true},
+    {"user": "svc_dbt_shop_staging", "catalog": "memory", "schema": "shop_staging", "owner": true},
+    {"owner": false}
+  ],
+  "tables": [
+    {"user": "admin", "privileges": ["SELECT", "INSERT", "DELETE", "UPDATE", "OWNERSHIP"]},
+    {"user": "svc_dbt_shop_prod", "catalog": "memory", "schema": "shop_prod",
+     "privileges": ["SELECT", "INSERT", "DELETE", "UPDATE", "OWNERSHIP"]},
+    {"user": "svc_dbt_shop_staging", "catalog": "memory", "schema": "shop_staging",
+     "privileges": ["SELECT", "INSERT", "DELETE", "UPDATE", "OWNERSHIP"]},
+    {"user": "svc_dbt_shop_(prod|staging)", "catalog": "system|memory", "schema": "information_schema|jdbc|metadata", "privileges": ["SELECT"]},
+    {"privileges": []}
+  ],
+  "queries": [
+    {"user": "admin", "allow": ["execute", "view", "kill"]},
+    {"user": "svc_dbt_shop_(prod|staging)", "allow": ["execute"]}
+  ],
+  "impersonation": []
+}

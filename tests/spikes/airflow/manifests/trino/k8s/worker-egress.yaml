@@ -1,0 +1,11 @@
+# K-4: what a task pod may reach beyond manifests/k4/worker-egress.yaml: Trino's HTTPS port.
+# Policies add up, so nothing else is opened. The address is the one behind the Service.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: worker-egress-trino, namespace: af-a}
+spec:
+  podSelector: {matchLabels: {app: airflow-worker}}
+  policyTypes: [Egress]
+  egress:
+    - to: [{ipBlock: {cidr: __TRINO_IP__/32}}]
+      ports: [{port: 8443, protocol: TCP}]

@@ -288,6 +288,29 @@ class ConnectionTest(Base):
         self.assertEqual(self.connect(pod_token("af-b"), "shop-staging", "staging_only")[0], 200)
 
 
+    def claims(self, body):
+        return jwt.decode(body["password"], ENGINE_KEY.public_key(), algorithms=["RS256"], audience="trino")
+
+    def test_a_connection_can_give_its_token_a_lifetime_of_its_own(self):
+        self.egret.gate.connections["shop-prod"]["long"] = {
+            "conn_type": "trino", "host": "h", "port": 8443, "lifetime": 1200}
+        _, long = self.connect(pod_token(), name="long")
+        _, short = self.connect(pod_token())
+        self.assertEqual([c["exp"] - c["iat"] for c in map(self.claims, (long, short))], [1200, 120])
+        self.assertNotIn("lifetime", long)
+        self.assertEqual(self.connect(pod_token(), name="long")[0], 200)  # the setting is not used up
+
+    def test_a_connection_can_carry_the_token_in_extra_too(self):
+        self.egret.gate.connections["shop-prod"]["trino"] = {
+            "conn_type": "trino", "host": "h", "port": 8443, "token_extra": "jwt__token"}
+        for _ in range(2):
+            _, body = self.connect(pod_token(), name="trino")
+            self.assertEqual(json.loads(body["extra"]), {"jwt__token": body["password"]})
+        self.assertNotIn("token_extra", body)
+        self.assertNotIn(body["password"], json.dumps(self.egret.audit))
+        self.assertNotIn("extra", self.connect(pod_token())[1])
+
+
 class PathTest(Base):
     def test_only_the_broker_paths_take_a_post(self):
         body = {"environment": "shop-prod"}

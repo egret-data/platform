@@ -9,7 +9,13 @@ import sys
 WORKSPACE = "6f1d3c9a-2b4e-4d8a-9c1f-7a2b3c4d5e6f"  # manifests/25-config.yaml
 
 
-def config(issuer: str, engine_lifetime: int = 120) -> dict:
+def trino(environment: str, **more) -> dict:
+    """k4_trino.sh's connection: the engine beside the cluster, the token where Cosmos reads it."""
+    return {"conn_type": "trino", "host": "trino.egret-engine.svc", "port": 8443,
+            "token_extra": "jwt__token", **more}
+
+
+def config(issuer: str, engine_lifetime: int = 120, long_lifetime: int | None = None) -> dict:
     instances, connections = {}, {}
     for letter, environment in (("a", "shop-prod"), ("b", "shop-staging")):
         instances[f"af-{letter}"] = {
@@ -25,6 +31,9 @@ def config(issuer: str, engine_lifetime: int = 120) -> dict:
             # canary for this run, not a credential: it opens nothing.
             "egret_static": {"conn_type": "generic", "host": "static.invalid", "port": 1,
                              "password": secrets.token_hex(24)}}
+        if long_lifetime:  # a Trino run: the engine is real
+            connections[environment]["egret_engine"] = trino(environment)
+            connections[environment]["egret_engine_long"] = trino(environment, lifetime=long_lifetime)
     return {
         "jwks_file": "/etc/egret/identity/jwks.json",
         "issuer": issuer,
@@ -38,4 +47,4 @@ def config(issuer: str, engine_lifetime: int = 120) -> dict:
 
 
 if __name__ == "__main__":
-    print(json.dumps(config(sys.argv[1]), indent=2))
+    print(json.dumps(config(sys.argv[1], long_lifetime=int(sys.argv[2]) if len(sys.argv) > 2 else None), indent=2))

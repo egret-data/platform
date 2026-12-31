@@ -1,0 +1,22 @@
+# K-4: Trino runs beside the kind node, not in it. The Service and its EndpointSlice give it a
+# name in the cluster; __TRINO_IP__ is the container's address on the `kind` network.
+apiVersion: v1
+kind: Namespace
+metadata: {name: egret-engine}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: trino, namespace: egret-engine}
+spec:
+  ports: [{name: https, port: 8443, protocol: TCP}]
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: trino
+  namespace: egret-engine
+  labels: {kubernetes.io/service-name: trino}
+addressType: IPv4
+ports: [{name: https, port: 8443, protocol: TCP}]
+endpoints:
+  - addresses: [__TRINO_IP__]
