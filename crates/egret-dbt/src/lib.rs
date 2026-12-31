@@ -39,7 +39,6 @@ mod engine_sql_starrocks;
 mod env_access;
 mod external_asset_api;
 pub mod external_asset_store;
-pub mod flow_export;
 pub mod freshness;
 mod freshness_ops;
 mod gate;
