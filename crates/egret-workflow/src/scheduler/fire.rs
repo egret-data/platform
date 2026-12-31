@@ -177,6 +177,7 @@ enum PollJob {
 /// only once an attempt commits.
 pub async fn fire_due(pool: &PgPool) -> Result<PassReport> {
     let mut report = PassReport::default();
+    pass_over_off(pool).await?;
     let mut seen_flows: Vec<Uuid> = Vec::new();
     let mut seen_ids: Vec<String> = Vec::new();
     loop {
@@ -217,6 +218,58 @@ pub async fn fire_due(pool: &PgPool) -> Result<PassReport> {
             Fate::Held => report.held += 1,
         }
     }
+}
+
+/// A schedule that is off does not owe the ticks it misses: every due date of a trigger that is
+/// switched off (paused), or whose flow is ([`flow_is_on!`]: the `dbt` switch, a workspace that
+/// is not active), moves to the first tick after now, and nothing starts. Switched on again, it
+/// runs at its next tick, not once for everything it missed.
+///
+/// A server that was down is `sync`'s business (`recoverMissedSchedules`), not this pass's.
+async fn pass_over_off(pool: &PgPool) -> Result<()> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let due: Vec<(Uuid, String, String, DateTime<Utc>)> = sqlx::query_as(concat!(
+        "SELECT t.flow_id, t.trigger_id, f.source, now() \
+           FROM workflow.triggers t JOIN workflow.flows f ON f.id = t.flow_id \
+          WHERE t.next_evaluation_date <= now() \
+            AND NOT EXISTS (SELECT 1 FROM workflow.trigger_backfills b \
+                             WHERE b.flow_id = t.flow_id AND b.trigger_id = t.trigger_id) \
+            AND (t.disabled OR NOT (",
+        flow_is_on!("$1", "$2"),
+        ")) \
+          FOR UPDATE OF t SKIP LOCKED",
+    ))
+    .bind(DBT_FEATURE)
+    .bind(dbt_feature_default())
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    for (flow_id, trigger_id, source, now) in due {
+        // A source that no longer parses or resolves keeps its date: the save that mends it
+        // decides.
+        let Ok(flow) = crate::spec::parse(&source) else {
+            continue;
+        };
+        let Some(Ok(resolved)) = flow
+            .triggers
+            .iter()
+            .find(|t| t.id == trigger_id && super::sync::is_schedulable(&t.kind))
+            .map(ScheduleTrigger::resolve)
+        else {
+            continue;
+        };
+        sqlx::query(
+            "UPDATE workflow.triggers SET next_evaluation_date = $3, updated_at = now() \
+              WHERE flow_id = $1 AND trigger_id = $2",
+        )
+        .bind(flow_id)
+        .bind(&trigger_id)
+        .bind(resolved.next_evaluation_date(None, None, now))
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    }
+    tx.commit().await.map_err(db_err)
 }
 
 /// One attempt of [`fire_due`]'s transaction: claim the oldest due trigger

@@ -434,6 +434,39 @@ impl World {
         scheduler::fire_due(&self.pool).await.expect("fire");
     }
 
+    /// Every due date of this workspace, three days in the past: what three days of a
+    /// scheduler's clock would leave behind.
+    async fn move_clock_on_three_days(&self) {
+        sqlx::query(
+            "UPDATE workflow.triggers SET next_evaluation_date = now() - interval '3 days' \
+              WHERE workspace_id = $1",
+        )
+        .bind(self.ws)
+        .execute(&self.pool)
+        .await
+        .expect("move the clock");
+    }
+
+    async fn all_due_dates_lie_ahead(&self) -> bool {
+        sqlx::query_scalar(
+            "SELECT bool_and(next_evaluation_date > now()) FROM workflow.triggers \
+              WHERE workspace_id = $1",
+        )
+        .bind(self.ws)
+        .fetch_one(&self.pool)
+        .await
+        .expect("due dates")
+    }
+
+    async fn set_workspace_status(&self, status: &str) {
+        sqlx::query("UPDATE workspaces SET status = $2 WHERE id = $1")
+            .bind(self.ws)
+            .bind(status)
+            .execute(&self.pool)
+            .await
+            .expect("status");
+    }
+
     async fn executions(&self) -> Vec<(Uuid, String)> {
         sqlx::query_as(
             "SELECT id, state FROM workflow.executions WHERE workspace_id = $1 ORDER BY id",
@@ -531,24 +564,65 @@ async fn dbt_schedules_follow_the_dbt_switch(pool: PgPool) {
                     .unwrap();
             }
         }
-        // Ticks an hour old, as if the switch had been off that long.
-        sqlx::query(
-            "UPDATE workflow.triggers SET next_evaluation_date = now() - interval '1 hour' \
-              WHERE workspace_id = $1",
-        )
-        .bind(w.ws)
-        .execute(&w.pool)
-        .await
-        .unwrap();
+        // Due while it is off: passed over, not kept for later.
+        w.move_clock_on_three_days().await;
         scheduler::fire_due(&w.pool).await.expect("fire");
         assert_eq!(w.executions().await.len(), 1, "dbt {row:?} fires nothing");
+        assert!(w.all_due_dates_lie_ahead().await, "dbt {row:?}");
     }
+}
 
-    // Frozen, not consumed: switched on again, the hour that was missed is
-    // still due (as for a suspended workspace).
-    set_feature(&w.pool, w.ws, "dbt", true).await;
-    scheduler::fire_due(&w.pool).await.expect("fire");
-    assert_eq!(w.executions().await.len(), 2);
+/// Off for three days, an hourly job: switched on again it does not run at once, not once and not
+/// seventy-two times. Its next run is the next hour. The same for an archived (suspended) workspace and a
+/// paused job.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_schedule_that_was_off_does_not_catch_up(pool: PgPool) {
+    let w = world(pool).await;
+    let job = w.job().await;
+    let mut hourly = JobFlowSpec {
+        job,
+        workspace: w.ws,
+        cron: "0 * * * *".into(),
+        timezone: "UTC".into(),
+        enabled: true,
+        by: None,
+    };
+    let flows = HiddenJobFlows::new(w.db());
+    flows.sync(&hourly).await.expect("sync");
+
+    for off in ["the dbt switch", "an archived workspace", "a paused job"] {
+        match off {
+            "the dbt switch" => set_feature(&w.pool, w.ws, "dbt", false).await,
+            "an archived workspace" => w.set_workspace_status("archived").await,
+            _ => {
+                hourly.enabled = false;
+                flows.sync(&hourly).await.expect("pause");
+            }
+        }
+        w.move_clock_on_three_days().await;
+        scheduler::fire_due(&w.pool).await.expect("fire");
+        match off {
+            "the dbt switch" => set_feature(&w.pool, w.ws, "dbt", true).await,
+            "an archived workspace" => w.set_workspace_status("active").await,
+            _ => {
+                hourly.enabled = true;
+                flows.sync(&hourly).await.expect("resume");
+            }
+        }
+        for _ in 0..3 {
+            scheduler::fire_due(&w.pool).await.expect("fire");
+        }
+        assert_eq!(w.executions().await, [], "after {off}");
+        let next_hour: bool = sqlx::query_scalar(
+            "SELECT bool_and(next_evaluation_date = date_trunc('hour', now()) + interval '1 hour') \
+               FROM workflow.triggers WHERE workspace_id = $1",
+        )
+        .bind(w.ws)
+        .fetch_one(&w.pool)
+        .await
+        .expect("next");
+        assert!(next_hour, "after {off}: the next run is the next tick");
+    }
 }
 
 #[sqlx::test(migrations = "../../migrations")]

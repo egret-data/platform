@@ -175,7 +175,7 @@ async fn a_source_that_no_longer_parses_keeps_its_switch_rows() {
 }
 
 /// §3.2: the schedule claim's `AND NOT t.disabled` keeps a switched-off, due
-/// schedule from being claimed -- nothing fires and no tick is consumed. The
+/// schedule from being claimed -- nothing fires, and the due tick is passed over. The
 /// control switches it back on and the same pass fires it.
 #[tokio::test]
 async fn the_claim_skips_a_switched_off_schedule() {
@@ -191,15 +191,14 @@ async fn the_claim_skips_a_switched_off_schedule() {
     let report = fire_due(&fx.db.pool).await.expect("a pass");
     assert_eq!(report, PassReport::default(), "nothing claimed: {report:?}");
     assert_eq!(executions_of(&fx.db, flow).await, 0);
-    assert_eq!(
-        schedule_row(&fx.db, flow).await,
-        Some((Some(due), true)),
-        "no tick consumed: the date is where it was"
-    );
+    let (next, disabled) = schedule_row(&fx.db, flow).await.expect("a row");
+    assert!(disabled);
+    assert!(next > Some(due), "the missed tick is passed over");
 
     // Control: the same row switched back on is claimed and fired.
     common::switch_on(&fx.db, flow, "s").await;
     fx.reconcile().await;
+    common::make_due(&fx.db, flow, "s", 1).await;
     let report = fire_due(&fx.db.pool).await.expect("a pass");
     assert_eq!(report.fired, 1, "{report:?}");
     assert_eq!(executions_of(&fx.db, flow).await, 1);
@@ -529,7 +528,9 @@ async fn the_claim_skips_a_switched_off_dates_or_http_trigger() {
     let http = parsed(
         "id: httppoll\nnamespace: w11e\ntriggers:\n  - id: s\n    type: io.kestra.plugin.core.http.Trigger\n    uri: https://example.test/health\n    interval: PT30S\ntasks:\n  - id: a\n    type: io.kestra.plugin.core.log.Log\n    message: hi\n".to_string(),
     );
-    for src in [dates, http] {
+    // Switched off, a schedule on dates moves to its next date; an HTTP poll is
+    // no schedule and its row is left alone.
+    for (src, moves_to) in [(dates, Some("2099-01-01T00:00:00Z")), (http, None)] {
         let flow = fx.flow(&src).await;
         common::switch_off(&fx.db, flow, "s").await;
         sqlx::query(
@@ -548,10 +549,7 @@ async fn the_claim_skips_a_switched_off_dates_or_http_trigger() {
         let report = fire_due(&fx.db.pool).await.expect("a pass");
         assert_eq!(report, PassReport::default(), "nothing claimed: {report:?}");
         assert_eq!(executions_of(&fx.db, flow).await, 0);
-        assert_eq!(
-            schedule_row(&fx.db, flow).await,
-            Some((Some(due), true)),
-            "no tick consumed"
-        );
+        let next = moves_to.map_or(due, |at| at.parse().expect("a date"));
+        assert_eq!(schedule_row(&fx.db, flow).await, Some((Some(next), true)));
     }
 }

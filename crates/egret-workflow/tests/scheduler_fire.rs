@@ -276,9 +276,8 @@ async fn a_disabled_row_is_never_claimed_and_does_not_block() {
     let on = fx.flow(&flow_yaml("on", "", "")).await;
     common::make_due(&fx.db, off, "s", 5).await;
     common::make_due(&fx.db, on, "s", 1).await;
-    let before = row(&fx.db, off).await.unwrap();
     assert!(
-        before.disabled,
+        row(&fx.db, off).await.unwrap().disabled,
         "the YAML's `disabled: true` reached the column"
     );
 
@@ -291,13 +290,16 @@ async fn a_disabled_row_is_never_claimed_and_does_not_block() {
     );
     assert_eq!(executions_of(&fx.db, on).await, 1);
     assert_eq!(executions_of(&fx.db, off).await, 0);
-    // `updated_at` included: a claimed-then-frozen row is re-synced, which
-    // writes it, so an identical row means the row was never claimed at all.
-    assert_eq!(row(&fx.db, off).await.unwrap(), before);
+    let after = row(&fx.db, off).await.unwrap();
+    assert!(after.disabled);
+    assert!(
+        due_date(&fx.db, off).await > Utc::now(),
+        "its ticks are passed over, not kept for later"
+    );
 }
 
 #[tokio::test]
-async fn every_off_switch_leaves_the_dates_frozen() {
+async fn every_off_switch_passes_its_due_ticks_over() {
     let Some(fx) = fx().await else { return };
     let state_off = fx.flow(&flow_yaml("state_off", "", "")).await;
     let sql_deleted = fx.flow(&flow_yaml("sql_deleted", "", "")).await;
@@ -337,15 +339,11 @@ async fn every_off_switch_leaves_the_dates_frozen() {
     );
 
     let survivors = [state_off, sql_deleted, flow_yaml_off, trig_yaml_off];
-    let mut before = Vec::new();
-    for f in survivors {
-        before.push(row(&fx.db, f).await.expect("row survives"));
-    }
 
     assert_eq!(fx.pass().await, PassReport::default());
     assert_eq!(common::execution_count(&fx.db, fx.ws).await, 0);
-    for (f, b) in survivors.into_iter().zip(before) {
-        assert_eq!(row(&fx.db, f).await.unwrap(), b, "flow {f}");
+    for f in survivors {
+        assert!(due_date(&fx.db, f).await > Utc::now(), "flow {f}");
     }
 }
 
@@ -1090,13 +1088,12 @@ async fn an_undeclared_trigger_id_does_not_fire_and_resyncs() {
     );
 }
 
-/// Final review I3, the user's decision of 2026-09-25: a workspace whose
-/// `workflows` feature is OFF fires nothing, and its schedules FREEZE -- no
-/// tick consumed -- so turning the feature back on recovers every missed tick
-/// under `ALL`, like every other off switch. "Off" is read from the table the
+/// A workspace whose
+/// `dbt` feature is OFF fires nothing, and the ticks that come due meanwhile are
+/// passed over: turning the feature back on catches nothing up. "Off" is read from the table the
 /// route gate reads (`workspace_features`, `enabled = false`).
 #[tokio::test]
-async fn a_workspace_with_dbt_off_freezes_its_schedules() {
+async fn a_workspace_with_dbt_off_passes_over_its_schedules() {
     let Some(fx) = fx().await else { return };
     let flow = fx.flow(&flow_yaml("feature_off", "", "")).await;
     // Another workspace, feature on: the switch is per workspace.
@@ -1111,9 +1108,7 @@ async fn a_workspace_with_dbt_off_freezes_its_schedules() {
     .await;
     common::make_due(&fx.db, flow, "s", 3).await;
     common::make_due(&fx.db, other, "s", 1).await;
-    let first = due_date(&fx.db, flow).await;
     common::disable_feature(&fx.db, fx.ws, "dbt").await;
-    let before = row(&fx.db, flow).await.unwrap();
 
     assert_eq!(
         fx.pass().await,
@@ -1125,10 +1120,10 @@ async fn a_workspace_with_dbt_off_freezes_its_schedules() {
     );
     assert_eq!(executions_of(&fx.db, other).await, 1);
     assert_eq!(common::execution_count(&fx.db, fx.ws).await, 0);
-    assert_eq!(
-        row(&fx.db, flow).await.unwrap(),
-        before,
-        "frozen: never claimed, so not even `updated_at` moved"
+    let next = due_date(&fx.db, flow).await;
+    assert!(
+        next > Utc::now(),
+        "passed over: the next tick, not the missed ones"
     );
 
     sqlx::query(
@@ -1139,22 +1134,11 @@ async fn a_workspace_with_dbt_off_freezes_its_schedules() {
     .execute(&fx.db.pool)
     .await
     .unwrap();
-    for i in 1..=3 {
-        assert_eq!(
-            fx.pass().await,
-            PassReport {
-                fired: 1,
-                ..Default::default()
-            },
-            "pass {i} after the feature came back"
-        );
+    // Within the same minute as the pass above nothing is due.
+    if Utc::now() < next {
+        assert_eq!(fx.pass().await.fired, 0, "nothing is caught up");
+        assert_eq!(common::execution_count(&fx.db, fx.ws).await, 0);
     }
-    let want: Vec<_> = (0..3).map(|k| first + Duration::minutes(k)).collect();
-    assert_eq!(
-        common::scheduled_dates(&fx.db, flow).await,
-        want,
-        "every tick missed while off is recovered"
-    );
 }
 
 /// Companion to `a_workspace_with_dbt_off_freezes_its_schedules`: an
@@ -1162,11 +1146,10 @@ async fn a_workspace_with_dbt_off_freezes_its_schedules() {
 /// by the same rule `WsContext` (`crates/egret-workspace/src/context.rs`
 /// ~line 45: `.filter(|w| w.status == "active")`) and the webhook route
 /// (`crates/egret-workflow/src/webhook_routes.rs` ~line 518) already apply to
-/// every other entry point. No tick is consumed while archived, so
-/// re-activating the workspace recovers every missed tick under `ALL`, like
-/// every other off switch.
+/// every other entry point. Its due ticks are passed over, so re-activating the
+/// workspace starts nothing until the next tick, like every other off switch.
 #[tokio::test]
-async fn an_archived_workspace_freezes_its_schedules() {
+async fn an_archived_workspace_passes_over_its_schedules() {
     let Some(fx) = fx().await else { return };
     let flow = fx.flow(&flow_yaml("archived_ws", "", "")).await;
     // Another workspace, active: the switch is per workspace.
@@ -1181,13 +1164,11 @@ async fn an_archived_workspace_freezes_its_schedules() {
     .await;
     common::make_due(&fx.db, flow, "s", 3).await;
     common::make_due(&fx.db, other, "s", 1).await;
-    let first = due_date(&fx.db, flow).await;
     sqlx::query("UPDATE workspaces SET status = 'archived' WHERE id = $1")
         .bind(fx.ws)
         .execute(&fx.db.pool)
         .await
         .unwrap();
-    let before = row(&fx.db, flow).await.unwrap();
 
     assert_eq!(
         fx.pass().await,
@@ -1199,10 +1180,10 @@ async fn an_archived_workspace_freezes_its_schedules() {
     );
     assert_eq!(executions_of(&fx.db, other).await, 1);
     assert_eq!(common::execution_count(&fx.db, fx.ws).await, 0);
-    assert_eq!(
-        row(&fx.db, flow).await.unwrap(),
-        before,
-        "frozen: never claimed, so not even `updated_at` moved"
+    let next = due_date(&fx.db, flow).await;
+    assert!(
+        next > Utc::now(),
+        "passed over: the next tick, not the missed ones"
     );
 
     sqlx::query("UPDATE workspaces SET status = 'active' WHERE id = $1")
@@ -1210,22 +1191,11 @@ async fn an_archived_workspace_freezes_its_schedules() {
         .execute(&fx.db.pool)
         .await
         .unwrap();
-    for i in 1..=3 {
-        assert_eq!(
-            fx.pass().await,
-            PassReport {
-                fired: 1,
-                ..Default::default()
-            },
-            "pass {i} after the workspace was reactivated"
-        );
+    // Within the same minute as the pass above nothing is due.
+    if Utc::now() < next {
+        assert_eq!(fx.pass().await.fired, 0, "nothing is caught up");
+        assert_eq!(common::execution_count(&fx.db, fx.ws).await, 0);
     }
-    let want: Vec<_> = (0..3).map(|k| first + Duration::minutes(k)).collect();
-    assert_eq!(
-        common::scheduled_dates(&fx.db, flow).await,
-        want,
-        "every tick missed while archived is recovered"
-    );
 }
 
 /// **9a Task 6, on a schedule fire.** A `Pause` is a full flowable now, so a
