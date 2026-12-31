@@ -853,7 +853,8 @@ test.describe("Issue page on the canned planning API", () => {
     await expect(badge).toHaveText("Closed");
     await expect(page.getByRole("dialog")).toHaveCount(0);
     // Open sub-issues are left open.
-    await expect(page.locator('[data-name="sub EG-9"]').getByRole("img", { name: "Open" })).toBeVisible();
+    // The sub-issue itself and its pull request.
+    await expect(page.locator('[data-name="sub EG-9"]').getByRole("img", { name: "Open" })).toHaveCount(2);
 
     await page.getByRole("button", { name: "Reopen issue" }).click();
     await expect(badge).toHaveText("Open");
