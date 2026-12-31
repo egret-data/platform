@@ -14,7 +14,9 @@ use std::time::Duration;
 use egret_automation::deliver::smtp_config::SmtpConfigRepo;
 use egret_core::authz::Pdp;
 use egret_dbt::planning::notice_mail::{self, Claim, Letter, Look};
+use egret_dbt::planning::people::display_name;
 use egret_metastore::Db;
+use futures_util::StreamExt as _;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -22,8 +24,10 @@ use crate::dbt_notify::{email_message, StepTransport};
 
 /// How often the task runs.
 pub const EVERY: Duration = Duration::from_secs(60);
-/// Notices looked at per round.
+/// Notices looked at per workspace and round.
 const BATCH: i64 = 50;
+/// Workspaces mailed side by side, so a slow mail server holds up only its own.
+const WORKSPACES_AT_ONCE: usize = 4;
 /// The longest one send may take, from the password lookup to the server's last answer. Far
 /// below the age at which a claim counts as abandoned.
 pub const SEND_LIMIT: Duration = Duration::from_secs(30);
@@ -108,28 +112,28 @@ enum Outcome {
 }
 
 impl PlanMailer {
-    /// One round: retention, then up to [`BATCH`] due notices, one after the other. A mail
-    /// server that does not answer is left alone for the rest of the round.
+    /// One round: retention, then a turn for every workspace with due notices,
+    /// [`WORKSPACES_AT_ONCE`] side by side.
     pub async fn run_once(&self) -> Round {
         let mut round = Round::default();
         match notice_mail::prune(&self.db).await {
             Ok(n) => round.pruned = n,
             Err(_) => tracing::warn!(kind = "prune_failed", "plan mail"),
         }
-        let Ok(ids) = notice_mail::due(&self.db, BATCH).await else {
+        let Ok(workspaces) = notice_mail::due_workspaces(&self.db).await else {
             tracing::warn!(kind = "lookup_failed", "plan mail");
             return round;
         };
-        let mut silent = std::collections::HashSet::new();
-        for id in ids {
-            match self.one(id, &mut silent).await {
-                Ok(Outcome::Sent) => round.sent += 1,
-                Ok(Outcome::Skipped) => round.skipped += 1,
-                Ok(Outcome::Failed) => round.failed += 1,
-                Ok(Outcome::Deferred) => round.deferred += 1,
-                Ok(Outcome::Nothing) => {}
-                Err(_) => tracing::warn!(kind = "mark_failed", "plan mail"),
-            }
+        let turns: Vec<Round> = futures_util::stream::iter(workspaces)
+            .map(|workspace| self.turn(workspace))
+            .buffer_unordered(WORKSPACES_AT_ONCE)
+            .collect()
+            .await;
+        for turn in turns {
+            round.sent += turn.sent;
+            round.skipped += turn.skipped;
+            round.failed += turn.failed;
+            round.deferred += turn.deferred;
         }
         if round.sent + round.skipped + round.failed + round.deferred > 0 {
             tracing::info!(
@@ -143,11 +147,33 @@ impl PlanMailer {
         round
     }
 
-    async fn one(
-        &self,
-        id: Uuid,
-        silent: &mut std::collections::HashSet<Uuid>,
-    ) -> Result<Outcome, sqlx::Error> {
+    /// One workspace's due notices, oldest first, one after the other. A mail server that
+    /// does not answer ends the turn; the rest stays due.
+    async fn turn(&self, workspace: Uuid) -> Round {
+        let mut turn = Round::default();
+        let Ok(ids) = notice_mail::due(&self.db, workspace, BATCH).await else {
+            tracing::warn!(kind = "lookup_failed", "plan mail");
+            return turn;
+        };
+        for id in ids {
+            let mut silent = false;
+            match self.one(id, &mut silent).await {
+                Ok(Outcome::Sent) => turn.sent += 1,
+                Ok(Outcome::Skipped) => turn.skipped += 1,
+                Ok(Outcome::Failed) => turn.failed += 1,
+                Ok(Outcome::Deferred) => turn.deferred += 1,
+                Ok(Outcome::Nothing) => {}
+                Err(_) => tracing::warn!(kind = "mark_failed", "plan mail"),
+            }
+            if silent {
+                break;
+            }
+        }
+        turn
+    }
+
+    /// `silent` is set when the mail server did not answer in time.
+    async fn one(&self, id: Uuid, silent: &mut bool) -> Result<Outcome, sqlx::Error> {
         let letter = match notice_mail::inspect(&self.db, &self.pdp, id).await {
             Look::Send(letter) => letter,
             Look::Skip => {
@@ -160,9 +186,6 @@ impl PlanMailer {
             }
             Look::Gone => return Ok(Outcome::Nothing),
         };
-        if silent.contains(&letter.workspace_id) {
-            return Ok(Outcome::Deferred);
-        }
         let config = match self.smtp.get(letter.workspace_id).await {
             Ok(Some(config)) => config,
             Ok(None) => {
@@ -191,7 +214,7 @@ impl PlanMailer {
                     workspace = %letter.workspace_id,
                     "plan mail"
                 );
-                silent.insert(letter.workspace_id);
+                *silent = true;
                 false
             }
         };
@@ -210,7 +233,12 @@ impl PlanMailer {
         let link = format!("{}{}", self.base_url.trim_end_matches('/'), letter.path);
         let (subject, body) = message(
             &letter.reason,
-            letter.actor_name.as_deref().unwrap_or_default(),
+            // Nobody, a deleted user, reads "Former user".
+            &letter
+                .actor_name
+                .as_deref()
+                .map(display_name)
+                .unwrap_or_default(),
             &letter.key,
             &letter.workspace_name,
             &link,

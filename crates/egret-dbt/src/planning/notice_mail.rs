@@ -90,16 +90,36 @@ pub async fn prune(db: &Db) -> Result<u64, sqlx::Error> {
     Ok(done.rows_affected())
 }
 
-/// The oldest notices that are due now.
-pub async fn due(db: &Db, limit: i64) -> Result<Vec<Uuid>, sqlx::Error> {
+/// SQL: [`OPEN`], held long enough (`$1` seconds) and not waiting for a retry.
+fn ready() -> String {
+    format!(
+        "{OPEN} AND n.created_at <= now() - make_interval(secs => $1) \
+         AND (n.mail_retry_at IS NULL OR n.mail_retry_at <= now())"
+    )
+}
+
+/// The workspaces with a notice that is due now, the longest waiting first.
+pub async fn due_workspaces(db: &Db) -> Result<Vec<Uuid>, sqlx::Error> {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT n.id FROM dbt.plan_notices n \
-          WHERE {OPEN} AND n.created_at <= now() - make_interval(secs => $1) \
-            AND (n.mail_retry_at IS NULL OR n.mail_retry_at <= now()) \
-          ORDER BY n.created_at, n.id LIMIT $2"
+        "SELECT n.workspace_id FROM dbt.plan_notices n WHERE {} \
+          GROUP BY n.workspace_id ORDER BY min(n.created_at), n.workspace_id",
+        ready()
+    )))
+    .bind(f64::from(HOLD_SECS))
+    .fetch_all(&db.pool)
+    .await
+}
+
+/// The oldest notices of one workspace that are due now.
+pub async fn due(db: &Db, workspace: Uuid, limit: i64) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT n.id FROM dbt.plan_notices n WHERE {} AND n.workspace_id = $3 \
+          ORDER BY n.created_at, n.id LIMIT $2",
+        ready()
     )))
     .bind(f64::from(HOLD_SECS))
     .bind(limit)
+    .bind(workspace)
     .fetch_all(&db.pool)
     .await
 }

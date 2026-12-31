@@ -45,6 +45,11 @@ fn the_mail_says_who_and_which_and_has_no_room_for_a_title_or_a_text() {
     assert_eq!(body.lines().count(), 5, "{body:?}");
     let subject = message("mentioned", " \n", "EG-9", "", "l").0;
     assert_eq!(subject, "Former user mentioned you in EG-9");
+    let subject = message("mentioned", "Linh", nasty, "Acme", "l").0;
+    assert!(
+        !subject.contains(['\r', '\n', '\u{202E}', '\u{200B}']),
+        "{subject:?}"
+    );
 }
 
 #[derive(Default)]
@@ -61,6 +66,9 @@ struct Fake {
     dies: Arc<Mutex<bool>>,
     /// A send waits here for a permit.
     gate: Arc<Mutex<Option<Arc<Semaphore>>>>,
+    /// The mail server of this host is broken: `true`, it never answers; `false`, it refuses
+    /// at once.
+    broken_host: Arc<Mutex<Option<(&'static str, bool)>>>,
 }
 
 impl Fake {
@@ -70,6 +78,7 @@ impl Fake {
             fail: Arc::default(),
             dies: Arc::default(),
             gate: Arc::default(),
+            broken_host: Arc::default(),
         }
     }
     fn sent(&self) -> Vec<(Vec<String>, String, String)> {
@@ -107,11 +116,18 @@ impl StepTransport for Fake {
 
     async fn send_email(
         &self,
-        _config: &SmtpConfig,
+        config: &SmtpConfig,
         _password: Option<String>,
         msg: &EmailMessage<'_>,
     ) -> Result<(), EmailError> {
         self.mailbox.attempts.fetch_add(1, Ordering::SeqCst);
+        let broken = *self.broken_host.lock().unwrap();
+        if let Some((_, hangs)) = broken.filter(|(host, _)| *host == config.host) {
+            if hangs {
+                std::future::pending::<()>().await;
+            }
+            return Err(EmailError::Transport("refused".into()));
+        }
         let gate = self.gate.lock().unwrap().clone();
         if let Some(gate) = gate {
             gate.acquire().await.expect("the gate stays open").forget();
@@ -529,7 +545,7 @@ async fn a_crash_after_sending_is_mailed_again_once_the_claim_is_old() {
 async fn a_late_settle_by_the_old_owner_changes_nothing() {
     let w = world().await;
     w.mention(Uuid::new_v4()).await;
-    let id = notice_mail::due(&w.db, 10).await.unwrap()[0];
+    let id = notice_mail::due(&w.db, w.ws, 10).await.unwrap()[0];
     let pdp: Arc<dyn Pdp> = w.policy.clone();
     let notice_mail::Look::Send(letter) = notice_mail::inspect(&w.db, &pdp, id).await else {
         panic!("sendable");
@@ -565,4 +581,150 @@ async fn retention_removes_old_notices() {
     w.exec("UPDATE dbt.plan_notices SET created_at = now() - interval '181 days'")
         .await;
     assert_eq!(w.mailer.run_once().await.pruned, 1);
+}
+
+impl World {
+    /// Workspace A (`self`) has 60 due notices; a second workspace B, with its own server, has
+    /// one that is younger than all of them.
+    async fn sixty_here_and_one_elsewhere(&self) {
+        for _ in 0..60 {
+            self.mention(Uuid::new_v4()).await;
+        }
+        let (reader, _) = user(&self.db, "Bao").await;
+        let ws: Uuid = sqlx::query_scalar(
+            "INSERT INTO workspaces (slug, name, created_by, status) \
+             VALUES ($1, 'Beta', $2, 'active') RETURNING id",
+        )
+        .bind(format!("ws-{}", Uuid::new_v4().simple()))
+        .bind(self.author)
+        .fetch_one(&self.db.pool)
+        .await
+        .unwrap();
+        member(&self.db, ws, reader).await;
+        sqlx::query(
+            "INSERT INTO workspace_features (workspace_id, feature, enabled) \
+             VALUES ($1, 'dbt', true)",
+        )
+        .bind(ws)
+        .execute(&self.db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO automation.smtp_config (workspace_id, host, port, from_address, tls_mode) \
+             VALUES ($1, 'b.invalid', 25, 'egret@example.com', 'none')",
+        )
+        .bind(ws)
+        .execute(&self.db.pool)
+        .await
+        .unwrap();
+        let issue: Uuid = sqlx::query_scalar(
+            "INSERT INTO dbt.plan_issues (workspace_id, number, title, description, created_by) \
+             VALUES ($1, 1, 't', 'd', $2) RETURNING id",
+        )
+        .bind(ws)
+        .bind(self.author)
+        .fetch_one(&self.db.pool)
+        .await
+        .unwrap();
+        let mut tx = self.db.pool.begin().await.unwrap();
+        let (target, source) = (Target::Issue(issue), Uuid::new_v4());
+        notices::mention(&mut tx, ws, target, source, self.author, &[reader])
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        sqlx::query(
+            "UPDATE dbt.plan_notices SET created_at = now() - interval '90 seconds' \
+              WHERE workspace_id = $1",
+        )
+        .bind(ws)
+        .execute(&self.db.pool)
+        .await
+        .unwrap();
+    }
+
+    fn mailer_with_limit(&self, send_limit: Duration) -> PlanMailer {
+        PlanMailer {
+            db: self.db.clone(),
+            pdp: self.policy.clone(),
+            smtp: SmtpConfigRepo::new(
+                self.db.clone(),
+                egret_secrets::SecretStore::new(self.db.clone(), None),
+            ),
+            transport: Arc::new(self.fake.clone()),
+            base_url: "https://egret.example/".into(),
+            send_limit,
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_silent_server_ends_only_its_own_workspaces_turn() {
+    let w = world().await;
+    w.sixty_here_and_one_elsewhere().await;
+    *w.fake.broken_host.lock().unwrap() = Some(("smtp.invalid", true));
+    let mailer = w.mailer_with_limit(Duration::from_millis(500));
+    let round = mailer.run_once().await;
+    assert_eq!((round.sent, round.failed), (1, 1), "{round:?}");
+    assert!(w.fake.sent()[0].1.ends_with("in EG-1"));
+    assert_eq!(w.fake.mailbox.attempts.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn another_workspace_is_mailed_while_a_send_hangs() {
+    let w = world().await;
+    w.sixty_here_and_one_elsewhere().await;
+    *w.fake.broken_host.lock().unwrap() = Some(("smtp.invalid", true));
+    let round = tokio::spawn({
+        let mailer = w.mailer.clone();
+        async move { mailer.run_once().await }
+    });
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while w.fake.sent().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the other workspace's mail leaves");
+    assert!(!round.is_finished());
+    round.abort();
+}
+
+#[tokio::test]
+async fn a_server_that_refuses_at_once_holds_up_no_other_workspace() {
+    let w = world().await;
+    w.sixty_here_and_one_elsewhere().await;
+    *w.fake.broken_host.lock().unwrap() = Some(("smtp.invalid", false));
+    let round = w.mailer.run_once().await;
+    assert_eq!((round.sent, round.failed), (1, 50), "{round:?}");
+}
+
+#[tokio::test]
+async fn the_mail_never_shows_an_address_or_a_blank_as_the_senders_name() {
+    for (change, name) in [
+        (
+            "UPDATE users SET name = 'boss@example.com' WHERE name = 'Linh'",
+            "Unnamed user",
+        ),
+        (
+            "UPDATE users SET name = '  ' WHERE name = 'Linh'",
+            "Unnamed user",
+        ),
+        ("deleted", "Former user"),
+    ] {
+        let mut w = world().await;
+        if change == "deleted" {
+            w.author = user(&w.db, "Gone").await.0;
+        }
+        w.mention(Uuid::new_v4()).await;
+        if change == "deleted" {
+            w.exec("DELETE FROM users WHERE name = 'Gone'").await;
+        } else {
+            w.exec(change).await;
+        }
+        assert_eq!(w.mailer.run_once().await, sent(1), "{change}");
+        let (_, subject, body) = w.fake.sent().remove(0);
+        assert_eq!(subject, format!("{name} mentioned you in EG-9"), "{change}");
+        assert!(body.starts_with(&subject), "{body}");
+        assert!(!body.contains("boss@"), "{body}");
+    }
 }
