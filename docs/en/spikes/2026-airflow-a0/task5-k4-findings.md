@@ -1,6 +1,6 @@
 # A0 Task 5 (K-4): pod identity, broker, secrets backend, engines
 
-**Status: run 1 ran twice on the cluster (31 Dec 2026, `core`, two instances, no engine).**
+**Status: run 1 ran three times on the cluster (31 Dec 2026, `core`, two instances, no engine).**
 Identity, boundaries and renewal hold. Engines (run 2) are not tried, so K-4 is not closed.
 Code: `tests/spikes/airflow/` (`k4.sh`, `broker/`, `image/egret_spike/`, `manifests/k4/`,
 `lib/k4_*.py`). Unit tests and one mutation per refusal: `tests/run_unit_tests.sh`.
@@ -11,8 +11,9 @@ Code: `tests/spikes/airflow/` (`k4.sh`, `broker/`, `image/egret_spike/`, `manife
 |---|---|---|---|---|---|---|
 | 1 | `9e7458e24` | 1 | 60 | 2 | 8 | 17 min |
 | 2 | `00378a0f7` | 1 | 61 | 3 | 10 | 17 min |
+| 3 | `ca544cb08` | 1 | 77 | 1 | 10 | 16 min |
 
-Passed in both runs:
+Passed in every run:
 
 - From both instances a task gets its own engine token, connection and release (200), and is
   refused the other environment's (403). It reaches its own API server, not the other one,
@@ -30,21 +31,27 @@ Measured:
 - Airflow named the pod's run and release at every worker download: 13 of 13 (first try, retry,
   mapped) and 16 of 16 with a task cleared after the pointer had moved. No mismatch. It stays a
   measurement: it is not a boundary against a Dag author.
-- With the API secret removed from the processor and triggerer, and the Fernet key from the
-  processor, the deployments rolled out and new runs, including a deferred task, succeeded.
-  This does **not** show that the processor parsed again without them: the Dag was already
-  serialized. The error count of 0 is a plain text search and proves little.
+Added in run 3, all passed:
+
+- The exact engine token the pod received (read from the pod, never printed) and its signature
+  are absent from the pod log and from the task log the REST API serves while the pod runs.
+- A random password that is not a JWT shows as `***` in both logs, and its exact value is absent
+  from both and from the fake Egret's log. So the secrets masker works for it.
+- With the Fernet key and API secret empty in the processor (checked in the pod) and the old pod
+  gone, a new release was parsed: its tag and bundle version reached the database, with no import
+  error. A deferred task also succeeded with the API secret removed from the triggerer.
 
 Failures, all in the script, none a leak:
 
-- `password_is_masked_in_the_log`, `no_token_in_the_task_log` (both runs). The pod log held
-  `password=eyJ***`: Airflow's `redact_jwt` log filter rewrites anything shaped like a JWT to
-  that literal, which holds no part of the token. The script expected a bare `***` and no `eyJ`.
-- `ui_log_shows_the_masked_password` (run 2, new check). It read the UI log after the worker pod
-  was gone, and the spike stores no task logs.
-
-Both are corrected in `k4.sh` after run 2 and **have not run on a cluster**; the new patterns
-were checked on sample lines only.
+- Runs 1 and 2, `password_is_masked_in_the_log` and `no_token_in_the_task_log`: the log held
+  `password=eyJ***`. Airflow's `redact_jwt` log filter rewrites anything shaped like a JWT to
+  that literal. Fixed; passed in run 3.
+- Run 2, `ui_log_shows_the_masked_password`: the UI log was read after the pod was gone, and the
+  spike stores no task logs. Fixed; passed in run 3.
+- Run 3, `no_token_in_the_ui_log`: the check covered the whole REST answer, whose
+  `continuation_token` is a paging cursor signed with the API secret and starts `eyJ`. The log
+  lines held no token. The check now reads the log lines only; **this last change has not run on
+  a cluster** (tried on sample answers).
 
 ## The rule
 
@@ -72,8 +79,8 @@ only (the triggerer would use the same setting). A connection is asked for by na
 token; the password is a 120 s engine token. 401 and 403 are final; an unknown name falls through
 to Airflow's other backends, which also means such a name can be served from somewhere else.
 Airflow masks the password when it fetches the connection. An engine token is also caught by the
-JWT filter, so the cluster runs do not show the secrets masker at work in the pod log: a password
-that is not a JWT is covered only by a unit test. Masking is not a boundary.
+JWT filter, so run 3 adds a connection with a random password that is not a JWT to show the
+secrets masker itself at work. Masking is not a boundary.
 
 ## Decision 2: what the Dag processor and triggerer can live without (3.4.1, offline)
 
@@ -92,9 +99,9 @@ task. Not tried: Dag callbacks, variables or connections stored in the database,
 ## Not proven
 
 - Anything about an engine: the token is never presented to Trino or StarRocks.
-- The task log as the UI shows it (running pod, or remote logging).
-- The secrets masker on a password that is not a JWT, on the cluster.
-- That the processor parses without the Fernet key and API secret on the cluster.
+- Stored task logs (remote logging), and a browser showing them.
+- A processor without the Fernet key and API secret with Dag callbacks, or with connections and
+  variables stored in the database.
 - Separation inside one instance: the worker egress rule selects by a pod label that a Dag author
   can change. Separation of instances rests on the namespace ingress rules.
 - Other network plugins than Calico, and other clusters than kind.

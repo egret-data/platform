@@ -281,7 +281,8 @@ ui_log=$(get a /api/v2/dags/k4_probe/dagRuns/secrets/taskInstances/connection/lo
 python3 -I "$DIR/lib/k4_redact.py" <<<"$ui_log" >"$A0_OUT/k4-connection-ui.log"
 measure "tokens in the same task's log in the UI, by audience: $(python3 -I "$DIR/lib/k4_redact.py" --count <<<"$ui_log")"
 has ui_log_shows_the_masked_password "$MASKED" "$ui_log"
-lacks no_token_in_the_ui_log "$TOKEN_TEXT" "$ui_log"
+# Log lines only: the answer also carries the API's paging cursor, signed JSON that starts eyJ.
+lacks no_token_in_the_ui_log "$TOKEN_TEXT" "$(json 'json.dumps(d["content"])' <<<"$ui_log")"
 python3 -I "$DIR/lib/k4_redact.py" <<<"$log" >"$A0_OUT/k4-connection-pod.log"
 measure "tokens in the connection pod's log, by audience: $(python3 -I "$DIR/lib/k4_redact.py" --count <<<"$log")"
 has password_is_masked_in_the_log "$MASKED" "$log"
