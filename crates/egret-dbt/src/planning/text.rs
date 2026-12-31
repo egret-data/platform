@@ -469,7 +469,7 @@ fn scan_keywords(text: &str) -> Vec<i32> {
 #[cfg(test)]
 mod tests {
     use super::{closes_in_text, mentions_in_text};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use uuid::Uuid;
 
     /// The same cases the page's tests read, so shown and told cannot drift apart.
@@ -517,7 +517,7 @@ mod tests {
     fn work(body: &str) -> Duration {
         (0..5)
             .map(|_| {
-                let start = Instant::now();
+                let start = egret_test_db::cpu::Timer::start();
                 std::hint::black_box(mentions_in_text(std::hint::black_box(body)));
                 start.elapsed()
             })
