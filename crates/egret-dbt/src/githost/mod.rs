@@ -37,6 +37,8 @@ pub struct PrInfo {
     /// `None` while the host has not computed it.
     pub mergeable: Option<bool>,
     pub merged_sha: Option<String>,
+    /// When the host says it was merged.
+    pub merged_at: Option<chrono::DateTime<chrono::Utc>>,
     pub author_login: String,
     /// The host's id for draft changes (GitHub's GraphQL node id).
     pub node_id: Option<String>,
@@ -429,6 +431,7 @@ mod tests {
             url: "u".into(),
             mergeable: None,
             merged_sha: None,
+            merged_at: None,
             author_login: "x".into(),
             node_id: None,
         };

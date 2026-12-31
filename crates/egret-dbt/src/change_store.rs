@@ -272,6 +272,7 @@ struct PrCur {
     draft: bool,
     head_sha: String,
     base_branch: String,
+    merged_sha: Option<String>,
 }
 
 /// What applying a pull request to its change request did.
@@ -436,7 +437,7 @@ impl ChangeRepo {
         };
         let status = status_of(pr);
         let cur: Option<PrCur> = sqlx::query_as(
-            "SELECT id, status, title, description, draft, head_sha, base_branch \
+            "SELECT id, status, title, description, draft, head_sha, base_branch, merged_sha \
              FROM dbt.change_requests WHERE project_id = $1 AND number = $2 FOR UPDATE",
         )
         .bind(project)
@@ -453,6 +454,10 @@ impl ChangeRepo {
         let mut kinds: Vec<&'static str> = Vec::new();
         let mut stale_from: Option<String> = None;
         let mut events: Vec<(&'static str, serde_json::Value)> = Vec::new();
+        // What the row knew of a merge before this write: (merged, has the merge commit).
+        let was_merged = cur
+            .as_ref()
+            .map(|old| (old.status == "merged", old.merged_sha.is_some()));
         let (id, created) = match cur {
             None => {
                 if !crate::githost::repo_slug(&repo_url)
@@ -589,6 +594,17 @@ impl ChangeRepo {
         // A new head: the reviews of the old one stay in the history and stop counting.
         if stale_from.is_some() {
             crate::review_store::mark_stale(&mut tx, project, id, &pr.head_sha, actor).await?;
+        }
+        // A merge heard now, perhaps after a release that already contains it.
+        let newly_merged = effective_status == "merged"
+            && match was_merged {
+                Some((true, had_commit)) => !had_commit && pr.merged_sha.is_some(),
+                _ => true,
+            };
+        if newly_merged {
+            crate::delivery::contents::merge_recorded(&mut tx, project, pr.merged_at)
+                .await
+                .map_err(internal)?;
         }
         // The planning hook runs in this transaction: an error of the hook fails the whole
         // write, so the pull request never ends up merged in Egret with its effect lost.

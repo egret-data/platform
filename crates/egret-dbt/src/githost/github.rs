@@ -174,6 +174,7 @@ fn parse_pr(v: &Value) -> Option<PrInfo> {
         mergeable: v.get("mergeable").and_then(Value::as_bool),
         merged_sha: s(v, "merge_commit_sha")
             .filter(|_| v.get("merged").and_then(Value::as_bool).unwrap_or(false)),
+        merged_at: s(v, "merged_at").and_then(|t| t.parse().ok()),
         author_login: v
             .get("user")
             .and_then(|u| s(u, "login"))

@@ -9,6 +9,7 @@
 //! off by default, and that the router and the OpenAPI document declare the same routes.
 
 pub mod delivery;
+pub mod delivery_worker;
 pub mod git_repo;
 pub mod planning_links;
 pub mod pod;
@@ -1376,6 +1377,7 @@ pub fn forge_open(repo: &str, head: &str, from_fork: bool) -> i32 {
         url: format!("https://git.example.test/{repo}/pull/{number}"),
         mergeable: Some(true),
         merged_sha: None,
+        merged_at: None,
         author_login: "someone".into(),
         node_id: Some(format!("PR_{repo}_{number}")),
     });
@@ -1583,6 +1585,7 @@ impl egret_dbt::githost::GitHost for FakeHost {
             url: format!("https://git.example.test/{repo}/pull/{number}"),
             mergeable: Some(true),
             merged_sha: None,
+            merged_at: None,
             author_login: "bot".into(),
             node_id: Some(format!("PR_{repo}_{number}")),
         };

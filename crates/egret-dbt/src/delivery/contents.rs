@@ -44,6 +44,37 @@ pub(crate) async fn need(db: &Db, releases: &[Uuid], at: DateTime<Utc>) -> Resul
     Ok(())
 }
 
+/// A pull request merged at `merged_at` may be part of every release made since then, or since
+/// ten minutes before (the clocks of the host and of Egret differ): their sets are old. Several
+/// merges within five minutes are read by one clone. Without a time from the host, every release.
+pub(crate) async fn merge_recorded(
+    tx: &mut PgConnection,
+    project: Uuid,
+    merged_at: Option<DateTime<Utc>>,
+) -> Result<(), sqlx::Error> {
+    let old: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT c.release_id FROM dbt.release_contents c \
+         JOIN dbt.releases r ON r.id = c.release_id \
+         WHERE c.project_id = $1 \
+           AND ($2::timestamptz IS NULL OR r.created_at >= $2 - interval '10 minutes') \
+         ORDER BY c.release_id FOR UPDATE OF c",
+    )
+    .bind(project)
+    .bind(merged_at)
+    .fetch_all(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE dbt.release_contents SET \
+           next_at = CASE WHEN state = 'due' THEN next_at ELSE now() + interval '5 minutes' END, \
+           state = 'due', reason = NULL, marks = marks + 1, tries = 0 \
+         WHERE release_id = ANY($1)",
+    )
+    .bind(old)
+    .execute(tx)
+    .await?;
+    Ok(())
+}
+
 /// The merged pull requests of the dbt project whose merge commit is in `history`.
 pub(crate) async fn merged_in(
     tx: &mut PgConnection,
