@@ -625,7 +625,25 @@ async fn an_author_without_a_name_is_never_shown_by_email() {
         login,
         ..pr(&c, n)
     };
-    insert(&c, by(1, "octo")).await;
+    let cr = insert(&c, by(1, "octo")).await;
+    review(&c, cr, author.id, "approve").await;
+    sqlx::query("UPDATE dbt.change_requests SET closed_by = $2 WHERE id = $1")
+        .bind(cr)
+        .bind(author.id)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let one = format!("/projects/{}/change-requests/1", c.pid);
+    let (s, said) =
+        c.fx.send_json(
+            "POST",
+            &format!("{one}/comments"),
+            Some(&author),
+            true,
+            r#"{"body_md":"hello"}"#,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{said}");
     for name in ["", "  ", "someone@example.test"] {
         sqlx::query("UPDATE users SET name = $2 WHERE id = $1")
             .bind(author.id)
@@ -639,6 +657,14 @@ async fn an_author_without_a_name_is_never_shown_by_email() {
             "{b}"
         );
         assert!(!b.to_string().contains('@'), "{b}");
+        // The pull request page: the detail, its reviews and its timeline.
+        for tail in ["", "/reviews", "/timeline"] {
+            let (s, b) =
+                c.fx.send("GET", &format!("{one}{tail}"), Some(&author), false)
+                    .await;
+            assert_eq!(s, StatusCode::OK, "{tail}: {b}");
+            assert!(!b.to_string().contains('@'), "{name:?} {tail}: {b}");
+        }
     }
 }
 
