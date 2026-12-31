@@ -53322,6 +53322,579 @@
         ]
       }
     },
+    "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/comments": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Comment on a pull request",
+        "description": "A plain comment, kept in Egret; it is not sent to the git host, does not count for the merge gate and changes no review. At most 10,000 characters, 2,000 comments per pull request and 30 comments a minute by this person (shared with issue comments). Allowed after merging and closing.",
+        "operationId": "create_cr_comment",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Pull request number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtCrCommentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtCrEvent"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_input`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, dbt:cr:read or dbt:cr:create, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`change_request_not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`plan_limit_reached` (2,000 comments)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`plan_text_too_long` (`details.field`, `details.max`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "More than 30 comments a minute by this person",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/comments/{comment}": {
+      "delete": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Delete a pull request comment",
+        "description": "The author or someone with `dbt:manage`; anyone else is 403 `plan_not_author`. The comment keeps its place without text.",
+        "operationId": "delete_cr_comment",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Pull request number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "comment",
+            "in": "path",
+            "description": "Comment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, dbt:cr:read or dbt:cr:create, or 403 `plan_not_author`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such pull request or comment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Edit a pull request comment",
+        "description": "Only the author may edit a comment; anyone else is 403 `plan_not_author`.",
+        "operationId": "update_cr_comment",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Pull request number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "comment",
+            "in": "path",
+            "description": "Comment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtCrCommentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtCrEvent"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_input`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, dbt:cr:read or dbt:cr:create, or 403 `plan_not_author`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such pull request or comment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`plan_text_too_long` (`details.field`, `details.max`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "More than 30 comments a minute by this person",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/commits": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "List the commits of a pull request",
+        "description": "Read from the git host, oldest first, at most 250. Needs `dbt:cr:read`. 60 git host list requests a minute per person (shared with the branch list).",
+        "operationId": "list_cr_commits",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "description": "Pull request number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtCommitList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`change_request_not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`git_host_not_connected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`git_host_unauthorized`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`git_host_error` or `git_host_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/data-diff": {
       "get": {
         "tags": [
@@ -102372,6 +102945,58 @@
           "debug"
         ]
       },
+      "DbtCommit": {
+        "type": "object",
+        "description": "One commit of a pull request.",
+        "required": [
+          "sha",
+          "message_first_line",
+          "author_name",
+          "committed_at"
+        ],
+        "properties": {
+          "sha": {
+            "type": "string"
+          },
+          "message_first_line": {
+            "type": "string"
+          },
+          "author_name": {
+            "type": "string"
+          },
+          "author_login": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The account on the Git host; `null` when the commit's address belongs to none."
+          },
+          "committed_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "DbtCommitList": {
+        "type": "object",
+        "description": "The commits of a pull request, oldest first, at most 250.",
+        "required": [
+          "items",
+          "truncated"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtCommit"
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "The pull request has more commits than these."
+          }
+        }
+      },
       "DbtCompileRequest": {
         "type": "object",
         "properties": {
@@ -102562,6 +103187,54 @@
           }
         }
       },
+      "DbtCrComment": {
+        "type": "object",
+        "description": "A comment on a pull request. It is stored in Egret only, never counts for the merge gate and\nnever changes a review.",
+        "required": [
+          "deleted",
+          "can_edit",
+          "can_delete"
+        ],
+        "properties": {
+          "body_md": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Markdown; `null` once deleted."
+          },
+          "edited_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "can_edit": {
+            "type": "boolean"
+          },
+          "can_delete": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DbtCrCommentRequest": {
+        "type": "object",
+        "description": "Body of a new or edited pull request comment.",
+        "required": [
+          "body_md"
+        ],
+        "properties": {
+          "body_md": {
+            "type": "string",
+            "description": "Markdown, at most 10,000 characters."
+          }
+        },
+        "additionalProperties": false
+      },
       "DbtCrDiff": {
         "type": "object",
         "required": [
@@ -102611,7 +103284,7 @@
       },
       "DbtCrEvent": {
         "type": "object",
-        "description": "One entry of a pull request's timeline. `kind`: `opened`, `edited`, `draft_changed`,\n`head_updated`, `ci_queued`, `ci_started`, `ci_passed`, `ci_failed`, `ci_errored`,\n`ci_cancelled`, `ci_superseded`, `status_publish_failed`, `merged`, `closed`, `reopened`,\n`sync_conflict`, `schema_dropped`, `webhook_ignored_fork`, `design_linked`, `design_unlinked`\n(`data.design` is the design's name).",
+        "description": "One entry of a pull request's timeline. `kind`: `opened`, `edited`, `draft_changed`,\n`head_updated`, `ci_queued`, `ci_started`, `ci_passed`, `ci_failed`, `ci_errored`,\n`ci_cancelled`, `ci_superseded`, `status_publish_failed`, `merged`, `closed`, `reopened`,\n`sync_conflict`, `schema_dropped`, `webhook_ignored_fork`, `design_linked`, `design_unlinked`\n(`data.design` is the design's name), `comment` (see `comment`), `review_submitted`,\n`review_synced`, `review_dismissed`, `review_stale` (see `review`).",
         "required": [
           "id",
           "kind",
@@ -102643,6 +103316,28 @@
           "at": {
             "type": "string",
             "format": "date-time"
+          },
+          "comment": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtCrComment",
+                "description": "The text of a `comment` entry; `null` for every other kind."
+              }
+            ]
+          },
+          "review": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtCrTimelineReview",
+                "description": "The review of a `review_submitted` or `review_synced` entry; `null` otherwise."
+              }
+            ]
           }
         }
       },
@@ -102977,6 +103672,52 @@
               "string",
               "null"
             ],
+            "format": "date-time"
+          }
+        }
+      },
+      "DbtCrTimelineReview": {
+        "type": "object",
+        "description": "A review as the timeline shows it. Whether it counts for the merge gate is in the list of\nreviews.",
+        "required": [
+          "id",
+          "reviewer",
+          "verdict",
+          "state",
+          "head_sha",
+          "submitted_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reviewer": {
+            "$ref": "#/components/schemas/DbtReviewer"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/DbtReviewVerdict"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DbtReviewState"
+          },
+          "head_sha": {
+            "type": "string"
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dismiss_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "submitted_at": {
+            "type": "string",
             "format": "date-time"
           }
         }

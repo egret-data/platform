@@ -5,6 +5,8 @@
  * egret unified data portal HTTP API. Every HTTP response carries a `x-request-id` header; quote it when reporting errors.
  * OpenAPI spec version: 0.1.0
  */
+import type { DbtCrComment } from './dbtCrComment';
+import type { DbtCrTimelineReview } from './dbtCrTimelineReview';
 import type { DbtUserRef } from './dbtUserRef';
 
 /**
@@ -12,7 +14,8 @@ import type { DbtUserRef } from './dbtUserRef';
  * `head_updated`, `ci_queued`, `ci_started`, `ci_passed`, `ci_failed`, `ci_errored`,
  * `ci_cancelled`, `ci_superseded`, `status_publish_failed`, `merged`, `closed`, `reopened`,
  * `sync_conflict`, `schema_dropped`, `webhook_ignored_fork`, `design_linked`, `design_unlinked`
- * (`data.design` is the design's name).
+ * (`data.design` is the design's name), `comment` (see `comment`), `review_submitted`,
+ * `review_synced`, `review_dismissed`, `review_stale` (see `review`).
  */
 export interface DbtCrEvent {
   id: string;
@@ -21,4 +24,6 @@ export interface DbtCrEvent {
   /** Kind-specific details (a sha, a check name, a reason); never a secret. */
   data: unknown;
   at: string;
+  comment?: null | DbtCrComment;
+  review?: null | DbtCrTimelineReview;
 }
