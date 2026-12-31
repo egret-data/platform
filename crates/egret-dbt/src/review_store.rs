@@ -159,6 +159,18 @@ impl ChangeRepo {
             .map_err(internal)
     }
 
+    /// The reviews with these ids, in one query.
+    pub async fn reviews_by_id(&self, ws: Uuid, cr: Uuid, ids: &[Uuid]) -> Result<Vec<ReviewRow>> {
+        let q = format!("{REVIEW_SELECT} AND r.id = ANY($3)");
+        sqlx::query_as(sqlx::AssertSqlSafe(q))
+            .bind(ws)
+            .bind(cr)
+            .bind(ids)
+            .fetch_all(&self.db.pool)
+            .await
+            .map_err(internal)
+    }
+
     pub async fn get_review(&self, ws: Uuid, cr: Uuid, id: Uuid) -> Result<Option<ReviewRow>> {
         let q = format!("{REVIEW_SELECT} AND r.id = $3");
         sqlx::query_as(sqlx::AssertSqlSafe(q))
