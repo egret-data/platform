@@ -15,6 +15,7 @@ import {
 } from "@/api/generated/dbt/dbt";
 import type { DbtChangeRequestDto, DbtMergeGate, DbtReviewVerdict } from "@/api/generated/model";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
+import { NewCommitsNotice } from "@/components/dbt/review/NewCommitsNotice";
 import { shortSha } from "@/components/dbt/review/reviewStatus";
 import { useUnsavedChangesWarning } from "@/lib/useUnsavedChangesWarning";
 
@@ -34,12 +35,18 @@ export function ReviewForm({
   cr,
   gate,
   draft,
+  shown,
+  onReload,
 }: {
   ws: string;
   projectId: string;
   cr: DbtChangeRequestDto;
   gate: DbtMergeGate | undefined;
   draft: ReturnType<typeof useReviewDraft>;
+  /** The commit on screen; the review is sent for this one. */
+  shown: string;
+  /** Present when newer commits arrived and no other line of the page says so. */
+  onReload?: () => void;
 }) {
   const qc = useQueryClient();
   const submit = useDbtSubmitReview();
@@ -52,7 +59,7 @@ export function ReviewForm({
     if (!gate) return;
     setError(null);
     try {
-      await submit.mutateAsync({ workspace: ws, id: projectId, n: cr.number, data: { verdict, body: body.trim() || null, head_sha: gate.head_sha } });
+      await submit.mutateAsync({ workspace: ws, id: projectId, n: cr.number, data: { verdict, body: body.trim() || null, head_sha: shown } });
       setBody("");
       toast.success(verdict === "approve" ? "Approval sent" : verdict === "request_changes" ? "Changes requested" : "Comment added");
       await Promise.all(
@@ -64,7 +71,10 @@ export function ReviewForm({
         ].map((queryKey) => qc.invalidateQueries({ queryKey })),
       );
     } catch (e) {
-      if (dbtErrorKind(e) === "review_head_changed") void qc.invalidateQueries({ queryKey: getDbtGetGateQueryKey(ws, projectId, cr.number) });
+      if (dbtErrorKind(e) === "review_head_changed") {
+        void qc.invalidateQueries({ queryKey: getDbtGetGateQueryKey(ws, projectId, cr.number) });
+        void qc.invalidateQueries({ queryKey: getDbtGetChangeRequestQueryKey(ws, projectId, cr.number) });
+      }
       setError(dbtErrorMessage(e, "Could not send the review."));
     }
   }
@@ -79,6 +89,7 @@ export function ReviewForm({
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       ) : null}
+      {onReload ? <NewCommitsNotice onReload={onReload} /> : null}
       <RadioGroup value={verdict} onValueChange={(v) => setVerdict(v as DbtReviewVerdict)} aria-label="Verdict" className="gap-2">
         {(["approve", "request_changes", "comment"] as const).map((v) => (
           <div key={v} className="flex items-center gap-2">
@@ -97,7 +108,7 @@ export function ReviewForm({
         {submit.isPending ? "Sending…" : verdict === "approve" ? "Approve" : verdict === "request_changes" ? "Request changes" : "Comment"}
       </Button>
       <p className="text-xs text-muted-foreground">
-        Applies to commit <span className="font-mono">{shortSha(gate?.head_sha)}</span>. A new commit makes it out of date.
+        Applies to commit <span className="font-mono">{shortSha(shown)}</span>. A new commit makes it out of date.
       </p>
     </section>
   );

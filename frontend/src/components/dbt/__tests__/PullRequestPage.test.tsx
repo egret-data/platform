@@ -175,6 +175,56 @@ describe("conversation", () => {
   });
 });
 
+describe("what arrives while somebody reads", () => {
+  const send = async (user: ReturnType<typeof userEvent.setup>, text: string) => {
+    await user.type(await box(), text);
+    await user.keyboard("{Control>}{Enter}{/Control}");
+  };
+
+  it("keeps the older entries that are open when a new event arrives", async () => {
+    const user = userEvent.setup();
+    setup("", AUTHOR, (s) => {
+      s.crPageSize = 2;
+      ["oldest", "middle one", "newer", "newer still", "almost newest", "newest"].forEach((body, i) => s.addCrEvent(13, said(`c${i}`, "u2", `The ${body}`, `2026-12-09T0${i}:00:00Z`)));
+    });
+    const list = await screen.findByTestId("cr-timeline", undefined, LONG);
+    const open = () => screen.queryByRole("button", { name: "Show older entries" });
+    await screen.findByRole("button", { name: "Show older entries" }, LONG);
+    for (let button = open(); button; button = open()) {
+      const before = list.textContent!.length;
+      await user.click(button);
+      await waitFor(() => expect(list.textContent!.length).toBeGreaterThan(before), LONG);
+    }
+    expect(list.textContent).toContain("The oldest");
+    await send(user, "Just now");
+    await waitFor(() => expect(list.textContent).toContain("Just now"), LONG);
+    for (const text of ["The oldest", "The middle one", "The newer", "The newest"]) await waitFor(() => expect(list.textContent).toContain(text), LONG);
+  });
+
+  it("keeps the commit on screen after a push, and reviews that one until Reload", async () => {
+    const user = userEvent.setup();
+    setup("", [...AUTHOR, "dbt:review"]);
+    await screen.findByTestId("review-form", undefined, LONG);
+    const cr = server.changeRequests.find((c) => c.number === 13)!;
+    const before = cr.head_sha;
+    cr.head_sha = "f".repeat(40);
+    await send(user, "Pushed under me");
+    await screen.findByTestId("new-commits", undefined, LONG);
+    expect(screen.getByTestId("new-commits").textContent).toContain("New commits were pushed. Reload to review them.");
+
+    await user.click(within(screen.getByTestId("review-form")).getByRole("button", { name: "Approve" }));
+    expect((await within(screen.getByTestId("review-form")).findByRole("alert", undefined, LONG)).textContent).toContain("The branch has new commits since you opened the page.");
+    expect(calls("POST", /\/change-requests\/13\/reviews$/)[0].body).toMatchObject({ head_sha: before });
+
+    await user.click(screen.getByRole("tab", { name: /^Files changed/ }));
+    expect(await screen.findByTestId("new-commits", undefined, LONG)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+    await waitFor(() => expect(screen.queryByTestId("new-commits")).toBeNull(), LONG);
+    await user.click(screen.getByRole("button", { name: "Review changes" }));
+    expect(screen.getByTestId("review-form").textContent).toContain("Applies to commit fffffff");
+  });
+});
+
 describe("comments", () => {
   it.each([
     ["only read", READ],

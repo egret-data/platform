@@ -27,6 +27,7 @@ import { ConfirmActionDialog } from "@/components/explore/ConfirmActionDialog";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import {
   getDbtGetChangeRequestQueryKey,
+  getDbtGetGateQueryKey,
   getDbtListChangeRequestsQueryKey,
   useDbtChangeRequestPlan,
   useDbtCloseChangeRequest,
@@ -45,7 +46,8 @@ import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { ChecksPanel } from "@/components/dbt/changes/ChecksPanel";
 import { PlanPanel } from "@/components/dbt/changes/PlanPanel";
-import { FilesPanel } from "@/components/dbt/review/FilesPanel";
+import { FilesPanel, filesKey } from "@/components/dbt/review/FilesPanel";
+import { useShownHead } from "@/components/dbt/review/shownHead";
 import { GateBar } from "@/components/dbt/review/GateBar";
 import type { CrTab } from "@/components/dbt/review/GateBar";
 import { ImpactPanel } from "@/components/dbt/review/ImpactPanel";
@@ -139,6 +141,7 @@ export default function ChangeRequestPage() {
     query: { retry: false, enabled: cr !== undefined, refetchInterval: cr && isCiActive(cr.ci.state) ? 4000 : false },
   });
   const gate = gateQuery.data?.status === 200 ? gateQuery.data.data : undefined;
+  const head = useShownHead(`${projectId}/${n}`, cr?.head_sha);
   const planQuery = useDbtChangeRequestPlan(ws, projectId, n, { query: { retry: false, enabled: cr !== undefined } });
   const plan = planQuery.data?.status === 200 ? planQuery.data.data : undefined;
   const reviewsQuery = useDbtListReviews(ws, projectId, n, { query: { retry: false, enabled: cr !== undefined } });
@@ -146,7 +149,7 @@ export default function ChangeRequestPage() {
   const project = projectQuery.data?.status === 200 ? projectQuery.data.data : undefined;
   const commits = useKnownCommitCount(ws, projectId, n);
   // Read what Files changed loaded; no request only for a number.
-  const filesQuery = useDbtListCrFiles(ws, projectId, n, { query: { enabled: false, retry: false } });
+  const filesQuery = useDbtListCrFiles(ws, projectId, n, { query: { queryKey: filesKey(ws, projectId, n, head.sha ?? ""), enabled: false, retry: false } });
   const files = filesQuery.data?.status === 200 ? filesQuery.data.data : undefined;
   const back = { to: changesPath(ws, projectId), label: "Pull requests" };
 
@@ -219,6 +222,17 @@ export default function ChangeRequestPage() {
   // Only a whole timeline can be counted.
   const comments = detail.timeline.next_cursor ? null : detail.timeline.items.filter((e) => e.comment && !e.comment.deleted).length;
   const mayReview = cr.status === "open" && gate?.viewer.can_review === true;
+  const shownSha = head.sha ?? cr.head_sha;
+  // A push since the reader arrived; a merged or closed pull request gets none.
+  const moved = cr.status === "open" && [cr.head_sha, gate?.head_sha].some((sha) => sha !== undefined && sha !== shownSha);
+  const reloadHead = async () => {
+    review.setError(null);
+    await Promise.all(
+      [getDbtGetChangeRequestQueryKey(ws, projectId, n), getDbtGetGateQueryKey(ws, projectId, n)].map((queryKey) => qc.invalidateQueries({ queryKey })),
+    );
+    head.reload();
+  };
+  const shown = { sha: shownSha, moved, onReload: () => void reloadHead() };
   const canComment = can("dbt:cr:create");
 
   return (
@@ -323,7 +337,7 @@ export default function ChangeRequestPage() {
                   onLinkDesign={() => setLinkOpen(true)}
                 />
               </div>
-              <ReviewForm ws={ws} projectId={projectId} cr={cr} gate={gate} draft={review} />
+              <ReviewForm ws={ws} projectId={projectId} cr={cr} gate={gate} draft={review} shown={shown.sha} onReload={shown.moved ? shown.onReload : undefined} />
               {canComment ? <PrCommentBox ws={ws} projectId={projectId} n={n} onClose={actions.close ? () => setClosing(true) : undefined} /> : null}
             </div>
             <aside aria-label="Pull request details" className="min-w-0 space-y-4 divide-y [&>*:not(:first-child)]:pt-4">
@@ -369,6 +383,7 @@ export default function ChangeRequestPage() {
             projectId={projectId}
             n={n}
             hostUrl={hostUrl}
+            shown={shown}
             action={
               mayReview ? (
                 <Button size="sm" className="bg-success text-success-foreground hover:bg-success/90" aria-expanded={reviewing} onClick={() => setReviewing((v) => !v)}>
@@ -379,7 +394,7 @@ export default function ChangeRequestPage() {
             below={
               mayReview && reviewing ? (
                 <div className="rounded-md border p-4">
-                  <ReviewForm ws={ws} projectId={projectId} cr={cr} gate={gate} draft={review} />
+                  <ReviewForm ws={ws} projectId={projectId} cr={cr} gate={gate} draft={review} shown={shown.sha} />
                 </div>
               ) : null
             }

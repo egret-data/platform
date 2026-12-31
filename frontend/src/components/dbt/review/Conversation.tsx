@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Ban,
@@ -22,7 +22,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { keepPreviousData, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
@@ -251,14 +251,14 @@ export function PrTimeline({
   const n = cr.number;
   const cursor = cr.timeline.next_cursor ?? null;
   const [wantsOlder, setWantsOlder] = useState(false);
-  // The generated fetcher, not the hook: the older pages follow a cursor.
+  // The generated fetcher, not the hook: the older pages follow a cursor. The cursor is not part of
+  // the key: it moves with every new event, and the pages already open must stay open.
   const older = useInfiniteQuery({
-    queryKey: [...getDbtChangeRequestTimelineQueryKey(ws, projectId, n), "older", cursor],
+    queryKey: [...getDbtChangeRequestTimelineQueryKey(ws, projectId, n), "older"],
     enabled: wantsOlder && cursor !== null,
     retry: false,
-    placeholderData: keepPreviousData,
-    initialPageParam: cursor ?? "",
-    queryFn: ({ pageParam, signal }) => dbtChangeRequestTimeline(ws, projectId, n, { cursor: pageParam }, { signal }),
+    initialPageParam: "",
+    queryFn: ({ pageParam, signal }) => dbtChangeRequestTimeline(ws, projectId, n, { cursor: pageParam || cursor! }, { signal }),
     getNextPageParam: (last) => (last.status === 200 ? (last.data.next_cursor ?? undefined) : undefined),
   });
   const reviews = useDbtListReviews(ws, projectId, n, { query: { retry: false } });
@@ -266,6 +266,22 @@ export function PrTimeline({
 
   const loaded = cursor !== null && wantsOlder ? (older.data?.pages.flatMap((p) => (p.status === 200 ? p.data.items : [])) ?? []) : [];
   const newestFirst = [...new Map([...cr.timeline.items, ...loaded].map((e) => [e.id, e])).values()];
+  // A new event moves the newest page on: read the open pages again from where it now ends, and
+  // go a page further while an entry the reader has had on screen is missing.
+  const readFrom = useRef(cursor);
+  const had = useRef({ n, ids: new Set<string>() });
+  const { refetch, fetchNextPage, hasNextPage, isFetching, isError } = older;
+  useEffect(() => {
+    if (had.current.n !== n) had.current = { n, ids: new Set() };
+    const here = new Set(newestFirst.map((e) => e.id));
+    const moved = readFrom.current !== cursor;
+    readFrom.current = cursor;
+    if (wantsOlder && cursor !== null) {
+      if (moved) void refetch();
+      else if (!isFetching && !isError && hasNextPage && [...had.current.ids].some((id) => !here.has(id))) void fetchNextPage();
+    }
+    for (const id of here) had.current.ids.add(id);
+  });
   // A review the host sent again has two entries; the card stands at the newest one.
   const cards = new Set<string>();
   const carded = new Set<string>();
