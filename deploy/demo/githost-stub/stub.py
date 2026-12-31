@@ -120,6 +120,21 @@ def create_pr(slug, b):
     return 201, pr_json(slug, n)
 
 
+def commits_of(slug, n):
+    p = STATE["prs"][slug][str(n)]
+    merged = p["state"] == "merged"
+    head = (p.get("merge_head") if merged else sha_of(slug, p["head"])) or p["head_sha"]
+    # A merged base holds the head, so the commits are counted from where the base stood when the request was opened.
+    base = p["base_sha"] if merged else sha_of(slug, p["base"]) or p["base_sha"]
+    log = git(slug, "log", "--reverse", "--format=%H%x1f%an%x1f%cI%x1f%s", f"{base}..{head}").stdout.splitlines()
+    out = []
+    for line in log:
+        sha, name, date, subject = line.split("\x1f", 3)
+        out.append({"sha": sha, "author": None,
+                    "commit": {"message": subject, "author": {"name": name}, "committer": {"date": date}}})
+    return out
+
+
 def files_of(slug, n):
     p = STATE["prs"][slug][str(n)]
     head, base = sha_of(slug, p["head"]), sha_of(slug, p["base"])
@@ -316,6 +331,9 @@ class H(BaseHTTPRequestHandler):
             if sub == "/files" and method == "GET":
                 per, page = int(q.get("per_page", ["30"])[0]), int(q.get("page", ["1"])[0])
                 return 200, files_of(slug, n)[(page - 1) * per: page * per], None
+            if sub == "/commits" and method == "GET":
+                per, page = int(q.get("per_page", ["30"])[0]), int(q.get("page", ["1"])[0])
+                return 200, commits_of(slug, n)[(page - 1) * per: page * per], None
             if sub == "/merge" and method == "PUT":
                 c, o = merge_pr(slug, n, b)
                 return c, o, None
