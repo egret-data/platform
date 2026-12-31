@@ -61,8 +61,7 @@ pub mod models;
 /// a flow's `outputs:` share -- render, then type with `inputs_check`'s
 /// coercer. Pure. `pub` as `inputs_check` is.
 pub mod outputs;
-/// W5b: real Kestra plugins run by the plugin host (`plugin-host/`). Task 2
-/// holds only the embedded catalog and its lockfile check.
+/// W5b: the catalog of Kestra plugin types, kept to name what publish refuses.
 pub mod plugins;
 pub mod publish;
 pub mod repo;
