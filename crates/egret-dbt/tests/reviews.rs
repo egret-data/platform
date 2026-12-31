@@ -287,6 +287,7 @@ async fn a_new_head_makes_reviews_stale_and_the_status_pending() {
 
 #[tokio::test]
 async fn dismiss_is_own_or_policy_manage_and_needs_a_reason() {
+    refused_reason_with_nul().await;
     let c = setup().await;
     let au = c.fx.member("ws_editor").await;
     let rv = c.fx.member("ws_editor").await;
@@ -611,4 +612,20 @@ async fn the_identity_list_uses_the_workspace_display_names() {
             ("named-login", "Nam Named", "Unknown user"),
         ]
     );
+}
+
+async fn refused_reason_with_nul() {
+    let c = setup().await;
+    let au = c.fx.member("ws_editor").await;
+    let rv = c.fx.member("ws_editor").await;
+    let n = c.open(&au, "feat-nul").await;
+    let head = c.head(n).await;
+    let (_, r) = c.review(&rv, n, "request_changes", &head).await;
+    let url = c.url(
+        n,
+        &format!("/reviews/{}/dismiss", r["id"].as_str().unwrap()),
+    );
+    let body = json!({"reason": "a\u{0}"}).to_string();
+    let (s, b) = c.fx.send_json("POST", &url, Some(&rv), true, &body).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
 }

@@ -644,7 +644,7 @@ async fn dismiss_review(
     st.projects.get(ws, id).await?;
     let cr = cr_of(&st, ws, id, n).await?;
     let reason = req.reason.trim();
-    if reason.is_empty() || reason.chars().count() > MAX_REVIEW_BODY {
+    if reason.is_empty() || reason.contains('\0') || reason.chars().count() > MAX_REVIEW_BODY {
         return Err(Error::InvalidInput(format!(
             "reason is required, up to {MAX_REVIEW_BODY} characters"
         ))

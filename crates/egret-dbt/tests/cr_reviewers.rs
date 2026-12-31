@@ -463,7 +463,10 @@ async fn an_owner_from_outside_the_workspace_is_not_named() {
         assert!(!b.to_string().contains("Outside Person"), "{tail}: {b}");
     }
     let (_, b) = c.get(&c.admin, n, "/reviewers").await;
-    assert_eq!(b["items"][0]["person"]["display_name"], "Unknown user", "{b}");
+    assert_eq!(
+        b["items"][0]["person"]["display_name"], "Unknown user",
+        "{b}"
+    );
 }
 
 #[tokio::test]
@@ -551,4 +554,16 @@ async fn asking_is_limited_like_the_other_pull_request_writes() {
     }
     let (s, b) = c.ask(&c.admin, n, &[]).await;
     assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{b}");
+}
+
+#[tokio::test]
+async fn a_search_text_that_cannot_be_stored_is_refused() {
+    let c = setup().await;
+    let n = c.open(&c.author, "feat-a").await;
+    for q in ["%00".to_string(), "a".repeat(101)] {
+        let (s, b) = c
+            .get(&c.author, n, &format!("/reviewers/candidates?q={q}"))
+            .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    }
 }

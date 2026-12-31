@@ -499,6 +499,9 @@ struct Candidate {
     groups: Vec<Uuid>,
 }
 
+/// The longest name searched for.
+const MAX_CANDIDATE_QUERY: usize = 100;
+
 /// At most 10 people who may be asked, by name. Scans on until it has them or runs out, so a
 /// person behind many who may not is not dropped.
 async fn candidates(
@@ -536,6 +539,11 @@ async fn search(
     needed: &[&'static str],
     unnamed: Unnamed,
 ) -> DbtResult<Vec<DbtPlanningPerson>> {
+    if q.is_some_and(|s| s.contains('\0') || s.chars().count() > MAX_CANDIDATE_QUERY) {
+        return Err(
+            Error::InvalidInput(format!("q takes up to {MAX_CANDIDATE_QUERY} characters")).into(),
+        );
+    }
     let pattern = q.map(str::trim).filter(|s| !s.is_empty()).map(|s| {
         s.replace('\\', "\\\\")
             .replace('%', "\\%")
