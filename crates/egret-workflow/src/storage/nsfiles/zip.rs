@@ -630,7 +630,12 @@ public class W9bZipRead { public static void main(String[] a) throws Exception {
         std::fs::create_dir_all(&dir).unwrap();
         let src = dir.join("W9bZipRead.java");
         std::fs::write(&src, JAVA_READ).unwrap();
+        // The JVM prints its own warnings on stdout, among the lines read below. On a busy
+        // machine that is the shared perf-data file being locked by another JVM.
         let o = std::process::Command::new("java")
+            .arg("-XX:-UsePerfData")
+            .arg("-Xlog:disable")
+            .arg("-Xlog:all=warning:stderr")
             .arg("-Dstdout.encoding=UTF-8")
             .arg(&src)
             .arg(path)
