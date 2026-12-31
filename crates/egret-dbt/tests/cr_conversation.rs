@@ -332,7 +332,10 @@ async fn comments_change_neither_the_gate_nor_a_review_and_stay_possible_after_m
     let reviews_before = c.get(&c.admin, n, "/reviews").await.1;
 
     let id = c.commented(&c.author, n, "please merge").await;
-    assert_eq!(c.gate(n).await, before);
+    // `evaluated_at` is the time of the answer, so it moves with every read.
+    let mut after = c.gate(n).await;
+    after["evaluated_at"] = before["evaluated_at"].clone();
+    assert_eq!(after, before);
     assert_eq!(c.get(&c.admin, n, "/reviews").await.1, reviews_before);
 
     // The review is an entry of the same timeline, below the newer comment.
@@ -370,8 +373,9 @@ async fn a_keyword_in_a_comment_links_nothing() {
     let issue = c.issue(&c.writer, "Fix revenue").await;
     let number: i32 = sqlx::query_scalar(
         "INSERT INTO dbt.change_requests (project_id, number, title, head_branch, base_branch, \
-           head_sha, host_url) \
-         VALUES ($1, 7, 't', 'feat', 'main', $2, 'https://git.example.test/x') RETURNING number",
+           head_sha, host_url, author_login) \
+         VALUES ($1, 7, 't', 'feat', 'main', $2, 'https://git.example.test/x', 'octo') \
+         RETURNING number",
     )
     .bind(c.pid)
     .bind("a".repeat(40))
