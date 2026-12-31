@@ -411,6 +411,10 @@ impl ChangeRepo {
         heard: Heard,
         merged_by: Option<Uuid>,
     ) -> Result<Applied> {
+        let pr = &PrInfo {
+            title: crate::planning::rules::without_controls(&pr.title),
+            ..pr.clone()
+        };
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
         let default_branch: Option<String> = sqlx::query_scalar(
             "SELECT default_branch FROM dbt.projects WHERE id = $1 AND workspace_id = $2 FOR SHARE",
