@@ -4,6 +4,7 @@ config, the pin measurement, the probe and the probe Dag. Manifests are read by 
 Kubernetes models, which drop a field they do not know: a dropped field is a failure."""
 from __future__ import annotations
 
+import base64
 import io
 import json
 import sys
@@ -23,6 +24,7 @@ from kubernetes import client  # noqa: E402
 
 import k4_audit  # noqa: E402
 import k4_config  # noqa: E402
+import k4_redact  # noqa: E402
 import k4_render  # noqa: E402
 import releases  # noqa: E402
 from egret_spike import probe  # noqa: E402
@@ -141,6 +143,17 @@ class ParseLineTest(unittest.TestCase):
     def test_parse_line_has_no_quotes(self):
         line = probe.parse_line("shop-prod", token_file="/nonexistent")
         self.assertEqual(line, "K4_PARSE_PROBE token=no_token release=no_token")
+
+
+class RedactTest(unittest.TestCase):
+    def test_a_token_is_replaced_by_its_audience(self):
+        def part(value):
+            return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
+
+        token = f"{part({'alg': 'RS256'})}.{part({'aud': 'trino'})}.c2ln"
+        text, seen = k4_redact.redact(f"password={token} other=eyJbroken and ***")
+        self.assertEqual(text, "password=<jwt aud=trino> other=<jwt aud=?> and ***")
+        self.assertEqual(seen, {"trino": 1, "?": 1})
 
 
 class ProbeDagTest(unittest.TestCase):

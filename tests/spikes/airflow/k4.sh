@@ -269,8 +269,15 @@ for _ in $(seq 100); do
   grep -q K4_CONN <<<"$log" && break
   sleep 2
 done
+python3 -I "$DIR/lib/k4_redact.py" <<<"$log" >"$A0_OUT/k4-connection-pod.log"
+measure "tokens in the connection pod's log, by audience: $(python3 -I "$DIR/lib/k4_redact.py" --count <<<"$log")"
 has password_is_masked_in_the_log 'K4_CONN login=svc_dbt_shop_prod password=\*\*\*' "$log"
 lacks no_token_in_the_task_log 'eyJ' "$log"
+expect connection_task_succeeds success "$(wait_ti a secrets connection 300)"
+ui_log=$(get a /api/v2/dags/k4_probe/dagRuns/secrets/taskInstances/connection/logs/1 || true)
+python3 -I "$DIR/lib/k4_redact.py" <<<"$ui_log" >"$A0_OUT/k4-connection-ui.log"
+measure "tokens in the same task's log in the UI, by audience: $(python3 -I "$DIR/lib/k4_redact.py" --count <<<"$ui_log")"
+has ui_log_shows_the_masked_password 'K4_CONN login=svc_dbt_shop_prod password=\*\*\*' "$ui_log"
 expect templated_task_runs success "$(wait_ti a secrets templated 300)"
 rendered=$(ti a secrets templated | json 'json.dumps(d["rendered_fields"])')
 has rendered_field_is_masked '\*\*\*' "$rendered"
