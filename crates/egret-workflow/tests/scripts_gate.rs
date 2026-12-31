@@ -616,7 +616,6 @@ fn configs(entries: &[(&str, &[&str])]) -> PluginConfigurations {
                 r#type: t.to_string(),
                 values: PluginConfigurationValues {
                     allowed_images: Some(imgs.iter().map(|s| s.to_string()).collect()),
-                    allowed_types: None,
                 },
             })
             .collect(),

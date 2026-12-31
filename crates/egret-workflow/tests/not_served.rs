@@ -314,10 +314,7 @@ async fn a_subflow_to_it_fails_its_run_with_the_message() {
 #[test]
 fn the_schema_offers_no_unserved_type() {
     let served = served_none();
-    let features = egret_workflow::spec::schema::SchemaFeatures {
-        kestra_plugins: true,
-        containers: true,
-    };
+    let features = egret_workflow::spec::schema::SchemaFeatures { containers: true };
     let deployment = egret_workflow::spec::schema::permissive_deployment();
     let schema = egret_workflow::spec::schema::served(&features, &deployment);
     let defs = schema.value["$defs"].as_object().expect("$defs");

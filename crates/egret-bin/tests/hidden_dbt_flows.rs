@@ -704,7 +704,6 @@ fn allow(kind: RunnerKind, image: &str) -> PluginConfigurations {
         r#type: kind.fqcn().to_string(),
         values: PluginConfigurationValues {
             allowed_images: Some(vec![image.to_string()]),
-            allowed_types: None,
         },
     }])
 }
@@ -714,8 +713,6 @@ async fn the_script_step_has_a_runner(pool: PgPool) {
     let w = world(pool).await;
     let mut cfg = config(ContainerRunner::Docker);
     cfg.plugin_configurations = allow(RunnerKind::Docker, "alpine:3");
-    // Required beside any runner; nothing here pulls it.
-    cfg.plugin_host.image = Some("alpine:3".into());
     let _engine = registry(&cfg, &w.pool).await;
     let runner = script_step::current().expect("handlers_for installs the step runner");
     assert_eq!(

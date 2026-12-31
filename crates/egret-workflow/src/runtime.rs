@@ -787,17 +787,9 @@ pub async fn reaper_pass(
 ///   orphan sweep. Returns the runner kind, which publish uses for a task with
 ///   no `taskRunner:`.
 ///
-/// `Err` for a `plugin_configurations` that fails
-/// `WorkflowConfig::validate_plugin_configurations` (W5b), checked first;
-/// for a Kubernetes configuration egret refuses (`run_as_user <= 0`) or
+/// `Err` for a Kubernetes configuration egret refuses (`run_as_user <= 0`) or
 /// a cluster client that cannot be built: a deployment that asked for
 /// containers and cannot have them must not start as if it had none.
-///
-/// W5b: with a runner, every catalog class is registered as `kestra.<FQCN>`
-/// ([`crate::worker::handlers::kestra`]) over the SAME runner `Arc`, and
-/// `secrets` is where their `secret()` reads (egret-bin passes its
-/// `WorkspaceSecretSource`). `workflow.plugin_host.image` is then required
-/// (`WorkflowConfig::validate_plugin_host`), a boot error.
 ///
 /// Package #4 Task C5: `egret.sql` ([`crate::worker::handlers::sql`]) is
 /// registered on every deployment, over `query` (egret-bin passes its one
@@ -811,14 +803,6 @@ pub async fn handlers_for(
     use crate::scripts::RunnerKind;
     use crate::worker::commands::{DockerRunner, OrphanSweep, TaskRunner};
 
-    // W5b: the boot check on `plugin_configurations`, first -- before
-    // `container_runner = none` returns below, so a misplaced
-    // `allowed-types`/`allowed-images` refuses to start on every deployment.
-    cfg.validate_plugin_configurations()
-        .map_err(egret_core::Error::InvalidInput)?;
-    // W5b: the plugin host's image (required with a runner) and heap.
-    cfg.validate_plugin_host()
-        .map_err(egret_core::Error::InvalidInput)?;
     let mut handlers = Handlers::with_core_tasks(crate::storage::current());
     // Package 10a Task 2: a `runIf:` renders inside a settle's transaction,
     // where `secret()` is read through the prefetch cache and fetched by the
@@ -938,7 +922,7 @@ pub async fn handlers_for(
                 (RunnerKind::Kubernetes, r.clone(), r)
             }
         };
-    register_runner_tasks(&mut handlers, cfg, kind, runner, pool, secrets);
+    register_runner_tasks(&mut handlers, cfg, kind, runner, pool);
     Ok((handlers.with_orphan_sweep(sweep), Some(kind)))
 }
 
@@ -969,8 +953,7 @@ pub fn kept_retention(days: u32) -> Option<Duration> {
 }
 
 /// The handlers a container runner adds, whichever runner it is: the four
-/// script types with their aliases and every `kestra.` catalog type, over
-/// ONE `runner`. Both runner arms of [`handlers_for`] end here, so the
+/// script types with their aliases, over ONE `runner`. Both runner arms of [`handlers_for`] end here, so the
 /// Kubernetes arm's keys are tested through this function without a
 /// cluster client (`served_for`'s drift test).
 fn register_runner_tasks(
@@ -979,7 +962,6 @@ fn register_runner_tasks(
     kind: crate::scripts::RunnerKind,
     runner: Arc<dyn crate::worker::commands::TaskRunner>,
     pool: PgPool,
-    secrets: Arc<dyn crate::runners::secrets::SecretSource>,
 ) {
     use crate::worker::handlers::script::ScriptRuntime;
 
@@ -1006,25 +988,6 @@ fn register_runner_tasks(
             pool: Some(pool.clone()),
         }),
     );
-    let kestra_runtime = Arc::new(crate::worker::handlers::kestra::KestraRuntime {
-        runner,
-        runner_kind: kind,
-        features,
-        plugin_configurations: cfg.plugin_configurations.clone(),
-        host: cfg.plugin_host.clone(),
-        secrets,
-        // W9a Task 9: the plugin storage bridge stages from, and collects
-        // into, the installed store.
-        files: crate::storage::current(),
-        // W9b Task 10: namespace-file values are resolved on this pool.
-        pool: Some(pool),
-    });
-    // #18d-2a: the scheduler (not a handler context) reads this same `Arc`
-    // via `runtime_current()`. First install wins; a repeat call (tests that
-    // build handlers twice) keeps the first, so the `Err` is deliberately
-    // dropped.
-    let _ = crate::worker::handlers::kestra::install_runtime(kestra_runtime.clone());
-    crate::worker::handlers::kestra::register(handlers, kestra_runtime);
 }
 
 /// `workflow.kubernetes.*` in the runner's own vocabulary.
@@ -1189,12 +1152,10 @@ pub fn served_for(cfg: &egret_config::WorkflowConfig) -> Served {
     if cfg.container_runner == egret_config::ContainerRunner::None {
         return Served(out);
     }
-    // `register_runner_tasks`: the four script types (`add_publishable`),
-    // then every catalog class under `kestra.<FQCN>` (`register`, no alias).
+    // `register_runner_tasks`: the four script types.
     crate::scripts::ScriptKind::ALL
         .into_iter()
         .for_each(|k| add_publishable(k.fqcn()));
-    out.extend(crate::plugins::prefixed_types().map(String::from));
     Served(out)
 }
 
@@ -1299,7 +1260,6 @@ mod tests {
         let mut cfg = egret_config::Config::default().workflow;
         cfg.container_runner = runner;
         // A runner needs the plugin host's image (a boot error without it).
-        cfg.plugin_host.image = Some("egret-plugin-host:dev".into());
         cfg
     }
 
@@ -1461,7 +1421,6 @@ mod tests {
             crate::scripts::RunnerKind::Kubernetes,
             Arc::new(crate::worker::commands::DockerRunner::new()),
             unconnected_pool(),
-            Arc::new(NoSecrets),
         );
         assert_eq!(served_for(&cfg), Served::from_handlers(&h));
     }

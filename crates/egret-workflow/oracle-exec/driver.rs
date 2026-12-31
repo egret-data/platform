@@ -230,7 +230,6 @@ fn oracle_plugin_configurations() -> egret_config::PluginConfigurations {
         r#type: egret_workflow::scripts::DOCKER_RUNNER.to_string(),
         values: PluginConfigurationValues {
             allowed_images: Some(vec!["*".into(), "*/*".into(), "*/*/*".into()]),
-            allowed_types: None,
         },
     }])
 }
@@ -366,7 +365,6 @@ pub async fn publish_corpus(pool: &PgPool, ws: Uuid, by: UserId) -> BTreeMap<Str
         feature_enabled: true,
         plugin_configurations: &plugin_configurations,
         default_runner: Some(egret_workflow::scripts::RunnerKind::Docker),
-        kestra_plugins_enabled: false,
     };
 
     let entries = super::corpus();

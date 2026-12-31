@@ -46,7 +46,6 @@ pub mod dbt_run_job;
 pub mod dbt_run_pipeline;
 pub mod fail;
 pub mod http;
-pub mod kestra;
 pub mod kv;
 pub mod log;
 pub mod namespace;

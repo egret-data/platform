@@ -71,7 +71,6 @@ filter = '''
   binary_id(egret-provisioner::docker_live)
   | binary_id(egret-workflow::container_docker_live)
   | binary_id(egret-workflow::working_dir_docker_live)
-  | binary_id(egret-workflow::plugin_host_live)
   | binary_id(egret-workflow::k8s_runner_live)
   | binary_id(egret-perm-compile::opa_differential)
   | binary_id(egret-dataapi::serving_shared_store)

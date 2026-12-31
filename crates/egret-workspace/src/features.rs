@@ -58,7 +58,6 @@ pub const FEATURE_KEYS: &[&str] = &[
     "data_api",
     "workflows",
     "workflow_containers",
-    "workflow_kestra_plugins",
     "dbt",
 ];
 
@@ -126,14 +125,6 @@ const DEPENDENCIES: &[(&str, &str, &str)] = &[
         "workflow_containers",
         "workflows",
         "workflow_containers requires workflows to be enabled",
-    ),
-    // W5b: a Kestra plugin task runs in W5a's container runner, so a
-    // workspace may run scripts without plugins, never plugins without
-    // scripts (W5b spec §5).
-    (
-        "workflow_kestra_plugins",
-        "workflow_containers",
-        "workflow_kestra_plugins requires workflow_containers to be enabled",
     ),
 ];
 
@@ -313,18 +304,6 @@ pub const FEATURES: &[Feature] = &[
         rules: &[],
         // W5a, the user's decision of 2026-09-28: the first feature that is
         // OFF until a platform admin turns it on for a workspace.
-        default_enabled: false,
-    },
-    Feature {
-        key: "workflow_kestra_plugins",
-        label: "Workflow Kestra plugins",
-        description: "Run Kestra plugin tasks (kestra.<class>, the JDBC plugins) in the plugin host container. Requires workflow containers.",
-        // Like `workflow_containers`: it gates EXECUTION, not a URL prefix. A
-        // `kestra.*` task is refused at publish and at run by
-        // `egret_workflow::plugins::gate` while it is off.
-        rules: &[],
-        // W5b spec §5: off until a platform admin turns it on, and it
-        // requires `workflow_containers` (see `DEPENDENCIES`).
         default_enabled: false,
     },
     Feature {
@@ -693,7 +672,7 @@ mod tests {
 
     /// W5a: `workflow_containers` is catalogued, OFF by default, gates no
     /// URL (it gates execution), and requires `workflows`. Every other key
-    /// but W5b's `workflow_kestra_plugins` keeps `default_enabled: true`, so
+    /// but `dbt` keeps `default_enabled: true`, so
     /// nothing that existed before moved.
     #[test]
     fn workflow_containers_is_off_by_default() {
@@ -704,10 +683,7 @@ mod tests {
             .filter(|f| !f.default_enabled)
             .map(|f| f.key)
             .collect();
-        assert_eq!(
-            off_by_default,
-            vec!["workflow_containers", "workflow_kestra_plugins", "dbt"]
-        );
+        assert_eq!(off_by_default, vec!["workflow_containers", "dbt"]);
         let f = FEATURES
             .iter()
             .find(|f| f.key == "workflow_containers")
@@ -722,11 +698,7 @@ mod tests {
             Some("workflow_containers requires workflows to be enabled")
         );
         assert_eq!(
-            violates_dependencies(&disabled(&[
-                "workflows",
-                "workflow_containers",
-                "workflow_kestra_plugins"
-            ])),
+            violates_dependencies(&disabled(&["workflows", "workflow_containers"])),
             None
         );
     }
@@ -775,38 +747,12 @@ mod tests {
         assert_eq!(gated_feature("dbt", "GET"), Some("dbt"));
     }
 
-    /// W5b: `workflow_kestra_plugins` is catalogued last, OFF by default,
-    /// gates no URL, and requires `workflow_containers` -- plugins never
-    /// without scripts; scripts without plugins is fine.
+    /// The Kestra plugin host is gone, and its switch with it.
     #[test]
-    fn workflow_kestra_plugins_is_off_by_default_and_requires_containers() {
-        assert_eq!(
-            FEATURE_KEYS[FEATURE_KEYS.len() - 2],
-            "workflow_kestra_plugins"
-        );
-        assert_eq!(default_enabled("workflow_kestra_plugins"), Some(false));
-        let f = FEATURES
-            .iter()
-            .find(|f| f.key == "workflow_kestra_plugins")
-            .unwrap();
-        assert!(f.rules.is_empty(), "it gates execution, not a URL prefix");
-
-        let disabled =
-            |keys: &[&str]| -> HashSet<String> { keys.iter().map(|k| k.to_string()).collect() };
-        assert_eq!(
-            violates_dependencies(&disabled(&["workflow_containers"])),
-            Some("workflow_kestra_plugins requires workflow_containers to be enabled")
-        );
-        // The control: scripts on, plugins off is a legal state.
-        assert_eq!(
-            violates_dependencies(&disabled(&["workflow_kestra_plugins"])),
-            None
-        );
-        // And the fresh-workspace default (both off) is legal.
-        assert_eq!(
-            violates_dependencies(&effective_disabled(Vec::<(String, bool)>::new())),
-            None
-        );
+    fn the_plugin_switch_is_unknown() {
+        assert!(!is_known("workflow_kestra_plugins"));
+        assert!(!FEATURE_KEYS.contains(&"workflow_kestra_plugins"));
+        assert_eq!(default_enabled("workflow_kestra_plugins"), None);
     }
 
     /// The rule for an absent row, on the pure half: no rows at all disables
@@ -818,17 +764,12 @@ mod tests {
         let none: Vec<(String, bool)> = Vec::new();
         assert_eq!(
             effective_disabled(none),
-            [
-                "workflow_containers".to_string(),
-                "workflow_kestra_plugins".to_string(),
-                "dbt".to_string()
-            ]
-            .into_iter()
-            .collect()
+            ["workflow_containers".to_string(), "dbt".to_string()]
+                .into_iter()
+                .collect()
         );
         let rows = vec![
             ("workflow_containers".to_string(), true),
-            ("workflow_kestra_plugins".to_string(), true),
             ("charts".to_string(), false),
             ("retired_key".to_string(), false),
             ("other_retired".to_string(), true),

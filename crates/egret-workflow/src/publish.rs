@@ -15,18 +15,13 @@
 //!    `scripts::gate::check` -- the workspace's `workflow_containers`
 //!    feature, the runner's `allowed-images` -- or publish is `InvalidInput`
 //!    naming the refusal. See [`ScriptGate`] and [`check_script_tasks`];
-//!    3c. (W5b) every Kestra plugin task (`type: kestra.<FQCN>`) passes ITS
-//!    one gate, `plugins::gate::check` -- `workflow_kestra_plugins` AND
-//!    `workflow_containers`, a configured runner, the `kestra` entry's
-//!    `allowed-types`. See [`check_plugin_tasks`];
+//!    3c. a `kestra.<FQCN>` trigger is refused. See [`check_plugin_triggers`];
 //! 4. walk every task; `registry::known_type(&task.r#type)` -- `None` is
 //!    `InvalidInput`, naming the type, so a typo like `egret.sqll` fails to
 //!    publish instead of resolving vacuously and failing only at run time,
 //!    in W3, with no author present. A `core.subflow` task never reaches this
 //!    check at all -- it is a typed `TaskKind::Subflow`, not a `Leaf`, and is
-//!    resolved by its own arm below instead (fix round 1). (W5b) A type
-//!    `plugins::lookup` resolves (a `kestra.<FQCN>` in the catalog) is
-//!    accepted too; a plugin task has no `RefField`s;
+//!    resolved by its own arm below instead (fix round 1);
 //! 5. for each of that type's declared `RefField`s, read the leaf's own
 //!    field and ask `refs` which workspace owns it, refusing **both** an
 //!    absent object and one owned by a *different* workspace as the
@@ -128,10 +123,6 @@ pub struct ScriptGate<'a> {
     /// `container_runner`"). `None` when none is configured, in which case a
     /// script task with no `taskRunner:` is refused -- nothing would run it.
     pub default_runner: Option<RunnerKind>,
-    /// (W5b) `workflow_kestra_plugins` is ON for the workspace. A plugin task
-    /// needs this AND [`ScriptGate::feature_enabled`] (`workflow_containers`)
-    /// AND a [`ScriptGate::default_runner`] -- see [`check_plugin_tasks`].
-    pub kestra_plugins_enabled: bool,
 }
 
 static NO_PLUGIN_CONFIGURATIONS: PluginConfigurations = PluginConfigurations(Vec::new());
@@ -145,7 +136,6 @@ impl ScriptGate<'static> {
             feature_enabled: false,
             plugin_configurations: &NO_PLUGIN_CONFIGURATIONS,
             default_runner: None,
-            kestra_plugins_enabled: false,
         }
     }
 }
@@ -231,65 +221,16 @@ pub fn check_script_tasks(flow: &Flow, gate: &ScriptGate<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Step 3c (W5b): every Kestra plugin task in `flow` (`plugins::plugin_tasks`,
-/// which walks `errors:` too) through the ONE plugin gate,
-/// `plugins::gate::check`. The first refusal is `InvalidInput`, naming the
-/// task and the reason.
-///
-/// Runs after `validate`, so every plugin task here already parses; a parse
-/// error is still answered (not unwrapped) in case a caller skipped step 3.
-pub fn check_plugin_tasks(flow: &Flow, gate: &ScriptGate<'_>) -> Result<()> {
-    for (_path, task, spec) in plugins::plugin_tasks(flow) {
-        let parsed = plugins::parse(&task.r#type, spec).map_err(|refusals| {
-            Error::InvalidInput(
-                refusals
-                    .iter()
-                    .map(|r| format!("task '{}': {}", task.id, r.message))
-                    .collect::<Vec<_>>()
-                    .join("; "),
-            )
-        })?;
-        plugins::gate::check(&plugins::gate::GateInput {
-            feature_enabled: gate.kestra_plugins_enabled,
-            containers_enabled: gate.feature_enabled,
-            plugin_configurations: gate.plugin_configurations,
-            runner: gate.default_runner,
-            fqcn: parsed.fqcn,
-        })
-        .map_err(|why| Error::InvalidInput(format!("task '{}': {why}", task.id)))?;
+/// Step 3c: a `kestra.<FQCN>` trigger is refused, because nothing polls it.
+/// (A `kestra.` task is refused by `spec::unrunnable`.)
+pub fn check_plugin_triggers(flow: &Flow) -> Result<()> {
+    match plugins::plugin_triggers(flow).first() {
+        Some((_, t)) => Err(Error::InvalidInput(format!(
+            "trigger '{}': this egret does not run `kestra.` triggers",
+            t.id
+        ))),
+        None => Ok(()),
     }
-    Ok(())
-}
-
-/// Step 3c, triggers (#18d-2b): every `kestra.<FQCN>` plugin trigger in `flow`
-/// through the same gate as a plugin task, `plugins::gate::check`
-/// (`workflow_kestra_plugins` + `workflow_containers` + a runner +
-/// `allowed-types`). The first refusal is `InvalidInput`, naming the trigger.
-///
-/// Runs after `validate`, so a served (polling) type is all that reaches it; a
-/// type that is not is still answered, not assumed.
-pub fn check_plugin_triggers(flow: &Flow, gate: &ScriptGate<'_>) -> Result<()> {
-    for (_, trigger) in plugins::plugin_triggers(flow) {
-        if let Some(r) = plugins::trigger_refusal_in(plugins::catalog(), &trigger.r#type) {
-            return Err(Error::InvalidInput(format!(
-                "trigger '{}': {}",
-                trigger.id, r.message
-            )));
-        }
-        let fqcn = trigger
-            .r#type
-            .strip_prefix(plugins::PREFIX)
-            .unwrap_or(&trigger.r#type);
-        plugins::gate::check(&plugins::gate::GateInput {
-            feature_enabled: gate.kestra_plugins_enabled,
-            containers_enabled: gate.feature_enabled,
-            plugin_configurations: gate.plugin_configurations,
-            runner: gate.default_runner,
-            fqcn,
-        })
-        .map_err(|why| Error::InvalidInput(format!("trigger '{}': {why}", trigger.id)))?;
-    }
-    Ok(())
 }
 
 /// Publish `flow`'s current draft: parse, validate, resolve every reference,
@@ -362,9 +303,8 @@ pub async fn publish_gated(
 
     // Step 3b (W5a).
     check_script_tasks(&parsed, gate)?;
-    // Step 3c (W5b).
-    check_plugin_tasks(&parsed, gate)?;
-    check_plugin_triggers(&parsed, gate)?;
+    // Step 3c.
+    check_plugin_triggers(&parsed)?;
 
     // Steps 4-6: walk every task in all four root lists (mirrors
     // `spec::validate`'s own walk over `tasks`/`errors`/`finally`/
@@ -654,68 +594,20 @@ async fn resolve_trigger_dependencies(
 }
 
 #[cfg(test)]
-mod plugin_trigger_gate_tests {
+mod plugin_trigger_tests {
     use super::*;
-    use crate::spec::parse;
-
-    const PG: &str = "kestra.io.kestra.plugin.jdbc.postgresql.Trigger";
-
-    fn flow() -> Flow {
-        parse(&format!(
-            "id: f\nnamespace: a.b\ntasks:\n  - id: t\n    type: core.log\n    message: x\n\
-             triggers:\n  - id: poll\n    type: {PG}\n    url: jdbc:postgresql://h/db\n    sql: select 1\n"
-        ))
-        .unwrap()
-    }
-
-    fn open_gate(configs: &PluginConfigurations) -> ScriptGate<'_> {
-        ScriptGate {
-            feature_enabled: true,
-            plugin_configurations: configs,
-            default_runner: Some(RunnerKind::Docker),
-            kestra_plugins_enabled: true,
-        }
-    }
 
     #[test]
-    fn a_plugin_polling_trigger_with_the_feature_off_is_refused_with_the_feature_message() {
-        let configs = PluginConfigurations::default();
-        let gate = ScriptGate {
-            kestra_plugins_enabled: false,
-            ..open_gate(&configs)
-        };
-        let Err(Error::InvalidInput(m)) = check_plugin_triggers(&flow(), &gate) else {
+    fn a_plugin_trigger_is_refused_by_name() {
+        let flow = crate::spec::parse(
+            "id: f\nnamespace: a.b\ntasks:\n  - id: t\n    type: core.log\n    message: x\n\
+             triggers:\n  - id: poll\n    type: kestra.io.kestra.plugin.jdbc.postgresql.Trigger\n    \
+             sql: select 1\n",
+        )
+        .unwrap();
+        let Err(Error::InvalidInput(m)) = check_plugin_triggers(&flow) else {
             panic!("expected a refusal");
         };
         assert!(m.contains("trigger 'poll'"), "{m}");
-        assert!(m.contains(plugins::FEATURE_KEY), "{m}");
-        // The fail-closed no-gate entry point refuses it too.
-        assert!(check_plugin_triggers(&flow(), &ScriptGate::closed()).is_err());
-    }
-
-    #[test]
-    fn a_plugin_polling_trigger_with_the_feature_on_and_the_type_allowed_passes() {
-        let configs = PluginConfigurations::default();
-        check_plugin_triggers(&flow(), &open_gate(&configs)).unwrap();
-
-        let allowing: PluginConfigurations = serde_json::from_value(serde_json::json!([
-            {"type": plugins::CONFIG_TYPE,
-             "values": {"allowed-types": ["io.kestra.plugin.jdbc.postgresql.*"]}}
-        ]))
-        .unwrap();
-        check_plugin_triggers(&flow(), &open_gate(&allowing)).unwrap();
-    }
-
-    #[test]
-    fn a_plugin_polling_trigger_outside_allowed_types_is_refused() {
-        let denying: PluginConfigurations = serde_json::from_value(serde_json::json!([
-            {"type": plugins::CONFIG_TYPE, "values": {"allowed-types": ["io.kestra.plugin.jdbc.mysql.*"]}}
-        ]))
-        .unwrap();
-        let Err(Error::InvalidInput(m)) = check_plugin_triggers(&flow(), &open_gate(&denying))
-        else {
-            panic!("expected a refusal");
-        };
-        assert!(m.contains("allowed-types"), "{m}");
     }
 }

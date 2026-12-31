@@ -129,7 +129,6 @@ async fn run_flow(flow: &str) -> Option<(TaskCommands, Vec<String>)> {
                 r#type: RunnerKind::Docker.fqcn().to_string(),
                 values: PluginConfigurationValues {
                     allowed_images: Some(vec!["*".into(), "*/*".into()]),
-                    allowed_types: None,
                 },
             }]),
             features: Arc::new(FixedFeatureState(true)),

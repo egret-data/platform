@@ -978,7 +978,6 @@ async fn a_later_task_stages_an_earlier_tasks_output_uri_end_to_end() {
                     .to_string(),
                 values: PluginConfigurationValues {
                     allowed_images: Some(vec!["*".into(), "*/*".into()]),
-                    allowed_types: None,
                 },
             }]),
             features: Arc::new(FixedFeatureState(true)),
@@ -1145,7 +1144,6 @@ fn collecting_registry(
                     .to_string(),
                 values: PluginConfigurationValues {
                     allowed_images: Some(vec!["*".into(), "*/*".into()]),
-                    allowed_types: None,
                 },
             }]),
             features: Arc::new(FixedFeatureState(true)),

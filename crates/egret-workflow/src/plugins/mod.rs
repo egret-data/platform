@@ -59,19 +59,9 @@ use serde_json::{Map, Value};
 
 use crate::models::{Flow, Task, TaskKind, Trigger};
 
-pub mod gate;
-
 /// The `type:` prefix that marks a Kestra plugin task (user decision: the
 /// only spelling; "runs in the JVM host").
 pub const PREFIX: &str = "kestra.";
-
-/// The feature key that gates plugin tasks (`egret_workspace::features`).
-/// Off by default, and it requires `workflow_containers`.
-pub const FEATURE_KEY: &str = "workflow_kestra_plugins";
-
-/// The `plugin_configurations` entry type whose `allowed-types` governs
-/// plugin tasks.
-pub const CONFIG_TYPE: &str = egret_config::KESTRA_CONFIG_TYPE;
 
 /// `{"lockSha256", "kestra", "classes": {FQCN: {"properties": {name:
 /// {"schema", "required"}}, "outputs": [..]}}}`.

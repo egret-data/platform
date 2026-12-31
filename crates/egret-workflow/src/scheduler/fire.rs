@@ -117,8 +117,7 @@ enum Fate {
 /// load-bearing flag): the claim advances `next_evaluation_date += interval`
 /// and COMMITS, then [`Step::Poll`] carries everything the poll needs so
 /// [`fire_due`] can run it **outside** any transaction and start the execution
-/// it fires in a fresh one. Plugin polling triggers (#18d-2b) share this shape
-/// ([`PollJob::Plugin`]). A poll error never rolls the interval advance back:
+/// it fires in a fresh one. A poll error never rolls the interval advance back:
 /// the tick is consumed either way, as Kestra's next-interval scheduling does.
 enum Step {
     Settled(Fate),
@@ -145,23 +144,9 @@ struct HttpPollJob {
     http: HttpTrigger,
 }
 
-/// The out-of-lock plugin-trigger poll's job (#18d-2b).
-struct PluginPollJob {
-    site: PollSite,
-    /// The `kestra.<FQCN>` type as written.
-    r#type: String,
-    /// The trigger's own properties (what the host is given).
-    spec: serde_json::Value,
-    /// The persisted `next_evaluation_date` the claim read (the host's
-    /// `TriggerContext.nextExecutionDate`) and the claim's `now`.
-    next_evaluation_date: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
-}
-
 /// A poll to run outside the lock.
 enum PollJob {
     Http(Box<HttpPollJob>),
-    Plugin(Box<PluginPollJob>),
 }
 
 /// One pass: every due trigger evaluated at most once. Returns when none is
@@ -222,7 +207,6 @@ pub async fn fire_due(pool: &PgPool) -> Result<PassReport> {
             Step::Settled(fate) => fate,
             Step::Poll(job) => match job {
                 PollJob::Http(job) => run_http_poll(pool, *job).await?,
-                PollJob::Plugin(job) => run_plugin_poll(pool, *job, poll_runtime()).await?,
             },
         };
         match fate {
@@ -346,9 +330,6 @@ async fn fire_one(at: &mut Txn, c: &Claimed, poll_out: &mut Option<PollJob>) -> 
     // Package 11e: a polling trigger takes the interval path, not a date tick.
     if let TriggerKind::HttpTrigger(h) = &trigger.kind {
         return fire_http_tick(at, c, trigger, h, poll_out).await;
-    }
-    if let TriggerKind::PluginTrigger { r#type, spec } = &trigger.kind {
-        return fire_plugin_tick(at, c, trigger, r#type, spec, poll_out).await;
     }
     // A backfill belongs to a `Schedule` only (W7f §3.9); `schedule` is `None`
     // for a `ScheduleOnDates`, which has none to resume.
@@ -876,56 +857,6 @@ async fn fire_http_tick(
     Ok(Fate::Skipped)
 }
 
-/// #18d-2b Task 3: a due polling plugin trigger is an interval tick whose host
-/// poll must not hold the trigger row lock (the [`fire_http_tick`] shape).
-///
-/// Inside the claim's transaction this only: applies the `allowConcurrent`
-/// hold BEFORE polling, advances `next_evaluation_date = db_now + interval`
-/// (the spec's `interval`, 60s by default), and hands a [`PluginPollJob`] up
-/// through `poll_out`. The transaction commits the advance and releases the
-/// lock; [`fire_due`] then runs [`run_plugin_poll`] outside it. A poll error
-/// never rolls the advance back, so a failing host cannot hot-loop.
-async fn fire_plugin_tick(
-    at: &mut Txn,
-    c: &Claimed,
-    trigger: &Trigger,
-    r#type: &str,
-    spec: &serde_json::Value,
-    poll_out: &mut Option<PollJob>,
-) -> Result<Fate> {
-    let interval = match crate::trigger::plugin_trigger::interval(spec) {
-        Ok(i) => i,
-        Err(why) => {
-            take_off_queue(at.conn(), c, &why).await?;
-            return Ok(Fate::Errored);
-        }
-    };
-    if !trigger.allow_concurrent && has_live_execution(at, c).await? {
-        return Ok(Fate::Held);
-    }
-    sqlx::query(
-        "UPDATE workflow.triggers SET next_evaluation_date = $3, evaluated_at = $4, \
-                last_error = NULL, updated_at = now() \
-          WHERE flow_id = $1 AND trigger_id = $2",
-    )
-    .bind(c.flow_id)
-    .bind(&c.trigger_id)
-    .bind(c.db_now + interval)
-    .bind(c.db_now)
-    .execute(at.conn())
-    .await
-    .map_err(db_err)?;
-    *poll_out = Some(PollJob::Plugin(Box::new(PluginPollJob {
-        site: poll_site(c, trigger),
-        r#type: r#type.to_string(),
-        spec: spec.clone(),
-        next_evaluation_date: c.next_evaluation_date,
-        now: c.db_now,
-    })));
-    // Replaced by the poll's own fate (see `claim_and_fire`).
-    Ok(Fate::Skipped)
-}
-
 /// Package 11d: does any execution this trigger started still run? Derived
 /// (`execution_is_idle`, migration 0210), race-free under the claim's row lock.
 async fn has_live_execution(at: &mut Txn, c: &Claimed) -> Result<bool> {
@@ -952,155 +883,6 @@ fn poll_site(c: &Claimed, trigger: &Trigger) -> PollSite {
         namespace: c.namespace.clone(),
         flow_key: c.flow_key.clone(),
         trigger: trigger.clone(),
-    }
-}
-
-/// The runtime a plugin poll runs on: the process-wide install, unless a test
-/// pinned one ([`plugin_runtime`]).
-fn poll_runtime() -> Option<std::sync::Arc<crate::worker::handlers::kestra::KestraRuntime>> {
-    #[cfg(any(test, feature = "test-util"))]
-    if let Some(pinned) = plugin_runtime::pinned() {
-        return pinned;
-    }
-    crate::worker::handlers::kestra::runtime_current()
-}
-
-/// Test seam for [`poll_runtime`]: the install is a once-per-process
-/// `OnceLock`, so a test pins the runtime (or its absence) here instead.
-#[cfg(any(test, feature = "test-util"))]
-pub mod plugin_runtime {
-    use std::sync::{Arc, Mutex};
-
-    use crate::worker::handlers::kestra::KestraRuntime;
-
-    type Pinned = Option<Option<Arc<KestraRuntime>>>;
-    static PINNED: Mutex<Pinned> = Mutex::new(None);
-
-    /// Pin `rt` (`None` = no runtime installed) until [`unpin`].
-    pub fn pin(rt: Option<Arc<KestraRuntime>>) {
-        *PINNED.lock().expect("the pin's lock") = Some(rt);
-    }
-
-    /// Back to the process-wide install.
-    pub fn unpin() {
-        *PINNED.lock().expect("the pin's lock") = None;
-    }
-
-    pub(super) fn pinned() -> Pinned {
-        PINNED.lock().expect("the pin's lock").clone()
-    }
-}
-
-/// The out-of-lock half of a plugin-trigger tick: ask the host whether the
-/// trigger fires, through #18d-2a's [`evaluate_trigger`] (120s-bounded, the
-/// container released on every path).
-///
-/// Runs under NO transaction: the interval advance has already committed.
-///
-/// * No runtime (`None`): logged, skipped; the tick is consumed.
-/// * A host error (exit 2/3/4, the timeout, a runner outage) is a trigger
-///   error, routed through `failOnTriggerError` ([`on_trigger_error`]): a
-///   born-failed execution, or `last_error` on the row.
-/// * `fired: false`: nothing starts.
-/// * `fired: true`: `when:` gates it, then one execution starts
-///   ([`fire_http_execution`], the http.Trigger shape): `trigger.*` = the
-///   outputs, the plugin's labels minus every `system.*` key.
-async fn run_plugin_poll(
-    pool: &PgPool,
-    job: PluginPollJob,
-    runtime: Option<std::sync::Arc<crate::worker::handlers::kestra::KestraRuntime>>,
-) -> Result<Fate> {
-    use crate::worker::handlers::kestra::{evaluate_trigger, TriggerCtx, TriggerSite};
-
-    let Some(rt) = runtime else {
-        tracing::warn!(
-            flow_id = %job.site.flow_id,
-            trigger_id = %job.site.trigger_id,
-            "plugin trigger due but no plugin runtime is installed; poll skipped"
-        );
-        return Ok(Fate::Skipped);
-    };
-    let fqcn = job
-        .r#type
-        .strip_prefix(crate::plugins::PREFIX)
-        .unwrap_or(&job.r#type);
-    let props = match &job.spec {
-        serde_json::Value::Object(m) => m.clone(),
-        _ => serde_json::Map::new(),
-    };
-    let iso = |d: DateTime<Utc>| d.to_rfc3339_opts(SecondsFormat::Millis, true);
-    let ctx = TriggerCtx {
-        trigger_id: job.site.trigger_id.clone(),
-        namespace: job.site.namespace.clone(),
-        flow_id: job.site.flow_key.clone(),
-        date: Some(iso(job.now)),
-        next_execution_date: job.next_evaluation_date.map(iso),
-        backfill: None,
-        stop_after: None,
-    };
-    let site = TriggerSite {
-        runner: rt.runner.as_ref(),
-        host: &rt.host,
-        kind: rt.runner_kind,
-    };
-    let fired = evaluate_trigger(
-        &site,
-        fqcn,
-        &props,
-        &poll_context(&job.site),
-        job.site.workspace_id,
-        rt.secrets.as_ref(),
-        &ctx,
-    )
-    .await;
-    match fired {
-        Err(e) => on_trigger_error(pool, &job.site, &e.to_string()).await,
-        Ok(f) if !f.fired => Ok(Fate::Skipped),
-        Ok(f) => {
-            // `when:` (the trigger's base condition), the way Schedule and
-            // http.Trigger honour it: rendered against the poll context plus
-            // the `trigger.*` the execution would see, then `is_truthy`. Falsy
-            // or unrenderable fires nothing; the interval already advanced.
-            if !plugin_when_holds(&job.site, &f.outputs, rt.secrets.as_ref()).await {
-                return Ok(Fate::Skipped);
-            }
-            fire_http_execution(pool, &job.site, f.outputs, &f.labels, false).await
-        }
-    }
-}
-
-/// The trigger's `when:` against `trigger.*` = the plugin's outputs. `true`
-/// (the default) short-circuits.
-async fn plugin_when_holds(
-    site: &PollSite,
-    outputs: &serde_json::Value,
-    secrets: &dyn SecretSource,
-) -> bool {
-    let Some(when) = site
-        .trigger
-        .when
-        .as_ref()
-        .map(|w| w.source().to_string())
-        .filter(|s| s != "true")
-    else {
-        return true;
-    };
-    let mut props = serde_json::Map::new();
-    props.insert(WHEN_KEY.into(), when.into());
-    let mut cx = poll_context(site);
-    let mut trigger = serde_json::json!({"id": site.trigger.id, "type": site.trigger.r#type});
-    if let (Some(dst), Some(src)) = (trigger.as_object_mut(), outputs.as_object()) {
-        for (k, v) in src {
-            dst.insert(k.clone(), v.clone());
-        }
-    }
-    cx.insert("trigger", trigger);
-    match render_with_secrets(&props, &cx, site.workspace_id, secrets).await {
-        Ok((rendered, _)) => rendered
-            .get(WHEN_KEY)
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(crate::executor::is_truthy),
-        Err(_) => false,
     }
 }
 

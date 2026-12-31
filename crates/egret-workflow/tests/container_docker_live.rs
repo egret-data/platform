@@ -112,7 +112,6 @@ fn handler_over(type_id: &str, files: Arc<FileStore>) -> Script {
                 r#type: RunnerKind::Docker.fqcn().to_string(),
                 values: PluginConfigurationValues {
                     allowed_images: Some(vec!["*".into(), "*/*".into(), "*/*/*".into()]),
-                    allowed_types: None,
                 },
             }]),
             features: Arc::new(FixedFeatureState(true)),
@@ -1522,7 +1521,6 @@ async fn a_stored_input_file_streams_into_the_container() {
                 r#type: RunnerKind::Docker.fqcn().to_string(),
                 values: PluginConfigurationValues {
                     allowed_images: Some(vec!["*".into(), "*/*".into(), "*/*/*".into()]),
-                    allowed_types: None,
                 },
             }]),
             features: Arc::new(FixedFeatureState(true)),
@@ -1660,7 +1658,6 @@ async fn a_missing_stored_object_fails_the_task_and_the_container_never_starts()
                 r#type: RunnerKind::Docker.fqcn().to_string(),
                 values: PluginConfigurationValues {
                     allowed_images: Some(vec!["*".into(), "*/*".into(), "*/*/*".into()]),
-                    allowed_types: None,
                 },
             }]),
             features: Arc::new(FixedFeatureState(true)),
@@ -2019,7 +2016,6 @@ async fn run_with_namespace_files(
                 r#type: RunnerKind::Docker.fqcn().to_string(),
                 values: PluginConfigurationValues {
                     allowed_images: Some(vec!["*".into(), "*/*".into(), "*/*/*".into()]),
-                    allowed_types: None,
                 },
             }]),
             features: Arc::new(FixedFeatureState(true)),
@@ -2245,7 +2241,6 @@ impl KillSpy {
                         r#type: RunnerKind::Docker.fqcn().to_string(),
                         values: egret_config::PluginConfigurationValues {
                             allowed_images: Some(vec!["*".into(), "*/*".into(), "*/*/*".into()]),
-                            allowed_types: None,
                         },
                     },
                 ]),
@@ -3114,7 +3109,6 @@ async fn a_script_step_runs_without_network() {
             r#type: RunnerKind::Docker.fqcn().to_string(),
             values: PluginConfigurationValues {
                 allowed_images: Some(vec![SHELL_IMAGE.into()]),
-                allowed_types: None,
             },
         }]),
     );

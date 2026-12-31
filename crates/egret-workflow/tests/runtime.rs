@@ -2492,20 +2492,6 @@ async fn with_container_runner_none_the_registry_is_unchanged() {
     // The control: the same call with a runner configured DOES register --
     // so the equality above is not a function that never registers anything.
     cfg.container_runner = egret_config::ContainerRunner::Docker;
-    // W5b: a runner needs the plugin host's image, a boot error without it.
-    let err = egret_workflow::runtime::handlers_for(
-        &cfg,
-        unconnected_pool(),
-        no_secrets(),
-        common::no_query(),
-    )
-    .await
-    .expect_err("a runner without workflow.plugin_host.image");
-    assert!(
-        err.to_string().contains("workflow.plugin_host.image"),
-        "{err}"
-    );
-    cfg.plugin_host.image = Some("egret-plugin-host:dev".into());
     let (reg, default_runner) = egret_workflow::runtime::handlers_for(
         &cfg,
         unconnected_pool(),
@@ -2525,21 +2511,13 @@ async fn with_container_runner_none_the_registry_is_unchanged() {
                 .get(id)
                 .is_none()
         })
-        .filter(|id| !id.starts_with(egret_workflow::plugins::PREFIX))
         .collect();
-    // W5b: plus one `kestra.<FQCN>` per catalog class, over the same runner.
-    let plugins: Vec<&str> = reg
+    // A `kestra.*` task is a type this server does not serve, runner or not.
+    assert!(!reg
         .type_ids()
-        .into_iter()
-        .filter(|id| id.starts_with(egret_workflow::plugins::PREFIX))
-        .collect();
-    assert_eq!(
-        plugins,
-        egret_workflow::plugins::prefixed_types().collect::<Vec<_>>()
-    );
-    // W9a Task 9: nine, with Batch ×2, CopyIn and CopyOut re-admitted;
-    // #18e added the mariadb/redshift/vertica/druid dialects (18).
-    assert_eq!(plugins.len(), 18);
+        .iter()
+        .any(|id| id.starts_with(egret_workflow::plugins::PREFIX)));
+    assert!(egret_workflow::script_step::current().is_some());
     assert_eq!(
         added,
         vec![
@@ -2589,7 +2567,7 @@ async fn with_container_runner_none_the_registry_is_unchanged() {
             "io.kestra.plugin.scripts.shell.Script",
         ]
     );
-    // The `+ 1` before the plugins' 18 is `egret.sql` (package #4 Task C5).
+    // The `+ 1` after the first 6 is `egret.sql` (package #4 Task C5).
     // The second `+ 1` after the 5 is `PurgeExecutions` (package #14a Task 1).
     // The third `+ 1` is `PurgeStorage` (package #14a Task 2).
     // The fourth `+ 1` is `PurgeFlows` (package #14a Task 3).
@@ -2599,7 +2577,7 @@ async fn with_container_runner_none_the_registry_is_unchanged() {
     // The `+ 3` is `io.egret.dbt.StartRun`, `RunStep` and `FinishRun` (R1.5 PR 5a).
     assert_eq!(
         reg.type_ids().len(),
-        core + 2 + 4 + 6 + 6 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 3 + 18
+        core + 2 + 4 + 6 + 6 + 1 + 5 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 3
     );
     assert_eq!(default_runner, Some(RunnerKind::Docker));
     assert!(
@@ -2615,9 +2593,6 @@ async fn a_refused_kubernetes_configuration_stops_the_process_at_start() {
     let mut cfg = egret_config::Config::default().workflow;
     cfg.container_runner = egret_config::ContainerRunner::Kubernetes;
     cfg.kubernetes.run_as_user = 0;
-    // W5b: an image, so the refusal under test is the uid's and not the
-    // missing plugin host image's (checked first).
-    cfg.plugin_host.image = Some("egret-plugin-host:dev".into());
     let err = egret_workflow::runtime::handlers_for(
         &cfg,
         unconnected_pool(),

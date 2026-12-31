@@ -51,13 +51,11 @@ fn is_known(type_id: &str) -> bool {
         || crate::plugins::lookup(type_id).is_some()
 }
 
-/// Spec §4.2's two classes: a script or `kestra.` type needs a container
-/// runner; any other type needs a handler this deployment does not wire.
-/// Neither blames the flow.
+/// Spec §4.2's two classes: a script type needs a container runner; any other
+/// type (a `kestra.` one included) needs a handler this deployment does not
+/// wire. Neither blames the flow.
 fn message(task_id: &str, type_id: &str) -> String {
-    let why = if crate::scripts::kind_of(type_id).is_some()
-        || crate::plugins::lookup(type_id).is_some()
-    {
+    let why = if crate::scripts::kind_of(type_id).is_some() {
         format!(
             "this egret deployment has no container runner (`workflow.container_runner`), so \
              it cannot run `{type_id}`"
@@ -213,8 +211,24 @@ finally:
         }
     }
 
+    /// The plugin host is gone: a `kestra.` task is not served with a
+    /// container runner either, and the message does not blame the runner.
     #[test]
-    fn a_script_or_plugin_type_names_the_runner_and_any_other_names_the_handler() {
+    fn a_plugin_task_is_not_served() {
+        let mut cfg = egret_config::Config::default().workflow;
+        cfg.container_runner = egret_config::ContainerRunner::Docker;
+        let flow = parse(
+            "id: f\nnamespace: a.b\ntasks:\n  - id: pg\n    type: \
+             kestra.io.kestra.plugin.jdbc.postgresql.Query\n    sql: select 1\n",
+        )
+        .expect("parses");
+        let fs = unrunnable(&flow, &crate::runtime::served_for(&cfg));
+        assert_eq!(paths(&fs), vec![("task_type_not_served", "tasks.pg")]);
+        assert!(fs[0].message.contains("has no handler"), "{fs:?}");
+    }
+
+    #[test]
+    fn a_script_type_names_the_runner_and_any_other_names_the_handler() {
         let src = "\
 id: f
 namespace: a.b
@@ -225,15 +239,12 @@ tasks:
   - id: alias
     type: egret.container
     commands: [echo hi]
-  - id: pg
-    type: kestra.io.kestra.plugin.jdbc.postgresql.Query
-    sql: select 1
   - id: q
     type: egret.report.send
 ";
         let fs = findings(src);
-        assert_eq!(fs.len(), 4, "{fs:?}");
-        for f in &fs[..3] {
+        assert_eq!(fs.len(), 3, "{fs:?}");
+        for f in &fs[..2] {
             assert_eq!(f.code, "task_type_not_served");
             assert!(
                 f.message
@@ -241,7 +252,7 @@ tasks:
                 "{f:?}"
             );
         }
-        let sql = &fs[3];
+        let sql = &fs[2];
         assert_eq!(sql.path, "tasks.q");
         assert!(
             sql.message
