@@ -616,6 +616,32 @@ async fn the_owners_of_a_policy_are_read_in_a_fixed_number_of_statements() {
     assert_eq!(seen[0], seen[1], "{seen:?}");
 }
 
+#[tokio::test]
+async fn an_author_without_a_name_is_never_shown_by_email() {
+    let c = ctx().await;
+    let author = c.fx.member("ws_editor").await;
+    let by = |n, login| Pr {
+        author: Some(author.id),
+        login,
+        ..pr(&c, n)
+    };
+    insert(&c, by(1, "octo")).await;
+    for name in ["", "  ", "someone@example.test"] {
+        sqlx::query("UPDATE users SET name = $2 WHERE id = $1")
+            .bind(author.id)
+            .bind(name)
+            .execute(&c.fx.db.pool)
+            .await
+            .unwrap();
+        let b = search(&c, "").await;
+        assert_eq!(
+            b["items"][0]["author"]["user"]["display_name"], "octo",
+            "{b}"
+        );
+        assert!(!b.to_string().contains('@'), "{b}");
+    }
+}
+
 /// Five thousand pull requests of two projects, every tenth one reviewed.
 async fn five_thousand(c: &LinkCtx) {
     let dev = c.fx.member("ws_editor").await;

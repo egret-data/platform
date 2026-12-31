@@ -31,9 +31,9 @@ pub struct ReviewRow {
 
 const REVIEW_SELECT: &str = "SELECT r.id, r.verdict, r.state, r.source, \
     COALESCE(r.reviewer_user_id, hi.user_id) AS user_id, \
-    COALESCE(NULLIF(u.name, ''), u.email::text) AS user_name, r.reviewer_login AS login, \
+    COALESCE(CASE WHEN btrim(u.name) = '' OR u.name LIKE '%@%' THEN NULL ELSE btrim(u.name) END, NULLIF(r.reviewer_login, ''), 'Unknown user') AS user_name, r.reviewer_login AS login, \
     r.head_sha, r.body, r.submitted_at, r.dismissed_by, \
-    COALESCE(NULLIF(du.name, ''), du.email::text) AS dismissed_by_name, r.dismiss_reason \
+    COALESCE(CASE WHEN btrim(du.name) = '' OR du.name LIKE '%@%' THEN NULL ELSE btrim(du.name) END, 'Unknown user') AS dismissed_by_name, r.dismiss_reason \
     FROM dbt.cr_reviews r JOIN dbt.projects p ON p.id = r.project_id \
     LEFT JOIN dbt.host_identities hi ON hi.workspace_id = p.workspace_id \
         AND hi.host_kind = 'github' AND r.reviewer_user_id IS NULL \

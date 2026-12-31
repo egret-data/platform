@@ -142,7 +142,7 @@ struct Row {
 
 const ROW: &str = "SELECT cr.id, cr.project_id, p.name AS project_name, cr.number, cr.title, \
     cr.status, cr.draft, cr.head_sha, cr.author_login, cr.author_user_id, \
-    COALESCE(NULLIF(au.name, ''), au.email::text) AS author_name, cr.created_at, cr.merged_at, \
+    COALESCE(CASE WHEN btrim(au.name) = '' OR au.name LIKE '%@%' THEN NULL ELSE btrim(au.name) END, NULLIF(cr.author_login, ''), 'Unknown user') AS author_name, cr.created_at, cr.merged_at, \
     cr.closed_at, cr.change_class, cr.class_head_sha, cr.class_override";
 
 /// The values of a search, bound in the order their placeholders were given out.
