@@ -482,3 +482,19 @@ async fn an_edit_over_a_text_that_changed_meanwhile_is_refused_with_the_current_
     assert_eq!(b["title"], "mine");
     assert_eq!(b["description"], "new");
 }
+
+#[tokio::test]
+async fn the_inbox_of_another_workspace_does_not_show_the_request() {
+    let c = setup().await;
+    let other = setup().await;
+    let editor = c.fx.member("ws_editor").await;
+    egret_workspace::members::MemberRepo::new(c.fx.db.clone())
+        .add(other.fx.ws, "user", editor.id, "ws_editor", other.fx.owner)
+        .await
+        .unwrap();
+    let n = c.open(&c.author, "feat-a").await;
+    let (s, b) = c.ask(&c.author, n, &[editor.id]).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(c.inbox(&editor).await, ["needs_review"]);
+    assert!(other.inbox(&editor).await.is_empty());
+}
