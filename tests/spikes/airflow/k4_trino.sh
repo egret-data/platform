@@ -28,6 +28,7 @@ finish() {
 trap finish EXIT
 
 # ------------------------------------------------------------------------------ the engine
+[ "$(ci_state)" = idle ] || { echo "CI is running (or cannot be asked): stopping before Trino starts" >&2; exit 75; }
 say "Trino beside the cluster"
 trino_files "$T" "$A0_STATE_DIR/k4/engine.pem"
 trino_start "$TRINO" "$T" "$DIR/manifests/trino/etc" --network kind -p 127.0.0.1:18443:8443

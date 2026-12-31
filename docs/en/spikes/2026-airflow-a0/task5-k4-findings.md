@@ -1,9 +1,10 @@
 # A0 Task 5 (K-4): pod identity, broker, secrets backend, engines
 
 **Status: run 1 ran three times on the cluster (31 Dec 2026, `core`, two instances, no engine).**
-Identity, boundaries and renewal hold. Engines (run 2) are not tried, so K-4 is not closed.
-Code: `tests/spikes/airflow/` (`k4.sh`, `broker/`, `image/egret_spike/`, `manifests/k4/`,
-`lib/k4_*.py`). Unit tests and one mutation per refusal: `tests/run_unit_tests.sh`.
+Identity, boundaries and renewal hold. Run 2 on Trino has been tried **on one machine without a
+cluster only**; its cluster run and StarRocks are still to do, so K-4 is not closed.
+Code: `tests/spikes/airflow/` (`k4.sh`, `k4_trino.sh`, `broker/`, `image/egret_spike/`,
+`manifests/k4/`, `manifests/trino/`, `releases/k4_trino*`, `lib/k4_*.py`). Unit tests and one mutation per refusal: `tests/run_unit_tests.sh`.
 
 ## Results
 
@@ -98,7 +99,8 @@ task. Not tried: Dag callbacks, variables or connections stored in the database,
 
 ## Not proven
 
-- Anything about an engine: the token is never presented to Trino or StarRocks.
+- Anything about an engine on the cluster, and anything about StarRocks. `dbt-starrocks` takes
+  `openid_token_file`, so whether it picks up a renewed token needs its own test.
 - Stored task logs (remote logging), and a browser showing them.
 - A processor without the Fernet key and API secret with Dag callbacks, or with connections and
   variables stored in the database.
@@ -106,9 +108,87 @@ task. Not tried: Dag callbacks, variables or connections stored in the database,
   can change. Separation of instances rests on the namespace ingress rules.
 - Other network plugins than Calico, and other clusters than kind.
 
+## Run 2 on Trino, so far without a cluster (31 Dec 2026)
+
+**Question:** does dbt in a worker pod work on Trino with the engine token from the broker, and
+what happens to a run that outlives the token?
+
+**Answer so far:** dbt works on Trino 483 with that token (dbt-trino 1.10.6, Cosmos 1.16.1
+`TrinoJWTProfileMapping`). Expiry is met when dbt submits the next statement: a statement already
+running finishes, every later one gets 401. The token lifetime therefore has to cover the whole
+task, not the longest query. **The worker pod part is not answered: no cluster run yet.**
+
+### Commands
+
+| What | Command (in `tests/spikes/airflow/`) | Result |
+|---|---|---|
+| Trino's rules and authentication | `tests/trino_engine_test.py` | 34 of 34 checks |
+| One mutation per refusal | `tests/trino_engine_test.py --mutations` | 10 of 10 caught |
+| Unit tests and mutations | `tests/run_unit_tests.sh` | exit 0, 19 of 19 mutations caught |
+| The Dags, outside a cluster | `tests/trino_dag_local.sh <lifetime> <dag>` | table below |
+
+The Dag runs use `airflow dags test` in the spike image against a Trino container on the same
+machine. The connection comes from an environment variable with a token made by the broker's
+code: no pod identity, no broker call, no egress policy.
+
+### Long runs (seconds are counted from the token's issue)
+
+| Case | Token | Result | Where it failed |
+|---|---|---|---|
+| (a) one model of 361 s | 120 s | **succeeded**, dbt ended at 379 s | did not fail |
+| (b) 12 models of 40 s, one thread | 120 s | **failed**, 3 of 12 built (55.5, 95.6, 135.8 s) | `step_04` at 135.9 s; `step_04` to `step_12` all error |
+| (c) case b | 1200 s | succeeded, 12 of 12, ended at 516 s | did not fail |
+
+Message of (b): `error 401: b'JWT expired 15820 milliseconds ago at ... Allowed clock skew: 0
+milliseconds.'`. dbt did not ask for a new token. The later models do not depend on the failed
+one, so dbt tried each and each failed the same way.
+
+The plan expected (a) to fail. It succeeds because Trino checks the token when a statement is
+submitted, not while the client waits for that statement's result.
+
+### Checked on the local Trino
+
+| Check | Value |
+|---|---|
+| Good token | accepted (control) |
+| No token, another key, expired, wrong issuer, wrong audience | refused |
+| Token over plain HTTP | refused |
+| `current_user` | the token's subject |
+| Each service account on its own schema | reads and writes |
+| Each on the other schema, or making a schema | refused |
+| Acting as the other user (impersonation) | refused |
+| A user the rules do not name | runs nothing, reads nothing |
+| Query history table; other users' queries | closed |
+| Token text in dbt's log and target files (11 to 33 files per run) | absent |
+
+### Surprises
+
+- One Python UDF call that slept about 360 s failed after about 81 s ("Encountered too many
+  errors talking to a worker node"). The models sleep 5 s per row instead. Calls of 20 s and 60 s
+  were fine.
+- Trino used about 1.1 GiB and 6 % CPU while sleeping.
+
+### Spec changes, proposed, to confirm on the cluster
+
+- [K-4], token lifetime (5.3): keep "lifetime follows the task timeout with a cap": task timeout
+  plus 5 minutes, at most 14,400 s. A dbt task needs a hard timeout no longer than the cap.
+- Do not rely on token expiry to stop a running query. Stopping a run has to cancel its queries.
+
+### Not proven on Trino
+
+- Everything on the cluster: the worker pod, the broker call with a pod token, TLS through the
+  Service name, worker egress, a second instance's token used from the first.
+- The exact token absent from the task log, the UI log, rendered fields and XCom.
+- Whether 1 GiB is enough memory for the dbt worker pod.
+- A token that expires while Cosmos or dbt opens its connection; more than one thread.
+- Ranger or Cedar in front of Trino: the spike uses Trino's file rules.
+
+What was left running: nothing.
+
 ## Run 2 (engines) needs
 
-- Trino (+4 GB beside `core`) and StarRocks (its own profile, 20 GB node).
+- Trino: the cluster run, `./k4_trino.sh` (`core`, Trino 4 GB beside the node). StarRocks (its
+  own profile, 20 GB node).
 - Engines that accept the fake Egret's RS256 token: public key or JWKS endpoint, TLS for Trino,
   users `svc_dbt_shop_prod` and `svc_dbt_shop_staging` with grants on separate schemas.
 - Real connection hosts in place of `trino.invalid`, and worker egress to the engines.
