@@ -1331,7 +1331,7 @@ async fn get_cr_diff(
         base_sha: cr.base_sha.clone(),
         head_sha: cr.head_sha.clone(),
     };
-    if is_sensitive(&f.path) {
+    if holds_secrets(&f.path, f.previous_path.as_deref()) {
         // Credentials and keys are never served as a diff, even to a reader of the change
         // request; the language says why.
         d.language = "redacted".into();
@@ -1345,6 +1345,14 @@ async fn get_cr_diff(
         }
     }
     Ok(Json(d))
+}
+
+/// Whether either name of a file is one whose patch is not served.
+fn holds_secrets(path: &str, previous: Option<&str>) -> bool {
+    [Some(path), previous]
+        .into_iter()
+        .flatten()
+        .any(|p| is_sensitive(&p.to_lowercase()))
 }
 
 /// Files that routinely hold secrets: their patch is not served.
@@ -1790,3 +1798,16 @@ async fn delete_host_identity(
     ))
 )]
 pub struct ReviewApi;
+
+#[cfg(test)]
+mod tests {
+    use super::holds_secrets;
+
+    #[test]
+    fn a_file_is_judged_by_both_its_names_in_any_case() {
+        assert!(holds_secrets("env.txt", Some(".env")));
+        assert!(holds_secrets("config/.ENV", None));
+        assert!(holds_secrets("Secrets/a.sql", None));
+        assert!(!holds_secrets("models/a.sql", Some("models/b.sql")));
+    }
+}
