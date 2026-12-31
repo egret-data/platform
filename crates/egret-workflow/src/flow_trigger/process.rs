@@ -18,9 +18,7 @@ use uuid::Uuid;
 
 use crate::models::{ExecutionKind, Flow, FlowTrigger, Label, State, Trigger, TriggerKind};
 use crate::runners::{render_str_guarded, GuardedRender, RenderContext};
-use crate::scheduler::start::{
-    classify, flow_is_on, workflows_feature_default, Started, WORKFLOWS_FEATURE,
-};
+use crate::scheduler::start::{classify, dbt_feature_default, flow_is_on, Started, DBT_FEATURE};
 use crate::storage::prefetch::Prefetch;
 use crate::trigger::flow::{
     evaluate, FiredExecution, ListeningFlow, Outcome, SourceExecution, WhenVerdict,
@@ -594,8 +592,8 @@ async fn process_one(
     ))
     .bind(ev.workspace_id)
     .bind(&ev.state)
-    .bind(WORKFLOWS_FEATURE)
-    .bind(workflows_feature_default())
+    .bind(DBT_FEATURE)
+    .bind(dbt_feature_default())
     .fetch_all(at.conn())
     .await
     .map_err(db_err)?;

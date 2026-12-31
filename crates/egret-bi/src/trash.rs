@@ -100,7 +100,6 @@ pub(crate) async fn object_trashed(
         .map_err(|e| BiApiError::from(crate::BiError::Db(e)))?
         .unwrap_or(false)),
         "app" => trashed_flag("analytics.apps", st, id, workspace_id).await,
-        "workflow" => trashed_flag("workflow.flows", st, id, workspace_id).await,
         "alert" => trashed_flag("automation.schedules", st, id, workspace_id).await,
         // `saved_query` and `folder` have no `deleted_at`: they cannot be trashed. Any other
         // kind is not a shareable object.

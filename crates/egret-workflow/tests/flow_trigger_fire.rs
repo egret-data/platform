@@ -682,7 +682,7 @@ async fn every_off_switch() {
         .execute(&fx.db.pool)
         .await
         .unwrap();
-    common::disable_feature(&fx.db, ws_cases[0].1, "workflows").await;
+    common::disable_feature(&fx.db, ws_cases[0].1, "dbt").await;
     sqlx::query("UPDATE workspaces SET status = 'archived' WHERE id = $1")
         .bind(ws_cases[1].1)
         .execute(&fx.db.pool)

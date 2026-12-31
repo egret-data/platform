@@ -105,14 +105,13 @@ async fn workflow_containers_is_turned_on_by_an_explicit_row() {
         Some(&only_plugins)
     );
 
-    let err = repo
-        .set_features(ws, &[("workflows".into(), false)], None)
+    // Script steps stay on with `dbt` off, and an unrelated change succeeds.
+    repo.set_features(ws, &[("dbt".into(), false)], None)
         .await
-        .unwrap_err();
-    assert!(
-        matches!(err, egret_core::Error::InvalidInput(ref m) if m.contains("workflow_containers requires workflows")),
-        "{err:?}"
-    );
+        .unwrap();
+    repo.set_features(ws, &[("apps".into(), false)], None)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

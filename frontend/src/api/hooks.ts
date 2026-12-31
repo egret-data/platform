@@ -30,7 +30,7 @@ export interface WorkspaceSummary {
   /**
    * The caller's own page-gating permissions in this workspace (the server's
    * `PAGE_PERMISSIONS`: `data_api_endpoint:read`, `service_account:read`,
-   * `workflow:read`, `workspace:manage_members`), as the PDP answers them.
+   * `dbt:read`, `workspace:manage_members`), as the PDP answers them.
    * Absent from a server that predates it; read through
    * `useWorkspacePermission`, which treats absent as "unknown, show it".
    */

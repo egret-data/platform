@@ -101,6 +101,8 @@ pub async fn seed_workspace(db: &Db) -> (Uuid, UserId) {
         .execute(&db.pool)
         .await
         .expect("seed workspace");
+    // Triggers fire only where `dbt` is on, and it is off by default.
+    enable_feature(db, wid, "dbt").await;
 
     (wid, UserId(uid))
 }
@@ -145,7 +147,8 @@ pub async fn grant(db: &Db, ws: Uuid, user: UserId, perms: &[&str]) {
 /// for those.
 pub async fn disable_feature(db: &Db, ws: Uuid, feature: &str) {
     sqlx::query(
-        "INSERT INTO workspace_features (workspace_id, feature, enabled) VALUES ($1, $2, false)",
+        "INSERT INTO workspace_features (workspace_id, feature, enabled) VALUES ($1, $2, false) \
+         ON CONFLICT (workspace_id, feature) DO UPDATE SET enabled = false",
     )
     .bind(ws)
     .bind(feature)

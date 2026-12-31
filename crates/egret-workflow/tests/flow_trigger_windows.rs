@@ -1024,7 +1024,7 @@ async fn off_switches_stop_accumulation() {
         assert!(s.contains(needle), "control: the edit landed:\n{s}");
         egret_workflow::spec::parse(&s).expect("control: the edited source parses");
     }
-    common::disable_feature(&fx.db, ws_cases[0].0, "workflows").await;
+    common::disable_feature(&fx.db, ws_cases[0].0, "dbt").await;
     sqlx::query("UPDATE workspaces SET status = 'archived' WHERE id = $1")
         .bind(ws_cases[1].0)
         .execute(&fx.db.pool)

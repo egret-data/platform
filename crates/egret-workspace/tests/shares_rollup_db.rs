@@ -433,11 +433,11 @@ async fn lists_sheet_grants_scoped_to_workspace() {
     );
 }
 
-/// Workflows (`workflow`) and schedules (`alert`) are rolled up with their name
-/// (workflow: `namespace.flow_id`), and a non-member holding an object grant on
-/// either is admitted as an object-guest — not for one in another workspace.
+/// Schedules (`alert`) are rolled up with their name, and a non-member holding
+/// an object grant on one is admitted as an object-guest — not for one in
+/// another workspace.
 #[tokio::test]
-async fn lists_workflow_and_alert_grants_and_admits_guest() {
+async fn lists_alert_grants_and_admits_guest() {
     let Some(db) = connect().await else {
         eprintln!("skip");
         return;
@@ -456,21 +456,6 @@ async fn lists_workflow_and_alert_grants_and_admits_guest() {
     .await;
     let w = wrepo.create(&uniq("ws"), "W", owner).await.unwrap();
     let w2 = wrepo.create(&uniq("ws"), "W2", owner).await.unwrap();
-    let flow_id = uniq("flow");
-    let mk_flow = |ws: WorkspaceId, fid: String| {
-        let db = db.clone();
-        async move {
-            sqlx::query_scalar::<_, Uuid>(
-                "INSERT INTO workflow.flows (workspace_id, namespace, flow_id, source, plan) \
-                 VALUES ($1, 'ns', $2, 'id: x', '{}'::jsonb) RETURNING id",
-            )
-            .bind(ws.0)
-            .bind(fid)
-            .fetch_one(&db.pool)
-            .await
-            .unwrap()
-        }
-    };
     let mk_sched = |ws: WorkspaceId, name: String| {
         let db = db.clone();
         async move {
@@ -488,29 +473,15 @@ async fn lists_workflow_and_alert_grants_and_admits_guest() {
             .unwrap()
         }
     };
-    let flow = mk_flow(w.id, flow_id.clone()).await;
-    let other_flow = mk_flow(w2.id, uniq("flow")).await;
     let sched_name = uniq("sched");
     let sched = mk_sched(w.id, sched_name.clone()).await;
     let viewer = role_id(&db, "ws_viewer").await;
-    grant_object(&db, "user", guest.0, viewer, "workflow", flow, "allow").await;
     grant_object(&db, "user", guest.0, viewer, "alert", sched, "allow").await;
-    grant_object(
-        &db, "user", guest.0, viewer, "workflow", other_flow, "allow",
-    )
-    .await;
+    let other = mk_sched(w2.id, uniq("sched")).await;
+    grant_object(&db, "user", guest.0, viewer, "alert", other, "allow").await;
 
     let rows = repo.list_object_grants(w.id).await.unwrap();
-    assert_eq!(rows.len(), 2, "only this workspace's shares: {rows:?}");
-    let f = rows
-        .iter()
-        .find(|r| r.kind == "workflow")
-        .expect("workflow row");
-    assert_eq!(f.object_id, flow);
-    assert_eq!(
-        f.object_name.as_deref(),
-        Some(format!("ns.{flow_id}").as_str())
-    );
+    assert_eq!(rows.len(), 1, "only this workspace's shares: {rows:?}");
     let a = rows.iter().find(|r| r.kind == "alert").expect("alert row");
     assert_eq!(a.object_id, sched);
     assert_eq!(a.object_name.as_deref(), Some(sched_name.as_str()));

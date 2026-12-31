@@ -1096,7 +1096,7 @@ async fn an_undeclared_trigger_id_does_not_fire_and_resyncs() {
 /// under `ALL`, like every other off switch. "Off" is read from the table the
 /// route gate reads (`workspace_features`, `enabled = false`).
 #[tokio::test]
-async fn a_workspace_with_workflows_off_freezes_its_schedules() {
+async fn a_workspace_with_dbt_off_freezes_its_schedules() {
     let Some(fx) = fx().await else { return };
     let flow = fx.flow(&flow_yaml("feature_off", "", "")).await;
     // Another workspace, feature on: the switch is per workspace.
@@ -1112,7 +1112,7 @@ async fn a_workspace_with_workflows_off_freezes_its_schedules() {
     common::make_due(&fx.db, flow, "s", 3).await;
     common::make_due(&fx.db, other, "s", 1).await;
     let first = due_date(&fx.db, flow).await;
-    common::disable_feature(&fx.db, fx.ws, "workflows").await;
+    common::disable_feature(&fx.db, fx.ws, "dbt").await;
     let before = row(&fx.db, flow).await.unwrap();
 
     assert_eq!(
@@ -1133,7 +1133,7 @@ async fn a_workspace_with_workflows_off_freezes_its_schedules() {
 
     sqlx::query(
         "UPDATE workspace_features SET enabled = true \
-         WHERE workspace_id = $1 AND feature = 'workflows'",
+         WHERE workspace_id = $1 AND feature = 'dbt'",
     )
     .bind(fx.ws)
     .execute(&fx.db.pool)
@@ -1157,7 +1157,7 @@ async fn a_workspace_with_workflows_off_freezes_its_schedules() {
     );
 }
 
-/// Companion to `a_workspace_with_workflows_off_freezes_its_schedules`: an
+/// Companion to `a_workspace_with_dbt_off_freezes_its_schedules`: an
 /// archived workspace (`workspaces.status <> 'active'`) freezes its schedules
 /// by the same rule `WsContext` (`crates/egret-workspace/src/context.rs`
 /// ~line 45: `.filter(|w| w.status == "active")`) and the webhook route

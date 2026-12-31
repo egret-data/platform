@@ -25,7 +25,7 @@ use crate::worker::{start_execution_in_with, NewExecution};
 // The off switches' SQL, the feature key and the start classification are
 // shared with the Flow-trigger processor (W13a Task 4); see `start.rs`.
 use super::backfill::BackfillRow;
-use super::start::{classify, flow_is_on, workflows_feature_default, Started, WORKFLOWS_FEATURE};
+use super::start::{classify, dbt_feature_default, flow_is_on, Started, DBT_FEATURE};
 
 fn db_err(e: sqlx::Error) -> Error {
     Error::Internal(anyhow::anyhow!("{e}"))
@@ -246,8 +246,8 @@ async fn claim_and_fire(
     ))
     .bind(seen_flows)
     .bind(seen_ids)
-    .bind(WORKFLOWS_FEATURE)
-    .bind(workflows_feature_default())
+    .bind(DBT_FEATURE)
+    .bind(dbt_feature_default())
     .fetch_optional(at.conn())
     .await
     .map_err(db_err)?;
@@ -1612,10 +1612,10 @@ mod tests {
     /// The claim's feature predicate reads the key the route gate gates on.
     #[test]
     fn the_feature_key_is_the_one_the_route_gate_uses() {
-        assert!(egret_workspace::features::is_known(WORKFLOWS_FEATURE));
+        assert!(egret_workspace::features::is_known(DBT_FEATURE));
         assert_eq!(
-            egret_workspace::features::gated_feature("workflows/flows", "GET"),
-            Some(WORKFLOWS_FEATURE)
+            egret_workspace::features::gated_feature("dbt/jobs", "GET"),
+            Some(DBT_FEATURE)
         );
     }
 

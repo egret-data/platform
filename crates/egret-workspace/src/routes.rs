@@ -120,7 +120,6 @@ pub enum WorkspaceAccess {
 /// - `service_account:manage`: issuing and rotating a Data API credential on a
 ///   workspace-scoped service account (`egret-dataapi`'s `SA_MANAGE`; the control-plane
 ///   credentials routes check it in the account's workspace).
-/// - `workflow:read`: every Workflows page (`egret-workflow`'s `WF_READ`).
 /// - `workspace:manage_members`: the Workspace settings sections Members,
 ///   Roles, Access requests, Shared objects, Engines and Notifications.
 /// - `dbt:read`, `dbt:develop`, `dbt:manage`: dbt Studio. The sidebar entry and the project list
@@ -141,7 +140,6 @@ pub enum WorkspaceAccess {
 /// - `chart:manage`, `dataset:manage`: Explore write gating (KI-381) — the Charts and Datasets
 ///   list actions, the Chart editor and the Dataset detail controls. `chart:manage` (0014) and
 ///   `dataset:manage` (0012) are held by `ws_editor` and `ws_admin`, not `ws_viewer`.
-/// - `workflow:manage`: Workspace settings → Workflow engine (editor and admin, migration 0132).
 /// - `sheet:read`, `sheet:write`, `sheet:manage`: Egret Sheets (migration 0303; viewer reads, editor also writes,
 ///   admin also manages shares). The Sheets UI turns editing off without `sheet:write`.
 /// - `sheet:export`: File > Export and "Download as" in Sheets (editor and admin, migration 0303).
@@ -156,7 +154,6 @@ pub const PAGE_PERMISSIONS: &[&str] = &[
     "data_api_endpoint:manage",
     "service_account:read",
     "service_account:manage",
-    "workflow:read",
     "workspace:manage_members",
     "dbt:read",
     "dbt:develop",
@@ -185,7 +182,6 @@ pub const PAGE_PERMISSIONS: &[&str] = &[
     "pipeline:backfill",
     "alert:manage",
     "secret:use",
-    "workflow:manage",
     "dataset:read",
     "query:run",
     "chart:manage",

@@ -289,19 +289,8 @@ impl AccessResolver {
             "folder" => Some("analytics.folders"),
             "app" => Some("analytics.apps"),
             "sheet" => Some("sheets.workbooks"),
-            "workflow" => Some("workflow.flows"),
             "alert" => Some("automation.schedules"),
             _ => None,
-        }
-    }
-
-    /// Display-name SQL for an object table: `workflow.flows` has no `name`
-    /// column, so its name is the composed `namespace.flow_id`. `'static` only.
-    fn name_expr(table: &str) -> &'static str {
-        if table == "workflow.flows" {
-            "(o.namespace || '.' || o.flow_id)"
-        } else {
-            "o.name::text"
         }
     }
 
@@ -313,9 +302,8 @@ impl AccessResolver {
             };
             let (name, ws_slug) = if let Some(table) = Self::object_table(kind) {
                 let sql = format!(
-                    "SELECT {name}, w.slug FROM {table} o \
-                     JOIN workspaces w ON w.id = o.workspace_id WHERE o.id = $1",
-                    name = Self::name_expr(table)
+                    "SELECT o.name::text, w.slug FROM {table} o \
+                     JOIN workspaces w ON w.id = o.workspace_id WHERE o.id = $1"
                 );
                 // AssertSqlSafe: audited. `table` is `object_table`'s `&'static str`
                 // from a closed match — the caller's `kind` is matched against, never
@@ -442,11 +430,10 @@ impl AccessResolver {
         // Resolve the object → its name + owning workspace (id + slug). The only
         // spliced value is the `'static` table literal from `object_table`.
         let sql = format!(
-            "SELECT {name}, o.workspace_id, w.slug \
+            "SELECT o.name::text, o.workspace_id, w.slug \
                FROM {table} o \
                JOIN workspaces w ON w.id = o.workspace_id \
-              WHERE o.id = $1",
-            name = Self::name_expr(table)
+              WHERE o.id = $1"
         );
         // AssertSqlSafe: audited — same reason as `objects` above, the only spliced
         // value is `object_table`'s `'static` literal.

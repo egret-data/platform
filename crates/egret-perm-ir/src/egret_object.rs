@@ -21,14 +21,13 @@ pub enum ObjectKind {
     App,
     Sheet,
     DataApiEndpoint,
-    Workflow,
     /// An `automation.schedules` row (alert/report/schedule); spelled `alert`.
     Schedule,
 }
 
 impl ObjectKind {
     /// Every kind, for exhaustive tests and iteration.
-    pub const ALL: [ObjectKind; 10] = [
+    pub const ALL: [ObjectKind; 9] = [
         ObjectKind::Dashboard,
         ObjectKind::Chart,
         ObjectKind::Dataset,
@@ -37,7 +36,6 @@ impl ObjectKind {
         ObjectKind::App,
         ObjectKind::Sheet,
         ObjectKind::DataApiEndpoint,
-        ObjectKind::Workflow,
         ObjectKind::Schedule,
     ];
 
@@ -52,7 +50,6 @@ impl ObjectKind {
             ObjectKind::App => "app",
             ObjectKind::Sheet => "sheet",
             ObjectKind::DataApiEndpoint => "data_api_endpoint",
-            ObjectKind::Workflow => "workflow",
             ObjectKind::Schedule => "alert",
         }
     }
@@ -168,8 +165,6 @@ pub fn classify(key: &str) -> Option<PermissionMapping> {
         "data_api_endpoint:manage" => {
             return object_grant(ObjectKind::DataApiEndpoint, Privilege::Manage)
         }
-        "workflow:read" => return object_grant(ObjectKind::Workflow, Privilege::Read),
-        "workflow:manage" => return object_grant(ObjectKind::Workflow, Privilege::Manage),
         "alert:read" => return object_grant(ObjectKind::Schedule, Privilege::Read),
         "alert:manage" => return object_grant(ObjectKind::Schedule, Privilege::Manage),
         _ => {}
@@ -200,16 +195,13 @@ mod tests {
             assert_eq!(ObjectKind::from_str_opt(k.as_str()), Some(k));
         }
         assert_eq!(ObjectKind::from_str_opt("notebook"), None);
-        assert_eq!(
-            ObjectKind::from_str_opt("workflow"),
-            Some(ObjectKind::Workflow)
-        );
+        assert_eq!(ObjectKind::from_str_opt("workflow"), None);
         assert_eq!(
             ObjectKind::from_str_opt("alert"),
             Some(ObjectKind::Schedule)
         );
         assert_eq!(ObjectKind::from_str_opt("schedule"), None);
-        assert_eq!(ObjectKind::ALL.len(), 10);
+        assert_eq!(ObjectKind::ALL.len(), 9);
         assert_eq!(
             classify("workflow:use_secrets"),
             Some(PermissionMapping::TypedEpPrivilege)
@@ -274,12 +266,10 @@ mod tests {
             ("sheet:manage", Sheet, Manage),
             ("data_api_endpoint:read", DataApiEndpoint, Read),
             ("data_api_endpoint:manage", DataApiEndpoint, Manage),
-            ("workflow:read", Workflow, Read),
-            ("workflow:manage", Workflow, Manage),
             ("alert:read", Schedule, Read),
             ("alert:manage", Schedule, Manage),
         ];
-        assert_eq!(cases.len(), 20);
+        assert_eq!(cases.len(), 18);
         for (key, kind, priv_) in cases {
             assert_eq!(
                 classify(key),
@@ -298,7 +288,7 @@ mod tests {
         // the author classifies the new key as an object grant or a typed EP
         // privilege. If you add a key and this fails, update classify() and
         // this count, deciding deliberately which bucket the key belongs in.
-        const OBJECT_GRANT_KEYS: usize = 20;
+        const OBJECT_GRANT_KEYS: usize = 18;
 
         let mut object_grants = 0usize;
         for p in rbac::PERMISSIONS {
@@ -328,8 +318,9 @@ mod tests {
             // object grants + the four Egret Sheets S1 keys (`sheet:read`, `sheet:write`,
             // `sheet:manage` are object grants on `sheet`, `sheet:export` is typed) + the S5
             // `sheet:comment` (typed: commenting never implies read) + the two slice A10
-            // planning keys (`dbt:plan:read`, `dbt:plan:write`; typed, feature permissions).
-            103,
+            // planning keys (`dbt:plan:read`, `dbt:plan:write`; typed, feature permissions) - the
+            // two removed workflow keys (`workflow:read`, `workflow:manage`).
+            101,
             "rbac::PERMISSIONS changed — classify() must be reviewed"
         );
     }

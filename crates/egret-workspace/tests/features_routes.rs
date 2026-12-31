@@ -568,7 +568,7 @@ async fn my_workspaces_reports_enabled_features() {
     assert!(!features.contains(&"apps"));
     // W5a: the off-by-default key is absent from a workspace with no row.
     assert!(!features.contains(&"workflow_containers"), "{features:?}");
-    assert!(features.contains(&"workflows"), "{features:?}");
+    assert!(!features.contains(&"workflows"), "{features:?}");
 }
 
 /// Two workspaces with different disabled sets: `/me/workspaces` must report
@@ -734,8 +734,8 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
     );
     // dbt Studio: an editor reads and develops, and sees environments, jobs and run history
     // (like dbt Cloud), but does not manage or run; the UI gates the page on exactly these keys,
-    // so a missing one reads as 403 for everybody. (An editor also holds `workflow:read`, and from
-    // P4.2 opens change requests and runs CI: `dbt:cr:read`, `dbt:cr:create`, `dbt:ci:run`.)
+    // so a missing one reads as 403 for everybody. (From
+    // P4.2 an editor opens change requests and runs CI: `dbt:cr:read`, `dbt:cr:create`, `dbt:ci:run`.)
     assert_eq!(
         perms_of(edited.id.0),
         vec![
@@ -763,9 +763,7 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
             // Sheets (0303): an editor reads and writes, but manages no shares.
             "sheet:export".to_string(),
             "sheet:read".to_string(),
-            "sheet:write".to_string(),
-            "workflow:manage".to_string(),
-            "workflow:read".to_string()
+            "sheet:write".to_string()
         ]
     );
     let mut every: Vec<String> = egret_workspace::routes::PAGE_PERMISSIONS
@@ -816,8 +814,8 @@ async fn my_workspaces_reports_the_page_permissions_the_caller_holds_in_each_wor
             );
         }
     }
-    // #1151: the UI gates "Alert me", the secret picker and the Workflow engine page on these.
-    for key in ["alert:manage", "secret:use", "workflow:manage"] {
+    // #1151: the UI gates "Alert me", the secret picker on these.
+    for key in ["alert:manage", "secret:use"] {
         assert!(
             every.iter().any(|p| p == key),
             "admin must hold {key}: {every:?}"
@@ -885,6 +883,9 @@ async fn my_workspaces_lists_dbt_read_for_a_platform_admin_who_is_not_a_member()
 /// that is not listed reads as "not held" for everybody, admins included.
 #[test]
 fn page_permissions_list_every_key_the_ui_gates_on() {
+    for gone in ["workflow:read", "workflow:manage"] {
+        assert!(!egret_workspace::routes::PAGE_PERMISSIONS.contains(&gone));
+    }
     for key in [
         "dbt:read",
         "dbt:develop",
@@ -899,7 +900,6 @@ fn page_permissions_list_every_key_the_ui_gates_on() {
         "pipeline:backfill",
         "alert:manage",
         "secret:use",
-        "workflow:manage",
         "dataset:read",
         "query:run",
         "chart:manage",

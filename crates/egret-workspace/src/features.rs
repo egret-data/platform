@@ -35,7 +35,7 @@
 //! One background consumer asserts an entitlement too, with no request at all:
 //!
 //! - the workflow scheduler (`egret_workflow::scheduler::fire_due`), whose claim
-//!   skips every `Schedule` trigger in a workspace with `workflows` OFF, reading
+//!   skips every `Schedule` trigger in a workspace with `dbt` OFF, reading
 //!   `workspace_features` with this module's rule (a row is what it says; no
 //!   row is the key's `default_enabled`, bound into the SQL) in SQL. A skipped trigger is frozen, not consumed, so turning the
 //!   module back on recovers the missed ticks (W12 final review I3).
@@ -56,7 +56,6 @@ pub const FEATURE_KEYS: &[&str] = &[
     "apps",
     "alerts",
     "data_api",
-    "workflows",
     "workflow_containers",
     "dbt",
 ];
@@ -113,20 +112,11 @@ pub fn effective_disabled(rows: impl IntoIterator<Item = (String, bool)>) -> Has
 ///
 /// Expressed as data so a future second dependency is a one-line addition to
 /// this list, not new control flow in `violates_dependencies`.
-const DEPENDENCIES: &[(&str, &str, &str)] = &[
-    (
-        "dashboards",
-        "charts",
-        "dashboards requires charts to be enabled",
-    ),
-    // W5a: containers are a kind of workflow task; with `workflows` off
-    // nothing could author or run one.
-    (
-        "workflow_containers",
-        "workflows",
-        "workflow_containers requires workflows to be enabled",
-    ),
-];
+const DEPENDENCIES: &[(&str, &str, &str)] = &[(
+    "dashboards",
+    "charts",
+    "dashboards requires charts to be enabled",
+)];
 
 /// The message for the first violated dependency in `disabled` — the set of
 /// feature keys that would be OFF in the resulting state — or `None` if none
@@ -278,29 +268,12 @@ pub const FEATURES: &[Feature] = &[
         default_enabled: true,
     },
     Feature {
-        key: "workflows",
-        label: "Workflows",
-        description: "Author, schedule, and run multi-step workflows across engines and containers.",
-        // Declared in W0, before any route exists, for the reason `alerts` and
-        // `data_api` record above: an unmatched prefix rule is inert, but a
-        // route that lands before its rule fails OPEN. W1's management routes
-        // land under `/api/ws/{ws}/workflows/...` and are claimed on arrival.
-        //
-        // Turning this module off stops flows being authored and published, and
-        // freezes every `Schedule` trigger in the workspace: the scheduler's
-        // claim reads this key's `workspace_features` row directly (see the
-        // module doc).
-        rules: &[prefix("workflows")],
-        default_enabled: true,
-    },
-    Feature {
         key: "workflow_containers",
-        label: "Workflow containers",
-        description: "Run workflow script tasks (shell and Python) in container images from the platform allowlist.",
+        label: "Script steps",
+        description: "Let dbt pipelines run a script in a container image from the platform's list.",
         // No route rules: this key gates EXECUTION, not a URL prefix. A script
-        // task (`io.kestra.plugin.scripts.*` and its two `egret.*` aliases) is
-        // refused at publish and at run by `egret_workflow::scripts::gate`
-        // while it is off; the workflow routes themselves stay `workflows`'.
+        // step is refused when its pipeline is saved and when it runs
+        // (`egret_workflow::scripts::gate`) while it is off.
         rules: &[],
         // W5a, the user's decision of 2026-09-28: the first feature that is
         // OFF until a platform admin turns it on for a workspace.
@@ -311,7 +284,7 @@ pub const FEATURES: &[Feature] = &[
         label: "dbt Studio",
         description: "Edit, preview and run dbt projects from a git repository in the browser, writing to a personal schema.",
         // Claims the whole `/api/ws/{ws}/dbt/...` surface from the contract PR on, before any
-        // handler exists, for the reason `alerts` and `workflows` record above: an unmatched
+        // handler exists, for the reason `alerts` and `data_api` record above: an unmatched
         // prefix rule is inert, but a route that lands before its rule fails OPEN.
         rules: &[prefix("dbt")],
         // OFF until a platform admin turns it on for a workspace: a session needs a Ranger
@@ -646,37 +619,20 @@ mod tests {
         assert_eq!(from_catalog, FEATURE_KEYS);
     }
 
+    /// The user workflows are gone, and their switch with them: no key, no
+    /// gated prefix.
     #[test]
-    fn workflows_is_catalogued_and_gates_its_own_prefix() {
-        // The key exists and is ordered right after data_api (W0; the nav group
-        // itself lands in W7). It was last until W5a put `workflow_containers`
-        // after it.
-        let at = FEATURE_KEYS.iter().position(|k| *k == "workflows");
-        assert_eq!(
-            at.map(|i| FEATURE_KEYS[i - 1]),
-            Some("data_api"),
-            "{FEATURE_KEYS:?}"
-        );
-        assert!(is_known("workflows"));
-
-        // And the gate actually claims the prefix. Asserting only the key would
-        // pass with `rules: &[]`, which is the fail-OPEN shape this test exists
-        // to forbid.
-        let f = FEATURES
-            .iter()
-            .find(|f| f.key == "workflows")
-            .expect("workflows in FEATURES");
-        assert_eq!(f.rules.len(), 1);
-        assert_eq!(f.rules[0].path, "workflows");
+    fn the_workflows_switch_is_unknown() {
+        assert!(!is_known("workflows"));
+        assert!(!FEATURE_KEYS.contains(&"workflows"));
+        assert_eq!(default_enabled("workflows"), None);
+        assert_eq!(gated_feature("workflows", "GET"), None);
     }
 
-    /// W5a: `workflow_containers` is catalogued, OFF by default, gates no
-    /// URL (it gates execution), and requires `workflows`. Every other key
-    /// but `dbt` keeps `default_enabled: true`, so
-    /// nothing that existed before moved.
+    /// Script steps: OFF by default, gates execution rather than a URL, and
+    /// depends on no other switch.
     #[test]
-    fn workflow_containers_is_off_by_default() {
-        assert!(is_known("workflow_containers"));
+    fn script_steps_need_only_their_own_switch() {
         assert_eq!(default_enabled("workflow_containers"), Some(false));
         let off_by_default: Vec<&str> = FEATURES
             .iter()
@@ -688,19 +644,16 @@ mod tests {
             .iter()
             .find(|f| f.key == "workflow_containers")
             .unwrap();
+        assert_eq!(f.label, "Script steps");
+        assert_eq!(
+            f.description,
+            "Let dbt pipelines run a script in a container image from the platform's list."
+        );
         assert!(f.rules.is_empty(), "it gates execution, not a URL prefix");
         assert_eq!(default_enabled("teleporter"), None);
 
-        let disabled =
-            |keys: &[&str]| -> HashSet<String> { keys.iter().map(|k| k.to_string()).collect() };
-        assert_eq!(
-            violates_dependencies(&disabled(&["workflows"])),
-            Some("workflow_containers requires workflows to be enabled")
-        );
-        assert_eq!(
-            violates_dependencies(&disabled(&["workflows", "workflow_containers"])),
-            None
-        );
+        let disabled: HashSet<String> = ["dbt".to_string()].into_iter().collect();
+        assert_eq!(violates_dependencies(&disabled), None);
     }
 
     /// Egret Sheets (R5 S1 B7): catalogued (which is what puts the switch on the

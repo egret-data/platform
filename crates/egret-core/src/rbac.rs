@@ -226,39 +226,18 @@ pub static PERMISSIONS: &[Permission] = &[
         "Call a published Data API endpoint",
         Scope::Workspace
     ),
-    // Workflow W1 (Task 7). `:manage` was seeded to `ws_editor`/`ws_admin` in
-    // migration 0132 ("managing flows is an editor act", following
-    // `alert:manage`/`chart:manage`); `:read` is seeded alongside it in 0133,
-    // for the same reason `data_api_endpoint:read` is seeded alongside
-    // `:manage` in 0122 -- permissions are flat, so a role that may edit a
-    // flow must be granted the ability to list/view it explicitly.
-    perm!(
-        "workflow:read",
-        "Workflows",
-        "View flow drafts, their validation report, and their published versions",
-        Scope::Workspace
-    ),
-    perm!(
-        "workflow:manage",
-        "Workflows",
-        "Create, edit, publish and delete flow drafts",
-        Scope::Workspace
-    ),
-    // Workflow W5b fix round 1 (user decision 2026-09-30). `secret()` reads
-    // ANY secret of the workspace -- including engine credentials created
-    // under `workspace:manage_members` -- and a flow's author decides where
-    // the value goes (a query's outputs, a JDBC url of their choosing). So
-    // writing a flow that can call it is its own permission, seeded to
-    // `ws_admin` only (migration 0160), not implied by `workflow:manage`.
-    // Checked on every write of a flow's source (create, update, publish):
-    // executions run the draft, so a publish-only gate would be walked round.
+    // `secret()` reads ANY secret of the workspace -- including engine
+    // credentials created under `workspace:manage_members` -- and a pipeline's
+    // author decides where the value goes. So writing a pipeline that can call
+    // it is its own permission, seeded to `ws_admin` only (migration 0160).
+    // The key keeps its old name: roles already hold it.
     perm!(
         "workflow:use_secrets",
-        "Workflows",
-        "Save and publish flows that call secret(), which reads any secret of the workspace",
+        "dbt Studio",
+        "Write a pipeline file that calls secret(), which reads any secret of the workspace.",
         Scope::Workspace
     ),
-    // dbt Studio (P1a). Workspace-wide, like `workflow:*`; the `dbt` feature key
+    // dbt Studio (P1a). Workspace-wide; the `dbt` feature key
     // (default OFF) must also be on. Seeded in migration 0249: `read` and `develop` to
     // `ws_editor`/`ws_admin`, `manage` to `ws_admin` only (binding a git repository and a
     // credential to an engine is an admin act).
@@ -757,6 +736,23 @@ pub fn groups() -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The user workflows are gone: their permissions are unknown, and the
+    /// one a script step still asks for is filed under dbt.
+    #[test]
+    fn removed_permissions_are_unknown() {
+        assert!(!is_known("workflow:read"));
+        assert!(!is_known("workflow:manage"));
+        let secrets = PERMISSIONS
+            .iter()
+            .find(|p| p.key == "workflow:use_secrets")
+            .expect("script steps still ask for it");
+        assert_eq!(secrets.group, "dbt Studio");
+        assert_eq!(
+            secrets.description,
+            "Write a pipeline file that calls secret(), which reads any secret of the workspace."
+        );
+    }
+
     #[test]
     fn catalog_has_no_duplicate_keys() {
         let mut seen = std::collections::HashSet::new();

@@ -396,10 +396,10 @@ async fn lone_deny_grant_does_not_admit() {
     );
 }
 
-/// A non-member holding an object grant on a workflow or a schedule (alert) is
+/// A non-member holding an object grant on a schedule (alert) is
 /// admitted as an object-guest, exactly like the analytics kinds.
 #[tokio::test]
-async fn workflow_and_alert_object_grants_admit_guest() {
+async fn alert_object_grants_admit_guest() {
     let Some(url) = egret_test_db::url().await else {
         eprintln!("skip: DATABASE_URL not set");
         return;
@@ -414,7 +414,8 @@ async fn workflow_and_alert_object_grants_admit_guest() {
             .await
             .unwrap();
 
-    for kind in ["workflow", "alert"] {
+    let kind = "alert";
+    {
         let ws: Uuid = sqlx::query_scalar(
             "INSERT INTO workspaces (slug, name, created_by, status) \
              VALUES ($1, 'Guest', $2, 'active') RETURNING id",
@@ -424,21 +425,14 @@ async fn workflow_and_alert_object_grants_admit_guest() {
         .fetch_one(&db.pool)
         .await
         .expect("insert workspace");
-        let obj: Uuid = if kind == "workflow" {
-            sqlx::query_scalar(
-                "INSERT INTO workflow.flows (workspace_id, namespace, flow_id, source, plan) \
-                 VALUES ($1, 'ns', 'f', 'id: f', '{}'::jsonb) RETURNING id",
-            )
-        } else {
-            // A report (schedule kind `alert` in grants) needs a target.
-            sqlx::query_scalar(
-                "WITH d AS (INSERT INTO analytics.dashboards (workspace_id, name, description) \
-                            VALUES ($1, 'D', '') RETURNING id) \
-                 INSERT INTO automation.schedules \
-                   (workspace_id, type, name, crontab, dashboard_id, report_format) \
-                 SELECT $1, 'report', 'a', '* * * * *', d.id, 'png' FROM d RETURNING id",
-            )
-        }
+        // A report (schedule kind `alert` in grants) needs a target.
+        let obj: Uuid = sqlx::query_scalar(
+            "WITH d AS (INSERT INTO analytics.dashboards (workspace_id, name, description) \
+                        VALUES ($1, 'D', '') RETURNING id) \
+             INSERT INTO automation.schedules \
+               (workspace_id, type, name, crontab, dashboard_id, report_format) \
+             SELECT $1, 'report', 'a', '* * * * *', d.id, 'png' FROM d RETURNING id",
+        )
         .bind(ws)
         .fetch_one(&db.pool)
         .await

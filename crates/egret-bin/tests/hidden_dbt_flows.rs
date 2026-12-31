@@ -334,6 +334,7 @@ async fn world(pool: PgPool) -> World {
         .execute(&pool)
         .await
         .expect("seed workspace");
+    set_feature(&pool, ws, "dbt", true).await;
     let dbt = dbt();
     dbt.with(ws, |s| s.pool = Some(pool.clone()));
     let engine = registry(&cfg, &pool).await;
@@ -343,6 +344,19 @@ async fn world(pool: PgPool) -> World {
         dbt,
         engine,
     }
+}
+
+async fn set_feature(pool: &PgPool, ws: Uuid, feature: &str, enabled: bool) {
+    sqlx::query(
+        "INSERT INTO workspace_features (workspace_id, feature, enabled) VALUES ($1, $2, $3) \
+         ON CONFLICT (workspace_id, feature) DO UPDATE SET enabled = EXCLUDED.enabled",
+    )
+    .bind(ws)
+    .bind(feature)
+    .bind(enabled)
+    .execute(pool)
+    .await
+    .expect("set the feature");
 }
 
 impl World {
@@ -494,6 +508,47 @@ async fn a_pipeline_schedule_reaches_dbt(pool: PgPool) {
         .map(|(e, _)| (spec.environment, "daily".to_string(), *e))
         .collect();
     assert_eq!(got, want);
+}
+
+/// The `dbt` switch decides whether a schedule of a job or pipeline fires; the switch of the
+/// removed user workflows says nothing.
+#[sqlx::test(migrations = "../../migrations")]
+async fn dbt_schedules_follow_the_dbt_switch(pool: PgPool) {
+    let w = world(pool).await;
+    set_feature(&w.pool, w.ws, "workflows", false).await;
+    w.job().await;
+    w.fire().await;
+    assert_eq!(states(&w.drive().await), ["SUCCESS"]);
+
+    for row in [Some(false), None] {
+        match row {
+            Some(enabled) => set_feature(&w.pool, w.ws, "dbt", enabled).await,
+            None => {
+                sqlx::query("DELETE FROM workspace_features WHERE workspace_id = $1")
+                    .bind(w.ws)
+                    .execute(&w.pool)
+                    .await
+                    .unwrap();
+            }
+        }
+        // Ticks an hour old, as if the switch had been off that long.
+        sqlx::query(
+            "UPDATE workflow.triggers SET next_evaluation_date = now() - interval '1 hour' \
+              WHERE workspace_id = $1",
+        )
+        .bind(w.ws)
+        .execute(&w.pool)
+        .await
+        .unwrap();
+        scheduler::fire_due(&w.pool).await.expect("fire");
+        assert_eq!(w.executions().await.len(), 1, "dbt {row:?} fires nothing");
+    }
+
+    // Frozen, not consumed: switched on again, the hour that was missed is
+    // still due (as for a suspended workspace).
+    set_feature(&w.pool, w.ws, "dbt", true).await;
+    scheduler::fire_due(&w.pool).await.expect("fire");
+    assert_eq!(w.executions().await.len(), 2);
 }
 
 #[sqlx::test(migrations = "../../migrations")]
