@@ -950,7 +950,8 @@ describe("RuleDialog — closing and drafts, round 1 review", () => {
     renderDialog({ entry: CLASSIFICATION_ENTRY });
     await user.click(screen.getByRole("button", { name: "Preview" }));
     const title = await screen.findByRole("heading", { name: "The preview was refused." });
-    expect(title).toHaveFocus();
+    // An effect moves the focus after the heading is on screen.
+    await waitFor(() => expect(title).toHaveFocus());
 
     await user.type(screen.getByLabelText(/^Name/), "!");
     expect(screen.getByRole("heading", { name: "The preview of an earlier version was refused." })).toBeInTheDocument();
