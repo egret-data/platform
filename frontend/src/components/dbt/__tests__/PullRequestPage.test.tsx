@@ -97,6 +97,27 @@ describe("tabs of a pull request", () => {
 });
 
 describe("conversation", () => {
+  it("shows a review the host sent again as one card, at its newest entry", async () => {
+    const review = { id: "rv9", verdict: "approve", state: "active", reviewer: { user: null, host_login: "minhpham" }, head_sha: "a".repeat(40), body: "Looks right.", dismiss_reason: null, submitted_at: "2026-12-09T09:00:00Z" };
+    setup("", READ, (s) => {
+      s.addCrEvent(13, { id: "first", kind: "review_submitted", at: "2026-12-09T09:00:00Z", review });
+      s.addCrEvent(13, { id: "again", kind: "review_submitted", at: "2026-12-09T10:00:00Z", review });
+    });
+    await screen.findByTestId("cr-timeline", undefined, LONG);
+    expect(screen.getAllByTestId("review-rv9")).toHaveLength(1);
+  });
+
+  it("leaves issue events out without dbt:plan:read even if the answer carries them", async () => {
+    setup("", READ, (s) => {
+      s.addCrEvent(13, { id: "link", kind: "issue_linked", data: { issue: { number: 7, key: "EG-7", title: "Daily revenue", state: "open" } } });
+      s.addCrEvent(13, { id: "push", kind: "head_updated" });
+      // The server does not send these to such a reader; the page does not rely on that alone.
+      Object.assign(s, { crTimeline: (n: number) => s.crEvents.get(n) ?? [] });
+    });
+    await screen.findByTestId("cr-timeline", undefined, LONG);
+    expect(screen.queryByText(/Daily revenue/)).toBeNull();
+  });
+
   it("puts the timeline above the merge box and the merge box above the comment box", async () => {
     setup("", REVIEWER);
     const bar = await screen.findByTestId("gate-bar", undefined, LONG);
