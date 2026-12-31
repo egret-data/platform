@@ -60,7 +60,7 @@ test.describe("dbt CI settings on the mock API", () => {
     const server = fresh(MANAGER);
     await mockApi(page, server);
     await go(page, "changes/p1/11?tab=checks");
-    await page.getByTestId("gate-rerun").click();
+    await page.getByRole("button", { name: "Re-run checks" }).click();
     const notice = page.getByTestId("ci-not-configured");
     await expect(notice).toBeVisible();
     await page.screenshot({ path: `${SHOTS}/ci-not-configured.png` });
@@ -84,7 +84,7 @@ test.describe("dbt CI settings on the mock API", () => {
     await page.screenshot({ path: `${SHOTS}/ci-settings-saved.png` });
 
     await go(page, "changes/p1/11?tab=checks");
-    await page.getByTestId("gate-rerun").click();
+    await page.getByRole("button", { name: "Re-run checks" }).click();
     await expect(page.getByTestId("ci-not-configured")).toHaveCount(0);
     expect(server.calls.filter((c) => c.method === "POST" && c.path.endsWith("/11/ci-runs"))).toHaveLength(2);
   });

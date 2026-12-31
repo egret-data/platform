@@ -12,7 +12,7 @@ import { ApiError } from "@/api/client";
 import { getDbtGetChangeRequestQueryKey, getDbtGetGateQueryKey, getDbtListChangeRequestsQueryKey, useDbtMergeChangeRequest } from "@/api/generated/dbt/dbt";
 import type { DbtChangeRequestDto, DbtMergeErrorBody, DbtMergeGate, DbtMergeMethod } from "@/api/generated/model";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
-import { openRequirements, shortSha } from "@/components/dbt/review/reviewStatus";
+import { openRequirements, shortSha, GREEN_BUTTON } from "@/components/dbt/review/reviewStatus";
 
 const METHOD_LABEL: Record<DbtMergeMethod, string> = { squash: "Squash and merge", merge: "Create a merge commit", rebase: "Rebase and merge" };
 export const MIN_OVERRIDE_REASON = 10;
@@ -111,7 +111,7 @@ export function MergeControl({ ws, projectId, cr, gate }: { ws: string; projectI
 
   return (
     <>
-      <Button size="sm" variant={gate.viewer.can_merge ? "default" : "outline"} className={gate.viewer.can_merge ? "bg-success text-success-foreground hover:bg-success/90" : undefined} onClick={() => { setOverride(!gate.viewer.can_merge); setOpen(true); }} data-testid="merge-open">
+      <Button size="sm" variant={gate.viewer.can_merge ? "default" : "outline"} className={gate.viewer.can_merge ? GREEN_BUTTON : undefined} onClick={() => { setOverride(!gate.viewer.can_merge); setOpen(true); }} data-testid="merge-open">
         {gate.viewer.can_merge ? "Merge pull request" : "Merge with override…"}
       </Button>
       <Dialog open={open} onOpenChange={changeOpen}>

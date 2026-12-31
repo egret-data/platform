@@ -55,7 +55,7 @@ import { ReviewForm, useReviewDraft } from "@/components/dbt/review/ReviewForm";
 import { Reviewers } from "@/components/dbt/review/Reviewers";
 import { PrCommentBox, PrTimeline } from "@/components/dbt/review/Conversation";
 import { CommitsPanel } from "@/components/dbt/changes/CommitsPanel";
-import { gateHeadline } from "@/components/dbt/review/reviewStatus";
+import { gateHeadline, GREEN_BUTTON } from "@/components/dbt/review/reviewStatus";
 import { PrDescription } from "@/components/dbt/review/PrDescription";
 import { PrHeader, useKnownCommitCount } from "@/components/dbt/review/PrHeader";
 import { PreviewPanel } from "@/components/dbt/changes/PreviewPanel";
@@ -386,7 +386,7 @@ export default function ChangeRequestPage() {
             shown={shown}
             action={
               mayReview ? (
-                <Button size="sm" className="bg-success text-success-foreground hover:bg-success/90" aria-expanded={reviewing} onClick={() => setReviewing((v) => !v)}>
+                <Button size="sm" className={GREEN_BUTTON} aria-expanded={reviewing} onClick={() => setReviewing((v) => !v)}>
                   Review changes
                 </Button>
               ) : null

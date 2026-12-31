@@ -89,3 +89,6 @@ export function gateHeadline(cr: { status: string }, gate: { can_merge: boolean;
   if (cr.status === "closed") return "Closed, not merged";
   return gate.can_merge ? "Ready to merge" : (gate.next_step?.text ?? "Not ready to merge");
 }
+
+/** The green button of a pull request (Merge, Review changes). */
+export const GREEN_BUTTON = "bg-success-solid text-success-foreground hover:bg-success-solid-hover";
