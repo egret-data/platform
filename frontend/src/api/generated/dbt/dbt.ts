@@ -10373,6 +10373,11 @@ export type dbtDeleteCrCommentResponse404 = {
   status: 404
 }
 
+export type dbtDeleteCrCommentResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
 export type dbtDeleteCrCommentResponse500 = {
   data: ErrorBody
   status: 500
@@ -10381,7 +10386,7 @@ export type dbtDeleteCrCommentResponse500 = {
 export type dbtDeleteCrCommentResponseSuccess = (dbtDeleteCrCommentResponse204) & {
   headers: Headers;
 };
-export type dbtDeleteCrCommentResponseError = (dbtDeleteCrCommentResponse401 | dbtDeleteCrCommentResponse403 | dbtDeleteCrCommentResponse404 | dbtDeleteCrCommentResponse500) & {
+export type dbtDeleteCrCommentResponseError = (dbtDeleteCrCommentResponse401 | dbtDeleteCrCommentResponse403 | dbtDeleteCrCommentResponse404 | dbtDeleteCrCommentResponse429 | dbtDeleteCrCommentResponse500) & {
   headers: Headers;
 };
 

@@ -622,3 +622,54 @@ async fn commits_come_from_the_host_capped_at_250() {
         assert!(!b.to_string().contains("HOST-TEXT"), "{b}");
     }
 }
+
+#[tokio::test]
+async fn deleting_a_comment_counts_toward_the_write_limit() {
+    let c = setup().await;
+    let n = c.open("feat-a").await;
+    let mut last = String::new();
+    for i in 0..30 {
+        last = c.commented(&c.admin, n, &format!("c{i}")).await;
+    }
+    let (s, b) = c.delete(&c.admin, n, &last).await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{b}");
+    assert_eq!(c.stored(&last).await["body_md"], "c29");
+}
+
+#[tokio::test]
+async fn managing_without_the_right_to_write_does_not_delete_a_comment() {
+    let c = setup().await;
+    let n = c.open("feat-a").await;
+    let id = c.commented(&c.author, n, "kept").await;
+    let manage_only = c.fx.member("dbt_cr_manage_only").await;
+    let (s, b) = c.delete(&manage_only, n, &id).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    assert_eq!(c.stored(&id).await["body_md"], "kept");
+}
+
+#[tokio::test]
+async fn a_merge_made_on_the_host_is_not_credited_to_the_one_who_edits_next() {
+    let c = setup().await;
+    let n = c.open("feat-a").await;
+    common::forge_change(&c.repo, n as i32, |pr| {
+        pr.merged = true;
+        pr.state = egret_dbt::githost::PrState::Closed;
+        pr.merged_sha = Some("f".repeat(40));
+    });
+    let (s, b) =
+        c.fx.send_json(
+            "PATCH",
+            &c.url(n, ""),
+            Some(&c.author),
+            true,
+            &json!({"title": "later"}).to_string(),
+        )
+        .await;
+    let merged = c
+        .timeline(&c.author, n)
+        .await
+        .into_iter()
+        .find(|e| e["kind"] == "merged")
+        .unwrap_or_else(|| panic!("no merged entry after {s} {b}"));
+    assert!(merged["actor"].is_null(), "{merged}");
+}

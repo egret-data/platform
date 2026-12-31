@@ -53574,6 +53574,16 @@
               }
             }
           },
+          "429": {
+            "description": "More than 30 comment writes a minute by this person",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {

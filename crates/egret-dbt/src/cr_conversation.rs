@@ -268,6 +268,7 @@ pub(crate) async fn update_cr_comment(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read, dbt:cr:read or dbt:cr:create, or 403 `plan_not_author`", body = ErrorBody),
         (status = 404, description = "No such pull request or comment", body = ErrorBody),
+        (status = 429, description = "More than 30 comment writes a minute by this person", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -277,6 +278,7 @@ pub(crate) async fn delete_cr_comment(
     Path((_ws, id, n, comment)): Path<(String, Uuid, i32, Uuid)>,
 ) -> DbtResult<StatusCode> {
     may_comment(&st, &ctx).await?;
+    charge(&st, &ctx)?;
     let cr = cr_id(&st, ctx.workspace_id.0, id, n).await?;
     let who = Commenter::of(&st, &ctx).await;
     let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
