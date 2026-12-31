@@ -527,7 +527,7 @@ async fn a_file_list_names_its_commit_and_two_commits_can_be_compared() {
 
     let listed = h.list_pr_files("acme/shop", 7, 3000).await.unwrap();
     assert_eq!(listed.files.len(), 3);
-    assert_eq!(listed.named_heads, [head.clone()]);
+    assert_eq!(listed.named_heads, std::slice::from_ref(&head));
 
     let exact = h.compare_files("acme/shop", &base, &head).await.unwrap();
     assert_eq!(exact.files[0].path, "a.sql");
