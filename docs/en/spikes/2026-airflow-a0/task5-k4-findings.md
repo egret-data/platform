@@ -205,15 +205,15 @@ with a 1 GiB limit on each dbt pod.
 
 What was left running: nothing.
 
-## Run 2 (engines) needs
+## What StarRocks still needs
 
-- StarRocks (its own profile, 20 GB node). Trino is done.
-- Engines that accept the fake Egret's RS256 token: public key or JWKS endpoint, TLS for Trino,
-  users `svc_dbt_shop_prod` and `svc_dbt_shop_staging` with grants on separate schemas.
-- Real connection hosts in place of `trino.invalid`, and worker egress to the engines.
-- Airflow providers or Cosmos profiles that take the token as credential; a query that outlives
-  the 120 s token, to see what renews it.
-- Positive and refused query for each environment on each engine.
+- Its own profile (20 GB node).
+- A StarRocks that accepts the fake Egret's RS256 token, users `svc_dbt_shop_prod` and
+  `svc_dbt_shop_staging` with grants on separate databases.
+- A real connection host, and worker egress to it.
+- A dbt profile that takes the token (`dbt-starrocks` takes `openid_token_file`), and a query that
+  outlives the 120 s token, to see what renews it.
+- Positive and refused query for each environment.
 
 ## Differences from the plan
 
