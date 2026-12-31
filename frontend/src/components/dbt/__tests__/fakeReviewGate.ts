@@ -36,6 +36,8 @@ export interface ReviewGateState {
   gateReply: Reply | null;
   gateDelayMs: number;
   nextReview: number;
+  /** A head the host has and the page has not: the next files or diff read takes it in and is refused. */
+  hostAhead: Map<number, string>;
 }
 
 const U = { minh: { id: "u2", display_name: "Minh Pham" }, mai: { id: "u3", display_name: "Mai Le" }, linh: { id: "u1", display_name: "Linh Tran" } };
@@ -57,6 +59,7 @@ export function newReviewGateState(): ReviewGateState {
     gateReply: null,
     gateDelayMs: 0,
     nextReview: 1,
+    hostAhead: new Map(),
   };
 }
 
@@ -213,6 +216,12 @@ export function handleReviewGate(s: FakeDbtServer, method: string, rel: string, 
   const c = crOf(s, n);
   if (!c) return err(404, "change_request_not_found", "pull request not found");
   const what = m[2];
+  const ahead = st.hostAhead.get(n);
+  if (ahead && (what === "files" || what === "diff")) {
+    st.hostAhead.delete(n);
+    c.head_sha = ahead;
+    return err(409, "review_head_changed", "the pull request has a newer commit than the one you reviewed");
+  }
 
   if (what === "gate" && method === "GET") {
     if (st.gateReply) return st.gateReply;

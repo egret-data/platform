@@ -44,12 +44,21 @@ export interface ShownCommit {
   onReload: () => void;
 }
 
+/** Reload, and ask again should the commit on screen turn out to be the same. */
+function reloadAnd(shown: ShownCommit, refetch: () => unknown) {
+  return () => {
+    shown.onReload();
+    void refetch();
+  };
+}
+
 function DiffOf({ ws, projectId, n, path, fallbackUrl, shown }: { ws: string; projectId: string; n: number; path: string; fallbackUrl: string | null; shown: ShownCommit }) {
   // Kept per commit on screen, so a push does not rewrite a diff somebody is reading.
   const q = useDbtGetCrDiff(ws, projectId, n, { path }, {
     query: { queryKey: [...getDbtGetCrDiffQueryKey(ws, projectId, n, { path }), shown.sha], retry: false, staleTime: Infinity },
   });
   if (q.isLoading) return <ListSkeleton rows={4} cols={1} />;
+  if (dbtErrorKind(q.error) === "review_head_changed") return <NewCommitsNotice onReload={reloadAnd(shown, q.refetch)} />;
   const d = q.data?.status === 200 ? q.data.data : undefined;
   if (q.isError || !d) {
     return (
@@ -159,6 +168,8 @@ export function FilesPanel({ ws, projectId, n, hostUrl, shown, action, below }: 
   if (q.isLoading) return framed(null, <ListSkeleton rows={5} cols={2} />);
   const data = q.data?.status === 200 ? q.data.data : undefined;
   if (q.isError || !data) {
+    // The host has a push the page does not know of yet: the server took it in, so a reload shows it.
+    if (dbtErrorKind(q.error) === "review_head_changed") return framed(null, shown.moved ? null : <NewCommitsNotice onReload={reloadAnd(shown, q.refetch)} />);
     if (dbtErrorKind(q.error) === "forbidden") return <Forbidden level="section" reason="You need the dbt:cr:read permission to see the files of a pull request." />;
     return framed(
       null,
