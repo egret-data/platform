@@ -16,6 +16,8 @@ use crate::change_store::{encode_cursor, CrFilter, CrRow, EventRow};
 use crate::error::{DbtHttpError, DbtResult};
 use crate::githost::{GitHost, GitHostError, NewPr, PrInfo, PrPatch, PrState};
 use crate::planning::links::Heard;
+use crate::planning::people;
+use crate::planning::text::mentions_in_text;
 use crate::projects::credential;
 use crate::routes::DbtState;
 use crate::{DBT_CI_PREVIEW, DBT_CI_RUN, DBT_MANAGE};
@@ -248,7 +250,30 @@ pub(crate) fn event_dto(
         at: e.at,
         comment,
         review,
+        mentions: Vec::new(),
     }
+}
+
+/// Fills `mentions` of the comments among `events`.
+pub(crate) async fn name_mentions(
+    st: &DbtState,
+    ws: Uuid,
+    events: &mut [DbtCrEvent],
+) -> DbtResult<()> {
+    let named: Vec<Vec<Uuid>> = events
+        .iter()
+        .map(|e| {
+            let body = e.comment.as_ref().and_then(|c| c.body_md.as_deref());
+            body.map(mentions_in_text).unwrap_or_default()
+        })
+        .collect();
+    let names = people::member_names(&st.planning.db.pool, ws, &named.concat())
+        .await
+        .map_err(|e| egret_core::Error::Internal(e.into()))?;
+    for (event, named) in events.iter_mut().zip(named) {
+        event.mentions = people::mentioned(&named, &names);
+    }
+    Ok(())
 }
 
 /// Whether the caller may read plans (`dbt:plan:read`); decides what the pull request timeline
@@ -359,14 +384,16 @@ async fn timeline_page(
     };
     name_reviewers(st, ws, &mut rows).await?;
     let who = Commenter::of(st, ctx).await;
+    let mut items: Vec<DbtCrEvent> = rows
+        .into_iter()
+        .map(|e| {
+            let review = shown(&e).and_then(|id| reviews.remove(&id));
+            event_dto(e, &who, review)
+        })
+        .collect();
+    name_mentions(st, ws, &mut items).await?;
     Ok(DbtCrEventPage {
-        items: rows
-            .into_iter()
-            .map(|e| {
-                let review = shown(&e).and_then(|id| reviews.remove(&id));
-                event_dto(e, &who, review)
-            })
-            .collect(),
+        items,
         next_cursor: next,
     })
 }

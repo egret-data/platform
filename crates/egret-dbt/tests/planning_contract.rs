@@ -209,6 +209,15 @@ fn operations() -> Vec<Op> {
             develop: false,
         },
         Op {
+            method: "POST",
+            rest: "/plan/issues/1/read".into(),
+            valid: "{}",
+            has_body: false,
+            write: false,
+            cr: false,
+            develop: false,
+        },
+        Op {
             method: "GET",
             rest: "/plan/people".into(),
             valid: "{}",
@@ -313,7 +322,7 @@ async fn refuse_naming(fx: &Fixture, op: &Op, who: &common::User, key: &str) {
 }
 
 #[test]
-fn all_25_operations_are_documented() {
+fn all_26_operations_are_documented() {
     let doc = serde_json::to_value(egret_dbt::openapi()).unwrap();
     let mut found = BTreeSet::new();
     for (path, item) in doc["paths"].as_object().unwrap() {
@@ -352,6 +361,7 @@ fn all_25_operations_are_documented() {
         ("DELETE", format!("{w}/dbt/plan/milestones/{{milestone}}")),
         ("DELETE", format!("{w}/dbt/plan/issues/{{n}}/branches")),
         ("GET", format!("{w}/dbt/plan/people")),
+        ("POST", format!("{w}/dbt/plan/issues/{{n}}/read")),
         (
             "PUT",
             format!("{w}/dbt/plan/issues/{{n}}/pull-requests/{{project}}/{{cr}}"),
@@ -369,7 +379,7 @@ fn all_25_operations_are_documented() {
     .into_iter()
     .map(|(m, p): (&str, String)| (m.to_string(), p))
     .collect();
-    assert_eq!(expected.len(), 25);
+    assert_eq!(expected.len(), 26);
     assert_eq!(found, expected);
 }
 
@@ -378,7 +388,7 @@ async fn each_operation_checks_permissions_first() {
     let fx = Fixture::new().await;
     fx.set_feature(true).await;
     let ops = operations();
-    assert_eq!(ops.len(), 25);
+    assert_eq!(ops.len(), 26);
 
     // No session: 401 for every operation.
     for op in &ops {
@@ -511,6 +521,7 @@ fn is_live(method: &str, rest: &str) -> bool {
         || (rest.starts_with("/plan/comments/") && matches!(method, "PATCH" | "DELETE"))
         || (rest == "/plan/issues/1/branches" && matches!(method, "POST" | "DELETE"))
         || (method == "GET" && rest == "/plan/people")
+        || (method == "POST" && rest == "/plan/issues/1/read")
         || (rest == "/plan/labels" && matches!(method, "GET" | "POST"))
         || (rest.starts_with("/plan/labels/") && matches!(method, "PATCH" | "DELETE"))
         || (rest == "/plan/milestones" && matches!(method, "GET" | "POST"))

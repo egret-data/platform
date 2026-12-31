@@ -16,6 +16,7 @@ use crate::planning::branches;
 use crate::planning::errors::StoreError;
 use crate::planning::people;
 use crate::planning::store::{close_reason_of, issue_type_of, status_of};
+use crate::planning::text::mentions_in_text;
 use crate::routes::DbtState;
 use crate::{DBT_CR_READ, DBT_DEVELOP, DBT_ENVIRONMENT_READ, DBT_MANAGE, DBT_PLAN_WRITE};
 
@@ -552,6 +553,11 @@ async fn detail_for_row(
     let loaded = load_all(db, ws, who, &ids).await?;
     let issue = row.id;
     let mut detail = detail_from_row(who, row, children_ids, loaded);
+    let named = mentions_in_text(&detail.description);
+    let names = people::member_names(&db.pool, ws, &named)
+        .await
+        .map_err(db_error)?;
+    detail.mentions = people::mentioned(&named, &names);
     if who.cr {
         detail.branches = branches::of_issue(db, ws, issue).await?;
     }
@@ -914,8 +920,18 @@ async fn build_timeline_entries(
     who: &Reader,
 ) -> Result<Vec<DbtPlanningTimelineEntry>, StoreError> {
     let ctx = load_timeline_ctx(db, ws, issue_id, &rows).await?;
+    let named: Vec<Vec<Uuid>> = rows
+        .iter()
+        .map(|row| match (&row.body_md, row.deleted_at) {
+            (Some(body), None) if row.kind == "comment" => mentions_in_text(body),
+            _ => Vec::new(),
+        })
+        .collect();
+    let names = people::member_names(&db.pool, ws, &named.concat())
+        .await
+        .map_err(db_error)?;
     let mut entries = Vec::with_capacity(rows.len());
-    for row in rows {
+    for (row, named) in rows.into_iter().zip(named) {
         let deleted = row.deleted_at.is_some();
         let actor = row.actor.and_then(|id| ctx.person_of(id));
         if row.kind == "comment" {
@@ -928,7 +944,7 @@ async fn build_timeline_entries(
                 data: None,
                 pull_request: None,
                 body_md: if deleted { None } else { row.body_md.clone() },
-                mentions: Vec::new(),
+                mentions: people::mentioned(&named, &names),
                 created_at: row.created_at,
                 edited_at: row.edited_at,
                 deleted,

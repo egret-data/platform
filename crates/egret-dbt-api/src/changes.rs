@@ -242,6 +242,9 @@ pub struct DbtCrEvent {
     pub comment: Option<DbtCrComment>,
     /// The review of a `review_submitted` or `review_synced` entry; `null` otherwise.
     pub review: Option<DbtCrTimelineReview>,
+    /// People named in the comment; empty for every other kind.
+    #[serde(default)]
+    pub mentions: Vec<crate::DbtPlanningPerson>,
 }
 
 /// A comment on a pull request. It is stored in Egret only, never counts for the merge gate and

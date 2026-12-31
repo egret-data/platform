@@ -14,6 +14,8 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::planning::errors::{PlanError, StoreError};
+use crate::planning::mentioning;
+use crate::planning::notices::{self, Target};
 use crate::planning::{rules, tree};
 
 /// Who closes or changes an issue: a person, or a merged pull request (with the person who
@@ -363,6 +365,8 @@ pub async fn create(
             return Err(PlanError::PersonNotAllowed.into());
         }
     }
+    let mentions = mentioning::change("", &new.description)?;
+    mentioning::all_checked(&mentions, by, checked)?;
 
     let (status, close_reason, closed_at, closed_by) = if new.status == DbtPlanningStatus::Done {
         (
@@ -426,6 +430,8 @@ pub async fn create(
         .execute(&mut *tx)
         .await?;
     }
+    notices::assigned(&mut *tx, ws, id, by, &assignees).await?;
+    notices::mention(&mut *tx, ws, Target::Issue(id), id, by, &mentions.added).await?;
     if let Some(pid) = parent_id {
         event(
             &mut *tx,
@@ -518,6 +524,8 @@ pub async fn update(
     }
     let title_changed = new_title != cur.title;
     let description_changed = new_description != cur.description;
+    let mentions = mentioning::change(&cur.description, &new_description)?;
+    mentioning::all_checked(&mentions, by, checked)?;
 
     // Status, closing and reopening (spec section 5).
     let cur_status = status_of(&cur.status);
@@ -685,6 +693,8 @@ pub async fn update(
     let assignees_changed = assignee_changes.is_some();
     let labels_changed = label_changes.is_some();
     if let Some((added, removed)) = assignee_changes {
+        notices::unassigned(&mut *tx, cur.id, &removed).await?;
+        notices::assigned(&mut *tx, ws, cur.id, by, &added).await?;
         for uid in removed {
             sqlx::query(
                 "DELETE FROM dbt.plan_assignees \
@@ -726,6 +736,16 @@ pub async fn update(
             .await?;
         }
     }
+    notices::unmention(&mut *tx, cur.id, &mentions.removed).await?;
+    notices::mention(
+        &mut *tx,
+        ws,
+        Target::Issue(cur.id),
+        cur.id,
+        by,
+        &mentions.added,
+    )
+    .await?;
     if let Some((added, removed)) = label_changes {
         for lid in removed {
             sqlx::query(
@@ -1070,8 +1090,11 @@ pub async fn create_comment(
     by: Uuid,
     number: i32,
     body_md: String,
+    checked: &[Uuid],
 ) -> Result<CommentRow, StoreError> {
     rules::check_comment(&body_md)?;
+    let mentions = mentioning::change("", &body_md)?;
+    mentioning::all_checked(&mentions, by, checked)?;
     let issue: Option<(Uuid, i32)> = sqlx::query_as(
         "SELECT id, number FROM dbt.plan_issues \
          WHERE workspace_id = $1 AND number = $2 AND deleted_at IS NULL \
@@ -1105,6 +1128,8 @@ pub async fn create_comment(
     .bind(&body_md)
     .fetch_one(&mut *tx)
     .await?;
+    let target = Target::Issue(issue_id);
+    notices::mention(&mut *tx, ws, target, id, by, &mentions.added).await?;
     Ok(CommentRow {
         id,
         issue_id,
@@ -1123,12 +1148,16 @@ pub async fn update_comment(
     by: Uuid,
     id: Uuid,
     body_md: String,
+    checked: &[Uuid],
 ) -> Result<CommentRow, StoreError> {
     rules::check_comment(&body_md)?;
     let cur = lock_comment(&mut *tx, ws, id).await?;
     if cur.actor != Some(by) {
         return Err(PlanError::NotAuthor.into());
     }
+    let old = cur.body_md.as_deref().unwrap_or_default();
+    let mentions = mentioning::change(old, &body_md)?;
+    mentioning::all_checked(&mentions, by, checked)?;
     let edited_at: DateTime<Utc> = sqlx::query_scalar(
         "UPDATE dbt.plan_timeline SET body_md = $3, edited_at = now() \
          WHERE workspace_id = $1 AND id = $2 RETURNING edited_at",
@@ -1138,6 +1167,9 @@ pub async fn update_comment(
     .bind(&body_md)
     .fetch_one(&mut *tx)
     .await?;
+    notices::unmention(&mut *tx, id, &mentions.removed).await?;
+    let target = Target::Issue(cur.issue_id);
+    notices::mention(&mut *tx, ws, target, id, by, &mentions.added).await?;
     Ok(CommentRow {
         body_md: Some(body_md),
         edited_at: Some(edited_at),
@@ -1166,6 +1198,7 @@ pub async fn delete_comment(
     .bind(id)
     .execute(&mut *tx)
     .await?;
+    notices::remove_text(&mut *tx, id).await?;
     Ok(CommentRow {
         body_md: None,
         ..cur
@@ -1268,5 +1301,6 @@ pub async fn delete(
     .bind(cur.id)
     .execute(&mut *tx)
     .await?;
+    notices::remove_issue(&mut *tx, cur.id).await?;
     Ok(())
 }

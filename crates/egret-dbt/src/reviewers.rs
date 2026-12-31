@@ -20,6 +20,8 @@ use uuid::Uuid;
 use crate::change_api::need_to;
 use crate::change_store::{ChangeRepo, CrRow};
 use crate::error::{DbtHttpError, DbtResult};
+use crate::planning::notices;
+use crate::planning::people::UNNAMED_USER;
 use crate::routes::DbtState;
 use crate::{DBT_CR_CREATE, DBT_CR_READ, DBT_READ, DBT_REVIEW};
 
@@ -50,6 +52,7 @@ impl ChangeRepo {
     /// outside `checked`. Returns how many were added and removed.
     async fn set_review_requests(
         &self,
+        ws: Uuid,
         cr: &CrRow,
         wanted: &[Uuid],
         checked: &HashSet<Uuid>,
@@ -122,6 +125,12 @@ impl ChangeRepo {
                 .map_err(internal)?;
             }
         }
+        notices::review_withdrawn(&mut tx, cr.id, &removed)
+            .await
+            .map_err(internal)?;
+        notices::review_requested(&mut tx, ws, cr.id, cr.project_id, actor, &added)
+            .await
+            .map_err(internal)?;
         tx.commit().await.map_err(internal)?;
         Ok((added.len(), removed.len()))
     }
@@ -130,6 +139,20 @@ impl ChangeRepo {
 /// Whether the person may be asked: an active person of the workspace who may open the pull
 /// request and holds `dbt:review`.
 async fn can_be_asked(st: &DbtState, ws: Uuid, user: Uuid) -> DbtResult<bool> {
+    holds(st, ws, user, &[DBT_READ, DBT_CR_READ, DBT_REVIEW]).await
+}
+
+/// Whether the person may open the pull requests of the workspace, and so be mentioned in one.
+pub(crate) async fn can_open(st: &DbtState, ws: Uuid, user: Uuid) -> DbtResult<bool> {
+    holds(st, ws, user, &[DBT_READ, DBT_CR_READ]).await
+}
+
+async fn holds(
+    st: &DbtState,
+    ws: Uuid,
+    user: Uuid,
+    permissions: &[&'static str],
+) -> DbtResult<bool> {
     let person: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM users u WHERE u.id = $1 AND u.status = 'active' \
            AND u.provider <> 'service' \
@@ -147,7 +170,7 @@ async fn can_be_asked(st: &DbtState, ws: Uuid, user: Uuid) -> DbtResult<bool> {
         Err(ContextError::Inactive | ContextError::NotMember) => return Ok(false),
         Err(ContextError::Lookup(e)) => return Err(e.into()),
     };
-    for permission in [DBT_READ, DBT_CR_READ, DBT_REVIEW] {
+    for &permission in permissions {
         match egret_core::authz::require(&*st.pdp, &ctx, permission).await {
             Ok(()) => {}
             Err(Error::Forbidden) => return Ok(false),
@@ -446,7 +469,7 @@ async fn set_cr_reviewers(
     }
     let (added, removed) = st
         .changes
-        .set_review_requests(&cr, &wanted, &checked, ctx.principal.user_id.0)
+        .set_review_requests(ws, &cr, &wanted, &checked, ctx.principal.user_id.0)
         .await?;
     if added + removed > 0 {
         st.audit.emit(egret_audit::mutation_for(
@@ -484,6 +507,35 @@ async fn candidates(
     authors: &[Uuid],
     q: Option<&str>,
 ) -> DbtResult<Vec<DbtPlanningPerson>> {
+    let needed = [DBT_READ, DBT_CR_READ, DBT_REVIEW];
+    search(st, ws, authors, q, &needed, Unnamed::HostLogin).await
+}
+
+/// The people who may be mentioned in a pull request, by name: [`can_open`] for many.
+pub(crate) async fn mention_candidates(
+    st: &DbtState,
+    ws: Uuid,
+    q: Option<&str>,
+) -> DbtResult<Vec<DbtPlanningPerson>> {
+    search(st, ws, &[], q, &[DBT_READ, DBT_CR_READ], Unnamed::Hidden).await
+}
+
+/// How a person without a usable name is listed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unnamed {
+    HostLogin,
+    /// As their mention will read.
+    Hidden,
+}
+
+async fn search(
+    st: &DbtState,
+    ws: Uuid,
+    except: &[Uuid],
+    q: Option<&str>,
+    needed: &[&'static str],
+    unnamed: Unnamed,
+) -> DbtResult<Vec<DbtPlanningPerson>> {
     let pattern = q.map(str::trim).filter(|s| !s.is_empty()).map(|s| {
         s.replace('\\', "\\\\")
             .replace('%', "\\%")
@@ -498,7 +550,8 @@ async fn candidates(
             "WITH people AS ( \
                SELECT u.id, \
                       COALESCE(CASE WHEN btrim(u.name) = '' OR u.name LIKE '%@%' THEN NULL \
-                                    ELSE btrim(u.name) END, i.login, 'Unknown user') AS display_name, \
+                                    ELSE btrim(u.name) END, \
+                               CASE WHEN $6 THEN i.login END, $7) AS display_name, \
                       COALESCE((SELECT array_agg(g.group_id) FROM user_groups g \
                                  WHERE g.user_id = u.id), '{}'::uuid[]) AS groups \
                  FROM users u \
@@ -525,9 +578,14 @@ async fn candidates(
         ))
         .bind(ws)
         .bind(&pattern)
-        .bind(authors)
+        .bind(except)
         .bind(SCAN_BATCH)
         .bind(offset)
+        .bind(unnamed == Unnamed::HostLogin)
+        .bind(match unnamed {
+            Unnamed::HostLogin => "Unknown user",
+            Unnamed::Hidden => UNNAMED_USER,
+        })
         .fetch_all(&st.planning.db.pool)
         .await
         .map_err(internal)?;
@@ -541,7 +599,7 @@ async fn candidates(
             })
             .collect();
         let mut allowed = vec![true; batch.len()];
-        for permission in [DBT_READ, DBT_CR_READ, DBT_REVIEW] {
+        for &permission in needed {
             let decisions = st.pdp.probe_many(&subjects, permission, &resource).await?;
             for (a, d) in allowed.iter_mut().zip(decisions) {
                 *a &= d.allow;

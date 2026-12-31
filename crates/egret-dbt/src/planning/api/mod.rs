@@ -127,6 +127,7 @@ pub fn planning_router() -> Router<DbtState> {
         timeline::update_comment,
         timeline::delete_comment,
         timeline::list_people,
+        timeline::read_issue,
         labels::list_labels,
         labels::create_label,
         labels::update_label,

@@ -9,14 +9,12 @@ use uuid::Uuid;
 
 async fn issue_id(c: &LinkCtx, title: &str) -> Uuid {
     let n = c.issue(&c.writer, title).await;
-    sqlx::query_scalar(
-        "SELECT id FROM dbt.plan_issues WHERE workspace_id = $1 AND number = $2",
-    )
-    .bind(c.fx.ws.0)
-    .bind(n)
-    .fetch_one(&c.fx.db.pool)
-    .await
-    .unwrap()
+    sqlx::query_scalar("SELECT id FROM dbt.plan_issues WHERE workspace_id = $1 AND number = $2")
+        .bind(c.fx.ws.0)
+        .bind(n)
+        .fetch_one(&c.fx.db.pool)
+        .await
+        .unwrap()
 }
 
 async fn cr_target(c: &LinkCtx, number: i32) -> Target {
@@ -102,7 +100,9 @@ async fn assigning_and_asking_for_review_notify_again_after_being_taken_back() {
     let ws = c.fx.ws.0;
     for _ in 0..2 {
         let mut tx = c.fx.db.pool.begin().await.unwrap();
-        notices::assigned(&mut tx, ws, issue, me, &[a, me]).await.unwrap();
+        notices::assigned(&mut tx, ws, issue, me, &[a, me])
+            .await
+            .unwrap();
         notices::review_requested(&mut tx, ws, cr_id, project, me, &[a, me])
             .await
             .unwrap();
@@ -114,7 +114,9 @@ async fn assigning_and_asking_for_review_notify_again_after_being_taken_back() {
         );
         let mut tx = c.fx.db.pool.begin().await.unwrap();
         notices::unassigned(&mut tx, issue, &[a]).await.unwrap();
-        notices::review_withdrawn(&mut tx, cr_id, &[a]).await.unwrap();
+        notices::review_withdrawn(&mut tx, cr_id, &[a])
+            .await
+            .unwrap();
         tx.commit().await.unwrap();
         assert!(rows(&c).await.is_empty());
     }
@@ -136,7 +138,9 @@ async fn deleting_a_text_or_an_issue_takes_its_notices_away() {
         .await
         .unwrap();
     notices::assigned(&mut tx, ws, id, me, &[a]).await.unwrap();
-    notices::assigned(&mut tx, ws, other, me, &[a]).await.unwrap();
+    notices::assigned(&mut tx, ws, other, me, &[a])
+        .await
+        .unwrap();
     notices::remove_text(&mut tx, comment).await.unwrap();
     tx.commit().await.unwrap();
     assert_eq!(rows(&c).await.len(), 3);
@@ -161,8 +165,12 @@ async fn reading_marks_only_the_readers_own_notices_of_that_item() {
     let (me, a, b) = (c.writer.id, c.reader.id, c.admin.id);
     let ws = c.fx.ws.0;
     let mut tx = c.fx.db.pool.begin().await.unwrap();
-    notices::assigned(&mut tx, ws, id, me, &[a, b]).await.unwrap();
-    notices::assigned(&mut tx, ws, other, me, &[a]).await.unwrap();
+    notices::assigned(&mut tx, ws, id, me, &[a, b])
+        .await
+        .unwrap();
+    notices::assigned(&mut tx, ws, other, me, &[a])
+        .await
+        .unwrap();
     notices::mention(&mut tx, ws, cr, Uuid::new_v4(), me, &[a])
         .await
         .unwrap();

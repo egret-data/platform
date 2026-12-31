@@ -108,7 +108,16 @@ pub async fn assigned(
     actor: Uuid,
     users: &[Uuid],
 ) -> Result<(), sqlx::Error> {
-    direct(conn, ws, "assigned", Target::Issue(issue), issue, actor, users).await
+    direct(
+        conn,
+        ws,
+        "assigned",
+        Target::Issue(issue),
+        issue,
+        actor,
+        users,
+    )
+    .await
 }
 
 /// Notices for people newly asked to review the pull request.

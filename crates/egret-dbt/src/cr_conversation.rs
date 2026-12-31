@@ -3,7 +3,7 @@
 //! never counts for the merge gate, never changes a review and links nothing.
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use chrono::{DateTime, Utc};
@@ -17,7 +17,10 @@ use crate::change_api::need_to;
 use crate::cr_api::{event_dto, open_host, Commenter};
 use crate::error::{DbtApiError, DbtHttpError, DbtResult};
 use crate::planning::errors::PlanError;
+use crate::planning::mentioning;
+use crate::planning::notices::{self, Target};
 use crate::planning::rules::check_comment;
+use crate::reviewers;
 use crate::routes::DbtState;
 use crate::{DBT_CR_CREATE, DBT_CR_READ};
 
@@ -95,6 +98,26 @@ fn audit(st: &DbtState, ctx: &WorkspaceContext, cr: Uuid, comment: Uuid, op: &st
     ));
 }
 
+/// Everybody the save adds must be able to open the pull request. Returns who was checked.
+async fn check_mentions(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    old: &str,
+    new: &str,
+) -> DbtResult<Vec<Uuid>> {
+    let mut checked = Vec::new();
+    for user in mentioning::change(old, new)?.added {
+        if user == ctx.principal.user_id.0 {
+            continue;
+        }
+        if !reviewers::can_open(st, ctx.workspace_id.0, user).await? {
+            return Err(PlanError::PersonNotAllowed.into());
+        }
+        checked.push(user);
+    }
+    Ok(checked)
+}
+
 /// The stored row as the timeline shows it to the caller.
 async fn entry(
     st: &DbtState,
@@ -107,7 +130,10 @@ async fn entry(
         .event(ctx.workspace_id.0, cr, comment)
         .await?
         .ok_or_else(not_found)?;
-    Ok(event_dto(row, &Commenter::of(st, ctx).await, None))
+    let mut entry = [event_dto(row, &Commenter::of(st, ctx).await, None)];
+    crate::cr_api::name_mentions(st, ctx.workspace_id.0, &mut entry).await?;
+    let [entry] = entry;
+    Ok(entry)
 }
 
 #[utoipa::path(
@@ -129,7 +155,7 @@ async fn entry(
         (status = 403, description = "Missing dbt:read, dbt:cr:read or dbt:cr:create, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "`change_request_not_found`", body = ErrorBody),
         (status = 409, description = "`plan_limit_reached` (2,000 comments)", body = ErrorBody),
-        (status = 422, description = "`plan_text_too_long` (`details.field`, `details.max`)", body = ErrorBody),
+        (status = 422, description = "`plan_text_too_long` or `plan_too_many` (`details.field`, `details.max`), or `plan_person_not_allowed`", body = ErrorBody),
         (status = 429, description = "More than 30 comments a minute by this person", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -146,6 +172,10 @@ pub(crate) async fn create_cr_comment(
     let cr = cr_id(&st, ws, id, n).await?;
     charge(&st, &ctx)?;
     check_body(&req.body_md)?;
+    let checked = check_mentions(&st, &ctx, "", &req.body_md).await?;
+    let by = ctx.principal.user_id.0;
+    let mentions = mentioning::change("", &req.body_md)?;
+    mentioning::all_checked(&mentions, by, &checked)?;
     let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
     // Two writers cannot pass the limit together.
     sqlx::query("SELECT 1 FROM dbt.change_requests WHERE id = $1 FOR NO KEY UPDATE")
@@ -174,6 +204,10 @@ pub(crate) async fn create_cr_comment(
     .fetch_one(&mut *tx)
     .await
     .map_err(internal)?;
+    let target = Target::ChangeRequest { cr, project: id };
+    notices::mention(&mut tx, ws, target, comment, by, &mentions.added)
+        .await
+        .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     audit(&st, &ctx, cr, comment, "create", n);
     Ok((
@@ -219,7 +253,7 @@ async fn lock_comment(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read, dbt:cr:read or dbt:cr:create, or 403 `plan_not_author`", body = ErrorBody),
         (status = 404, description = "No such pull request or comment", body = ErrorBody),
-        (status = 422, description = "`plan_text_too_long` (`details.field`, `details.max`)", body = ErrorBody),
+        (status = 422, description = "`plan_text_too_long` or `plan_too_many` (`details.field`, `details.max`), or `plan_person_not_allowed`", body = ErrorBody),
         (status = 429, description = "More than 30 comments a minute by this person", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -235,15 +269,48 @@ pub(crate) async fn update_cr_comment(
     let cr = cr_id(&st, ctx.workspace_id.0, id, n).await?;
     charge(&st, &ctx)?;
     check_body(&req.body_md)?;
+    let by = ctx.principal.user_id.0;
+    // Only the author's own live comment is compared; the lock below answers every other case.
+    let old: Option<String> = sqlx::query_scalar(
+        "SELECT data->>'body_md' FROM dbt.change_request_events \
+         WHERE cr_id = $1 AND id = $2 AND kind = 'comment' AND actor = $3 \
+           AND NOT data ? 'deleted'",
+    )
+    .bind(cr)
+    .bind(comment)
+    .bind(by)
+    .fetch_optional(&st.planning.db.pool)
+    .await
+    .map_err(internal)?;
+    let checked = match &old {
+        Some(old) => check_mentions(&st, &ctx, old, &req.body_md).await?,
+        None => Vec::new(),
+    };
     let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
-    if lock_comment(&mut tx, cr, comment).await? != Some(ctx.principal.user_id.0) {
+    if lock_comment(&mut tx, cr, comment).await? != Some(by) {
         return Err(PlanError::NotAuthor.into());
     }
+    let old: String =
+        sqlx::query_scalar("SELECT data->>'body_md' FROM dbt.change_request_events WHERE id = $1")
+            .bind(comment)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(internal)?;
+    let mentions = mentioning::change(&old, &req.body_md)?;
+    mentioning::all_checked(&mentions, by, &checked)?;
     let edited_at: DateTime<Utc> = Utc::now();
     sqlx::query("UPDATE dbt.change_request_events SET data = $2 WHERE id = $1")
         .bind(comment)
         .bind(serde_json::json!({ "body_md": req.body_md, "edited_at": edited_at }))
         .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+    notices::unmention(&mut tx, comment, &mentions.removed)
+        .await
+        .map_err(internal)?;
+    let target = Target::ChangeRequest { cr, project: id };
+    let ws = ctx.workspace_id.0;
+    notices::mention(&mut tx, ws, target, comment, by, &mentions.added)
         .await
         .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
@@ -289,6 +356,9 @@ pub(crate) async fn delete_cr_comment(
     sqlx::query("UPDATE dbt.change_request_events SET data = '{\"deleted\": true}' WHERE id = $1")
         .bind(comment)
         .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+    notices::remove_text(&mut tx, comment)
         .await
         .map_err(internal)?;
     tx.commit().await.map_err(internal)?;
@@ -346,4 +416,81 @@ pub(crate) async fn list_cr_commits(
             .collect(),
         truncated,
     }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/comments/people",
+    summary = "Search people to mention in a pull request",
+    description = "At most 10 active members who can open the pull request. `q` (at most 100 characters) matches the shown name only. Needs what writing a comment needs.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("n" = i32, Path, description = "Pull request number"),
+        ("q" = Option<String>, Query, description = "Search text (at most 100 characters)"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtPlanningPersonList),
+        (status = 400, description = "`invalid_input`", body = ErrorBody),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read, dbt:cr:read or dbt:cr:create, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "`change_request_not_found`", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn list_cr_mention_people(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, n)): Path<(String, Uuid, i32)>,
+    Query(query): Query<PeopleQuery>,
+) -> DbtResult<Json<DbtPlanningPersonList>> {
+    may_comment(&st, &ctx).await?;
+    let ws = ctx.workspace_id.0;
+    cr_id(&st, ws, id, n).await?;
+    let q = query.q.as_deref();
+    if q.is_some_and(|q| q.chars().count() > 100 || q.contains('\0')) {
+        return Err(PlanError::Invalid("q must be at most 100 characters".into()).into());
+    }
+    Ok(Json(DbtPlanningPersonList {
+        people: reviewers::mention_candidates(&st, ws, q).await?,
+    }))
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct PeopleQuery {
+    q: Option<String>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/change-requests/{n}/read",
+    summary = "Mark a pull request as read",
+    description = "Marks the caller's own notices of this pull request (mentions and review requests) as read, so that no mail follows for them. Changes nothing anybody else sees.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("n" = i32, Path, description = "Pull request number"),
+    ),
+    responses(
+        (status = 204, description = "Marked"),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "`change_request_not_found`", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+pub(crate) async fn read_cr(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, id, n)): Path<(String, Uuid, i32)>,
+) -> DbtResult<StatusCode> {
+    need_to(&st, &ctx, DBT_CR_READ, "read pull requests").await?;
+    let ws = ctx.workspace_id.0;
+    let cr = cr_id(&st, ws, id, n).await?;
+    notices::mark_cr_read(&st.planning.db.pool, ws, cr, ctx.principal.user_id.0)
+        .await
+        .map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
 }

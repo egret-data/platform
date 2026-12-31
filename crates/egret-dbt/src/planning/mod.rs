@@ -22,6 +22,7 @@ pub mod branches;
 pub mod errors;
 pub mod labels;
 pub mod links;
+pub mod mentioning;
 pub mod milestones;
 pub mod notices;
 pub mod people;
