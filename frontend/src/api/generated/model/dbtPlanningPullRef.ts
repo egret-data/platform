@@ -20,7 +20,7 @@ export interface DbtPlanningPullRef {
   state: DbtPlanningPullState;
   delivery: null | DbtPlanningDelivery;
   /**
-     * `null` before T5.
+     * The pull request that reverted this one; set only when `delivery` is `reverted`.
      * @nullable
      */
   reverted_by: number | null;

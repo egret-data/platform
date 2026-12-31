@@ -7,10 +7,17 @@
  */
 import type { DbtChangeRequestDto } from './dbtChangeRequestDto';
 import type { DbtCrEventPage } from './dbtCrEventPage';
+import type { DbtPlanningDelivery } from './dbtPlanningDelivery';
 
 /**
  * A pull request with the newest page of its timeline.
  */
-export type DbtChangeRequestDetailDto = DbtChangeRequestDto & {
+export type DbtChangeRequestDetailDto = DbtChangeRequestDto & ({
   timeline: DbtCrEventPage;
-};
+  delivery: null | DbtPlanningDelivery;
+  /**
+     * The pull request that reverted this one; set only when `delivery` is `reverted`.
+     * @nullable
+     */
+  reverted_by: number | null;
+});

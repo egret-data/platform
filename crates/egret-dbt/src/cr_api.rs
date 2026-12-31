@@ -468,6 +468,8 @@ pub async fn get(
     Ok(DbtChangeRequestDetailDto {
         change_request: to_dto(r, &v, true),
         timeline: timeline_page(st, ctx, ws, id, TIMELINE_ON_DETAIL, None, plan_read).await?,
+        delivery: None,
+        reverted_by: None,
     })
 }
 

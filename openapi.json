@@ -86868,11 +86868,32 @@
           {
             "type": "object",
             "required": [
-              "timeline"
+              "timeline",
+              "delivery",
+              "reverted_by"
             ],
             "properties": {
               "timeline": {
                 "$ref": "#/components/schemas/DbtCrEventPage"
+              },
+              "delivery": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DbtPlanningDelivery",
+                    "description": "`null` unless the pull request is merged and its dbt project has an environment; also\nfor a reader without `dbt:environment:read`."
+                  }
+                ]
+              },
+              "reverted_by": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "The pull request that reverted this one; set only when `delivery` is `reverted`."
               }
             }
           }
@@ -95502,7 +95523,7 @@
       },
       "DbtPlanningDelivery": {
         "type": "string",
-        "description": "The delivery stage of a pull request; `null` before T5.",
+        "description": "Where the change of a merged pull request is running: `production`, `staging`, `merged`\n(in neither), `reverted`, or `pending` while Egret has not yet read what a release contains.",
         "enum": [
           "production",
           "staging",
@@ -96202,7 +96223,7 @@
               },
               {
                 "$ref": "#/components/schemas/DbtPlanningDelivery",
-                "description": "`null` before T5 and for a reader without `dbt:cr:read`."
+                "description": "`null` unless the pull request is merged and its dbt project has an environment; also\nfor a reader without `dbt:environment:read`, and inside a timeline entry."
               }
             ]
           },
@@ -96212,7 +96233,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "`null` before T5."
+            "description": "The pull request that reverted this one; set only when `delivery` is `reverted`."
           },
           "from_description": {
             "type": "boolean"
