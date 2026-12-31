@@ -1962,25 +1962,29 @@ async fn version_authors_never_include_an_email_or_a_part_of_one() {
     }
 }
 
-#[derive(Clone, Default)]
-struct StatementCount(std::sync::Arc<std::sync::atomic::AtomicUsize>);
-
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for StatementCount {
-    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        if event.metadata().target() == "sqlx::query" {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
+/// What `run` answers and the statements it cost.
+async fn counting_statements<T>(run: impl std::future::Future<Output = T>) -> (T, usize) {
+    let (out, statements) = egret_test_db::statements::capture(run).await;
+    (out, statements.len())
 }
 
-async fn counting_statements<T>(run: impl std::future::Future<Output = T>) -> (T, usize) {
-    use tracing_subscriber::layer::SubscriberExt;
-    let count = StatementCount::default();
-    let subscriber = tracing_subscriber::registry().with(count.clone());
-    let guard = tracing::subscriber::set_default(subscriber);
-    let out = run.await;
-    drop(guard);
-    (out, count.0.load(std::sync::atomic::Ordering::Relaxed))
+#[tokio::test]
+async fn a_new_connection_adds_nothing_to_the_counted_statements() {
+    let f = fixture().await;
+    let (_, wb) = create_workbook(&f, &f.owner_tok, "Cold", minimal_doc()).await;
+    let wb = wb_id(&wb);
+    let _ = versions_of(&f, wb).await;
+    let (_, warm) = counting_statements(versions_of(&f, wb)).await;
+    // The request now opens a connection that has never read an e-mail (`citext`).
+    while let Some(connection) = f.db.pool.try_acquire() {
+        connection.close().await.expect("close");
+    }
+    let (_, cold) = counting_statements(versions_of(&f, wb)).await;
+    assert!(warm > 0, "the statements of the request were counted");
+    assert_eq!(
+        cold, warm,
+        "a new connection is not part of what a request costs"
+    );
 }
 
 #[tokio::test]

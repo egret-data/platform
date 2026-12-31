@@ -11,6 +11,9 @@ publish = false
 # `Db::migrate` — the template is migrated with the SAME embedded migrator the
 # server uses, so a clone cannot drift from production schema.
 egret-metastore.workspace = true
+# `statements`: counting what a request runs.
+tracing.workspace = true
+tracing-subscriber.workspace = true
 sqlx.workspace = true
 # `seed_warehouse` returns the id it inserted.
 uuid.workspace = true
