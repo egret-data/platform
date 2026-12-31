@@ -184,10 +184,13 @@ describe("reviews", () => {
   it("explains why an old review does not count", async () => {
     setup(crPath(13, "reviews"), REVIEWER, (s) => {
       s.rg.reviews.set(13, [{ id: "old", verdict: "approve", state: "stale", reviewer: { user: { id: "u3", display_name: "Mai Le" }, host_login: null }, source: "egret", head_sha: "0000000aaaa", body: null, submitted_at: "2026-12-08T08:00:00Z", dismissed_by: null, dismiss_reason: null, counts_toward_gate: false, not_counted_reason: "stale" }]);
+      // A review is drawn where the timeline says it was given.
+      s.addCrEvent(13, { id: "e-old", kind: "review_submitted", at: "2026-12-08T08:00:00Z", review: { id: "old", verdict: "approve", state: "stale", reviewer: { user: { id: "u3", display_name: "Mai Le" }, host_login: null }, head_sha: "0000000aaaa", body: null, dismiss_reason: null, submitted_at: "2026-12-08T08:00:00Z" } });
     });
     const row = await screen.findByTestId("review-old", undefined, LONG);
     expect(row.textContent).toContain("Out of date");
-    expect(row.textContent).toContain("new commits were pushed after this review");
+    // Why it does not count comes from the review list, which may answer after the timeline.
+    await waitFor(() => expect(row.textContent).toContain("new commits were pushed after this review"), LONG);
   });
 
   it("tells a reviewer without the permission, and the author, that they cannot review", async () => {

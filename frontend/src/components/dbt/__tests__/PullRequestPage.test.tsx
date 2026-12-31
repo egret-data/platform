@@ -32,7 +32,7 @@ function Search() {
 }
 
 function setup(tab: string, permissions: string[], tweak?: (s: FakeDbtServer) => void, n = 13) {
-  server = new FakeDbtServer({ permissions });
+  server = new FakeDbtServer({ permissions: [...permissions] });
   server.seedChangeRequests();
   server.seedReviewGate();
   tweak?.(server);
