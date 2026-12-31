@@ -1,9 +1,50 @@
 # A0 Task 5 (K-4): pod identity, broker, secrets backend, engines
 
-**Status: run 1 is written and tested offline. No cluster was started, so nothing here answers
-K-4 yet.** Code: `tests/spikes/airflow/` (`k4.sh`, `broker/`, `image/egret_spike/`,
-`manifests/k4/`, `lib/k4_*.py`). Unit tests and one mutation per refusal:
-`tests/run_unit_tests.sh` (stand-in cluster keys and Airflow answers).
+**Status: run 1 ran twice on the cluster (31 Dec 2026, `core`, two instances, no engine).**
+Identity, boundaries and renewal hold. Engines (run 2) are not tried, so K-4 is not closed.
+Code: `tests/spikes/airflow/` (`k4.sh`, `broker/`, `image/egret_spike/`, `manifests/k4/`,
+`lib/k4_*.py`). Unit tests and one mutation per refusal: `tests/run_unit_tests.sh`.
+
+## Results
+
+| Run | Commit | Exit | PASS | FAIL | MEASURE | Time |
+|---|---|---|---|---|---|---|
+| 1 | `9e7458e24` | 1 | 60 | 2 | 8 | 17 min |
+| 2 | `00378a0f7` | 1 | 61 | 3 | 10 | 17 min |
+
+Passed in both runs:
+
+- From both instances a task gets its own engine token, connection and release (200), and is
+  refused the other environment's (403). It reaches its own API server, not the other one,
+  neither database, and not the Kubernetes API.
+- The Dag processor, which has no egress rule, does not reach the other instance's database or
+  API server.
+- Real projected tokens pass with the cluster's JWKS. Wrong audience, other service account and
+  an expired token are refused, each beside a working control.
+- Parse code and the triggerer read releases and get no engine token.
+- The connection's password is masked in rendered fields; the fake Egret logs no token.
+- A task held 720 s saw its pod token renewed and asked again with success.
+
+Measured:
+
+- Airflow named the pod's run and release at every worker download: 13 of 13 (first try, retry,
+  mapped) and 16 of 16 with a task cleared after the pointer had moved. No mismatch. It stays a
+  measurement: it is not a boundary against a Dag author.
+- With the API secret removed from the processor and triggerer, and the Fernet key from the
+  processor, the deployments rolled out and new runs, including a deferred task, succeeded.
+  This does **not** show that the processor parsed again without them: the Dag was already
+  serialized. The error count of 0 is a plain text search and proves little.
+
+Failures, all in the script, none a leak:
+
+- `password_is_masked_in_the_log`, `no_token_in_the_task_log` (both runs). The pod log held
+  `password=eyJ***`: Airflow's `redact_jwt` log filter rewrites anything shaped like a JWT to
+  that literal, which holds no part of the token. The script expected a bare `***` and no `eyJ`.
+- `ui_log_shows_the_masked_password` (run 2, new check). It read the UI log after the worker pod
+  was gone, and the spike stores no task logs.
+
+Both are corrected in `k4.sh` after run 2 and **have not run on a cluster**; the new patterns
+were checked on sample lines only.
 
 ## The rule
 
@@ -22,7 +63,7 @@ Whether Airflow names a pod's run while the pod fetches (`hostname` plus
 `dag_version.bundle_version`) is **recorded as a measurement only**. It refuses nothing.
 
 The token signature is checked against the cluster's published keys: no `TokenReview`, so no
-cluster-wide right. A deleted pod is not noticed until its token expires (run 1 measures this).
+cluster-wide right. A deleted pod is not noticed until its token expires.
 
 ## Secrets backend
 
@@ -30,7 +71,9 @@ cluster-wide right. A deleted pod is not noticed until its token expires (run 1 
 only (the triggerer would use the same setting). A connection is asked for by name with the pod's
 token; the password is a 120 s engine token. 401 and 403 are final; an unknown name falls through
 to Airflow's other backends, which also means such a name can be served from somewhere else.
-Airflow masks the password when it fetches the connection. Masking is not a boundary.
+Airflow masks the password when it fetches the connection. An engine token is also caught by the
+JWT filter, so the cluster runs do not show the secrets masker at work in the pod log: a password
+that is not a JWT is covered only by a unit test. Masking is not a boundary.
 
 ## Decision 2: what the Dag processor and triggerer can live without (3.4.1, offline)
 
@@ -46,24 +89,15 @@ So both keep the database URL: user code in either can read and write Airflow's 
 removes the API secret (and, for the processor, the Fernet key) and runs a parse and a deferred
 task. Not tried: Dag callbacks, variables or connections stored in the database, log serving.
 
-## Run 1 (`k4.sh`, `core` profile, two instances `af-a` and `af-b`)
+## Not proven
 
-Order: bring up `a`, then `b` (rendered from `a`'s manifests), then the fake Egret with the
-cluster's JWKS; **measure hostname and pin first** (first try, retry, mapped, cleared task);
-boundaries between the instances; real pod tokens; parse code and triggerer; connection
-password in log and rendered fields; renewal in a 720 s task; expiry and deleted pod; reduced
-secrets. Estimate 40 to 60 minutes (not measured), hard limit 90.
-
-Assumed until run 1:
-
-- kind's projected tokens and `/openid/v1/jwks` look like the unit tests' stand-ins.
-- Calico enforces the ingress and worker egress rules as written.
-- The task's `print` reaches the worker pod's log, and parse output reaches the processor's
-  log files.
-- A worker egress rule selects by pod label, which a Dag author can change. Separation of the
-  instances rests on the namespace ingress rules; run 1 checks them from the Dag processor too.
-- Manifests were read by the Kubernetes client models, not by an API server; the merge patches
-  were not checked at all.
+- Anything about an engine: the token is never presented to Trino or StarRocks.
+- The task log as the UI shows it (running pod, or remote logging).
+- The secrets masker on a password that is not a JWT, on the cluster.
+- That the processor parses without the Fernet key and API secret on the cluster.
+- Separation inside one instance: the worker egress rule selects by a pod label that a Dag author
+  can change. Separation of instances rests on the namespace ingress rules.
+- Other network plugins than Calico, and other clusters than kind.
 
 ## Run 2 (engines) needs
 
