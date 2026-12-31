@@ -2,8 +2,9 @@
 //!
 //! Each tick claims as many rows as there are free slots and starts them without waiting, so a
 //! slow workbook never holds up alerts or other workbooks. A running row keeps a lease renewed on
-//! its own timer; a lost lease or a renewal silent for [`RunnerOptions::lease`] minus
-//! [`RunnerOptions::renew_every`] drops the run before another replica can reclaim it.
+//! its own timer; a lost lease, or no successful renewal for [`RunnerOptions::lease`] minus
+//! [`RunnerOptions::renew_every`] (failed or still waiting on the database), drops the run before
+//! another replica can reclaim it.
 
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
@@ -14,6 +15,7 @@ use egret_analytics_api::{AfterRun, RefreshOutcome, ScheduledRun, SheetRefreshPo
 use egret_metastore::Db;
 use futures_util::FutureExt as _;
 use tokio::task::{Id, JoinSet};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::sheet_refresh::store::{self, Claim, Finish};
@@ -109,6 +111,7 @@ async fn run_loop(
                 if free == 0 {
                     continue;
                 }
+                let claimed_at = Instant::now();
                 let claims = match store::claim_due(&db, free as i64, o.lease).await {
                     Ok(c) => c,
                     Err(e) => {
@@ -141,6 +144,7 @@ async fn run_loop(
                                 db.clone(),
                                 port.clone(),
                                 task_claim,
+                                claimed_at,
                                 o,
                             ));
                             running.insert(handle.id(), claim);
@@ -166,8 +170,14 @@ async fn run_loop(
     }
 }
 
-async fn run_and_finish(db: Db, port: Arc<dyn SheetRefreshPort>, claim: Claim, o: RunnerOptions) {
-    let outcome = run_with_renewal(&db, port.as_ref(), &claim, &o).await;
+async fn run_and_finish(
+    db: Db,
+    port: Arc<dyn SheetRefreshPort>,
+    claim: Claim,
+    claimed_at: Instant,
+    o: RunnerOptions,
+) {
+    let outcome = run_with_renewal(&db, port.as_ref(), &claim, claimed_at, &o).await;
     let how = match outcome {
         RunEnd::LostLease => return,
         RunEnd::Finished(Ok(outcome)) => finish_for(outcome.after),
@@ -245,17 +255,19 @@ async fn run_with_renewal(
     db: &Db,
     port: &dyn SheetRefreshPort,
     claim: &Claim,
+    claimed_at: Instant,
     o: &RunnerOptions,
 ) -> RunEnd {
     let run = ScheduledRun {
         fired_at: claim.fired_at,
         attempt: claim.attempt,
     };
-    let mut renew_ticker =
-        tokio::time::interval_at(tokio::time::Instant::now() + o.renew_every, o.renew_every);
+    let mut renew_ticker = tokio::time::interval_at(Instant::now() + o.renew_every, o.renew_every);
     renew_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let stale_after = o.lease.saturating_sub(o.renew_every);
-    let mut last_ok = tokio::time::Instant::now();
+    // The database set the lease no earlier than the statement was sent, so counting from the
+    // send time never overstates what is left of it.
+    let mut last_ok = claimed_at;
 
     let fut =
         AssertUnwindSafe(port.run_scheduled(claim.workspace, claim.workbook, run)).catch_unwind();
@@ -270,18 +282,26 @@ async fn run_with_renewal(
                 };
             }
             _ = renew_ticker.tick() => {
-                match store::renew(db, claim, o.lease).await {
-                    Ok(true) => last_ok = tokio::time::Instant::now(),
-                    Ok(false) => {
+                let sent = Instant::now();
+                // A renewal can hang (pool, network, row lock) as well as fail; the run must not
+                // outlive its lease while waiting for the answer.
+                let renewal = store::renew(db, claim, o.lease);
+                match tokio::time::timeout_at(last_ok + stale_after, renewal).await {
+                    Ok(Ok(true)) => last_ok = sent,
+                    Ok(Ok(false)) => {
                         tracing::warn!(workbook = %claim.workbook, "sheets refresh lease lost; dropping the run");
                         return RunEnd::LostLease;
                     }
-                    Err(e) => {
+                    Ok(Err(e)) => {
                         tracing::warn!(workbook = %claim.workbook, error = %e, "sheets refresh: renew failed");
                         if last_ok.elapsed() >= stale_after {
                             tracing::warn!(workbook = %claim.workbook, "sheets refresh: no renewal for {:?}; dropping the run", stale_after);
                             return RunEnd::LostLease;
                         }
+                    }
+                    Err(_) => {
+                        tracing::warn!(workbook = %claim.workbook, "sheets refresh: no renewal for {:?}; dropping the run", stale_after);
+                        return RunEnd::LostLease;
                     }
                 }
             }
@@ -293,6 +313,7 @@ async fn run_with_renewal(
 /// run the rest together. Returns how many runs were started. The loop itself does not wait on
 /// its runs; this helper exists for a caller that wants one pass (tests).
 pub async fn tick_once(db: &Db, port: Arc<dyn SheetRefreshPort>, o: RunnerOptions) -> usize {
+    let claimed_at = Instant::now();
     let claims = match store::claim_due(db, o.concurrency as i64, o.lease).await {
         Ok(c) => c,
         Err(e) => {
@@ -317,6 +338,7 @@ pub async fn tick_once(db: &Db, port: Arc<dyn SheetRefreshPort>, o: RunnerOption
                     db.clone(),
                     port.clone(),
                     claim_for_task,
+                    claimed_at,
                     o,
                 )));
             }

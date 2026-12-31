@@ -346,18 +346,20 @@ async fn a_slow_run_is_never_doubled() {
     let wb = fx.scheduled("0 8 * * *", "UTC").await;
     fx.due_ago(wb, 60).await;
     let port = fake();
-    port.delay(Duration::from_secs(7));
+    port.delay(Duration::from_secs(9));
+    // The lease is also how long this test's one thread or the database may stall before a
+    // second run is correct behaviour, so it is kept well above what a busy CI machine does.
     let o = RunnerOptions {
         tick: Duration::from_millis(20),
         concurrency: 1,
-        lease: Duration::from_secs(2),
+        lease: Duration::from_secs(5),
         renew_every: Duration::from_millis(200),
         max_late: Duration::from_secs(30 * 60),
     };
     let (c1, h1) = start(&fx.db, &port, o);
     let (c2, h2) = start(&fx.db, &port, o);
     eventually("slow run started", || async { port.len() == 1 }).await;
-    tokio::time::sleep(Duration::from_millis(2500)).await;
+    tokio::time::sleep(Duration::from_millis(5500)).await;
     assert_eq!(
         port.len(),
         1,
@@ -372,6 +374,42 @@ async fn a_slow_run_is_never_doubled() {
     c2.cancel();
     h1.await.unwrap();
     h2.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_hanging_renewal_drops_the_run() {
+    let _g = DB_LOCK.lock().await;
+    let Some(fx) = setup().await else { return };
+    let wb = fx.scheduled("0 8 * * *", "UTC").await;
+    fx.due_ago(wb, 60).await;
+    let port = fake();
+    port.delay(Duration::from_secs(60));
+    let dropped = Arc::new(AtomicBool::new(false));
+    port.drop_flag(dropped.clone());
+    let o = RunnerOptions {
+        tick: Duration::from_millis(20),
+        concurrency: 1,
+        lease: Duration::from_secs(3),
+        renew_every: Duration::from_millis(100),
+        max_late: Duration::from_secs(30 * 60),
+    };
+    let (cancel, h) = start(&fx.db, &port, o);
+    eventually("run started", || async { port.len() == 1 }).await;
+    // A row lock makes every renewal wait without ever failing.
+    let mut tx = fx.db.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM automation.sheet_refreshes WHERE workbook_id = $1 FOR UPDATE")
+        .bind(wb)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    eventually("run dropped while the renewal still waits", || async {
+        dropped.load(Ordering::SeqCst)
+    })
+    .await;
+    cancel.cancel();
+    tx.rollback().await.unwrap();
+    h.await.unwrap();
+    assert!(port.ended().is_empty(), "the dropped run never ended");
 }
 
 #[tokio::test]
