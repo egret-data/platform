@@ -194,8 +194,9 @@ test.describe("the app's font in the Sheets grid (mock)", () => {
       await page.evaluate(() => ((window as unknown as { painted: Recorded[] }).painted = []));
       await page.getByRole("menuitemcheckbox", { name: zoom, exact: true }).click();
       await page.waitForTimeout(500);
+      // A slow machine may not have repainted yet: wait for the value itself before reading what was painted.
+      await expect.poll(async () => (await recorded(page)).painted.map(t => t.text), { message: zoom }).toContain("2026-12-22 07:45:00");
       const cells = (await recorded(page)).painted.map(t => t.text);
-      expect(cells, zoom).toContain("2026-12-22 07:45:00");
       expect(cells.filter(c => c.includes("…")), zoom).toEqual([]);
     }
   });

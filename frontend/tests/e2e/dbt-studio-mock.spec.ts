@@ -582,7 +582,9 @@ test.describe("dbt Studio on the mock API", () => {
         await page.getByRole("button", { name: /^Format$/ }).click();
         const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Formatted" });
         await expect(toast).toBeVisible();
-        await page.waitForTimeout(700); // sonner animates it in
+        // Measured once sonner has finished sliding it in, not after a fixed time.
+        await expect(toast).toHaveAttribute("data-mounted", "true");
+        await toast.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
         const t = (await toast.boundingBox())!;
         const b = (await page.getByTestId("dbt-status-bar").boundingBox())!;
         expect(t.y + t.height, "toast bottom above the status bar").toBeLessThanOrEqual(b.y);
