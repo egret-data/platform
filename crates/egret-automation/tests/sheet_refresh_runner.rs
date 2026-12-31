@@ -148,6 +148,8 @@ struct FakeInner {
     panic_on: Mutex<Option<Uuid>>,
     fail_on: Mutex<Option<Uuid>>,
     drop_flag: Mutex<Option<Arc<AtomicBool>>>,
+    /// A run waits here before it ends, if set.
+    gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
 }
 
 #[derive(Clone)]
@@ -162,6 +164,7 @@ fn fake() -> FakePort {
         panic_on: Mutex::new(None),
         fail_on: Mutex::new(None),
         drop_flag: Mutex::new(None),
+        gate: Mutex::new(None),
     }))
 }
 
@@ -187,6 +190,9 @@ impl FakePort {
     }
     fn drop_flag(&self, flag: Arc<AtomicBool>) {
         *self.0.drop_flag.lock().unwrap() = Some(flag);
+    }
+    fn gate(&self, gate: Arc<tokio::sync::Notify>) {
+        *self.0.gate.lock().unwrap() = Some(gate);
     }
     fn calls(&self) -> Vec<Uuid> {
         self.0.calls.lock().unwrap().clone()
@@ -220,6 +226,10 @@ impl SheetRefreshPort for FakePort {
         let d = (self.0.delay_of.lock().unwrap())(workbook);
         if d > Duration::ZERO {
             tokio::time::sleep(d).await;
+        }
+        let gate = self.0.gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.notified().await;
         }
         if *self.0.panic_on.lock().unwrap() == Some(workbook) {
             panic!("fake port panic");
@@ -410,6 +420,57 @@ async fn a_hanging_renewal_drops_the_run() {
     tx.rollback().await.unwrap();
     h.await.unwrap();
     assert!(port.ended().is_empty(), "the dropped run never ended");
+}
+
+#[tokio::test]
+async fn a_run_that_ends_while_a_renewal_waits_is_kept() {
+    let _g = DB_LOCK.lock().await;
+    let Some(fx) = setup().await else { return };
+    let wb = fx.scheduled("0 8 * * *", "UTC").await;
+    fx.due_ago(wb, 60).await;
+    let port = fake();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    port.gate(gate.clone());
+    let o = RunnerOptions {
+        tick: Duration::from_millis(20),
+        concurrency: 1,
+        lease: Duration::from_secs(30),
+        renew_every: Duration::from_millis(100),
+        max_late: Duration::from_secs(30 * 60),
+    };
+    let (cancel, h) = start(&fx.db, &port, o);
+    eventually("run started", || async { port.len() == 1 }).await;
+    let mut tx = fx.db.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM automation.sheet_refreshes WHERE workbook_id = $1 FOR UPDATE")
+        .bind(wb)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    eventually("a renewal waits for the row", || async {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+              WHERE datname = current_database() AND wait_event_type = 'Lock' \
+                AND query LIKE 'UPDATE automation.sheet_refreshes%')",
+        )
+        .fetch_one(&fx.db.pool)
+        .await
+        .unwrap()
+    })
+    .await;
+    gate.notify_one();
+    eventually("the run ends while the renewal still waits", || async {
+        port.ended() == vec![wb]
+    })
+    .await;
+    tx.rollback().await.unwrap();
+    eventually("its result is written", || async {
+        let r = fx.row(wb).await;
+        r.claim_token.is_none() && r.next_run_at.unwrap() > chrono::Utc::now()
+    })
+    .await;
+    cancel.cancel();
+    h.await.unwrap();
+    assert_eq!(port.calls(), vec![wb], "not repeated");
 }
 
 #[tokio::test]

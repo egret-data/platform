@@ -134,7 +134,7 @@ async fn run_loop(
                             tracing::warn!(
                                 workbook = %claim.workbook,
                                 reclaims = claim.reclaims,
-                                "sheets refresh skipped: the previous replica died twice"
+                                "sheets refresh skipped: two earlier runs never ended (a replica died or a lease was lost)"
                             );
                             skip_claim(&db, port.as_ref(), &claim).await;
                         }
@@ -284,9 +284,21 @@ async fn run_with_renewal(
             _ = renew_ticker.tick() => {
                 let sent = Instant::now();
                 // A renewal can hang (pool, network, row lock) as well as fail; the run must not
-                // outlive its lease while waiting for the answer.
-                let renewal = store::renew(db, claim, o.lease);
-                match tokio::time::timeout_at(last_ok + stale_after, renewal).await {
+                // outlive its lease while waiting for the answer. It goes on meanwhile: one that
+                // ends is kept, and `finish` is what checks the claim.
+                let renewal =
+                    tokio::time::timeout_at(last_ok + stale_after, store::renew(db, claim, o.lease));
+                let answer = tokio::select! {
+                    biased;
+                    res = &mut fut => {
+                        return match res {
+                            Ok(r) => RunEnd::Finished(r),
+                            Err(_) => RunEnd::Panicked,
+                        };
+                    }
+                    answer = renewal => answer,
+                };
+                match answer {
                     Ok(Ok(true)) => last_ok = sent,
                     Ok(Ok(false)) => {
                         tracing::warn!(workbook = %claim.workbook, "sheets refresh lease lost; dropping the run");
@@ -329,7 +341,7 @@ pub async fn tick_once(db: &Db, port: Arc<dyn SheetRefreshPort>, o: RunnerOption
                 skip_claim(db, port.as_ref(), &claim).await;
             }
             Decision::SkipCrashed => {
-                tracing::warn!(workbook = %claim.workbook, reclaims = claim.reclaims, "sheets refresh skipped: the previous replica died twice");
+                tracing::warn!(workbook = %claim.workbook, reclaims = claim.reclaims, "sheets refresh skipped: two earlier runs never ended (a replica died or a lease was lost)");
                 skip_claim(db, port.as_ref(), &claim).await;
             }
             Decision::Run => {
