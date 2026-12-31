@@ -5,7 +5,10 @@ import { useWorkbookLive, type RefreshResult, type UseWorkbookLiveOptions } from
 import { editState } from "./fixtures";
 
 beforeEach(() => vi.useFakeTimers());
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 const enc = new TextEncoder();
 const frame = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -107,13 +110,15 @@ describe("useWorkbookLive", () => {
   });
 
   it("20 events in one second read the cells once and then once more", async () => {
+    // The pause is `refresh_min_ms` ±20%: the burst has to end inside the shortest one (800 ms), pinned here.
+    vi.spyOn(Math, "random").mockReturnValue(0);
     const { server, onCells } = mount();
     await tick(0);
     act(() => server.send(frame("hello", editState({ rev: 10 }))));
     await tick(0);
     for (let i = 0; i < 20; i++) {
       act(() => server.send(rev(11 + i)));
-      await tick(40);
+      await tick(35);
     }
     expect(onCells).toHaveBeenCalledTimes(1);
     await tick(5000);
