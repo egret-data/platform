@@ -121,6 +121,7 @@ struct LinkRow {
     issue_id: Uuid,
     project_id: Uuid,
     project_name: String,
+    change_request_id: Uuid,
     number: i32,
     title: String,
     status: String,
@@ -318,7 +319,7 @@ async fn load_all(
         if who.cr {
             let links: Vec<LinkRow> = sqlx::query_as::<_, LinkRow>(
                 "SELECT l.issue_id, p.id AS project_id, p.name AS project_name, \
-                    cr.number, cr.title, cr.status, cr.draft, \
+                    l.change_request_id, cr.number, cr.title, cr.status, cr.draft, \
                     bool_or(l.source = 'description') AS from_description, w.slug \
              FROM dbt.plan_links l \
              JOIN dbt.projects p \
@@ -327,8 +328,8 @@ async fn load_all(
                ON cr.id = l.change_request_id AND cr.project_id = l.project_id \
              JOIN workspaces w ON w.id = l.workspace_id \
              WHERE l.workspace_id = $1 AND l.issue_id = ANY($2) \
-             GROUP BY l.issue_id, p.id, p.name, cr.id, cr.number, cr.title, cr.status, \
-                      cr.draft, w.slug \
+             GROUP BY l.issue_id, l.change_request_id, p.id, p.name, cr.id, cr.number, \
+                      cr.title, cr.status, cr.draft, w.slug \
              ORDER BY l.issue_id, cr.number",
             )
             .bind(ws)
@@ -336,8 +337,21 @@ async fn load_all(
             .fetch_all(&db.pool)
             .await
             .map_err(db_error)?;
+            let stages = if who.env {
+                let merged: Vec<(Uuid, Uuid)> = links
+                    .iter()
+                    .filter(|l| l.status == "merged")
+                    .map(|l| (l.project_id, l.change_request_id))
+                    .collect();
+                crate::delivery::read::stages(db, ws, &merged)
+                    .await
+                    .map_err(db_error)?
+            } else {
+                HashMap::new()
+            };
             let mut lists: HashMap<Uuid, Vec<DbtPlanningPullRef>> = HashMap::new();
             for l in links {
+                let stage = stages.get(&l.change_request_id);
                 let href =
                     crate::release_store::change_request_href(&l.slug, l.project_id, l.number);
                 lists
@@ -351,8 +365,8 @@ async fn load_all(
                         number: l.number,
                         title: l.title,
                         state: pull_state(&l.status, l.draft),
-                        delivery: None,
-                        reverted_by: None,
+                        delivery: stage.map(|s| s.delivery),
+                        reverted_by: stage.and_then(|s| s.reverted_by),
                         from_description: l.from_description,
                         href,
                     });
