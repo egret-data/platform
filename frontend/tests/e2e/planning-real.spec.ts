@@ -471,23 +471,26 @@ test.describe("Plan screens on the real backend", () => {
       });
       expect(mergePrRes.status, JSON.stringify(mergePrRes.body)).toBe(201);
       const mergePr = mergePrRes.body.number;
-      const mergeHead = mergePrRes.body.head_sha;
       const linkedFromDescription = await api<IssueDto>(page, "GET", `/dbt/plan/issues/${mergeParent}`);
       expect(linkedFromDescription.body.pull_requests?.map((p) => p.number)).toEqual([mergePr]);
       expect(linkedFromDescription.body.pull_requests?.[0]?.from_description).toBe(true);
 
       seedCi(mergePr);
-      const approved = await reviewerPage.request.post(
-        `/api/ws/${WS}/dbt/projects/${PID}/change-requests/${mergePr}/reviews`,
-        { headers: await csrf(reviewerPage.context()), data: { verdict: "approve", head_sha: mergeHead } },
-      );
-      expect(approved.status(), await approved.text()).toBe(200);
+      // The reviewer comments and approves on the pull request page.
+      const remark = `Looks good, one question ${RUN}`;
+      await reviewerPage.goto(`/pipelines/${WS}/changes/${PID}/${mergePr}`);
+      await reviewerPage.getByRole("textbox", { name: "Comment" }).fill(remark);
+      await reviewerPage.getByRole("button", { name: "Comment", exact: true }).click();
+      await expect(reviewerPage.getByTestId("cr-timeline")).toContainText(remark);
+      await reviewerPage.getByTestId("review-form").getByRole("button", { name: "Approve" }).click();
+      await expect(reviewerPage.getByTestId("cr-timeline")).toContainText("Approved");
       await expect
         .poll(async () => (await api<{ can_merge: boolean }>(page, "GET", `/dbt/projects/${PID}/change-requests/${mergePr}/gate`)).body.can_merge)
         .toBe(true);
 
       await page.goto(`/pipelines/${WS}/changes/${PID}/${mergePr}`);
       await expect(page.getByRole("heading", { level: 1 })).toContainText(`#${mergePr}`);
+      await expect(page.getByTestId("cr-timeline")).toContainText(remark);
       const prLinked = page.locator('[data-name="Linked issues"]');
       await expect(prLinked).toContainText("Successfully merging this pull request may close these issues.");
       await expect(prLinked.getByRole("link", { name: `EG-${mergeParent} E2E merge ${RUN}` })).toBeVisible();
