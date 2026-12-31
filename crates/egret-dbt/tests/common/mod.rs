@@ -1398,6 +1398,10 @@ pub struct FakeRefs {
     pub pr_fails: Option<egret_dbt::githost::GitHostError>,
     /// `create_branch` calls as (name, sha).
     pub calls: Vec<(String, String)>,
+    /// How many commits every pull request of the repository has.
+    pub commits: usize,
+    /// The answer to a commit list.
+    pub commits_fail: Option<egret_dbt::githost::GitHostError>,
 }
 
 pub static REFS: std::sync::LazyLock<
@@ -1432,6 +1436,29 @@ impl egret_dbt::githost::GitHostFactory for FakeGitHosts {
 
 #[async_trait::async_trait]
 impl egret_dbt::githost::GitHost for FakeHost {
+    async fn list_commits(
+        &self,
+        repo: &str,
+        _number: i32,
+    ) -> egret_dbt::githost::GitHostResult<(Vec<egret_dbt::githost::HostCommit>, bool)> {
+        refs(repo, |r| {
+            if let Some(e) = r.commits_fail.clone() {
+                return Err(e);
+            }
+            let max = egret_dbt::githost::MAX_PR_COMMITS;
+            let items = (1..=r.commits.min(max))
+                .map(|i| egret_dbt::githost::HostCommit {
+                    sha: format!("{i:040x}"),
+                    message_first_line: format!("commit {i}"),
+                    author_name: "Some One".into(),
+                    author_login: (i == 1).then(|| "someone".to_string()),
+                    committed_at: chrono::DateTime::from_timestamp(1_700_000_000 + i as i64, 0)
+                        .unwrap(),
+                })
+                .collect();
+            Ok((items, r.commits > max))
+        })
+    }
     async fn list_branches(
         &self,
         repo: &str,

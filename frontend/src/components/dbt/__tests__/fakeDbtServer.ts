@@ -266,6 +266,13 @@ export class FakeDbtServer {
   }
   /** Timeline events of a change request by number. */
   crEvents = new Map<number, Record<string, any>[]>();
+  /** Commits of each pull request, oldest first, and whether the host cut the list. */
+  crCommits = new Map<number, Record<string, any>[]>();
+  crCommitsTruncated = false;
+  crCommitsReply: Reply | null = null;
+  /** Entries in one page of a pull request's timeline. */
+  crPageSize = 20;
+  private nextCrComment = 1;
   /** Planning issues served by `GET .../dbt/plan/issues` for the link-to-issue menu. */
   planIssues: Record<string, any>[] = [];
   /** Issue links of each change request number: `{ issue: IssueRef, from_description }`. */
@@ -279,6 +286,55 @@ export class FakeDbtServer {
     return this.permissions.includes("dbt:plan:read")
       ? items
       : items.filter((e) => e.kind !== "issue_linked" && e.kind !== "issue_unlinked");
+  }
+
+  /** One page of the timeline, newest first; comments say what this viewer may do with them. */
+  private crPage(n: number, cursor: string | null) {
+    const all = this.crTimeline(n).map((e) =>
+      e.comment && !e.comment.deleted
+        ? { ...e, comment: { ...e.comment, can_edit: e.actor?.id === this.userId, can_delete: e.actor?.id === this.userId || this.permissions.includes("dbt:manage") } }
+        : e,
+    );
+    const from = cursor ? all.findIndex((e) => e.id === cursor) + 1 : 0;
+    const items = all.slice(from, from + this.crPageSize);
+    return { items, next_cursor: from + this.crPageSize < all.length ? items[items.length - 1].id : null };
+  }
+
+  /** Puts one entry at the top of a pull request's timeline. */
+  addCrEvent(n: number, e: Record<string, any>) {
+    this.crEvents.set(n, [{ data: {}, actor: null, at: "2026-12-09T08:05:00Z", ...e }, ...(this.crEvents.get(n) ?? [])]);
+  }
+
+  /** `commits` and `comments` of one pull request; `null` for any other sub-route. */
+  private crConversation(method: string, n: number, sub: string, b: Record<string, any>): Reply | null {
+    if (sub === "commits" && method === "GET") {
+      if (!this.permissions.includes("dbt:cr:read")) return err(403, "forbidden", "You need the dbt:cr:read permission.");
+      return this.crCommitsReply ?? { status: 200, body: { items: this.crCommits.get(n) ?? [], truncated: this.crCommitsTruncated } };
+    }
+    const m = /^comments(?:\/([^/]+))?$/.exec(sub);
+    if (!m) return null;
+    for (const perm of ["dbt:cr:read", "dbt:cr:create"]) if (!this.permissions.includes(perm)) return err(403, "forbidden", `You need the ${perm} permission.`);
+    if (method === "POST" && !m[1]) {
+      if (String(b.body_md ?? "").length > 10000) return err(422, "plan_text_too_long", "The text is too long.");
+      const id = `cm${this.nextCrComment++}`;
+      this.addCrEvent(n, { id, kind: "comment", actor: { id: this.userId, display_name: "Linh Tran" }, comment: { body_md: b.body_md, edited_at: null, deleted: false, can_edit: true, can_delete: true } });
+      return { status: 201, body: this.crPage(n, null).items[0] };
+    }
+    const events = this.crEvents.get(n) ?? [];
+    const e = events.find((x) => x.id === m[1] && x.comment && !x.comment.deleted);
+    if (!e) return err(404, "not_found", "comment not found");
+    const mine = e.actor?.id === this.userId;
+    if (method === "PATCH") {
+      if (!mine) return err(403, "plan_not_author", "Only the author can do this.");
+      e.comment = { ...e.comment, body_md: b.body_md, edited_at: "2026-12-09T08:06:00Z" };
+      return { status: 200, body: e };
+    }
+    if (method === "DELETE") {
+      if (!mine && !this.permissions.includes("dbt:manage")) return err(403, "plan_not_author", "Only the author can do this.");
+      e.comment = { body_md: null, edited_at: null, deleted: true, can_edit: false, can_delete: false };
+      return { status: 204 };
+    }
+    return null;
   }
 
   /** Adds one planning issue for the link menu and returns it. */
@@ -1021,14 +1077,16 @@ export class FakeDbtServer {
       if (d) return d;
       return { status: 200, body: { items: this.planLinks.get(n) ?? [], can_edit: this.permissions.includes("dbt:plan:write") } };
     }
-    if (sub === "" && method === "GET") return { status: 200, body: { ...this.crDto(c), timeline: { items: this.crTimeline(n), next_cursor: null } } };
+    if (sub === "" && method === "GET") return { status: 200, body: { ...this.crDto(c), timeline: this.crPage(n, null) } };
     if (sub === "" && method === "PATCH") {
       const d = crPerm();
       if (d) return d;
       Object.assign(c, Object.fromEntries(Object.entries(b).filter(([, v]) => v !== undefined && v !== null)));
       return { status: 200, body: this.crDto(c) };
     }
-    if (sub === "timeline" && method === "GET") return { status: 200, body: { items: this.crTimeline(n), next_cursor: null } };
+    if (sub === "timeline" && method === "GET") return { status: 200, body: this.crPage(n, query.get("cursor")) };
+    const conversation = this.crConversation(method, n, sub, b as Record<string, any>);
+    if (conversation) return conversation;
     if (sub === "close" || sub === "reopen" || sub === "sync") {
       const d = crPerm();
       if (d) return d;

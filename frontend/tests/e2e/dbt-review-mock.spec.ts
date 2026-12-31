@@ -75,8 +75,8 @@ test.describe("dbt review UI on the mock API", () => {
     await expect(bar.getByTestId("gate-headline")).toContainText("Ask a reviewer for 1 more approval");
     await expect(bar.getByTestId("req-approvals")).toContainText("Not met");
 
-    await page.getByRole("tab", { name: "Reviews" }).click();
-    await page.getByTestId("reviews-panel").getByRole("button", { name: "Approve" }).click();
+    await page.getByRole("tab", { name: "Conversation" }).click();
+    await page.getByTestId("review-form").getByRole("button", { name: "Approve" }).click();
     await expect(bar.getByTestId("gate-headline")).toHaveText("Ready to merge");
 
     // A check turns red after the page loaded; Merge still looks available.
@@ -103,9 +103,9 @@ test.describe("dbt review UI on the mock API", () => {
     await go(page, "changes/p1/13");
     await expect(page.getByTestId("merge-disabled")).toContainText("You need the dbt:merge permission to merge.");
     await expect(page.getByTestId("merge-open")).toHaveCount(0);
-    await page.getByRole("tab", { name: "Reviews" }).click();
+    await page.getByRole("tab", { name: "Conversation" }).click();
     await expect(page.getByTestId("review-no-permission")).toBeVisible();
-    await expect(page.getByTestId("reviews-panel").getByRole("button", { name: "Approve" })).toHaveCount(0);
+    await expect(page.getByTestId("review-form").getByRole("button", { name: "Approve" })).toHaveCount(0);
   });
 
   test("a user without dbt:cr:read gets no gate", async ({ page }) => {
@@ -146,10 +146,10 @@ test.describe("dbt review UI on the mock API", () => {
       await shot("2b-impact");
 
       await go(page, "changes/p1/13?tab=reviews", theme, width);
-      await expect(page.getByTestId("reviews-panel")).toBeVisible();
-      await page.getByTestId("reviews-panel").getByRole("radio", { name: "Request changes" }).click();
+      await expect(page.getByTestId("review-form")).toBeVisible();
+      await page.getByTestId("review-form").getByRole("radio", { name: "Request changes" }).click();
       await page.getByLabel("What should change?").fill("Cast amount_vnd to decimal(18, 0) before the sum.");
-      await page.getByTestId("reviews-panel").getByRole("button", { name: "Request changes" }).click();
+      await page.getByTestId("review-form").getByRole("button", { name: "Request changes" }).click();
       await expect(page.getByTestId("review-rv1")).toBeVisible();
       await shot("3-reviews");
 
@@ -169,9 +169,11 @@ test.describe("dbt review UI on the mock API", () => {
     server.rg.gateReply = { status: 500, body: { error: "gate store down" } };
     await mockApi(page, server);
     await go(page, "changes/p1/14?tab=files", "light", 1440);
-    await expect(page.getByTestId("gate-error")).toBeVisible();
+    await expect(page.getByTestId("merge-line")).toContainText("Could not load the merge status");
     await expect(page.getByTestId("files-empty")).toBeVisible();
     await page.screenshot({ path: `${SHOTS}/states-gate-error-files-empty.png`, fullPage: true });
+    await page.getByTestId("merge-line").click();
+    await expect(page.getByTestId("gate-error")).toBeVisible();
     await go(page, "changes/p1/14?tab=impact");
     await expect(page.getByTestId("impact-not-ready")).toBeVisible();
     await go(page, "changes/p1/13?tab=reviews");
