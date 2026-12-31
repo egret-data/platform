@@ -498,3 +498,15 @@ async fn the_inbox_of_another_workspace_does_not_show_the_request() {
     assert_eq!(c.inbox(&editor).await, ["needs_review"]);
     assert!(other.inbox(&editor).await.is_empty());
 }
+
+#[tokio::test]
+async fn asking_is_limited_like_the_other_pull_request_writes() {
+    let c = setup().await;
+    let n = c.open(&c.author, "feat-a").await;
+    for _ in 0..30 {
+        let (s, b) = c.ask(&c.admin, n, &[]).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+    }
+    let (s, b) = c.ask(&c.admin, n, &[]).await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{b}");
+}

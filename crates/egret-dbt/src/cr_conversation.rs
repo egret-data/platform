@@ -61,7 +61,7 @@ async fn may_comment(st: &DbtState, ctx: &WorkspaceContext) -> DbtResult<()> {
 }
 
 /// The caller's write budget, the one of issue comments.
-fn charge(st: &DbtState, ctx: &WorkspaceContext) -> DbtResult<()> {
+pub(crate) fn charge(st: &DbtState, ctx: &WorkspaceContext) -> DbtResult<()> {
     if st
         .planning
         .comments

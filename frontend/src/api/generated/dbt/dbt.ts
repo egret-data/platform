@@ -12268,6 +12268,11 @@ export type dbtSetCrReviewersResponse422 = {
   status: 422
 }
 
+export type dbtSetCrReviewersResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
 export type dbtSetCrReviewersResponse500 = {
   data: ErrorBody
   status: 500
@@ -12276,7 +12281,7 @@ export type dbtSetCrReviewersResponse500 = {
 export type dbtSetCrReviewersResponseSuccess = (dbtSetCrReviewersResponse200) & {
   headers: Headers;
 };
-export type dbtSetCrReviewersResponseError = (dbtSetCrReviewersResponse401 | dbtSetCrReviewersResponse403 | dbtSetCrReviewersResponse404 | dbtSetCrReviewersResponse409 | dbtSetCrReviewersResponse422 | dbtSetCrReviewersResponse500) & {
+export type dbtSetCrReviewersResponseError = (dbtSetCrReviewersResponse401 | dbtSetCrReviewersResponse403 | dbtSetCrReviewersResponse404 | dbtSetCrReviewersResponse409 | dbtSetCrReviewersResponse422 | dbtSetCrReviewersResponse429 | dbtSetCrReviewersResponse500) & {
   headers: Headers;
 };
 

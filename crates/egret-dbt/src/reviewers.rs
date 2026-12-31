@@ -405,6 +405,7 @@ async fn list_cr_reviewers(
         (status = 404, description = "Pull request not found", body = ErrorBody),
         (status = 409, description = "`change_request_not_open`", body = ErrorBody),
         (status = 422, description = "`plan_person_not_allowed` or `plan_too_many`", body = ErrorBody),
+        (status = 429, description = "More than 30 comment and reviewer writes a minute by this person", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -416,6 +417,8 @@ async fn set_cr_reviewers(
 ) -> DbtResult<Json<DbtCrReviewers>> {
     need_to(&st, &ctx, DBT_CR_READ, "ask for reviews").await?;
     need_to(&st, &ctx, DBT_CR_CREATE, "ask for reviews").await?;
+    // The budget of comment writes: each change adds timeline and audit rows.
+    crate::cr_conversation::charge(&st, &ctx)?;
     let Json(req) = body.map_err(crate::change_api::body_error)?;
     let ws = ctx.workspace_id.0;
     let cr = cr_of(&st, ws, id, n).await?;
