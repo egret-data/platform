@@ -1,8 +1,8 @@
 # A0 Task 5 (K-4): pod identity, broker, secrets backend, engines
 
 **Status: run 1 ran three times on the cluster (31 Dec 2026, `core`, two instances, no engine).**
-Identity, boundaries and renewal hold. Run 2 on Trino has been tried **on one machine without a
-cluster only**; its cluster run and StarRocks are still to do, so K-4 is not closed.
+Identity, boundaries and renewal hold. Run 2 on Trino ran on the cluster too (31 Dec 2026):
+the last run passed every check. StarRocks is still to do, so K-4 is not closed.
 Code: `tests/spikes/airflow/` (`k4.sh`, `k4_trino.sh`, `broker/`, `image/egret_spike/`,
 `manifests/k4/`, `manifests/trino/`, `releases/k4_trino*`, `lib/k4_*.py`). Unit tests and one mutation per refusal: `tests/run_unit_tests.sh`.
 
@@ -99,7 +99,7 @@ task. Not tried: Dag callbacks, variables or connections stored in the database,
 
 ## Not proven
 
-- Anything about an engine on the cluster, and anything about StarRocks. `dbt-starrocks` takes
+- Anything about StarRocks. `dbt-starrocks` takes
   `openid_token_file`, so whether it picks up a renewed token needs its own test.
 - Stored task logs (remote logging), and a browser showing them.
 - A processor without the Fernet key and API secret with Dag callbacks, or with connections and
@@ -108,78 +108,98 @@ task. Not tried: Dag callbacks, variables or connections stored in the database,
   can change. Separation of instances rests on the namespace ingress rules.
 - Other network plugins than Calico, and other clusters than kind.
 
-## Run 2 on Trino, so far without a cluster (31 Dec 2026)
+## Run 2 on Trino (31 Dec 2026)
 
 **Question:** does dbt in a worker pod work on Trino with the engine token from the broker, and
 what happens to a run that outlives the token?
 
-**Answer so far:** dbt works on Trino 483 with that token (dbt-trino 1.10.6, Cosmos 1.16.1
-`TrinoJWTProfileMapping`). Expiry is met when dbt submits the next statement: a statement already
-running finishes, every later one gets 401. The token lifetime therefore has to cover the whole
-task, not the longest query. **The worker pod part is not answered: no cluster run yet.**
+**Answer:** yes, dbt works in the pod on Trino 483 with that token (dbt-trino 1.10.6, Cosmos
+1.16.1 `TrinoJWTProfileMapping`). A statement that is already running when the token expires
+finishes; the next statement dbt submits gets 401 and the task fails. The token lifetime has to
+cover the whole task, not the longest query.
 
-### Commands
+### Commands (in `tests/spikes/airflow/`)
 
-| What | Command (in `tests/spikes/airflow/`) | Result |
+| What | Command | Result |
 |---|---|---|
-| Trino's rules and authentication | `tests/trino_engine_test.py` | 34 of 34 checks |
+| On the cluster | `./k4_trino.sh` (`K4T_PARTS=short` for the first part) | table below |
+| Trino's rules and authentication, one machine | `tests/trino_engine_test.py` | 34 of 34 checks |
 | One mutation per refusal | `tests/trino_engine_test.py --mutations` | 10 of 10 caught |
 | Unit tests and mutations | `tests/run_unit_tests.sh` | exit 0, 19 of 19 mutations caught |
-| The Dags, outside a cluster | `tests/trino_dag_local.sh <lifetime> <dag>` | table below |
+| The Dags, without a cluster | `tests/trino_dag_local.sh <lifetime> <dag>` | agrees with the cluster |
 
-The Dag runs use `airflow dags test` in the spike image against a Trino container on the same
-machine. The connection comes from an environment variable with a token made by the broker's
-code: no pod identity, no broker call, no egress policy.
+| Cluster run | Commit | Parts | Exit | PASS | FAIL | MEASURE | Time |
+|---|---|---|---|---|---|---|---|
+| 1 | `736c71989` | short | 1 | 38 | 9 | 5 | 11 min |
+| 2 | `68bb0e4af` | short, long | 0 | 58 | 0 | 11 | 18 min |
+
+The 9 failures of run 1 had one cause, in the script: it waited for the first environment's task
+before reading the second pod, which had ended by then, so there was no token to compare.
+
+## What the cluster run showed
+
+### dbt in a worker pod (both instances)
+
+| Check | Value |
+|---|---|
+| `current_user` inside a dbt model | `svc_dbt_shop_prod`, `svc_dbt_shop_staging` |
+| The exact token the pod received, and its signature | absent from the task log, the UI log and rendered fields |
+| The same in XCom | absent, but the task wrote **0 XCom entries** |
+| Token in dbt's log and target files | absent (31 to 53 files per run) |
+| Anything shaped like a token in the fake Egret's and Trino's logs | absent |
+
+### Refusals, presented from a pod of instance a
+
+| Check | Value |
+|---|---|
+| Each token on its own schema | reads |
+| a's token on staging's schema; b's token on prod's | `PERMISSION_DENIED` |
+| b's token creating a table in prod's schema | `PERMISSION_DENIED` |
+| b's token naming a's user | `PERMISSION_DENIED` |
+| Altered signature, no token, expired token | 401, beside a fresh token that reads |
+| Worker pod to Trino 8443 / 8080 | open / closed (8080 is open from a pod without the rule) |
+| A pod without the worker's rule to Trino 8443 | **open** |
 
 ### Long runs (seconds are counted from the token's issue)
 
 | Case | Token | Result | Where it failed |
 |---|---|---|---|
-| (a) one model of 361 s | 120 s | **succeeded**, dbt ended at 379 s | did not fail |
-| (b) 12 models of 40 s, one thread | 120 s | **failed**, 3 of 12 built (55.5, 95.6, 135.8 s) | `step_04` at 135.9 s; `step_04` to `step_12` all error |
-| (c) case b | 1200 s | succeeded, 12 of 12, ended at 516 s | did not fail |
+| (a) one model of 361 s | 120 s | success, dbt ended at 373.1 s | did not fail |
+| (b) 12 models of 40 s, one thread | 120 s | **failed**, 3 of 12 built (41.7, 81.9, 122.1 s) | `step_04` at 122.1 s; `step_04` to `step_12` all error |
+| (c) case b | 1200 s | success, 12 of 12, dbt ended at 493.4 s | did not fail |
 
-Message of (b): `error 401: b'JWT expired 15820 milliseconds ago at ... Allowed clock skew: 0
-milliseconds.'`. dbt did not ask for a new token. The later models do not depend on the failed
-one, so dbt tried each and each failed the same way.
+Message of (b): `error 401: b'JWT expired 2087 milliseconds ago at 2026-12-31T08:25:03.000Z.
+Current time: 2026-12-31T08:25:05.087Z. Allowed clock skew: 0 milliseconds.'`. In (b) `step_03`
+started at 81.9 s, ran past the expiry at 120 s and succeeded.
 
-The plan expected (a) to fail. It succeeds because Trino checks the token when a statement is
-submitted, not while the client waits for that statement's result.
+The three ran at the same time: node 11.0 GB used and 11.3 GB peak of 14, Trino 1.96 GiB of 4,
+with a 1 GiB limit on each dbt pod.
 
-### Checked on the local Trino
+## What we conclude from it
 
-| Check | Value |
-|---|---|
-| Good token | accepted (control) |
-| No token, another key, expired, wrong issuer, wrong audience | refused |
-| Token over plain HTTP | refused |
-| `current_user` | the token's subject |
-| Each service account on its own schema | reads and writes |
-| Each on the other schema, or making a schema | refused |
-| Acting as the other user (impersonation) | refused |
-| A user the rules do not name | runs nothing, reads nothing |
-| Query history table; other users' queries | closed |
-| Token text in dbt's log and target files (11 to 33 files per run) | absent |
+- dbt did not ask for a new token during a run.
+- Trino checks the token when a statement is submitted. The plan expected (a) to fail; it does
+  not. The other models do not depend on the failed one, so dbt tried each of them.
+- Trino's five `PERMISSION_DENIED` statements in run 2 match the deliberate refusals; no model
+  was refused.
+- Trino is reachable from pods other than workers; only its authentication stops them.
 
-### Surprises
-
-- One Python UDF call that slept about 360 s failed after about 81 s ("Encountered too many
-  errors talking to a worker node"). The models sleep 5 s per row instead. Calls of 20 s and 60 s
-  were fine.
-- Trino used about 1.1 GiB and 6 % CPU while sleeping.
-
-### Spec changes, proposed, to confirm on the cluster
+### Spec changes, proposed
 
 - [K-4], token lifetime (5.3): keep "lifetime follows the task timeout with a cap": task timeout
   plus 5 minutes, at most 14,400 s. A dbt task needs a hard timeout no longer than the cap.
 - Do not rely on token expiry to stop a running query. Stopping a run has to cancel its queries.
 
+### Surprises
+
+- One Python UDF call that slept about 360 s failed after about 81 s on the local Trino
+  ("Encountered too many errors talking to a worker node"). The models sleep 5 s per row instead.
+
 ### Not proven on Trino
 
-- Everything on the cluster: the worker pod, the broker call with a pod token, TLS through the
-  Service name, worker egress, a second instance's token used from the first.
-- The exact token absent from the task log, the UI log, rendered fields and XCom.
-- Whether 1 GiB is enough memory for the dbt worker pod.
+- XCom: nothing was written, so its check says nothing about a task that does return a value.
+- The exact token in the long runs: their logs were checked for anything shaped like a token,
+  not for the exact value, and their UI log and rendered fields were not read.
 - A token that expires while Cosmos or dbt opens its connection; more than one thread.
 - Ranger or Cedar in front of Trino: the spike uses Trino's file rules.
 
@@ -187,8 +207,7 @@ What was left running: nothing.
 
 ## Run 2 (engines) needs
 
-- Trino: the cluster run, `./k4_trino.sh` (`core`, Trino 4 GB beside the node). StarRocks (its
-  own profile, 20 GB node).
+- StarRocks (its own profile, 20 GB node). Trino is done.
 - Engines that accept the fake Egret's RS256 token: public key or JWKS endpoint, TLS for Trino,
   users `svc_dbt_shop_prod` and `svc_dbt_shop_staging` with grants on separate schemas.
 - Real connection hosts in place of `trino.invalid`, and worker egress to the engines.
