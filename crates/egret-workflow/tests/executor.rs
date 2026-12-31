@@ -2122,6 +2122,21 @@ fn baseline() -> BTreeSet<String> {
 // the ratchet
 // --------------------------------------------------------------------------
 
+/// Baselined entries whose verdict is the machine's speed, so neither the
+/// ratchet nor the field census judges them;
+/// `the_wall_clock_retries_stop_within_their_max_duration` does.
+///
+/// Both retry a `Fail` every 2 s under a `maxDuration` (PT7S, PT7.5S), and
+/// egret's rule is Kestra's: no retry that would start after the window. The
+/// window is wall-clock, so the attempts that fit depend on what each retry
+/// costs: 4 when it costs nothing (mismatch), 3 when the three retries lose
+/// more than 1 s or 1.5 s between them, as in Kestra's golden (match). Both are
+/// right.
+const WALL_CLOCK_RETRIES: [&str; 2] = [
+    "valids/retry-failed-flow-duration",
+    "valids/retry-failed-task-duration",
+];
+
 /// Serialises every test that DRIVES executions after `egret_side()`.
 /// `worker::tick` is global: its `wake` resumes any due execution and its
 /// `claim` leases any claimable run on this process's one clone. Two drivers
@@ -2148,6 +2163,9 @@ async fn executor_matches_golden() {
     let mut uncompared_pairs = 0usize;
 
     for entry in &golden {
+        if WALL_CLOCK_RETRIES.contains(&entry.id.as_str()) {
+            continue;
+        }
         match (entry.verdict, evaluate(side, entry)) {
             (Verdict::Refused, Outcome::Refused(_)) => {}
             // Kestra refuses at save, and so does egret (Seam::Save group).
@@ -2225,7 +2243,8 @@ async fn executor_matches_golden() {
     }
 
     let golden_ids: BTreeSet<String> = golden.iter().map(|e| e.id.clone()).collect();
-    let (stale, regressions, banked) = classify(&golden_ids, &baseline, &mismatched, &panicked);
+    let (stale, regressions, mut banked) = classify(&golden_ids, &baseline, &mismatched, &panicked);
+    banked.retain(|id| !WALL_CLOCK_RETRIES.contains(&id.as_str()));
 
     println!(
         "oracle-exec ratchet: {} golden entries, {} mismatching, {} baselined, {} broken, \
@@ -4543,7 +4562,10 @@ async fn every_mismatching_entry_is_attributed_to_the_field_it_differs_on() {
     let mut matched_while_stalled: Vec<String> = Vec::new();
     let mut refused_ids: Vec<(String, String)> = Vec::new();
 
-    for entry in golden().iter().filter(|e| e.verdict == Verdict::Runs) {
+    for entry in golden()
+        .iter()
+        .filter(|e| e.verdict == Verdict::Runs && !WALL_CLOCK_RETRIES.contains(&e.id.as_str()))
+    {
         let expected = Trace::from(entry);
         let actual = match evaluate(side, entry) {
             Outcome::Trace(t) => {
@@ -4892,7 +4914,8 @@ async fn every_mismatching_entry_is_attributed_to_the_field_it_differs_on() {
 // 13 -> 12 at package #13 (2026-11-29, measured): `valids/retry-success` banked -- a
 // retried-then-succeeded run ends WARNING now (warningOnRetry), so it matches the golden on
 // `execution` and leaves the population.
-const MISMATCH_ON_EXECUTION: usize = 12;
+// 12 -> 10: the two [`WALL_CLOCK_RETRIES`] are not counted here any more.
+const MISMATCH_ON_EXECUTION: usize = 10;
 /// **112 through W8 Task 2, 104 after W8 Task 3, 103 after W8 Task 4, 96 after
 /// W8 Task 5, 94 now** -- the same eight, then `valids/waitfor-nested`, then
 /// the seven `allow*` entries, then W8 Task 6's two. The last pair differ on
@@ -4943,7 +4966,8 @@ const MISMATCH_ON_EXECUTION: usize = 12;
 // `runs` alone (its `subflow` run's attempt), spec D6.
 // 16 -> 15 at package #13 (2026-11-29, measured): `valids/retry-success` banked -- its WARNING
 // terminal (warningOnRetry) matches the golden on `runs` too, so it leaves the population.
-const MISMATCH_ON_RUNS: usize = 15;
+// 15 -> 13: the two [`WALL_CLOCK_RETRIES`] are not counted here any more.
+const MISMATCH_ON_RUNS: usize = 13;
 /// **72 through W8 Task 2, 67 after W8 Task 3, 64 now**: five of Task 3's eight
 /// carry an ordered pair, and W8 Task 4 closed THREE on one entry --
 /// `valids/waitfor-nested`'s `loop_1_return`/`loop_2`,
@@ -5091,7 +5115,8 @@ const MISMATCH_ON_SPAWNED: usize = 1;
 // 20 -> 19 at package #13 (2026-11-29, measured): `valids/retry-success` banked -- it differed on
 // `execution` and `runs`, and its warningOnRetry WARNING terminal now matches the golden, so the
 // one entry leaves the mismatching population.
-const MISMATCHING_RUNS_ENTRIES: usize = 19;
+// 19 -> 17: the two [`WALL_CLOCK_RETRIES`] are not counted here any more.
+const MISMATCHING_RUNS_ENTRIES: usize = 17;
 /// **84 through W5; 63 after W6 Task 3, and 59 since W6 Task 4 corrected the
 /// classifier.**
 ///
@@ -10043,6 +10068,88 @@ async fn the_driver_resumes_a_run_whose_short_deadline_passed_before_pass_time()
             .map(|r| (r.task.clone(), r.state.clone()))
             .collect::<Vec<_>>(),
         "{ID}: the run histories"
+    );
+}
+
+/// Drive `source` alone, pausing `before_tick` before every tick.
+async fn drive_slowly(source: &str, before_tick: std::time::Duration) -> Trace {
+    let _driving = drive_alone().await;
+    let db = common::db()
+        .await
+        .expect("this drives a REAL executor and needs DATABASE_URL");
+    let (ws, _user) = common::seed_workspace(&db).await;
+    let reg = driver::registry(&db.pool);
+    match driver::run_paced(
+        &db.pool,
+        ws,
+        &reg,
+        source,
+        serde_json::json!({}),
+        before_tick,
+        std::time::Duration::ZERO,
+    )
+    .await
+    {
+        driver::Ran::Trace(t) => *t,
+        driver::Ran::Refused(msg) | driver::Ran::StartRefused(msg) => {
+            panic!("egret REFUSED the flow: {msg}")
+        }
+        driver::Ran::Broken(msg) => panic!("the driver broke: {msg}"),
+    }
+}
+
+/// What [`WALL_CLOCK_RETRIES`] guarantee on any machine: at most the four
+/// attempts `maxDuration` can hold, and a `FAILED` end.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_wall_clock_retries_stop_within_their_max_duration() {
+    let side = egret_side().await;
+    for entry in golden()
+        .iter()
+        .filter(|e| WALL_CLOCK_RETRIES.contains(&e.id.as_str()))
+    {
+        assert!(baseline().contains(&entry.id), "{} is baselined", entry.id);
+        let Outcome::Trace(t) = evaluate(side, entry) else {
+            panic!("{}: the driver did not produce a trace", entry.id);
+        };
+        assert_eq!(t.execution.last().map(String::as_str), Some("FAILED"));
+        assert_eq!(t.runs.len(), 1, "{}", entry.id);
+        assert_eq!(t.runs[0].state.last().map(String::as_str), Some("FAILED"));
+        assert!(
+            (1..=4).contains(&t.runs[0].attempts.len()),
+            "{}: {:?}",
+            entry.id,
+            t.runs[0].attempts
+        );
+    }
+}
+
+/// The reason for [`WALL_CLOCK_RETRIES`]: on a slow machine egret's answer IS
+/// Kestra's three attempts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_machine_fits_one_retry_fewer_into_max_duration() {
+    let t = drive_slowly(
+        &corpus_source("valids/retry-failed-flow-duration"),
+        std::time::Duration::from_millis(800),
+    )
+    .await;
+    assert_eq!(t.runs[0].attempts.len(), 3, "{:?}", t.runs);
+}
+
+/// A slow machine must not reach a `MAX_DURATION` window this harness does not
+/// have: `valids/sla-parent-flow` matched the golden whenever its child took
+/// over a second.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_machine_does_not_fire_a_max_duration_sla() {
+    let source = "id: slow-sla\nnamespace: io.kestra.tests\nsla:\n  - id: max\n    \
+                  type: MAX_DURATION\n    behavior: FAIL\n    duration: PT1S\ntasks:\n  \
+                  - id: a\n    type: io.kestra.plugin.core.log.Log\n    message: a\n  \
+                  - id: b\n    type: io.kestra.plugin.core.log.Log\n    message: b\n";
+    let t = drive_slowly(source, std::time::Duration::from_millis(1_200)).await;
+    assert_eq!(
+        t.execution.last().map(String::as_str),
+        Some("SUCCESS"),
+        "{:?}",
+        t.execution
     );
 }
 
