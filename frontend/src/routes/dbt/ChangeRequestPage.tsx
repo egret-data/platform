@@ -118,11 +118,15 @@ export default function ChangeRequestPage() {
 
   useEffect(() => {
     if (!jump || tab !== "conversation") return;
-    const target = document.getElementById(jump);
-    if (!target) return;
-    target.scrollIntoView?.({ block: "start" });
-    target.focus({ preventScroll: true });
-    setJump(null);
+    // The content of a tab mounts one render after the tab changes, so look for the target after that.
+    const timer = setTimeout(() => {
+      const target = document.getElementById(jump);
+      if (!target) return;
+      target.scrollIntoView?.({ block: "start" });
+      target.focus({ preventScroll: true });
+      setJump(null);
+    });
+    return () => clearTimeout(timer);
   }, [jump, tab, gate]);
 
   async function act(fn: () => Promise<unknown>, done: string, fallback: string) {
