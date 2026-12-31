@@ -109,9 +109,11 @@ pub(crate) async fn items(
         serde_json::Value,
         serde_json::Value,
         DateTime<Utc>,
+        bool,
     );
     let rows: Vec<OwnerRow> = sqlx::query_as(
-        "SELECT cr.project_id, cr.number, cr.title, pp.doc -> 'owners', s.files, cr.updated_at \
+        "SELECT cr.project_id, cr.number, cr.title, pp.doc -> 'owners', s.files, cr.updated_at, \
+                s.verified \
            FROM dbt.change_requests cr \
            JOIN dbt.projects p ON p.id = cr.project_id \
            JOIN dbt.project_policy pp ON pp.project_id = cr.project_id \
@@ -131,7 +133,7 @@ pub(crate) async fn items(
     .await
     .map_err(internal)?;
     let me = format!("user:{user}");
-    for (project, n, title, owners, files, at) in rows {
+    for (project, n, title, owners, files, at, verified) in rows {
         let paths: Vec<String> = files
             .as_array()
             .map(|a| {
@@ -144,10 +146,17 @@ pub(crate) async fn items(
         let mine = owners
             .iter()
             .any(|r| r.owners.contains(&me) && paths.iter().any(|p| any_match(&r.paths, p)));
-        if mine {
+        // An unverified list may be that of another commit, so it rules nobody in or out.
+        // Opening the pull request reads the files again.
+        if mine || !verified {
+            let ask = if verified {
+                "needs your review"
+            } else {
+                "may need your review, open it to check the files"
+            };
             out.push(item(
                 "needs_review",
-                format!("#{n} {title}: needs your review"),
+                format!("#{n} {title}: {ask}"),
                 at,
                 change_request_href(slug, project, n),
             ));

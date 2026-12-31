@@ -455,7 +455,7 @@ async fn verdicts(
     for (id, snapshot) in sqlx::query_as::<_, (Uuid, serde_json::Value)>(
         "SELECT s.cr_id, s.files FROM dbt.cr_snapshots s \
            JOIN dbt.change_requests c ON c.id = s.cr_id AND c.head_sha = s.head_sha \
-          WHERE s.cr_id = ANY($1)",
+          WHERE s.cr_id = ANY($1) AND s.verified",
     )
     .bind(&approved)
     .fetch_all(&db.pool)
