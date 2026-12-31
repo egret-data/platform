@@ -341,7 +341,7 @@ export default function ChangeRequestPage() {
               {canComment ? <PrCommentBox ws={ws} projectId={projectId} n={n} onClose={actions.close ? () => setClosing(true) : undefined} /> : null}
             </div>
             <aside aria-label="Pull request details" className="min-w-0 space-y-4 divide-y [&>*:not(:first-child)]:pt-4">
-              <Reviewers gate={gate} reviews={reviewList} />
+              <Reviewers gate={gate} reviews={reviewList} open={cr.status === "open"} />
               <IssuesOfPullRequest ws={ws} projectId={projectId} crNumber={n} merged={cr.status === "merged"} />
               <CrDesignCard ws={ws} projectId={projectId} n={n} design={cr.design} pickerOpen={linkOpen} onPickerOpenChange={setLinkOpen} />
               <section aria-labelledby="cr-details-h" className="space-y-2">

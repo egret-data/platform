@@ -64,7 +64,7 @@ const reviewerName = (r: DbtCrTimelineReview) =>
 
 const VERDICT_EVENT: Record<DbtCrTimelineReview["verdict"], { words: string; icon: LucideIcon; circle: string }> = {
   approve: { words: "approved these changes", icon: Check, circle: "bg-issue-open text-issue-open-foreground" },
-  request_changes: { words: "asked for changes", icon: X, circle: "bg-destructive text-white" },
+  request_changes: { words: "asked for changes", icon: X, circle: "bg-destructive text-white dark:bg-destructive/60" },
   comment: { words: "reviewed", icon: Eye, circle: "bg-muted text-muted-foreground" },
 };
 
@@ -144,7 +144,7 @@ function CommentEntryRow({ ws, projectId, n, e }: { ws: string; projectId: strin
 
 /** The icon of each kind of event, and the colour of its circle where the outcome has one. */
 const PASSED = "bg-issue-open text-issue-open-foreground";
-const FAILED = "bg-destructive text-white";
+const FAILED = "bg-destructive text-white dark:bg-destructive/60";
 const DONE = "bg-issue-closed text-issue-closed-foreground";
 const EVENT_LOOK: Record<string, { icon: LucideIcon; circle?: string }> = {
   opened: { icon: GitPullRequest },

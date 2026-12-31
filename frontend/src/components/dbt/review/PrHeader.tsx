@@ -14,7 +14,7 @@ const STATE_LOOK: Record<PrState, { label: string; icon: LucideIcon; className: 
   open: { label: "Open", icon: GitPullRequest, className: "bg-issue-open text-issue-open-foreground" },
   draft: { label: "Draft", icon: GitPullRequestDraft, className: "bg-issue-neutral text-issue-neutral-foreground" },
   merged: { label: "Merged", icon: GitMerge, className: "bg-issue-closed text-issue-closed-foreground" },
-  closed: { label: "Closed", icon: GitPullRequestClosed, className: "bg-destructive text-white" },
+  closed: { label: "Closed", icon: GitPullRequestClosed, className: "bg-destructive text-white dark:bg-destructive/60" },
 };
 
 export const authorName = (author: DbtCrAuthor) => (author.user ? personName(author.user) : (author.host_login ?? "Unknown"));
@@ -46,7 +46,7 @@ export function PrHeader({
   const merger = cr.timeline.items.find((e) => e.kind === "merged")?.actor;
   const who = cr.status === "merged" ? (merger ? personName(merger) : null) : authorName(cr.author);
   const verb = cr.status === "merged" ? `merged ${what} into` : `wants to merge ${what} into`;
-  const branch = (name: string) => <code className="break-all rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">{name}</code>;
+  const branch = (name: string) => <code className="inline-block max-w-full break-all rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">{name}</code>;
   return (
     <header className="mb-4">
       <div className="mb-1">

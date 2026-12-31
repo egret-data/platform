@@ -175,7 +175,7 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab, design, onLinkDesig
       </div>
 
       {notConfigured ? <div className="border-b p-4"><CiNotConfigured ws={ws} projectId={projectId} /></div> : null}
-      <ul className="divide-y" aria-label="Merge rules">
+      <ul className="divide-y empty:hidden" aria-label="Merge rules">
         {lines.map((l) =>
           l.open.length > 0 ? (
             l.open.map((r) => renderReq(r))
@@ -192,7 +192,7 @@ export function GateBar({ ws, projectId, cr, hostUrl, onTab, design, onLinkDesig
         {openReqs.filter((r) => !inLines.has(r.id)).map((r) => renderReq(r))}
       </ul>
       {metReqs.length > 0 ? (
-        <details className="group border-t" data-testid="met-rules">
+        <details className={cn("group", !settled && "border-t")} data-testid="met-rules">
           <summary className="cursor-pointer px-4 py-3 text-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
             {settled ? `Rules when the change was ${merged ? "merged" : "closed"}: ${met} of ${total} met` : `${metReqs.length} rule${metReqs.length === 1 ? "" : "s"} met`}
           </summary>
