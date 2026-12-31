@@ -538,7 +538,9 @@ impl LinkCtx {
     ) -> Result<(), egret_dbt::planning::errors::StoreError> {
         let mut tx = self.fx.db.pool.begin().await.unwrap();
         let r =
-            egret_dbt::planning::links::link(&mut tx, self.fx.ws.0, self.pid, cr, issue, by).await;
+            egret_dbt::planning::links::link(&mut tx, self.fx.ws.0, self.pid, cr, issue, by)
+                .await
+                .map(|_| ());
         if r.is_ok() {
             tx.commit().await.unwrap();
         } else {

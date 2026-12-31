@@ -637,7 +637,7 @@ pub async fn link(
     cr: i32,
     issue: i32,
     by: Uuid,
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
     let (cr_id, issue_id, issue_number) = lock_pair(&mut *tx, ws, project, cr, issue).await?;
     let sources: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT source FROM dbt.plan_links \
@@ -681,7 +681,7 @@ pub async fn link(
             .into());
         }
     }
-    sqlx::query(
+    let inserted = sqlx::query(
         "INSERT INTO dbt.plan_links \
            (issue_id, change_request_id, project_id, workspace_id, source, created_by) \
          VALUES ($1, $2, $3, $4, 'person', $5) ON CONFLICT DO NOTHING",
@@ -693,6 +693,7 @@ pub async fn link(
     .bind(by)
     .execute(&mut *tx)
     .await?;
+    let inserted = inserted.rows_affected() > 0;
     if pair_is_new {
         store::event(
             &mut *tx,
@@ -714,7 +715,7 @@ pub async fn link(
         )
         .await?;
     }
-    Ok(())
+    Ok(inserted)
 }
 
 /// Removes the person and branch links of a pair. A link made by the description cannot be

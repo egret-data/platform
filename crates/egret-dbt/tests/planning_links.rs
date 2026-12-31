@@ -691,6 +691,12 @@ async fn put_delete_and_list() {
     assert!(audit.contains("dbt_plan_issue:link"), "{audit}");
     assert!(!audit.contains("Secret Audit Title"), "{audit}");
 
+    // The same link again changes nothing and writes no audit row.
+    let (s, b) = c.fx.send("PUT", &pair, Some(&c.writer), true).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let audit = format!("{:?}", c.fx.drain_audit().await);
+    assert!(!audit.contains("dbt_plan_issue:link"), "{audit}");
+
     // A link from the description cannot be unlinked: 409 and nothing changes.
     let desc_issue = c.issue(&c.writer, "By description").await;
     let desc_pr = c.open_pr(

@@ -99,19 +99,21 @@ pub(crate) async fn link_pull_request(
     let by = ctx.principal.user_id.0;
     let id = issue_id(&st, ws, n).await?;
     let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
-    links::link(&mut tx, ws, project, cr, n, by).await?;
+    let linked = links::link(&mut tx, ws, project, cr, n, by).await?;
     tx.commit().await.map_err(internal)?;
-    audit(
-        &st,
-        &ctx,
-        "dbt_plan_issue:link",
-        id,
-        serde_json::json!({
-            "issue_number": n,
-            "project_id": project,
-            "change_request": cr,
-        }),
-    );
+    if linked {
+        audit(
+            &st,
+            &ctx,
+            "dbt_plan_issue:link",
+            id,
+            serde_json::json!({
+                "issue_number": n,
+                "project_id": project,
+                "change_request": cr,
+            }),
+        );
+    }
     let reader = Reader::for_ctx(&st, &ctx).await?;
     let detail = read::load_detail_by_id(&st.planning.db, ws, id, &reader).await?;
     Ok(Json(detail))
