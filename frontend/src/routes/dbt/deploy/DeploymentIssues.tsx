@@ -32,6 +32,7 @@ const HEADINGS: Record<DbtDeploymentStatus, readonly [string, string]> = {
 
 // The feature is off, or the caller may not read it: the page has no such section.
 const ABSENT = new Set([403, 404, 501]);
+const isAbsent = (error: unknown) => error instanceof ApiError && ABSENT.has(error.status);
 
 function IssueList({ ws, heading, issues }: { ws: string; heading: string; issues: DbtPlanningIssueRef[] }) {
   const id = useId();
@@ -81,6 +82,8 @@ export default function DeploymentIssues({
       enabled: can("dbt:plan:read"),
       // TanStack Query does not run the interval while the page is hidden.
       refetchInterval: (query) => {
+        // The data of the last good answer stays beside the error.
+        if (isAbsent(query.state.error)) return false;
         if (query.state.data?.status !== 200 || query.state.data.data.state !== "pending") return false;
         return slow ? SLOW_POLL_MS : POLL_MS;
       },
@@ -95,7 +98,7 @@ export default function DeploymentIssues({
   }, [pending]);
 
   if (!can("dbt:plan:read")) return null;
-  if (q.error instanceof ApiError && ABSENT.has(q.error.status)) return null;
+  if (isAbsent(q.error)) return null;
   // Nothing until the first answer, so that a section that will not exist never flashes.
   if (!data && !q.isError) return null;
 
