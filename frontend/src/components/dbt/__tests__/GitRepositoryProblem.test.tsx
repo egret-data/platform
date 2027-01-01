@@ -20,9 +20,12 @@ import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
 const LONG = { timeout: 6000 };
 vi.setConfig({ testTimeout: 20000 });
 
-// The server's sentence (`REPOSITORY_CHANGED`), longer than what an unknown error may show.
+// The server's sentence for a project with pull requests (`REPOSITORY_CHANGED`), longer than what an unknown error may show.
 const SENTENCE =
   "The repository under this name is not the one this project is connected to: it was deleted and made again, or another repository took the name. Nothing is written from it or to it. Create a new dbt project for this repository.";
+// And for a project without any (`REPOSITORY_CHANGED_EMPTY`), which connecting again recovers.
+const EMPTY_SENTENCE =
+  "The repository under this name is not the one this project is connected to: it was deleted and made again, or another repository took the name. Nothing is written from it or to it. Connect the Git host again to use this repository.";
 // An uncoded 409, as `egret_core::Error::Conflict` answers it.
 const REFUSED = { status: 409, body: { error: `conflict: ${SENTENCE}` } };
 
@@ -83,23 +86,35 @@ const pullRequest = (opts: Opts) => mount(`/explore/${WS}/dbt/changes/${PROJECT}
 const puts = () => server.calls.filter((c) => c.method === "PUT" && c.path.endsWith("/git-host"));
 
 describe("Git connection of a repository made again", () => {
-  it("warns at the top with the server's sentence and what Egret stopped doing", async () => {
-    gitTab({ permissions: MANAGER, problem: SENTENCE });
+  it.each([
+    ["with pull requests", SENTENCE],
+    ["without pull requests", EMPTY_SENTENCE],
+  ])("warns at the top with the server's sentence and what Egret stopped doing, %s", async (_, sentence) => {
+    gitTab({ permissions: MANAGER, problem: sentence });
     const warning = await screen.findByTestId("git-problem", undefined, LONG);
     expect(warning).toHaveAttribute("role", "alert");
-    expect(warning).toHaveTextContent(SENTENCE);
+    expect(warning).toHaveTextContent(sentence);
     expect(warning).toHaveTextContent("webhooks are answered ignored");
-    expect(warning).toHaveTextContent("A project without pull requests recovers when you connect again");
+    expect(warning).toHaveTextContent("Push in Studio and reloading the policy are refused");
+    expect(warning).toHaveTextContent("goes away when the original repository answers under this name again");
     expect(screen.getByTestId("git-connection").firstElementChild).toBe(warning);
   });
 
-  it("lets a manager connect again with the secret in use", async () => {
-    gitTab({ permissions: MANAGER, problem: SENTENCE });
+  it("lets a manager connect again with the secret in use when the sentence says so", async () => {
+    gitTab({ permissions: MANAGER, problem: EMPTY_SENTENCE });
     const again = await screen.findByRole("button", { name: "Connect again" }, LONG);
     expect(screen.queryByText(/This is the secret in use/)).toBeNull();
     await userEvent.click(again);
     await waitFor(() => expect(puts()).toHaveLength(1), LONG);
     expect(puts()[0].body).toMatchObject({ token_secret_id: "sec1" });
+  });
+
+  // With pull requests the way out is a new dbt project; the tab must not offer to connect again.
+  it("offers no reconnection where the sentence asks for a new project", async () => {
+    gitTab({ permissions: MANAGER, problem: SENTENCE });
+    expect(await screen.findByRole("button", { name: "Save" }, LONG)).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Connect again" })).toBeNull();
+    expect(screen.getByTestId("git-problem")).not.toHaveTextContent(/[Cc]onnect(ing)? .{0,20}again/);
   });
 
   it("looks as before without a problem", async () => {

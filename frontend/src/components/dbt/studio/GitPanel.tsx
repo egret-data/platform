@@ -211,7 +211,7 @@ export function GitPanel({
           if (pushPending || r.stage === "push") {
             setPushPending(true);
             const f = pushFailure(r.error);
-            return { text: f.message, detail: f.detail, credentialHint: true };
+            return { text: f.message, detail: f.detail, credentialHint: f.credential !== false };
           }
           if (r.protectedBranch) {
             // The summary can lag the server: ask for a branch instead of a dead end.

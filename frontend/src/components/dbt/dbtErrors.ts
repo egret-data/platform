@@ -539,7 +539,10 @@ export function sessionWarning(warning: string | null | undefined): { code: stri
  * stderr untouched, so say what it usually means: no (or the wrong) git
  * credential on the project. The raw text stays available as `detail`.
  */
-export function pushFailure(error: unknown): { message: string; detail: string | null } {
+export function pushFailure(error: unknown): { message: string; detail: string | null; credential?: false } {
+  // The server refused the push itself (the repository was replaced): a git credential would not help.
+  const said = conflictSentence(error);
+  if (said) return { message: said, detail: null, credential: false };
   const kind = dbtErrorKind(error);
   if (kind !== "other") return { message: dbtErrorMessage(error, "The push failed."), detail: null };
   const raw = error instanceof Error ? error.message.trim() : "";

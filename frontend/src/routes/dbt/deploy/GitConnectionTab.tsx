@@ -44,9 +44,9 @@ export function GitConnectionTab({ ws, projectId }: { ws: string; projectId: str
   const secretList = secrets.data?.status === 200 ? secrets.data.data : [];
   const tokenSecret = picked ?? dto?.token_secret_id ?? "";
   const key = getDbtGetGitHostQueryKey(ws, projectId);
-  // A marked connection may be connected again with the secret in use: without pull requests that recovers it.
+  // Where the server's sentence asks to connect again (no pull requests yet), the secret in use may be saved again.
   const sameSecret = tokenSecret === dto?.token_secret_id;
-  const again = Boolean(dto?.problem) && sameSecret;
+  const again = Boolean(dto?.problem?.includes("Connect the Git host again")) && sameSecret;
 
   async function save() {
     setError(null);
@@ -91,10 +91,7 @@ export function GitConnectionTab({ ws, projectId }: { ws: string; projectId: str
             <AlertDescription className="space-y-2">
               <p>{dto.problem}</p>
               <p>
-                Until this is solved, webhooks are answered ignored, the regular sync leaves the pull requests as they are, and creating, editing, closing, reopening or merging them in Egret is refused.
-              </p>
-              <p>
-                Connecting again does not help a project that has pull requests, because they belong to the old repository. A project without pull requests recovers when you connect again.
+                Until this is solved, webhooks are answered ignored, the regular sync leaves the pull requests as they are and commit statuses are not sent. Creating, editing, closing, reopening or merging pull requests, creating a branch from an issue, Push in Studio and reloading the policy are refused. This warning goes away when the original repository answers under this name again.
               </p>
             </AlertDescription>
           </Alert>
