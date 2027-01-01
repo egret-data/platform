@@ -31,7 +31,7 @@ fn contract() -> Vec<(&'static str, String, Vec<&'static str>, Vec<&'static str>
         (
             "post",
             format!("{CP}/instances"),
-            vec!["202", "401", "403", "404", "409", "422"],
+            vec!["202", "400", "401", "403", "404", "409", "422"],
             vec![
                 "airflow_tier_exists",
                 "airflow_name_in_use",
@@ -44,7 +44,7 @@ fn contract() -> Vec<(&'static str, String, Vec<&'static str>, Vec<&'static str>
         (
             "delete",
             by_id(""),
-            vec!["202", "401", "403", "404", "409", "422"],
+            vec!["202", "400", "401", "403", "404", "409", "422"],
             vec!["airflow_busy", NC],
         ),
         (
@@ -158,4 +158,74 @@ fn codes_and_reasons_are_the_design_lists() {
         values("AirflowCheckState"),
         ["passed", "failed", "not_checked"]
     );
+}
+
+fn schema<'a>(doc: &'a Value, name: &str) -> &'a Value {
+    let s = &doc["components"]["schemas"][name];
+    assert!(s.is_object(), "schema {name}");
+    s
+}
+
+fn assert_properties(doc: &Value, name: &str, fields: &[&str]) {
+    for field in fields {
+        assert!(
+            schema(doc, name)["properties"][field].is_object(),
+            "{name}.{field}"
+        );
+    }
+}
+
+fn required(doc: &Value, name: &str) -> Vec<String> {
+    schema(doc, name)["required"]
+        .as_array()
+        .map(|r| {
+            r.iter()
+                .map(|v| v.as_str().expect("name").to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Design §8, "Added after the screens were built".
+#[test]
+fn the_detail_and_the_workspace_view_carry_what_the_screens_need() {
+    let doc = doc();
+    assert_properties(
+        &doc,
+        "AirflowInstanceDetail",
+        &["running_task_pods", "namespace_gone"],
+    );
+    assert!(required(&doc, "AirflowInstanceDetail").contains(&"namespace_gone".to_string()));
+    assert_properties(&doc, "AirflowComponent", &["replicas", "ready_replicas"]);
+    assert_properties(
+        &doc,
+        "AirflowWorkspaceInstanceList",
+        &["enabled", "environments"],
+    );
+    for field in ["enabled", "environments", "instances"] {
+        assert!(required(&doc, "AirflowWorkspaceInstanceList").contains(&field.to_string()));
+    }
+    assert_properties(
+        &doc,
+        "AirflowWorkspaceEnvironment",
+        &[
+            "environment_id",
+            "environment_name",
+            "deployment_type",
+            "project_id",
+            "project_name",
+            "instance_id",
+        ],
+    );
+    assert_eq!(
+        schema(&doc, "AirflowDeploymentType")["enum"],
+        serde_json::json!(["staging", "production"])
+    );
+}
+
+#[test]
+fn a_delete_needs_the_typed_name_only_with_the_data() {
+    let doc = doc();
+    assert_properties(&doc, "AirflowDeleteInstance", &["confirm_name"]);
+    assert!(!required(&doc, "AirflowDeleteInstance").contains(&"confirm_name".to_string()));
 }

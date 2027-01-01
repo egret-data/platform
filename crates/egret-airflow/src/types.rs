@@ -194,6 +194,10 @@ pub enum AirflowComponentName {
 pub struct AirflowComponent {
     pub component: AirflowComponentName,
     pub ready: bool,
+    /// Pods the component should have; null when not known.
+    pub replicas: Option<i32>,
+    /// Pods of it that are ready; null when not known.
+    pub ready_replicas: Option<i32>,
 }
 
 /// One wall of the instance (design §6).
@@ -286,6 +290,11 @@ pub struct AirflowInstanceDetail {
     pub instance: AirflowInstance,
     /// The step it is at, or stopped at, before it has first run; null otherwise.
     pub creation_step: Option<AirflowCreationStep>,
+    /// Task pods running now; null when not known.
+    pub running_task_pods: Option<i32>,
+    /// The namespace, or Egret's role in it, is gone. Only then may a delete carry
+    /// `cluster_already_removed`.
+    pub namespace_gone: bool,
     /// Set only while `blocked`; `instance.reason` says why.
     pub fix: Option<AirflowFix>,
     pub components: Vec<AirflowComponent>,
@@ -347,12 +356,15 @@ pub struct AirflowCreateInstance {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct AirflowDeleteInstance {
-    /// The instance's name, typed by the person.
-    pub confirm_name: String,
+    /// The instance's name, typed by the person. Required with `delete_data`, optional
+    /// without, and checked whenever it is sent.
+    #[serde(default)]
+    pub confirm_name: Option<String>,
     /// Also delete the run history and logs.
     #[serde(default)]
     pub delete_data: bool,
-    /// The person states that the cluster objects are already gone.
+    /// The person states that the cluster objects are already gone. Refused unless the
+    /// instance's `namespace_gone` is true.
     #[serde(default)]
     pub cluster_already_removed: bool,
 }
@@ -381,7 +393,31 @@ pub struct AirflowWorkspaceInstance {
     pub environments: Vec<AirflowWorkspaceMapping>,
 }
 
+/// The type of a dbt environment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AirflowDeploymentType {
+    Staging,
+    Production,
+}
+
+/// An environment of a project the caller may read, mapped or not.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AirflowWorkspaceEnvironment {
+    pub environment_id: Uuid,
+    pub environment_name: String,
+    pub deployment_type: AirflowDeploymentType,
+    pub project_id: Uuid,
+    pub project_name: String,
+    /// The instance it uses; null when it uses none.
+    pub instance_id: Option<Uuid>,
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AirflowWorkspaceInstanceList {
+    /// Whether the operator has switched Airflow on.
+    pub enabled: bool,
     pub instances: Vec<AirflowWorkspaceInstance>,
+    /// Only those of projects the caller may read.
+    pub environments: Vec<AirflowWorkspaceEnvironment>,
 }

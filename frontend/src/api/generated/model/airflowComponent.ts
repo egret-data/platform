@@ -10,4 +10,14 @@ import type { AirflowComponentName } from './airflowComponentName';
 export interface AirflowComponent {
   component: AirflowComponentName;
   ready: boolean;
+  /**
+     * Pods the component should have; null when not known.
+     * @nullable
+     */
+  replicas?: number | null;
+  /**
+     * Pods of it that are ready; null when not known.
+     * @nullable
+     */
+  ready_replicas?: number | null;
 }

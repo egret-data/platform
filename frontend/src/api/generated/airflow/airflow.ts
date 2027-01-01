@@ -189,6 +189,11 @@ export type airflowCreateInstanceResponse202 = {
   status: 202
 }
 
+export type airflowCreateInstanceResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
 export type airflowCreateInstanceResponse401 = {
   data: ErrorBody
   status: 401
@@ -217,7 +222,7 @@ export type airflowCreateInstanceResponse422 = {
 export type airflowCreateInstanceResponseSuccess = (airflowCreateInstanceResponse202) & {
   headers: Headers;
 };
-export type airflowCreateInstanceResponseError = (airflowCreateInstanceResponse401 | airflowCreateInstanceResponse403 | airflowCreateInstanceResponse404 | airflowCreateInstanceResponse409 | airflowCreateInstanceResponse422) & {
+export type airflowCreateInstanceResponseError = (airflowCreateInstanceResponse400 | airflowCreateInstanceResponse401 | airflowCreateInstanceResponse403 | airflowCreateInstanceResponse404 | airflowCreateInstanceResponse409 | airflowCreateInstanceResponse422) & {
   headers: Headers;
 };
 
@@ -427,6 +432,11 @@ export type airflowDeleteInstanceResponse202 = {
   status: 202
 }
 
+export type airflowDeleteInstanceResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
 export type airflowDeleteInstanceResponse401 = {
   data: ErrorBody
   status: 401
@@ -455,7 +465,7 @@ export type airflowDeleteInstanceResponse422 = {
 export type airflowDeleteInstanceResponseSuccess = (airflowDeleteInstanceResponse202) & {
   headers: Headers;
 };
-export type airflowDeleteInstanceResponseError = (airflowDeleteInstanceResponse401 | airflowDeleteInstanceResponse403 | airflowDeleteInstanceResponse404 | airflowDeleteInstanceResponse409 | airflowDeleteInstanceResponse422) & {
+export type airflowDeleteInstanceResponseError = (airflowDeleteInstanceResponse400 | airflowDeleteInstanceResponse401 | airflowDeleteInstanceResponse403 | airflowDeleteInstanceResponse404 | airflowDeleteInstanceResponse409 | airflowDeleteInstanceResponse422) & {
   headers: Headers;
 };
 

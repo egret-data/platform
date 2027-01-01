@@ -7,10 +7,17 @@
  */
 
 export interface AirflowDeleteInstance {
-  /** The instance's name, typed by the person. */
-  confirm_name: string;
+  /**
+     * The instance's name, typed by the person. Required with `delete_data`, optional
+     * without, and checked whenever it is sent.
+     * @nullable
+     */
+  confirm_name?: string | null;
   /** Also delete the run history and logs. */
   delete_data?: boolean;
-  /** The person states that the cluster objects are already gone. */
+  /**
+     * The person states that the cluster objects are already gone. Refused unless the
+     * instance's `namespace_gone` is true.
+     */
   cluster_already_removed?: boolean;
 }

@@ -327,7 +327,13 @@ async fn the_workspace_routes_follow_the_environment_permissions() {
     let [(_, list), (_, map)] = ws_routes(&f.slug);
     let (_, reader) = f.member(&reader).await;
     let (status, body) = f.call(Some(&reader), "GET", &list).await;
-    assert_eq!((status, body), (StatusCode::OK, json!({ "instances": [] })));
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::OK,
+            json!({ "enabled": false, "instances": [], "environments": [] })
+        )
+    );
     let (status, _) = f.call(Some(&reader), "PUT", &map).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (_, manager) = f.member(&manager).await;

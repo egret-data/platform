@@ -94,6 +94,7 @@ pub(crate) async fn options(
     request_body = AirflowCreateInstance,
     responses(
         (status = 202, description = "Accepted", body = AirflowInstance),
+        (status = 400, description = "Invalid `name` or `max_task_pods`; `details.field` names it", body = ErrorBody),
         (status = 401, description = "Not signed in", body = ErrorBody),
         (status = 403, description = "Without `airflow:manage`", body = ErrorBody),
         (status = 404, description = "No such workspace", body = ErrorBody),
@@ -139,6 +140,7 @@ pub(crate) async fn get_instance(
     request_body = AirflowDeleteInstance,
     responses(
         (status = 202, description = "Accepted", body = AirflowInstance),
+        (status = 400, description = "`confirm_name` missing with `delete_data` or not the name, or `cluster_already_removed` while the namespace is there; `details.field` names it", body = ErrorBody),
         (status = 401, description = "Not signed in", body = ErrorBody),
         (status = 403, description = "Without `airflow:delete`", body = ErrorBody),
         (status = 404, description = "No such instance", body = ErrorBody),
