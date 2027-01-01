@@ -81,7 +81,7 @@ Schema `airflow`. Migration number: the next free one when task 1 starts.
 `name`, `namespace` and (`workspace_id`, `tier`) are unique among rows whose phase is not `deleted`. That phase is
 reached only when removal has ended, so a new instance waits for the old one. Everything Egret creates for an
 instance (objects, database, role, log prefix) has the instance id in its name. A deleted row stays as a record with
-its events; its workspace reference is cleared and the workspace's name kept. When data is kept, the
+its events; its workspace reference is cleared (`SET NULL` with a check, not `RESTRICT`) and the workspace's name at creation kept. When data is kept, the
 database role loses `LOGIN` (in `supplied` mode Egret shows the command) and Egret deletes the database password, the
 signing key and the API secret. It keeps the Fernet key, which no API returns. Delete also removes the instance's
 environment mappings.
@@ -241,6 +241,16 @@ All under Egret's API conventions. Writes answer `202` with the instance.
 | `GET /api/ws/{workspace}/airflow` | `dbt:environment:read` | name, tier, state, reason code, version, mapping; nothing else |
 | `PUT /api/ws/{workspace}/airflow/environments/{env}` | `dbt:environment:manage` | map or unmap |
 
+**Added after the screens were built (2027-01-02):**
+
+- Instance detail: `running_task_pods` (null when not known), `replicas` and `ready_replicas` per component, and
+  `namespace_gone`. Only when that is true may a delete carry `cluster_already_removed`; otherwise it is refused.
+- Delete: `confirm_name` is required with `delete_data`, optional without, and checked whenever it is sent.
+- Workspace view: `enabled` (the operator has switched Airflow on) and `environments` with names, type and instance for
+  the projects the person may read. The settings tab shows only when `enabled` is true.
+- Invalid input (name, cap) answers like every other validation error of the product, naming the field.
+- Rotating Egret's own key has an API and no button in A3: the approved mock has none.
+
 **Mapping** sets a production identity boundary. Instance and environment belong to the path's workspace (else 404),
 the permission is checked on the environment's project, and the instance is locked and not deleting or deleted.
 
@@ -304,7 +314,18 @@ task 20 has passed.
 
 ## 12. Still to be measured on Kubernetes
 
-One prepared run covers these (`test/airflow-cluster-run`); it has no result yet. Work starts on the defaults.
+The run of 2027-01-02 (`docs/en/spikes/2026-airflow-a0/cluster-run-findings.md`) answered the first and the last row.
+
+- **K-1:** an idle instance holds 1.2 to 1.4 GB and 4 database connections, 13 to 15 after load; peak 1.9 GB alone,
+  3.2 to 3.7 GB beside another loaded one. Two instances per workspace stay affordable.
+- **Lost pod:** its log never reached the store (3 of 3). "Log incomplete" stays for A3; A5 decides whether Egret
+  follows running logs.
+- **For A4 and A5:** after a lost pod the warehouse query runs on and a retry can run beside it, so Egret cancels the
+  queries of a lost try itself. `LOCAL` stays the default form, one task for the selection is offered for large
+  projects. Several readers of a 33 MB log restarted the API server, so Egret reads large logs in ranges or from the
+  store. Why a deleted pod is noticed only after 6 minutes is not known.
+
+The other rows are open. Work starts on the defaults.
 
 | Open | Decision that depends on it | Default until then | If the answer is bad |
 |---|---|---|---|
@@ -330,14 +351,14 @@ outside name (passes; documents the limit).
 
 | # | Task | Size, bot | Needs | Tests | DAG |
 |---|---|---|---|---|---|
-| 1 | Tables, permissions, types, routes answering 501, `openapi.json`, client | M, BE | approval | migration, uniqueness, permissions | |
+| 1 | Tables, permissions, types, routes answering 422 until they are built, `openapi.json`, client | M, BE | approval | migration, uniqueness, permissions | |
 | 2 | Image: own base, dbt environments, licence list, CI build without publishing **R** | M, DS | approval | runs non-root; excluded clients absent; Airflow cannot import dbt | |
-| 3 | Egret package: auth manager, policy with guard, `executor_config` block, audit of loaded columns **R** | M, DS | 2 | walk over all routes; crafted value does not run | D3 |
-| 4 | Store, read API, audit, `options` | M, DS2 | 1 | deleted rows, no secret or raw error in answers | |
+| 3 | Egret package: auth manager, policy with guard, `executor_config` block, audit of loaded columns **R** | M, DS2 | 2 | walk over all routes; crafted value does not run | D3 |
+| 4 | Store, read API, audit, `options` | M, BE | 1 | deleted rows, no secret or raw error in answers | |
 | 5 | Keys per instance and Egret's own, `/api/v2` client with health **R** | M, BE | 1, 4 | wrong audience refused; oversized answer cut | D6 |
 | 6 | Database: both modes, checks I3 **R** | M, BE | 1, 4 | each forbidden attribute, membership and open database fails | D4 |
 | 7 | Chart: namespaces, roles, accounts, quota, network policies, probe namespace, value checks **R** | M, DS2 | 1 | rendered output; refused values | D2 |
-| 8 | Chart: admission policy I7 **R** | M, DS2 | 7 | on kind: each forbidden pod refused, template accepted | D1 |
+| 8 | Chart: admission policy I7 **R** | M, DS | 7 | on kind: each forbidden pod refused, template accepted | D1 |
 | 9 | Mock of the screens for the owner | S, Lead | approval | owner's look | |
 | 10 | Manifests and migration job on the fake Kubernetes client | M, BE | 3, 5–8 | mounts per component; instance id in names | |
 | 11 | Test-only DAG source (a chart value the released chart lacks) and hostile DAGs, on instances installed by applying the manifests by hand **R** | M, QA | 10 | D1–D4, D6, D8 and their mutations | those |
