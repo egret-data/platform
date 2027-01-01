@@ -631,12 +631,21 @@ async fn get_deployment(
 async fn get_deployment_issues(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, _id, _dep)): Path<(String, Uuid, Uuid)>,
+    Path((_ws, id, dep)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtDeploymentIssues>> {
     const WHAT: &str = "list the issues of a deployment";
     need_to(&st, &ctx, crate::DBT_PLAN_READ, WHAT).await?;
     need_to(&st, &ctx, DBT_RELEASE_READ, WHAT).await?;
-    Err(ApiError::Domain(DbtHttpError::NotImplemented))
+    let found = crate::delivery::deployment_issues::issues(
+        &st.projects.db(),
+        ctx.workspace_id.0,
+        id,
+        dep,
+        chrono::Utc::now(),
+    )
+    .await?;
+    let found = found.ok_or_else(|| egret_core::Error::NotFound("dbt deployment".into()))?;
+    Ok(Json(found))
 }
 
 #[utoipa::path(

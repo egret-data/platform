@@ -6,6 +6,7 @@
 //! exception: a database error inside `apply_pr` fails that write.
 
 pub mod contents;
+pub mod deployment_issues;
 pub mod graph;
 pub mod read;
 pub mod reverts;

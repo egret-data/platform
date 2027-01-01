@@ -405,10 +405,6 @@ fn is_planning_stub(method: &str, path: &str) -> bool {
     {
         return false;
     }
-    // Contract only until the next commit.
-    if path.ends_with("/dbt/projects/{id}/deployments/{dep}/issues") {
-        return true;
-    }
     if path.ends_with("/dbt/projects/{id}/change-requests/{cr}/issues") && method == "GET" {
         return false;
     }

@@ -372,6 +372,16 @@ async fn seed_roles(db: &Db) {
             all.into_iter().filter(|p| *p != without).collect(),
         ));
     }
+    // A10 T9: may list the issues of a deployment and nothing about pull requests.
+    // The two rights of the issues of a deployment, without `dbt:read`.
+    roles.push((
+        "dbt_issue_noread".into(),
+        vec!["dbt:plan:read", "dbt:release:read"],
+    ));
+    roles.push((
+        "dbt_issue_viewer".into(),
+        vec!["dbt:read", "dbt:plan:read", "dbt:release:read"],
+    ));
     // May create releases but holds no `pipeline:*` permission (G8 QA A5).
     roles.push((
         "dbt_release_no_pipeline".into(),
