@@ -378,6 +378,45 @@ deps:
 storage:
   region: us-east-1
   pathStyle: true
+# Managed Airflow (design: slice A3). NOT RELEASED: the render refuses `enabled: true`.
+# One instance per listed namespace; the chart puts the walls around it (rights, network policies,
+# quota). With `enabled: false` nothing of it is rendered.
+airflow:
+  enabled: false
+  # Namespaces instances may use. Each must be used by nothing else: not the release, engine, task,
+  # app or dbt namespace, `default` or `kube-*`.
+  namespaces: []
+  # Where probes run from, and where a listener stands in for another instance. Open egress.
+  probeNamespace: egret-airflow-probe
+  # true: the chart creates these namespaces with Pod Security `restricted` (they are kept on
+  # uninstall and when removed from the list). false: create and label them yourself.
+  createNamespaces: false
+  # Image for new instances. Required. It is not published: build it from airflow-image/.
+  image: ""
+  database:
+    # `managed` mode: an administrator URL (or a Secret holding it); both empty: `supplied` mode.
+    adminUrl: ""
+    existingSecret: ""
+    # The database server as instances reach it. Required. Each entry is an address and port,
+    # `{cidr: 10.0.1.5/32, port: 5432}`, or a service in the cluster,
+    # `{namespace: db, podSelector: {app: postgres}, port: 5432}` (the pod's port, not the Service's).
+    egress: []
+  logs:
+    # The object store as instances reach it, entries as in database.egress. Required.
+    egress: []
+    bucket: ""               # empty = Egret's store
+    prefix: airflow/
+  # The Kubernetes API server's addresses, `[{address: 10.0.0.2, port: 6443}]`. Empty = looked up
+  # from the `default/kubernetes` Endpoints at install and upgrade (`helm template` cannot).
+  kubernetesApi: []
+  egress:
+    # Sources in private networks an instance may reach: `[{cidr: 10.50.0.0/24, ports: [5432]}]`.
+    extraRanges: []
+  # Pod, service and node ranges of the cluster. Required with egress.extraRanges.
+  clusterCidrs: []
+  # Upper limit of task pods of one instance.
+  maxTaskPods: 20
+
 # master/secret keys: generated-and-persisted by the chart (see secret.yaml); do
 # NOT put real secrets here.
 

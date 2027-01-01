@@ -1,0 +1,3 @@
+{{- if .Values.airflow.enabled }}
+{{- include "egret.airflow.validate" . }}
+{{- end }}
