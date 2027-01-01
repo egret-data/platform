@@ -1,13 +1,14 @@
 //! The issues a deployment brings and takes back (A10 T9.1): what the release it deploys
 //! contains, compared with what the release the environment ran before contained.
 
+use crate::delivery::contents::members;
 use crate::delivery::stage::{counts, Contents, Revert};
 use crate::planning::errors::StoreError;
 use crate::planning::read::load_issue_refs;
 use chrono::{DateTime, Utc};
 use egret_dbt_api::{DbtDeploymentIssues, DbtDeploymentIssuesState as State};
 use egret_metastore::Db;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use uuid::Uuid;
 
 /// The most issues one list names.
@@ -122,20 +123,9 @@ pub async fn issues(
         .map(|link| link.0)
         .chain(reverts.iter().map(|r| r.by))
         .collect();
-    let mut sets: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
-    for (release, cr) in sqlx::query_as::<_, (Uuid, Uuid)>(
-        "SELECT c.release_id, asked.id FROM dbt.release_contents c \
-         CROSS JOIN unnest($2::uuid[]) AS asked(id) \
-         WHERE c.release_id = ANY($1) AND asked.id = ANY(c.change_requests)",
-    )
-    .bind(&releases)
-    .bind(&asked)
-    .fetch_all(&db.pool)
-    .await
-    .map_err(StoreError::Db)?
-    {
-        sets.entry(release).or_default().insert(cr);
-    }
+    let sets = members(db, &releases, &asked)
+        .await
+        .map_err(StoreError::Db)?;
 
     let in_release = |release: Option<Uuid>, cr: Uuid| {
         let set = release.and_then(|r| sets.get(&r));

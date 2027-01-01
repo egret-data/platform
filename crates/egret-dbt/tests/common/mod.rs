@@ -14,6 +14,7 @@ pub mod git_repo;
 pub mod planning_links;
 pub mod pod;
 pub mod rig;
+pub mod scale;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
