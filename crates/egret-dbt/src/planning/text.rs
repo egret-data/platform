@@ -36,6 +36,14 @@ pub(crate) fn visible_text(body: &str) -> String {
     visible
 }
 
+/// The text in which a "Reverts #N" counts, one line per visible line: quoted blocks, struck
+/// text and link labels are left out.
+pub(crate) fn revert_lines(body: &str) -> String {
+    let mut visible = String::with_capacity(body.len());
+    scan_visible(body, Reading::Reverts, &mut visible);
+    visible
+}
+
 /// The people named by the text, each once, in order of appearance. The page draws a mention
 /// only for these, so a person is told exactly when the mention is shown.
 pub fn mentions_in_text(body: &str) -> Vec<Uuid> {
@@ -52,6 +60,8 @@ pub fn mentions_in_text(body: &str) -> Vec<Uuid> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reading {
     ClosingWords,
+    /// As closing words, without quoted blocks, struck text, link labels and HTML elements.
+    Reverts,
     /// Quoted blocks and HTML blocks are hidden too, and a mark must not span formatting.
     Mentions,
 }
@@ -101,8 +111,14 @@ fn scan_visible(body: &str, reading: Reading, out: &mut String) {
                     }
                     image += 1;
                 }
+                Tag::Strikethrough | Tag::Link { .. } if reading == Reading::Reverts => {
+                    if visible(code_block, html_block, image, raw_code, hidden_block) {
+                        out.push(HIDDEN);
+                    }
+                    hidden_block += 1;
+                }
                 Tag::BlockQuote(_) => {
-                    if reading == Reading::Mentions {
+                    if reading != Reading::ClosingWords {
                         hidden_block += 1;
                     }
                     push_sep(out);
@@ -133,7 +149,7 @@ fn scan_visible(body: &str, reading: Reading, out: &mut String) {
                 }
                 TagEnd::HtmlBlock => {
                     html_block = html_block.saturating_sub(1);
-                    if reading == Reading::ClosingWords {
+                    if reading != Reading::Mentions && hidden_block == 0 {
                         scan_html_block(&html_raw, out);
                     }
                     html_raw.clear();
@@ -144,8 +160,11 @@ fn scan_visible(body: &str, reading: Reading, out: &mut String) {
                     push_sep(out);
                 }
                 TagEnd::Image => image = image.saturating_sub(1),
+                TagEnd::Strikethrough | TagEnd::Link if reading == Reading::Reverts => {
+                    hidden_block = hidden_block.saturating_sub(1);
+                }
                 TagEnd::BlockQuote(_) => {
-                    if reading == Reading::Mentions {
+                    if reading != Reading::ClosingWords {
                         hidden_block = hidden_block.saturating_sub(1);
                     }
                     raw_code = 0;
@@ -175,6 +194,12 @@ fn scan_visible(body: &str, reading: Reading, out: &mut String) {
             },
             Event::InlineHtml(html) => {
                 if code_block == 0 && html_block == 0 && image == 0 && hidden_block == 0 {
+                    // `<del>Reverts` is not the start of a line.
+                    if reading == Reading::Reverts
+                        && html_tag(&html).is_some_and(|(_, _, name)| name != "br")
+                    {
+                        out.push(HIDDEN);
+                    }
                     handle_inline_html(&html, out, &mut raw_code);
                 }
             }

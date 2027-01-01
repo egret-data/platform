@@ -246,8 +246,14 @@ async fn leftovers_of_a_crash_are_removed() {
             .unwrap();
         dir
     };
-    let old = folder(&format!("{HISTORY_CLONE_PREFIX}-old"), 2);
-    let fresh = folder(&format!("{HISTORY_CLONE_PREFIX}-fresh"), 0);
+    let old = folder(
+        &format!("{HISTORY_CLONE_PREFIX}-{}", uuid::Uuid::new_v4()),
+        2,
+    );
+    let fresh = folder(
+        &format!("{HISTORY_CLONE_PREFIX}-{}", uuid::Uuid::new_v4()),
+        0,
+    );
     let other = folder("somebody-elses", 2);
     remove_leftovers(&tmp.0);
     assert!(!old.exists());

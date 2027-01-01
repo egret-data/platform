@@ -17,6 +17,35 @@ pub enum Contents {
     /// A release without a stored set.
     Unknown,
     Known(HashSet<Uuid>),
+    /// A stored set that is older than a merge heard since: the release is not `ready`.
+    Old(HashSet<Uuid>),
+}
+
+impl Contents {
+    /// The set that answers for `change`, and whether anything does. An old set says nothing
+    /// about a change with a revert (of it, or of such a revert) that it does not hold: the
+    /// release may hold it, and that is known only after it has been read again.
+    fn set_for(&self, change: Uuid, reverts: &[Revert]) -> Option<&HashSet<Uuid>> {
+        match self {
+            Contents::Known(set) => Some(set),
+            Contents::Old(set) => {
+                let mut seen = HashSet::from([change]);
+                let mut next = vec![change];
+                while let Some(at) = next.pop() {
+                    for r in reverts.iter().filter(|r| r.of == at) {
+                        if !set.contains(&r.by) {
+                            return None;
+                        }
+                        if seen.insert(r.by) {
+                            next.push(r.by);
+                        }
+                    }
+                }
+                Some(set)
+            }
+            Contents::NoRelease | Contents::Unknown => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -87,21 +116,23 @@ pub fn stage(change: Uuid, envs: &[Env], reverts: &[Revert]) -> Option<Stage> {
             reverted_by: None,
         })
     };
+    // An environment that is not read hides nothing that is known for certain: staging is still
+    // named when production cannot be read.
+    let mut unknown = false;
     for (kind, here) in [
         (EnvKind::Production, DbtPlanningDelivery::Production),
         (EnvKind::Staging, DbtPlanningDelivery::Staging),
     ] {
-        let of_kind = || envs.iter().filter(|e| e.kind == kind);
-        let running = of_kind().any(|e| match &e.contents {
-            Contents::Known(set) => counts(change, &|c| set.contains(&c), reverts),
-            _ => false,
-        });
-        if running {
-            return said(here);
+        for env in envs.iter().filter(|e| e.kind == kind) {
+            match env.contents.set_for(change, reverts) {
+                Some(set) if counts(change, &|c| set.contains(&c), reverts) => return said(here),
+                Some(_) => {}
+                None => unknown |= !matches!(env.contents, Contents::NoRelease),
+            }
         }
-        if of_kind().any(|e| matches!(e.contents, Contents::Unknown)) {
-            return said(DbtPlanningDelivery::Pending);
-        }
+    }
+    if unknown {
+        return said(DbtPlanningDelivery::Pending);
     }
     let reverted_by = reverts
         .iter()
@@ -180,7 +211,7 @@ mod tests {
             (5, ps(has(&[C]), has(&[C])), &none, want(D::Production)),
             (6, ps(has(&[C]), has(e)), &none, want(D::Production)),
             (7, ps(has(&[C]), NONE), &none, want(D::Production)),
-            (8, ps(UNREAD, has(&[C])), &none, want(D::Pending)),
+            (8, ps(UNREAD, has(&[C])), &none, want(D::Staging)),
             (9, ps(has(e), UNREAD), &none, want(D::Pending)),
             (10, ps(has(&[C]), UNREAD), &none, want(D::Production)),
             (11, vec![env(P, NONE), env(S, has(&[C])), env(S, has(e))], &none, want(D::Staging)),
@@ -198,6 +229,8 @@ mod tests {
             (23, ps(UNREAD, NONE), &r, want(D::Pending)),
             (24, ps(has(&[R]), has(e)), &r, by(R)),
             (25, ps(has(e), has(e)), &two, by(R2)),
+            (27, ps(UNREAD, has(e)), &none, want(D::Pending)),
+            (28, ps(UNREAD, has(&[C])), &r, want(D::Staging)),
             (26, vec![env(P, has(e)), env(S, has(&[C])), env(S, UNREAD)], &none, want(D::Staging)),
         ];
         for (row, envs, reverts, expected) in table {

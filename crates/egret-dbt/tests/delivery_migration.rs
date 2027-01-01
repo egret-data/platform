@@ -102,10 +102,12 @@ async fn contents_rows(pool: &PgPool) -> (i64, i64) {
 async fn applies_on_a_filled_database_and_fills_nothing() {
     let (_db, pool) = database().await;
     // `fresh` may hand out an already migrated database: start from nothing.
-    sqlx::raw_sql("DROP TABLE IF EXISTS dbt.release_contents, dbt.change_request_reverts")
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::raw_sql(
+        "DROP TABLE IF EXISTS dbt.release_contents, dbt.change_request_reverts, dbt.revert_reads",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     project(&pool).await;
     apply(&pool, |v| v == VERSION).await;
     assert_eq!(contents_rows(&pool).await, (0, 0));
@@ -222,4 +224,35 @@ async fn keys_keep_projects_apart_and_delete_with_them() {
         .await
         .unwrap();
     assert_eq!(contents_rows(&pool).await, (0, 0));
+}
+
+/// The pull requests already there whose description may name a revert are queued to be read.
+#[tokio::test]
+async fn open_and_merged_descriptions_are_queued() {
+    let (_db, pool) = database().await;
+    sqlx::raw_sql(
+        "DROP TABLE IF EXISTS dbt.release_contents, dbt.change_request_reverts, dbt.revert_reads",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let p = project(&pool).await;
+    for (cr, status, text) in [
+        (p.cr[0], "merged", "REVERTS #1"),
+        (p.cr[1], "closed", "Reverts #1"),
+    ] {
+        sqlx::query("UPDATE dbt.change_requests SET status = $2, description = $3 WHERE id = $1")
+            .bind(cr)
+            .bind(status)
+            .bind(text)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    apply(&pool, |v| v == VERSION).await;
+    let queued: Vec<Uuid> = sqlx::query_scalar("SELECT change_request_id FROM dbt.revert_reads")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(queued, [p.cr[0]]);
 }

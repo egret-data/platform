@@ -257,7 +257,7 @@ async fn an_open_pull_request_is_not_counted() {
 
 #[tokio::test]
 async fn a_set_that_cannot_be_stored_does_not_stop_the_release() {
-    let rig = Rig::new().await;
+    let (_db, rig) = Rig::private().await;
     sqlx::raw_sql(
         "CREATE FUNCTION dbt.refuse_contents() RETURNS trigger LANGUAGE plpgsql AS \
            $$ BEGIN RAISE EXCEPTION 'refused'; END $$; \

@@ -2,7 +2,9 @@
 
 mod common;
 
+use chrono::Utc;
 use common::delivery::Rig;
+use common::delivery_worker::worker;
 use common::planning_links::{add_project, send_hook};
 use egret_dbt::delivery::stage::{counts, Revert};
 use std::collections::HashSet;
@@ -148,7 +150,7 @@ async fn a_github_number_never_touches_an_egret_issue_key() {
 
 #[tokio::test]
 async fn a_failure_of_the_hook_rolls_the_pull_request_back() {
-    let rig = Rig::new().await;
+    let (_db, rig) = Rig::private().await;
     let a = open_with(&rig, "a", "").await;
     for sql in [
         "CREATE FUNCTION refuse_revert() RETURNS trigger LANGUAGE plpgsql AS \
@@ -239,4 +241,56 @@ async fn revert_of_a_revert() {
             "{release}"
         );
     }
+}
+
+/// What an older server left behind: pull requests without their link.
+async fn unlink(rig: &Rig) {
+    sqlx::query("DELETE FROM dbt.change_request_reverts WHERE project_id = $1")
+        .bind(rig.project.pid)
+        .execute(&rig.fx.db.pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn read_again_when_the_pull_request_becomes_merged() {
+    let rig = Rig::new().await;
+    let a = open_with(&rig, "a", "").await;
+    let r = open_with(&rig, "r", &format!("Reverts #{a}")).await;
+    unlink(&rig).await;
+    rig.merged(r, &"a".repeat(40)).await;
+    assert_eq!(reverts(&rig, r).await, [a]);
+}
+
+/// The descriptions the migration queued are read once, by the worker.
+#[tokio::test]
+async fn queued_descriptions_are_read_once() {
+    let rig = Rig::new().await;
+    let a = open_with(&rig, "a", "").await;
+    let open = open_with(&rig, "r", &format!("Reverts {}#{a}", rig.project.repo)).await;
+    let merged = open_with(&rig, "s", &format!("Reverts #{a}")).await;
+    rig.merged(merged, &"a".repeat(40)).await;
+    unlink(&rig).await;
+    sqlx::query(
+        "INSERT INTO dbt.revert_reads (change_request_id) \
+         SELECT id FROM dbt.change_requests WHERE project_id = $1",
+    )
+    .bind(rig.project.pid)
+    .execute(&rig.fx.db.pool)
+    .await
+    .unwrap();
+
+    let (worker, _) = worker(&rig);
+    while worker.tick(Utc::now()).await {}
+    assert_eq!(reverts(&rig, open).await, [a]);
+    assert_eq!(reverts(&rig, merged).await, [a]);
+    let left: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM dbt.revert_reads q \
+         JOIN dbt.change_requests c ON c.id = q.change_request_id WHERE c.project_id = $1",
+    )
+    .bind(rig.project.pid)
+    .fetch_one(&rig.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(left, 0);
 }

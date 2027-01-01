@@ -33,3 +33,12 @@ CREATE TABLE dbt.change_request_reverts (          -- this pull request reverts 
   CHECK (change_request_id <> reverts_id)
 );
 CREATE INDEX dbt_change_request_reverts_of ON dbt.change_request_reverts (project_id, reverts_id);
+
+-- Pull requests stored before reverts were read, whose description may name one: the worker reads
+-- each once and takes it off.
+CREATE TABLE dbt.revert_reads (
+  change_request_id uuid PRIMARY KEY REFERENCES dbt.change_requests (id) ON DELETE CASCADE
+);
+INSERT INTO dbt.revert_reads (change_request_id)
+  SELECT id FROM dbt.change_requests
+  WHERE status IN ('open','merged') AND description ILIKE '%reverts%';

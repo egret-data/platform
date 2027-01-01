@@ -43,7 +43,24 @@ impl Rig {
     }
 
     pub async fn with_commits(git: GitRepo, commits: Arc<dyn egret_dbt::CommitInspector>) -> Self {
-        let fx = Fixture::new().await.with_commits(commits);
+        Self::on(Fixture::new().await, git, commits).await
+    }
+
+    /// A rig on a database of its own: for a test that changes the schema (a trigger), which
+    /// the other tests of the binary would meet.
+    #[allow(dead_code)]
+    pub async fn private() -> (egret_test_db::TestDatabase, Self) {
+        let db = egret_test_db::fresh()
+            .await
+            .expect("a database is required");
+        let git = GitRepo::new();
+        let commits = Arc::new(LocalCommits(git.path().into()));
+        let rig = Self::on(Fixture::new_on(db.url()).await, git, commits).await;
+        (db, rig)
+    }
+
+    async fn on(fx: Fixture, git: GitRepo, commits: Arc<dyn egret_dbt::CommitInspector>) -> Self {
+        let fx = fx.with_commits(commits);
         fx.set_feature(true).await;
         let admin = fx.member("ws_admin").await;
         let repo = format!("acme/shop-{}", &Uuid::new_v4().simple().to_string()[..12]);

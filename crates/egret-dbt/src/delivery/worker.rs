@@ -4,8 +4,8 @@
 //! One clone serves all releases of a dbt project. A claim on the rows, with a lease, keeps a
 //! second worker away; nothing is locked and no transaction is open while git runs.
 
-use super::contents;
 use super::graph::{CommitId, Graph};
+use super::{contents, reverts};
 use crate::git::{GitCredential, HistoryReader, ReadError, HISTORY_CLONE_PREFIX};
 use crate::routes::DbtState;
 use chrono::{DateTime, Duration, Utc};
@@ -28,9 +28,20 @@ const RETRY: [Duration; 4] = [
 const MAX_TRIES: i16 = 5;
 /// Projects cloned at once by one process, so that one slow repository does not hold up the
 /// others. Never two clones of one project.
+// Shared by all workspaces: four slow repositories delay every other project by up to the time
+// limit of a clone. A lane that panics is not started again.
 const LANES: usize = 4;
 const EVERY: std::time::Duration = std::time::Duration::from_secs(30);
-const LEFTOVER_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
+const HOUR: std::time::Duration = std::time::Duration::from_secs(3600);
+/// Temp folders of this server's git work, by name before the UUID, with an age no live one
+/// reaches: another server on the same host may be using a younger one. A release clone may
+/// take many clone time limits (one per pipeline file).
+const LEFTOVERS: [(&str, std::time::Duration); 4] = [
+    ("egret-dbt", HOUR), // holds the SSH private key of a probe
+    (HISTORY_CLONE_PREFIX, HOUR),
+    ("egret-dbt-sub", HOUR),
+    ("egret-dbt-rel", std::time::Duration::from_secs(8 * 3600)),
+];
 
 #[derive(Clone)]
 pub struct Worker {
@@ -74,8 +85,9 @@ impl Worker {
         .fetch_all(&self.st.changes.db.pool)
         .await?;
         contents::need(&self.st.changes.db, &unread, now).await?;
+        let queued = reverts::read_queued(&self.st.changes.db).await?;
         let Some(claim) = self.claim(now).await? else {
-            return Ok(false);
+            return Ok(queued);
         };
         let read = self.read(claim.project).await?;
         self.write(&claim, read, now).await?;
@@ -184,6 +196,45 @@ impl Worker {
             .await)
     }
 
+    /// Which merged pull requests each claimed release contains (`None`: its commit is not in
+    /// the history). A long history takes a while: no transaction is open and no row is locked,
+    /// and the walk runs off the async threads.
+    async fn walk(
+        &self,
+        claim: &Claim,
+        graph: Graph,
+    ) -> Result<HashMap<Uuid, Option<Vec<Uuid>>>, sqlx::Error> {
+        let pool = &self.st.changes.db.pool;
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT c.release_id, r.sha FROM dbt.release_contents c \
+             JOIN dbt.releases r ON r.id = c.release_id \
+             WHERE c.project_id = $1 AND c.claim_token = $2",
+        )
+        .bind(claim.project)
+        .bind(claim.token)
+        .fetch_all(pool)
+        .await?;
+        // A merge recorded after this statement marks the row, so it is read again.
+        let merged = contents::merged(&mut *pool.acquire().await?, claim.project).await?;
+        tokio::task::spawn_blocking(move || {
+            let wanted: Vec<CommitId> = merged.iter().map(|(_, c)| *c).collect();
+            rows.into_iter()
+                .map(|(release, sha)| {
+                    let set = graph.contained(&sha, &wanted).map(|found| {
+                        merged
+                            .iter()
+                            .zip(found)
+                            .filter_map(|((id, _), found)| found.then_some(*id))
+                            .collect()
+                    });
+                    (release, set)
+                })
+                .collect()
+        })
+        .await
+        .map_err(|e| sqlx::Error::Io(std::io::Error::other(e)))
+    }
+
     /// Writes what was read into the rows that still carry the claim: a worker whose lease ran
     /// out and was taken over changes nothing.
     async fn write(
@@ -192,10 +243,13 @@ impl Worker {
         read: Result<Graph, ReadError>,
         now: DateTime<Utc>,
     ) -> Result<(), sqlx::Error> {
+        let read = match read {
+            Ok(graph) => Ok(self.walk(claim, graph).await?),
+            Err(e) => Err(e),
+        };
         let mut tx = self.st.changes.db.pool.begin().await?;
-        let rows: Vec<(Uuid, String, i32, i16)> = sqlx::query_as(
-            "SELECT c.release_id, r.sha, c.marks, c.tries FROM dbt.release_contents c \
-             JOIN dbt.releases r ON r.id = c.release_id \
+        let rows: Vec<(Uuid, i32, i16)> = sqlx::query_as(
+            "SELECT c.release_id, c.marks, c.tries FROM dbt.release_contents c \
              WHERE c.project_id = $1 AND c.claim_token = $2 \
              ORDER BY c.release_id FOR UPDATE OF c",
         )
@@ -203,31 +257,18 @@ impl Worker {
         .bind(claim.token)
         .fetch_all(&mut *tx)
         .await?;
-        // A new statement: it sees every merge that marked one of the rows locked above.
-        let merged: Vec<(Uuid, CommitId)> = match &read {
-            Ok(_) => contents::merged(&mut tx, claim.project).await?,
-            Err(_) => Vec::new(),
-        };
-        let wanted: Vec<CommitId> = merged.iter().map(|(_, c)| *c).collect();
-        for (release, sha, marks, tries) in rows {
+        for (release, marks, tries) in rows {
             // A merge recorded while git ran: what was read may be older than it.
             let marked = claim.marks.get(&release) != Some(&marks);
             let again = Some(now + Duration::minutes(5));
             let (set, state, reason, next_at, tries) = match &read {
-                Ok(graph) => match graph.contained(&sha, &wanted) {
-                    Some(found) => {
-                        let set: Vec<Uuid> = merged
-                            .iter()
-                            .zip(found)
-                            .filter_map(|((id, _), found)| found.then_some(*id))
-                            .collect();
-                        match marked {
-                            false => (Some(set), "ready", None, None, 0),
-                            true => (Some(set), "due", None, again, 0),
-                        }
-                    }
-                    None if marked => (None, "due", None, again, 0),
-                    None => (None, "failed", Some("commit_gone"), None, 0),
+                Ok(walked) => match walked.get(&release) {
+                    Some(Some(set)) => match marked {
+                        false => (Some(set.clone()), "ready", None, None, 0),
+                        true => (Some(set.clone()), "due", None, again, 0),
+                    },
+                    Some(None) if !marked => (None, "failed", Some("commit_gone"), None, 0),
+                    _ => (None, "due", None, again, 0),
                 },
                 Err(ReadError::TooLong) if marked => (None, "due", None, again, 0),
                 Err(ReadError::TooLong) => (None, "failed", Some("history_too_long"), None, 0),
@@ -270,33 +311,50 @@ impl Worker {
     }
 }
 
-/// Removes clone folders a killed process left in `tmp`.
+/// Removes the temp folders a killed process left in `tmp`.
 pub fn remove_leftovers(tmp: &Path) {
     let Ok(entries) = std::fs::read_dir(tmp) else {
         return;
     };
-    let prefix = format!("{HISTORY_CLONE_PREFIX}-");
     for entry in entries.filter_map(Result::ok) {
-        let ours = entry
-            .file_name()
-            .to_str()
-            .is_some_and(|n| n.starts_with(&prefix));
+        let name = entry.file_name();
+        let Some(limit) = name.to_str().and_then(leftover_age) else {
+            continue;
+        };
         let old = entry
             .metadata()
             .and_then(|m| m.modified())
             .ok()
             .and_then(|at| at.elapsed().ok())
-            .is_some_and(|age| age > LEFTOVER_AGE);
-        if ours && old {
+            .is_some_and(|age| age > limit);
+        if old {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
 }
 
+/// The age at which a folder of this name is a leftover; `None`: not one of ours.
+fn leftover_age(name: &str) -> Option<std::time::Duration> {
+    LEFTOVERS.iter().find_map(|(prefix, age)| {
+        let id = name.strip_prefix(prefix)?.strip_prefix('-')?;
+        (id.len() == 36 && Uuid::try_parse(id).is_ok()).then_some(*age)
+    })
+}
+
 /// Ticks every 30 seconds, and again at once while there is work, until `stop`. A tick cut off
 /// by `stop` takes its git processes and clone folder with it; its claim ends with the lease.
 pub fn spawn(w: Worker, stop: CancellationToken) {
-    remove_leftovers(&std::env::temp_dir());
+    let sweep = stop.clone();
+    tokio::spawn(async move {
+        loop {
+            // At once at start, then hourly: what is too young now gets old.
+            remove_leftovers(&std::env::temp_dir());
+            tokio::select! {
+                () = sweep.cancelled() => return,
+                () = tokio::time::sleep(HOUR) => {}
+            }
+        }
+    });
     for _ in 0..LANES {
         let (w, stop) = (w.clone(), stop.clone());
         tokio::spawn(async move {
@@ -313,5 +371,49 @@ pub fn spawn(w: Worker, stop: CancellationToken) {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::remove_leftovers;
+
+    /// Old folders of every kind of git work go; young ones and other names stay.
+    #[cfg(unix)]
+    #[test]
+    fn old_temp_folders_of_git_are_removed() {
+        let tmp = std::env::temp_dir().join(format!("egret-dbt-t-{}", uuid::Uuid::new_v4()));
+        let id = uuid::Uuid::new_v4();
+        let make = |name: String, hours: u64| {
+            let dir = tmp.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("id"), "key").unwrap();
+            let age = std::time::Duration::from_secs(hours * 3600 + 60);
+            std::fs::File::open(&dir)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - age)
+                .unwrap();
+            dir
+        };
+        let gone = [
+            make(format!("egret-dbt-{id}"), 1),
+            make(format!("egret-dbt-hist-{id}"), 1),
+            make(format!("egret-dbt-sub-{id}"), 1),
+            make(format!("egret-dbt-rel-{id}"), 8),
+        ];
+        let kept = [
+            make(format!("egret-dbt-{}", uuid::Uuid::new_v4()), 0),
+            make(format!("egret-dbt-rel-{}", uuid::Uuid::new_v4()), 2),
+            make(format!("egret-dbt-wrap-{id}"), 9),
+            make("egret-dbt-notes".to_string(), 9),
+        ];
+        remove_leftovers(&tmp);
+        for dir in gone {
+            assert!(!dir.exists(), "{dir:?} was kept");
+        }
+        for dir in kept {
+            assert!(dir.exists(), "{dir:?} was removed");
+        }
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 }

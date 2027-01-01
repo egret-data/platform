@@ -214,6 +214,20 @@ async fn run_net(
     run_net_program("git", args, cwd, cred, allow_protocols, pin, timeout).await
 }
 
+const OWN_LIMIT_GRACE: Duration = Duration::from_secs(5);
+
+/// The `timeout` program, where the host has one (coreutils, busybox).
+fn own_limit() -> Option<&'static std::path::Path> {
+    static FOUND: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            std::env::split_paths(&std::env::var_os("PATH")?)
+                .map(|dir| dir.join("timeout"))
+                .find(|p| p.is_file())
+        })
+        .as_deref()
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_net_program(
     program: &str,
@@ -224,7 +238,20 @@ async fn run_net_program(
     pin: Option<&Pin>,
     timeout: Duration,
 ) -> Result<String, String> {
-    let mut cmd = Command::new(program);
+    // A server killed with -9 runs no clean-up, so git also ends by a limit of its own:
+    // `timeout` ends the whole group a little after the limit used here.
+    let mut cmd = match own_limit() {
+        Some(limit) => {
+            let seconds = (timeout + OWN_LIMIT_GRACE).as_secs().max(1);
+            let mut cmd = Command::new(limit);
+            // TERM, not KILL: uutils' `timeout` passes KILL to its child alone, not to `ssh`.
+            cmd.arg("--kill-after=5")
+                .arg(seconds.to_string())
+                .arg(program);
+            cmd
+        }
+        None => Command::new(program),
+    };
     cmd.args(args);
     if let Some(d) = cwd {
         cmd.current_dir(d);
@@ -1788,6 +1815,45 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    }
+
+    /// A server killed during a clone runs none of its own clean-up: git still ends, by a limit
+    /// of its own. Forgetting the future stands for the kill.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_network_git_ends_without_its_parent() {
+        let scratch = std::env::temp_dir().join(format!("egret-dbt-wrap-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let (_, sleep_bin) = real_git_and_sleep();
+        let child_file = scratch.join("child.pid");
+        let program = git_wrapper(
+            &scratch,
+            &format!(
+                "{sleep_bin} 300 &\necho $! > {}\nwait",
+                child_file.display()
+            ),
+        );
+        let mut run = Box::pin(async move {
+            run_net_program(
+                &program,
+                &[],
+                None,
+                None,
+                "file",
+                None,
+                Duration::from_secs(1),
+            )
+            .await
+        });
+        let pid = tokio::select! {
+            pid = read_pid_file(&child_file) => pid,
+            out = &mut run => panic!("ended before it started its child: {out:?}"),
+        };
+        std::mem::forget(run);
+        let gone = wait_for_process_exit(pid, Duration::from_secs(15)).await;
+        kill_pid(pid);
+        let _ = std::fs::remove_dir_all(&scratch);
+        assert!(gone, "git's child {pid} outlived the time limit");
     }
 
     /// A probe future dropped while its local `git ls-tree` runs kills that child process.

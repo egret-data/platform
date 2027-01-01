@@ -618,6 +618,7 @@ impl ChangeRepo {
                 number: pr.number,
                 repo: &pr.base_repo,
                 was_merged: was_merged.is_some_and(|(merged, _)| merged),
+                merged: effective_status == "merged",
                 is_new,
                 base_is_default: pr.base_branch == default_branch,
                 body: pr.body.as_deref(),

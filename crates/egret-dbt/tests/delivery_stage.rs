@@ -3,7 +3,9 @@
 mod common;
 
 use axum::http::StatusCode;
+use chrono::Duration;
 use common::delivery::Rig;
+use common::delivery_worker::{later, worker};
 use common::planning_links::{add_project, send_hook, SubProject};
 use common::User;
 use serde_json::{json, Value};
@@ -329,6 +331,10 @@ async fn reverted_and_reverted_again() {
     rig.edit(r, |pr| pr.body = Some(body));
     let revert = rig.git.revert(&squash, r);
     rig.merged(r, &revert).await;
+    // r1 was made within ten minutes before the merge: nothing is said until it is read again.
+    story.says(&rig, Some("pending"), None).await;
+    let (worker, _) = worker(&rig);
+    assert!(worker.tick(later(Duration::minutes(10))).await);
     // Merged, not yet running anywhere: the change is still live.
     story.says(&rig, Some("production"), None).await;
     let r2 = rig.release(&rig.git.head()).await;
@@ -340,6 +346,8 @@ async fn reverted_and_reverted_again() {
     rig.edit(x, |pr| pr.body = Some(body));
     let back = rig.git.revert(&revert, x);
     rig.merged(x, &back).await;
+    story.says(&rig, Some("pending"), None).await;
+    assert!(worker.tick(later(Duration::minutes(30))).await);
     story.says(&rig, Some("merged"), None).await;
     let r3 = rig.release(&rig.git.head()).await;
     deploy(&rig, production, r3, "promote").await;
@@ -677,4 +685,37 @@ async fn nothing_is_read_when_nothing_on_the_page_is_merged() {
     assert!(s.is_success(), "{s} {b}");
     let seeing = statements(&rig, &rig.admin).await;
     assert_eq!(seeing, statements(&rig, &writer).await);
+}
+
+/// A release holds a change and its revert, and the webhook of the revert is late. Once it is
+/// heard the stored set is old: nothing is said until the release has been read again.
+#[tokio::test]
+async fn an_old_set_never_says_live_over_a_revert() {
+    let rig = Rig::new().await;
+    let (story, squash) = story(&rig, "a").await;
+    let r = rig.open("r");
+    let body = format!("Reverts #{}", story.n);
+    rig.edit(r, |pr| pr.body = Some(body));
+    let (s, b) = rig.deliver("opened", r, false).await;
+    assert!(s.is_success(), "{s} {b}");
+    let revert = rig.git.revert(&squash, r);
+    let release = rig.release(&rig.git.head()).await;
+    let production = env(&rig, rig.project.pid, "production").await;
+    deploy(&rig, production, release, "promote").await;
+    story.says(&rig, Some("production"), None).await;
+
+    rig.merged(r, &revert).await;
+    story.says(&rig, Some("pending"), None).await;
+
+    let (worker, reader) = worker(&rig);
+    reader.fail(true);
+    for n in 1..=5 {
+        assert!(worker.tick(later(Duration::minutes(200 * n))).await);
+        story.says(&rig, Some("pending"), None).await;
+    }
+    assert_eq!(rig.schedule(release).await.state, "failed");
+
+    reader.fail(false);
+    assert!(worker.tick(later(Duration::days(3))).await);
+    story.says(&rig, Some("reverted"), Some(r)).await;
 }

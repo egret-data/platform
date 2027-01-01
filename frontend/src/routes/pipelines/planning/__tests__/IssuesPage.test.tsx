@@ -139,8 +139,30 @@ describe("Issues list", () => {
     renderPage();
     await screen.findByRole("link", { name: "Shipped" });
     const link = within(rowOf("issue EG-14")).getByTitle("Linked pull requests");
-    expect(within(link).getByRole("img", { name: "Merged, live in production" })).toBeInTheDocument();
+    // Two stages and one icon for both: the name says neither.
+    expect(within(link).getByRole("img", { name: "Merged" })).toBeInTheDocument();
     expect(link).toHaveTextContent(/^2$/);
+  });
+
+  it("names the stage on the list icon when every linked pull request shares it", async () => {
+    const merged = issue({
+      number: 14,
+      key: "EG-14",
+      title: "Shipped",
+      pull_requests: [
+        pullRef({ number: 45, state: "merged", delivery: "production" }),
+        pullRef({ number: 46, state: "merged", delivery: "production" }),
+      ],
+      pull_requests_count: 2,
+    });
+    h.reply = (method, path) =>
+      method === "GET" && path.startsWith("/ws/acme/dbt/plan/issues")
+        ? issuePage([merged], 1, 0)
+        : defaults(method, path);
+    renderPage();
+    await screen.findByRole("link", { name: "Shipped" });
+    const link = within(rowOf("issue EG-14")).getByTitle("Linked pull requests");
+    expect(within(link).getByRole("img", { name: "Merged, live in production" })).toBeInTheDocument();
   });
 
   it("lists rows like the mock", async () => {
