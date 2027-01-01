@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { settled } from "./settled";
 import type { ExtractPreview, ExtractPreviewRequest } from "../../src/api/generated/model";
 import { FakeSheetsServer, WB_URL, WORKBOOK, WS, type Reply } from "../../src/components/sheets/grid/__tests__/fakeSheetsServer";
 
@@ -116,6 +117,7 @@ test.describe("Sheets G6 extract and explode (mock API)", () => {
 
   for (const theme of ["light", "dark"] as const) {
     test(`${theme}: extract from the table's caption, then undo`, async ({ page }) => {
+      await page.clock.install();
       const scene = await workbook(page, { theme, preview: { masked: ["status"], unknown: ["paid"] } });
       await page.locator('[data-name="table-caption"]').click({ button: "right", position: { x: 30, y: 8 } });
       await shot(page, `${theme}-table-menu`);
@@ -138,7 +140,9 @@ test.describe("Sheets G6 extract and explode (mock API)", () => {
       await expect(dialog.getByRole("textbox", { name: "First cell" })).toHaveAccessibleDescription("F3:J1203 is not empty. Choose another cell or clear it first.");
       await expect(dialog.getByRole("textbox", { name: "First cell" })).toBeFocused();
       await shot(page, `${theme}-refused`);
-      await page.waitForTimeout(600);
+      // A refusal is not sent again, now or on a timer.
+      await page.clock.runFor(30_000);
+      await settled(page);
       expect(ops(scene)).toHaveLength(1);
       await dialog.getByRole("textbox", { name: "First cell" }).fill("H3");
       await dialog.getByRole("checkbox", { name: /cannot tell/ }).click();

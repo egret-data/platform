@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { settled } from "./settled";
 import { FakeSheetsServer, WORKBOOK, WS } from "../../src/components/sheets/grid/__tests__/fakeSheetsServer";
 
 /**
@@ -164,6 +165,7 @@ test.describe("Workbook screen polish, mock API", () => {
     await expect(page.getByRole("menuitem", { name: "Sort A → Z" })).toBeFocused();
     await page.keyboard.press("ArrowDown");
     await expect(page.getByRole("menuitem", { name: "Sort Z → A" })).toBeFocused();
+    await grid.evaluate((el) => el.setAttribute("data-before-sort", ""));
     await page.keyboard.press("Enter");
     await expect.poll(() => server.openedTabs.length, { timeout: 8000 }).toBe(2);
     await expect.poll(() => server.windows.at(-1)?.session).toBe(server.sessions.at(-1));
@@ -171,7 +173,10 @@ test.describe("Workbook screen polish, mock API", () => {
     await expect
       .poll(() => page.evaluate(() => document.querySelector('[data-name="sheet-grid"]')?.contains(document.activeElement) ?? false))
       .toBe(true);
-    await page.waitForTimeout(500);
+    // Checked on the new grid, once it has painted and its follow-ups have run.
+    await expect(page.locator('[data-name="sheet-grid"][data-before-sort]')).toHaveCount(0);
+    await expect(grid.locator("canvas").first()).toBeVisible();
+    await settled(page);
     expect(await page.evaluate(() => document.querySelector('[data-name="sheet-grid"]')?.contains(document.activeElement))).toBe(true);
     await page.keyboard.press("ArrowRight");
     expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
@@ -199,7 +204,9 @@ test.describe("Workbook screen polish, mock API", () => {
     await expect(page.getByRole("menu", { name: "Column order_id" })).toBeHidden();
     await page.getByRole("tab", { name: "Customers" }).click();
     await expect.poll(() => server.openedTabs.at(-1)).toBe("t2");
-    await page.waitForTimeout(1500);
+    await expect.poll(() => server.windows.at(-1)?.session).toBe(server.sessions.at(-1));
+    await expect(page.locator('[data-name="sheet-grid"] canvas').first()).toBeVisible();
+    await settled(page);
     await expect(page.getByRole("tab", { name: "Customers" })).toBeFocused();
     expect(await inGrid(page)).toBe(false);
   });
@@ -218,8 +225,9 @@ test.describe("Workbook screen polish, mock API", () => {
     await page.keyboard.press("End");
     await page.keyboard.type("Q");
     await expect.poll(() => server.windows.at(-1)?.session, { timeout: 8000 }).toBe("s2");
-    await page.waitForTimeout(800);
-    await expect(name).toBeFocused();
+    await expect(page.locator('[data-name="sheet-grid"] canvas').first()).toBeVisible();
+    await settled(page);
+    await expect(name).toBeFocused({ timeout: 0 });
     await page.keyboard.type("Z");
     await expect(name).toHaveValue(/QZ$/);
   });

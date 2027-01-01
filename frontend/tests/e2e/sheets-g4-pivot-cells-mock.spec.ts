@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Request } from "@playwright/test";
+import { settled } from "./settled";
 import { FakeSheetsServer, WB_URL, WORKBOOK, WS } from "../../src/components/sheets/grid/__tests__/fakeSheetsServer";
 import { applied, failedView, gone, header, na, num, PENDING, PIVOT, snap, text, view } from "../../src/components/sheets/objects/pivot/__tests__/pivotFixtures";
 import type { ObjectHeader, PivotView, SheetCell } from "../../src/api/generated/model";
@@ -93,6 +94,8 @@ async function workbook(page: Page, open: Mock["open"], theme: "light" | "dark" 
   });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.addInitScript((t) => localStorage.setItem("egret-theme", t), theme);
+  // So a test can run a retry or polling timer out with `page.clock.runFor`.
+  await page.clock.install();
   await page.goto(`/explore/${WS}/sheets/${WORKBOOK}`);
   await expect(page.locator('[data-name="sheet-tab-grid"] canvas').first()).toBeVisible({ timeout: 30_000 });
   return mock;
@@ -178,7 +181,9 @@ test.describe("Sheets G4 pivot cells (mock API)", () => {
       await expect(box(page)).toContainText("Not calculated yet");
       await shot(page, `stopped-${theme}`);
       const before = m.runs.length;
-      await page.waitForTimeout(1000);
+      // No run of its own, however long the page waits.
+      await page.clock.runFor(60_000);
+      await settled(page);
       expect(m.runs).toHaveLength(before);
       await pill(page).getByRole("button", { name: "Calculate again" }).click();
       await m.land(DONE, GROUPS);
@@ -242,9 +247,9 @@ test.describe("Sheets G4 pivot cells (mock API)", () => {
   test("a group closes by a press on its mark and opens by Enter; a press on the text only selects", async ({ page }) => {
     const m = await workbook(page, PLACED);
     await expect.poll(() => shown(page, 2, 1)).toBe("▾ North");
-    await click(page, 2, 1, 80);
-    await page.waitForTimeout(300);
-    expect(m.ops).toEqual([]);
+    // The other group's text: a toggle sent for this press would hold the queue, and be the write seen below.
+    await click(page, 5, 1, 80);
+    await expect(page.getByRole("textbox", { name: "Name box" })).toHaveValue("B6");
     const closed = view({ extent: { rows: 4, cols: 3 }, toggles: [{ r: 1, c: 0, collapsed: true }, { r: 2, c: 0, collapsed: true }] });
     m.reply = { headers: [header(closed)], changed: [text(2, 1, "North total"), gone(2, 2), { ...num(2, 3, "2100"), f: "2,100" }, text(3, 1, "South total"), gone(3, 2), { ...num(3, 3, "1520"), f: "1,520" }, text(4, 1, "Grand total"), { ...num(4, 3, "3620"), f: "3,620" }, gone(5, 1), gone(5, 3), gone(6, 1), gone(6, 3)] };
     await click(page, 2, 1, 10);

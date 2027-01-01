@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { settled } from "./settled";
 import { mkdirSync } from "node:fs";
 import { FakeDbtServer } from "../../src/components/dbt/__tests__/fakeDbtServer";
 import { CAT_ORDERS } from "../../src/components/dbt/__tests__/fakeCatalog";
@@ -50,12 +51,14 @@ test.describe("dbt Catalog on the mock API", () => {
     }
   });
 
-  for (const tab of ["runs", "tests", "freshness", "lineage"]) {
+  for (const [tab, marker] of [["runs", "runs-chart"], ["tests", "tests-table"], ["freshness", "freshness-current"], ["lineage", "lineage-graph"]] as const) {
     test(`the ${tab} tab fits at 768px in the dark theme`, async ({ page }) => {
       await mockApi(page, fresh());
       await go(page, node(tab), "dark", 768);
       await expect(page.getByRole("tab", { name: tab, exact: false })).toHaveAttribute("data-state", "active");
-      await page.waitForTimeout(600);
+      // The tab's own content, not only the tab: an empty panel never scrolls sideways.
+      await expect(page.getByTestId(marker)).toBeVisible();
+      await settled(page);
       expect(await noHScroll(page)).toBe(true);
       await page.screenshot({ path: `${SHOTS}/catalog-node-${tab}-dark-768.png` });
     });
