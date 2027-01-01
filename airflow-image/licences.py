@@ -2,7 +2,8 @@
 """Packages and licences of a built egret-airflow image. Needs Docker and the standard library.
 
     licences.py IMAGE [--out licences.csv]   list every Debian and Python package with its licence
-    licences.py IMAGE --check                also fail on a package that accepted-packages.csv lacks
+    licences.py IMAGE --check                also fail on a package that accepted-packages.csv lacks,
+                                             or whose declared licence differs from the one there
     licences.py IMAGE --accept               rewrite accepted-packages.csv from the image, keeping notes
 
 A licence is what the package itself declares, not a legal reading of it. Libraries compiled into
@@ -98,20 +99,30 @@ def main():
     if args.out:
         write(args.out, ["environment", "type", "name", "version", "licences"],
               [(*r[:4], r[4] or "NOT-DECLARED") for r in rows])
-    keys = sorted({r[:3] for r in rows})
+    declared = {}
+    for row in rows:
+        declared.setdefault(row[:3], set()).add(row[4] or "NOT-DECLARED")
+    keys = sorted(declared)
+    licences = {k: " / ".join(sorted(v)) for k, v in declared.items()}
     old = {}
     if ACCEPTED.exists():
         with ACCEPTED.open(newline="") as handle:
-            old = {(r["environment"], r["type"], r["name"]): r["note"] for r in csv.DictReader(handle)}
+            old = {(r["environment"], r["type"], r["name"]): r for r in csv.DictReader(handle)}
     if args.accept:
-        write(ACCEPTED, ["environment", "type", "name", "note"],
-              [(*k, old.get(k) or NOTES.get(k[2], "")) for k in keys])
+        write(ACCEPTED, ["environment", "type", "name", "licence", "note"],
+              [(*k, licences[k], old.get(k, {}).get("note") or NOTES.get(k[2], "")) for k in keys])
     if args.check:
         new = [k for k in keys if k not in old]
         for environment, kind, name in new:
             print(f"not accepted: {kind} package {name} in {environment}")
-        if new:
-            sys.exit(f"{len(new)} new package(s). Read their licences, then run licences.py IMAGE --accept.")
+        changed = [k for k in keys if k in old and old[k].get("licence") != licences[k]]
+        for key in changed:
+            environment, kind, name = key
+            print(f"licence changed: {kind} package {name} in {environment}: "
+                  f"accepted {old[key].get('licence')!r}, now {licences[key]!r}")
+        if new or changed:
+            sys.exit(f"{len(new)} new package(s), {len(changed)} changed licence(s). "
+                     "Read their licences, then run licences.py IMAGE --accept.")
     print(f"{len(rows)} packages")
 
 

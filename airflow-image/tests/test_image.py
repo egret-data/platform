@@ -2,7 +2,7 @@
 """Checks a built egret-airflow image: test_image.py IMAGE
 
 Needs Docker and the standard library only. Every check runs, each prints PASS or FAIL,
-and the exit code is 1 if any failed.
+and the exit code is 1 if any failed. Independent checks run side by side.
 """
 
 import json
@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,7 +44,7 @@ BANNED_PACKAGES = re.compile(
 BANNED_FILES = {
     "Microsoft ODBC driver": r"^opt/(microsoft|mssql-tools\d*)/|(^|/)libmsodbcsql[^/]*$",
     "MySQL or MariaDB client": r"^usr/(s?bin|local/bin)/(mysql|mariadb)[^/]*$"
-    r"|(^|/)lib(mariadb|mysqlclient)\.so[^/]*$|^usr/lib/([^/]+/)?libmariadb3/",
+    r"|(^|/)lib(mariadb|mysqlclient)[^/]*\.so[^/]*$|^usr/lib/([^/]+/)?libmariadb3/",
     "FreeTDS": r"^usr/(local/)?bin/(tsql|isql-tds|bsqldb|bsqlodbc|defncopy|fisql|freebcp|datacopy|osql)$"
     r"|(^|/)lib(sybdb|tdsodbc)[^/]*\.so[^/]*$|^etc/freetds/",
     "Docker CLI": r"^usr/((local/)?s?bin/docker[^/]*|libexec/docker/.*)$",
@@ -51,11 +53,16 @@ BANNED_FILES = {
     "pip cache": r"(^|/)(\.cache/pip|pip/(http|http-v2|wheels))/.",
 }
 
+# What counts as a secret, in the layers and in the final file system.
+SECRET_NAMES = (".netrc", ".pypirc", ".git-credentials", "id_rsa", "id_ed25519")
+KEY_PATTERN = rb"-----BEGIN (RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----\s+[A-Za-z0-9+/]{40}"# Debian's GnuTLS carries the published keys of its own self-tests.
+SELF_TEST_KEYS = r"^usr/lib/[^/]+/libgnutls\.so\.[\d.]+$"
+
 # Runs inside the image as root: what only the final file system can answer.
-SCAN = r'''
+SCAN = f"SECRET_NAMES = {SECRET_NAMES!r}\nKEY_PATTERN = {KEY_PATTERN!r}\n" + r'''
 import json, os, re, stat
 secrets, writable, caches = [], [], []
-key = re.compile(rb"-----BEGIN (RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----\s+[A-Za-z0-9+/]{40}")
+key = re.compile(KEY_PATTERN)
 for top, dirs, files in os.walk("/"):
     if top == "/":
         dirs[:] = [d for d in dirs if d not in ("proc", "sys", "dev")]
@@ -70,7 +77,7 @@ for top, dirs, files in os.walk("/"):
         if re.search(r"/(\.cache/pip|pip/(http|http-v2|wheels))$", path):
             caches.append(path)
         if stat.S_ISREG(info.st_mode):
-            if name in (".netrc", ".pypirc", ".git-credentials", "id_rsa", "id_ed25519"):
+            if name in SECRET_NAMES:
                 secrets.append(path)
             elif info.st_size < 1_000_000:
                 with open(path, "rb") as handle:
@@ -79,7 +86,25 @@ for top, dirs, files in os.walk("/"):
 print(json.dumps({"secrets": secrets, "writable": writable, "caches": caches}))
 '''
 
-failures = 0
+# Runs inside the image as its own user.
+DBT_OWNER = r'''
+import json, os
+found = [] if os.path.isdir("/opt/dbt") else ["/opt/dbt is missing"]
+if os.access("/opt", os.W_OK):
+    found.append("/opt is writable")
+for top, dirs, files in os.walk("/opt/dbt"):
+    for path in [top, *(os.path.join(top, n) for n in dirs + files)]:
+        if os.path.islink(path):
+            continue
+        if os.lstat(path).st_uid != 0:
+            found.append(path + " is not root's")
+        elif os.access(path, os.W_OK):
+            found.append(path + " is writable")
+print(json.dumps(sorted(set(found))))
+'''
+
+# The results of the group of checks that runs in this thread.
+group = threading.local()
 
 
 def run(*args, stdin=None):
@@ -87,14 +112,12 @@ def run(*args, stdin=None):
 
 
 def check(name, problems):
-    global failures
     problems = [p for p in problems if p]
     if problems:
-        failures += 1
         more = f" (+{len(problems) - 8} more)" if len(problems) > 8 else ""
-        print(f"FAIL {name}: {'; '.join(problems[:8])}{more}", flush=True)
+        group.results.append(f"FAIL {name}: {'; '.join(problems[:8])}{more}")
     else:
-        print(f"PASS {name}", flush=True)
+        group.results.append(f"PASS {name}")
 
 
 def inside(image, program, *args, user=None, stdin=None, extra=()):
@@ -122,9 +145,22 @@ def layers(image, work):
                 yield number, layer
 
 
+def read_member(layer, member, key):
+    """Reads a file of a layer in blocks, whatever its size. Returns (holds a key, text of a small file)."""
+    handle, tail, found, kept = layer.extractfile(member), b"", False, b""
+    while block := handle.read(1 << 22):
+        data = tail + block
+        found = found or (b"PRIVATE KEY-----" in data and bool(key.search(data)))
+        if len(kept) < 1 << 24:
+            kept += block
+        tail = data[-4096:]
+    return found, kept.decode(errors="replace")
+
+
 def check_layers(image):
     files = {what: [] for what in BANNED_FILES}
-    packages = set()
+    packages, secrets = set(), []
+    key = re.compile(KEY_PATTERN)
     patterns = {what: re.compile(p) for what, p in BANNED_FILES.items()}
     with tempfile.TemporaryDirectory() as work:
         for number, layer in layers(image, work):
@@ -137,8 +173,12 @@ def check_layers(image):
                     for what, pattern in patterns.items():
                         if pattern.search(path):
                             files[what].append(f"layer {number}: {path}")
-                if member.isfile() and re.match(r"var/lib/dpkg/status($|\.d/[^/]+$)", path):
-                    text = layer.extractfile(member).read().decode(errors="replace")
+                if not member.isfile():
+                    continue
+                holds_key, text = read_member(layer, member, key)
+                if (holds_key and not re.match(SELF_TEST_KEYS, path)) or path.rsplit("/", 1)[-1] in SECRET_NAMES:
+                    secrets.append(f"layer {number}: {path}")
+                if re.match(r"var/lib/dpkg/status($|\.d/[^/]+$)", path):
                     for block in text.split("\n\n"):
                         name = re.search(r"^Package: (\S+)", block, re.M)
                         status = re.search(r"^Status: (.*)", block, re.M)
@@ -148,6 +188,7 @@ def check_layers(image):
     for what, found in files.items():
         check(f"no {what} file in any layer", found)
     check("no excluded package in any layer", sorted(packages))
+    check("no private key or credential file in any layer", secrets)
     history = run("docker", "history", "--no-trunc", "--format", "{{.CreatedBy}}", image).stdout
     # An "ARG name=default" line is the declaration, not the value the build ran with.
     ran = "\n".join(line for line in history.splitlines() if not line.startswith("ARG "))
@@ -186,7 +227,7 @@ def pip_versions(image, python):
     return {p["name"].lower().replace("_", "-"): p["version"] for p in json.loads(result.stdout)}, None
 
 
-def check_versions(image):
+def check_airflow(image):
     result = inside(image, "airflow", "version")
     check("airflow version is 3.4.1", [failed(result, "airflow version"), None if result.stdout.strip().endswith("3.4.1") else result.stdout.strip()[-60:]])
     result = inside(image, AIRFLOW_PYTHON, "-c", "import cosmos; print(cosmos.__version__)")
@@ -200,19 +241,36 @@ def check_versions(image):
     check("providers at the report's versions", [error, *wrong])
     result = inside(image, AIRFLOW_PYTHON, "-c", "import importlib.util as u; print(u.find_spec('dbt'))")
     check("Airflow's Python cannot import dbt", [failed(result, "find_spec"), None if result.stdout.strip() == "None" else result.stdout.strip()])
-    for name, python in [("airflow", AIRFLOW_PYTHON)] + [(m, f"/opt/dbt/{m}/bin/python") for m in MINORS]:
-        result = inside(image, python, "-m", "pip", "check", "--disable-pip-version-check")
-        check(f"pip check clean: {name}", [failed(result, "pip check")])
-    for minor in MINORS:
-        installed, error = pip_versions(image, f"/opt/dbt/{minor}/bin/python")
-        wrong = [f"{k} {installed.get(k)} != {v}" for k, v in DBT[minor].items() if installed.get(k) != v]
-        check(f"dbt {minor}: versions", [error, *wrong, *outside_dbt_image(minor)])
-        result = inside(image, f"/opt/dbt/{minor}/bin/dbt", "--version", extra=("-e", "DBT_SEND_ANONYMOUS_USAGE_STATS=false"))
-        output = result.stdout + result.stderr
-        check(
-            f"dbt {minor}: dbt --version lists trino and starrocks",
-            [failed(result, "dbt --version")] + [None if re.search(rf"- {a}:\s+{re.escape(DBT[minor]['dbt-' + a])}\b", output) else f"no {a}" for a in ("trino", "starrocks")],
-        )
+    pip_check(image, "airflow", AIRFLOW_PYTHON)
+
+
+def pip_check(image, name, python):
+    result = inside(image, python, "-m", "pip", "check", "--disable-pip-version-check")
+    check(f"pip check clean: {name}", [failed(result, "pip check")])
+
+
+def check_dbt_owner(image):
+    result = inside(image, AIRFLOW_PYTHON, "-", stdin=DBT_OWNER)
+    error = failed(result, "scan")
+    check("/opt/dbt is root's and the runtime user cannot write it", [error] if error else json.loads(result.stdout))
+
+
+def check_dbt(image, minor):
+    python, dbt = f"/opt/dbt/{minor}/bin/python", f"/opt/dbt/{minor}/bin/dbt"
+    quiet = ("-e", "DBT_SEND_ANONYMOUS_USAGE_STATS=false")
+    pip_check(image, minor, python)
+    installed, error = pip_versions(image, python)
+    wrong = [f"{k} {installed.get(k)} != {v}" for k, v in DBT[minor].items() if installed.get(k) != v]
+    check(f"dbt {minor}: versions", [error, *wrong, *outside_dbt_image(minor)])
+    result = inside(image, dbt, "--version", extra=quiet)
+    output = result.stdout + result.stderr
+    check(
+        f"dbt {minor}: dbt --version lists trino and starrocks",
+        [failed(result, "dbt --version")] + [None if re.search(rf"- {a}:\s+{re.escape(DBT[minor]['dbt-' + a])}\b", output) else f"no {a}" for a in ("trino", "starrocks")],
+    )
+    both = f"{dbt} --version && {python} -m pip check --disable-pip-version-check"
+    result = inside(image, "sh", "-c", both, extra=("--read-only", "--tmpfs", "/tmp", *quiet))
+    check(f"dbt {minor}: dbt --version and pip check on a read-only root", [failed(result, "read-only run")])
 
 
 def outside_dbt_image(minor):
@@ -247,11 +305,20 @@ def main():
     image = sys.argv[1]
     if run("docker", "image", "inspect", image).returncode:
         sys.exit(f"no such image: {image}")
-    check_user(image)
-    check_restricted(image)
-    check_layers(image)
-    check_versions(image)
-    check_files(image)
+
+    def results(job):
+        function, *args = job
+        group.results = []
+        function(image, *args)
+        return group.results
+
+    jobs = [(check_user,), (check_restricted,), (check_layers,), (check_airflow,), (check_dbt_owner,)]
+    jobs += [(check_dbt, minor) for minor in MINORS] + [(check_files,)]
+    failures = 0
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for lines in pool.map(results, jobs):
+            print("\n".join(lines), flush=True)
+            failures += sum(line.startswith("FAIL ") for line in lines)
     print(f"{failures} failed")
     sys.exit(1 if failures else 0)
 

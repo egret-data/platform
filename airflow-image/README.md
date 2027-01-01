@@ -1,7 +1,8 @@
 # egret-airflow
 
 The image every component of a managed Airflow instance runs: Airflow 3.4.1, Astronomer Cosmos 1.16.1, the
-providers Egret uses and one dbt environment per minor (1.10, 1.11, 1.12) under `/opt/dbt/`.
+providers Egret uses and one dbt environment per minor (1.10, 1.11, 1.12) under `/opt/dbt/`. `/opt/dbt` belongs to
+root: the runtime user runs dbt from it and cannot change it.
 
 ## Not published
 
@@ -32,7 +33,8 @@ verified.
 ## How the base is built
 
 `build.sh` fetches Airflow's own `Dockerfile` of 3.4.1 and `constraints-3.12.txt` by commit, checks both hashes
-and builds from the hardened Python image the official image uses, by digest. What is left out:
+and builds from the hardened Python image the official image uses, by digest. The build frontend is pinned by digest
+too. What is left out:
 
 | Left out | How |
 |---|---|
@@ -52,7 +54,7 @@ dbt environments are all pinned; Airflow's follow its constraints file.
 
 ```sh
 airflow-image/licences.py IMAGE --out licences.csv   # what is in it, with the licence each package declares
-airflow-image/licences.py IMAGE --check              # fails on a package that accepted-packages.csv lacks
+airflow-image/licences.py IMAGE --check              # fails on a new package or a changed declared licence
 airflow-image/licences.py IMAGE --accept             # after reading the new licences
 ```
 
