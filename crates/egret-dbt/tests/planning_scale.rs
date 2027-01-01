@@ -10,6 +10,7 @@
 //!
 //! Plans come from `auto_explain`, switched on for this test's private database only, and read
 //! from the notices it sends; that needs a superuser, as the test Postgres user is.
+//! `EGRET_CI_RUNNING_CMD` stops the timing while a CI job runs.
 //! `EGRET_SCALE_ROUND` (requests per round, default 200) and `EGRET_SCALE_FORCE` (time on a
 //! busy machine) are for checking the harness; a forced run is never a verdict.
 
@@ -335,6 +336,26 @@ fn load() -> f64 {
         .unwrap_or(f64::MAX)
 }
 
+/// Stops the timing while a CI job runs, as far as `EGRET_CI_RUNNING_CMD` can tell: a shell
+/// command that exits 0 while one runs and 1 while none does (`scripts/measure-planning.sh`).
+fn refuse_while_ci_runs() {
+    let Some(cmd) = std::env::var_os("EGRET_CI_RUNNING_CMD").filter(|c| !c.is_empty()) else {
+        return;
+    };
+    let status = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(cmd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .status()
+        .expect("sh");
+    match status.code() {
+        Some(1) => {}
+        Some(0) => panic!("Not measured: a CI job is running."),
+        _ => panic!("Not measured: the command in EGRET_CI_RUNNING_CMD failed with {status}."),
+    }
+}
+
 /// `(median, 95th percentile)` in milliseconds.
 fn percentiles(mut ms: Vec<f64>) -> (f64, f64) {
     ms.sort_by(f64::total_cmp);
@@ -446,6 +467,7 @@ async fn measure_planning() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(200);
     let forced = std::env::var_os("EGRET_SCALE_FORCE").is_some();
+    refuse_while_ci_runs();
     if load() >= IDLE_LOAD && !forced {
         println!(
             "\nTimes: not measured, the load average is {:.1} (needs under {IDLE_LOAD}).",
@@ -454,7 +476,7 @@ async fn measure_planning() {
         return;
     }
     println!(
-        "\nTimes ({} build; check that no CI job ran):\n| request | valid rounds | load | median ms | p95 ms | goal | verdict |\n|---|---|---|---|---|---|---|",
+        "\nTimes ({} build):\n| request | valid rounds | load | median ms | p95 ms | goal | verdict |\n|---|---|---|---|---|---|---|",
         if cfg!(debug_assertions) { "debug" } else { "release" }
     );
     for r in &all {
@@ -462,9 +484,11 @@ async fn measure_planning() {
         let (mut valid, mut any) = (Vec::new(), Vec::new());
         let mut loads = (f64::MAX, 0.0f64);
         for _ in 0..ROUNDS {
+            refuse_while_ci_runs();
             let before = load();
             let result = timed(&fx, &who, &r.path, round).await;
             let after = load();
+            refuse_while_ci_runs();
             loads = (
                 loads.0.min(before.min(after)),
                 loads.1.max(before.max(after)),
