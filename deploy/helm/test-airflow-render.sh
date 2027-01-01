@@ -149,7 +149,7 @@ for k in airflow.database.egress airflow.logs.egress; do
   refused 'IPv4 only' --set-json "$k=[{\"cidr\":\"::/0\",\"port\":5432}]"
   # a rule with no destination or no port would open everything
   for e in '{}' '{"port":5432}' '{"cidr":"","port":5432}' '{"namespace":"db","port":5432}' \
-           '{"namespace":"db","podSelector":{},"port":5432}' '{"podSelector":{"a":"b"},"port":5432}' \
+           '{"namespace":"db","podSelector":{},"port":5432}' '{"namespace":"","podSelector":{"a":"b"},"port":5432}' '{"podSelector":{"a":"b"},"port":5432}' \
            '{"cidr":"203.0.113.1/32","namespace":"db","podSelector":{"a":"b"},"port":5432}' \
            '{"cidr":"203.0.113.1/32"}' '{"cidr":"203.0.113.1/32","port":0}' '{"cidr":"203.0.113.1/32","port":65536}' \
            '{"cidr":"203.0.113.1/32","ports":[5432]}' '{"cidr":"203.0.113.1/32","port":"all"}'; do
