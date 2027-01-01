@@ -384,7 +384,8 @@ storage:
 airflow:
   enabled: false
   # Namespaces instances may use. Each must be used by nothing else: not the release, engine, task,
-  # app or dbt namespace, `default` or `kube-*`.
+  # app, dbt or StarRocks operator (engineNetworkPolicy.operatorNamespaces) namespace, `default` or
+  # `kube-*`.
   namespaces: []
   # Where probes run from, and where a listener stands in for another instance. Open egress.
   probeNamespace: egret-airflow-probe

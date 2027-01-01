@@ -33,6 +33,7 @@ wrong value stops the render with one sentence whichever template Helm renders f
 {{- define "egret.airflow.validateNamespaces" -}}
 {{- $a := .Values.airflow -}}
 {{- $taken := list .Release.Namespace .Values.engineNamespace .Values.workflow.tasks.namespace .Values.apps.pod.namespace .Values.dbt.pod.namespace .Values.dbt.job.namespace "default" -}}
+{{- $taken = concat $taken (.Values.engineNetworkPolicy.operatorNamespaces | default list) -}}
 {{- $seen := list -}}
 {{- range $ns := append $a.namespaces $a.probeNamespace -}}
 {{- if not (and (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" (toString $ns)) (kindIs "string" $ns)) -}}

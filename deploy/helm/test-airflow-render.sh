@@ -97,6 +97,11 @@ for k in engineNamespace workflow.tasks.namespace apps.pod.namespace dbt.pod.nam
   refused 'namespace "mine"' --set "$k=mine" --set 'airflow.namespaces={mine}'
 done
 refused 'namespace "rel"' -n rel --set 'airflow.namespaces={rel}'
+# the StarRocks operator's namespaces are taken too
+refused 'namespace "starrocks"' --set 'airflow.namespaces={af-a,starrocks}'
+refused 'namespace "starrocks"' --set airflow.probeNamespace=starrocks
+refused 'namespace "op-b"' --set 'engineNetworkPolicy.operatorNamespaces={op-a,op-b}' --set 'airflow.namespaces={op-b}'
+on --set engineNetworkPolicy.operatorNamespaces=null >/dev/null || fail "no operatorNamespaces does not render"
 refused 'listed twice' --set 'airflow.namespaces={af-a,af-b,af-a}'
 refused 'is the probe namespace' --set 'airflow.namespaces={af-a,egret-airflow-probe}'
 refused 'not a namespace name' --set 'airflow.namespaces={Af_A}'
