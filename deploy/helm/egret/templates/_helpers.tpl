@@ -192,8 +192,8 @@ two cannot drift. Call with the root context.
 - { name: EGRET_STORAGE__SECRET_KEY, valueFrom: { secretKeyRef: { name: {{ .Values.externalS3.existingSecret | quote }}, key: {{ .Values.externalS3.secretKeyKey | quote }} } } }
 {{- end }}
 {{- if include "egret.bundledPostgres" . }}
-- { name: EGRET_DB_PASSWORD, valueFrom: { secretKeyRef: { name: egret-secrets, key: postgres-password } } }
-- { name: EGRET_DATABASE__URL, value: {{ printf "postgres://%s:$(EGRET_DB_PASSWORD)@postgres:5432/%s" .Values.deps.postgres.user .Values.deps.postgres.db | quote }} }
+- { name: EGRET_DB_PASSWORD_URL, valueFrom: { secretKeyRef: { name: egret-secrets, key: postgres-password-url } } }
+- { name: EGRET_DATABASE__URL, value: {{ printf "postgres://%s:$(EGRET_DB_PASSWORD_URL)@postgres:5432/%s" (urlquery .Values.deps.postgres.user | replace "+" "%20") (urlquery .Values.deps.postgres.db | replace "+" "%20") | quote }} }
 {{- else }}
 {{- $db := .Values.externalDatabase }}
 {{- if include "egret.externalDbUrlMode" . }}

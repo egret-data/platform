@@ -37,15 +37,19 @@ if out=$(bare); then fail "helm template without a password must be refused"; fi
 has 'set deps.postgres.password' "$out" || fail "the refusal must name the value to set: $out"
 has "uses 'egret'" "$out" || fail "the refusal must say what an existing installation uses"
 has 'postgres-password: "pw-Render1"' "$(doc "$def" Secret egret-secrets)" || fail "password not in egret-secrets"
-REF='{ name: EGRET_DB_PASSWORD, valueFrom: { secretKeyRef: { name: egret-secrets, key: postgres-password } } }'
-URL='{ name: EGRET_DATABASE__URL, value: "postgres://egret:$(EGRET_DB_PASSWORD)@postgres:5432/egret" }'
+REF='{ name: EGRET_DB_PASSWORD_URL, valueFrom: { secretKeyRef: { name: egret-secrets, key: postgres-password-url } } }'
+URL='{ name: EGRET_DATABASE__URL, value: "postgres://egret:$(EGRET_DB_PASSWORD_URL)@postgres:5432/egret" }'
 for d in "$(doc "$def" Deployment egret)" "$(doc "$def" Job egret-init)"; do
   has "$REF" "$d" || fail "database password must come from egret-secrets"
   has "$URL" "$d" || fail "database url shape"
-  [ "$(grep -nF -- "$REF" <<<"$d" | cut -d: -f1)" -lt "$(grep -nF -- "$URL" <<<"$d" | cut -d: -f1)" ] || fail "EGRET_DB_PASSWORD must precede the url"
+  [ "$(grep -nF -- "$REF" <<<"$d" | cut -d: -f1)" -lt "$(grep -nF -- "$URL" <<<"$d" | cut -d: -f1)" ] || fail "EGRET_DB_PASSWORD_URL must precede the url"
 done
 has 'secretKeyRef: { name: egret-secrets, key: postgres-password }' "$(doc "$def" Deployment postgres)" || fail "postgres must read the password from egret-secrets"
-[ "$(grep -cF 'pw-Render1' <<<"$def")" = 1 ] || fail "the password appears outside egret-secrets"
+[ "$(grep -cF 'pw-Render1' <<<"$def")" = "$(grep -cF 'pw-Render1' <<<"$(doc "$def" Secret egret-secrets)")" ] || fail "the password appears outside egret-secrets"
+# a password set by hand may hold URL delimiters: Postgres gets it as it is, the URL an encoded copy
+x=$(doc "$(tpl --set 'deps.postgres.password=p/#?%@:41 +x')" Secret egret-secrets)
+has 'postgres-password: "p/#?%@:41 +x"' "$x" || fail "postgres must get the password as set: $x"
+has 'postgres-password-url: "p%2F%23%3F%25%40%3A41%20%2Bx"' "$x" || fail "password not encoded for the URL: $x"
 ext=$(bare "${EXTDB[@]}") || fail "an external database needs no bundled password: $ext"
 ! has 'postgres-password' "$ext" || fail "bundled password rendered with an external database"
 echo "database password OK"

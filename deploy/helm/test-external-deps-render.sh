@@ -22,7 +22,7 @@ def=$(tpl)
 has 'name: postgres$' "$def" || fail "default lacks bundled postgres"
 has 'name: rustfs$' "$def" || fail "default lacks bundled rustfs"
 has 'name: egret-rustfs-bucket' "$def" || fail "default lacks bucket job"
-has 'postgres://egret:$(EGRET_DB_PASSWORD)@postgres:5432/egret' "$def" || fail "default db url"
+has 'postgres://egret:$(EGRET_DB_PASSWORD_URL)@postgres:5432/egret' "$def" || fail "default db url"
 has 'EGRET_STORAGE__ENDPOINT: "http://rustfs:9000"' "$def" || fail "default s3 endpoint"
 has 'storage-access-key: "egret"' "$def" || fail "default storage creds"
 ! has 'sslmode=' "$def" || fail "default renders external db env"
