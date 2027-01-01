@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Render assertions for Managed Airflow (slice A3): namespaces, rights and network walls.
 # Needs helm (3.18.6 and 4) and mikefarah yq v4. No cluster. HELM=<path> picks the helm to use.
+# NOT covered here: the lookup of the Kubernetes API server's address (airflow.kubernetesApi empty),
+# which needs a cluster. test-airflow-kind.sh covers it, and the upgrade and keep behaviour.
 set -euo pipefail
 cd "$(dirname "$0")/egret"
 export LC_ALL=C
