@@ -143,12 +143,17 @@ yours outside these that reads the object store needs an entry in `deps.rustfs.n
 
 `deps.postgres.password` is now empty by default. The password is kept in the Secret `egret-secrets`
 (`postgres-password`) and handed to Postgres and egret from there, not through the ConfigMap.
+It may hold any characters: the chart keeps a percent-encoded copy (`postgres-password-url`) for
+egret's connection URL.
 
 - **Fresh install:** a random password is generated and kept over upgrades.
 - **`helm upgrade` of a running release:** the password in use is kept (`egret` for a release made
   with the defaults), whether or not you set it. Postgres and the backend restart once.
 - **`helm template`, client dry runs, Argo CD:** the cluster cannot be read, so the render stops
   until you set `deps.postgres.password`. For a release installed with the defaults, set `egret`.
+- **`egret-secrets` is gone but the data volume is not:** the upgrade keeps the password of a release
+  that still gets it in the Deployment `postgres` (`egret` for an old default release). Otherwise it
+  stops until you set `deps.postgres.password` to the password the database was created with.
 
 Postgres reads the password only when it creates the database. To change it later:
 
@@ -156,6 +161,17 @@ Postgres reads the password only when it creates the database. To change it late
 kubectl -n egret-system exec deploy/postgres -- psql -U egret -c "ALTER USER egret PASSWORD 'NEW'"
 helm upgrade egret deploy/helm/egret -n egret-system --reset-then-reuse-values --set deps.postgres.password=NEW
 kubectl -n egret-system rollout restart deploy/egret deploy/postgres
+```
+
+### Stop the backend before an upgrade
+
+`backend.stopBeforeUpgrade=true` makes the backend Deployment `Recreate`: every old pod stops before
+a new one starts, and the API is down in between. Use it for an upgrade whose notes say to stop the
+old server first, instead of scaling by hand. With Helm 4 add `--server-side=false` to the upgrade:
+server-side apply is refused by the API with `rollingUpdate ... Forbidden`.
+
+```bash
+helm upgrade egret deploy/helm/egret -n egret-system --reset-then-reuse-values --set backend.stopBeforeUpgrade=true
 ```
 
 ### Only egret connects to the bundled Postgres

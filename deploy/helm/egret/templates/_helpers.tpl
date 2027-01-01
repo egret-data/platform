@@ -31,8 +31,8 @@
 {{/* The password of the bundled Postgres. Postgres reads it only when it initialises an empty data
      directory, so it must never change under a running database. In order: the value set by hand;
      the one already in egret-secrets; the one the running Deployment was given (releases from
-     before the password lived in egret-secrets); the former default when only the data volume is
-     left; else a new random one. Without a cluster to read (helm template, client dry run) a
+     before the password lived in egret-secrets); else a new random one. A data volume without
+     either of the first two is refused: its password cannot be guessed. Without a cluster to read (helm template, client dry run) a
      random password would differ at every render, so that is refused.
      Include it ONCE per render (secret.yaml): a second include would draw another password. */}}
 {{- define "egret.postgresPassword" -}}
@@ -51,7 +51,8 @@
 {{- end -}}
 {{- if $stored -}}{{- $stored -}}
 {{- else if $running -}}{{- $running -}}
-{{- else if lookup "v1" "PersistentVolumeClaim" .Release.Namespace "postgres-data" -}}egret
+{{- else if lookup "v1" "PersistentVolumeClaim" .Release.Namespace "postgres-data" -}}
+{{- fail "bundled Postgres: set deps.postgres.password to the password this database was created with ('egret' if it was installed with the chart defaults and no password was generated for it). The data volume postgres-data exists, but neither the Secret egret-secrets nor the running Deployment postgres gives the password." -}}
 {{- else if lookup "v1" "Service" "default" "kubernetes" -}}{{- randAlphaNum 32 -}}
 {{- else -}}
 {{- fail "bundled Postgres: set deps.postgres.password. The cluster cannot be read here (helm template, a client dry run, Argo CD), so a generated password would change at every render. A release installed with the chart defaults so far uses 'egret': keep that value, the database keeps the password it was created with." -}}
