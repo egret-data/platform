@@ -2358,6 +2358,16 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     if !secrets.is_configured() {
         tracing::warn!("secrets.master_key is not set: signing keys are stored unsealed");
     }
+    // Say it now rather than at the first token. The server starts all the same:
+    // replacing the key goes through its API.
+    if let Err(e) = key_store.check_signing_key().await {
+        tracing::error!(
+            error = %e,
+            "the token signing key cannot be opened, so no token can be issued: restore \
+             secrets.master_key, or replace the key with POST \
+             /api/control-plane/signing-keys/rotate {{\"immediate\": true}}"
+        );
+    }
 
     // P1b: eagerly upgrade existing storage + DB connection credential secrets from
     // Opaque to `kubernetes.io/basic-auth` (idempotent one-shot, no-op once converged).

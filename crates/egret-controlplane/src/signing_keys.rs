@@ -117,22 +117,25 @@ async fn rotate(
 ) -> Result<Json<SigningKeyList>, CpError> {
     egret_core::authz::require(&*st.pdp, &p, ROTATE).await?;
     let store = store(&st);
-    // The first key, on an installation that has not needed one yet.
-    store.active().await.map_err(internal)?;
-    store.rotate(input.immediate).await.map_err(|e| match e {
+    // The first key, on an installation that has not needed one yet. An immediate
+    // rotation makes one itself and must not need the old one to open.
+    if !input.immediate {
+        store.active().await.map_err(internal)?;
+    }
+    let kid = store.rotate(input.immediate).await.map_err(|e| match e {
         RotateError::InProgress => CpError::Conflict(e.to_string()),
         RotateError::Idp(e) => internal(e),
     })?;
-    let list = listing(&store).await?;
+    // Before anything else can fail: the rotation is committed.
     st.audit.emit(egret_audit::mutation_for(
         &p,
         None,
         ROTATE,
         egret_audit::platform::resource::SIGNING_KEY,
-        list.keys.first().map(|k| k.kid.clone()),
+        Some(kid),
         serde_json::json!({ "immediate": input.immediate }),
     ));
-    Ok(Json(list))
+    Ok(Json(listing(&store).await?))
 }
 
 #[derive(utoipa::OpenApi)]

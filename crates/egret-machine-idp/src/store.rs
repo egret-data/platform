@@ -85,9 +85,21 @@ type KeyRow = (
     String,
 );
 
+/// The key that signs: the newest published one whose `signs_from` has passed,
+/// else the one about to start.
+const SIGNING_ORDER: &str = "ORDER BY (signs_from <= now()) DESC, signs_from DESC, created_at DESC";
+
 impl PgSigningKeyStore {
-    /// The key that signs now: the newest published one whose `signs_from` has
-    /// passed, else the one about to start.
+    /// The `kid` of the key that signs now, without opening it.
+    async fn signing_kid(&self) -> Result<Option<String>, IdpError> {
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT kid FROM catalog.oidc_signing_keys WHERE {PUBLISHED} {SIGNING_ORDER} LIMIT 1"
+        )))
+        .fetch_optional(&self.db.pool)
+        .await?)
+    }
+
+    /// The key that signs now, opened.
     async fn signing(
         &self,
         conn: &mut sqlx::PgConnection,
@@ -95,8 +107,7 @@ impl PgSigningKeyStore {
         // jsonb is read as ::text to avoid needing sqlx's `json` feature.
         let row: Option<KeyRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT kid, private_pem, private_nonce, private_ciphertext, public_jwk::text \
-             FROM catalog.oidc_signing_keys WHERE {PUBLISHED} \
-             ORDER BY (signs_from <= now()) DESC, signs_from DESC, created_at DESC LIMIT 1"
+             FROM catalog.oidc_signing_keys WHERE {PUBLISHED} {SIGNING_ORDER} LIMIT 1"
         )))
         .fetch_optional(conn)
         .await?;
@@ -203,6 +214,13 @@ impl PgSigningKeyStore {
         Ok(sealed)
     }
 
+    /// Open the key that signs now, without creating one: lets the server say
+    /// at start that the master key does not open it.
+    pub async fn check_signing_key(&self) -> Result<(), IdpError> {
+        let mut conn = self.db.pool.acquire().await?;
+        self.signing(&mut conn).await.map(|_| ())
+    }
+
     async fn published_jwks(&self) -> Result<Vec<serde_json::Value>, IdpError> {
         let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT public_jwk::text FROM catalog.oidc_signing_keys \
@@ -232,14 +250,17 @@ impl PgSigningKeyStore {
     /// [`ENGINE_REFRESH_LEAD_SECS`]; the keys before it stay published for
     /// [`RETIRE_OVERLAP_SECS`] after that. With `immediate`, it signs at once and
     /// every other key is retired: tokens they signed stop verifying, and an
-    /// engine rejects new tokens until it has read the key set again.
-    pub async fn rotate(&self, immediate: bool) -> Result<(), RotateError> {
+    /// engine rejects new tokens until it has read the key set again. It opens
+    /// no stored key, so it also replaces keys the master key no longer opens.
+    /// Returns the new `kid`.
+    pub async fn rotate(&self, immediate: bool) -> Result<String, RotateError> {
         let mut tx = self.db.pool.begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(SIGNING_KEY_CREATE_LOCK)
             .execute(&mut *tx)
             .await?;
-        let has_key = self.signing(&mut tx).await?.is_some();
+        // A rotation that keeps the old key signing for a while needs it to open.
+        let has_key = !immediate && self.signing(&mut tx).await?.is_some();
         if !immediate {
             let pending: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT EXISTS (SELECT 1 FROM catalog.oidc_signing_keys \
@@ -278,8 +299,12 @@ impl PgSigningKeyStore {
             .await?;
         }
         tx.commit().await?;
-        self.drop_retired_material().await?;
-        Ok(())
+        // The rotation has happened: a failed clean-up must not report it as not
+        // done. The next start or rotation repeats it.
+        if let Err(e) = self.drop_retired_material().await {
+            tracing::warn!(error = %e, "removing the private part of retired signing keys failed");
+        }
+        Ok(new.kid)
     }
 
     /// Every key, newest first, without material.
@@ -293,7 +318,11 @@ impl PgSigningKeyStore {
             bool,
             bool,
         );
-        let signing = self.active().await?.kid;
+        let signing = match self.signing_kid().await? {
+            Some(kid) => kid,
+            // No key yet: create the first one.
+            None => self.active().await?.kid,
+        };
         let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT kid, created_at, signs_from, publish_until, retired_at, \
                     ({PUBLISHED}), signs_from > now() \
@@ -382,6 +411,13 @@ mod tests {
         PgSigningKeyStore::new(db.clone(), SecretStore::new(db, None))
     }
 
+    /// A store whose master key is not the one `store` seals with.
+    fn other_master_key(pool: &PgPool) -> PgSigningKeyStore {
+        let db = egret_metastore::Db { pool: pool.clone() };
+        let crypto = egret_secrets::Crypto::new(&[8u8; 32]).unwrap();
+        PgSigningKeyStore::new(db.clone(), SecretStore::new(db, Some(crypto)))
+    }
+
     async fn readable_keys(pool: &PgPool) -> i64 {
         sqlx::query_scalar(
             "SELECT count(*) FROM catalog.oidc_signing_keys WHERE private_pem IS NOT NULL",
@@ -454,9 +490,7 @@ mod tests {
         assert!(unsealed(&pool).active().await.is_err());
         // Verifying needs no private key.
         assert_eq!(kids(&unsealed(&pool)).await.len(), 1);
-        let db = egret_metastore::Db { pool: pool.clone() };
-        let other = egret_secrets::Crypto::new(&[8u8; 32]).unwrap();
-        let wrong = PgSigningKeyStore::new(db.clone(), SecretStore::new(db, Some(other)));
+        let wrong = other_master_key(&pool);
         assert!(wrong.active().await.is_err());
         let n: i64 = sqlx::query_scalar("SELECT count(*) FROM catalog.oidc_signing_keys")
             .fetch_one(&pool)
@@ -522,6 +556,64 @@ mod tests {
         let new = s.active().await.unwrap();
         assert_ne!(new.kid, old.kid);
         assert_eq!(kids(&s).await, [new.kid]);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn a_new_master_key_lists_and_rotates_at_once(pool: PgPool) {
+        let old = store(&pool).active().await.unwrap();
+        let s = other_master_key(&pool);
+        let listed = s.list().await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].state, KeyState::Signing);
+
+        s.rotate(true).await.unwrap();
+        let states: Vec<KeyState> = s.list().await.unwrap().iter().map(|k| k.state).collect();
+        assert_eq!(states, [KeyState::Signing, KeyState::Retired]);
+        let new = s.active().await.unwrap();
+        assert_ne!(new.kid, old.kid);
+        verify_issued(&token(&new), &s.all_public_jwks().await.unwrap(), "i").unwrap();
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn the_start_check_reports_a_key_it_cannot_open(pool: PgPool) {
+        // No key yet: nothing to report, and none is created.
+        store(&pool).check_signing_key().await.unwrap();
+        assert!(store(&pool).list_kids().await.is_empty());
+        store(&pool).active().await.unwrap();
+        store(&pool).check_signing_key().await.unwrap();
+        assert!(other_master_key(&pool).check_signing_key().await.is_err());
+    }
+
+    impl PgSigningKeyStore {
+        async fn list_kids(&self) -> Vec<String> {
+            sqlx::query_scalar("SELECT kid FROM catalog.oidc_signing_keys")
+                .fetch_all(&self.db.pool)
+                .await
+                .unwrap()
+        }
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn a_key_retired_by_time_loses_its_private_part_at_the_next_rotation(pool: PgPool) {
+        let s = store(&pool);
+        let old = s.active().await.unwrap();
+        s.rotate(false).await.unwrap();
+        pass(&pool, ENGINE_REFRESH_LEAD_SECS + RETIRE_OVERLAP_SECS + 1).await;
+        let kept = "SELECT private_ciphertext IS NOT NULL FROM catalog.oidc_signing_keys \
+                    WHERE kid = $1";
+        let before: bool = sqlx::query_scalar(kept)
+            .bind(&old.kid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(before, "retiring by time changes no row");
+        s.rotate(false).await.unwrap();
+        let after: bool = sqlx::query_scalar(kept)
+            .bind(&old.kid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(!after);
     }
 
     #[sqlx::test(migrations = "../../migrations")]
