@@ -1027,9 +1027,9 @@ async fn git_commit(
         (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
         (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned. Or the repository under the project's name is not the one it is connected to", body = ErrorBody),
-        (status = 422, description = "`protected_branch`: the current branch is the project's protected default branch", body = ErrorBody),
+        (status = 422, description = "`protected_branch`: the current branch is the project's protected default branch. Or `git_host_unauthorized`: the git host connection's token is refused", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 502, description = "The git host connection's host did not answer which repository is under the name, or refused its token; nothing was pushed", body = ErrorBody),
+        (status = 502, description = "The git host connection's host did not answer which repository is under the name; nothing was pushed", body = ErrorBody),
         (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)", body = ErrorBody),
     ),
 )]

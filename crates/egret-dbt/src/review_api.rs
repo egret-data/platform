@@ -1541,9 +1541,9 @@ fn policy_dto(p: crate::gate_ops::PolicyState) -> DbtPolicyDto {
         (status = 403, description = "Missing dbt:read or dbt:policy:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project not found", body = ErrorBody),
         (status = 409, description = "No git host connection, or the repository under the project's name is not the one it is connected to", body = ErrorBody),
-        (status = 422, description = "`policy_invalid` or `policy_below_floor`", body = ErrorBody),
+        (status = 422, description = "`policy_invalid` or `policy_below_floor`. Or `git_host_unauthorized`: the git host refused the token", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
-        (status = 502, description = "The git host did not answer, or refused the token", body = ErrorBody),
+        (status = 502, description = "The git host did not answer", body = ErrorBody),
     ),
 )]
 async fn reload_policy(

@@ -65963,7 +65963,7 @@
             }
           },
           "422": {
-            "description": "`policy_invalid` or `policy_below_floor`",
+            "description": "`policy_invalid` or `policy_below_floor`. Or `git_host_unauthorized`: the git host refused the token",
             "content": {
               "application/json": {
                 "schema": {
@@ -65983,7 +65983,7 @@
             }
           },
           "502": {
-            "description": "The git host did not answer, or refused the token",
+            "description": "The git host did not answer",
             "content": {
               "application/json": {
                 "schema": {
@@ -69915,7 +69915,7 @@
             }
           },
           "422": {
-            "description": "`protected_branch`: the current branch is the project's protected default branch",
+            "description": "`protected_branch`: the current branch is the project's protected default branch. Or `git_host_unauthorized`: the git host connection's token is refused",
             "content": {
               "application/json": {
                 "schema": {
@@ -69935,7 +69935,7 @@
             }
           },
           "502": {
-            "description": "The git host connection's host did not answer which repository is under the name, or refused its token; nothing was pushed",
+            "description": "The git host connection's host did not answer which repository is under the name; nothing was pushed",
             "content": {
               "application/json": {
                 "schema": {
