@@ -9,7 +9,7 @@ export const ENGINE_RUNTIME_LABEL = "Run scheduled pipelines step by step";
 
 /** The plain-words explanation shown under the table. */
 export const ENGINE_RUNTIME_EXPLAINER =
-  "Run scheduled pipelines step by step: off by default. When it is on, the schedule of a pipeline in that environment runs on Egret's pipeline engine; a change takes effect within a few minutes. Run now, backfills and asset runs keep running the way they did.";
+  "Run scheduled pipelines step by step: off by default. When it is on, that environment's pipelines run on Egret's pipeline engine, whether a schedule, Run now, a rerun, a backfill or an asset starts them. Schedules follow a change within a few minutes.";
 
 /**
  * The step-by-step switch of one environment. Everyone who sees the environments sees the state;
