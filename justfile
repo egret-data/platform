@@ -467,17 +467,15 @@ test-workflow-starrocks:
 # the command). So the execution ratchet says nothing about them in either direction, and a
 # green ratchet must not be read as coverage.
 #
-# No `DATABASE_URL`: nothing here touches Postgres. It needs a daemon and the two images
-# pulled — it refuses rather than pulling inside a test, so its duration stays a measurement
-# of the code and not of the network.
+# It needs a daemon, the two images pulled, and the test database: the namespace-file and
+# kill cases read and write Postgres and fail, naming `DATABASE_URL`, without it. It refuses
+# rather than pulling inside a test, so its duration stays a measurement of the code and not
+# of the network.
 test-workflow-docker:
     docker pull alpine:3.20
     docker pull python:3.13-slim
-    # `{{ no_db_skip }}` even though nothing here touches Postgres: the rule
-    # `egret-test-db`'s `no_just_recipe_runs_cargo_test_with_the_skip_inherited`
-    # enforces is that a recipe DECIDE what happens to an exported skip rather
-    # than inherit one, and "this suite has no DB-gated test today" is a fact
-    # about today. It caught this recipe on its first run.
+    # `DATABASE_URL` is set here because `dotenv-load` would otherwise hand the suite the
+    # DEV database of `.env`.
     # `env -u EGRET_ALLOW_DOCKER_SKIP` is fix round 1's reviewer plan item 3, and it is the
     # same rule as `no_db_skip` one axis over: this recipe means "the daemon tests ran", so
     # an opt-out exported in somebody's shell profile must not be able to turn it into a
@@ -487,7 +485,7 @@ test-workflow-docker:
     # binary, not remembered: 16 cases, of which the pure gate test needs no daemon and
     # runs. A count in a comment beside a growing suite is a stale figure waiting to
     # happen — if it disagrees with the suite, the suite is right.)
-    {{ no_db_skip }} env -u EGRET_ALLOW_DOCKER_SKIP \
+    {{ no_db_skip }} env -u EGRET_ALLOW_DOCKER_SKIP DATABASE_URL={{ test_database_url }} \
       cargo test -p egret-workflow --test container_docker_live -- --nocapture
 
 # Apply migrations against the running Postgres
