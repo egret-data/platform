@@ -308,3 +308,12 @@ is "$(added "$tmp/ns.out")" "$( { want; printf '%s\n' "Namespace -/af-a" "Namesp
 is "$(added "$tmp/on.out")" "$(want | sort)" "inventory"
 is "$(yq -N 'select(.kind == "ClusterRole" or .kind == "ClusterRoleBinding") | .metadata.name' "$tmp/on.out")" "" "cluster roles"
 echo "namespaces and inventory OK"
+
+# 13. a name taken out of the list keeps its walls and egret's rights: these objects, and no others,
+# stay when the upgrade no longer renders them
+kept() { yq -N 'select(.metadata.annotations["helm.sh/resource-policy"] == "keep") | .kind + " " + (.metadata.namespace // "-") + "/" + .metadata.name' "$1" | sort; }
+is "$(kept "$tmp/on.out")" "$(for ns in af-a af-b; do
+  printf '%s\n' "NetworkPolicy $ns/airflow-default-deny" "NetworkPolicy $ns/airflow-egress" "NetworkPolicy $ns/airflow-api-ingress" \
+    "ResourceQuota $ns/airflow" "LimitRange $ns/airflow" "Role $ns/egret-airflow" "RoleBinding $ns/egret-airflow"
+done | sort)" "kept objects"
+echo "kept objects OK"

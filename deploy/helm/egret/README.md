@@ -154,6 +154,23 @@ Required when enabled: `airflow.namespaces`, `airflow.image`, `airflow.database.
 - The looked-up API addresses are rewritten only by `helm upgrade`.
 - Namespaces the chart creates carry `helm.sh/resource-policy: keep`; remove them by hand.
 
+**Removing an instance namespace.** In this order:
+
+1. Delete the instance in Egret.
+2. Take the name out of `airflow.namespaces` and run `helm upgrade`. The engines stop admitting the
+   namespace, and the scheduler's Role and the four accounts are removed.
+3. Remove what Helm keeps there: the three network policies, the quota, the limit range, and the Role
+   and RoleBinding of Egret's account.
+
+   ```bash
+   kubectl -n <namespace> delete networkpolicy/airflow-default-deny networkpolicy/airflow-egress \
+     networkpolicy/airflow-api-ingress resourcequota/airflow limitrange/airflow \
+     role/egret-airflow rolebinding/egret-airflow
+   ```
+
+These objects are also kept with `airflow.enabled=false` and on `helm uninstall`. Until they are
+removed, putting the name back (same release name and release namespace) makes Helm adopt them again.
+
 ## Upgrade notes
 
 ### `deps.enabled=false` alone now fails at render

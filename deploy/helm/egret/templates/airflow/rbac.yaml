@@ -12,7 +12,7 @@ The scheduler's account creates task pods and reads their logs, and nothing else
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
-metadata: { name: egret-airflow, namespace: {{ $ns }} }
+metadata: { name: egret-airflow, namespace: {{ $ns }}, annotations: { helm.sh/resource-policy: keep } }
 rules:
   - apiGroups: [""]
     resources: ["namespaces"]
@@ -43,7 +43,7 @@ rules:
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
-metadata: { name: egret-airflow, namespace: {{ $ns }} }
+metadata: { name: egret-airflow, namespace: {{ $ns }}, annotations: { helm.sh/resource-policy: keep } }
 subjects:
   - kind: ServiceAccount
     name: egret

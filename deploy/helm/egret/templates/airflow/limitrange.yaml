@@ -9,7 +9,7 @@ limit by five readers of a 33 MB log.
 ---
 apiVersion: v1
 kind: LimitRange
-metadata: { name: airflow, namespace: {{ $ns }} }
+metadata: { name: airflow, namespace: {{ $ns }}, annotations: { helm.sh/resource-policy: keep } }
 spec:
   limits:
     - type: Container

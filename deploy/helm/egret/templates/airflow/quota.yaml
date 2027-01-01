@@ -9,7 +9,7 @@ and the probe. Finished pods do not count. The bytes are bounded by the limit ra
 ---
 apiVersion: v1
 kind: ResourceQuota
-metadata: { name: airflow, namespace: {{ $ns }} }
+metadata: { name: airflow, namespace: {{ $ns }}, annotations: { helm.sh/resource-policy: keep } }
 spec:
   hard:
     pods: {{ add (int $.Values.airflow.maxTaskPods) 11 | quote }}

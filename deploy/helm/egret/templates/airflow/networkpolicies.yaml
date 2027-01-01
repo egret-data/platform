@@ -11,6 +11,8 @@ public rule excepts every private, link-local and reserved range and the cluster
 sources are opened one by one with `airflow.egress.extraRanges`. There is no IPv6 rule: IPv6 egress
 stays denied.
 
+Helm keeps these policies when a name leaves the list, so the walls stay as long as the namespace does.
+
 NOTE: kind's older kindnet does NOT enforce NetworkPolicy; the probe of an instance checks the walls.
 */ -}}
 {{- if ((.Values.airflow | default dict).enabled) }}
@@ -22,14 +24,14 @@ NOTE: kind's older kindnet does NOT enforce NetworkPolicy; the probe of an insta
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: { name: airflow-default-deny, namespace: {{ $ns }} }
+metadata: { name: airflow-default-deny, namespace: {{ $ns }}, annotations: { helm.sh/resource-policy: keep } }
 spec:
   podSelector: {}
   policyTypes: [Ingress, Egress]
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: { name: airflow-egress, namespace: {{ $ns }} }
+metadata: { name: airflow-egress, namespace: {{ $ns }}, annotations: { helm.sh/resource-policy: keep } }
 spec:
   podSelector: {}
   policyTypes: [Egress]
@@ -96,7 +98,7 @@ spec:
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: { name: airflow-api-ingress, namespace: {{ $ns }} }
+metadata: { name: airflow-api-ingress, namespace: {{ $ns }}, annotations: { helm.sh/resource-policy: keep } }
 spec:
   podSelector: { matchLabels: { egret/component: api-server } }
   policyTypes: [Ingress]
