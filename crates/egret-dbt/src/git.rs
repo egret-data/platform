@@ -245,9 +245,7 @@ async fn run_net_program(
             let seconds = (timeout + OWN_LIMIT_GRACE).as_secs().max(1);
             let mut cmd = Command::new(limit);
             // TERM, not KILL: uutils' `timeout` passes KILL to its child alone, not to `ssh`.
-            cmd.arg("--kill-after=5")
-                .arg(seconds.to_string())
-                .arg(program);
+            cmd.args(["-k", "5"]).arg(seconds.to_string()).arg(program);
             cmd
         }
         None => Command::new(program),
