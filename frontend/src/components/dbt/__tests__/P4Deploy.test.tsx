@@ -457,6 +457,16 @@ describe("Deployment page", () => {
     expect(commit.getAttribute("href")).toBe("https://git.example.com/acme/shop/commit/" + "2".repeat(40));
   });
 
+  it("says a rollback needs no approval, not that the environment needs none", async () => {
+    open(at, [...READ], (s) => {
+      seed(s);
+      Object.assign(s.deployments[0], { kind: "rollback", status: "active", required_approvals: 0 });
+      s.deployments[0].timeline = { requested_at: "2026-12-06T07:00:00Z", requested_by: "aaaaaaaa-1", approvals: [] };
+    });
+    expect(await screen.findByText("A rollback needs no approval.", undefined, LONG)).toBeTruthy();
+    expect(screen.queryByText("This environment needs no approval.")).toBeNull();
+  });
+
   it("links the first run on the release once it is active", async () => {
     open(at, [...READ, "dbt:run:read"], (s) => {
       seed(s);

@@ -363,7 +363,7 @@ export default function DeploymentPage() {
             Approvals
           </h2>
           {approvals.length === 0 && dep.required_approvals === 0 ? (
-            <p className="text-sm text-muted-foreground">This environment needs no approval.</p>
+            <p className="text-sm text-muted-foreground">{dep.kind === "rollback" ? "A rollback needs no approval." : "This environment needs no approval."}</p>
           ) : (
             <ul className="space-y-2 text-sm">
               {approvals.map((a) => (
