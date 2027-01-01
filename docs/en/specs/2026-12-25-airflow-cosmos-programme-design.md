@@ -462,15 +462,15 @@ builds the view from v2 data because Airflow serves it only through the private 
 |---|---|---|---|
 | Home dashboard | Pipelines home, Health | `dagStats`, `dagRuns`, `monitor/health` | Historical metrics are `/ui` only: computed from the projection |
 | DAG list | Pipelines | `dags`, `dagTags`, `dagRuns` | Recent runs per DAG: from the projection, not one call per row |
-| Grid | Pipeline → Runs grid | `dagRuns`, `taskInstances/list` | Computed |
-| Graph | Pipeline → Graph | `dags/{id}/tasks`, `taskInstances` | Computed from `downstream_task_ids`. Task groups are not in the task response: derived from the id prefix, which can be wrong for custom ids [K-5]. The endpoint takes no version, so old runs show the current structure with a notice when the version differs |
+| Grid | Pipeline → Runs grid | Egret's projection | 25 runs of 600 tasks read directly took 151 calls and 6 to 10 s, and over a minute for ten viewers [K-5]. So the grid comes from the projection (section 8.3) and opening it asks Airflow nothing |
+| Graph | Pipeline → Graph | `dags/{id}/tasks`, projection | One call, kept per DAG version [K-5]. Task groups are not in the answer and the id prefix is wrong for some ids: groups come from the manifest or from the form. The endpoint takes no version, so old runs show the structure stored for theirs |
 | Gantt | Run → Timeline | `taskInstances`, tries | Computed |
 | Calendar | Pipeline → Calendar | `dagRuns` | Past runs computed. Of the future, only the next run is shown |
 | Overview, details | Pipeline → Overview | `dags/{id}/details` | None known |
 | Code, versions | Pipeline → Code | `dagSources`, `dagVersions`, `dagVersions/diff` | Egret links the version to its release and commit |
 | Run detail | Run | `dagRuns` incl. clear, patch, note | None known |
 | Task instance, tries, mapped tasks | Task panel | `taskInstances`, tries, `clearTaskInstances` | Loop iterations: shown as a flat list first |
-| Logs | Task → Log | `logs/{try}` | Following a running task by polling; behaviour with remote logs in [K-6] |
+| Logs | Task → Log | `logs/{try}` | Polling with the token for a running task. No pages and no tail: a 50 MB log comes whole. An empty answer without a token can be the moment before the upload, so Egret reads again before it says a log is complete; when the store is down even a running task's log fails [K-6]. Airflow masks known secrets only, not environment variables or encoded values |
 | Rendered templates, XCom | Task → Details | `rendered_fields`, `xcomEntries` | Both can hold data: environment read permission |
 | Trigger form | Run now | `POST dagRuns`, `details` (params) | None known |
 | Backfills | Pipeline → Backfills | `backfills` incl. dry run, pause, cancel | Only for time-scheduled DAGs [D]. Egret's approval stays in front |
@@ -513,10 +513,10 @@ contain several DAGs [D].
 | Choice | Default | Reason |
 |---|---|---|
 | Versions | Airflow 3.4.1, Cosmos 1.16.1, Python 3.12 | Supported together [D]. dbt 1.8 to 1.11 fail on Python 3.14 [D] |
-| dbt version | The environment's setting | One virtual environment per dbt minor in the image, selected by path [K-7] |
+| dbt version | The environment's setting | One virtual environment per dbt minor in the image, selected by a folder on `PATH` that holds only `dbt`. Two minors side by side work, also with each other's manifest [K-7] |
 | Load mode | `dbt_manifest`, from the release archive | The DAG processor does not run dbt, so parsing needs neither an engine nor a secret |
 | Packages | In the archive, `install_dbt_deps=False` | No network at run time. Since 1.16.1 a failed `dbt deps` fails the task [D] |
-| Execution mode | `WATCHER` if [K-7] passes, else `LOCAL` | One dbt process with a task per model, instead of one dbt start per model [D]. Known limit: on Airflow 3.4 tasks wait for the producer's retry before they react to a failure [D] |
+| Execution mode | `LOCAL`; `WATCHER` as a choice | `WATCHER` needs 20 to 50 % less extra CPU, but a retry delays tasks that succeeded, and marking its producer failed has no reliable outcome [K-7]. To be looked at again after the run on Kubernetes |
 | Container modes | Not the default | They emit no assets and cannot use Cosmos profile mappings [D] |
 | Tests | After each model | Cosmos's default [D] |
 
@@ -529,12 +529,16 @@ Health, freshness, alerts and the run page need `run_results.json`, which Cosmos
 temporary directory unless a callback saves it [D]. Requiring a callback in each DAG would make files
 Egret-specific. **Decision:** the image installs an Airflow *cluster policy*, which may change a task
 when it is parsed [D], and adds an Egret callback to Cosmos operators without replacing the author's
-own. The callback sends the artifacts to the internal listener [K-7]. If this does not work, the
-fallback is a visible callback line that the form writes and the docs explain.
+own. The callback sends the artifacts to the internal listener. **It works for success and failure, not for every
+interruption** [K-7]: a guard around Cosmos's `run_subprocess` adds delivery when a task reaches its time limit;
+when the task process itself is killed nothing arrives, and dbt goes on for a while. The guard patches a Cosmos
+internal, so Cosmos is pinned and the guard is tested on every change. The listener accepts several, partial or
+empty results for one run.
 
 Egret keeps a **run projection**: run and task state, times, release, environment and dbt node results.
-It is filled by reading runs changed since the last read (v2 filters on `updated_at` for task
-instances [D]) and by the callback. Airflow remains the source of truth for run state; the projection
+It is filled by reading **task instances** changed since the last read, with an overlap and a cursor, and by the
+callback. Following runs alone misses changes: marking a task failed does not move the run's time [K-5]. When a run
+ends it is read once in full, and a slow comparison finds what was deleted or cleared. Airflow remains the source of truth for run state; the projection
 serves lists, Health and alerts, and still answers when an instance is stopped or upgrading.
 
 ### 8.4 WAP and deferral
@@ -571,8 +575,9 @@ orders_daily = DbtDag(
 )
 ```
 
-The dots stand for values that [K-7] settles: how the path, manifest and connection are expressed so
-that the file also runs outside Egret.
+The dots stand for the path, manifest and connection. A generated file ran unchanged in Egret's image and in a stock
+Airflow with Cosmos, and generating it twice gave the same bytes [K-7]. Outside Egret it needs a connection with the
+same id, dbt and Cosmos, and the packages in `dbt_packages/`.
 
 Rules:
 
@@ -720,7 +725,9 @@ after four consecutive failures and permanently after 40; signing tokens exist f
 
 ### 10.1 Images
 
-`egret-airflow` is built on the official Apache Airflow image at a pinned version. It adds Cosmos, the
+`egret-airflow` is built from Apache Airflow's own Dockerfile at a pinned version, without the Microsoft and MySQL
+clients: the official image holds a database driver that may not be redistributed
+(`docs/en/reports/2027-01-01-airflow-image.md`). Airflow cannot import dbt in it [K-7]. It adds Cosmos, the
 chosen providers, one dbt virtual environment per supported minor, and an Egret package with the auth
 manager, secrets backend, release bundle and cluster policy. One image serves every component, so a DAG
 that parses also runs.
@@ -792,10 +799,10 @@ both systems.
 | `mysql-connector-python` | **GPLv2 with the FOSS exception** [D] |
 
 `mysql-connector-python` is a hard dependency of `dbt-starrocks` [D], which `dbt-image` already pins [C].
-The question is therefore not new, but the new image would distribute it again. I found no `NOTICE`
-file at the repository root. Before publishing the image: list the licences of everything in it,
-including operating system packages, which I did not check, and have the owner accept or avoid the GPL
-component. The fallback is to ship StarRocks support as a separate image.
+It is needed at run time for StarRocks and has no drop-in replacement. The licences of everything in the image are
+listed in `docs/en/reports/2027-01-01-airflow-image.md`, made by a command that can be repeated. Before the image is
+published the owner accepts or refuses that list, and the images get a file with third-party licences. A second image
+for StarRocks would not remove the duties.
 
 ---
 
@@ -828,11 +835,11 @@ stack, so they were not run for this document.
 | K-2 | **Answered 2026-12-30: yes, with separate key sets.** Does Airflow accept REST tokens signed by Egret, with a custom auth manager? Section 5.1 holds the result; measurements in `docs/en/spikes/2026-airflow-a0/task3-k2-findings.md` | Not needed |
 | K-3 | **Answered 2026-12-31: yes, with three limits** (section 5.2). Does a release bundle work across DAG processor, KubernetesExecutor, reruns, rollback and cleanup? | Not needed |
 | K-4 | Do pod identity, broker, secrets backend and dbt work for Trino and StarRocks, including a run longer than the token lifetime? | Per-instance secret instead of pod identity; shorter dbt invocations; StarRocks later |
-| K-5 | Can graph, groups and grid be built from v2 for a large Cosmos DAG with acceptable speed? | Simpler graph first; propose the missing fields upstream |
-| K-6 | Live and stored logs through v2 with prefix-limited, short-lived storage credentials | Egret reads stored logs from the object store itself |
-| K-7 | Cosmos: `WATCHER` with KubernetesExecutor and separate dbt environments, including pod count and overhead per model (section 10.3); artifact callback through a cluster policy; the final form of the portable DAG file | `LOCAL` mode; explicit callback |
+| K-5 | **Answered 2027-01-01 without Kubernetes: graph yes, grid no.** Can graph, groups and grid be built from v2 for a large Cosmos DAG with acceptable speed? Sections 7 and 8.3; `task7-k5-k6-k9-findings.md` | The grid comes from Egret's projection |
+| K-6 | **Mostly answered 2027-01-01:** a credential limited to a prefix works, logs are read through v2 with the limits in section 7. Open: logs of pods on Kubernetes, renewal of the credential | Egret reads stored logs from the object store itself |
+| K-7 | **Answered 2027-01-01 without Kubernetes** (sections 8.2, 8.3, 8.5; `task6-k7-findings.md`): `LOCAL` and `WATCHER` run, two dbt minors side by side, callback with a guard, portable file. Open: pod count and cost per model, killed and evicted pods, grace period | `LOCAL` mode |
 | K-8 | What should a scheduled build write to in a WAP environment? | Keep refusing such DAGs |
-| K-9 | Do Trino and StarRocks tables get asset URIs from Cosmos that match Egret's catalogue? | Map names in Egret |
+| K-9 | **Answered 2027-01-01:** dbt-trino's asset URIs map to Egret's catalogue by a fixed rule; dbt-starrocks emits none; names in `publish_assets` are logical and need a declaration to match a table | StarRocks assets come from the run results Egret receives |
 
 The conformance suite (`tests/conformance`) is the test bed. It already runs Airflow 3.4.1 with Cosmos
 to record golden results [C, `lib/airflow.Dockerfile`; it pins Cosmos 1.16.0, to be raised to 1.16.1]. Its guard, which fails when Airflow is running,
