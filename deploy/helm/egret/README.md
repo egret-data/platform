@@ -128,6 +128,32 @@ helm upgrade --install egret deploy/helm/egret -n egret \
 - `user` and `database` are URL-escaped when the URL is built; the password is not part of the
   URL text (the pod expands `$(EGRET_DB_PASSWORD)`), so use URL-safe characters or the URL-in-Secret mode.
 
+### Managed Airflow (not released)
+
+`airflow.enabled` is `false` and the render refuses `true`. With it off, nothing of Airflow is rendered.
+The chart part that exists prepares the walls around instances; egret cannot create an instance yet,
+and the admission policy for task pods is not part of the chart yet.
+
+Per namespace in `airflow.namespaces`: a Role for egret's account (deployments, services, config maps,
+Secrets, jobs; pods to list and remove; no write on roles, bindings, accounts, policies or namespaces,
+no `exec`), the accounts `airflow-scheduler`, `airflow-worker`, `airflow-component` and `airflow-probe`,
+the scheduler's Role (pods and their logs), default-deny network policies with one egress set for all
+pods, a pod quota and a limit range. Once: the probe namespace and the priority class
+`egret-airflow-component` (one per cluster, so one release per cluster can enable Airflow).
+
+Required when enabled: `airflow.namespaces`, `airflow.image`, `airflow.database.egress`,
+`airflow.logs.egress`, and the Kubernetes API's address (looked up, or `airflow.kubernetesApi`).
+
+- A destination is `{cidr, port}` or, for a service in the cluster, `{namespace, podSelector, port}`.
+  Use the second form in the cluster, with the **pod's** port.
+- Refused: ranges that overlap `airflow.clusterCidrs`, a metadata address, `0.0.0.0/0`, and IPv6 (every
+  rule is IPv4, so IPv6 egress stays denied and IPv6-only clusters are not supported).
+- DNS is allowed to `kube-system` pods labelled `k8s-app: kube-dns`. A cluster whose DNS is elsewhere
+  (OpenShift, NodeLocal DNSCache) is not supported yet.
+- The policies need a CNI that enforces NetworkPolicy.
+- The looked-up API addresses are rewritten only by `helm upgrade`.
+- Namespaces the chart creates carry `helm.sh/resource-policy: keep`; remove them by hand.
+
 ## Upgrade notes
 
 ### `deps.enabled=false` alone now fails at render
