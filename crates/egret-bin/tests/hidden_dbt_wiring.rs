@@ -9,12 +9,16 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use common::{engine, set_pipelines, Fixture, User};
+use egret_automation::deliver::email::{EmailError, EmailMessage};
+use egret_automation::deliver::smtp_config::SmtpConfig;
+use egret_automation::deliver::webhook::WebhookError;
+use egret_bin::dbt_notify::StepTransport;
 use egret_dbt::{JobExecutor, LogLine, RunPlanRow, Started, StepEnd};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -91,6 +95,42 @@ impl egret_query_api::QueryExecPort for NoQuery {
     }
 }
 
+/// Records what would leave the process: each webhook's url and signing key.
+#[derive(Default)]
+struct Sent(Mutex<Vec<(String, Option<String>)>>);
+
+#[async_trait]
+impl StepTransport for Sent {
+    async fn deliver_webhook(
+        &self,
+        url: &str,
+        signing_key: Option<&str>,
+        _: Vec<u8>,
+        _: &egret_egress::SsrfPolicy,
+        _: Arc<dyn egret_egress::Resolver>,
+    ) -> Result<(), WebhookError> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((url.to_string(), signing_key.map(str::to_string)));
+        Ok(())
+    }
+
+    async fn send_email(
+        &self,
+        _: &SmtpConfig,
+        _: Option<String>,
+        _: &EmailMessage<'_>,
+    ) -> Result<(), EmailError> {
+        unreachable!("no mail is configured")
+    }
+}
+
+const PLAIN_URL: &str = "https://git.example.test/plain";
+const SIGNED_URL: &str = "https://git.example.test/signed";
+
+const EXT: &str = "name: ext\ntriggers:\n  - kind: asset\n    asset: ext.feed\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n";
+const HOOK: &str = "name: hook\nsteps:\n  - id: a\n    type: dbt.build\n  - id: plain\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://git.example.test/plain\n      when: always\n  - id: signed\n    type: notify\n    after: [a]\n    params:\n      channel: webhook\n      url: https://git.example.test/signed\n      secret: hooksecret\n      when: always\n";
 const DUE: &str = "name: due\ntriggers:\n  - kind: schedule\n    cron: \"* * * * *\"\n    timezone: UTC\nsteps:\n  - id: a\n    type: dbt.build\n";
 const MANUAL: &str = "name: manual\nsteps:\n  - id: a\n    type: dbt.build\n";
 const DAYS: &str = "name: days\npartition:\n  kind: daily\n  timezone: UTC\n  start: 2026-01-01\nsteps:\n  - id: a\n    type: dbt.build\n";
@@ -174,6 +214,121 @@ impl World {
         .await
         .unwrap();
         id
+    }
+
+    /// An environment with write-audit-publish on and adopted, and a redeploy schedule that
+    /// is due.
+    async fn due_redeploy(&self, release: Uuid) -> Uuid {
+        sqlx::query(
+            "WITH c AS (INSERT INTO registry.catalogs (name, kind, config) \
+                        VALUES ('analytics', 'iceberg', '{}'::jsonb) \
+                        ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id) \
+             INSERT INTO registry.engine_catalog_attachments (engine_id, catalog_id) \
+             SELECT d.engine_id, c.id FROM c, dbt.projects p JOIN query.databases d \
+               ON d.id = p.engine_database_id WHERE p.id = $1 ON CONFLICT DO NOTHING",
+        )
+        .bind(self.project)
+        .execute(&self.fx.db.pool)
+        .await
+        .unwrap();
+        let env = self.environment("safe", "staging", release, false).await;
+        let (status, answer) = self
+            .fx
+            .send_json(
+                "PUT",
+                &format!("/projects/{}/environments/{env}/wap", self.project),
+                Some(&self.admin),
+                true,
+                &json!({"enabled": true}).to_string(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        sqlx::query(
+            "UPDATE dbt.environments SET wap = jsonb_set(wap, '{adopted}', 'true') WHERE id = $1",
+        )
+        .bind(env)
+        .execute(&self.fx.db.pool)
+        .await
+        .unwrap();
+        let (status, answer) = self
+            .fx
+            .send_json(
+                "PUT",
+                &format!(
+                    "/projects/{}/environments/{env}/redeploy-schedule",
+                    self.project
+                ),
+                Some(&self.admin),
+                true,
+                &json!({"cadence": "daily", "hour": 2, "minute": 30, "timezone": "UTC",
+                        "enabled": true})
+                .to_string(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        sqlx::query(
+            "UPDATE dbt.redeploy_schedules SET next_run_at = now() - interval '1 minute' \
+             WHERE environment_id = $1",
+        )
+        .bind(env)
+        .execute(&self.fx.db.pool)
+        .await
+        .unwrap();
+        env
+    }
+
+    /// Give the run-as account of `env` the right to use secrets.
+    async fn let_run_as_use_secrets(&self, env: Uuid) {
+        let account: Uuid = sqlx::query_scalar(
+            "SELECT a.user_id FROM service_accounts a JOIN dbt.environments e \
+               ON e.run_as_principal = a.name \
+             WHERE e.id = $1 AND a.scope = 'workspace' AND a.workspace_id = $2",
+        )
+        .bind(env)
+        .bind(self.fx.ws.0)
+        .fetch_one(&self.fx.db.pool)
+        .await
+        .unwrap();
+        egret_workspace::members::MemberRepo::new(self.fx.db.clone())
+            .add(
+                self.fx.ws,
+                "user",
+                account,
+                "dbt_runas_secrets",
+                self.fx.owner,
+            )
+            .await
+            .unwrap();
+    }
+
+    /// Run `hook` by hand and wait until both its `notify` steps are settled. Returns the
+    /// status and error of the step that signs with a secret.
+    async fn hook_run(&self, env: Uuid) -> (String, Option<String>) {
+        let run = self
+            .post(
+                &format!("environments/{env}/pipelines/hook/runs"),
+                json!({}),
+                StatusCode::ACCEPTED,
+            )
+            .await;
+        let run: Uuid = run["id"].as_str().unwrap().parse().unwrap();
+        let mut steps: Vec<(String, String, Option<String>)> = Vec::new();
+        for _ in 0..300 {
+            steps = sqlx::query_as(
+                "SELECT step_id, status, error FROM dbt.job_run_steps \
+                  WHERE run_id = $1 AND step_id IN ('plain', 'signed') ORDER BY step_id",
+            )
+            .bind(run)
+            .fetch_all(&self.fx.db.pool)
+            .await
+            .unwrap();
+            if steps.len() == 2 && steps.iter().all(|s| s.1 == "success" || s.1 == "error") {
+                let (_, status, error) = steps.pop().unwrap();
+                return (status, error);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the notify steps of {run} were never settled: {steps:?}");
     }
 
     /// Wait for a run of `filter` to succeed, and return its driver and hidden-flow execution.
@@ -272,6 +427,16 @@ async fn start_runs_dbt_jobs_and_pipelines() {
     };
 
     let sha = "a".repeat(40);
+    w.fx.secrets
+        .create(Some(w.fx.ws.0), "hooksecret", None, "s1gn")
+        .await
+        .unwrap();
+    w.post(
+        "external-assets",
+        json!({"name": "ext.feed"}),
+        StatusCode::CREATED,
+    )
+    .await;
     set_pipelines(
         &sha,
         &[
@@ -280,6 +445,8 @@ async fn start_runs_dbt_jobs_and_pipelines() {
             ("days.yml", DAYS),
             ("raw.yml", RAW),
             ("mart.yml", MART),
+            ("ext.yml", EXT),
+            ("hook.yml", HOOK),
         ],
     );
     let release = w
@@ -304,6 +471,8 @@ async fn start_runs_dbt_jobs_and_pipelines() {
         .execute(&w.fx.db.pool)
         .await
         .unwrap();
+
+    let safe = w.due_redeploy(release).await;
 
     // ── Start ───────────────────────────────────────────────────────────────────────────────
     let db = w.fx.db.clone();
@@ -331,6 +500,16 @@ async fn start_runs_dbt_jobs_and_pipelines() {
     );
     let mut dbt = w.fx.state.clone();
     dbt.studio = Some(studio);
+    // The runner as `main` builds it: nothing wired that `start` should wire.
+    dbt.jobs = egret_dbt::JobRunner::new(
+        egret_dbt::RunRepo::new(db.clone()).with_secrets(w.fx.secrets.clone()),
+        Some(exec.clone()),
+        dbt.runs.tokens.clone(),
+        egret_dbt::EngineDirectory::new(db.clone()),
+        w.fx.audit_sink(),
+    )
+    .for_workspace(w.fx.ws.0);
+    let sent = Arc::new(Sent::default());
     let shutdown = tokio_util::sync::CancellationToken::new();
     let started = egret_bin::background::start(egret_bin::background::Parts {
         db: db.clone(),
@@ -341,6 +520,16 @@ async fn start_runs_dbt_jobs_and_pipelines() {
         workflow_secrets: Arc::new(NoSecrets),
         query: Arc::new(NoQuery),
         dbt,
+        max_concurrent_runs: 4,
+        history_retention_days: 30,
+        transport: sent.clone(),
+        slack: Arc::new(egret_bin::dbt_notify::RealSlack),
+        slack_tokens: Arc::new(
+            egret_automation::deliver::slack_config::SlackConfigRepo::new(
+                db.clone(),
+                egret_secrets::SecretStore::new(db.clone(), None),
+            ),
+        ),
         steps: egret_dbt::step_exec::StepRegistry::default(),
         executor: Some(exec),
         smtp: egret_automation::deliver::smtp_config::SmtpConfigRepo::new(
@@ -419,6 +608,64 @@ async fn start_runs_dbt_jobs_and_pipelines() {
         .await;
     // Only the backfill makes runs of `days`.
     w.engine_run(staging, "days", "user").await;
+
+    // ── A redeploy schedule that is due ─────────────────────────────────────────────────────
+    let mut redeployed = false;
+    for _ in 0..300 {
+        redeployed = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM dbt.deployments \
+              WHERE environment_id = $1 AND kind = 'redeploy')",
+        )
+        .bind(safe)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+        if redeployed {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(redeployed, "the due redeploy schedule started nothing");
+
+    // ── An external asset event ─────────────────────────────────────────────────────────────
+    let published = w
+        .post(
+            &format!("environments/{staging}/assets/ext.feed/publish"),
+            json!({"partition_key": "2026-03-01"}),
+            StatusCode::ACCEPTED,
+        )
+        .await;
+    assert_eq!(
+        published["started_runs"].as_array().map(Vec::len),
+        Some(1),
+        "the external asset started no run: {published}"
+    );
+    w.engine_run(staging, "ext", "asset").await;
+
+    // ── Notifications of a finished run, and the access a secret needs ──────────────────────
+    let (status, error) = w.hook_run(production).await;
+    assert_eq!(
+        (status.as_str(), error.as_deref()),
+        ("error", Some("secret_not_permitted")),
+        "a notify step whose run-as account may not use secrets is refused"
+    );
+    assert_eq!(
+        *sent.0.lock().unwrap(),
+        [(PLAIN_URL.to_string(), None)],
+        "the finished run sent its notification, and nothing with the secret"
+    );
+    w.let_run_as_use_secrets(production).await;
+    sent.0.lock().unwrap().clear();
+    let (status, error) = w.hook_run(production).await;
+    assert_eq!(status, "success", "{error:?}");
+    assert!(
+        sent.0
+            .lock()
+            .unwrap()
+            .contains(&(SIGNED_URL.to_string(), Some("s1gn".to_string()))),
+        "the permitted step signs with the secret: {sent:?}",
+        sent = sent.0.lock().unwrap()
+    );
 
     shutdown.cancel();
     let _ = std::fs::remove_dir_all(studio_dir);

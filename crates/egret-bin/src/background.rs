@@ -8,6 +8,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::dbt_notify::{DbtNotifier, SlackSender, SlackTokens, StepTransport};
 use egret_dbt::{DbtState, JobExecutor};
 use egret_metastore::Db;
 use egret_workflow::worker::handlers::{dbt_engine_run, dbt_run_job, dbt_run_pipeline};
@@ -29,8 +30,16 @@ pub struct Parts {
     /// Where `secret()` in a flow reads: the execution's workspace, never a global one.
     pub workflow_secrets: Arc<dyn egret_workflow::runners::secrets::SecretSource>,
     pub query: Arc<dyn egret_query_api::QueryExecPort>,
-    /// Built by the caller. [`start`] gives it the hidden flows and the script step.
+    /// Built by the caller, its `jobs` bare. [`start`] gives the runner its limits, its
+    /// write-audit-publish wiring, its notifications and its step types, and the state the
+    /// hidden flows and the script step.
     pub dbt: DbtState,
+    pub max_concurrent_runs: usize,
+    pub history_retention_days: u32,
+    /// How mail, Slack messages and webhooks leave the process.
+    pub transport: Arc<dyn StepTransport>,
+    pub slack: Arc<dyn SlackSender>,
+    pub slack_tokens: Arc<dyn SlackTokens>,
     /// The pipeline step types, without the script step.
     pub steps: egret_dbt::step_exec::StepRegistry,
     /// `None` with `dbt.job_executor = none`: queued runs wait.
@@ -62,6 +71,11 @@ pub async fn start(parts: Parts) -> anyhow::Result<Started> {
         workflow_secrets,
         query,
         mut dbt,
+        max_concurrent_runs,
+        history_retention_days,
+        transport,
+        slack,
+        slack_tokens,
         steps,
         executor,
         smtp,
@@ -95,7 +109,30 @@ pub async fn start(parts: Parts) -> anyhow::Result<Started> {
         dbt.script = Some(port.clone());
         steps = steps.with_script(port, Arc::new(dbt.secrets.clone()));
     }
-    dbt.jobs = dbt.jobs.clone().with_step_registry(steps);
+    let notifier = DbtNotifier {
+        smtp: smtp.clone(),
+        policy: dbt.egress_policy.clone(),
+        resolver: dbt.resolver.clone(),
+        slack_tokens,
+        slack,
+        transport: transport.clone(),
+    };
+    dbt.jobs = dbt
+        .jobs
+        .clone()
+        .with_max_concurrent(max_concurrent_runs)
+        .with_history_retention(i64::from(history_retention_days))
+        .with_wap_opt(executor.clone().map(|exec| wap_wiring(&db, &dbt, exec)))
+        // A `notify` step's secret: who may use it, asked at send time, and the vault.
+        .with_notify_access(
+            Arc::new(egret_dbt::step_exec::PdpStepAccess {
+                pdp: dbt.pdp.clone(),
+                db: db.clone(),
+            }),
+            Arc::new(dbt.secrets.clone()),
+        )
+        .with_notifier(Arc::new(notifier))
+        .with_step_registry(steps);
     dbt.flows = Some(Arc::new(egret_workflow::managed::HiddenJobFlows::new(
         db.clone(),
     )));
@@ -113,7 +150,7 @@ pub async fn start(parts: Parts) -> anyhow::Result<Started> {
         )
         .await;
     }
-    dbt_loops(&db, &dbt, executor, smtp, &shutdown, &mut loops);
+    dbt_loops(&db, &dbt, executor, smtp, transport, &shutdown, &mut loops);
 
     Ok(Started {
         dbt,
@@ -236,6 +273,7 @@ fn dbt_loops(
     d: &DbtState,
     executor: Option<Arc<dyn JobExecutor>>,
     smtp: egret_automation::deliver::smtp_config::SmtpConfigRepo,
+    transport: Arc<dyn StepTransport>,
     shutdown: &CancellationToken,
     loops: &mut Vec<&'static str>,
 ) {
@@ -248,7 +286,7 @@ fn dbt_loops(
             db: db.clone(),
             pdp: d.pdp.clone(),
             smtp: smtp.clone(),
-            transport: Arc::new(crate::dbt_notify::RealTransport),
+            transport: transport.clone(),
             // The address people use, the same one the git host calls.
             base_url: d.public_url.clone(),
             send_limit: crate::dbt_plan_mail::SEND_LIMIT,
@@ -263,7 +301,7 @@ fn dbt_loops(
         Arc::new(crate::wap_schedule_notify::RedeployScheduleNotifier {
             db: db.clone(),
             smtp,
-            transport: Arc::new(crate::dbt_notify::RealTransport),
+            transport,
         });
     let runner = egret_dbt::RedeployScheduleRunner::new(
         db.clone(),
@@ -331,6 +369,35 @@ fn dbt_loops(
     if let Some(flows) = &d.flows {
         egret_dbt::spawn_reconciler(d.jobs.clone(), flows.clone(), RECONCILE_EVERY);
         loops.push("dbt-job-flow-reconciler");
+    }
+}
+
+/// Write-audit-publish deployments: the build and the tests run in the same pod executor as
+/// jobs, as the environment's run-as account. Without an executor there is nothing to build
+/// with, and a deployment of a WAP environment waits in `granting`.
+fn wap_wiring(db: &Db, d: &DbtState, exec: Arc<dyn JobExecutor>) -> egret_dbt::WapWiring {
+    let tokens = d.runs.tokens.clone();
+    egret_dbt::WapWiring {
+        sql: Arc::new(egret_dbt::AdaptiveEngineSql::new(
+            egret_dbt::EngineDirectory::new(db.clone()),
+            tokens.clone(),
+        )),
+        guard: Arc::new(egret_dbt::RangerCiGuard::new(
+            db.clone(),
+            Some(d.audit.clone()),
+            // `grant_not_effective` after the engine has had this long to load the policy.
+            Duration::from_secs(120),
+        )),
+        builder: Arc::new(egret_dbt::PodWapBuilder::new(
+            db.clone(),
+            exec,
+            tokens,
+            egret_dbt::EngineDirectory::new(db.clone()),
+            // A large rerun builds for hours; the heartbeat, not this, finds a dead worker.
+            Duration::from_secs(egret_dbt::WAP_LIMIT_S as u64),
+        )),
+        retry: egret_dbt::Retry::default(),
+        lost_after: Duration::from_secs(15 * 60),
     }
 }
 

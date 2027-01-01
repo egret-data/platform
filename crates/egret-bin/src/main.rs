@@ -4031,31 +4031,6 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     .await
     .map_err(anyhow::Error::msg)?;
     let dbt_tokens_ci = dbt_tokens.clone();
-    // Write-audit-publish deployments: the build and the tests run in the same pod executor as
-    // jobs, as the environment's run-as account. Without an executor there is nothing to build
-    // with, and a deployment of a WAP environment waits in `granting`.
-    let wap = dbt_exec.clone().map(|exec| egret_dbt::WapWiring {
-        sql: std::sync::Arc::new(egret_dbt::AdaptiveEngineSql::new(
-            egret_dbt::EngineDirectory::new(db.clone()),
-            dbt_tokens.clone(),
-        )),
-        guard: std::sync::Arc::new(egret_dbt::RangerCiGuard::new(
-            db.clone(),
-            Some(audit_sink.clone()),
-            // `grant_not_effective` after the engine has had this long to load the policy.
-            std::time::Duration::from_secs(120),
-        )),
-        builder: std::sync::Arc::new(egret_dbt::PodWapBuilder::new(
-            db.clone(),
-            exec,
-            dbt_tokens.clone(),
-            egret_dbt::EngineDirectory::new(db.clone()),
-            // A large rerun builds for hours; the heartbeat, not this, finds a dead worker.
-            std::time::Duration::from_secs(egret_dbt::WAP_LIMIT_S as u64),
-        )),
-        retry: egret_dbt::Retry::default(),
-        lost_after: std::time::Duration::from_secs(15 * 60),
-    });
     // `wait.object`: a storage connection bound to a warehouse of the run's workspace, read
     // only, under the Storage router's own key rules.
     let object_probe: std::sync::Arc<dyn egret_dbt::pipeline_wait::ObjectProbe> =
@@ -4145,35 +4120,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             dbt_tokens,
             egret_dbt::EngineDirectory::new(db.clone()),
             audit_sink.clone(),
-        )
-        .with_max_concurrent(config.dbt.max_concurrent_runs_per_workspace)
-        .with_history_retention(i64::from(config.dbt.history_retention_days))
-        .with_wap_opt(wap)
-        .with_notify_access(
-            std::sync::Arc::new(egret_dbt::step_exec::PdpStepAccess {
-                pdp: pdp.clone(),
-                db: db.clone(),
-            }),
-            std::sync::Arc::new(workspace_secrets.clone()),
-        )
-        .with_notifier(std::sync::Arc::new(egret_bin::dbt_notify::DbtNotifier {
-            smtp: egret_automation::deliver::smtp_config::SmtpConfigRepo::new(
-                db.clone(),
-                secrets.clone(),
-            ),
-            policy: egret_egress::SsrfPolicy {
-                allow_hosts: config.automation.webhook_allow_hosts.clone(),
-            },
-            resolver: std::sync::Arc::new(egret_egress::SystemResolver),
-            slack_tokens: std::sync::Arc::new(
-                egret_automation::deliver::slack_config::SlackConfigRepo::new(
-                    db.clone(),
-                    secrets.clone(),
-                ),
-            ),
-            slack: std::sync::Arc::new(egret_bin::dbt_notify::RealSlack),
-            transport: std::sync::Arc::new(egret_bin::dbt_notify::RealTransport),
-        })),
+        ),
         // P3 BE#3: the hidden workflow flow of a scheduled job.
         changes: egret_dbt::ChangeRepo::new(db.clone()),
         ci: egret_dbt::CiRepo::new(db.clone()),
@@ -4213,6 +4160,16 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         ),
         query: query_port.clone(),
         dbt,
+        max_concurrent_runs: config.dbt.max_concurrent_runs_per_workspace,
+        history_retention_days: config.dbt.history_retention_days,
+        transport: std::sync::Arc::new(egret_bin::dbt_notify::RealTransport),
+        slack: std::sync::Arc::new(egret_bin::dbt_notify::RealSlack),
+        slack_tokens: std::sync::Arc::new(
+            egret_automation::deliver::slack_config::SlackConfigRepo::new(
+                db.clone(),
+                secrets.clone(),
+            ),
+        ),
         steps: dbt_steps,
         executor: dbt_exec,
         smtp: egret_automation::deliver::smtp_config::SmtpConfigRepo::new(
