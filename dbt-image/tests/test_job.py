@@ -317,6 +317,55 @@ class Steps(Base):
         self.assertLess(time.time() - t0, 30)
         self.assertIn("timed out", " ".join(m["message"] for m in self.lines(r)))
 
+    def test_a_timeout_interrupts_dbt_first_so_that_it_cancels_its_queries(self):
+        r = self.step("build --select sleep", timeout_s=1)
+        self.assertEqual(r.returncode, 124)
+        self.assertIn("interrupted", [m["message"] for m in self.lines(r)])
+
+    def test_a_dbt_that_ignores_the_interrupt_dies_after_the_grace(self):
+        t0 = time.time()
+        r = self.run_job("step", {"command": "build --select ignore_int", "engine": ENGINE,
+                                  "timeout_s": 1}, env={"EGRET_JOB_INTERRUPT_GRACE": "1"})
+        self.assertEqual(r.returncode, 124)
+        self.assertGreaterEqual(time.time() - t0, 2)
+        self.assertLess(time.time() - t0, 30)
+
+    def start_step(self, command, env=None):
+        """A running step, read up to the moment its dbt sleeps."""
+        e = dict(os.environ, EGRET_JOB_WORK=self.work, EGRET_DBT_COMMAND=json.dumps(FAKE),
+                 PYTHONPATH=ROOT, **(env or {}))
+        p = subprocess.Popen([sys.executable, "-m", "egret_dbt_server.job", "step"], env=e,
+                             cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(lambda: (p.kill(), p.wait(), p.stdout.close()))
+        p.stdin.write(json.dumps({"command": command, "engine": ENGINE,
+                                  "timeout_s": 60}).encode())
+        p.stdin.close()
+        for raw in iter(p.stdout.readline, b""):
+            if json.loads(raw)["message"] == "sleeping":
+                return p
+        self.fail("dbt never started")
+
+    def test_interrupt_sends_sigint_to_the_dbt_of_the_running_step(self):
+        p = self.start_step("build --select sleep")
+        t0 = time.time()
+        self.assertEqual(self.run_job("interrupt").returncode, 0)
+        self.assertIn(b'"interrupted"', p.stdout.read())
+        self.assertEqual(p.wait(timeout=20), 130)
+        self.assertLess(time.time() - t0, 8)
+        self.assertFalse(os.path.exists(os.path.join(self.work, "dbt.pid")))
+
+    def test_interrupt_kills_a_dbt_that_ignores_it_after_the_grace(self):
+        env = {"EGRET_JOB_INTERRUPT_GRACE": "1"}
+        p = self.start_step("build --select ignore_int", env)
+        t0 = time.time()
+        self.assertEqual(self.run_job("interrupt", env=env).returncode, 0)
+        p.stdout.read()
+        self.assertNotEqual(p.wait(timeout=20), 0)
+        self.assertGreaterEqual(time.time() - t0, 1)
+
+    def test_interrupt_with_no_step_running_does_nothing(self):
+        self.assertEqual(self.run_job("interrupt").returncode, 0)
+
     def test_exit_status_is_dbts(self):
         self.assertEqual(self.step("build --select fail").returncode, 2)
 

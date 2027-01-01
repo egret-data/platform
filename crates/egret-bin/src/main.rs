@@ -4030,6 +4030,15 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     )
     .await
     .map_err(anyhow::Error::msg)?;
+    // A server that stops interrupts the dbt it runs, so that the warehouse queries are
+    // cancelled. From the signal on, beside the HTTP drain, and far inside its deadline.
+    let dbt_interrupt = dbt_exec.clone().map(|exec| {
+        let stop = reaper_cancel.clone();
+        tokio::spawn(async move {
+            stop.cancelled().await;
+            exec.shutdown().await;
+        })
+    });
     let dbt_tokens_ci = dbt_tokens.clone();
     // `wait.object`: a storage connection bound to a warehouse of the run's workspace, read
     // only, under the Storage router's own key rules.
@@ -4307,6 +4316,12 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // the writer itself). Bounded here too: a tick in flight can be a long
     // `Sleep`, and a pod's grace period is finite.
     reaper_cancel.cancel();
+    if let Some(task) = dbt_interrupt {
+        // Bounded by the executor itself (`INTERRUPT_GRACE`, then the kill).
+        if let Err(e) = task.await {
+            tracing::warn!(error = %e, "dbt: interrupting the running commands failed");
+        }
+    }
     if tokio::time::timeout(WORKFLOW_STOP_WAIT, workflow_runtime.join())
         .await
         .is_err()
