@@ -507,6 +507,18 @@ mod tests {
         let old = s.active().await.unwrap();
         s.rotate(false).await.unwrap();
         s.rotate(true).await.unwrap();
+        // Read before `active()`, which would create a key if none were signing.
+        let states: Vec<KeyState> = s.list().await.unwrap().iter().map(|k| k.state).collect();
+        assert_eq!(
+            states,
+            [KeyState::Signing, KeyState::Retired, KeyState::Retired],
+            "the new key signs at once"
+        );
+        let signs_from = s.list().await.unwrap()[0].signs_from;
+        assert!(
+            signs_from <= chrono::Utc::now() + chrono::Duration::minutes(1),
+            "the new key signs at once, not after the publishing lead"
+        );
         let new = s.active().await.unwrap();
         assert_ne!(new.kid, old.kid);
         assert_eq!(kids(&s).await, [new.kid]);
