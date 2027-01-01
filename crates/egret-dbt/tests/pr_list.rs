@@ -843,6 +843,10 @@ where
         }
         let mut sql = Sql(String::new());
         event.record(&mut sql);
+        // The pool's own check before it hands a connection out.
+        if sql.0.contains("pool_check") {
+            return;
+        }
         self.0
             .lock()
             .unwrap()

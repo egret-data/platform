@@ -85,8 +85,10 @@ async fn outside_transaction(conn: &mut PgConnection) -> Result<bool, sqlx::Erro
     // Equal only in autocommit: inside a transaction `now()` is the time of
     // its `BEGIN`. A simple query, because over the extended protocol `Bind`
     // and `Execute` are stamped apart even in autocommit.
+    // `pool_check` marks it for the tests that count a request's statements.
     let probe = sqlx::raw_sql(
-        "SELECT now() = statement_timestamp(), (statement_timestamp() - now())::text",
+        "SELECT now() = statement_timestamp() AS pool_check, \
+                (statement_timestamp() - now())::text",
     )
     .fetch_one(&mut *conn)
     .await
@@ -104,7 +106,7 @@ async fn outside_transaction(conn: &mut PgConnection) -> Result<bool, sqlx::Erro
             return Ok(false);
         }
     };
-    // A hint at who had it: what this session prepared last.
+    // A hint at who had it: what this session prepared last (a reused statement keeps its first time).
     let last_prepared: Vec<String> = sqlx::query_scalar(
         "SELECT left(statement, 200) FROM pg_prepared_statements \
          ORDER BY prepare_time DESC LIMIT 5",

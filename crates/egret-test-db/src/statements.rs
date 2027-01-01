@@ -25,8 +25,9 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Capture {
             if let Some(seen) = seen.borrow_mut().as_mut() {
                 let mut sql = Sql(String::new());
                 event.record(&mut sql);
-                // The alias of sqlx-postgres' type lookup.
-                if !sql.0.contains("type_lookup") {
+                // The alias of sqlx-postgres' type lookup, and the check of the pool
+                // (`egret_metastore::guard_pool`) before it hands a connection out.
+                if !sql.0.contains("type_lookup") && !sql.0.contains("pool_check") {
                     seen.push(sql.0);
                 }
             }
