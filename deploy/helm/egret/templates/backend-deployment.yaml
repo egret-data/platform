@@ -16,6 +16,10 @@ kind: Deployment
 metadata: { name: egret, namespace: {{ .Release.Namespace }} }
 spec:
   replicas: {{ .Values.backend.replicas }}
+  {{- if .Values.backend.stopBeforeUpgrade }}
+  # every old pod stops before a new one starts. `null`: the API refuses Recreate beside rollingUpdate.
+  strategy: { type: Recreate, rollingUpdate: null }
+  {{- end }}
   selector: { matchLabels: { app: egret } }
   template:
     metadata: { labels: { app: egret } }

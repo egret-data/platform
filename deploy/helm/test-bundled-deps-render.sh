@@ -80,4 +80,12 @@ for k in deps.rustfs.networkPolicy sharedStore.networkPolicy; do
 done
 echo "other stores network OK"
 
+# --- backend: stop before upgrade ---
+! has 'strategy:' "$(doc "$def" Deployment egret)" || fail "the default rollout strategy must not change"
+x=$(doc "$(tpl --set backend.stopBeforeUpgrade=true)" Deployment egret)
+has 'strategy: { type: Recreate, rollingUpdate: null }' "$x" || fail "stopBeforeUpgrade must recreate the backend"
+# `helm upgrade --reuse-values` from an older release has no such key
+! has 'strategy:' "$(doc "$(tpl --set backend.stopBeforeUpgrade=null)" Deployment egret)" || fail "strategy without the values key"
+echo "backend upgrade strategy OK"
+
 echo "bundled deps render OK"

@@ -5,6 +5,9 @@
 backend:
   image: { repository: ghcr.io/egret-data/egret-backend, tag: "", pullPolicy: IfNotPresent }
   replicas: 1
+  # Stop every backend pod before a new one starts (Deployment strategy Recreate) instead of a
+  # rolling update: the API is down in between. For upgrades whose notes ask for it.
+  stopBeforeUpgrade: false
   # Requests/limits — see backend-deployment.yaml for why each number is what it
   # is. Without them the container is BestEffort QoS.
   resources:
