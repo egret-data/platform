@@ -405,6 +405,10 @@ fn is_planning_stub(method: &str, path: &str) -> bool {
     {
         return false;
     }
+    // Contract only until the next commit.
+    if path.ends_with("/dbt/projects/{id}/deployments/{dep}/issues") {
+        return true;
+    }
     if path.ends_with("/dbt/projects/{id}/change-requests/{cr}/issues") && method == "GET" {
         return false;
     }
@@ -484,7 +488,7 @@ async fn every_documented_operation_is_mounted() {
         }
     }
     assert_eq!(
-        checked, 214,
-        "the contract declares 214 operations (179 + 25 slice A10 planning + 6 of the pull request list and page + 3 of the reviewers + 3 of mentions - 2 of the removed legacy workflow report)"
+        checked, 215,
+        "the contract declares 215 operations (180 + 25 slice A10 planning + 6 of the pull request list and page + 3 of the reviewers + 3 of mentions - 2 of the removed legacy workflow report)"
     );
 }

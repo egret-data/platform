@@ -402,6 +402,8 @@ export * from './dbtDeploymentApprovalDto';
 export * from './dbtDeploymentDetailDto';
 export * from './dbtDeploymentDto';
 export * from './dbtDeploymentEvent';
+export * from './dbtDeploymentIssues';
+export * from './dbtDeploymentIssuesState';
 export * from './dbtDeploymentKind';
 export * from './dbtDeploymentPage';
 export * from './dbtDeploymentPhase';

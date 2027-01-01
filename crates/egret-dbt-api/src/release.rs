@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::planning::DbtPlanningIssueRef;
+
 // ── Releases ────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -414,4 +416,31 @@ pub struct DbtInboxItem {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtInboxPage {
     pub items: Vec<DbtInboxItem>,
+}
+
+/// Whether the issues of a deployment could be worked out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DbtDeploymentIssuesState {
+    Ready,
+    /// What one of the two releases contains is still being read; ask again.
+    Pending,
+    /// It could not be read and will not be.
+    Unavailable,
+}
+
+/// The issues whose change a deployment brings or takes back, compared with the release the
+/// environment ran before. For a deployment that waits or failed: what it would do. Both lists
+/// are empty unless `state` is `ready`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DbtDeploymentIssues {
+    pub state: DbtDeploymentIssuesState,
+    /// The deployment runs the release the environment already had (a re-run, or taking one back).
+    pub same_release: bool,
+    /// Ordered by number, at most 100.
+    pub brings: Vec<DbtPlanningIssueRef>,
+    /// Ordered by number, at most 100. An issue also in `brings` is not repeated here.
+    pub takes_back: Vec<DbtPlanningIssueRef>,
+    /// A list was cut at 100.
+    pub truncated: bool,
 }

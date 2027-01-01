@@ -79,6 +79,7 @@ import type {
   DbtDeleteFileParams,
   DbtDeployGate,
   DbtDeploymentDetailDto,
+  DbtDeploymentIssues,
   DbtDeploymentPage,
   DbtDesignActionRequest,
   DbtDesignCommentDto,
@@ -14387,7 +14388,158 @@ export const useDbtCancelDeployment = <TError = ErrorBody,
       > => {
       return useMutation(getDbtCancelDeploymentMutationOptions(options), queryClient);
     }
-    export type dbtRejectDeploymentResponse200 = {
+    export type dbtGetDeploymentIssuesResponse200 = {
+  data: DbtDeploymentIssues
+  status: 200
+}
+
+export type dbtGetDeploymentIssuesResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtGetDeploymentIssuesResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtGetDeploymentIssuesResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtGetDeploymentIssuesResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtGetDeploymentIssuesResponseSuccess = (dbtGetDeploymentIssuesResponse200) & {
+  headers: Headers;
+};
+export type dbtGetDeploymentIssuesResponseError = (dbtGetDeploymentIssuesResponse401 | dbtGetDeploymentIssuesResponse403 | dbtGetDeploymentIssuesResponse404 | dbtGetDeploymentIssuesResponse500) & {
+  headers: Headers;
+};
+
+export type dbtGetDeploymentIssuesResponse = (dbtGetDeploymentIssuesResponseSuccess | dbtGetDeploymentIssuesResponseError)
+
+export const getDbtGetDeploymentIssuesUrl = (workspace: string,
+    id: string,
+    dep: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/deployments/${encodeURIComponent(dep)}/issues`
+}
+
+/**
+ * The issues linked to a pull request whose change the deployment's release has and the previous release of the environment has not (`brings`), or the reverse (`takes_back`). A first deployment brings everything its release has. Needs `dbt:plan:read` and `dbt:release:read`. No pull request is named.
+ * @summary List the issues of a dbt deployment
+ */
+export const dbtGetDeploymentIssues = async (workspace: string,
+    id: string,
+    dep: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtGetDeploymentIssuesResponse> => {
+
+  return customInstance<dbtGetDeploymentIssuesResponse>(getDbtGetDeploymentIssuesUrl(workspace,id,dep),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtGetDeploymentIssuesQueryKey = (workspace: string,
+    id: string,
+    dep: string,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/deployments/${encodeURIComponent(dep)}/issues`
+    ] as const;
+    }
+
+
+export const getDbtGetDeploymentIssuesQueryOptions = <TData = Awaited<ReturnType<typeof dbtGetDeploymentIssues>>, TError = ErrorBody>(workspace: string,
+    id: string,
+    dep: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetDeploymentIssues>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtGetDeploymentIssuesQueryKey(workspace,id,dep);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtGetDeploymentIssues>>> = ({ signal }) => dbtGetDeploymentIssues(workspace,id,dep, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined && dep !== null && dep !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtGetDeploymentIssues>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtGetDeploymentIssuesQueryResult = NonNullable<Awaited<ReturnType<typeof dbtGetDeploymentIssues>>>
+export type DbtGetDeploymentIssuesQueryError = ErrorBody
+
+
+export function useDbtGetDeploymentIssues<TData = Awaited<ReturnType<typeof dbtGetDeploymentIssues>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    dep: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetDeploymentIssues>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtGetDeploymentIssues>>,
+          TError,
+          Awaited<ReturnType<typeof dbtGetDeploymentIssues>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtGetDeploymentIssues<TData = Awaited<ReturnType<typeof dbtGetDeploymentIssues>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    dep: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetDeploymentIssues>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtGetDeploymentIssues>>,
+          TError,
+          Awaited<ReturnType<typeof dbtGetDeploymentIssues>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtGetDeploymentIssues<TData = Awaited<ReturnType<typeof dbtGetDeploymentIssues>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    dep: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetDeploymentIssues>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary List the issues of a dbt deployment
+ */
+
+export function useDbtGetDeploymentIssues<TData = Awaited<ReturnType<typeof dbtGetDeploymentIssues>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    dep: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtGetDeploymentIssues>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtGetDeploymentIssuesQueryOptions(workspace,id,dep,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtRejectDeploymentResponse200 = {
   data: DbtDeploymentDetailDto
   status: 200
 }

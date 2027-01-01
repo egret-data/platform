@@ -185,6 +185,10 @@ pub fn release_router() -> Router<DbtState> {
         .route(&format!("{P}/deployments"), get(list_deployments))
         .route(&format!("{P}/deployments/{{dep}}"), get(get_deployment))
         .route(
+            &format!("{P}/deployments/{{dep}}/issues"),
+            get(get_deployment_issues),
+        )
+        .route(
             &format!("{P}/deployments/{{dep}}/approve"),
             post(approve_deployment),
         )
@@ -603,6 +607,36 @@ async fn get_deployment(
             .get_deployment(ctx.workspace_id.0, id, dep, viewer(&st, &ctx).await)
             .await?,
     ))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/ws/{workspace}/dbt/projects/{id}/deployments/{dep}/issues",
+    summary = "List the issues of a dbt deployment",
+    description = "The issues linked to a pull request whose change the deployment's release has and the previous release of the environment has not (`brings`), or the reverse (`takes_back`). A first deployment brings everything its release has. Needs `dbt:plan:read` and `dbt:release:read`. No pull request is named.",
+    tag = "dbt",
+    params(
+        WorkspacePath,
+        ("id" = Uuid, Path, description = "Project id"),
+        ("dep" = Uuid, Path, description = "Deployment id"),
+    ),
+    responses(
+        (status = 200, description = "OK", body = DbtDeploymentIssues),
+        (status = 401, description = "Not authenticated", body = ErrorBody),
+        (status = 403, description = "Missing dbt:read, dbt:plan:read or dbt:release:read, or the dbt module is disabled for this workspace", body = ErrorBody),
+        (status = 404, description = "Project or object not found", body = ErrorBody),
+        (status = 500, description = "Internal error", body = ErrorBody),
+    ),
+)]
+async fn get_deployment_issues(
+    State(st): State<DbtState>,
+    WsContext(ctx): WsContext,
+    Path((_ws, _id, _dep)): Path<(String, Uuid, Uuid)>,
+) -> DbtResult<Json<DbtDeploymentIssues>> {
+    const WHAT: &str = "list the issues of a deployment";
+    need_to(&st, &ctx, crate::DBT_PLAN_READ, WHAT).await?;
+    need_to(&st, &ctx, DBT_RELEASE_READ, WHAT).await?;
+    Err(ApiError::Domain(DbtHttpError::NotImplemented))
 }
 
 #[utoipa::path(
@@ -1111,6 +1145,7 @@ async fn get_deploy_gate(
         get_deploy_gate,
         list_deployments,
         get_deployment,
+        get_deployment_issues,
         create_deployment,
         create_redeploy,
         approve_deployment,
@@ -1150,6 +1185,8 @@ async fn get_deploy_gate(
         DbtDeploymentDto,
         DbtDeploymentDetailDto,
         DbtDeploymentPage,
+        DbtDeploymentIssuesState,
+        DbtDeploymentIssues,
         DbtCreateDeploymentRequest,
         DbtRedeployRequest,
         DbtRejectDeploymentRequest,
