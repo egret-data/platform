@@ -203,6 +203,18 @@ impl PgSigningKeyStore {
         Ok(sealed)
     }
 
+    async fn published_jwks(&self) -> Result<Vec<serde_json::Value>, IdpError> {
+        let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT public_jwk::text FROM catalog.oidc_signing_keys \
+             WHERE {PUBLISHED} ORDER BY created_at DESC"
+        )))
+        .fetch_all(&self.db.pool)
+        .await?;
+        rows.iter()
+            .map(|s| serde_json::from_str(s).map_err(|e| IdpError::Crypto(e.to_string())))
+            .collect()
+    }
+
     /// A key that left the key set never signs again.
     async fn drop_retired_material(&self) -> Result<(), IdpError> {
         sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -338,20 +350,18 @@ impl SigningKeyStore for PgSigningKeyStore {
         Ok(km)
     }
 
+    /// Every verifier reads this on each request, so it does not open a private
+    /// key unless there is no key at all yet.
     async fn all_public_jwks(&self) -> Result<Vec<serde_json::Value>, IdpError> {
+        let mut jwks = self.published_jwks().await?;
         // Never publish an empty set: an engine that reads it first would cache
         // it and reject every delegated query until its TTL. `active()` creates
         // and persists the key when none exists, so reuse that path.
-        self.active().await?;
-        let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT public_jwk::text FROM catalog.oidc_signing_keys \
-             WHERE {PUBLISHED} ORDER BY created_at DESC"
-        )))
-        .fetch_all(&self.db.pool)
-        .await?;
-        rows.iter()
-            .map(|s| serde_json::from_str(s).map_err(|e| IdpError::Crypto(e.to_string())))
-            .collect()
+        if jwks.is_empty() {
+            self.active().await?;
+            jwks = self.published_jwks().await?;
+        }
+        Ok(jwks)
     }
 }
 
@@ -442,6 +452,8 @@ mod tests {
     async fn a_sealed_key_is_not_replaced_when_it_cannot_be_opened(pool: PgPool) {
         store(&pool).active().await.unwrap();
         assert!(unsealed(&pool).active().await.is_err());
+        // Verifying needs no private key.
+        assert_eq!(kids(&unsealed(&pool)).await.len(), 1);
         let db = egret_metastore::Db { pool: pool.clone() };
         let other = egret_secrets::Crypto::new(&[8u8; 32]).unwrap();
         let wrong = PgSigningKeyStore::new(db.clone(), SecretStore::new(db, Some(other)));
