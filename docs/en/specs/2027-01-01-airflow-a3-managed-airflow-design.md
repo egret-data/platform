@@ -51,7 +51,13 @@ a second program).
 
 Egret gets no right to write roles, bindings, service accounts, policies or namespaces, and no `exec`. It therefore
 cannot widen its own access [S 5.2]. It may read its listed namespaces and list their network policies, service
-accounts and role bindings. The price: a new instance needs a free listed namespace. When none is free, the create
+accounts and role bindings.
+
+The scheduler's role is `pods` get, list, watch, create, patch and delete, and `pods/log` get, nothing else: no exec,
+attach, port-forward or ephemeral containers, and nothing on config maps or Secrets. Only Egret and the operator write
+the config map that names the allowed image.
+
+The price: a new instance needs a free listed namespace. When none is free, the create
 dialog says so and names the Helm value.
 
 ## 4. Data
@@ -75,8 +81,10 @@ Schema `airflow`. Migration number: the next free one when task 1 starts.
 `name`, `namespace` and (`workspace_id`, `tier`) are unique among rows whose phase is not `deleted`. That phase is
 reached only when removal has ended, so a new instance waits for the old one. Everything Egret creates for an
 instance (objects, database, role, log prefix) has the instance id in its name. A deleted row stays as a record with
-its events; its workspace reference is cleared and the workspace's name kept. When data is kept, so are its Fernet key
-and database password.
+its events; its workspace reference is cleared and the workspace's name kept. When data is kept, the
+database role loses `LOGIN` (in `supplied` mode Egret shows the command) and Egret deletes the database password, the
+signing key and the API secret. It keeps the Fernet key, which no API returns. Delete also removes the instance's
+environment mappings.
 
 **`environment_instances`**: `environment_id` (key), `instance_id`, `project_id`; unique on (`instance_id`,
 `project_id`). The tier must match the environment's type [C, migration 0258]. While mapped, an environment cannot be
@@ -99,13 +107,15 @@ any phase ── delete ──▶ deleting ─▶ deleted
 ```
 
 The steps up to `starting` show as "being created", with the time. `blocked` says which check and what to do. `running`
-means all components ready, API answering and every check passed in the last 24 hours; `degraded`, that a component
+means all components ready, API answering and no check failed; the page says when each last passed; `degraded`, that a component
 has not been ready for 2 minutes. `stopped` has no pods, and the page says that schedules do not run.
 
 **A failed check** before the first start leaves nothing running and is tried again every 5 minutes. On a running or
 degraded instance it stops the scheduler, DAG processor and triggerer, alerts the platform administrators and deletes
 nothing: the API server stays and running tasks end by themselves. Such an instance starts again only when a person
-presses **Try again**. A check that could not run is retried every 5 minutes and counts as failed after 24 hours.
+presses **Try again**. Only a wall found open does this. A check that could not run ("not checked": no capacity, cluster or
+database unreachable, no control) is retried every 5 minutes and alerts the administrators after 24 hours; it does not
+stop a running instance, but no instance starts without it.
 
 **The reconciler** is one loop in the backend, started from `background::start`, tested by behaviour.
 
@@ -135,29 +145,30 @@ and delete asks the person to confirm that the cluster objects are already remov
 
 The instance is one trust zone: API server, scheduler, DAG processor, triggerer and task pods. Whatever its accounts,
 keys and network rules allow, a DAG author has. **No wall may depend on a component of the instance behaving.**
-Every wall is checked before author code may run, daily, on **Check now** and when the backend starts. **A failed
-check blocks; there is no "continue anyway".**
+Every wall is checked before author code may run, daily, on **Check now** and when the backend starts. **A wall
+found open blocks; there is no "continue anyway". It blocks only the instance that caused it**, never a neighbour.
 
 | # | Wall | How it is built | How it is checked |
 |---|---|---|---|
-| I1 | Namespace | One per instance, Pod Security `restricted`, quota | Labels; no pod, job, Secret, config map, policy, account or binding beyond what Kubernetes, the chart, Egret or a Secret named in the values put there |
+| I1 | Namespace | One per instance, Pod Security `restricted`, quota | Labels; no pod, job, Secret, config map, policy, account or binding beyond what Kubernetes, the chart, Egret or a Secret named in the values put there, and task pods that I7 accepts |
 | I2 | Network | Default deny both ways. One egress rule set for **all pods of the instance**, never chosen by pod label. Receivers admit by namespace | Probe job |
-| I3 | Database | The role owns only its own database; no superuser, `CREATEDB`, `CREATEROLE`, `REPLICATION` or `BYPASSRLS`; member of no role; a `CONNECTION LIMIT` | Read the attributes; log in to every database that allows connections: only its own accepts, the others say "permission denied for database" |
+| I3 | Database | The role owns only its own database; no superuser, `CREATEDB`, `CREATEROLE`, `REPLICATION` or `BYPASSRLS`; member of no role; a `CONNECTION LIMIT` | Read the attributes; log in to every database that allows connections: only its own accepts, the others say "permission denied for database". A database that accepts a foreign role fails for the instance that owns it; in `managed` mode Egret first revokes the grant |
 | I4 | Keys | Per instance; Egret's private key never enters an instance; signing key only on API server and scheduler | Mounts of the rendered manifests; a token for another instance is refused (401 or 403), the same kind made for this one is accepted |
 | I5 | Logs | Prefix `<id>/` per instance, a credential for it only | Read, list, write, delete and multipart under another instance's prefix, a sibling (`<id>x`) and Egret's own prefixes are refused |
 | I6 | Airflow's API | No ingress; only Egret and the instance itself | Probe from the probe namespace |
-| I7 | Task pods | An admission policy in the cluster (below) | A job under the scheduler's account: server-side dry run of each forbidden pod is refused, of the template pod accepted |
+| I7 | Task pods | An admission policy in the cluster (below) | A job under the scheduler's account: server-side dry run of each forbidden pod is refused, of the template pod accepted; a patch of the image, an added ephemeral container and a write to the config map are refused |
 
 **I7.** A `ValidatingAdmissionPolicy` covers pods that the scheduler's account creates or changes in a listed
 namespace. It accepts only: the image and instance id that Egret wrote to a config map of the namespace (none: refuse);
-the account `airflow-worker`; the template's volumes; no Secret but the log credential, as volume or environment; no
+the account `airflow-worker`; every container and init container with that image; volumes equal to the template's in name and source; no Secret but the log credential, as volume or environment; no
 priority class, node name, runtime class, other scheduler, finalizer or toleration beyond Kubernetes' defaults; no host
 network, process, IPC or path; no automounted token; no ephemeral container; requests and limits within the size; no
 label that a Service selects. If the cluster cannot enforce it, no instance is created.
 
 **Probes prove both sides.** A refusal counts only if, in the same run, the prober first reached something it may
-reach, and the same address and port answered from a place allowed to reach it. Without both, the target is "not
-checked", which blocks like a failure. The chart's probe namespace has open egress and is admitted nowhere: it probes
+reach, and the same address and port answered from a place allowed to reach it. Without both, the target is "not checked":
+nothing starts on it, and a running instance goes on with an alert (section 5). Another instance is a target only while
+its control answers; otherwise it is skipped, and the stand-in carries the wall. The chart's probe namespace has open egress and is admitted nowhere: it probes
 ingress walls and holds a listener that stands in for another instance. Only a metadata or node address may be recorded
 as absent, when the probe namespace gets no answer from it either.
 
@@ -168,7 +179,7 @@ moment [S 4.3]. DAG processor, triggerer and task pods have an init step that wa
 for a task pod; receivers that admit by namespace do not depend on it.
 
 **Every pod of the instance may connect to:** cluster DNS (port 53); its own API server 8080 (which also admits Egret);
-its database server 5432; the Kubernetes API by endpoint address (only the scheduler holds an account for it); Egret's
+its database server 5432; the Kubernetes API by endpoint address and port (only the scheduler holds an account for it); Egret's
 internal listener; Trino 8443 and StarRocks 9030; the object store; public addresses 443 and the listed ranges and
 ports, never metadata or other private ranges.
 
@@ -179,7 +190,10 @@ ports, never metadata or other private ranges.
   instance's database: forge run history and states, and decide what the scheduler starts, within I7;
 - not make the scheduler run code through `executor_config`: Egret's image never loads that column [?], so a DAG
   cannot set pod options per task. Other columns are audited in task 3; no wall relies on the result;
-- fill the disk of a shared database server (connections are capped), and send data out through DNS queries;
+- fill the disk of a shared database server (a role's connections are capped, connection attempts are not), and send
+  data out through DNS queries;
+- stop *their own* instance, for example by changing its role's password; it then waits for **Try again**. In `managed`
+  mode Egret can set the password again;
 - let a task that already runs go on after a failed check, until it ends or a person stops the instance.
 
 **The database has two modes.** `managed`: the operator gives an administrator URL, Egret creates role and database.
@@ -262,7 +276,7 @@ A clickable mock is shown to the owner before the screens are coded. Light, dark
 | `airflow.createNamespaces` | `false` | the chart creates them, with Pod Security labels |
 | `airflow.image` | empty | for new instances; required when enabled |
 | `airflow.database.adminUrl` / `existingSecret` | empty | `managed` mode; else `supplied` |
-| `airflow.database.egress`, `airflow.logs.egress` | empty | addresses and ports; required |
+| `airflow.database.egress`, `airflow.logs.egress` | empty | address and port, or namespace and pod selector for a service in the cluster; required |
 | `airflow.kubernetesApi` | looked up | override for the API server's addresses |
 | `airflow.egress.extraRanges` | `[]` | sources in private networks, each with its ports |
 | `airflow.clusterCidrs` | empty | pod, service and node ranges; required with `extraRanges` |
@@ -273,6 +287,8 @@ The chart refuses a listed namespace that is the release, engine, task, app or d
 and a range that overlaps the cluster ranges or the metadata address. When an address changes, `helm upgrade` rewrites
 the policies and the restarted backend checks every instance. The internal listener gets its port and ingress rule in
 A3, with health only; A4 adds the routes. Kubernetes 1.30 or newer is needed for I7.
+Probe and component pods get a priority class above task pods. The released chart refuses `airflow.enabled=true` until
+task 20 has passed.
 
 ## 11. Contracts A3 fixes for A4 and A5
 
@@ -301,15 +317,15 @@ One prepared run covers these (`test/airflow-cluster-run`); it has no result yet
 
 ## 13. Tasks
 
-Each is one pull request, with tests first and docs; **R** adds a security review by Egret QA. Size: S or M. BE =
+Each is one pull request, with tests first and docs; tasks 3, 16 and 17 are split when they are planned; **R** adds a security review by Egret QA. Size: S or M. BE =
 Egret Backend, DS = Egret Backend DS, DS2 = Egret Backend DS 2.
 
 Hostile DAGs (task 11), each with a mutation (remove the wall, the test fails):
 **D1** ask for each Secret, account, priority class, finalizer, node, huge requests, in a DAG (no effect) and with the
 scheduler's account (refused). **D2** from task pods, with any component's labels, try every forbidden target.
 **D3** the same from DAG processor and triggerer; write a crafted `executor_config`. **D4** take all database
-connections, fill the quota and the log store. **D5** keep creating unlabelled pods during stop and delete.
-**D6** answer as the API server; use another instance's token. **D7** reach outside the log prefix. **D8** query an
+connections, fill the quota and the log store. **D5** keep creating unlabelled pods during stop and delete (written in task 16).
+**D6** answer as the API server; use another instance's token. **D7** reach outside the log prefix (written in task 12). **D8** query an
 outside name (passes; documents the limit).
 
 | # | Task | Size, bot | Needs | Tests | DAG |
@@ -324,7 +340,7 @@ outside name (passes; documents the limit).
 | 8 | Chart: admission policy I7 **R** | M, DS2 | 7 | on kind: each forbidden pod refused, template accepted | D1 |
 | 9 | Mock of the screens for the owner | S, Lead | approval | owner's look | |
 | 10 | Manifests and migration job on the fake Kubernetes client | M, BE | 3, 5–8 | mounts per component; instance id in names | |
-| 11 | Test-only DAG source (a chart value the released chart lacks) and hostile DAGs, on instances installed by applying the manifests by hand **R** | M, QA | 10 | D1–D8 and their mutations | all |
+| 11 | Test-only DAG source (a chart value the released chart lacks) and hostile DAGs, on instances installed by applying the manifests by hand **R** | M, QA | 10 | D1–D4, D6, D8 and their mutations | those |
 | 12 | Logs: prefix, credential, renewal, check I5 **R** | M, DS | 10, 11 | each forbidden call; expiry | D7 |
 | 13 | Probe job, checks I1, I2, I6, I7, init step **R** | M, DS | 8, 11 | open each wall: red; no control: "not checked" | D2, D3 |
 | 14 | Internal listener with health, port and rule | S, DS2 | 7 | only health answers | D2 |
@@ -335,8 +351,7 @@ outside name (passes; documents the limit).
 | 19 | Screen: workspace settings | S, Egret Frontend | 18 | reduced view only | |
 | 20 | Exit: two workspaces on an enforcing cluster, docs, pictures | M, QA and Egret Frontend | all | D1–D8 | all |
 
-The hostile DAGs and the
-probe exist before the reconciler can create an instance. Nothing is visible to users while `airflow.enabled` is false.
+The hostile DAGs and the probe exist before the reconciler can create an instance. Nothing is visible to users while `airflow.enabled` is false.
 
 ## 14. Risks
 
@@ -350,7 +365,7 @@ probe exist before the reconciler can create an instance. Nothing is visible to 
 |---|---|---|
 | 1 | The image holds `mysql-connector-python` (GPLv2 with an exception), needed for StarRocks. May we publish it? The public `egret-dbt` images hold it already | Do not publish the Airflow image yet; leave the dbt images as they are until you decide for both |
 | 2 | Who may create an instance? It runs all the time and costs memory | Platform administrators only |
-| 3 | What happens to run history and logs when an instance is deleted? | They stay unless the person ticks the box and types the name |
+| 3 | What happens to run history and logs when an instance is deleted? | They stay, without a working login, unless the person ticks the box and types the name |
 | 4 | May Egret create databases on a PostgreSQL server itself? | Yes, if the operator gives it an administrator account for that; otherwise the operator supplies the database |
 
 ## 16. Not verified
