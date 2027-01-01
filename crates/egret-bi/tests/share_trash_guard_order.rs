@@ -245,28 +245,6 @@ async fn seed_all(st: &BiState, ws: Uuid, owner: Uuid) -> Vec<Obj> {
         trashed: Some(ap[1]),
     });
 
-    // workflow
-    let mut wf = Vec::new();
-    for n in ["f_live", "f_trash"] {
-        wf.push(
-            sqlx::query_scalar::<_, Uuid>(
-                "INSERT INTO workflow.flows (workspace_id, namespace, flow_id, source, plan) \
-                 VALUES ($1, 'ns', $2, 'id: f', '{}'::jsonb) RETURNING id",
-            )
-            .bind(ws)
-            .bind(n)
-            .fetch_one(&db.pool)
-            .await
-            .unwrap(),
-        );
-    }
-    trash(db, "workflow.flows", wf[1]).await;
-    out.push(Obj {
-        kind: "workflow",
-        live: wf[0],
-        trashed: Some(wf[1]),
-    });
-
     // alert (report schedule)
     let mut al = Vec::new();
     for n in ["r_live", "r_trash"] {
@@ -330,7 +308,7 @@ type Call = Box<
 >;
 
 /// One workspace with an admin, a viewer (member, no manage), a reader (every `<kind>:read`,
-/// no manage — `ws_viewer` lacks `workflow:read`), an outsider (not a member), a grant
+/// no manage), an outsider (not a member), a grant
 /// target, a tag, and a live + trashed object of every kind.
 struct Fx {
     db: Db,
@@ -381,7 +359,6 @@ async fn setup() -> Option<Fx> {
         "dashboard",
         "sheet",
         "app",
-        "workflow",
         "alert",
         "saved_query",
     ] {

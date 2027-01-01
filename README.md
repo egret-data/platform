@@ -130,7 +130,6 @@ migrations/   sqlx migrations
 deploy/       Dockerfiles, the Docker demo stack, Helm chart, Keycloak and engine configs
 apps-image/   the Data Apps (marimo) runtime image
 renderer/     the PDF and PNG renderer used by reports
-plugin-host/  the JVM host that runs workflow plugins
 docs/         architecture notes, specs and plans (English canonical, Vietnamese reference)
 ```
 

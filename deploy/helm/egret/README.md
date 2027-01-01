@@ -36,11 +36,11 @@ helm upgrade --install egret deploy/helm/egret -f deploy/k8s/values-local-images
 
 Without overrides the chart pulls egret's images from GHCR, at the chart's `appVersion`:
 `ghcr.io/egret-data/egret-backend`, `egret-frontend`, `egret-renderer`, and, when the features
-that use them are on, `egret-apps`, `egret-plugin-host` and `egret-task-helper`. The chart in this
+that use them are on, `egret-apps` and `egret-task-helper`. The chart in this
 tree has `appVersion: edge` (the last build of `main`); a released chart
 (`oci://ghcr.io/egret-data/charts/egret`) has the release's version, so it deploys the images of
 that release. An empty `backend.image.tag` (and `frontend`, `renderer`) or an empty
-`apps.pod.image`, `workflow.pluginHost.image`, `workflow.tasks.helperImage` means "the GHCR image
+`apps.pod.image`, `workflow.tasks.helperImage` means "the GHCR image
 at `appVersion`"; set them to pin another tag or registry.
 
 The `just` kind recipes add [`deploy/k8s/values-local-images.yaml`](../../k8s/values-local-images.yaml),

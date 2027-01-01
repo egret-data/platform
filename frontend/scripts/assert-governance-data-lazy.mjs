@@ -5,7 +5,7 @@
  * `App.tsx` reaches the Data area (DG redesign #1: the catalog tree and the object pages) only
  * through `lazy(() => import("@/routes/governance/data/DataRoutes"))` (FE-ROUTE-2). Neither vitest
  * nor `vite dev` code-splits, so only a production build can show the area stayed lazy; this
- * follows `assert-workflows-lazy.mjs`.
+ * follows `assert-dbt-lazy.mjs`.
  *
  * One marker per guarded module: a string literal from that module that survives minification and
  * that nothing outside the area spells. Each must be absent from the entry chunk and from the

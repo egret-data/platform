@@ -31,7 +31,7 @@ export const rendersTemplates = (type: string | null | undefined): boolean => ki
 export const DISABLED_TEXT: Record<string, string> = {
   kind_not_supported: "Not available on this server yet",
   script_disabled: "Container scripts are off for this workspace",
-  engine_runtime_required: "Needs the Workflows engine",
+  engine_runtime_required: "Needs Egret's pipeline engine",
 };
 export const disabledText = (reason: string | null | undefined): string => (reason ? (DISABLED_TEXT[reason] ?? "Not available here") : "");
 

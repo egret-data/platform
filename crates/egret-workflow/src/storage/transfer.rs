@@ -335,11 +335,9 @@ fn plan(files: &BTreeMap<String, TarSource<'_>>) -> Result<BTreeSet<String>, Str
 
 /// The mode of a [`TarSource::Directory`] -- the output directory a task
 /// writes into: world-writable (W9a Task 9). `docker cp` makes every entry
-/// root-owned, and the plugin host image runs as `USER 65532`
-/// (`deploy/docker/plugin-host.Dockerfile`), whose `EgretStorage` writes
-/// `.egret/out/`; at `0o755` every plugin write failed in the live test. The
-/// directory exists only inside the task's own container. Its parents keep
-/// `0o755`.
+/// root-owned and a task image may run as a non-root user, which could not
+/// write `.egret/out/` at `0o755`. The directory exists only inside the task's
+/// own container. Its parents keep `0o755`.
 pub(crate) const OUTPUT_DIR_MODE: u32 = 0o777;
 
 /// One ustar header block.

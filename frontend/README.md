@@ -34,7 +34,6 @@ npm run test:bundle            # ECharts label layout
 npm run test:bundle:xlsx       # .xlsx writer chunk
 npm run test:bundle:csp        # built index.html under the CSP
 npm run test:bundle:monaco     # Monaco stays out of the entry chunk
-npm run test:bundle:workflows
 npm run test:bundle:dbt
 npm run test:bundle:governance-data
 npm run test:bundle:governance-people

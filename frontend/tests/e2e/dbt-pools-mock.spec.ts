@@ -2,16 +2,15 @@ import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { FakeDbtServer, PROJECT, WS } from "../../src/components/dbt/__tests__/fakeDbtServer";
 import { RUNS_NOW } from "../../src/components/dbt/__tests__/fakeWorkspaceRuns";
-import { legacyWorkflowsBase } from "../../src/lib/legacyWorkflowsRoutes";
 
 /**
- * Concurrency pools, the Pipelines list, the Home cards and the moved Workflow engine in a real browser, against the IN-MEMORY MOCK of the API (`FakeDbtServer`;
+ * Concurrency pools, the Pipelines list and the Home cards in a real browser, against the IN-MEMORY MOCK of the API (`FakeDbtServer`;
  * the real routes are 501 stubs for now). Proves layout and the flows; proves nothing about the real backend.
  * Opt-in: EGRET_E2E_DBT_MOCK=1 with Vite on :5173. Screenshots go to EGRET_E2E_SHOTS, never into the repo.
  */
 const ENABLED = process.env.EGRET_E2E_DBT_MOCK === "1";
 const SHOTS = process.env.EGRET_E2E_SHOTS ?? "/tmp/dbt-pools-shots";
-const PERMS = ["dbt:read", "dbt:run:read", "dbt:manage", "pipeline:manage", "dbt:job:run", "pipeline:backfill", "workflow:manage", "workflow:read"];
+const PERMS = ["dbt:read", "dbt:run:read", "dbt:manage", "pipeline:manage", "dbt:job:run", "pipeline:backfill"];
 
 async function mockApi(page: Page, server: FakeDbtServer) {
   await page.route((u) => u.pathname.startsWith("/api/"), async (route) => {
@@ -22,7 +21,7 @@ async function mockApi(page: Page, server: FakeDbtServer) {
     if (path === "/api/auth/me") return json({ user_id: "u1", email: "alice@example.com", platform_roles: [], permissions: [] });
     if (path === "/api/auth/config") return json({ local_login: true, oidc: false });
     if (path === "/api/me/workspaces") {
-      return json([{ id: "w1", slug: WS, name: "Acme", status: "active", created_at: "2026-01-01T00:00:00Z", features: ["dbt", "sql_lab", "workflows"], permissions: server.permissions }]);
+      return json([{ id: "w1", slug: WS, name: "Acme", status: "active", created_at: "2026-01-01T00:00:00Z", features: ["dbt", "sql_lab"], permissions: server.permissions }]);
     }
     if (path === `/api/ws/${WS}/databases`) return json(server.connections);
     if (path.startsWith(`/api/ws/${WS}/dbt/`)) {
@@ -31,11 +30,6 @@ async function mockApi(page: Page, server: FakeDbtServer) {
       if (r.text !== undefined) return route.fulfill({ status: r.status, contentType: "text/event-stream", body: r.text });
       return r.body === undefined ? route.fulfill({ status: r.status }) : json(r.body, r.status);
     }
-    if (path === `/api/ws/${WS}/workflows/executions`) {
-      return json({ rows: [], total: 0, limit: 50, offset: 0, worker_enabled: true });
-    }
-    if (path === `/api/ws/${WS}/workflows/executions/namespaces`) return json([]);
-    if (path === `/api/ws/${WS}/workflows/flows`) return json([]);
     return json({ error: "not mocked" }, 404);
   });
 }
@@ -56,7 +50,7 @@ function fresh(): FakeDbtServer {
   return server;
 }
 
-test.describe("pools, pipelines list, home and workflow engine on the mock API", () => {
+test.describe("pools, pipelines list and home on the mock API", () => {
   test.skip(!ENABLED, "opt-in: EGRET_E2E_DBT_MOCK=1 (mock API, Vite dev server on :5173)");
   test.setTimeout(60_000);
   mkdirSync(SHOTS, { recursive: true });
@@ -167,38 +161,4 @@ test.describe("pools, pipelines list, home and workflow engine on the mock API",
       });
     }
   }
-
-  test("sidebar has no Workflows group; the old links land under Pipelines → Legacy workflows and the settings nav lists both", async ({ page }) => {
-    await mockApi(page, fresh());
-    await go(page, "dbt/home", "light", 1440, 900);
-    await expect(page.getByTestId("app-sidebar").getByRole("link", { name: "Pipelines", exact: true })).toHaveAttribute("href", `/pipelines/${WS}`);
-    await expect(page.getByRole("button", { name: /^Workflows$/ })).toHaveCount(0);
-    await expect(page.getByRole("link", { name: "Executions" })).toHaveCount(0);
-
-    await page.goto(`/explore/${WS}/settings/advanced/workflow-engine/executions?state=FAILED`);
-    await expect(page).toHaveURL(new RegExp(`${legacyWorkflowsBase(WS)}/executions\\?state=FAILED`));
-    await expect(page.getByTestId("workflow-engine-banner")).toContainText("Legacy workflows are read-only");
-    // Wait for the settled list content, not the loading skeleton, before screenshotting.
-    await expect(page.getByRole("heading", { level: 1, name: "Executions" })).toBeVisible();
-    await expect(page.getByText("No executions match the current filters.")).toBeVisible();
-    await expect(page.getByRole("link", { name: "Concurrency pools" }).first()).toBeVisible();
-    await expect(page.getByRole("link", { name: "Legacy workflows" }).first()).toBeVisible();
-    await page.screenshot({ path: `${SHOTS}/workflow-engine-light-1440.png` });
-  });
-
-  test("the older /workflows address redirects to the new base with query and hash", async ({ page }) => {
-    await mockApi(page, fresh());
-    await page.goto(`/explore/${WS}/workflows/flows?x=1#h`);
-    await expect(page).toHaveURL(`${legacyWorkflowsBase(WS)}/flows?x=1#h`);
-    await expect(page.getByRole("heading", { level: 1, name: "Flows" })).toBeVisible();
-    await expect(page.getByText("No legacy flows")).toBeVisible();
-    await expect(page.getByTestId("list-skeleton")).toHaveCount(0);
-  });
-
-  test("without workflow:manage the engine is refused and its link is not offered", async ({ page }) => {
-    const server = new FakeDbtServer({ permissions: ["dbt:read", "workflow:read"] });
-    await mockApi(page, server);
-    await go(page, `${legacyWorkflowsBase(WS)}/flows`, "light", 1440, 900);
-    await expect(page.getByText(/workflow:manage/)).toBeVisible();
-  });
 });

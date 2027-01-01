@@ -3,7 +3,7 @@
 //!
 //! Acceptance is read from the functions parse and publish use -- the
 //! parser's typed dispatch (`models::TaskKind`/`TriggerKind`),
-//! `registry::known_type`, `plugins::lookup` and the two publish gates --
+//! `registry::known_type` and the publish gate --
 //! never from the schema module's own tables, so a type the schema offers
 //! and publish refuses (or the reverse) fails here.
 
@@ -19,28 +19,14 @@ use egret_workflow::spec::{parse, registry};
 use egret_workflow::{plugins, scripts};
 use serde_json::{json, Value};
 
-const ALL: [SchemaFeatures; 4] = [
-    SchemaFeatures {
-        kestra_plugins: false,
-        containers: false,
-    },
-    SchemaFeatures {
-        kestra_plugins: false,
-        containers: true,
-    },
-    SchemaFeatures {
-        kestra_plugins: true,
-        containers: false,
-    },
-    SchemaFeatures {
-        kestra_plugins: true,
-        containers: true,
-    },
+const ALL: [SchemaFeatures; 2] = [
+    SchemaFeatures { containers: false },
+    SchemaFeatures { containers: true },
 ];
 
 /// The task types this binary serves (no-silent-stall §4.4): a deployment
-/// with a container runner, so every script and plugin type is served and
-/// the publish gates alone decide them, as before; the types no handler runs
+/// with a container runner, so every script type is served and
+/// the publish gate alone decide them, as before; the types no handler runs
 /// (`core.http`, `egret.report.send`, ...) are served by no deployment.
 /// `egret.sql` is served by every deployment since package #4 Task C5.
 fn served_set() -> &'static egret_workflow::runtime::Served {
@@ -140,8 +126,7 @@ fn short_spellings(names: &[String], package: &str) -> Vec<String> {
 /// deployment `d`, as far as the TYPE decides? Answered by publish's own
 /// functions: the parser's dispatch, `registry::known_type`,
 /// `publish::check_script_tasks` (on a script task whose image is an
-/// expression, so only the type-level rules apply) and `plugins::gate::check`
-/// (what `publish::check_plugin_tasks` calls once the properties parse),
+/// expression, so only the type-level rules apply),
 /// and `spec::unrunnable` against the served set (publish step 3's
 /// `task_type_not_served`).
 fn task_accepted(t: &str, f: SchemaFeatures, d: &ScriptSettings) -> bool {
@@ -165,46 +150,20 @@ fn task_accepted(t: &str, f: SchemaFeatures, d: &ScriptSettings) -> bool {
         feature_enabled: f.containers,
         plugin_configurations: &d.plugin_configurations,
         default_runner: d.default_runner,
-        kestra_plugins_enabled: f.kestra_plugins,
     };
-    if registry::known_type(t).is_some() {
-        return egret_workflow::publish::check_script_tasks(&flow, &gate).is_ok();
-    }
-    // Publish step 4 lets a catalog plugin type through; step 3c gates it.
-    if let Some((fqcn, _)) = plugins::lookup(t) {
-        return plugins::gate::check(&plugins::gate::GateInput {
-            feature_enabled: f.kestra_plugins,
-            containers_enabled: f.containers,
-            plugin_configurations: &d.plugin_configurations,
-            runner: d.default_runner,
-            fqcn,
-        })
-        .is_ok();
-    }
-    false
+    // A `kestra.` type is served by no deployment, so it was refused above.
+    registry::known_type(t).is_some()
+        && egret_workflow::publish::check_script_tasks(&flow, &gate).is_ok()
 }
 
-/// The deployments the type-set test runs against: everything allowed; a
-/// `kestra` allow-list naming the PostgreSQL classes only; no container
-/// runner; and the default settings (no `plugin_configurations` at all).
+/// The deployments the type-set test runs against: everything allowed; no
+/// container runner; and the default settings (no `plugin_configurations` at all).
 fn deployments() -> Vec<(&'static str, ScriptSettings)> {
-    use egret_config::{PluginConfiguration, PluginConfigurationValues, PluginConfigurations};
-    let mut restricted = permissive_deployment();
-    restricted
-        .plugin_configurations
-        .0
-        .push(PluginConfiguration {
-            r#type: egret_config::KESTRA_CONFIG_TYPE.to_string(),
-            values: PluginConfigurationValues {
-                allowed_types: Some(vec!["io.kestra.plugin.jdbc.postgresql.*".to_string()]),
-                ..Default::default()
-            },
-        });
+    use egret_config::PluginConfigurations;
     let mut no_runner = permissive_deployment();
     no_runner.default_runner = None;
     vec![
         ("permissive", permissive_deployment()),
-        ("allow-list", restricted),
         ("no runner", no_runner),
         (
             "default",
@@ -319,7 +278,7 @@ fn the_served_type_set_is_the_accepted_type_set_for_every_feature_combination() 
 /// (so `trim.py`'s `KESTRA_TYPES` cannot fall behind the registry).
 #[test]
 fn every_accepted_kestra_class_is_backed_by_the_export() {
-    let all = flow_schema(&ALL[3], &permissive_deployment());
+    let all = flow_schema(&ALL[1], &permissive_deployment());
     let s = served(&all);
     for canonical in s.tasks.keys().chain(s.triggers.keys()) {
         let fqcn = canonical.strip_prefix(plugins::PREFIX).unwrap_or(canonical);
@@ -336,7 +295,7 @@ fn every_accepted_kestra_class_is_backed_by_the_export() {
 /// description names the canonical FQCN.
 #[test]
 fn aliases_are_listed_and_name_their_canonical_spelling() {
-    let all = flow_schema(&ALL[3], &permissive_deployment());
+    let all = flow_schema(&ALL[1], &permissive_deployment());
     let s = served(&all);
     let log = &all["$defs"]["io.kestra.plugin.core.log.Log"];
     let consts = type_consts(log);
@@ -368,20 +327,16 @@ fn all_type_spellings(schema: &Value) -> BTreeSet<String> {
 /// Test 3: features filter the types out of the document, not only out of
 /// the unions.
 #[test]
-fn features_remove_the_plugin_and_script_types() {
+fn features_remove_the_script_types() {
     for f in ALL {
         let schema = flow_schema(&f, &permissive_deployment());
         let types = all_type_spellings(&schema);
-        let defs: Vec<&String> = schema["$defs"].as_object().unwrap().keys().collect();
-        let has_plugins = types.iter().any(|t| t.contains("io.kestra.plugin.jdbc."))
-            || defs.iter().any(|d| d.contains("io.kestra.plugin.jdbc."));
         let has_scripts = types.iter().any(|t| scripts::kind_of(t).is_some());
-        assert_eq!(
-            has_plugins,
-            f.kestra_plugins && f.containers,
-            "{f:?}: plugin types"
-        );
         assert_eq!(has_scripts, f.containers, "{f:?}: script types");
+        assert!(
+            !types.iter().any(|t| t.starts_with(plugins::PREFIX)),
+            "{f:?}"
+        );
     }
 }
 
@@ -390,7 +345,7 @@ fn features_remove_the_plugin_and_script_types() {
 #[test]
 fn no_served_property_is_one_egret_ignores_or_refuses() {
     let table = property_treatment();
-    let schema = flow_schema(&ALL[3], &permissive_deployment());
+    let schema = flow_schema(&ALL[1], &permissive_deployment());
     let mut checked = 0;
     let mut nested = 0;
     // Every served definition with a measured row: the types AND the nested
@@ -450,7 +405,7 @@ fn no_served_property_is_one_egret_ignores_or_refuses() {
 /// a value, covered by `webhook_fetch_type_does_not_offer_store`.
 #[test]
 fn the_webhook_sync_response_keys_are_served_and_honoured() {
-    let schema = flow_schema(&ALL[3], &permissive_deployment());
+    let schema = flow_schema(&ALL[1], &permissive_deployment());
     let def = "io.kestra.plugin.core.trigger.Webhook";
     let props = &schema["$defs"][def]["properties"];
     assert!(props.is_object(), "{def} is served");
@@ -487,7 +442,7 @@ fn the_webhook_sync_response_keys_are_served_and_honoured() {
 /// `pauseDuration` and `timeout`, honoured and offered.
 #[test]
 fn a_pause_offers_its_flowable_properties_and_not_finally_only() {
-    let schema = flow_schema(&ALL[3], &permissive_deployment());
+    let schema = flow_schema(&ALL[1], &permissive_deployment());
     let pause = "io.kestra.plugin.core.flow.Pause";
     let props = &schema["$defs"][pause]["properties"];
     assert!(props.is_object(), "Pause is served");
@@ -522,7 +477,7 @@ fn a_pause_offers_its_flowable_properties_and_not_finally_only() {
 /// Fix round 1, I2: an enum value refused at firing is not offered.
 #[test]
 fn webhook_fetch_type_does_not_offer_store() {
-    let schema = flow_schema(&ALL[3], &permissive_deployment());
+    let schema = flow_schema(&ALL[1], &permissive_deployment());
     let fetch =
         &schema["$defs"]["io.kestra.plugin.core.trigger.Webhook"]["properties"]["fetchType"];
     let values: Vec<&str> = fetch["enum"]
@@ -546,7 +501,7 @@ fn webhook_fetch_type_does_not_offer_store() {
 /// offers a key outside them.
 #[test]
 fn the_inputs_offer_exactly_the_fields_models_input_accepts() {
-    let schema = flow_schema(&ALL[3], &permissive_deployment());
+    let schema = flow_schema(&ALL[1], &permissive_deployment());
     let fields: BTreeSet<String> = wire_fields_of::<egret_workflow::models::Input>()
         .into_iter()
         .map(str::to_string)
@@ -607,12 +562,11 @@ fn the_inputs_offer_exactly_the_fields_models_input_accepts() {
 /// Test 5: every served type with a known outputs list carries it.
 #[test]
 fn every_type_with_known_outputs_carries_x_egret_outputs() {
-    let schema = flow_schema(&ALL[3], &permissive_deployment());
+    let schema = flow_schema(&ALL[1], &permissive_deployment());
     let s = served(&schema);
     for name in s.tasks.values().chain(s.triggers.values()) {
         let fqcn = name.strip_prefix(plugins::PREFIX).unwrap_or(name);
         let known = kestra_definition(fqcn).is_some_and(|d| d.get("x-egret-outputs").is_some())
-            || plugins::lookup(name).is_some()
             || name == "egret.sql";
         if known {
             assert!(
@@ -624,14 +578,6 @@ fn every_type_with_known_outputs_carries_x_egret_outputs() {
     // Spot checks against Kestra's documentation of the class.
     let get = &schema["$defs"]["io.kestra.plugin.core.kv.Get"]["x-egret-outputs"];
     assert_eq!(get[0]["name"], "value");
-    let q = &schema["$defs"]["kestra.io.kestra.plugin.jdbc.trino.Query"]["x-egret-outputs"];
-    let names: Vec<&str> = q
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|o| o["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(names, ["row", "rows", "size", "uri"]);
 }
 
 /// The three egret-only types. `egret.sql` is served by every deployment
@@ -656,7 +602,7 @@ fn egret_only_types_are_described_with_their_required_properties() {
             .map(str::to_string),
     );
     let schema =
-        egret_workflow::spec::schema::served_with(&ALL[3], &permissive_deployment(), &with_them)
+        egret_workflow::spec::schema::served_with(&ALL[1], &permissive_deployment(), &with_them)
             .value
             .clone();
     for t in EGRET_ONLY {

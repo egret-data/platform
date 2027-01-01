@@ -61,13 +61,12 @@
 //! that population from growing silently.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 use std::time::Duration;
 
 use egret_core::UserId;
 use egret_metastore::Db;
 use egret_workflow::worker::{self, Handlers};
-use egret_workflow::{CreateFlowInput, FlowRepo, WorkflowRefs};
+use egret_workflow::{CreateFlowInput, FlowRepo, RefKind, WorkflowRefPort};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -231,7 +230,6 @@ fn oracle_plugin_configurations() -> egret_config::PluginConfigurations {
         r#type: egret_workflow::scripts::DOCKER_RUNNER.to_string(),
         values: PluginConfigurationValues {
             allowed_images: Some(vec!["*".into(), "*/*".into(), "*/*/*".into()]),
-            allowed_types: None,
         },
     }])
 }
@@ -313,8 +311,8 @@ pub enum Filed {
 ///
 /// Pass 1 is `routes::create_flow` without the HTTP: `spec::parse`, the plan as
 /// `serde_json::to_value(&flow)`, `FlowRepo::create`. Pass 2 is
-/// `routes::publish_flow` without the HTTP: `publish::publish` through the real
-/// [`WorkflowRefs`]. Nothing here inserts a row itself.
+/// `publish::publish` with a
+/// reference port that is never asked. Nothing here inserts a row itself.
 ///
 /// **`publish` refuses almost the whole corpus, and that is this task's
 /// finding rather than its bug** — see this module's `PUBLISH_REFUSED_*`
@@ -367,7 +365,6 @@ pub async fn publish_corpus(pool: &PgPool, ws: Uuid, by: UserId) -> BTreeMap<Str
         feature_enabled: true,
         plugin_configurations: &plugin_configurations,
         default_runner: Some(egret_workflow::scripts::RunnerKind::Docker),
-        kestra_plugins_enabled: false,
     };
 
     let entries = super::corpus();
@@ -419,17 +416,10 @@ pub async fn publish_corpus(pool: &PgPool, ws: Uuid, by: UserId) -> BTreeMap<Str
 
     name_contest_won_by_the_right_file(&repo, ws, &drafts).await;
 
-    // Pass 2 — the version. `routes::publish_flow`, minus the HTTP, through the
-    // real `WorkflowRefs`. A `Subflow` or `dependsOn` pair resolves through
+    // Pass 2 — the version. A `Subflow` or `dependsOn` pair resolves through
     // `FlowRepo::find_in_workspace` (debt §5.1, 2026-10-19), as in the product,
-    // over the table pass 1 has just finished filling. The port has no
-    // `RefKind::Subflow` any more, so the lookup census that counted it
-    // (`SUBFLOW_LOOKUPS_ON_PUBLISHED`/`_ON_REFUSED`, 45/3 until 2026-10-19,
-    // then 0/0) was removed with it: a publish cannot go back to the port.
-    let refs = WorkflowRefs {
-        dataapi_endpoints: Arc::new(NoDataApi),
-        databases: Arc::new(NoDatabases),
-    };
+    // over the table pass 1 has just finished filling.
+    let refs = NoRefs;
     for (corpus_id, flow) in &drafts {
         let outcome = match egret_workflow::publish::publish_gated(
             &repo,
@@ -1128,34 +1118,22 @@ fn publish_class(message: &str) -> String {
     message.chars().take(60).collect()
 }
 
-/// `RefKind::DataApiEndpoint` is structurally unreachable from this corpus,
-/// and this double is how that is asserted rather than assumed.
-///
-/// It is declared by an `egret.*` task type (`spec::registry::TASK_TYPES`),
-/// `publish` only reads a `RefField` after `registry::known_type` has
-/// already matched, and `no_corpus_entry_can_exercise_the_egret_sql_handler`
-/// measures that no corpus flow names an `egret.*` type at all. A double
-/// that answered `Ok(None)` instead would turn a corpus that had grown one
-/// into a silent `NotFound` indistinguishable from the 300-odd refusals
-/// beside it. Same shape, and the same reason, as `refs.rs`'s own
-/// `UnreachableDataApi`.
-struct NoDataApi;
+/// A reference is structurally unreachable from this corpus, and this double
+/// is how that is asserted rather than assumed: only an `egret.*` task type
+/// declares one, and `no_corpus_entry_can_exercise_the_egret_sql_handler`
+/// measures that no corpus flow names such a type. A double that answered
+/// `Ok(None)` would turn a corpus that had grown one into a silent `NotFound`
+/// among 300-odd refusals.
+struct NoRefs;
 
 #[async_trait::async_trait]
-impl egret_dataapi_api::DataApiEndpointPort for NoDataApi {
-    async fn workspace_of(&self, _id: Uuid) -> Result<Option<Uuid>, egret_core::Error> {
-        unreachable!("no corpus flow names an `egret.dataapi.call`")
-    }
-}
-
-/// The same for `RefKind::Database` (package #4 Task C5): no corpus flow
-/// names an `egret.sql`, which is Kestra's corpus's absence, not egret's.
-struct NoDatabases;
-
-#[async_trait::async_trait]
-impl egret_query_api::DatabaseOwnerPort for NoDatabases {
-    async fn workspace_of(&self, _id: Uuid) -> Result<Option<Uuid>, egret_core::Error> {
-        unreachable!("no corpus flow names an `egret.sql`")
+impl WorkflowRefPort for NoRefs {
+    async fn workspace_of(
+        &self,
+        kind: RefKind,
+        _: &str,
+    ) -> Result<Option<(Uuid, Uuid)>, egret_core::Error> {
+        unreachable!("no corpus flow names a {kind:?}")
     }
 }
 

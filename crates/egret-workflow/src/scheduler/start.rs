@@ -11,29 +11,28 @@
 
 use egret_core::Error;
 
-/// The per-workspace feature key whose OFF row freezes every trigger in the
-/// workspace (W12 final review I3). Read from `workspace_features`, the table
-/// the route gate in `egret_workspace::context` (`WsContext`) reads through
-/// `WorkspaceRepo::disabled_features`, with the same rule: a row is what it
-/// says, and an absent row is the key's `default_enabled`
-/// ([`workflows_feature_default`], bound beside the key). Tied to the catalog
-/// by `fire.rs`'s `the_feature_key_is_the_one_the_route_gate_uses`.
-pub(crate) const WORKFLOWS_FEATURE: &str = "workflows";
+/// The per-workspace feature key that must be ON for a trigger to fire: every
+/// flow that is left is a dbt job or pipeline. Read from `workspace_features`,
+/// the table the route gate in `egret_workspace::context` (`WsContext`) reads
+/// through `WorkspaceRepo::disabled_features`, with the same rule: a row is
+/// what it says, and an absent row is the key's `default_enabled`
+/// ([`dbt_feature_default`]). Tied to the catalog by `fire.rs`'s
+/// `the_feature_key_is_the_one_the_route_gate_uses`.
+pub(crate) const DBT_FEATURE: &str = "dbt";
 
-/// What an absent `workspace_features` row for [`WORKFLOWS_FEATURE`] means:
-/// the catalog's `default_enabled`, read rather than restated (W5a made
-/// "absent = on" a per-key property). `false` for a key the catalog does not
-/// hold, the fail-closed answer.
-pub(crate) fn workflows_feature_default() -> bool {
-    egret_workspace::features::default_enabled(WORKFLOWS_FEATURE).unwrap_or(false)
+/// What an absent `workspace_features` row for [`DBT_FEATURE`] means: the
+/// catalog's `default_enabled`, read rather than restated. `false` for a key
+/// the catalog does not hold, the fail-closed answer.
+pub(crate) fn dbt_feature_default() -> bool {
+    egret_workspace::features::default_enabled(DBT_FEATURE).unwrap_or(false)
 }
 
 /// The four off switches that live outside the YAML, as one SQL fragment over
 /// a `workflow.flows` row aliased **`f`**: the flow is not deleted, its
 /// `state` is not `'disabled'`, its workspace is `active`, and the
-/// workspace's `workflows` feature is ON. `$feature` is the placeholder the
-/// caller binds [`WORKFLOWS_FEATURE`] to and `$default` the one it binds
-/// [`workflows_feature_default`] to: the row's `enabled`, or the default when
+/// workspace's `dbt` feature is ON. `$feature` is the placeholder the
+/// caller binds [`DBT_FEATURE`] to and `$default` the one it binds
+/// [`dbt_feature_default`] to: the row's `enabled`, or the default when
 /// there is no row (W5a: "absent = on" is the catalog's per-key
 /// `default_enabled`, not a rule this SQL may restate).
 ///
@@ -162,14 +161,14 @@ mod tests {
         ));
     }
 
-    /// W5a: the default bound for `workflows` is the catalog's, and it is ON
-    /// -- so the predicate answers what it answered before the rewrite.
+    /// The default bound for `dbt` is the catalog's, and it is OFF: a
+    /// workspace with no row fires nothing.
     #[test]
-    fn the_workflows_default_is_read_from_the_catalog() {
+    fn the_dbt_default_is_read_from_the_catalog() {
         assert_eq!(
-            Some(super::workflows_feature_default()),
-            egret_workspace::features::default_enabled(super::WORKFLOWS_FEATURE)
+            Some(super::dbt_feature_default()),
+            egret_workspace::features::default_enabled(super::DBT_FEATURE)
         );
-        assert!(super::workflows_feature_default());
+        assert!(!super::dbt_feature_default());
     }
 }

@@ -57,7 +57,7 @@ Phần đầu của trang chi tiết, form hay trình sửa là `DetailHeader`: 
 - `pill` (mặc định): các phần của một trang (Columns / Metrics của dataset, các mục của alert, các tab của catalog, Edit / Revisions / Executions / Triggers của flow).
 - `underline`: các panel bên trong một trình sửa hay công cụ (Data / Display của trình sửa chart, Results / History của SQL Lab, các mục của endpoint, panel thông tin của dashboard).
 
-Dải tab làm bằng link của router dùng `tabsListClass(variant)` và `tabsTriggerClass(variant)`, hai hàm này tô `aria-current="page"` giống một trigger đang chọn. Icon trong trigger được component tự giãn cách; không thêm margin. Các dải tự viết được phép là tab tài liệu mà người dùng mở, đóng, đổi tên hay kéo thả: `DashboardTabBar` (`frontend/src/components/chart/dashboard/DashboardTabBar.tsx`), `PanelTabStrip` (`frontend/src/components/workflows/panels/PanelTabStrip.tsx`) và dải file đang mở trong `NamespaceFiles` (`frontend/src/components/workflows/namespaces/files/NamespaceFiles.tsx`). Bộ chuyển statement của Data API (`frontend/src/routes/explore/dataapi/detail/Query.tsx`) là phần tử `role="tab"` thường để `fieldset` bị vô hiệu hoá không vô hiệu hoá được nó, và dùng `tabsTriggerClass("underline")`.
+Dải tab làm bằng link của router dùng `tabsListClass(variant)` và `tabsTriggerClass(variant)`, hai hàm này tô `aria-current="page"` giống một trigger đang chọn. Icon trong trigger được component tự giãn cách; không thêm margin. Các dải tự viết được phép là tab tài liệu mà người dùng mở, đóng, đổi tên hay kéo thả: `DashboardTabBar` (`frontend/src/components/chart/dashboard/DashboardTabBar.tsx`). Bộ chuyển statement của Data API (`frontend/src/routes/explore/dataapi/detail/Query.tsx`) là phần tử `role="tab"` thường để `fieldset` bị vô hiệu hoá không vô hiệu hoá được nó, và dùng `tabsTriggerClass("underline")`.
 **Làm thế này:** `frontend/src/components/ui/tabs.tsx`; tab bằng link router: `frontend/src/routes/explore/dataapi/EndpointDetail.tsx`. **Kiểm bằng:** review và test (`frontend/src/components/layout/__tests__/pageFrame.test.tsx`). **Vì sao:** KI-216: năm kiểu tab cho cùng một việc.
 
 #### FE-PAGE-10 — Màn hình nhỏ: thanh icon, bảng cuộn, tab xuống dòng · PHẢI
@@ -141,7 +141,7 @@ Tên của một đối tượng trong danh sách hay bảng là link tới đ�
 
 #### FE-VISUAL-8 — Trạng thái là `StatusBadge` · PHẢI
 Một trạng thái (active, archived, disabled, allow, deny, success, failed, paused, live) hiển thị bằng `StatusBadge`: nền nhạt của một token trạng thái (`success`, `destructive`, `highlight`, `primary`, `neutral`, `inactive`), chữ màu `--foreground`, từ viết hoa kiểu câu (`active` hiện thành *Active*). Không bao giờ tô nền đặc (`backgroundColor: var(--success)`), không chấm kèm chữ trơn, không dùng variant `success`/`warning`/`processing` dùng palette thô của `Badge` cho trạng thái. Loại hay số đếm (`s3`, `trino`, `built-in`, `3`) không phải trạng thái và vẫn là `Badge` thường.
-**Làm thế này:** `frontend/src/components/ui/status-badge.tsx` (`StatusBadge`, `STATUS_TONE`); có kèm glyph: `frontend/src/components/workflows/StateChip.tsx`. **Kiểm bằng:** review và test (`frontend/src/components/layout/__tests__/pageFrame.test.tsx`); độ tương phản của chữ đo bằng `frontend/tests/e2e/dataapi-badge-ink.spec.ts` (qua `routes/explore/dataapi/chipTone.ts`, file này đọc `STATUS_TONE`). **Vì sao:** KI-222: *active* nền xanh đặc ở Control Plane, *Active* nền nhạt ở Explore, một chấm ở trang cấu hình.
+**Làm thế này:** `frontend/src/components/ui/status-badge.tsx` (`StatusBadge`, `STATUS_TONE`). **Kiểm bằng:** review và test (`frontend/src/components/layout/__tests__/pageFrame.test.tsx`); độ tương phản của chữ đo bằng `frontend/tests/e2e/dataapi-badge-ink.spec.ts` (qua `routes/explore/dataapi/chipTone.ts`, file này đọc `STATUS_TONE`). **Vì sao:** KI-222: *active* nền xanh đặc ở Control Plane, *Active* nền nhạt ở Explore, một chấm ở trang cấu hình.
 
 ## 5. Form (FE-FORM)
 
@@ -171,7 +171,7 @@ API client được sinh lại bằng `npm run gen:api`, không bao giờ bằng
 Endpoint mới được dùng qua hook do orval sinh ra. Query key tự viết lấy từ một factory key theo domain (`queryKeys.ts` trong thư mục của domain), có tiền tố là tên domain.
 - **Ngoại lệ.** Có thể gọi thẳng một hàm fetch do orval sinh ra (không bao giờ là `fetch` tự viết) khi lời gọi cần con trỏ (cursor) qua nhiều trang, một abort signal cho mỗi request, hoặc tham số tính lúc fetch. Mỗi chỗ gọi như vậy có một dòng chú thích nêu lý do.
 
-**Làm thế này:** `frontend/src/routes/control-plane/queryKeys.ts`; một ngoại lệ: `frontend/src/components/workflows/executions/logs/useLogFollow.ts` (con trỏ qua nhiều trang). **Kiểm bằng:** review.
+**Làm thế này:** `frontend/src/routes/control-plane/queryKeys.ts`. **Kiểm bằng:** review.
 
 #### FE-DATA-3 — `localStorage` chỉ giữ tuỳ chọn · PHẢI
 Dữ liệu từ server không bao giờ được cache trong `localStorage`. `localStorage` chỉ giữ tuỳ chọn của từng người xem (theme, một panel đang thu gọn), và mọi lần truy cập đều được bọc để trang vẫn chạy khi không có nó.
@@ -180,12 +180,12 @@ Dữ liệu từ server không bao giờ được cache trong `localStorage`. `l
 ## 7. Routing (FE-ROUTE)
 
 #### FE-ROUTE-1 — Route nằm trong `App.tsx`, sau guard của nó · PHẢI
-Route được khai báo trong `frontend/src/App.tsx`, hoặc trong module của một khu vực lazy mà `App.tsx` mount (route con của khu vực phải nằm ở đó, nếu không `App.tsx` sẽ import các trang của nó một cách eager; ví dụ `frontend/src/routes/workflows/WorkflowsRoutes.tsx`). Mỗi route được bọc trong guard mà khu vực của nó cần (`RequireFeature`, `RequirePermission`, `RequireGlobalAdmin`). Redirect dùng đường dẫn tuyệt đối.
+Route được khai báo trong `frontend/src/App.tsx`, hoặc trong module của một khu vực lazy mà `App.tsx` mount (route con của khu vực phải nằm ở đó, nếu không `App.tsx` sẽ import các trang của nó một cách eager; ví dụ `frontend/src/routes/pipelines/PipelinesRoutes.tsx`). Mỗi route được bọc trong guard mà khu vực của nó cần (`RequireFeature`, `RequirePermission`, `RequireGlobalAdmin`). Redirect dùng đường dẫn tuyệt đối.
 **Làm thế này:** `frontend/src/auth/guards.tsx`. **Kiểm bằng:** review.
 
 #### FE-ROUTE-2 — Khu vực tính năng mới được lazy-load · PHẢI
-Mọi khu vực tính năng mới, bắt đầu từ Workflow, được tách code bằng `React.lazy` và `Suspense`, với fallback là skeleton.
-**Làm thế này:** một khu vực route: `workflows/*` trong `frontend/src/App.tsx` (`lazy(() => import("@/routes/workflows/WorkflowsRoutes"))` bên trong `LazyRouteArea`, `frontend/src/components/layout/LazyRouteArea.tsx`: `Suspense` với fallback là skeleton, dưới một error boundary để một chunk tải hỏng hiện nút tải lại thay vì cả app trắng trơn); một component: `frontend/src/components/monaco/MonacoEditor.tsx`. **Kiểm bằng:** test: mỗi khu vực lazy một bundle test, `npm run test:bundle:workflows` (`frontend/scripts/assert-workflows-lazy.mjs`) cho các module Workflows mà nó liệt kê, mỗi module một marker, `npm run test:bundle:governance-data` (`frontend/scripts/assert-governance-data-lazy.mjs`) cho khu vực Data của Governance, `npm run test:bundle:governance-people` (`frontend/scripts/assert-governance-people-lazy.mjs`) cho khu vực People của Governance, `npm run test:bundle:governance-overview` (`frontend/scripts/assert-governance-overview-lazy.mjs`) cho Overview của Governance, `npm run test:bundle:governance-engines` (`frontend/scripts/assert-governance-engines-lazy.mjs`) cho khu vực Engine & policy của Governance, `npm run test:bundle:governance-classification` (`frontend/scripts/assert-governance-classification-lazy.mjs`) cho khu vực Classification của Governance, và `npm run test:bundle:monaco` (`frontend/scripts/assert-monaco-lazy.mjs`) cho Monaco.
+Mọi khu vực tính năng mới được tách code bằng `React.lazy` và `Suspense`, với fallback là skeleton.
+**Làm thế này:** một khu vực route: `pipelines/:ws/*` trong `frontend/src/App.tsx` (`lazy(() => import("@/routes/pipelines/PipelinesRoutes"))` bên trong `LazyRouteArea`, `frontend/src/components/layout/LazyRouteArea.tsx`: `Suspense` với fallback là skeleton, dưới một error boundary để một chunk tải hỏng hiện nút tải lại thay vì cả app trắng trơn); một component: `frontend/src/components/monaco/MonacoEditor.tsx`. **Kiểm bằng:** test: mỗi khu vực lazy một bundle test, `npm run test:bundle:governance-data` (`frontend/scripts/assert-governance-data-lazy.mjs`) cho khu vực Data của Governance, `npm run test:bundle:governance-people` (`frontend/scripts/assert-governance-people-lazy.mjs`) cho khu vực People của Governance, `npm run test:bundle:governance-overview` (`frontend/scripts/assert-governance-overview-lazy.mjs`) cho Overview của Governance, `npm run test:bundle:governance-engines` (`frontend/scripts/assert-governance-engines-lazy.mjs`) cho khu vực Engine & policy của Governance, `npm run test:bundle:governance-classification` (`frontend/scripts/assert-governance-classification-lazy.mjs`) cho khu vực Classification của Governance, và `npm run test:bundle:monaco` (`frontend/scripts/assert-monaco-lazy.mjs`) cho Monaco.
 
 #### FE-ROUTE-3 — URL kebab-case, thuộc workspace · PHẢI
 URL viết kebab-case và thuộc workspace, dưới `/explore/:workspace/…`.
@@ -203,7 +203,7 @@ Focus dùng ring chung (`focus-visible:ring-2 focus-visible:ring-ring`). Chỉ b
 
 #### FE-A11Y-3 — Mọi thứ bấm được đều dùng được bằng bàn phím · PHẢI
 Mọi phần tử bấm được đều dùng được bằng bàn phím. Phần tử không phải nút mà được cho bấm thì có role, `tabIndex` và xử lý Enter/Space. Nút chỉ có icon thì có `aria-label`. Vùng `role="log"` cuộn được có `tabIndex={0}`, để bàn phím cuộn được nó (`scrollable-region-focusable` của axe); danh sách có windowing giữ cho dòng đang giữ focus luôn được render.
-**Làm thế này:** `frontend/src/components/ui/icon-button.tsx` cho nút chỉ có icon; `frontend/src/components/workflows/executions/logs/LogView.tsx` cho vùng log cuộn được. **Kiểm bằng:** review.
+**Làm thế này:** `frontend/src/components/ui/icon-button.tsx` cho nút chỉ có icon; `frontend/src/components/dbt/studio/LogViewer.tsx` cho vùng log cuộn được. **Kiểm bằng:** review.
 
 #### FE-A11Y-4 — Không bao giờ chỉ dùng màu · PHẢI
 Thông tin không bao giờ chỉ truyền bằng màu; chart giữ kiểu đường, marker và mô tả `aria` của nó (FE-VISUAL-6).
@@ -239,8 +239,7 @@ Số nhiều do trang tự viết ra (`singular` của `SummaryStrip`), không g
 
 #### FE-REF-1 — Visual của egret, luồng của sản phẩm gốc · PHẢI
 Hệ visual là của egret. Cấu trúc và luồng thao tác chép sản phẩm gốc của khu vực đó:
-- BI (chart, dashboard, bảng, panel cấu hình): Metabase, kể cả cách chia tab và dạng dòng của panel cấu hình;
-- Workflow: Kestra.
+- BI (chart, dashboard, bảng, panel cấu hình): Metabase, kể cả cách chia tab và dạng dòng của panel cấu hình.
 
 **Làm thế này:** ví dụ: `frontend/src/components/chart/settings/` (panel cấu hình theo dạng Metabase). **Kiểm bằng:** review.
 
@@ -271,7 +270,7 @@ Mọi thay đổi frontend qua được, chạy từ `frontend/`:
 - `npx tsc -b`
 - `npm run test`
 - `npm run build`
-- các bundle test mà thay đổi chạm tới (`npm run test:bundle`, `test:bundle:xlsx`, `test:bundle:csp`, `test:bundle:monaco`, `test:bundle:workflows`, `test:bundle:governance-data`, `test:bundle:governance-people`, `test:bundle:governance-overview`, `test:bundle:governance-engines`, `test:bundle:governance-classification`)
+- các bundle test mà thay đổi chạm tới (`npm run test:bundle`, `test:bundle:xlsx`, `test:bundle:csp`, `test:bundle:monaco`, `test:bundle:governance-data`, `test:bundle:governance-people`, `test:bundle:governance-overview`, `test:bundle:governance-engines`, `test:bundle:governance-classification`)
 
 **Làm thế này:** các script trong `frontend/package.json`. **Kiểm bằng:** review: reviewer xác nhận cổng kiểm đã chạy.
 
@@ -323,7 +322,7 @@ Mọi rule mà reviewer phải xác nhận đều ở đây: hoặc lint không 
 - [ ] FE-COPY-2 — Lỗi nói chuyện gì xảy ra và làm gì tiếp; không exception thô hay stack trace.
 - [ ] FE-COPY-3 — Chữ nhắc tên một control có test kiểm control đó tồn tại đúng tên ấy.
 - [ ] FE-COPY-4 — Trang tự viết số nhiều.
-- [ ] FE-REF-1 — Hệ visual của egret; cấu trúc và luồng của sản phẩm gốc (Metabase cho BI, Kestra cho Workflow).
+- [ ] FE-REF-1 — Hệ visual của egret; cấu trúc và luồng của sản phẩm gốc (Metabase cho BI).
 - [ ] FE-REF-2 — Đã so với một bản đang chạy; khác biệt có chủ ý được ghi vào spec.
 - [ ] FE-TEST-1 — Test render component thật, kiểm qua DOM, không chép biểu thức, fixture có thể làm test thất bại.
 - [ ] FE-TEST-2 — Kết quả hiển thị đã kiểm trên trình duyệt thật.
@@ -384,4 +383,4 @@ wc -l ../docs/vi/ui-conventions.md ../docs/en/ui-conventions.md                 
 grep -rn 'type="\(date\|datetime-local\|time\|month\)"' src --include='*.tsx' | grep -v __tests__ | wc -l            # (11)
 ```
 
-**Lệnh grep đã thu hẹp (2026-10-10, final review của W7a).** Lệnh (3) và (5) từng đếm cả code đúng rule, nên các phần W7a thêm vào dù đúng rule vẫn trông như nợ mới (FE-PAGE-4 từ 19 lên 21, FE-STATE-3 từ 20 lên 22). Giờ chúng bỏ qua dòng comment, và (5) bỏ qua dòng `title=`, tức tiêu đề của `EmptyState` (dạng đúng rule). Với cùng lệnh đã thu hẹp, số đếm trước W7a là 16 và 6. Dòng duy nhất của W7a mà (3) còn đếm là đúng rule: `<table>` nhóm theo namespace trong `src/routes/workflows/FlowsList.tsx`, một grid đặc thù được phép, có comment FE-PAGE-4.
+**Lệnh grep đã thu hẹp (2026-10-10, final review của W7a).** Lệnh (3) và (5) từng đếm cả code đúng rule, nên các phần W7a thêm vào dù đúng rule vẫn trông như nợ mới (FE-PAGE-4 từ 19 lên 21, FE-STATE-3 từ 20 lên 22). Giờ chúng bỏ qua dòng comment, và (5) bỏ qua dòng `title=`, tức tiêu đề của `EmptyState` (dạng đúng rule). Với cùng lệnh đã thu hẹp, số đếm trước W7a là 16 và 6. Dòng duy nhất của W7a mà (3) còn đếm là đúng rule: `<table>` nhóm theo namespace trong danh sách flow (đã bỏ), một grid đặc thù được phép, có comment FE-PAGE-4.

@@ -276,9 +276,8 @@ async fn a_disabled_row_is_never_claimed_and_does_not_block() {
     let on = fx.flow(&flow_yaml("on", "", "")).await;
     common::make_due(&fx.db, off, "s", 5).await;
     common::make_due(&fx.db, on, "s", 1).await;
-    let before = row(&fx.db, off).await.unwrap();
     assert!(
-        before.disabled,
+        row(&fx.db, off).await.unwrap().disabled,
         "the YAML's `disabled: true` reached the column"
     );
 
@@ -291,13 +290,16 @@ async fn a_disabled_row_is_never_claimed_and_does_not_block() {
     );
     assert_eq!(executions_of(&fx.db, on).await, 1);
     assert_eq!(executions_of(&fx.db, off).await, 0);
-    // `updated_at` included: a claimed-then-frozen row is re-synced, which
-    // writes it, so an identical row means the row was never claimed at all.
-    assert_eq!(row(&fx.db, off).await.unwrap(), before);
+    let after = row(&fx.db, off).await.unwrap();
+    assert!(after.disabled);
+    assert!(
+        due_date(&fx.db, off).await > Utc::now(),
+        "its ticks are passed over, not kept for later"
+    );
 }
 
 #[tokio::test]
-async fn every_off_switch_leaves_the_dates_frozen() {
+async fn every_off_switch_passes_its_due_ticks_over() {
     let Some(fx) = fx().await else { return };
     let state_off = fx.flow(&flow_yaml("state_off", "", "")).await;
     let sql_deleted = fx.flow(&flow_yaml("sql_deleted", "", "")).await;
@@ -337,15 +339,11 @@ async fn every_off_switch_leaves_the_dates_frozen() {
     );
 
     let survivors = [state_off, sql_deleted, flow_yaml_off, trig_yaml_off];
-    let mut before = Vec::new();
-    for f in survivors {
-        before.push(row(&fx.db, f).await.expect("row survives"));
-    }
 
     assert_eq!(fx.pass().await, PassReport::default());
     assert_eq!(common::execution_count(&fx.db, fx.ws).await, 0);
-    for (f, b) in survivors.into_iter().zip(before) {
-        assert_eq!(row(&fx.db, f).await.unwrap(), b, "flow {f}");
+    for f in survivors {
+        assert!(due_date(&fx.db, f).await > Utc::now(), "flow {f}");
     }
 }
 
@@ -1090,13 +1088,12 @@ async fn an_undeclared_trigger_id_does_not_fire_and_resyncs() {
     );
 }
 
-/// Final review I3, the user's decision of 2026-09-25: a workspace whose
-/// `workflows` feature is OFF fires nothing, and its schedules FREEZE -- no
-/// tick consumed -- so turning the feature back on recovers every missed tick
-/// under `ALL`, like every other off switch. "Off" is read from the table the
+/// A workspace whose
+/// `dbt` feature is OFF fires nothing, and the ticks that come due meanwhile are
+/// passed over: turning the feature back on catches nothing up. "Off" is read from the table the
 /// route gate reads (`workspace_features`, `enabled = false`).
 #[tokio::test]
-async fn a_workspace_with_workflows_off_freezes_its_schedules() {
+async fn a_workspace_with_dbt_off_passes_over_its_schedules() {
     let Some(fx) = fx().await else { return };
     let flow = fx.flow(&flow_yaml("feature_off", "", "")).await;
     // Another workspace, feature on: the switch is per workspace.
@@ -1111,9 +1108,7 @@ async fn a_workspace_with_workflows_off_freezes_its_schedules() {
     .await;
     common::make_due(&fx.db, flow, "s", 3).await;
     common::make_due(&fx.db, other, "s", 1).await;
-    let first = due_date(&fx.db, flow).await;
-    common::disable_feature(&fx.db, fx.ws, "workflows").await;
-    let before = row(&fx.db, flow).await.unwrap();
+    common::disable_feature(&fx.db, fx.ws, "dbt").await;
 
     assert_eq!(
         fx.pass().await,
@@ -1125,48 +1120,36 @@ async fn a_workspace_with_workflows_off_freezes_its_schedules() {
     );
     assert_eq!(executions_of(&fx.db, other).await, 1);
     assert_eq!(common::execution_count(&fx.db, fx.ws).await, 0);
-    assert_eq!(
-        row(&fx.db, flow).await.unwrap(),
-        before,
-        "frozen: never claimed, so not even `updated_at` moved"
+    let next = due_date(&fx.db, flow).await;
+    assert!(
+        next > Utc::now(),
+        "passed over: the next tick, not the missed ones"
     );
 
     sqlx::query(
         "UPDATE workspace_features SET enabled = true \
-         WHERE workspace_id = $1 AND feature = 'workflows'",
+         WHERE workspace_id = $1 AND feature = 'dbt'",
     )
     .bind(fx.ws)
     .execute(&fx.db.pool)
     .await
     .unwrap();
-    for i in 1..=3 {
-        assert_eq!(
-            fx.pass().await,
-            PassReport {
-                fired: 1,
-                ..Default::default()
-            },
-            "pass {i} after the feature came back"
-        );
+    // Within the same minute as the pass above nothing is due.
+    if Utc::now() < next {
+        assert_eq!(fx.pass().await.fired, 0, "nothing is caught up");
+        assert_eq!(common::execution_count(&fx.db, fx.ws).await, 0);
     }
-    let want: Vec<_> = (0..3).map(|k| first + Duration::minutes(k)).collect();
-    assert_eq!(
-        common::scheduled_dates(&fx.db, flow).await,
-        want,
-        "every tick missed while off is recovered"
-    );
 }
 
-/// Companion to `a_workspace_with_workflows_off_freezes_its_schedules`: an
+/// Companion to `a_workspace_with_dbt_off_freezes_its_schedules`: an
 /// archived workspace (`workspaces.status <> 'active'`) freezes its schedules
 /// by the same rule `WsContext` (`crates/egret-workspace/src/context.rs`
 /// ~line 45: `.filter(|w| w.status == "active")`) and the webhook route
 /// (`crates/egret-workflow/src/webhook_routes.rs` ~line 518) already apply to
-/// every other entry point. No tick is consumed while archived, so
-/// re-activating the workspace recovers every missed tick under `ALL`, like
-/// every other off switch.
+/// every other entry point. Its due ticks are passed over, so re-activating the
+/// workspace starts nothing until the next tick, like every other off switch.
 #[tokio::test]
-async fn an_archived_workspace_freezes_its_schedules() {
+async fn an_archived_workspace_passes_over_its_schedules() {
     let Some(fx) = fx().await else { return };
     let flow = fx.flow(&flow_yaml("archived_ws", "", "")).await;
     // Another workspace, active: the switch is per workspace.
@@ -1181,13 +1164,11 @@ async fn an_archived_workspace_freezes_its_schedules() {
     .await;
     common::make_due(&fx.db, flow, "s", 3).await;
     common::make_due(&fx.db, other, "s", 1).await;
-    let first = due_date(&fx.db, flow).await;
     sqlx::query("UPDATE workspaces SET status = 'archived' WHERE id = $1")
         .bind(fx.ws)
         .execute(&fx.db.pool)
         .await
         .unwrap();
-    let before = row(&fx.db, flow).await.unwrap();
 
     assert_eq!(
         fx.pass().await,
@@ -1199,10 +1180,10 @@ async fn an_archived_workspace_freezes_its_schedules() {
     );
     assert_eq!(executions_of(&fx.db, other).await, 1);
     assert_eq!(common::execution_count(&fx.db, fx.ws).await, 0);
-    assert_eq!(
-        row(&fx.db, flow).await.unwrap(),
-        before,
-        "frozen: never claimed, so not even `updated_at` moved"
+    let next = due_date(&fx.db, flow).await;
+    assert!(
+        next > Utc::now(),
+        "passed over: the next tick, not the missed ones"
     );
 
     sqlx::query("UPDATE workspaces SET status = 'active' WHERE id = $1")
@@ -1210,22 +1191,11 @@ async fn an_archived_workspace_freezes_its_schedules() {
         .execute(&fx.db.pool)
         .await
         .unwrap();
-    for i in 1..=3 {
-        assert_eq!(
-            fx.pass().await,
-            PassReport {
-                fired: 1,
-                ..Default::default()
-            },
-            "pass {i} after the workspace was reactivated"
-        );
+    // Within the same minute as the pass above nothing is due.
+    if Utc::now() < next {
+        assert_eq!(fx.pass().await.fired, 0, "nothing is caught up");
+        assert_eq!(common::execution_count(&fx.db, fx.ws).await, 0);
     }
-    let want: Vec<_> = (0..3).map(|k| first + Duration::minutes(k)).collect();
-    assert_eq!(
-        common::scheduled_dates(&fx.db, flow).await,
-        want,
-        "every tick missed while archived is recovered"
-    );
 }
 
 /// **9a Task 6, on a schedule fire.** A `Pause` is a full flowable now, so a
@@ -1899,457 +1869,18 @@ async fn http_trigger_is_queued_at_now_plus_interval_and_advances_without_firing
     assert_eq!(fx.pass().await, PassReport::default());
 }
 
-/// #18d-2b Task 2: a served polling plugin trigger is a recognised poller --
-/// queued at `now + interval` (60s default), advanced when due, never frozen.
-/// No runtime is installed in this binary, so the poll is skipped (the poll
-/// itself is exercised below).
+/// Nothing polls a `kestra.` trigger any more: it gets no row on the queue.
 #[tokio::test]
-async fn plugin_trigger_is_queued_as_a_poller_and_never_frozen() {
+async fn a_plugin_trigger_is_not_queued() {
     let Some(fx) = fx().await else { return };
-    let src = "id: plug-tick\nnamespace: w12\ntriggers:\n  - id: s\n    type: kestra.io.kestra.plugin.jdbc.postgresql.Trigger\n    interval: PT30S\n    sql: select 1\ntasks:\n  - id: a\n    type: io.kestra.plugin.core.log.Log\n    message: hi\n";
+    let src = "id: plug-tick\nnamespace: w12\ntriggers:\n  - id: s\n    type: kestra.io.kestra.plugin.jdbc.postgresql.Trigger\n    sql: select 1\ntasks:\n  - id: a\n    type: io.kestra.plugin.core.log.Log\n    message: hi\n";
     let flow = fx.flow(src).await;
-    let first = due_date(&fx.db, flow).await;
-    let now = db_now(&fx.db).await;
-    assert!(
-        first > now && first <= now + Duration::seconds(31),
-        "now + interval: {first} vs {now}"
-    );
-    set_next(&fx.db, flow, "2026-01-01T00:00:00Z").await;
-    let r = fx.pass().await;
-    assert_eq!((r.fired, r.errored, r.frozen), (0, 0, 0), "{r:?}");
-    let next = due_date(&fx.db, flow).await;
-    let now = db_now(&fx.db).await;
-    assert!(
-        next > now + Duration::seconds(25) && next <= now + Duration::seconds(31),
-        "advanced by the spec interval: {next} vs {now}"
-    );
-    assert_eq!(executions_of(&fx.db, flow).await, 0);
-
-    let flow = fx
-        .flow(
-            &src.replace("    interval: PT30S\n", "")
-                .replace("plug-tick", "plug-def"),
-        )
-        .await;
-    let next = due_date(&fx.db, flow).await;
-    let now = db_now(&fx.db).await;
-    assert!(
-        next > now + Duration::seconds(55) && next <= now + Duration::seconds(61),
-        "default 60s: {next} vs {now}"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// #18d-2b Task 3: a due plugin poller polls the host out-of-lock.
-// ---------------------------------------------------------------------------
-
-use egret_workflow::scheduler::test_plugin_runtime;
-use egret_workflow::scripts::{RunnerKind, RunnerSpec};
-use egret_workflow::worker::commands::{
-    CommandsResult, HostFailure, LineObserver, TaskCommands, TaskRunner,
-};
-use egret_workflow::worker::handlers::kestra::KestraRuntime;
-use egret_workflow::worker::handlers::script::FixedFeatureState;
-use egret_workflow::worker::TaskInput;
-use std::sync::{Arc, Mutex};
-
-/// A runner that answers every run the same way and counts runs/releases.
-#[derive(Debug)]
-struct Stub {
-    answer: Result<CommandsResult, String>,
-    internal: bool,
-    runs: Mutex<usize>,
-    released: Mutex<usize>,
-}
-
-impl Stub {
-    fn ok(r: CommandsResult) -> Arc<Self> {
-        Arc::new(Self {
-            answer: Ok(r),
-            internal: false,
-            runs: Mutex::new(0),
-            released: Mutex::new(0),
-        })
-    }
-    /// A runner `Err`: `internal` is an outage, else an `InvalidInput` (what
-    /// the 120s timeout surfaces as).
-    fn err(message: &str, internal: bool) -> Arc<Self> {
-        Arc::new(Self {
-            answer: Err(message.to_string()),
-            internal,
-            runs: Mutex::new(0),
-            released: Mutex::new(0),
-        })
-    }
-    fn polled(&self) -> (usize, usize) {
-        (*self.runs.lock().unwrap(), *self.released.lock().unwrap())
-    }
-}
-
-#[async_trait::async_trait]
-impl TaskRunner for Stub {
-    async fn run(
-        &self,
-        _task: &TaskInput,
-        _commands: &TaskCommands,
-        _spec: &RunnerSpec,
-        _observer: &dyn LineObserver,
-    ) -> egret_core::Result<CommandsResult> {
-        *self.runs.lock().unwrap() += 1;
-        match &self.answer {
-            Ok(r) => Ok(r.clone()),
-            Err(m) if self.internal => Err(egret_core::Error::Internal(anyhow::anyhow!("{m}"))),
-            Err(m) => Err(egret_core::Error::InvalidInput(m.clone())),
-        }
-    }
-    async fn adopt(
-        &self,
-        _task: &TaskInput,
-        _commands: &TaskCommands,
-        _spec: &RunnerSpec,
-        _observer: &dyn LineObserver,
-    ) -> egret_core::Result<Option<CommandsResult>> {
-        Ok(None)
-    }
-    async fn cancel(
-        &self,
-        _task: &TaskInput,
-        _grace: std::time::Duration,
-        _spec: &RunnerSpec,
-    ) -> egret_core::Result<()> {
-        Ok(())
-    }
-    async fn release(&self, _task: &TaskInput, _spec: &RunnerSpec) -> egret_core::Result<()> {
-        *self.released.lock().unwrap() += 1;
-        Ok(())
-    }
-}
-
-/// Pins the plugin runtime for a test and unpins on drop (this binary's tests
-/// are serialised by `SERIAL`, which `Fx` holds).
-struct Pinned;
-
-impl Pinned {
-    fn runner(stub: &Arc<Stub>) -> Self {
-        test_plugin_runtime::pin(Some(Arc::new(KestraRuntime {
-            runner: stub.clone(),
-            runner_kind: RunnerKind::Docker,
-            features: Arc::new(FixedFeatureState(true)),
-            plugin_configurations: Default::default(),
-            host: egret_config::PluginHostConfig {
-                image: Some("registry.example/egret-plugin-host:test".into()),
-                ..Default::default()
-            },
-            secrets: Arc::new(NoSecrets),
-            files: None,
-            pool: None,
-        })));
-        Pinned
-    }
-    fn absent() -> Self {
-        test_plugin_runtime::pin(None);
-        Pinned
-    }
-}
-
-impl Drop for Pinned {
-    fn drop(&mut self) {
-        test_plugin_runtime::unpin();
-    }
-}
-
-struct NoSecrets;
-
-#[async_trait::async_trait]
-impl egret_workflow::runners::secrets::SecretSource for NoSecrets {
-    async fn get(
-        &self,
-        _workspace: Uuid,
-        name: &str,
-    ) -> Result<
-        std::collections::BTreeMap<String, String>,
-        egret_workflow::runners::secrets::SecretError,
-    > {
-        Err(egret_workflow::runners::secrets::SecretError::NotFound { name: name.into() })
-    }
-}
-
-fn plugin_yaml(id: &str, concurrent: bool, extra: &str) -> String {
-    format!(
-        "id: {id}\nnamespace: w12\ntriggers:\n  - id: s\n    type: kestra.io.kestra.plugin.jdbc.postgresql.Trigger\n    interval: PT30S\n    sql: select 1\n    allowConcurrent: {concurrent}\n{extra}tasks:\n  - id: a\n    type: io.kestra.plugin.core.log.Log\n    message: hi\n"
-    )
-}
-
-fn marker(fired: bool) -> CommandsResult {
-    CommandsResult {
-        trigger: Some(serde_json::json!({"fired": fired, "outputs": {}})),
-        ..CommandsResult::default()
-    }
-}
-
-fn host_exit(code: i32) -> CommandsResult {
-    CommandsResult {
-        exit_code: code,
-        host_failure: Some(HostFailure {
-            code,
-            message: "host said no".into(),
-        }),
-        ..CommandsResult::default()
-    }
-}
-
-/// The tick was consumed: advanced by the spec interval from now.
-async fn assert_advanced(fx: &Fx, flow: Uuid) {
-    let next = due_date(&fx.db, flow).await;
-    let now = db_now(&fx.db).await;
-    assert!(
-        next > now + Duration::seconds(25) && next <= now + Duration::seconds(31),
-        "advanced by the interval: {next} vs {now}"
-    );
-}
-
-#[tokio::test]
-async fn a_due_plugin_poller_that_does_not_fire_advances_and_starts_nothing() {
-    let Some(fx) = fx().await else { return };
-    let stub = Stub::ok(marker(false));
-    let _pin = Pinned::runner(&stub);
-    let flow = fx.flow(&plugin_yaml("plug-quiet", true, "")).await;
-
-    // Not due: skipped, the host is not asked.
-    assert_eq!(fx.pass().await, PassReport::default());
-    assert_eq!(stub.polled(), (0, 0));
-
-    set_next(&fx.db, flow, "2026-01-01T00:00:00Z").await;
-    let r = fx.pass().await;
-    assert_eq!(
-        (r.fired, r.errored, r.frozen, r.skipped),
-        (0, 0, 0, 1),
-        "{r:?}"
-    );
-    assert_eq!(stub.polled(), (1, 1), "polled once, container released");
-    assert_advanced(&fx, flow).await;
-    assert_eq!(executions_of(&fx.db, flow).await, 0);
-    assert_eq!(row(&fx.db, flow).await.unwrap().last_error, None);
-}
-
-fn marker_with(outputs: serde_json::Value, labels: &[&str]) -> CommandsResult {
-    CommandsResult {
-        trigger: Some(
-            serde_json::json!({"fired": true, "outputs": outputs, "labels": labels.iter().map(|l| { let (k, v) = l.split_once('=').unwrap(); serde_json::json!({"key": k, "value": v}) }).collect::<Vec<_>>()}),
-        ),
-        ..CommandsResult::default()
-    }
-}
-
-async fn trigger_of(db: &Db, flow: Uuid) -> Option<serde_json::Value> {
-    sqlx::query_scalar("SELECT execution_trigger FROM workflow.executions WHERE flow_id = $1")
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM workflow.triggers WHERE flow_id = $1")
         .bind(flow)
-        .fetch_optional(&db.pool)
+        .fetch_one(&fx.db.pool)
         .await
-        .unwrap()
-}
-
-/// #18d-2b Task 4: a fired marker starts one execution whose `trigger.*` is the
-/// outputs; the plugin's labels land minus every `system.*` key.
-#[tokio::test]
-async fn a_fired_plugin_poller_starts_an_execution_with_outputs_and_filtered_labels() {
-    let Some(fx) = fx().await else { return };
-    let stub = Stub::ok(marker_with(
-        serde_json::json!({"rows": [{"id": 1}], "size": 1}),
-        &["team=data", "system.correlationId=abc", "system.from=x"],
-    ));
-    let _pin = Pinned::runner(&stub);
-    let flow = fx.flow(&plugin_yaml("plug-fired", true, "")).await;
-    set_next(&fx.db, flow, "2026-01-01T00:00:00Z").await;
-    let r = fx.pass().await;
-    assert_eq!((r.fired, r.errored), (1, 0), "{r:?}");
-    assert_eq!(stub.polled(), (1, 1));
-    assert_advanced(&fx, flow).await;
-    assert_eq!(executions_of(&fx.db, flow).await, 1);
-    let t = trigger_of(&fx.db, flow).await.expect("a trigger record");
-    assert_eq!(t["id"], "s");
-    assert_eq!(t["type"], "kestra.io.kestra.plugin.jdbc.postgresql.Trigger");
-    assert_eq!(
-        t["variables"],
-        serde_json::json!({"rows": [{"id": 1}], "size": 1})
-    );
-    assert_eq!(
-        labels_of(&fx.db, flow).await,
-        Some(serde_json::json!([{"key": "team", "value": "data"}]))
-    );
-}
-
-#[tokio::test]
-async fn a_plugin_when_gates_the_start_on_trigger_outputs_and_still_advances() {
-    let Some(fx) = fx().await else { return };
-    let stub = Stub::ok(marker_with(serde_json::json!({"size": 1}), &[]));
-    let _pin = Pinned::runner(&stub);
-    let falsy = fx
-        .flow(&plugin_yaml(
-            "plug-when-no",
-            true,
-            "    when: \"{{ trigger.size > 5 }}\"\n",
-        ))
-        .await;
-    set_next(&fx.db, falsy, "2026-01-01T00:00:00Z").await;
-    let r = fx.pass().await;
-    assert_eq!((r.fired, r.skipped), (0, 1), "{r:?}");
-    assert_advanced(&fx, falsy).await;
-    assert_eq!(executions_of(&fx.db, falsy).await, 0);
-
-    let truthy = fx
-        .flow(&plugin_yaml(
-            "plug-when-yes",
-            true,
-            "    when: \"{{ trigger.size == 1 }}\"\n",
-        ))
-        .await;
-    set_next(&fx.db, truthy, "2026-01-01T00:00:00Z").await;
-    let r = fx.pass().await;
-    assert_eq!(r.fired, 1, "{r:?}");
-    assert_eq!(executions_of(&fx.db, truthy).await, 1);
-}
-
-#[tokio::test]
-async fn a_host_error_is_a_trigger_error_that_still_advances() {
-    let Some(fx) = fx().await else { return };
-    // The 120s bound itself is #18d-2a's (`evaluate_trigger_within`); here the
-    // runner returns the `InvalidInput` it surfaces as.
-    let cases: Vec<(&str, Arc<Stub>, &str)> = vec![
-        (
-            "exit-refused",
-            Stub::ok(host_exit(2)),
-            "trigger refused (exit 2)",
-        ),
-        (
-            "exit-threw",
-            Stub::ok(host_exit(3)),
-            "trigger threw (exit 3)",
-        ),
-        (
-            "exit-unsupported",
-            Stub::ok(host_exit(4)),
-            "(needs unsupported) (exit 4)",
-        ),
-        (
-            "timeout",
-            Stub::err("the trigger host timed out after 120s", false),
-            "timed out after 120s",
-        ),
-        ("outage", Stub::err("daemon down", true), "daemon down"),
-    ];
-    for (name, stub, said) in cases {
-        let _pin = Pinned::runner(&stub);
-        let flow = fx
-            .flow(&plugin_yaml(&format!("plug-err-{name}"), true, ""))
-            .await;
-        set_next(&fx.db, flow, "2026-01-01T00:00:00Z").await;
-        let r = fx.pass().await;
-        assert_eq!((r.fired, r.errored), (0, 1), "{name}: {r:?}");
-        assert_eq!(stub.polled(), (1, 1), "{name}: released");
-        assert_advanced(&fx, flow).await;
-        assert_eq!(executions_of(&fx.db, flow).await, 0, "{name}");
-        let why = row(&fx.db, flow)
-            .await
-            .unwrap()
-            .last_error
-            .unwrap_or_default();
-        assert!(why.contains(said), "{name}: {why}");
-        // No hot loop: the next pass does not poll again.
-        assert_eq!(fx.pass().await, PassReport::default(), "{name}");
-        assert_eq!(stub.polled(), (1, 1), "{name}");
-    }
-}
-
-#[tokio::test]
-async fn fail_on_trigger_error_turns_a_host_error_into_a_born_failed_execution() {
-    let Some(fx) = fx().await else { return };
-    let stub = Stub::ok(host_exit(3));
-    let _pin = Pinned::runner(&stub);
-    let flow = fx
-        .flow(&plugin_yaml(
-            "plug-failing",
-            true,
-            "    failOnTriggerError: true\n",
-        ))
-        .await;
-    set_next(&fx.db, flow, "2026-01-01T00:00:00Z").await;
-    let r = fx.pass().await;
-    assert_eq!((r.fired, r.errored), (0, 1), "{r:?}");
-    assert_advanced(&fx, flow).await;
-    assert_eq!(executions_of(&fx.db, flow).await, 1, "born failed");
-    let state: String =
-        sqlx::query_scalar("SELECT state FROM workflow.executions WHERE flow_id = $1")
-            .bind(flow)
-            .fetch_one(&fx.db.pool)
-            .await
-            .unwrap();
-    assert_eq!(state, "FAILED");
-}
-
-#[tokio::test]
-async fn no_installed_runtime_skips_the_poll_and_advances() {
-    let Some(fx) = fx().await else { return };
-    let _pin = Pinned::absent();
-    let flow = fx.flow(&plugin_yaml("plug-norun", true, "")).await;
-    set_next(&fx.db, flow, "2026-01-01T00:00:00Z").await;
-    let r = fx.pass().await;
-    assert_eq!((r.fired, r.errored, r.skipped), (0, 0, 1), "{r:?}");
-    assert_advanced(&fx, flow).await;
-    assert_eq!(executions_of(&fx.db, flow).await, 0);
-}
-
-/// `allowConcurrent: false` (the Kestra default) holds the poll while an
-/// execution this trigger started is live: not polled, not advanced.
-#[tokio::test]
-async fn allow_concurrent_false_holds_a_plugin_poll_while_an_execution_is_live() {
-    let Some(fx) = fx().await else { return };
-    let stub = Stub::ok(marker(false));
-    let _pin = Pinned::runner(&stub);
-    let src = plugin_yaml("plug-hold", false, "");
-    let flow = fx.flow(&src).await;
-    // An undriven execution this trigger started: live. Not a date tick, so no
-    // `scheduled_date` (the Schedule-only CHECK).
-    let mut tx = fx.db.pool.begin().await.unwrap();
-    egret_workflow::worker::start_execution_in(
-        &mut tx,
-        egret_workflow::worker::NewExecution {
-            workspace_id: fx.ws,
-            flow_id: Some(flow),
-            source: &src,
-            inputs: serde_json::json!({}),
-            trigger: Some(serde_json::json!({
-                "id": "s",
-                "type": "kestra.io.kestra.plugin.jdbc.postgresql.Trigger",
-                "variables": {}
-            })),
-            scheduled_date: None,
-            trigger_execution_id: None,
-            execution_depth: 0,
-            flow_trigger_event_id: None,
-            born_failed: false,
-            replayed_from_execution_id: None,
-            id: None,
-            input_files: Vec::new(),
-            labels: None,
-            backfill_id: None,
-            variables: None,
-            started_by: None,
-        },
-    )
-    .await
-    .expect("start a live execution");
-    tx.commit().await.unwrap();
-    set_next(&fx.db, flow, "2026-01-01T00:00:00Z").await;
-    let before = row(&fx.db, flow).await.unwrap();
-    let r = fx.pass().await;
-    assert_eq!(r.held, 1, "{r:?}");
-    assert_eq!(stub.polled(), (0, 0), "not polled while held");
-    assert_eq!(
-        row(&fx.db, flow).await.unwrap(),
-        before,
-        "a hold writes nothing"
-    );
+        .unwrap();
+    assert_eq!(rows, 0);
 }
 
 #[tokio::test]
@@ -2381,101 +1912,4 @@ async fn http_trigger_unmodelled_keys_are_taken_off_the_queue_with_their_reason(
             .is_some_and(|e| e.contains("options")),
         "{r:?}"
     );
-}
-
-/// #18d-2b Task 4 e2e: the REAL plugin host (a local JVM) through `fire_due`.
-///
-/// Opt-in: `EGRET_TEST_PLUGIN_HOST=1` (+ `JAVA_HOME` at JDK 25, the host built
-/// under `plugin-host/target`). Without the opt-in it skips, so CI (no JDK, no
-/// host) stays green; with it a missing piece panics rather than pass vacuously.
-#[tokio::test]
-async fn e2e_a_postgresql_polling_trigger_starts_an_execution_through_fire_due() {
-    use egret_workflow::worker::handlers::kestra::LocalHost;
-    if std::env::var_os("EGRET_TEST_PLUGIN_HOST").is_none() {
-        eprintln!("skipped: set EGRET_TEST_PLUGIN_HOST=1 (+ JAVA_HOME at JDK 25) to run");
-        return;
-    }
-    let Some(fx) = fx().await else { return };
-    let url = egret_test_db::url().await.expect("DATABASE_URL");
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-host/target");
-    for need in ["classes", "lib", "plugins"] {
-        assert!(dir.join(need).is_dir(), "{}/{need} missing", dir.display());
-    }
-    let home = std::path::PathBuf::from(std::env::var_os("JAVA_HOME").expect("JAVA_HOME"));
-    let local = Arc::new(LocalHost {
-        dir,
-        java: home.join("bin/java"),
-        max_heap: "256m".into(),
-    });
-    test_plugin_runtime::pin(Some(Arc::new(KestraRuntime {
-        runner: local,
-        runner_kind: RunnerKind::Docker,
-        features: Arc::new(FixedFeatureState(true)),
-        plugin_configurations: Default::default(),
-        host: egret_config::PluginHostConfig::default(),
-        secrets: Arc::new(NoSecrets),
-        files: None,
-        pool: None,
-    })));
-    let _unpin = Pinned;
-
-    sqlx::query("DROP TABLE IF EXISTS plugin_trigger_e2e")
-        .execute(&fx.db.pool)
-        .await
-        .unwrap();
-    sqlx::query("CREATE TABLE plugin_trigger_e2e (id int, name text)")
-        .execute(&fx.db.pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO plugin_trigger_e2e VALUES (1, 'a'), (2, 'b')")
-        .execute(&fx.db.pool)
-        .await
-        .unwrap();
-
-    let u = url::Url::parse(&url).unwrap();
-    let extra = format!(
-        "    url: jdbc:postgresql://{}:{}{}\n    username: {}\n    password: {}\n    fetchType: FETCH\n",
-        u.host_str().unwrap(),
-        u.port().unwrap_or(5432),
-        u.path(),
-        u.username(),
-        u.password().unwrap_or_default(),
-    );
-    let src = plugin_yaml("plug-e2e", true, &extra).replace(
-        "sql: select 1",
-        "sql: SELECT id, name FROM plugin_trigger_e2e ORDER BY id",
-    );
-    let flow = fx.flow(&src).await;
-
-    set_next(&fx.db, flow, "2026-01-01T00:00:00Z").await;
-    let r = fx.pass().await;
-    assert_eq!((r.fired, r.errored), (1, 0), "{r:?}");
-    assert_eq!(executions_of(&fx.db, flow).await, 1);
-    let t = trigger_of(&fx.db, flow).await.expect("trigger record");
-    assert_eq!(
-        t["variables"],
-        serde_json::json!({
-            "rows": [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}],
-            "size": 2
-        })
-    );
-    let labels = labels_of(&fx.db, flow)
-        .await
-        .map(|l| l.to_string())
-        .unwrap_or_default();
-    assert!(!labels.contains("system."), "no system.* label: {labels}");
-
-    sqlx::query("TRUNCATE plugin_trigger_e2e")
-        .execute(&fx.db.pool)
-        .await
-        .unwrap();
-    set_next(&fx.db, flow, "2026-01-01T00:00:00Z").await;
-    let r = fx.pass().await;
-    assert_eq!((r.fired, r.errored), (0, 0), "{r:?}");
-    assert_eq!(executions_of(&fx.db, flow).await, 1, "empty: no new run");
-
-    sqlx::query("DROP TABLE plugin_trigger_e2e")
-        .execute(&fx.db.pool)
-        .await
-        .unwrap();
 }

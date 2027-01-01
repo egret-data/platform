@@ -127,17 +127,24 @@ impl TaskHandler for StartRun {
         let Some(port) = port_of(&self.port) else {
             return Ok(no_dbt(START_TYPE_ID));
         };
+        let ws = task.workspace_id;
         match port
-            .start_run(task.workspace_id, env, pipeline, task.execution_id, bound)
+            .start_run(ws, env, pipeline, task.execution_id, bound)
             .await
         {
             Ok(RunStart::Started(run)) => Ok(Outcome::succeeded_with(serde_json::json!({
                 "run_id": run, "skipped": false,
             }))),
-            Ok(RunStart::Skipped { run, why }) => Ok(Outcome::succeeded_with(serde_json::json!({
-                "run_id": run, "skipped": true, "reason": why,
-            }))),
-            Err(e) => Ok(Outcome::failed_with(format!("{START_TYPE_ID}: {e}"))),
+            Ok(RunStart::Skipped { run, why }) => {
+                tracing::info!(workspace = %ws, environment = %env, %pipeline, reason = %why, "dbt flow started no run");
+                Ok(Outcome::succeeded_with(serde_json::json!({
+                    "run_id": run, "skipped": true, "reason": why,
+                })))
+            }
+            Err(e) => {
+                tracing::warn!(workspace = %ws, environment = %env, %pipeline, reason = %e, "dbt flow could not start a run");
+                Ok(Outcome::failed_with(format!("{START_TYPE_ID}: {e}")))
+            }
         }
     }
 }

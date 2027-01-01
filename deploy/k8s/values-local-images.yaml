@@ -11,7 +11,5 @@ apps:
   pod:
     image: egret-apps:dev
 workflow:
-  pluginHost:
-    image: egret-plugin-host:dev
   tasks:
     helperImage: egret-task-helper:dev

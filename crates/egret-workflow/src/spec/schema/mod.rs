@@ -18,17 +18,15 @@
 //!
 //! * the types egret accepts and nothing else: the registry
 //!   ([`registry::TASK_TYPES`]), the flowables of `models::task::kind_for`,
-//!   the typed triggers of `models::trigger::kind_for`, and the catalog's
-//!   plugin classes ([`crate::plugins::catalog`]), each under its canonical
-//!   spelling with its aliases beside it;
+//!   and the typed triggers of `models::trigger::kind_for`, each under its
+//!   canonical spelling with its aliases beside it;
 //! * minus what the workspace's features turn off: the script types need
-//!   `workflow_containers`, the plugin types need it **and**
-//!   `workflow_kestra_plugins` -- the order the two publish gates check;
+//!   `workflow_containers`;
 //! * minus every task type this deployment does not serve
 //!   (`runtime::served()`, no-silent-stall §4.4): `egret.dataapi.call`
 //!   and `egret.report.send`, which no handler runs (`core.http` was named
 //!   here until package #4 Task C6 removed its row), and, with no container runner,
-//!   the script and plugin types -- the types publish refuses as
+//!   the script types -- the types publish refuses as
 //!   `task_type_not_served`;
 //! * of each Kestra type, only the properties egret honours or warns about.
 //!   An ignored property is never offered (completion would suggest something
@@ -63,8 +61,6 @@ const TREATMENT_JSON: &str = include_str!("property-treatment.json");
 /// The workspace features the served schema depends on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct SchemaFeatures {
-    /// `workflow_kestra_plugins` is on.
-    pub kestra_plugins: bool,
     /// `workflow_containers` is on.
     pub containers: bool,
 }
@@ -79,9 +75,6 @@ struct Accepted {
     /// `allowed-images` entry for the runner) with the configured default
     /// runner, which `publish::check_script_tasks` requires.
     scripts: bool,
-    /// The catalog classes `plugins::gate::check` lets through (both
-    /// features, a runner, `allowed-types`) and this deployment serves.
-    plugins: Vec<String>,
     /// The `registry::TASK_TYPES` rows this deployment serves
     /// (`runtime::Served`, no-silent-stall §4.4), by canonical spelling.
     /// Part of the cache key, so a schema built for one served set is never
@@ -99,22 +92,6 @@ impl Accepted {
         let scripts = deployment.default_runner.is_some_and(|runner| {
             crate::scripts::gate::check_unrendered(features.containers, runner, cfg).is_ok()
         });
-        let plugins = crate::plugins::catalog()
-            .classes
-            .keys()
-            .filter(|fqcn| {
-                crate::plugins::gate::check(&crate::plugins::gate::GateInput {
-                    feature_enabled: features.kestra_plugins,
-                    containers_enabled: features.containers,
-                    plugin_configurations: cfg,
-                    runner: deployment.default_runner,
-                    fqcn,
-                })
-                .is_ok()
-            })
-            .filter(|fqcn| served.serves(&format!("{}{fqcn}", crate::plugins::PREFIX)))
-            .cloned()
-            .collect();
         let served_types = registry::TASK_TYPES
             .iter()
             .map(|row| row.r#type)
@@ -123,7 +100,6 @@ impl Accepted {
         Accepted {
             features,
             scripts,
-            plugins,
             served_types,
         }
     }
@@ -377,12 +353,6 @@ fn build_with(accepted: &Accepted, defer_required: bool) -> Value {
         defs.insert(row.r#type.to_string(), def);
         tasks.push(row.r#type.to_string());
     }
-    for fqcn in &accepted.plugins {
-        let class = &crate::plugins::catalog().classes[fqcn];
-        let name = format!("{}{fqcn}", crate::plugins::PREFIX);
-        defs.insert(name.clone(), plugin_type(&name, fqcn, class));
-        tasks.push(name);
-    }
     for (fqcn, aliases) in FLOWABLE_TYPES {
         let def = kestra_type(fqcn, aliases, &kestra_def(fqcn));
         defs.insert(fqcn.to_string(), def);
@@ -418,7 +388,6 @@ fn build_with(accepted: &Accepted, defer_required: bool) -> Value {
     root.insert(
         "x-egret-features".into(),
         json!({
-            "workflow_kestra_plugins": features.kestra_plugins,
             "workflow_containers": features.containers,
         }),
     );
@@ -666,73 +635,6 @@ fn egret_type(canonical: &str, aliases: &[&str]) -> Value {
     def
 }
 
-/// A catalog plugin class, `kestra.<fqcn>`. Kestra's definition gives the
-/// titles and descriptions; the catalog decides which properties exist and
-/// which are required, and its schema replaces Kestra's for any property
-/// whose `type` or `enum` differs (W7a spec §7.1, *Precedence*).
-fn plugin_type(name: &str, fqcn: &str, class: &crate::plugins::PluginClass) -> Value {
-    let kestra = kestra_def(fqcn);
-    let mut props = Map::new();
-    let mut required = Vec::new();
-    for (prop, spec) in &class.properties {
-        let ours = kestra.pointer(&format!("/properties/{prop}"));
-        let schema = match ours {
-            Some(k) if core_of(k) == core_of(&spec.schema) => k.clone(),
-            _ => spec.schema.clone(),
-        };
-        props.insert(prop.clone(), schema);
-        if spec.required {
-            required.push(json!(prop));
-        }
-    }
-    let mut def = kestra.clone();
-    if let Some(obj) = def.as_object_mut() {
-        obj.insert("properties".into(), Value::Object(props));
-        obj.insert("required".into(), Value::Array(required));
-        let described: BTreeMap<String, Value> = obj
-            .get("x-egret-outputs")
-            .and_then(Value::as_array)
-            .map(|outs| {
-                outs.iter()
-                    .filter_map(|o| Some((o.get("name")?.as_str()?.to_string(), o.clone())))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let outputs: Vec<Value> = class
-            .outputs
-            .iter()
-            .map(|o| {
-                described
-                    .get(o)
-                    .cloned()
-                    .unwrap_or_else(|| json!({ "name": o }))
-            })
-            .collect();
-        obj.insert("x-egret-outputs".into(), Value::Array(outputs));
-    }
-    filter_properties(name, &mut def);
-    let what = format!(
-        "Kestra's `{fqcn}`, run by egret's plugin host. Needs `workflow_kestra_plugins` and \
-         `workflow_containers`."
-    );
-    set_type(&mut def, type_property(name, &[], &what));
-    def
-}
-
-/// The validation-relevant core of a property schema: its `type` and
-/// `enum`, looked for at the top level and inside an `allOf`.
-fn core_of(schema: &Value) -> (Option<Value>, Option<Value>) {
-    let mut ty = schema.get("type").cloned();
-    let mut en = schema.get("enum").cloned();
-    if let Some(parts) = schema.get("allOf").and_then(Value::as_array) {
-        for p in parts {
-            ty = ty.or_else(|| p.get("type").cloned());
-            en = en.or_else(|| p.get("enum").cloned());
-        }
-    }
-    (ty, en)
-}
-
 /// Every `$defs` name reachable from `root` through `#/$defs/` references,
 /// transitively through `defs`.
 fn reachable_defs(root: &Value, defs: &Map<String, Value>) -> BTreeSet<String> {
@@ -765,7 +667,7 @@ fn reachable_defs(root: &Value, defs: &Map<String, Value>) -> BTreeSet<String> {
 }
 
 /// A deployment that lets every gated type through: a Docker runner whose
-/// `allowed-images` is `*`, and no `kestra` entry (every catalog class).
+/// `allowed-images` is `*`.
 pub fn permissive_deployment() -> crate::scripts::ScriptSettings {
     use egret_config::{PluginConfiguration, PluginConfigurationValues, PluginConfigurations};
     crate::scripts::ScriptSettings {
@@ -773,7 +675,6 @@ pub fn permissive_deployment() -> crate::scripts::ScriptSettings {
             r#type: crate::scripts::DOCKER_RUNNER.to_string(),
             values: PluginConfigurationValues {
                 allowed_images: Some(vec!["*".to_string()]),
-                ..Default::default()
             },
         }]),
         default_runner: Some(crate::scripts::RunnerKind::Docker),
@@ -864,10 +765,7 @@ mod tests {
     /// keeps the two sets apart, and the `ETag` changes with the set.
     #[test]
     fn the_served_set_decides_the_registry_types_and_the_etag() {
-        let f = SchemaFeatures {
-            kestra_plugins: true,
-            containers: true,
-        };
+        let f = SchemaFeatures { containers: true };
         let d = permissive_deployment();
         let runner = runner();
         // `egret.report.send` is a registered row no deployment serves
@@ -890,16 +788,10 @@ mod tests {
     }
 
     fn all_features() -> Vec<SchemaFeatures> {
-        let mut v = Vec::new();
-        for kestra_plugins in [false, true] {
-            for containers in [false, true] {
-                v.push(SchemaFeatures {
-                    kestra_plugins,
-                    containers,
-                });
-            }
-        }
-        v
+        vec![
+            SchemaFeatures { containers: false },
+            SchemaFeatures { containers: true },
+        ]
     }
 
     /// Every `$ref` in a served schema resolves: a dangling one would make
@@ -1043,7 +935,7 @@ mod tests {
         }
     }
 
-    /// The four combinations are four different documents, and the same
+    /// The two combinations are two different documents, and the same
     /// combination is the same bytes every time.
     #[test]
     fn each_feature_combination_has_its_own_stable_etag() {
@@ -1062,9 +954,6 @@ mod tests {
             );
             etags.insert(served_with(&f, &d, &all_types()).etag.clone());
         }
-        // `kestra_plugins` without `containers` serves no plugin types, so
-        // it is the same TYPE set as neither -- but the features are named
-        // in the document, so the bytes still differ.
-        assert_eq!(etags.len(), 4);
+        assert_eq!(etags.len(), 2);
     }
 }

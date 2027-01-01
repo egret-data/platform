@@ -1784,39 +1784,18 @@ fn default_starrocks() -> StarRocksSettings {
 /// `[workflow]` — what a deployment may switch on or off about the workflow
 /// engine.
 ///
-/// Eight keys: the webhook exposure lever (W6 Task 7), the five the runtime
-/// loops read (W10 Task 2) and the scheduler's two (W12). It is a section
+/// Among them the five the runtime loops read (W10 Task 2) and the scheduler's two (W12). It is a section
 /// rather than a bare env var because
 /// **`EGRET_<SECTION>__<KEY>` is this deployment's convention**
 /// (`EGRET_CATALOG__ENABLED`, `EGRET_OIDC__ENABLED`, `EGRET_RANGER__ENABLED`
 /// in `deploy/helm/egret/templates/configmap-env.yaml`), and W6 Task 7 fix
-/// round 2 first shipped it as a flat `EGRET_WORKFLOW_WEBHOOKS_ENABLED` read
+/// round 2 first shipped one as a flat `EGRET_WORKFLOW_WEBHOOKS_ENABLED` read
 /// with `std::env::var` — outside the config type, outside the chart, and
 /// outside the convention. Fix round 3's Minors 2 and 3.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct WorkflowConfig {
-    /// **The exposure lever for the anonymous webhook surface (W6 Task 7), and
-    /// it defaults to `false`.**
-    ///
-    /// `POST /workflows/v1/{ws}/executions/webhook/{namespace}/{flow}/{key}` is
-    /// unauthenticated by construction — the key in the path is the whole
-    /// credential — and its security review's verdict is *not approved for
-    /// exposure*. When this is false the routes are **not mounted at all**, so
-    /// their URLs answer exactly as a URL nobody ever wrote does.
-    ///
-    /// Off is the only safe default for a surface whose own doc says it should
-    /// not be exposed; an operator who wants it says so once, deliberately.
-    /// `EGRET_WORKFLOW__WEBHOOKS_ENABLED=true`.
-    ///
-    /// It gates only that group. Workflow **management**
-    /// (`/api/ws/{workspace}/workflows/...`, session-authenticated) is
-    /// unaffected.
-    #[serde(default)]
-    pub webhooks_enabled: bool,
-
     /// **The switch that makes the workflow engine actually run, and it
-    /// defaults to `false` for [`WorkflowConfig::webhooks_enabled`]'s own
-    /// argument.**
+    /// defaults to `false`.**
     ///
     /// Until W10 Task 2 `worker::claim::tick` had **no production caller** at
     /// all: a webhook or an API call created an execution row and nothing ever
@@ -2017,14 +1996,6 @@ pub struct WorkflowConfig {
     /// stricter than Kestra OSS, which has no allowlist, and it is deliberate
     /// (the user's decision of 2026-09-28).
     ///
-    /// **W5b adds a second value, `values.allowed-types`, read only on the
-    /// entry of type `kestra`** ([`KESTRA_CONFIG_TYPE`]): glob patterns a
-    /// Kestra plugin task's FQCN must match. The opposite default: **no
-    /// `kestra` entry allows every catalog type**, an empty list allows none
-    /// ([`PluginConfigurations::allowed_types`]). `allowed-types` on any other
-    /// entry, and `allowed-images` on the `kestra` entry, are refused at boot
-    /// ([`WorkflowConfig::validate_plugin_configurations`]).
-    ///
     /// `EGRET_WORKFLOW__PLUGIN_CONFIGURATIONS='[{type="io.kestra.plugin.scripts.runner.docker.Docker",values={allowed-images=["python:*"]}}]'`,
     /// or a `[[workflow.plugin_configurations]]` table in `egret.toml`.
     #[serde(default)]
@@ -2069,12 +2040,6 @@ pub struct WorkflowConfig {
     /// author-settable. `EGRET_WORKFLOW__DOCKER__MAX_RESOURCES__MEMORY=2g`.
     #[serde(default)]
     pub docker: WorkflowDockerConfig,
-
-    /// `[workflow.plugin_host]` -- the image and JVM that run Kestra plugin
-    /// tasks (`type: kestra.<FQCN>`, W5b spec §7). None of it is
-    /// author-settable. `EGRET_WORKFLOW__PLUGIN_HOST__IMAGE=egret-plugin-host:dev`.
-    #[serde(default)]
-    pub plugin_host: PluginHostConfig,
 
     /// `[workflow.http]` -- the egress policy and caps of the `http.Request`,
     /// `http.Download` and `http.SseRequest` tasks (package #4 spec D1, D3,
@@ -2393,54 +2358,6 @@ fn default_kept_container_retention_days() -> u32 {
     7
 }
 
-/// `[workflow.plugin_host]`: how egret runs the Kestra plugin host image (W5b
-/// spec §7).
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct PluginHostConfig {
-    /// The plugin host image (`deploy/docker/plugin-host.Dockerfile`).
-    /// **Required when [`WorkflowConfig::container_runner`] is not `none`**
-    /// ([`WorkflowConfig::validate_plugin_host`], a boot error). It is **not**
-    /// matched against `allowed-images`: the author cannot choose it.
-    #[serde(default)]
-    pub image: Option<String>,
-    /// The JVM's `-Xmx`, below the pod's default memory limit. Default `384m`.
-    /// Digits and one optional unit letter (`k`, `m`, `g`), checked at boot:
-    /// it is written into the container's shell command.
-    #[serde(default = "default_jvm_max_heap")]
-    pub jvm_max_heap: String,
-    /// Seconds a timed-out plugin task gets between SIGTERM (the host calls
-    /// the plugin's `kill()`, which cancels the query on the engine) and
-    /// SIGKILL. Default `15`, minimum [`MIN_KILL_GRACE_S`] (a boot error below).
-    /// Script tasks keep grace 0.
-    #[serde(default = "default_kill_grace_s")]
-    pub kill_grace_s: u64,
-}
-
-impl Default for PluginHostConfig {
-    fn default() -> Self {
-        Self {
-            image: None,
-            jvm_max_heap: default_jvm_max_heap(),
-            kill_grace_s: default_kill_grace_s(),
-        }
-    }
-}
-
-/// `384m` -- see [`PluginHostConfig::jvm_max_heap`].
-fn default_jvm_max_heap() -> String {
-    "384m".to_string()
-}
-
-/// The smallest [`PluginHostConfig::kill_grace_s`] the boot check accepts:
-/// the host waits `grace - 2 s` for `kill()`, so anything below leaves it 0 s.
-pub const MIN_KILL_GRACE_S: u64 = 3;
-
-/// `15` -- see [`PluginHostConfig::kill_grace_s`].
-fn default_kill_grace_s() -> u64 {
-    15
-}
-
 /// [`WorkflowConfig::container_runner`].
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -2649,35 +2566,7 @@ impl PluginConfigurations {
         }
         found.then_some(out)
     }
-
-    /// W5b: the `allowed-types` of the [`KESTRA_CONFIG_TYPE`] entry -- glob
-    /// patterns a `kestra.<FQCN>` plugin task's FQCN must match -- or `None`
-    /// when no entry has that type. **`None` allows every catalog type** (the
-    /// catalog was reviewed as a PR); `Some(vec![])` allows none. An entry
-    /// with no `allowed-types` key is `Some(vec![])`: it names the type, so it
-    /// is a list, and an empty one. Several entries concatenate, as
-    /// [`PluginConfigurations::allowed_images`] does.
-    pub fn allowed_types(&self) -> Option<Vec<&str>> {
-        let mut found = false;
-        let mut out = Vec::new();
-        for entry in self.0.iter().filter(|e| e.r#type == KESTRA_CONFIG_TYPE) {
-            found = true;
-            out.extend(
-                entry
-                    .values
-                    .allowed_types
-                    .iter()
-                    .flatten()
-                    .map(String::as_str),
-            );
-        }
-        found.then_some(out)
-    }
 }
-
-/// W5b: the `plugin_configurations` entry type that governs Kestra plugin
-/// tasks (`type: kestra.<FQCN>`); `egret_workflow::plugins::CONFIG_TYPE`.
-pub const KESTRA_CONFIG_TYPE: &str = "kestra";
 
 impl WorkflowConfig {
     /// **The boot check on [`WorkflowConfig::python_index_url`]**: an `http` or
@@ -2701,78 +2590,6 @@ impl WorkflowConfig {
                  no credentials and no spaces (EGRET_WORKFLOW__PYTHON_INDEX_URL)"
             ))
         }
-    }
-
-    /// **The boot check on [`WorkflowConfig::plugin_configurations`]** (W5b
-    /// spec §5): `allowed-types` belongs only on the [`KESTRA_CONFIG_TYPE`]
-    /// entry and `allowed-images` never does (the plugin host's image is
-    /// `workflow.plugin_host.image`, not the author's to choose). Either one
-    /// in the wrong place would be read by nothing, so it is refused by name
-    /// rather than accepted and ignored -- the same rule
-    /// [`PluginConfigurationValues`]'s `deny_unknown_fields` applies to an
-    /// unknown key. Called by `egret_workflow::runtime::handlers_for` before
-    /// anything else it does.
-    pub fn validate_plugin_configurations(&self) -> Result<(), String> {
-        for entry in &self.plugin_configurations.0 {
-            let is_kestra = entry.r#type == KESTRA_CONFIG_TYPE;
-            if is_kestra && entry.values.allowed_images.is_some() {
-                return Err(format!(
-                    "workflow.plugin_configurations: 'allowed-images' is not read on the \
-                     '{KESTRA_CONFIG_TYPE}' entry (the plugin host image is \
-                     workflow.plugin_host.image); remove it"
-                ));
-            }
-            if !is_kestra && entry.values.allowed_types.is_some() {
-                return Err(format!(
-                    "workflow.plugin_configurations: 'allowed-types' is read only on the \
-                     '{KESTRA_CONFIG_TYPE}' entry, not on '{}'; remove it",
-                    entry.r#type
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    /// **The boot check on [`WorkflowConfig::plugin_host`]** (W5b spec §7):
-    /// with a container runner configured, `plugin_host.image` is required --
-    /// every `kestra.*` task would otherwise fail at run for a setting the
-    /// operator never made -- and `jvm_max_heap` must be a JVM size (digits
-    /// and one optional `k`/`m`/`g`), because it is written into the
-    /// container's shell command. Called by
-    /// `egret_workflow::runtime::handlers_for` once it knows a runner exists.
-    pub fn validate_plugin_host(&self) -> Result<(), String> {
-        let heap = self.plugin_host.jvm_max_heap.as_str();
-        let digits = heap.trim_end_matches(['k', 'K', 'm', 'M', 'g', 'G']);
-        let unit_len = heap.len() - digits.len();
-        if digits.is_empty() || unit_len > 1 || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(format!(
-                "workflow.plugin_host.jvm_max_heap: {heap:?} is not a JVM size (e.g. 384m)"
-            ));
-        }
-        // The host's kill wait is the grace less 2 s (spec §7.1): below 3 s it is 0 and the hook
-        // returns before the cancel is sent, and 0 takes the runner's SIGKILL path.
-        if self.plugin_host.kill_grace_s < MIN_KILL_GRACE_S {
-            return Err(format!(
-                "workflow.plugin_host.kill_grace_s: {} is below the minimum {MIN_KILL_GRACE_S}; \
-                 the plugin's kill() needs the grace less 2 s to cancel the query",
-                self.plugin_host.kill_grace_s
-            ));
-        }
-        if self.container_runner != ContainerRunner::None
-            && self
-                .plugin_host
-                .image
-                .as_deref()
-                .is_none_or(|i| i.trim().is_empty())
-        {
-            return Err(
-                "workflow.plugin_host.image is required when workflow.container_runner is not \
-                 none: it is the image Kestra plugin tasks (kestra.*) run in \
-                 (EGRET_WORKFLOW__PLUGIN_HOST__IMAGE)"
-                    .into(),
-            );
-        }
-        Ok(())
     }
 }
 
@@ -2801,9 +2618,6 @@ pub struct PluginConfigurationValues {
     /// against a script task's image reference. See W5a spec §4 for the
     /// normalisation applied to the reference before matching.
     ///
-    /// `Option` so that an `allowed-images` written where it is not read (on
-    /// the `kestra` entry) is visible to
-    /// [`WorkflowConfig::validate_plugin_configurations`] even when empty;
     /// `None` and `Some(vec![])` both allow no image.
     #[serde(
         default,
@@ -2811,16 +2625,6 @@ pub struct PluginConfigurationValues {
         skip_serializing_if = "Option::is_none"
     )]
     pub allowed_images: Option<Vec<String>>,
-    /// W5b: glob patterns matched against a plugin task's FQCN (without
-    /// `kestra.`), read only on the `kestra` entry -- see
-    /// [`PluginConfigurations::allowed_types`]. `*` spans package segments (a
-    /// FQCN holds no `/`): `io.kestra.plugin.jdbc.*` allows every JDBC class.
-    #[serde(
-        default,
-        rename = "allowed-types",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub allowed_types: Option<Vec<String>>,
 }
 
 /// `false` — see [`WorkflowConfig::worker_enabled`]. A named function rather
@@ -2920,7 +2724,6 @@ fn default_log_run_max_bytes() -> u64 {
 /// the one key that goes through `default_worker_enabled` to say so.
 fn default_workflow() -> WorkflowConfig {
     WorkflowConfig {
-        webhooks_enabled: false,
         worker_enabled: default_worker_enabled(),
         tick_interval_secs: default_tick_interval_secs(),
         batch: default_batch(),
@@ -2941,7 +2744,6 @@ fn default_workflow() -> WorkflowConfig {
         container_runner: ContainerRunner::None,
         kubernetes: WorkflowKubernetesConfig::default(),
         docker: WorkflowDockerConfig::default(),
-        plugin_host: PluginHostConfig::default(),
         http: WorkflowHttpConfig::default(),
         python_index_url: default_python_index_url(),
     }
@@ -4287,86 +4089,6 @@ values = { allowed-images = [] }
         });
     }
 
-    /// W5b: `allowed-types` on the `kestra` entry is reachable from the
-    /// environment; with no `kestra` entry it is `None` (every catalog type).
-    #[test]
-    fn allowed_types_is_settable_from_env() {
-        figment::Jail::expect_with(|jail| {
-            let cfg: Config = Config::figment().extract()?;
-            assert_eq!(cfg.workflow.plugin_configurations.allowed_types(), None);
-            jail.set_env(
-                "EGRET_WORKFLOW__PLUGIN_CONFIGURATIONS",
-                r#"[{type="kestra",values={allowed-types=["io.kestra.plugin.jdbc.*"]}}]"#,
-            );
-            let cfg: Config = Config::figment().extract()?;
-            assert_eq!(
-                cfg.workflow.plugin_configurations.allowed_types(),
-                Some(vec!["io.kestra.plugin.jdbc.*"])
-            );
-            cfg.workflow.validate_plugin_configurations().unwrap();
-            Ok(())
-        });
-    }
-
-    /// W5b: `workflow.plugin_host` has the spec's defaults (`384m`, 15 s, no
-    /// image), is settable from the environment, and the boot check refuses a
-    /// runner without an image and a heap that is not a JVM size.
-    #[test]
-    fn plugin_host_defaults_env_and_boot_check() {
-        figment::Jail::expect_with(|jail| {
-            let cfg: Config = Config::figment().extract()?;
-            assert_eq!(
-                cfg.workflow.plugin_host,
-                PluginHostConfig {
-                    image: None,
-                    jvm_max_heap: "384m".into(),
-                    kill_grace_s: 15,
-                }
-            );
-            // `none` needs no image.
-            cfg.workflow.validate_plugin_host().unwrap();
-
-            jail.set_env("EGRET_WORKFLOW__CONTAINER_RUNNER", "docker");
-            let cfg: Config = Config::figment().extract()?;
-            let e = cfg.workflow.validate_plugin_host().unwrap_err();
-            assert!(e.contains("workflow.plugin_host.image is required"), "{e}");
-
-            jail.set_env(
-                "EGRET_WORKFLOW__PLUGIN_HOST__IMAGE",
-                "egret-plugin-host:dev",
-            );
-            jail.set_env("EGRET_WORKFLOW__PLUGIN_HOST__KILL_GRACE_S", "20");
-            jail.set_env("EGRET_WORKFLOW__PLUGIN_HOST__JVM_MAX_HEAP", "1g");
-            let cfg: Config = Config::figment().extract()?;
-            assert_eq!(
-                cfg.workflow.plugin_host.image.as_deref(),
-                Some("egret-plugin-host:dev")
-            );
-            assert_eq!(cfg.workflow.plugin_host.kill_grace_s, 20);
-            cfg.workflow.validate_plugin_host().unwrap();
-
-            for grace in [0, 1, 2] {
-                let mut w = cfg.workflow.clone();
-                w.plugin_host.kill_grace_s = grace;
-                let e = w.validate_plugin_host().unwrap_err();
-                assert!(
-                    e.contains("workflow.plugin_host.kill_grace_s") && e.contains("minimum 3"),
-                    "{grace}: {e}"
-                );
-            }
-            let mut w = cfg.workflow.clone();
-            w.plugin_host.kill_grace_s = 3;
-            w.validate_plugin_host().expect("3 is the minimum");
-            for bad in ["384m; rm -rf /", "", "m", "12mm", "1.5g", "$(id)"] {
-                let mut w = cfg.workflow.clone();
-                w.plugin_host.jvm_max_heap = bad.into();
-                let e = w.validate_plugin_host().unwrap_err();
-                assert!(e.contains("jvm_max_heap"), "{bad}: {e}");
-            }
-            Ok(())
-        });
-    }
-
     /// W9a Task 3: `[workflow.storage]` and `storage_retention_days` have the
     /// documented defaults on BOTH paths (the figment defaults layer and the
     /// serde fallback), and every key is settable from the environment.
@@ -4824,19 +4546,6 @@ values = { allowed-images = [] }
             r#"EGRET_WORKFLOW__CONTAINER_RUNNER: "{{ .Values.workflow.containerRunner }}""#
         ));
         assert!(read("values.yaml").contains("  containerRunner: none\n"));
-        // W5b: the plugin host's three settings, under the runner's block. The image is never
-        // rendered empty: unset, it is the published image at the chart's appVersion.
-        let env = read("templates/configmap-env.yaml");
-        for key in [
-            r#"EGRET_WORKFLOW__PLUGIN_HOST__IMAGE: {{ $h.image | default (include "egret.image" (dict "name" "egret-plugin-host" "root" $)) | quote }}"#,
-            "EGRET_WORKFLOW__PLUGIN_HOST__JVM_MAX_HEAP: {{ $h.jvmMaxHeap | quote }}",
-            "EGRET_WORKFLOW__PLUGIN_HOST__KILL_GRACE_S: {{ $h.killGraceS | quote }}",
-        ] {
-            assert!(env.contains(key), "{key}");
-        }
-        let values = read("values.yaml");
-        assert!(values.contains("    jvmMaxHeap: 384m\n"));
-        assert!(values.contains("    killGraceS: 15\n"));
         let rbac = read("templates/rbac-tasks.yaml");
         let rules: Vec<&str> = rbac
             .lines()
@@ -6253,7 +5962,7 @@ values = { allowed-images = [] }
     fn governance_opa_is_on_by_default() {
         figment::Jail::expect_with(|jail| {
             // A TOML with no `[governance]` section at all.
-            jail.create_file("egret.toml", "[workflow]\nwebhooks_enabled = false\n")?;
+            jail.create_file("egret.toml", "[workflow]\nworker_enabled = false\n")?;
             let c: Config = Config::figment().extract().expect("defaults");
             assert!(
                 c.governance.opa.enabled,
@@ -6673,149 +6382,20 @@ values = { allowed-images = [] }
         });
     }
 
-    #[test]
-    fn the_webhook_lever_defaults_off_and_refuses_what_it_cannot_parse() {
-        // **Every arm below counts its own iterations and the counts are
-        // asserted at the end.** Fix round 4, Minor 1: the arm this replaces
-        // was `if let Ok(..)` over three values that are all errors, so its
-        // body never ran and `assert!(false)` inside it passed. A test whose
-        // arm cannot execute is worse than no test, and the only cheap way to
-        // know is to count.
-        let mut accepted = 0usize;
-        let mut refused = 0usize;
-        let mut padded = 0usize;
-
-        // 1. The default.
-        figment::Jail::expect_with(|_jail| {
-            let c: Config = Config::figment().extract().expect("defaults");
-            assert!(
-                !c.workflow.webhooks_enabled,
-                "the anonymous webhook surface must default to OFF"
-            );
-            Ok(())
-        });
-
-        // 2. The two spellings that ARE accepted, both directions.
-        for (spelling, expected) in [("true", true), ("false", false)] {
-            figment::Jail::expect_with(|jail| {
-                jail.set_env("EGRET_WORKFLOW__WEBHOOKS_ENABLED", spelling);
-                let c: Config = Config::figment()
-                    .extract()
-                    .unwrap_or_else(|e| panic!("`{spelling}` must parse: {e}"));
-                assert_eq!(c.workflow.webhooks_enabled, expected);
-                accepted += 1;
-                Ok(())
-            });
-        }
-
-        // 3. Everything else is a STARTUP ERROR, not a silent `false`.
-        //
-        // The first three are round 2's accepted spellings: this arm is the
-        // running record of what changed. The rest include the review's own
-        // fullwidth and zero-width-space probes.
-        for spelling in [
-            "1",
-            "on",
-            "yes", // round 2 accepted these
-            "TRUE",
-            "True",
-            "FALSE",
-            "ＴＲＵＥ",
-            "tRuE\u{200b}", // case and lookalikes
-            "yep",
-            "enabled",
-            "2",
-            "", // junk
-        ] {
-            figment::Jail::expect_with(|jail| {
-                jail.set_env("EGRET_WORKFLOW__WEBHOOKS_ENABLED", spelling);
-                match Config::figment().extract::<Config>() {
-                    Err(_) => refused += 1,
-                    Ok(c) => panic!(
-                        "{spelling:?} was ACCEPTED as {} -- it must be a startup error, so an \
-                         operator who mistyped finds out at boot and a typo can never turn an \
-                         anonymous surface on",
-                        c.workflow.webhooks_enabled
-                    ),
-                }
-                Ok(())
-            });
-        }
-
-        // 3b. **Whitespace padding IS tolerated**, and that is a measurement
-        //     rather than a design choice: figment trims before parsing, so
-        //     `" true"` is `true`. Recorded because nothing else in this test
-        //     says it, and because a reader of arm 3 would otherwise conclude
-        //     the parser is byte-exact. It is the benign direction -- the value
-        //     is unambiguous either way -- and it is a spelling round 2's
-        //     `matches!` also accepted, so it is not part of what changed.
-        for spelling in [" true", "true ", "\ttrue\n"] {
-            figment::Jail::expect_with(|jail| {
-                jail.set_env("EGRET_WORKFLOW__WEBHOOKS_ENABLED", spelling);
-                let c: Config = Config::figment()
-                    .extract()
-                    .unwrap_or_else(|e| panic!("{spelling:?} must parse: {e}"));
-                assert!(c.workflow.webhooks_enabled, "{spelling:?}");
-                padded += 1;
-                Ok(())
-            });
-        }
-
-        // 4. **The chart can only emit a legal spelling**, which is what makes
-        //    the strictness above safe rather than a trap. Helm renders a Go
-        //    bool as lowercase `true`/`false`; the assertion is that the
-        //    template interpolates the value rather than hard-coding a word
-        //    this parser would refuse.
-        let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../deploy/helm/egret/templates/configmap-env.yaml");
-        let src = std::fs::read_to_string(&chart)
-            .unwrap_or_else(|e| panic!("cannot read {}: {e}", chart.display()));
-        assert!(
-            src.contains(
-                r#"EGRET_WORKFLOW__WEBHOOKS_ENABLED: "{{ .Values.workflow.webhooksEnabled }}""#
-            ),
-            "the chart must interpolate the Go bool, not a literal this parser would refuse"
-        );
-        let values = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../deploy/helm/egret/values.yaml");
-        let vsrc = std::fs::read_to_string(&values).expect("values.yaml");
-        assert!(
-            vsrc.contains("webhooksEnabled: false"),
-            "and the chart's default must be off"
-        );
-
-        // The counts. Without these every loop above is `if let`-shaped dead
-        // code away from asserting nothing, which is exactly what Minor 1 was.
-        assert_eq!(accepted, 2, "arm 2 did not run for both spellings");
-        assert_eq!(refused, 12, "arm 3 did not run for every refused spelling");
-        assert_eq!(padded, 3, "arm 3b did not run");
-    }
-
-    /// **The OTHER lever, W10 Task 2: `worker_enabled` defaults off, is read
-    /// through the section convention, and the chart can emit it.**
-    ///
-    /// A second test rather than a widened first one, because the two levers
-    /// gate different things and a shared test would make "which one is off"
-    /// unreadable in a failure message.
-    ///
-    /// The strictness arm is the same parser as above — `bool` via figment —
-    /// and is spot-checked rather than re-enumerated: what is worth asserting
-    /// separately is that the **key spelling** works, because W6 Task 7 fix
-    /// round 2 shipped its sibling as a flat `EGRET_WORKFLOW_WEBHOOKS_ENABLED`
-    /// read with `std::env::var`, outside the config type and outside the
-    /// chart. A key that is silently never read looks exactly like a key an
-    /// operator set to `false`.
+    /// **W10 Task 2: `worker_enabled` defaults off, is read through the section
+    /// convention, and the chart can emit it.** A key that is silently never read
+    /// looks exactly like a key an operator set to `false`.
     ///
     /// **The four tuning knobs are asserted here too**, and for a reason the
     /// lever does not need: each has a `#[serde(default = ...)]` of its own, so
-    /// an `[workflow]` section that names only `webhooks_enabled` must still
+    /// an `[workflow]` section that names only one key must still
     /// produce all five. That is the arm a plain field would fail.
     #[test]
     fn the_worker_lever_defaults_off_and_is_read_through_the_section_convention() {
         let mut accepted = 0usize;
 
         // 1. The default, and the ruling: a loop that has never run in
-        //    production is opt-in, for the webhook lever's own reason.
+        //    production is opt-in.
         figment::Jail::expect_with(|_jail| {
             let c: Config = Config::figment().extract().expect("defaults");
             assert!(
@@ -6840,15 +6420,12 @@ values = { allowed-images = [] }
                     c.workflow.worker_enabled, expected,
                     "EGRET_WORKFLOW__WORKER_ENABLED={spelling} was not read"
                 );
-                // ...and it must not have disturbed the lever beside it.
-                assert!(!c.workflow.webhooks_enabled);
                 accepted += 1;
                 Ok(())
             });
         }
 
-        // 3. A junk value is a STARTUP ERROR, not a silent `false`, exactly as
-        //    for the webhook lever: an operator who mistyped finds out at boot
+        // 3. A junk value is a STARTUP ERROR, not a silent `false`: an operator who mistyped finds out at boot
         //    rather than by wondering why nothing runs.
         figment::Jail::expect_with(|jail| {
             jail.set_env("EGRET_WORKFLOW__WORKER_ENABLED", "yes");
@@ -6866,16 +6443,14 @@ values = { allowed-images = [] }
         //    six. This is what the per-field `#[serde(default = ...)]`s buy and
         //    a plain field would fail here.
         figment::Jail::expect_with(|jail| {
-            jail.create_file("egret.toml", "[workflow]\nwebhooks_enabled = true\n")?;
+            jail.create_file("egret.toml", "[workflow]\nbatch = 3\n")?;
             let c: Config = Config::figment().extract().expect("partial section");
-            assert!(c.workflow.webhooks_enabled, "the key that WAS named");
-            assert!(!c.workflow.worker_enabled, "and the five that were not");
-            assert_eq!(c.workflow.batch, 8);
+            assert_eq!(c.workflow.batch, 3, "the key that WAS named");
+            assert!(!c.workflow.worker_enabled, "and the ones that were not");
             Ok(())
         });
 
-        // 5. The chart can emit it, and its default is off. Same argument as
-        //    the webhook lever's arm 4: strict parsing is only safe when the
+        // 5. The chart can emit it, and its default is off. Strict parsing is only safe when the
         //    one producer a deployment has can only emit a legal spelling.
         let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../deploy/helm/egret/templates/configmap-env.yaml");

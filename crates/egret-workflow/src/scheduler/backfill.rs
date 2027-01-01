@@ -45,9 +45,6 @@ macro_rules! backfill_cols {
     };
 }
 
-// The create route's `INSERT … RETURNING` selects the same columns.
-pub(crate) use backfill_cols;
-
 fn db_err(e: sqlx::Error) -> Error {
     Error::Internal(anyhow::anyhow!("{e}"))
 }
@@ -63,24 +60,6 @@ pub(crate) async fn read(
         "SELECT ",
         backfill_cols!(),
         " FROM workflow.trigger_backfills WHERE flow_id = $1 AND trigger_id = $2"
-    ))
-    .bind(flow)
-    .bind(trigger)
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(db_err)
-}
-
-/// The same, `FOR UPDATE` (the routes and `sync`, after the trigger row).
-pub(crate) async fn read_for_update(
-    conn: &mut PgConnection,
-    flow: Uuid,
-    trigger: &str,
-) -> Result<Option<BackfillRow>> {
-    sqlx::query_as(concat!(
-        "SELECT ",
-        backfill_cols!(),
-        " FROM workflow.trigger_backfills WHERE flow_id = $1 AND trigger_id = $2 FOR UPDATE"
     ))
     .bind(flow)
     .bind(trigger)

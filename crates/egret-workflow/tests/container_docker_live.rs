@@ -112,7 +112,6 @@ fn handler_over(type_id: &str, files: Arc<FileStore>) -> Script {
                 r#type: RunnerKind::Docker.fqcn().to_string(),
                 values: PluginConfigurationValues {
                     allowed_images: Some(vec!["*".into(), "*/*".into(), "*/*/*".into()]),
-                    allowed_types: None,
                 },
             }]),
             features: Arc::new(FixedFeatureState(true)),
@@ -1522,7 +1521,6 @@ async fn a_stored_input_file_streams_into_the_container() {
                 r#type: RunnerKind::Docker.fqcn().to_string(),
                 values: PluginConfigurationValues {
                     allowed_images: Some(vec!["*".into(), "*/*".into(), "*/*/*".into()]),
-                    allowed_types: None,
                 },
             }]),
             features: Arc::new(FixedFeatureState(true)),
@@ -1660,7 +1658,6 @@ async fn a_missing_stored_object_fails_the_task_and_the_container_never_starts()
                 r#type: RunnerKind::Docker.fqcn().to_string(),
                 values: PluginConfigurationValues {
                     allowed_images: Some(vec!["*".into(), "*/*".into(), "*/*/*".into()]),
-                    allowed_types: None,
                 },
             }]),
             features: Arc::new(FixedFeatureState(true)),
@@ -2019,7 +2016,6 @@ async fn run_with_namespace_files(
                 r#type: RunnerKind::Docker.fqcn().to_string(),
                 values: PluginConfigurationValues {
                     allowed_images: Some(vec!["*".into(), "*/*".into(), "*/*/*".into()]),
-                    allowed_types: None,
                 },
             }]),
             features: Arc::new(FixedFeatureState(true)),
@@ -2245,7 +2241,6 @@ impl KillSpy {
                         r#type: RunnerKind::Docker.fqcn().to_string(),
                         values: egret_config::PluginConfigurationValues {
                             allowed_images: Some(vec!["*".into(), "*/*".into(), "*/*/*".into()]),
-                            allowed_types: None,
                         },
                     },
                 ]),
@@ -3102,6 +3097,65 @@ async fn a_superseded_iterations_delete_true_container_is_swept_at_once() {
 
 type Case = fn() -> Pin<Box<dyn Future<Output = ()> + Send>>;
 
+/// **A dbt `script.container` step runs with no network** and leaves no container behind.
+async fn a_script_step_runs_without_network() {
+    use egret_config::{PluginConfiguration, PluginConfigurationValues, PluginConfigurations};
+    use egret_dbt_api::ports::{ScriptRun, ScriptRunPort};
+    let runner = egret_workflow::script_step::ScriptStepRunner::new(
+        Arc::new(DockerRunner::new()),
+        RunnerKind::Docker,
+        Arc::new(FixedFeatureState(true)),
+        PluginConfigurations(vec![PluginConfiguration {
+            r#type: RunnerKind::Docker.fqcn().to_string(),
+            values: PluginConfigurationValues {
+                allowed_images: Some(vec![SHELL_IMAGE.into()]),
+            },
+        }]),
+    );
+    let workspace = Uuid::new_v4();
+    let got = runner
+        .run(&ScriptRun {
+            workspace,
+            run: Uuid::new_v4(),
+            step_id: "load".into(),
+            attempt: 1,
+            image: SHELL_IMAGE.into(),
+            commands: vec![
+                // The devices that hold a route, IPv4 and IPv6, other than loopback.
+                "echo \"routes out: $( (tail -n +2 /proc/net/route | cut -f1; \\
+                 awk '{print $10}' /proc/net/ipv6_route) | grep -vx lo | tr '\\n' ' ')\""
+                    .into(),
+                "if wget -T 3 -q -O /dev/null http://1.1.1.1; then echo reached; else echo blocked; fi"
+                    .into(),
+            ],
+            env: Default::default(),
+            secret_env: Default::default(),
+        })
+        .await
+        .expect("the step runs");
+    assert_eq!(got.exit_code, 0);
+    // Not a list of interface names: the kernel may put its own tunnel devices (`tunl0`) in
+    // every namespace. No device but loopback holds a route.
+    let routes = got
+        .log_tail
+        .lines()
+        .find_map(|l| l.strip_prefix("routes out:"))
+        .expect("the step lists its routes");
+    assert_eq!(routes.trim(), "", "{}", got.log_tail);
+    assert!(
+        got.log_tail.lines().any(|l| l == "blocked"),
+        "{}",
+        got.log_tail
+    );
+    let left = std::process::Command::new("docker")
+        .args(["ps", "-aq", "--filter"])
+        .arg(format!("label=egret.io/workspace-id={workspace}"))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("docker ps");
+    assert!(left.status.success() && left.stdout.is_empty(), "{left:?}");
+}
+
 macro_rules! case {
     ($f:ident) => {
         (stringify!($f), (|| Box::pin($f())) as Case)
@@ -3142,6 +3196,7 @@ fn daemon_cases() -> Vec<(&'static str, Case)> {
         case!(a_kill_survives_the_worker_dying),
         case!(a_loop_until_body_with_delete_false_runs_a_new_container_each_iteration),
         case!(a_superseded_iterations_delete_true_container_is_swept_at_once),
+        case!(a_script_step_runs_without_network),
     ]
 }
 

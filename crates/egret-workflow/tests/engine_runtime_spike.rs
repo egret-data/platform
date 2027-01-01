@@ -245,9 +245,7 @@ async fn the_after_phase_runs_after_a_failed_step(pool: sqlx::PgPool) {
 async fn a_kill_of_a_running_execution_and_the_after_phase(pool: sqlx::PgPool) {
     let db = egret_metastore::Db { pool: pool.clone() };
     egret_test_db::assert_database_url_is_exported();
-    let (ws, user) = common::seed_workspace(&db).await;
-    common::grant(&db, ws, user, &["workflow:manage", "workflow:read"]).await;
-    let app = common::app(&db).await;
+    let (ws, _) = common::seed_workspace(&db).await;
     let spy = std::sync::Arc::new(Spy::default());
     spy.answer(
         "start",
@@ -278,13 +276,8 @@ async fn a_kill_of_a_running_execution_and_the_after_phase(pool: sqlx::PgPool) {
         state(&pool, ex).await,
         run_state(&pool, ex, "s1").await
     );
-    let res = common::post_no_body(
-        &app,
-        &format!("/api/ws/{ws}/workflows/executions/{ex}/kill"),
-        user,
-    )
-    .await;
-    eprintln!("SPIKE kill status {}", res.status());
+    let res = egret_workflow::worker::kill_execution(&pool, ws, ex, true).await;
+    eprintln!("SPIKE kill {res:?}");
     let _ = worker.await;
     eprintln!(
         "SPIKE after kill: exec={} s1={:?} s2={:?} finish={:?} cancels={:?} ran={:?}",

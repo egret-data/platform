@@ -87,7 +87,6 @@ jobs:
           - egret-dbt
           - egret-dbt-1.11
           - egret-dbt-1.12
-          - egret-plugin-host
           - egret-task-helper
         arch: [amd64, arm64]
         include:
@@ -103,7 +102,6 @@ jobs:
           - { image: egret-dbt, context: dbt-image, dockerfile: dbt-image/Dockerfile, cache-mode: max, dbtMinor: "1.10" }
           - { image: egret-dbt-1.11, context: dbt-image, dockerfile: dbt-image/Dockerfile, cache-mode: max, dbtMinor: "1.11" }
           - { image: egret-dbt-1.12, context: dbt-image, dockerfile: dbt-image/Dockerfile, cache-mode: max, dbtMinor: "1.12" }
-          - { image: egret-plugin-host, context: plugin-host, dockerfile: deploy/docker/plugin-host.Dockerfile, cache-mode: max }
           - { image: egret-task-helper, context: deploy/docker, dockerfile: deploy/docker/task-helper.Dockerfile, cache-mode: max }
     env:
       PUSH: ${{ needs.plan.outputs.push }}
@@ -123,15 +121,6 @@ jobs:
                       /opt/hostedtoolcache/CodeQL || true
           sudo docker image prune --all --force > /dev/null 2>&1 || true
           df -h /
-
-      # The plugin host's build context is plugin-host/ AFTER the Maven build and the jar fetch
-      # (header of deploy/docker/plugin-host.Dockerfile). Maven and Java 25 run in a container so
-      # both runner images behave the same; the jars are architecture-independent.
-      - name: Build the plugin host's jars
-        if: matrix.image == 'egret-plugin-host'
-        run: |
-          docker run --rm -v "$PWD/plugin-host:/w" -w /w maven:3.9.16-eclipse-temurin-25 \
-            bash -c './fetch-plugins.sh target/plugins && mvn -q -B package -DskipTests'
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -321,7 +310,6 @@ jobs:
           - egret-dbt
           - egret-dbt-1.11
           - egret-dbt-1.12
-          - egret-plugin-host
           - egret-task-helper
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

@@ -1,4 +1,4 @@
-// The Vite dev server for an e2e run on a PRIVATE stack (`workflows-flows.spec.ts`):
+// The Vite dev server for an e2e run on a PRIVATE stack (`planning-real.spec.ts`):
 // `vite.config.ts` unchanged except its port and the backend it proxies to, so the
 // run never reaches the shared dev backend on :8080 or a dev server on :5173.
 //

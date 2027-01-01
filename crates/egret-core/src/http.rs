@@ -41,7 +41,7 @@ pub struct ErrorBody {
     /// Machine-readable discriminant, present only where clients must branch on
     /// the reason: `"feature_disabled"`; on a secret conflict (409),
     /// `"secret_in_use"` (still referenced) or `"secret_system_managed"` (egret
-    /// owns it); on a workflow flow conflict (409), `"flow_system_managed"` (egret owns the flow); on a dbt selector preview, `"manifest_unavailable"` (409, no
+    /// owns it); on a dbt selector preview, `"manifest_unavailable"` (409, no
     /// stored manifest to read) or `"selector_invalid"` (422, the selector does not
     /// parse); on `POST /api/access-requests`, `"reason_too_long"` (422, `reason` over 1000
     /// characters). Omitted otherwise, so no existing response changes shape.
@@ -122,11 +122,6 @@ impl IntoResponse for Error {
         let code = match &self {
             Error::FeatureDisabled(_) => Some("feature_disabled".to_string()),
             Error::FolderWriteRequired => Some("folder_write_required".to_string()),
-            // A workflow flow egret owns (`workflow.flows.managed_by`); the message leads with
-            // the code so the repository can refuse with a plain `Conflict`.
-            Error::Conflict(m) if m.starts_with("flow_system_managed") => {
-                Some("flow_system_managed".to_string())
-            }
             _ => None,
         };
         // Built from `ErrorBody` rather than an ad-hoc `json!` so the declared

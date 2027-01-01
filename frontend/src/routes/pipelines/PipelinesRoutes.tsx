@@ -1,6 +1,5 @@
 import { lazy } from "react";
-import { legacyWorkflowsBase } from "@/lib/legacyWorkflowsRoutes";
-import { Navigate, Route, Routes, useParams } from "react-router-dom";
+import { Route, Routes } from "react-router-dom";
 import ProjectsList from "@/routes/dbt/ProjectsList";
 import ProjectForm from "@/routes/dbt/ProjectForm";
 import ProjectPage from "@/routes/dbt/ProjectPage";
@@ -51,7 +50,6 @@ const StudioPage = lazy(() => import("@/routes/dbt/StudioPage"));
 export default function PipelinesRoutes() {
   return (
     <Routes>
-      <Route path="legacy-workflows/*" element={<LegacyWorkflowsEntry />} />
       <Route index element={<PipelinesListPage />} />
       <Route path="home" element={<DbtHome />} />
       <Route path="projects" element={<ProjectsList />} />
@@ -93,14 +91,4 @@ export default function PipelinesRoutes() {
       <Route path="*" element={<NotFound />} />
     </Routes>
   );
-}
-
-/**
- * "Legacy workflows" in the sidebar: the old engine's read-only flows, executions and triggers live under
- * Workspace settings → Pipelines (the engine), so this opens its flow list. A bare redirect, no workflow code
- * here: the workflows chunk stays lazy (`assert-workflows-lazy.mjs`).
- */
-function LegacyWorkflowsEntry() {
-  const ws = useParams().workspace!;
-  return <Navigate to={`${legacyWorkflowsBase(ws)}/flows`} replace />;
 }

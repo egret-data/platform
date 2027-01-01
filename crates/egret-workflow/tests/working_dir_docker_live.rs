@@ -67,7 +67,6 @@ fn registry(pool: &PgPool) -> Handlers {
                 r#type: egret_workflow::scripts::DOCKER_RUNNER.to_string(),
                 values: PluginConfigurationValues {
                     allowed_images: Some(vec!["*".into(), "*/*".into(), "*/*/*".into()]),
-                    allowed_types: None,
                 },
             }]),
             features: Arc::new(PgFeatureState::new(pool.clone())),

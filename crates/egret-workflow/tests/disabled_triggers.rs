@@ -23,9 +23,6 @@ use egret_core::UserId;
 use egret_metastore::Db;
 use egret_workflow::flow_trigger::process_events;
 use egret_workflow::scheduler::{fire_due, reconcile, PassReport};
-// §3.6's statement: the crate's own constant, which the trigger routes run,
-// so the plan pinned here is the plan they get.
-use egret_workflow::LAST_EXECUTION_SQL;
 use uuid::Uuid;
 
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -178,7 +175,7 @@ async fn a_source_that_no_longer_parses_keeps_its_switch_rows() {
 }
 
 /// §3.2: the schedule claim's `AND NOT t.disabled` keeps a switched-off, due
-/// schedule from being claimed -- nothing fires and no tick is consumed. The
+/// schedule from being claimed -- nothing fires, and the due tick is passed over. The
 /// control switches it back on and the same pass fires it.
 #[tokio::test]
 async fn the_claim_skips_a_switched_off_schedule() {
@@ -194,15 +191,14 @@ async fn the_claim_skips_a_switched_off_schedule() {
     let report = fire_due(&fx.db.pool).await.expect("a pass");
     assert_eq!(report, PassReport::default(), "nothing claimed: {report:?}");
     assert_eq!(executions_of(&fx.db, flow).await, 0);
-    assert_eq!(
-        schedule_row(&fx.db, flow).await,
-        Some((Some(due), true)),
-        "no tick consumed: the date is where it was"
-    );
+    let (next, disabled) = schedule_row(&fx.db, flow).await.expect("a row");
+    assert!(disabled);
+    assert!(next > Some(due), "the missed tick is passed over");
 
     // Control: the same row switched back on is claimed and fired.
     common::switch_on(&fx.db, flow, "s").await;
     fx.reconcile().await;
+    common::make_due(&fx.db, flow, "s", 1).await;
     let report = fire_due(&fx.db.pool).await.expect("a pass");
     assert_eq!(report.fired, 1, "{report:?}");
     assert_eq!(executions_of(&fx.db, flow).await, 1);
@@ -465,128 +461,6 @@ async fn a_resync_of_the_trigger_being_switched_does_not_deadlock() {
     assert_eq!(executions_of(&fx.db, flow).await, 0, "nothing fired");
 }
 
-// ── §3.6: the last execution per trigger ─────────────────────────────────────
-
-/// `EXPLAIN` of §3.6's statement ([`LAST_EXECUTION_SQL`], the routes' own
-/// text) over 3,000 triggered executions of ONE flow
-/// is served by `workflow_executions_last_by_trigger`, with no sequential scan
-/// of `workflow.executions`. Control: the same rows without the index (dropped
-/// in this test's own database) are not served by it, so the assertion is
-/// about the index and not a name that appears in every plan.
-///
-/// Migration 0189 keeps the index because of this measurement (0183's rule:
-/// an index the planner does not choose is not built).
-#[sqlx::test(migrations = "../../migrations")]
-async fn the_last_execution_per_trigger_is_served_by_its_index(pool: sqlx::PgPool) {
-    egret_test_db::assert_database_url_is_exported();
-    common::install_served_default();
-    let db = Db { pool: pool.clone() };
-    let (ws, user) = common::seed_workspace(&db).await;
-    let flow = common::seed_flow(&db, ws, user, &plain("busy"), "draft").await;
-    // 3,000 executions of `busy`, spread over fifty webhook trigger ids (60
-    // each), one second apart, so a probe by `flow_id` alone reads 3,000 rows
-    // and sorts.
-    sqlx::query(
-        "INSERT INTO workflow.executions \
-           (workspace_id, flow_id, namespace, flow_key, source, state, history, \
-            execution_trigger, created_at) \
-         SELECT $1, $2, 'w7e', 'busy', 's', 'SUCCESS', '[\"CREATED\",\"RUNNING\",\"SUCCESS\"]', \
-                jsonb_build_object('id', 'hook' || (i % 50), \
-                                   'type', 'io.kestra.plugin.core.trigger.Webhook', \
-                                   'variables', '{}'::jsonb), \
-                now() - make_interval(secs => i) \
-           FROM generate_series(1, 3000) i",
-    )
-    .bind(ws)
-    .bind(flow)
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query("ANALYZE workflow.executions")
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let mut conn = pool.acquire().await.unwrap();
-    sqlx::query("SET plan_cache_mode = force_custom_plan")
-        .execute(&mut *conn)
-        .await
-        .unwrap();
-    let explain =
-        format!("EXPLAIN EXECUTE last_q(ARRAY['{flow}']::uuid[], ARRAY['hook3']::text[])");
-    // A page's worth of probes (the route's page is 50 by default, 200 at
-    // most): every one of the fifty ids, one flow repeated.
-    let ids: Vec<String> = (0..50).map(|i| format!("'hook{i}'")).collect();
-    let flows: Vec<String> = (0..50).map(|_| format!("'{flow}'")).collect();
-    let explain_page = format!(
-        "EXPLAIN EXECUTE last_q(ARRAY[{}]::uuid[], ARRAY[{}]::text[])",
-        flows.join(","),
-        ids.join(",")
-    );
-
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "PREPARE last_q(uuid[], text[]) AS {LAST_EXECUTION_SQL}"
-    )))
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(explain.clone()))
-        .fetch_all(&mut *conn)
-        .await
-        .unwrap();
-    let plan = plan.join("\n");
-    println!("{plan}");
-    // An Index Scan, not index-only: `id` and `state` are not in the index,
-    // so each probe reads its one row from the heap.
-    assert!(
-        plan.contains("Index Scan using workflow_executions_last_by_trigger"),
-        "{plan}"
-    );
-    assert!(!plan.contains("Seq Scan"), "{plan}");
-
-    let page: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(explain_page.clone()))
-        .fetch_all(&mut *conn)
-        .await
-        .unwrap();
-    let page = page.join("\n");
-    println!("{page}");
-    assert!(
-        page.contains("Index Scan using workflow_executions_last_by_trigger"),
-        "fifty probes keep the index: {page}"
-    );
-    assert!(!page.contains("Seq Scan"), "{page}");
-
-    // Control: without the index the same statement is not served by it.
-    for sql in [
-        "DEALLOCATE last_q",
-        "DROP INDEX workflow.workflow_executions_last_by_trigger",
-        "ANALYZE workflow.executions",
-    ] {
-        sqlx::query(sql).execute(&mut *conn).await.expect(sql);
-    }
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "PREPARE last_q(uuid[], text[]) AS {LAST_EXECUTION_SQL}"
-    )))
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-    let control: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(explain))
-        .fetch_all(&mut *conn)
-        .await
-        .unwrap();
-    let control = control.join("\n");
-    println!("{control}");
-    let control_page: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(explain_page))
-        .fetch_all(&mut *conn)
-        .await
-        .unwrap();
-    println!("{}", control_page.join("\n"));
-    assert!(
-        !control.contains("workflow_executions_last_by_trigger"),
-        "{control}"
-    );
-}
-
 /// Package 11d: `stopAfter` on a Flow trigger (an egret divergence: Kestra
 /// no-ops it). Once the listener's own execution settles in a `stopAfter`
 /// state, the switch row is written AND the listener row is off, so a second
@@ -654,7 +528,9 @@ async fn the_claim_skips_a_switched_off_dates_or_http_trigger() {
     let http = parsed(
         "id: httppoll\nnamespace: w11e\ntriggers:\n  - id: s\n    type: io.kestra.plugin.core.http.Trigger\n    uri: https://example.test/health\n    interval: PT30S\ntasks:\n  - id: a\n    type: io.kestra.plugin.core.log.Log\n    message: hi\n".to_string(),
     );
-    for src in [dates, http] {
+    // Switched off, a schedule on dates moves to its next date; an HTTP poll is
+    // no schedule and its row is left alone.
+    for (src, moves_to) in [(dates, Some("2099-01-01T00:00:00Z")), (http, None)] {
         let flow = fx.flow(&src).await;
         common::switch_off(&fx.db, flow, "s").await;
         sqlx::query(
@@ -673,10 +549,7 @@ async fn the_claim_skips_a_switched_off_dates_or_http_trigger() {
         let report = fire_due(&fx.db.pool).await.expect("a pass");
         assert_eq!(report, PassReport::default(), "nothing claimed: {report:?}");
         assert_eq!(executions_of(&fx.db, flow).await, 0);
-        assert_eq!(
-            schedule_row(&fx.db, flow).await,
-            Some((Some(due), true)),
-            "no tick consumed"
-        );
+        let next = moves_to.map_or(due, |at| at.parse().expect("a date"));
+        assert_eq!(schedule_row(&fx.db, flow).await, Some((Some(next), true)));
     }
 }

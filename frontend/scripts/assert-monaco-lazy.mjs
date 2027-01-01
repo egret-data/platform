@@ -28,12 +28,12 @@
  * on any bundle, so it also asserts each marker IS present in some non-entry chunk. If a Monaco
  * upgrade renames them, this fails loudly instead of going quiet.
  *
- * MONACO-YAML (W7a Task 4, spec §5.2, FE-ROUTE-2). The flow editor's YAML language service is
+ * MONACO-YAML (W7a Task 4, spec §5.2, FE-ROUTE-2). The Studio editor's YAML language service is
  * lazier still than Monaco: `lib/monacoYaml.ts` is reached only through an
- * `import()` in `CodeTab.tsx`, after Monaco has loaded, and its worker is a separate file that
- * `src/lib/monaco.ts` constructs only for the label `yaml`. So both are checked against TWO chunks:
- * the entry, and the Workflows area's chunk (found by a literal of `CodeTab.tsx`), which the flow
- * list also downloads. Markers, measured on a clean build:
+ * `import()` in the dbt Studio's `monacoDbt.ts`, after Monaco has loaded, and its worker is a separate
+ * file that `src/lib/monaco.ts` constructs only for the label `yaml`. So both are checked against TWO
+ * chunks: the entry, and the Studio editor's chunk (found by a literal of `monacoDbt.ts`).
+ * Markers, measured on a clean build:
  *   - `monaco-yaml/yaml.worker`, the module id `configureMonacoYaml` passes to its worker manager
  *     (`monaco-yaml/index.js`): only in `monacoYaml-*.js`;
  *   - `Matches multiple schemas when only one must validate.`, a yaml-language-server message:
@@ -80,13 +80,13 @@ const YAML_MARKERS = [
   ["monaco-yaml (src/lib/monacoYaml.ts)", "monaco-yaml/yaml.worker"],
   ["monaco-yaml's worker (monaco-yaml/yaml.worker?worker in src/lib/monaco.ts)", "Matches multiple schemas when only one must validate."],
 ];
-/** `VALIDATE_OWNER` in `CodeTab.tsx`: marks the chunk the Workflows area loads. */
-const AREA_MARKER = "egret-validate";
+/** The language id `monacoDbt.ts` registers: marks the chunk the Studio editor loads. */
+const AREA_MARKER = "dbt-sql";
 const areaChunks = others.filter((f) => readFileSync(join(ASSETS, f), "utf8").includes(AREA_MARKER));
 if (areaChunks.length === 0) {
   console.error(
-    `✗ ${AREA_MARKER} (CodeTab.tsx) appears in NO lazy chunk.\n` +
-      `  This guard finds the Workflows area's chunk by it; update AREA_MARKER to a literal CodeTab.tsx still has.`,
+    `✗ ${AREA_MARKER} (monacoDbt.ts) appears in NO lazy chunk.\n` +
+      `  This guard finds the Studio editor's chunk by it; update AREA_MARKER to a literal monacoDbt.ts still has.`,
   );
   failed = true;
 }
@@ -101,9 +101,9 @@ for (const [what, marker] of YAML_MARKERS) {
   for (const f of areaChunks) {
     if (readFileSync(join(ASSETS, f), "utf8").includes(marker)) {
       console.error(
-        `✗ ${what} is in the Workflows area's chunk (${f}).\n` +
-          `  Every Workflows page now downloads it. monacoYaml.ts must be reached only through the\n` +
-          `  import() in CodeTab.tsx, and the worker only through src/lib/monaco.ts.`,
+        `✗ ${what} is in the Studio editor's chunk (${f}).\n` +
+          `  monacoYaml.ts must be reached only through the\n` +
+          `  import() in monacoDbt.ts, and the worker only through src/lib/monaco.ts.`,
       );
       failed = true;
     }
@@ -122,5 +122,5 @@ for (const [what, marker] of YAML_MARKERS) {
 if (failed) process.exit(1);
 console.log(
   `✓ Monaco stays out of the entry chunk (${entry}); monaco-yaml and its worker stay out of it and of the ` +
-    `Workflows area's chunk; markers found in lazy chunks.`,
+    `Studio editor's chunk; markers found in lazy chunks.`,
 );

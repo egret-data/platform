@@ -1,24 +1,7 @@
-//! W5b: Kestra plugin tasks (`type: kestra.<FQCN>`), run by the plugin host
-//! image built from `plugin-host/` (spec
-//! `docs/en/specs/2026-09-29-workflow-w5b-kestra-plugin-host-design.md` §3).
+//! W5b: Kestra plugin tasks (`type: kestra.<FQCN>`). The host that ran them is
+//! gone; the catalog stays so publish can name what it refuses.
 //!
-//! [`CATALOG_JSON`] is `EgretPluginHost describe`'s output over the jars
-//! `plugin-host/plugins.lock` names, committed and embedded so publish needs
-//! no JVM. Regenerate it whenever `plugins.lock` changes:
-//!
-//! ```bash
-//! cd plugin-host
-//! ./fetch-plugins.sh target/plugins
-//! mvn -q package -DskipTests
-//! java -cp 'target/egret-plugin-host.jar:target/lib/*:target/plugins/*' \
-//!   io.kestra.core.runners.EgretPluginHost describe target/plugins \
-//!   > ../crates/egret-workflow/src/plugins/catalog.json
-//! ```
-//!
-//! The host's own tests need the same jars: on a fresh checkout, run
-//! `plugin-host/fetch-plugins.sh plugin-host/target/plugins` before
-//! `mvn -f plugin-host/pom.xml verify` (`just test-plugin-host` does both).
-
+//! [`CATALOG_JSON`] is the committed, embedded list of those types.
 //!
 //! # The task model (W5b spec §4)
 //!
@@ -59,19 +42,9 @@ use serde_json::{Map, Value};
 
 use crate::models::{Flow, Task, TaskKind, Trigger};
 
-pub mod gate;
-
 /// The `type:` prefix that marks a Kestra plugin task (user decision: the
 /// only spelling; "runs in the JVM host").
 pub const PREFIX: &str = "kestra.";
-
-/// The feature key that gates plugin tasks (`egret_workspace::features`).
-/// Off by default, and it requires `workflow_containers`.
-pub const FEATURE_KEY: &str = "workflow_kestra_plugins";
-
-/// The `plugin_configurations` entry type whose `allowed-types` governs
-/// plugin tasks.
-pub const CONFIG_TYPE: &str = egret_config::KESTRA_CONFIG_TYPE;
 
 /// `{"lockSha256", "kestra", "classes": {FQCN: {"properties": {name:
 /// {"schema", "required"}}, "outputs": [..]}}}`.
@@ -614,12 +587,6 @@ pub(crate) fn bare_plugin_types(flow: &Flow) -> Vec<(String, &Task, PluginRefusa
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sha2::{Digest, Sha256};
-
-    fn sha256_hex(bytes: &[u8]) -> String {
-        hex::encode(Sha256::digest(bytes))
-    }
-
     #[test]
     fn an_excluded_flowable_type_is_refused_naming_native_flowables() {
         // Synthetic: no real flowable is in the catalog. Inject one.
@@ -695,19 +662,6 @@ mod tests {
         let c: Catalog =
             serde_json::from_str(r#"{"lockSha256":"x","classes":{},"kestra":"t"}"#).unwrap();
         assert!(c.excluded.is_empty());
-    }
-
-    #[test]
-    fn the_committed_catalog_was_generated_from_the_committed_lockfile() {
-        let lock = include_bytes!("../../../../plugin-host/plugins.lock");
-        let want = sha256_hex(lock);
-        let got: serde_json::Value = serde_json::from_str(CATALOG_JSON).unwrap();
-        assert_eq!(
-            got["lockSha256"], want,
-            "plugins.lock changed; regenerate catalog.json"
-        );
-        // And the typed view reads the same file.
-        assert_eq!(catalog().lock_sha256, want);
     }
 
     #[test]

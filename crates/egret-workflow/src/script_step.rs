@@ -332,7 +332,6 @@ mod tests {
             r#type: RunnerKind::Docker.fqcn().to_string(),
             values: PluginConfigurationValues {
                 allowed_images: Some(images.iter().map(|s| s.to_string()).collect()),
-                allowed_types: None,
             },
         }])
     }

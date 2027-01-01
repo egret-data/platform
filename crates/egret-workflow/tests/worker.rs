@@ -10217,12 +10217,6 @@ async fn a_script_task_without_timeout_gets_the_default(pool: sqlx::PgPool) {
         ),
         ("alias", "egret.container", "", Some(default)),
         (
-            "plugin",
-            "kestra.io.kestra.plugin.jdbc.postgresql.Query",
-            "",
-            Some(default),
-        ),
-        (
             "explicit",
             "io.kestra.plugin.scripts.shell.Commands",
             "    timeout: PT5S\n",

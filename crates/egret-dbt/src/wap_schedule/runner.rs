@@ -291,6 +291,28 @@ async fn process_claim(runner: &Runner, claim: &Claim) -> Result<Outcome, String
     let wap = crate::wap::wap_state(&wap_v);
     let mut notes: Vec<AuditNote> = Vec::new();
 
+    // The `dbt` switch: off, the tick is passed over and nothing is caught up later.
+    let on = crate::switch::is_on(db, ws)
+        .await
+        .map_err(|e| format!("dbt switch: {e}"))?;
+    if !on {
+        let next =
+            next_after(&row.cron, &row.timezone, now).map_err(|e| format!("next fire: {e}"))?;
+        sqlx::query(
+            "UPDATE dbt.redeploy_schedules SET next_run_at = $2, claim_token = NULL, \
+                lease_until = NULL, updated_at = now() \
+              WHERE environment_id = $1 AND claim_token = $3",
+        )
+        .bind(env)
+        .bind(next)
+        .bind(claim.claim_token)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("pass over: {e}"))?;
+        tx.commit().await.map_err(|e| format!("commit: {e}"))?;
+        return Ok(Outcome::Skipped);
+    }
+
     // Rule 3: the owner's right to deploy here, checked at every run.
     let owner = row.owner_id;
     let owner_ok = store::owner_can_deploy(db, &*runner.pdp, ws, env, owner).await?;

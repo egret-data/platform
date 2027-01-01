@@ -1,7 +1,6 @@
 import {
   Database,
   Gauge,
-  Cog,
   Inbox,
   type LucideIcon,
   Mail,
@@ -14,7 +13,6 @@ import {
 import { Navigate, NavLink, Outlet, useParams } from "react-router-dom";
 
 import { useMyWorkspaces } from "@/api/hooks";
-import { LEGACY_WORKFLOWS_SETTINGS_PATH } from "@/lib/legacyWorkflowsRoutes";
 import { useWorkspaceFeatures, useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { DetailHeader } from "@/components/layout/DetailHeader";
@@ -74,11 +72,10 @@ const GROUPS: SettingsGroup[] = [
     ],
   },
   {
-    // What runs pipelines: Concurrency pools, and the old Workflows screens, for people who manage the engine.
+    // What runs pipelines.
     heading: "Pipelines",
     items: [
       { to: "pools", label: "Concurrency pools", icon: Gauge, perm: "dbt:read" },
-      { to: LEGACY_WORKFLOWS_SETTINGS_PATH, label: "Legacy workflows", icon: Cog, perm: "workflow:manage", prefix: true },
     ],
   },
 ];

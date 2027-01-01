@@ -4831,19 +4831,6 @@ pub(crate) fn checked_inputs_for(
         .map(serde_json::Value::Object)
 }
 
-/// Every input of `declared` (a flow's `inputs:`, or a `Pause`'s `onResume`,
-/// package 7c D8) under [`checked_inputs`]'s renderer, for the validate
-/// endpoints (package #3b, D14): the same check, listing every input instead
-/// of stopping at the first error. **The values are clear**, SECRET ones
-/// included (review M6); the caller masks them before it answers.
-pub(crate) fn input_outcomes_for(
-    flow: &crate::models::Flow,
-    declared: &[crate::models::Input],
-    posted: &serde_json::Value,
-) -> Vec<crate::inputs_check::InputOutcome> {
-    crate::inputs_check::resolve_all(declared, posted, &input_renderer(flow, declared))
-}
-
 /// The renderer [`checked_inputs`] documents, built once per check.
 /// `declared` is the list being checked: its defaulted inputs bind `null`.
 fn input_renderer(

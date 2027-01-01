@@ -282,6 +282,17 @@ async fn evaluate_triggers(
         return AssetPublishOutcome::default();
     }
     let db = runner.repo.db();
+    // The `dbt` switch: off, the event is dropped. Nothing keeps it for later.
+    match crate::switch::is_on_for_project(&db, project).await {
+        Ok(true) => {}
+        Ok(false) => return AssetPublishOutcome::default(),
+        Err(e) => {
+            return AssetPublishOutcome {
+                started_runs: Vec::new(),
+                error: Some(e.to_string()),
+            };
+        }
+    }
     let listeners: Vec<(String, Value, String)> = match sqlx::query_as(
         "SELECT rp.name, rp.spec, e.deployment_type FROM dbt.environments e \
            JOIN dbt.release_pipelines rp ON rp.release_id = e.release_id AND rp.project_id = e.project_id \

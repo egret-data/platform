@@ -74,11 +74,6 @@ const EXTRA_FILES: &[&str] = &[
     // directly. `can_invoke` is that call and is the one thing in this file; see
     // `GATE_FNS`.
     "../egret-dataapi/src/invoke.rs",
-    // `workflow:read`/`workflow:manage` (Workflow W1 Task 7) and
-    // `workflow:use_secrets` (W5b fix round 1) are gated via `authz::require`
-    // in the Workflow seam's management router, using the
-    // `WF_READ`/`WF_MANAGE`/`WF_USE_SECRETS` consts the scan resolves below.
-    "../egret-workflow/src/routes.rs",
     "../egret-dbt/src/lib.rs",
     "../egret-dbt/src/routes.rs",
     // `secret:use` (#955) is gated in `require_bind` via the `SECRET_USE` const.

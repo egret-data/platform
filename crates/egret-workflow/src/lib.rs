@@ -13,8 +13,6 @@
 //!   Task 3 (`ExecutionRepo`, the READ layer over `workflow.executions` +
 //!   `workflow.task_runs`; the writes stay in `worker::claim`, which holds the
 //!   `FOR NO KEY UPDATE` this one deliberately does not)
-//! - `refs`      — W1 Task 7 (`WorkflowRefs`, the real `WorkflowRefPort`)
-//! - `routes`    — W1 Task 7 (the nine management routes, spec §10)
 //! - `runners`   — W2 (expression rendering)
 //! - `executor`  — W3 (`advance()`, the pure state machine)
 //! - `worker`    — W3b (the claim loop and the reaper) and W4 (the handlers
@@ -38,22 +36,11 @@
 //! network. That boundary holds all the semantic difficulty and is what makes
 //! it testable without standing anything up (spec §6.5).
 
-// `pub`, not `mod`: the ratchet that judges it (`tests/executor.rs`) is an
-// integration test, exactly as `tests/oracle.rs` is, and an integration test
-// sees only the public API.
-pub mod bulk;
 pub mod checks;
-/// Package 7e (#1a, #1b): evaluate one Pebble expression against a stored
-/// execution or task-run context, with SECRET values sealed by construction.
-pub(crate) mod eval;
 pub mod executor;
-pub(crate) mod flow_disabled;
 /// W13a: `process_events`, the Flow-trigger outbox processor. `pub` because
 /// `tests/flow_trigger_fire.rs` drives it directly.
 pub mod flow_trigger;
-/// W7c: the read-only topology graph of a flow (`flow_graph`), pure like
-/// `executor`. `pub` because the routes (Task 2) and the corpus sweep use it.
-pub mod graph;
 /// Package #4: the HTTP client core of `http.Request`, `Download` and
 /// `SseRequest` -- the option model and its D4 refusals, the request
 /// builder, the response rules and masking -- over `egret-egress`. `pub`
@@ -65,35 +52,19 @@ pub mod http;
 pub mod inputs_check;
 /// W7f: execution-label merge and the backfill's label checks. Crate-private.
 pub(crate) mod labels;
-/// #1236: the legacy workflow management API is read-only.
-pub mod legacy_read_only;
 /// W11: `workflow.task_logs` -- the log vocabulary and `LogRepo`. `pub`
 /// because `tests/task_logs.rs` drives the repository directly.
 pub mod logs;
 pub mod managed;
-pub mod metrics;
 pub mod models;
-/// W7d: what the namespace pages read beyond the repository -- the
-/// dependencies graph built from flow drafts.
-pub(crate) mod namespaces;
 /// Package #6 (spec D2): the ONE outputs evaluator a `Loop`'s `outputs:` and
 /// a flow's `outputs:` share -- render, then type with `inputs_check`'s
 /// coercer. Pure. `pub` as `inputs_check` is.
 pub mod outputs;
-/// W7e: reading triggers -- a flow's and the workspace's, with their state
-/// (spec §3.5, §3.6).
-pub(crate) mod triggers;
-/// §3.6's last-execution statement, `pub` so `tests/disabled_triggers.rs`
-/// `EXPLAIN`s the text the routes run.
-#[doc(hidden)]
-pub use triggers::state::LAST_EXECUTION_SQL;
-/// W5b: real Kestra plugins run by the plugin host (`plugin-host/`). Task 2
-/// holds only the embedded catalog and its lockfile check.
+/// W5b: the catalog of Kestra plugin types, kept to name what publish refuses.
 pub mod plugins;
 pub mod publish;
-pub mod refs;
 pub mod repo;
-pub mod routes;
 pub mod runners;
 /// W10 Task 2: the two background tickers that give
 /// [`worker::tick`](worker::tick) and [`worker::reap`](worker::reap) their
@@ -128,36 +99,24 @@ pub mod spec;
 pub mod storage;
 // W6 Tasks 5 and 6: the schedule trigger, its backfill, and the flow
 // trigger's window-free arm. `pub` because the loop that drives the clock
-// lives in `scheduler`, not here, and backfill's routes are
-// `triggers::backfill_routes` (W7f) -- and
+// lives in `scheduler`, not here, and
 // because NOTHING in `oracle-exec/` can reach it, so its own tests are the
 // whole instrument (see the module doc).
 pub mod trigger;
 
-/// The anonymous webhook surface (W6 Task 7). Mounted OUTSIDE `/api` and
-/// outside the CSRF layer -- see the module doc.
-pub mod webhook_routes;
 // W3b Task 2: the claim loop and the reaper -- the FIRST real caller of
 // `advance()`. `pub` for the same reason `executor` is: `tests/worker.rs` is an
 // integration test and sees only the public API.
 pub mod worker;
 
-pub use legacy_read_only::legacy_read_only_guard;
 pub use publish::{publish, publish_gated, ScriptGate};
-pub use refs::WorkflowRefs;
 pub use repo::{
     CreateFlowInput, ExecutionDetail, ExecutionFilter, ExecutionLogStatus, ExecutionPage,
     ExecutionRepo, ExecutionRow, FlowRepo, FlowRow, FlowVersionRow, ListFilter, NamespaceRow, Page,
     TaskRunRow, UpdateFlowInput,
 };
-pub use routes::{management_router, openapi, WorkflowState};
 pub use runners::{render_str, render_typed, rewrite, RenderContext, RenderError, RewriteError};
 pub use runtime::RuntimeConfig;
-pub use webhook_routes::{
-    webhook_router, webhook_router_with_guard, WebhookGuard, WebhookResponse,
-    MAX_WEBHOOK_BODY_BYTES, WEBHOOK_ATTEMPTS_PER_WINDOW, WEBHOOK_ATTEMPT_WINDOW,
-    WEBHOOK_MAX_CONCURRENCY,
-};
 // Task 6: `RefKind` moved to `egret-workflow-api` so `WorkflowRefPort` (also
 // re-exported here) can name it without this crate's engine dependencies.
 // Re-exported at the crate root -- not just via `spec::registry::RefKind` --

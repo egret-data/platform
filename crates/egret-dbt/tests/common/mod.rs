@@ -647,7 +647,6 @@ fn mount(
         .with_notify_access(Arc::new(FakeNotifyAccess), Arc::new(FakeNotifySecrets)),
         flows,
         pipeline_flows,
-        legacy_flows: None,
         changes: egret_dbt::ChangeRepo::new(db.clone()),
         ci: egret_dbt::CiRepo::new(db.clone()),
         ci_stale_days: 14,
@@ -823,17 +822,6 @@ impl Fixture {
             pdp,
             audit_tx,
         }
-    }
-
-    /// The legacy flow report and export read the workspace's flows from `port`.
-    #[allow(dead_code)]
-    pub fn with_legacy_flows(
-        mut self,
-        port: Arc<dyn egret_dbt_api::ports::LegacyFlowPort>,
-    ) -> Self {
-        self.state.legacy_flows = Some(port);
-        self.router = router_of(&self.state);
-        self
     }
 
     /// The same process with the data preview switched on and `sql` as the engine reader.

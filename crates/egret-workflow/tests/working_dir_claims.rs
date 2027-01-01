@@ -1462,7 +1462,6 @@ fn kubernetes_registry() -> Handlers {
                 r#type: egret_workflow::scripts::KUBERNETES_RUNNER.to_string(),
                 values: PluginConfigurationValues {
                     allowed_images: Some(vec!["*".into(), "*/*".into(), "*/*/*".into()]),
-                    allowed_types: None,
                 },
             }]),
             features: Arc::new(FixedFeatureState(true)),

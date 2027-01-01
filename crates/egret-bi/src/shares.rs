@@ -29,7 +29,6 @@ fn object_table(kind: &str) -> Option<&'static str> {
         "saved_query" => Some("analytics.saved_queries"),
         "app" => Some("analytics.apps"),
         "sheet" => Some("sheets.workbooks"),
-        "workflow" => Some("workflow.flows"),
         "alert" => Some("automation.schedules"),
         _ => None,
     }
@@ -53,7 +52,6 @@ fn manage_action(kind: &str) -> Option<&'static str> {
         "saved_query" => Some("saved_query:manage"),
         "app" => Some("app:manage"),
         "sheet" => Some("sheet:manage"),
-        "workflow" => Some("workflow:manage"),
         "alert" => Some("alert:manage"),
         _ => None,
     }
@@ -69,7 +67,6 @@ fn read_action(kind: &str) -> Option<&'static str> {
         "saved_query" => Some("saved_query:read"),
         "app" => Some("app:read"),
         "sheet" => Some("sheet:read"),
-        "workflow" => Some("workflow:read"),
         "alert" => Some("alert:read"),
         _ => None,
     }
@@ -97,15 +94,6 @@ pub fn export_action(kind: &str) -> Option<&'static str> {
 /// `InvalidInput` for a folder of a kind that cannot be shared at all (Data API
 /// endpoints): their folders only group, and an object grant on one
 /// would be read by nothing.
-/// Folder `entity_type` -> the kind that gates it. Workflow folders are stored
-/// as `flow`; every other entity type is already the kind's own name.
-fn folder_gate_kind(entity_type: &str) -> &str {
-    match entity_type {
-        "flow" => "workflow",
-        other => other,
-    }
-}
-
 async fn gate_kind(db: &Db, kind: &str, id: Uuid) -> Result<String, Error> {
     if kind != "folder" {
         return Ok(kind.to_string());
@@ -117,7 +105,6 @@ async fn gate_kind(db: &Db, kind: &str, id: Uuid) -> Result<String, Error> {
             .await
             .map_err(|e| Error::Internal(e.into()))?
             .ok_or_else(|| Error::NotFound("folder".to_string()))?;
-    let held = folder_gate_kind(&held).to_string();
     if manage_action(&held).is_none() {
         return Err(Error::InvalidInput(format!(
             "a folder of {held}s cannot be shared"
@@ -143,12 +130,7 @@ pub async fn object_gate_kind(db: &Db, kind: &str, id: Uuid) -> Result<String, E
 /// `InvalidInput` for an unknown kind.
 pub async fn object_name(db: &Db, kind: &str, id: Uuid) -> Result<Option<String>, Error> {
     let table = object_table(kind).ok_or_else(|| Error::InvalidInput(format!("kind: {kind}")))?;
-    // Workflows have no `name`; their display name is `namespace.flow_id`.
-    let sql = if kind == "workflow" {
-        format!("SELECT namespace || '.' || flow_id FROM {table} WHERE id = $1")
-    } else {
-        format!("SELECT name FROM {table} WHERE id = $1")
-    };
+    let sql = format!("SELECT name FROM {table} WHERE id = $1");
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(id)
         .fetch_optional(&db.pool)
@@ -831,7 +813,7 @@ pub struct BiSharesApi;
 
 #[cfg(test)]
 mod tests {
-    use super::{export_action, folder_gate_kind, manage_action, object_table, read_action};
+    use super::{export_action, manage_action, object_table, read_action};
 
     /// Pins the action each kind requires, plus `app` from Data Apps P2. Every
     /// kind `object_table` accepts except `folder` has a manage action of its own,
@@ -857,20 +839,18 @@ mod tests {
         assert!(object_table("folder").is_some());
         assert_eq!(manage_action("folder"), None);
         assert_eq!(read_action("folder"), None);
-        assert_eq!(object_table("workflow"), Some("workflow.flows"));
+        // The removed user workflows answer like any unknown kind.
+        assert_eq!(object_table("workflow"), None);
+        assert_eq!(manage_action("workflow"), None);
+        assert_eq!(read_action("workflow"), None);
         assert_eq!(object_table("alert"), Some("automation.schedules"));
         assert_eq!(object_table("dashboard"), Some("analytics.dashboards"));
         assert_eq!(object_table("saved_query"), Some("analytics.saved_queries"));
         assert_eq!(object_table("sheet"), Some("sheets.workbooks"));
         assert_eq!(export_action("sheet"), Some("sheet:export"));
         assert_eq!(export_action("dashboard"), None);
-        assert_eq!(manage_action("workflow"), Some("workflow:manage"));
-        assert_eq!(read_action("workflow"), Some("workflow:read"));
         assert_eq!(manage_action("alert"), Some("alert:manage"));
         assert_eq!(read_action("alert"), Some("alert:read"));
-        assert_eq!(folder_gate_kind("flow"), "workflow");
-        assert_eq!(folder_gate_kind("alert"), "alert");
-        assert_eq!(folder_gate_kind("dashboard"), "dashboard");
         for kind in [
             "dashboard",
             "chart",

@@ -87,26 +87,11 @@ egret-config.workspace = true
 # below) and depends only on egret-core and egret-metastore, so no cycle.
 egret-secrets.workspace = true
 
-# Task 7 (routes): the HTTP surface. `axum`/`utoipa` for the router and its
-# OpenAPI doc; `egret-workspace` for `WsContext` (the extractor that resolves
-# `{workspace}`, membership, and the feature-entitlement gate); `egret-auth`
-# for `SessionService`, which `WsContext` authenticates against; `egret-audit`
-# for the mutation trail every other management seam writes to.
-#
-# W9a Task 7: the `multipart` feature, for FILE inputs uploaded to
-# `POST .../flows/{id}/executions` (`routes::start_flow_execution`). It adds
-# ONE crate to the build, `multer` (axum's multipart parser), and nothing else
-# new: its own dependencies were already in the lock file.
-axum = { workspace = true, features = ["multipart"] }
-# W9a Task 7: `Limited`, the body limit the start route applies per content
-# type -- 2 MiB for JSON (axum's default, unchanged) and `max_file_bytes` plus
-# 1 MiB for multipart. Already in the tree under axum and a direct dependency
-# of a dozen sibling crates, so no new crate.
-http-body-util = "0.1"
+# `axum`/`utoipa` for the types the API description and `Deadline` still use;
+# `egret-workspace` for the feature switches the gates read.
+axum.workspace = true
 utoipa.workspace = true
 egret-workspace.workspace = true
-egret-auth.workspace = true
-egret-audit.workspace = true
 
 # W3b Task 6: `worker::handlers::sql` is `egret.sql`, and it is built on
 # `QueryExecPort` -- the LEAF contract crate, never `egret-query`. The programme
@@ -123,22 +108,7 @@ egret-query-api.workspace = true
 # ports of this leaf contract crate; `egret-bin` implements and injects them (P3 BE#3).
 egret-dbt-api.workspace = true
 
-# Task 7's `refs.rs`: the real `WorkflowRefPort` implementation resolves
-# `RefKind::DataApiEndpoint` through this LEAF contract crate (no sqlx/axum,
-# mirroring `egret-automation`'s identical pair) rather than depending on
-# `egret-dataapi` itself. `RefKind::Database`/`Dataset`/`Chart` have no such
-# port anywhere in the workspace yet and resolve to `None` (fail-closed) --
-# see `refs.rs`'s module comment for the per-kind table. (`RefKind::Notebook`
-# resolved through `egret-analytics-api` the same way until Data Apps P6
-# removed it; that crate is a dev-dependency now, for the `engine_token` seam
-# of `tests/sql_starrocks_live.rs`.)
-egret-dataapi-api.workspace = true
-
-# `refs.rs`'s `WorkflowRefs` implements `WorkflowRefPort` (async-trait), and
-# `routes.rs`'s DTO conversions from `spec::{Finding, ValidationReport}`
-# derive `Serialize`/`ToSchema` -- moved out of [dev-dependencies] because
-# both are now used by the library itself, not only by
-# `tests/publish.rs`'s `FakeRefs`.
+# `WorkflowRefPort` (which `publish` asks) and the handler traits are async-trait.
 async-trait.workspace = true
 
 # W2 Task 2: `runners::rewrite::RewriteError` derives `thiserror::Error`,
@@ -329,6 +299,9 @@ unicode-general-category = "=1.1.0"
 test-util = ["egret-storage/test-util"]
 
 [dev-dependencies]
+egret-auth.workspace = true
+# The local servers of the `http` task tests take multipart bodies.
+axum = { workspace = true, features = ["multipart"] }
 # minijinja moved to [dependencies] in W2 Task 3 (`runners::env` builds the
 # real environment). `runners::rewrite`'s tests still reach it as
 # `minijinja::...` through the crate's own dependency, to parse-check every
@@ -431,12 +404,6 @@ harness = false
 name = "storage_render_s3_live"
 harness = false
 
-# W9a Task 8: a 64 MiB download through the execution file API, from RustFS,
-# gated on EGRET_TEST_S3_ENDPOINT and reported IGNORED without it.
-[[test]]
-name = "storage_files_api_s3_live"
-harness = false
-
 # W9a Task 13: the pruner and the orphan sweep on RustFS, under a throwaway
 # prefix and a fence refusing any delete outside it; IGNORED without the gate.
 [[test]]
@@ -448,14 +415,6 @@ harness = false
 # and a fence refusing any delete outside it; IGNORED without the gate.
 [[test]]
 name = "nsfiles_s3_live"
-harness = false
-
-# W9b Task 8: the namespace file API on MinIO (a 64 MiB upload and streamed
-# download through the routes), under a throwaway prefix and a fence refusing
-# any delete outside it; IGNORED without the gate. Its own binary: the routes
-# read the process's one installed store.
-[[test]]
-name = "nsfiles_api_s3_live"
 harness = false
 
 # W9c Task 3: the KV writes, purge and expiry sweep on MinIO (a value of

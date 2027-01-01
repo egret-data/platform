@@ -12,12 +12,11 @@ import { EXPLORE_MODULES } from "@/lib/exploreModules";
  * explore path just by gaining a `feature` key here).
  *
  * The `EXPLORE_MODULES` keys cover the Explore group (Data Apps' `apps` among them); `data_api`
- * and `workflows` are gated the same way but each on its own Sidebar group (`Data API`,
- * `Workflows`), not a module, so neither is part of `EXPLORE_MODULES` itself — which also keeps
- * them out of the landing-page choice in `useDefaultExplorePath`. Both still belong here because
- * this list has to name every key the backend can return.
+ * is gated the same way but on its own Sidebar group (`Data API`), and `dbt` gates the Pipelines
+ * app. Neither is part of `EXPLORE_MODULES`, which keeps them out of the landing-page choice in
+ * `useDefaultExplorePath`.
  */
-export const ALL_FEATURE_KEYS: string[] = [...EXPLORE_MODULES.map((m) => m.key), "data_api", "workflows", "dbt"];
+export const ALL_FEATURE_KEYS: string[] = [...EXPLORE_MODULES.map((m) => m.key), "data_api", "dbt"];
 
 /**
  * The module keys the *current route's* workspace has switched on — the

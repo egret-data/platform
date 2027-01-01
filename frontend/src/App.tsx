@@ -32,19 +32,9 @@ import { exploreRedirectTo, useDefaultExplorePath } from "@/hooks/useWorkspaceFe
 import PrintObject from "@/routes/print/PrintObject";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { LazyRouteArea } from "@/components/layout/LazyRouteArea";
-import { LEGACY_WORKFLOWS_SETTINGS_PATH } from "@/lib/legacyWorkflowsRoutes";
 
 /**
- * The Workflows area (now `routes/explore/settings/WorkflowEngine`, under Workspace settings →
- * Pipelines → Legacy workflows), code-split (FE-ROUTE-2): the first lazy route area in
- * this file. Nothing under `routes/workflows/` or `components/workflows/` may
- * be imported statically from here or from anything the entry chunk reaches;
- * `npm run test:bundle:workflows` (`scripts/assert-workflows-lazy.mjs`)
- * fails the build's check if it is.
- */
-
-/**
- * The Governance Data area (DG redesign #1), code-split like Workflows
+ * The Governance Data area (DG redesign #1), code-split
  * (FE-ROUTE-2): the catalog tree and the object pages. Nothing under
  * `routes/governance/data/` may be imported statically from the entry graph,
  * except `objectPath.ts`, which old list pages link through;
@@ -53,7 +43,7 @@ import { LEGACY_WORKFLOWS_SETTINGS_PATH } from "@/lib/legacyWorkflowsRoutes";
 const DataRoutes = lazy(() => import("@/routes/governance/data/DataRoutes"));
 const LineagePage = lazy(() => import("@/routes/governance/lineage/LineagePage"));
 /**
- * dbt Studio, code-split like Workflows (FE-ROUTE-2): the project list, the
+ * dbt Studio, code-split (FE-ROUTE-2): the project list, the
  * Studio and everything they bring (the file explorer, the lineage graph, the
  * console) stay out of the entry chunk. `npm run test:bundle:dbt`
  * (`scripts/assert-dbt-lazy.mjs`) checks that.
@@ -63,11 +53,9 @@ const SheetView = lazy(() => import("@/routes/explore/SheetView"));
 const PipelinesRoutes = lazy(() => import("@/routes/pipelines/PipelinesRoutes"));
 /** `/explore/:ws/dbt/*` and `/explore/:ws/pipelines/*` -> `/pipelines/:ws/*`, for two releases. Only the pure path map: no dbt page code. */
 const LegacyDbtRedirect = lazy(() => import("@/routes/pipelines/LegacyDbtRedirect"));
-/** Workspace settings → Concurrency pools (P4.4), and Pipelines → Legacy workflows (the old Workflows area, moved). Lazy for the same reason. */
+/** Workspace settings → Concurrency pools (P4.4). Lazy for the same reason. */
 const PoolsPage = lazy(() => import("@/routes/dbt/pools/PoolsPage"));
 const PoolDetailPage = lazy(() => import("@/routes/dbt/pools/PoolDetailPage"));
-const WorkflowEngine = lazy(() => import("@/routes/explore/settings/WorkflowEngine"));
-const LegacyWorkflowsRedirect = lazy(() => import("@/routes/explore/settings/WorkflowEngine").then((m) => ({ default: m.LegacyWorkflowsRedirect })));
 
 /**
  * The Governance Overview (DG redesign #3), the Governance index, code-split
@@ -165,15 +153,6 @@ function LineageFallback() {
   return (
     <div className="p-4" data-testid="governance-lineage-loading">
       <ListSkeleton cols={1} />
-    </div>
-  );
-}
-
-/** What the Workflows area shows while its chunk loads: a list skeleton in the page frame. */
-function WorkflowsFallback() {
-  return (
-    <div className="p-4" data-testid="workflows-loading">
-      <ListSkeleton cols={4} />
     </div>
   );
 }
@@ -445,14 +424,6 @@ function ExploreRoutes() {
               </RequireFeature>
             }
           />
-          <Route
-            path="workflows/*"
-            element={
-              <LazyRouteArea area="Workflows" fallback={<WorkflowsFallback />}>
-                <LegacyWorkflowsRedirect />
-              </LazyRouteArea>
-            }
-          />
           {/* Pipelines left Explore (it is its own app now, `PipelinesArea`). Both old prefixes
               redirect; `LegacyDbtRedirect` is outside the dbt chunk. */}
           <Route
@@ -501,29 +472,7 @@ function ExploreRoutes() {
                 </RequireFeature>
               }
             />
-            <Route
-              path={`${LEGACY_WORKFLOWS_SETTINGS_PATH}/*`}
-              element={
-                <RequireFeature feature="workflows">
-                  <LazyRouteArea area="Workflows" fallback={<WorkflowsFallback />}>
-                    <WorkflowEngine />
-                  </LazyRouteArea>
-                </RequireFeature>
-              }
-            />
           </Route>
-          {/* The base before R1.5 moved the legacy workflow pages to Pipelines → Legacy workflows.
-              Old saved links keep their rest of the path, query and hash for two releases. */}
-          <Route
-            path="settings/advanced/workflow-engine/*"
-            element={
-              <RequireFeature feature="workflows">
-                <LazyRouteArea area="Workflows" fallback={<WorkflowsFallback />}>
-                  <LegacyWorkflowsRedirect />
-                </LazyRouteArea>
-              </RequireFeature>
-            }
-          />
           <Route path="*" element={<Navigate to={redirectTo} replace />} />
         </Routes>
     </WorkspaceAreaShell>

@@ -333,13 +333,15 @@ describe("engine_runtime_required (409)", () => {
     await waitFor(() => expect(day.value).not.toBe(""), LONG);
     await user().click(screen.getByTestId("run-now-start"));
     const msg = (await screen.findByTestId("run-now-error", undefined, LONG)).textContent!;
-    expect(msg).toContain("Workflows engine");
+    expect(msg).toContain("This pipeline has steps that only Egret's pipeline engine runs, and this environment does not use it.");
+    expect(msg).not.toMatch(/Workflows engine/);
     expect(msg).not.toContain("engine_runtime_required");
   });
 
   it("says so in words on a rerun", async () => {
     setup(`${PROJECT}/runs/r-failed`, MANAGE, (s) => { s.engineRuntimeOff = true; });
     await user().click(await screen.findByRole("button", { name: "Rerun from start" }, LONG));
-    await waitFor(() => expect(screen.getByTestId("run-failed").textContent).toContain("Workflows engine"), LONG);
+    await waitFor(() => expect(screen.getByTestId("run-failed").textContent).toContain("only Egret's pipeline engine runs"), LONG);
+    expect(screen.getByTestId("run-failed").textContent).not.toMatch(/Workflows engine/);
   });
 });

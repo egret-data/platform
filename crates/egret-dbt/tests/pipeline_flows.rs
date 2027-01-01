@@ -7968,6 +7968,70 @@ async fn condition_runs(w: &W, env: Uuid, pipeline: &str, partition: &str) -> i6
 }
 
 #[tokio::test]
+async fn an_asset_event_while_dbt_is_off_starts_nothing_and_is_dropped() {
+    use egret_dbt::{AssetPublishHook, AssetPublished};
+    let (w, _rec) = world().await;
+    let hook = real_asset_hook(&w);
+    declare_ext(&w, "ext.a").await;
+    let yaml = "\
+name: offswitch
+partition:
+  kind: daily
+  timezone: UTC
+  start: 2026-01-01
+triggers:
+  - kind: asset
+    asset: ext.a
+steps:
+  - id: a
+    type: dbt.build
+";
+    let release = release_yaml(&w, &w.admin, "offswitch", yaml).await;
+    pin_staging_release(&w, release).await;
+    // The route is gated by the switch itself, so the event is handed to the hook as a run
+    // that ends while the switch is off would hand it over.
+    let project: Uuid = sqlx::query_scalar("SELECT project_id FROM dbt.environments WHERE id = $1")
+        .bind(w.staging)
+        .fetch_one(&w.fx.db.pool)
+        .await
+        .unwrap();
+    let event = AssetPublished {
+        project_id: project,
+        environment_id: w.staging,
+        asset: "ext.a".into(),
+        partition_key: "2026-06-01".into(),
+        published_by: w.fx.owner.0,
+    };
+
+    // The partition a publication records, without the route's own evaluation.
+    sqlx::query(
+        "INSERT INTO dbt.asset_partitions \
+             (environment_id, project_id, asset, partition_key, run_id, published_by) \
+         VALUES ($1, $2, 'ext.a', '2026-06-01', NULL, $3)",
+    )
+    .bind(w.staging)
+    .bind(project)
+    .bind(w.fx.owner.0)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+
+    w.fx.set_feature(false).await;
+    let outcome = hook.published(&event).await;
+    assert!(outcome.started_runs.is_empty(), "{outcome:?}");
+    assert!(outcome.error.is_none(), "{outcome:?}");
+    w.fx.set_feature(true).await;
+    assert_eq!(
+        condition_runs(&w, w.staging, "offswitch", "2026-06-01").await,
+        0,
+        "the event is dropped, not kept for later"
+    );
+    // A new event after the switch is on starts it.
+    let outcome = hook.published(&event).await;
+    assert_eq!(outcome.started_runs.len(), 1, "{outcome:?}");
+}
+
+#[tokio::test]
 async fn wait_asset_condition_all_times_out_when_a_leaf_is_missing_and_the_trigger_never_fires() {
     let (w, _rec) = world().await;
     real_asset_hook(&w);
