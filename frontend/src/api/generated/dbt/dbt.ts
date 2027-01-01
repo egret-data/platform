@@ -23402,6 +23402,11 @@ export type dbtReloadPolicyResponse404 = {
   status: 404
 }
 
+export type dbtReloadPolicyResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
 export type dbtReloadPolicyResponse422 = {
   data: ErrorBody
   status: 422
@@ -23412,10 +23417,15 @@ export type dbtReloadPolicyResponse500 = {
   status: 500
 }
 
+export type dbtReloadPolicyResponse502 = {
+  data: ErrorBody
+  status: 502
+}
+
 export type dbtReloadPolicyResponseSuccess = (dbtReloadPolicyResponse200) & {
   headers: Headers;
 };
-export type dbtReloadPolicyResponseError = (dbtReloadPolicyResponse401 | dbtReloadPolicyResponse403 | dbtReloadPolicyResponse404 | dbtReloadPolicyResponse422 | dbtReloadPolicyResponse500) & {
+export type dbtReloadPolicyResponseError = (dbtReloadPolicyResponse401 | dbtReloadPolicyResponse403 | dbtReloadPolicyResponse404 | dbtReloadPolicyResponse409 | dbtReloadPolicyResponse422 | dbtReloadPolicyResponse500 | dbtReloadPolicyResponse502) & {
   headers: Headers;
 };
 
@@ -27507,6 +27517,11 @@ export type dbtGitPushResponse500 = {
   status: 500
 }
 
+export type dbtGitPushResponse502 = {
+  data: ErrorBody
+  status: 502
+}
+
 export type dbtGitPushResponse503 = {
   data: ErrorBody
   status: 503
@@ -27515,7 +27530,7 @@ export type dbtGitPushResponse503 = {
 export type dbtGitPushResponseSuccess = (dbtGitPushResponse200) & {
   headers: Headers;
 };
-export type dbtGitPushResponseError = (dbtGitPushResponse401 | dbtGitPushResponse403 | dbtGitPushResponse404 | dbtGitPushResponse409 | dbtGitPushResponse422 | dbtGitPushResponse500 | dbtGitPushResponse503) & {
+export type dbtGitPushResponseError = (dbtGitPushResponse401 | dbtGitPushResponse403 | dbtGitPushResponse404 | dbtGitPushResponse409 | dbtGitPushResponse422 | dbtGitPushResponse500 | dbtGitPushResponse502 | dbtGitPushResponse503) & {
   headers: Headers;
 };
 
@@ -27531,7 +27546,7 @@ export const getDbtGitPushUrl = (workspace: string,
 }
 
 /**
- * 422 `protected_branch` on the project's default branch.
+ * 422 `protected_branch` on the project's default branch. A project with a git host connection asks the host first which repository is under the name, and pushes nothing when it is another one.
  * @summary Push the current branch
  */
 export const dbtGitPush = async (workspace: string,

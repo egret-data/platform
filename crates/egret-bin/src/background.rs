@@ -337,8 +337,13 @@ fn dbt_loops(
 
     // CI: commit statuses, the runner, the schema cleaner. The runner and the cleaner run only
     // where an executor exists (`dbt.job_executor` is not `none`); queued runs wait otherwise.
-    let outbox = egret_dbt::StatusOutbox::new(db.clone(), d.secrets.clone(), d.githosts.clone())
-        .with_public_url(&d.public_url);
+    let outbox = egret_dbt::StatusOutbox::new(
+        db.clone(),
+        d.secrets.clone(),
+        d.githosts.clone(),
+        d.audit.clone(),
+    )
+    .with_public_url(&d.public_url);
     {
         let outbox = outbox.clone();
         tokio::spawn(async move {

@@ -65952,6 +65952,16 @@
               }
             }
           },
+          "409": {
+            "description": "No git host connection, or the repository under the project's name is not the one it is connected to",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "422": {
             "description": "`policy_invalid` or `policy_below_floor`",
             "content": {
@@ -65964,6 +65974,16 @@
           },
           "500": {
             "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The git host did not answer, or refused the token",
             "content": {
               "application/json": {
                 "schema": {
@@ -69802,7 +69822,7 @@
           "dbt"
         ],
         "summary": "Push the current branch",
-        "description": "422 `protected_branch` on the project's default branch.",
+        "description": "422 `protected_branch` on the project's default branch. A project with a git host connection asks the host first which repository is under the name, and pushes nothing when it is another one.",
         "operationId": "git_push",
         "parameters": [
           {
@@ -69885,7 +69905,7 @@
             }
           },
           "409": {
-            "description": "`session_not_ready`: the pod is starting or the personal schema is being provisioned",
+            "description": "`session_not_ready`: the pod is starting or the personal schema is being provisioned. Or the repository under the project's name is not the one it is connected to",
             "content": {
               "application/json": {
                 "schema": {
@@ -69906,6 +69926,16 @@
           },
           "500": {
             "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The git host connection's host did not answer which repository is under the name, or refused its token; nothing was pushed",
             "content": {
               "application/json": {
                 "schema": {

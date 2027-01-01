@@ -133,6 +133,7 @@ mod provisioner;
 mod proxy;
 mod release_api;
 mod release_store;
+mod repo_write;
 mod webhook;
 pub use release_store::{AuditNote, ReleaseRepo};
 pub mod pool_store;

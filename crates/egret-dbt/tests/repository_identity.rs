@@ -441,3 +441,245 @@ async fn another_repository_keeps_the_sentence_it_had() {
     );
     assert_eq!(refused_move(&c, &elsewhere).await, sentence);
 }
+
+/// The repository is made again and nothing has told Egret yet.
+fn remade(repo: &str) {
+    common::refs(repo, |r| r.repo_id = Some(9999));
+}
+
+async fn issue(c: &LinkCtx) -> i64 {
+    let (s, b) =
+        c.fx.send_json(
+            "POST",
+            "/plan/issues",
+            Some(&c.admin),
+            true,
+            r#"{"title":"t"}"#,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+    b["number"].as_i64().unwrap()
+}
+
+async fn branch(c: &LinkCtx, n: i64) -> (StatusCode, Value) {
+    c.fx.send_json(
+        "POST",
+        &format!("/plan/issues/{n}/branches"),
+        Some(&c.admin),
+        true,
+        r#"{"name":"from-egret"}"#,
+    )
+    .await
+}
+
+fn branch_calls(c: &LinkCtx) -> usize {
+    common::refs(&c.repo, |r| r.calls.len())
+}
+
+#[tokio::test]
+async fn no_branch_is_created_in_a_repository_made_again() {
+    let (c, _) = ctx_with_id(Some(4242)).await;
+    let n = issue(&c).await;
+    remade(&c.repo);
+
+    let (s, b) = branch(&c, n).await;
+
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(branch_calls(&c), 0);
+    assert_marked(&c, c.pid).await;
+    assert_eq!(marks(&c).await, vec![c.pid.to_string()]);
+}
+
+fn outbox(c: &LinkCtx) -> egret_dbt::StatusOutbox {
+    egret_dbt::StatusOutbox::new(
+        c.fx.db.clone(),
+        c.fx.secrets.clone(),
+        c.fx.state.githosts.clone(),
+        c.fx.state.audit.clone(),
+    )
+}
+
+async fn queued(c: &LinkCtx) -> Vec<(i32, bool)> {
+    sqlx::query_as(
+        "SELECT attempts, sent_at IS NOT NULL FROM dbt.git_status_outbox WHERE project_id = $1",
+    )
+    .bind(c.pid)
+    .fetch_all(&c.fx.db.pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_status_waits_for_the_original_repository() {
+    let (c, _) = ctx_with_id(Some(4242)).await;
+    let ob = outbox(&c);
+    let sha = "a".repeat(40);
+    ob.enqueue(c.pid, None, &sha, "egret/ci", "success", "ok")
+        .await;
+    remade(&c.repo);
+
+    for _ in 0..8 {
+        assert_eq!(ob.tick_for(Some(c.pid)).await.unwrap(), 0);
+        sqlx::query("UPDATE dbt.git_status_outbox SET next_at = now() WHERE project_id = $1")
+            .bind(c.pid)
+            .execute(&c.fx.db.pool)
+            .await
+            .unwrap();
+    }
+    assert_eq!(common::statuses(&c.repo), vec![]);
+    let waiting = queued(&c).await;
+    assert!(!waiting.is_empty(), "queued");
+    assert!(
+        waiting.iter().all(|w| *w == (0, false)),
+        "no attempt is used up: {waiting:?}"
+    );
+    assert_marked(&c, c.pid).await;
+    assert_eq!(marks(&c).await, vec![c.pid.to_string()]);
+
+    common::refs(&c.repo, |r| r.repo_id = Some(4242));
+    let sent = ob.tick_for(Some(c.pid)).await.unwrap();
+    assert!(sent >= 1);
+    assert_eq!(common::statuses(&c.repo).len(), sent);
+    assert_eq!(problem(&c, c.pid).await, Value::Null);
+}
+
+#[tokio::test]
+async fn nothing_is_created_in_a_repository_made_again_before_the_first_detection() {
+    // No pull request: a pass has nothing in its list to tell from.
+    let repo = new_repo("acme");
+    common::refs(&repo, |r| r.repo_id = Some(4242));
+    let c = ctx_in(repo).await;
+    remade(&c.repo);
+
+    let (s, b) = change(
+        &c,
+        "POST",
+        "/change-requests",
+        json!({"branch": "another", "title": "t"}),
+    )
+    .await;
+
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert!(common::forge_list(&c.repo).is_empty());
+    let p = problem(&c, c.pid).await;
+    assert_eq!(
+        b["error"],
+        format!("conflict: {}", p.as_str().unwrap_or_default()),
+        "the refusal and the problem say the same"
+    );
+    let p = p.as_str().unwrap_or_default();
+    assert!(
+        p.starts_with("The repository under this name is not the one"),
+        "{p}"
+    );
+    assert!(p.contains("connect it again"), "{p}");
+    assert!(!p.contains("new dbt project"), "{p}");
+
+    // And what it says works.
+    let (s, b) = change(&c, "DELETE", "/git-host", json!({})).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    connect(&c).await;
+    assert_eq!(problem(&c, c.pid).await, Value::Null);
+    let (s, b) = change(
+        &c,
+        "POST",
+        "/change-requests",
+        json!({"branch": "another", "title": "t"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b}");
+}
+
+#[tokio::test]
+async fn the_pass_finds_a_repository_made_again_without_pull_requests_and_its_return() {
+    let repo = new_repo("acme");
+    common::refs(&repo, |r| r.repo_id = Some(4242));
+    let c = ctx_in(repo).await;
+    remade(&c.repo);
+
+    assert!(pass(&c).await.is_err());
+    assert_ne!(problem(&c, c.pid).await, Value::Null);
+    assert_eq!(marks(&c).await, vec![c.pid.to_string()]);
+
+    // No open pull request either way: the id alone clears it.
+    common::refs(&c.repo, |r| r.repo_id = Some(4242));
+    pass(&c).await.unwrap();
+    assert_eq!(problem(&c, c.pid).await, Value::Null);
+}
+
+#[tokio::test]
+async fn every_write_from_egret_asks_the_host_first() {
+    let (c, n) = ctx_with_id(Some(4242)).await;
+    remade(&c.repo);
+    let path = format!("/change-requests/{n}");
+
+    let (s, b) = change(&c, "PATCH", &path, json!({"title": "renamed in Egret"})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_ne!(common::forge_list(&c.repo)[0].title, "renamed in Egret");
+
+    let (c, n) = ctx_with_id(Some(4242)).await;
+    remade(&c.repo);
+    let (s, b) = change(
+        &c,
+        "POST",
+        &format!("/change-requests/{n}/close"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_eq!(
+        common::forge_list(&c.repo)[0].state,
+        egret_dbt::githost::PrState::Open
+    );
+}
+
+#[tokio::test]
+async fn a_host_that_cannot_answer_the_check_refuses_the_write_and_keeps_the_mark() {
+    use egret_dbt::githost::GitHostError;
+    let (c, _) = ctx_with_id(Some(4242)).await;
+    let n = issue(&c).await;
+    let body = json!({"branch": "another", "title": "t"});
+
+    common::refs(&c.repo, |r| r.check_fails = Some(GitHostError::Unreachable));
+    for (s, b) in [
+        branch(&c, n).await,
+        change(&c, "POST", "/change-requests", body.clone()).await,
+    ] {
+        assert_eq!(s, StatusCode::BAD_GATEWAY, "{b}");
+    }
+    assert_eq!(branch_calls(&c), 0);
+    assert_eq!(problem(&c, c.pid).await, Value::Null, "not set");
+
+    remade(&c.repo);
+    common::refs(&c.repo, |r| r.check_fails = None);
+    assert!(pass(&c).await.is_err());
+    common::refs(&c.repo, |r| r.check_fails = Some(GitHostError::Unreachable));
+    let (s, b) = change(&c, "POST", "/change-requests", body).await;
+    assert_eq!(s, StatusCode::BAD_GATEWAY, "{b}");
+    assert_marked(&c, c.pid).await;
+}
+
+#[tokio::test]
+async fn the_policy_is_not_reloaded_from_a_repository_made_again() {
+    let (c, _) = ctx_with_id(Some(4242)).await;
+    remade(&c.repo);
+
+    let (s, b) = change(&c, "POST", "/policy/reload", json!({})).await;
+
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_marked(&c, c.pid).await;
+}
+
+#[tokio::test]
+async fn a_studio_session_does_not_push_into_a_repository_made_again() {
+    let (c, _) = ctx_with_id(Some(4242)).await;
+    // No Studio in these tests: an allowed push gets as far as saying so.
+    let (s, b) = change(&c, "POST", "/session/git/push", json!({})).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{b}");
+
+    remade(&c.repo);
+    let (s, b) = change(&c, "POST", "/session/git/push", json!({})).await;
+
+    assert_eq!(s, StatusCode::CONFLICT, "{b}");
+    assert_marked(&c, c.pid).await;
+}

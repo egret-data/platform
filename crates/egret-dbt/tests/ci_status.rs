@@ -65,6 +65,7 @@ fn outbox(c: &Ctx) -> StatusOutbox {
         c.fx.db.clone(),
         c.fx.secrets.clone(),
         std::sync::Arc::new(common::FakeGitHosts),
+        c.fx.state.audit.clone(),
     )
 }
 

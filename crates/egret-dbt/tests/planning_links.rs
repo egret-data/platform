@@ -947,16 +947,23 @@ fn another_repository() -> String {
     )
 }
 
-fn assert_in_use(s: StatusCode, b: &serde_json::Value) {
+/// The 409 of a project that holds pull requests, by the reason its sentence gives.
+const OTHER: &str =
+    "This project already has pull requests. Create a new dbt project for another repository.";
+const NOT_CONNECTED: &str = "This project already has pull requests, and without a Git host \
+    connection a rename cannot be told from another repository. Connect the Git host, then save \
+    again. For another repository, create a new dbt project.";
+const NOT_LEARNED: &str = "This project already has pull requests, and Egret has not learned the \
+    Git host's id of its repository yet, so it cannot tell a rename from another repository. Egret \
+    learns it within 5 minutes while the connection works; then save again. For another \
+    repository, create a new dbt project.";
+const OLD_NAME: &str = "This project already has pull requests, and the Git host only forwards \
+    this name to another one. Use the repository's current name.";
+
+fn assert_in_use(s: StatusCode, b: &serde_json::Value, why: &str) {
     assert_eq!(s, StatusCode::CONFLICT, "{b}");
     assert_eq!(b["code"], "project_repository_in_use", "{b}");
-    // Which reason the sentence names is tested in `repository_identity.rs`.
-    assert!(
-        b["error"]
-            .as_str()
-            .is_some_and(|e| e.starts_with("This project already has pull requests")),
-        "{b}"
-    );
+    assert_eq!(b["error"], why, "{b}");
 }
 
 #[tokio::test]
@@ -977,7 +984,7 @@ async fn a_project_with_pull_requests_cannot_move_to_another_repository() {
         json!({"repo_url": another_repository(), "name": "renamed"}),
     )
     .await;
-    assert_in_use(s, &b);
+    assert_in_use(s, &b, NOT_LEARNED);
     assert_eq!(project_row(&c).await, before);
     assert_eq!(c.links().await, links);
     assert_eq!(c.cr_events(n).await, history);
@@ -1002,7 +1009,7 @@ async fn a_project_with_pull_requests_cannot_move_to_another_repository() {
 
     // A merged pull request is enough to refuse.
     let (s, b) = patch_project(&c, json!({"repo_url": another_repository()})).await;
-    assert_in_use(s, &b);
+    assert_in_use(s, &b, NOT_LEARNED);
 }
 
 #[tokio::test]
@@ -1013,7 +1020,7 @@ async fn a_closed_pull_request_is_enough_to_refuse_a_move() {
     assert_eq!(c.opened("d1", n).await.0, StatusCode::OK);
     assert_eq!(c.cr_status(n).await, "closed");
     let (s, b) = patch_project(&c, json!({"repo_url": another_repository()})).await;
-    assert_in_use(s, &b);
+    assert_in_use(s, &b, NOT_LEARNED);
 }
 
 #[tokio::test]
@@ -1055,7 +1062,7 @@ async fn a_move_waits_for_a_pull_request_being_written() {
     c.wait_blocked(1).await;
     writing.commit().await.unwrap();
     let (s, b) = patch.await.unwrap();
-    assert_in_use(s, &b);
+    assert_in_use(s, &b, NOT_LEARNED);
     assert_eq!(project_row(&c).await, before);
 }
 
@@ -1210,11 +1217,11 @@ async fn a_move_needs_the_same_repository_id_from_the_same_host() {
     let different = renamed_repo();
     common::refs(&different, |r| r.repo_id = Some(4243));
     let (s, b) = patch_project(&c, json!({"repo_url": url_of(&different)})).await;
-    assert_in_use(s, &b);
+    assert_in_use(s, &b, OTHER);
 
     let unknown = renamed_repo();
     let (s, b) = patch_project(&c, json!({"repo_url": url_of(&unknown)})).await;
-    assert_in_use(s, &b);
+    assert_in_use(s, &b, OTHER);
 
     // An old name of the same repository, which the host still forwards.
     let old_name = renamed_repo();
@@ -1223,7 +1230,7 @@ async fn a_move_needs_the_same_repository_id_from_the_same_host() {
         r.forwarded_to = Some(renamed_repo());
     });
     let (s, b) = patch_project(&c, json!({"repo_url": url_of(&old_name)})).await;
-    assert_in_use(s, &b);
+    assert_in_use(s, &b, OLD_NAME);
 
     // The connection's host says nothing about a repository named on another web host.
     let same = renamed_repo();
@@ -1233,7 +1240,7 @@ async fn a_move_needs_the_same_repository_id_from_the_same_host() {
         json!({"repo_url": format!("https://other.example.test/{same}.git")}),
     )
     .await;
-    assert_in_use(s, &b);
+    assert_in_use(s, &b, OTHER);
     assert_eq!(project_row(&c).await, before);
 
     // Another workspace cannot move it.
@@ -1274,7 +1281,7 @@ async fn a_move_needs_the_same_repository_id_from_the_same_host() {
         .await;
     assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
     let (s, b) = patch_project(&c, json!({"repo_url": url_of(&same)})).await;
-    assert_in_use(s, &b);
+    assert_in_use(s, &b, NOT_CONNECTED);
     assert_eq!(project_row(&c).await, before);
 }
 
@@ -1285,7 +1292,7 @@ async fn a_repository_id_is_learned_by_the_reconcile_of_an_older_connection() {
     let renamed = renamed_repo();
     common::refs(&renamed, |r| r.repo_id = Some(77));
     let (s, b) = patch_project(&c, json!({"repo_url": url_of(&renamed)})).await;
-    assert_in_use(s, &b);
+    assert_in_use(s, &b, NOT_LEARNED);
 
     common::refs(&c.repo, |r| r.repo_id = Some(77));
     egret_dbt::reconcile_project(&c.fx.state, c.fx.ws.0, c.pid)
@@ -1354,7 +1361,7 @@ async fn a_project_with_pull_requests_keeps_its_api_host() {
     let (c, _) = ctx_with_id(Some(5)).await;
     for other in [OTHER_API, "https://api.github.com:8443"] {
         let (s, b) = connect_to(&c, Some(other)).await;
-        assert_in_use(s, &b);
+        assert_in_use(s, &b, OTHER);
         assert_eq!(stored_api(&c).await, Some(None), "{other}");
     }
     // Spelling out the default host changes nothing.
@@ -1371,7 +1378,7 @@ async fn a_project_with_pull_requests_keeps_its_api_host() {
     let (s, b) = c.fx.send("DELETE", &path, Some(&c.admin), true).await;
     assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
     let (s, b) = connect_to(&c, Some(OTHER_API)).await;
-    assert_in_use(s, &b);
+    assert_in_use(s, &b, OTHER);
     assert_eq!(stored_api(&c).await, None);
     let (s, b) = connect_to(&c, None).await;
     assert_eq!(s, StatusCode::OK, "{b}");

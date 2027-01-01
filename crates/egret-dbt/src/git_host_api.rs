@@ -38,8 +38,19 @@ pub fn webhook_url(st: &DbtState, slug: &str, project: Uuid) -> String {
     )
 }
 
-fn dto(st: &DbtState, slug: &str, repo: String, r: GitHostRow) -> DbtGitHostDto {
-    DbtGitHostDto {
+async fn dto(
+    st: &DbtState,
+    slug: &str,
+    repo: String,
+    ws: Uuid,
+    project: Uuid,
+    r: GitHostRow,
+) -> DbtResult<DbtGitHostDto> {
+    let problem = match r.repo_mismatch_at {
+        Some(_) => Some(st.changes.repository_changed(ws, project).await?),
+        None => None,
+    };
+    Ok(DbtGitHostDto {
         kind: DbtGitHostKind::Github,
         api_base_url: r.api_base_url,
         repo,
@@ -50,9 +61,7 @@ fn dto(st: &DbtState, slug: &str, repo: String, r: GitHostRow) -> DbtGitHostDto 
             last_delivery_at: r.last_delivery_at,
             last_delivery_status: r.last_delivery_status,
         },
-        problem: r
-            .repo_mismatch_at
-            .map(|_| crate::change_store::REPOSITORY_CHANGED.to_string()),
+        problem: problem.map(str::to_string),
         status_publish: match r.status_publish.as_str() {
             "ok" => DbtStatusPublish::Ok,
             "failing" => DbtStatusPublish::Failing,
@@ -66,7 +75,7 @@ fn dto(st: &DbtState, slug: &str, repo: String, r: GitHostRow) -> DbtGitHostDto 
             }),
             _ => None,
         },
-    }
+    })
 }
 
 pub async fn get(
@@ -83,7 +92,7 @@ pub async fn get(
         .await?
         .ok_or_else(|| Error::NotFound("git host connection".into()))?;
     let repo = repo_slug(&p.repo_url).unwrap_or_default();
-    Ok(dto(st, slug, repo, row))
+    dto(st, slug, repo, ws, project, row).await
 }
 
 pub async fn put(
@@ -173,7 +182,7 @@ pub async fn put(
             "token_secret_id": req.token_secret_id, "scopes": info.scopes,
         }),
     );
-    Ok(dto(st, slug, repo, row))
+    dto(st, slug, repo, ws, project, row).await
 }
 
 pub async fn delete(st: &DbtState, ctx: &WorkspaceContext, project: Uuid) -> DbtResult<StatusCode> {

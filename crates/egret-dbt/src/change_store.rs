@@ -47,6 +47,12 @@ pub(crate) const REPOSITORY_CHANGED: &str = "The repository under this name is n
     project is connected to: it was deleted and made again, or another repository took the name. \
     Nothing is written from it or to it. Create a new dbt project for this repository.";
 
+/// The same for a project without pull requests, which connecting again repairs.
+const REPOSITORY_CHANGED_EMPTY: &str = "The repository under this name is not the one this \
+    project is connected to: it was deleted and made again, or another repository took the name. \
+    Nothing is written from it or to it. Disconnect the Git host and connect it again to use this \
+    repository.";
+
 /// The API host a connection talks to, as `host[:port]`; unset is github.com's.
 fn api_host(api_base_url: Option<&str>) -> String {
     let Some(url) = api_base_url else {
@@ -136,16 +142,51 @@ impl ChangeRepo {
         Ok(done.rows_affected() == 1)
     }
 
-    /// Refuses a write to the host while the connection is marked.
-    pub(crate) async fn check_same_repository(&self, ws: Uuid, project: Uuid) -> Result<()> {
-        let marked = self
+    pub(crate) async fn is_marked(&self, ws: Uuid, project: Uuid) -> Result<bool> {
+        Ok(self
             .git_host(ws, project)
             .await?
-            .is_some_and(|h| h.repo_mismatch_at.is_some());
-        if marked {
-            return Err(Error::Conflict(REPOSITORY_CHANGED.into()));
-        }
+            .is_some_and(|h| h.repo_mismatch_at.is_some()))
+    }
+
+    /// Removes the mark once the held repository answers under the name again.
+    pub(crate) async fn clear_other_repository(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        seen: i64,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE dbt.git_hosts h SET repo_mismatch_at = NULL FROM dbt.projects p \
+             WHERE p.id = h.project_id AND p.id = $1 AND p.workspace_id = $2 \
+               AND p.host_repo_id = $3 AND h.repo_mismatch_at IS NOT NULL",
+        )
+        .bind(project)
+        .bind(ws)
+        .bind(seen)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
         Ok(())
+    }
+
+    /// The sentence for a marked connection: a project without pull requests has another way out.
+    pub(crate) async fn repository_changed(&self, ws: Uuid, project: Uuid) -> Result<&'static str> {
+        let has_pull_requests: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM dbt.change_requests c \
+             JOIN dbt.projects p ON p.id = c.project_id \
+             WHERE p.id = $1 AND p.workspace_id = $2)",
+        )
+        .bind(project)
+        .bind(ws)
+        .fetch_one(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(if has_pull_requests {
+            REPOSITORY_CHANGED
+        } else {
+            REPOSITORY_CHANGED_EMPTY
+        })
     }
 
     /// Keeps the id, unless one is kept already or the project moved since it was read.

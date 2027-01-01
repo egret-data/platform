@@ -588,7 +588,7 @@ pub async fn create(
     {
         return Err(ApiError::Domain(DbtHttpError::ChangeRequestExists));
     }
-    st.changes.check_same_repository(ws, project).await?;
+    st.may_write(ws, project, &*host, &repo).await?;
     let pr = host
         .create_pr(
             &repo,
@@ -687,8 +687,8 @@ pub async fn update(
         None => None,
     };
     if touches_host {
-        st.changes.check_same_repository(ws, project).await?;
         let (host, repo, _) = open_host(st, ws, project).await?;
+        st.may_write(ws, project, &*host, &repo).await?;
         if req.expected_title.is_some() || req.expected_description.is_some() {
             // The host has no conditional write, so this narrows the window, it does not close it.
             let now = host.get_pr(&repo, n).await.map_err(host_error)?;
@@ -816,8 +816,8 @@ pub async fn set_open(
         return Err(ApiError::Domain(DbtHttpError::ChangeRequestMerged));
     }
     if (cur.status == "open") != open {
-        st.changes.check_same_repository(ws, project).await?;
         let (host, repo, _) = open_host(st, ws, project).await?;
+        st.may_write(ws, project, &*host, &repo).await?;
         let pr = host
             .update_pr(
                 &repo,
@@ -896,19 +896,21 @@ pub async fn reconcile_project(st: &DbtState, ws: Uuid, project: Uuid) -> Result
     let (host, repo, p) = open_host(st, ws, project)
         .await
         .map_err(|e| format!("{e:?}"))?;
-    // A connection made before the id was kept learns it here.
-    match st.changes.lacks_repository_id(project).await {
-        Ok(true) => {
-            if let Ok(info) = host.check(&repo).await {
-                if let Some(id) = info.repository_id {
-                    if let Err(e) = st.changes.set_repository_id(project, &p.repo_url, id).await {
-                        tracing::warn!(%project, error = %e, "dbt reconcile: repository id not kept");
-                    }
-                }
+    // Asked on every pass: a repository without pull requests shows itself only here, and the
+    // return of the original one clears the mark. A connection made before the id was kept
+    // learns it here. A host that does not answer leaves the mark as it is.
+    if let Ok(info) = host.check(&repo).await {
+        if let Some(id) = info.repository_id {
+            if let Err(e) = st.changes.set_repository_id(project, &p.repo_url, id).await {
+                tracing::warn!(%project, error = %e, "dbt reconcile: repository id not kept");
             }
         }
-        Ok(false) => {}
-        Err(e) => tracing::warn!(%project, error = %e, "dbt reconcile: repository id not read"),
+        if !crate::repo_write::answered(&st.changes, &st.audit, ws, project, info.repository_id)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            return Err(crate::change_store::REPOSITORY_CHANGED.into());
+        }
     }
     let result: Result<(), String> = async {
         let open = host
