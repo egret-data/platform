@@ -54,7 +54,7 @@ pub async fn build_isolated_pool(dsn: &str) -> anyhow::Result<PgPool> {
     //    `public` second so extension-provided functions/types installed there
     //    still resolve from inside the lakekeeper schema.
     let set_search_path = format!("SET search_path = \"{LAKEKEEPER_SCHEMA}\", public");
-    let pool = PgPoolOptions::new()
+    let pool = egret_metastore::guard_pool(PgPoolOptions::new())
         .after_connect(move |conn, _meta| {
             // `LAKEKEEPER_SCHEMA` is a compile-time const identifier, not user input.
             let stmt = AssertSqlSafe(set_search_path.clone());
