@@ -188,3 +188,19 @@ describe("planning codes", () => {
     expect(dbtErrorMessage(new ApiError(409, "", "plan_limit_reached"), "f")).toMatch(/comments/);
   });
 });
+
+describe("an uncoded conflict worded for the reader", () => {
+  const long = `The repository under this name is not the one this project is connected to. ${"Nothing is written. ".repeat(8)}`.trim();
+
+  it("is shown however long it is", () => {
+    expect(dbtErrorMessage(new ApiError(409, `conflict: ${long}`), "Could not merge.")).toBe(long);
+  });
+
+  it.each([
+    ["a raw database message", "conflict: ERROR: duplicate key value violates unique constraint", 409, undefined],
+    ["a coded refusal", `conflict: ${long}`, 409, "something_new"],
+    ["another status", `conflict: ${long}`, 400, undefined],
+  ])("keeps the fallback for %s", (_, message, status, code) => {
+    expect(dbtErrorMessage(new ApiError(status, message, code), "Could not merge.")).toBe("Could not merge.");
+  });
+});
