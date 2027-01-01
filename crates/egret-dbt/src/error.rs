@@ -6,6 +6,42 @@ use axum::Json;
 use egret_core::http::{ApiError, ErrorBody};
 use egret_dbt_api::codes;
 
+/// Why a new repository address could not be shown to be the project's repository under a new
+/// name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenameUnchecked {
+    NotConnected,
+    /// The host's id of the current repository is not known yet.
+    NotLearned,
+    /// The connection's token does not read the new name.
+    CannotRead,
+    NoAnswer,
+    /// The host only forwards this name.
+    OldName,
+}
+
+impl RenameUnchecked {
+    fn message(self) -> &'static str {
+        match self {
+            Self::NotConnected => {
+                "This project already has pull requests, and without a Git host connection a rename cannot be told from another repository. Connect the Git host, then save again. For another repository, create a new dbt project."
+            }
+            Self::NotLearned => {
+                "This project already has pull requests, and Egret has not learned the Git host's id of its repository yet, so it cannot tell a rename from another repository. Egret learns it within 5 minutes while the connection works; then save again. For another repository, create a new dbt project."
+            }
+            Self::CannotRead => {
+                "This project already has pull requests, and the connection's token cannot read the new name, so a rename cannot be checked. Check the spelling, give the token access to the repository, then save again. For another repository, create a new dbt project."
+            }
+            Self::NoAnswer => {
+                "This project already has pull requests, and the Git host did not answer, so a rename cannot be checked. Try again in a few minutes. For another repository, create a new dbt project."
+            }
+            Self::OldName => {
+                "This project already has pull requests, and the Git host only forwards this name to another one. Use the repository's current name."
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum DbtHttpError {
     /// 409: the project has no git host connection.
@@ -24,6 +60,8 @@ pub enum DbtHttpError {
     /// 409: an open change request already exists for the head.
     ChangeRequestExists,
     ProjectRepositoryInUse,
+    /// 409, same code: the move may be a rename, and this is why that could not be checked.
+    ProjectRenameUnchecked(RenameUnchecked),
     /// 404: no such change request.
     ChangeRequestNotFound,
     /// 409: the change request is merged.
@@ -390,6 +428,7 @@ impl DbtHttpError {
             | Self::DbtVersionUnavailable(_)
             | Self::ChangeRequestExists
             | Self::ProjectRepositoryInUse
+            | Self::ProjectRenameUnchecked(_)
             | Self::ChangeRequestMerged
             | Self::CiNotConfigured
             | Self::CiInProgress
@@ -517,7 +556,9 @@ impl DbtHttpError {
             Self::BaseEqualsHead => codes::BASE_EQUALS_HEAD,
             Self::BranchWithoutCommits => codes::BRANCH_WITHOUT_COMMITS,
             Self::ChangeRequestExists => codes::CHANGE_REQUEST_EXISTS,
-            Self::ProjectRepositoryInUse => codes::PROJECT_REPOSITORY_IN_USE,
+            Self::ProjectRepositoryInUse | Self::ProjectRenameUnchecked(_) => {
+                codes::PROJECT_REPOSITORY_IN_USE
+            }
             Self::ChangeRequestNotFound => codes::CHANGE_REQUEST_NOT_FOUND,
             Self::ChangeRequestMerged => codes::CHANGE_REQUEST_MERGED,
             Self::CiNotConfigured => codes::CI_NOT_CONFIGURED,
@@ -700,6 +741,7 @@ impl DbtHttpError {
             Self::ProjectRepositoryInUse => {
                 "This project already has pull requests. Create a new dbt project for another repository."
             }
+            Self::ProjectRenameUnchecked(why) => why.message(),
             Self::ChangeRequestNotFound => "pull request not found",
             Self::ChangeRequestMerged => "the pull request is already merged",
             Self::CiNotConfigured => "the project has no CI environment",
@@ -1263,6 +1305,11 @@ mod tests {
             DbtHttpError::FileNotInDiff,
             DbtHttpError::ChangeRequestExists,
             DbtHttpError::ProjectRepositoryInUse,
+            DbtHttpError::ProjectRenameUnchecked(RenameUnchecked::NotConnected),
+            DbtHttpError::ProjectRenameUnchecked(RenameUnchecked::NotLearned),
+            DbtHttpError::ProjectRenameUnchecked(RenameUnchecked::CannotRead),
+            DbtHttpError::ProjectRenameUnchecked(RenameUnchecked::NoAnswer),
+            DbtHttpError::ProjectRenameUnchecked(RenameUnchecked::OldName),
             DbtHttpError::ChangeRequestNotFound,
             DbtHttpError::ChangeRequestMerged,
         ] {

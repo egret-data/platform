@@ -416,6 +416,7 @@ async fn rig_with(
         c.fx.db.clone(),
         c.fx.secrets.clone(),
         Arc::new(common::FakeGitHosts),
+        c.fx.state.audit.clone(),
     )
     .with_public_url("https://egret.example.test/");
     let runner = CiRunner::new(

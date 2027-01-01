@@ -2,6 +2,8 @@
 //! with retry and exponential backoff. A host that is down or a token that was revoked never
 //! fails a CI run; the run only records `status_publish = failed` once the retries are spent.
 
+use crate::change_store::ChangeRepo;
+use crate::repo_write::NoWrite;
 use std::sync::Arc;
 
 use egret_core::{Error, Result};
@@ -11,6 +13,10 @@ use uuid::Uuid;
 
 use crate::githost::{GitHostFactory, StatusState};
 
+/// How long a status of a marked connection waits before the host is asked again.
+const HELD_S: i64 = 300;
+/// How long after it was queued such a status is dropped.
+const HELD_DAYS: i32 = 7;
 /// Attempts before a status is given up (backoff: 5 s, 10 s, … capped at 15 min).
 pub const MAX_ATTEMPTS: i32 = 8;
 /// A claimed row is invisible to other tickers for this long.
@@ -31,8 +37,28 @@ pub struct StatusOutbox {
     db: Db,
     secrets: egret_secrets::WorkspaceSecretStore,
     hosts: Arc<dyn GitHostFactory>,
+    audit: egret_audit::AuditSink,
     /// `automation.browser_url` (else `public_url`); empty means statuses carry no link.
     public_url: String,
+}
+
+/// Why a status did not reach the host.
+enum Unsent {
+    /// The repository under the name is another one.
+    Held,
+    Failed(String),
+}
+
+impl From<String> for Unsent {
+    fn from(why: String) -> Self {
+        Self::Failed(why)
+    }
+}
+
+impl From<&str> for Unsent {
+    fn from(why: &str) -> Self {
+        Self::Failed(why.into())
+    }
 }
 
 #[derive(FromRow)]
@@ -61,11 +87,13 @@ impl StatusOutbox {
         db: Db,
         secrets: egret_secrets::WorkspaceSecretStore,
         hosts: Arc<dyn GitHostFactory>,
+        audit: egret_audit::AuditSink,
     ) -> Self {
         Self {
             db,
             secrets,
             hosts,
+            audit,
             public_url: String::new(),
         }
     }
@@ -183,13 +211,39 @@ impl StatusOutbox {
                     sent += 1;
                     self.done(&d).await?;
                 }
-                Err(why) => self.failed(&d, &why).await?,
+                Err(Unsent::Held) => self.hold(&d).await?,
+                Err(Unsent::Failed(why)) => self.failed(&d, &why).await?,
             }
         }
         Ok(sent)
     }
 
-    async fn send(&self, d: &Due) -> std::result::Result<(), String> {
+    /// Keeps a status for a marked connection without using up an attempt: it is sent once the
+    /// original repository answers again, and dropped `HELD_DAYS` after it was queued.
+    async fn hold(&self, d: &Due) -> Result<()> {
+        let dropped: bool = sqlx::query_scalar(
+            "UPDATE dbt.git_status_outbox SET next_at = now() + make_interval(secs => $2), \
+               sent_at = CASE WHEN created_at < now() - make_interval(days => $3) THEN now() END \
+             WHERE id = $1 RETURNING sent_at IS NOT NULL",
+        )
+        .bind(d.id)
+        .bind(HELD_S as f64)
+        .bind(HELD_DAYS)
+        .fetch_one(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        if dropped {
+            tracing::warn!(
+                project = %d.project_id,
+                context = %d.context,
+                sha = %d.sha,
+                "ci status: dropped, the repository under the name was another one for too long"
+            );
+        }
+        Ok(())
+    }
+
+    async fn send(&self, d: &Due) -> std::result::Result<(), Unsent> {
         let row: Option<(Uuid, String, Option<String>, Uuid, String)> = sqlx::query_as(
             "SELECT p.workspace_id, p.repo_url, h.api_base_url, h.token_secret_id, h.kind \
                FROM dbt.projects p JOIN dbt.git_hosts h ON h.project_id = p.id WHERE p.id = $1",
@@ -207,18 +261,25 @@ impl StatusOutbox {
             _ => return Err("the git host token cannot be read".into()),
         };
         let target = self.target_url(d).await;
-        self.hosts
-            .open(api.as_deref(), &token)
-            .set_status(
-                &repo,
-                &d.sha,
-                &d.context,
-                state_of(&d.state),
-                &d.description,
-                target.as_deref(),
-            )
+        let host = self.hosts.open(api.as_deref(), &token);
+        let changes = ChangeRepo::new(self.db.clone());
+        crate::repo_write::may_write(&changes, &self.audit, ws, d.project_id, &*host, &repo)
             .await
-            .map_err(|e| format!("{e:?}"))
+            .map_err(|e| match e {
+                NoWrite::OtherRepository(_) => Unsent::Held,
+                NoWrite::Host(e) => Unsent::Failed(format!("{e:?}")),
+                NoWrite::Failed(e) => Unsent::Failed(e.to_string()),
+            })?;
+        host.set_status(
+            &repo,
+            &d.sha,
+            &d.context,
+            state_of(&d.state),
+            &d.description,
+            target.as_deref(),
+        )
+        .await
+        .map_err(|e| Unsent::Failed(format!("{e:?}")))
     }
 
     async fn done(&self, d: &Due) -> Result<()> {

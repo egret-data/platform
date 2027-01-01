@@ -106,6 +106,7 @@ pub(crate) async fn create_branch(
     let (host, repo, dto) = open_host(&st, ws, project).await?;
     branches::check_name(&name, &dto.default_branch)
         .map_err(|why| PlanError::Invalid(why.into()))?;
+    st.may_write(ws, project, &*host, &repo).await?;
     let new = NewBranch {
         ws,
         user: by,

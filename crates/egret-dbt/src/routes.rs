@@ -1014,7 +1014,7 @@ async fn git_commit(
     post,
     path = "/api/ws/{workspace}/dbt/projects/{id}/session/git/push",
     summary = "Push the current branch",
-    description = "422 `protected_branch` on the project's default branch.",
+    description = "422 `protected_branch` on the project's default branch. A project with a git host connection asks the host first which repository is under the name, and pushes nothing when it is another one.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -1026,9 +1026,10 @@ async fn git_commit(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:develop, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
-        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned", body = ErrorBody),
-        (status = 422, description = "`protected_branch`: the current branch is the project's protected default branch", body = ErrorBody),
+        (status = 409, description = "`session_not_ready`: the pod is starting or the personal schema is being provisioned. Or the repository under the project's name is not the one it is connected to", body = ErrorBody),
+        (status = 422, description = "`protected_branch`: the current branch is the project's protected default branch. Or `git_host_unauthorized`: the git host connection's token is refused", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 502, description = "The git host connection's host did not answer which repository is under the name; nothing was pushed", body = ErrorBody),
         (status = 503, description = "`dbt_not_configured`: dbt Studio is not enabled on this server (`dbt.launcher = none`). Or `session_tls_failed`: egret could not complete the TLS handshake with the session pod (the session is then `failed`; reopen it)", body = ErrorBody),
     ),
 )]
@@ -1040,6 +1041,14 @@ async fn git_push(
 ) -> DbtResult<Json<DbtGitActionResponse>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_DEVELOP).await?;
     let Json(req) = body.map_err(body_error)?;
+    // The session pushes with the project's git secret to the repository under the stored name.
+    // Only a connected project has a host to ask which repository that is.
+    let ws = ctx.workspace_id.0;
+    st.projects.get(ws, id).await?;
+    if st.changes.git_host(ws, id).await?.is_some() {
+        let (host, repo, _) = crate::cr_api::open_host(&st, ws, id).await?;
+        st.may_write(ws, id, &*host, &repo).await?;
+    }
     let c = Call::get("/git/push")
         .with(Method::POST)
         .body(&req)

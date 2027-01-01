@@ -1338,6 +1338,12 @@ fn forge_get(repo: &str, n: i32) -> Option<egret_dbt::githost::PrInfo> {
         .cloned()
 }
 
+/// The pull request as the host answers it: with the id of the repository now under the name.
+fn with_repo_id(repo: &str, mut p: egret_dbt::githost::PrInfo) -> egret_dbt::githost::PrInfo {
+    p.base_repo_id = refs(repo, |r| r.repo_id);
+    p
+}
+
 fn forge_edit(
     repo: &str,
     n: i32,
@@ -1347,6 +1353,12 @@ fn forge_edit(
     let pr = g.get_mut(repo)?.iter_mut().find(|p| p.number == n)?;
     f(pr);
     Some(pr.clone())
+}
+
+/// Every pull request the stand-in forge holds for the repository.
+#[allow(dead_code)]
+pub fn forge_list(repo: &str) -> Vec<egret_dbt::githost::PrInfo> {
+    FORGE.lock().unwrap().get(repo).cloned().unwrap_or_default()
 }
 
 /// Changes a pull request on the stand-in forge as if someone had done it on the host.
@@ -1389,6 +1401,7 @@ pub fn forge_open(repo: &str, head: &str, from_fork: bool) -> i32 {
         base_branch: "main".into(),
         base_sha: Some(format!("{:040x}", 1u32)),
         base_repo: repo.to_string(),
+        base_repo_id: None,
         url: format!("https://git.example.test/{repo}/pull/{number}"),
         mergeable: Some(true),
         merged_sha: None,
@@ -1406,6 +1419,8 @@ pub struct FakeRefs {
     pub repo_id: Option<i64>,
     /// Set: the repository has this name now, and its old one is only forwarded.
     pub forwarded_to: Option<String>,
+    /// The answer to a repository check.
+    pub check_fails: Option<egret_dbt::githost::GitHostError>,
     /// Branch lists asked for.
     pub lists: usize,
     /// The answer to a branch list.
@@ -1572,6 +1587,9 @@ impl egret_dbt::githost::GitHost for FakeHost {
             "bad-token" => Err(E::Unauthorized),
             "down-token" => Err(E::Unreachable),
             "err-token" => Err(E::Host("500 boom".into())),
+            _ if refs(repo, |r| r.check_fails.is_some()) => {
+                Err(refs(repo, |r| r.check_fails.clone()).expect("just seen"))
+            }
             _ => Ok(egret_dbt::githost::TokenInfo {
                 scopes: vec!["repo".into()],
                 repository_id: refs(repo, |r| r.repo_id),
@@ -1603,6 +1621,7 @@ impl egret_dbt::githost::GitHost for FakeHost {
             base_branch: n.base.clone(),
             base_sha: Some(format!("{:040x}", 1u32)),
             base_repo: repo.to_string(),
+            base_repo_id: None,
             url: format!("https://git.example.test/{repo}/pull/{number}"),
             mergeable: Some(true),
             merged_sha: None,
@@ -1611,7 +1630,8 @@ impl egret_dbt::githost::GitHost for FakeHost {
             node_id: Some(format!("PR_{repo}_{number}")),
         };
         list.push(pr.clone());
-        Ok(pr)
+        drop(f);
+        Ok(with_repo_id(repo, pr))
     }
     async fn get_pr(
         &self,
@@ -1624,7 +1644,9 @@ impl egret_dbt::githost::GitHost for FakeHost {
         }) {
             return Err(e);
         }
-        forge_get(repo, n).ok_or(egret_dbt::githost::GitHostError::NotFound)
+        forge_get(repo, n)
+            .map(|p| with_repo_id(repo, p))
+            .ok_or(egret_dbt::githost::GitHostError::NotFound)
     }
     async fn update_pr(
         &self,
@@ -1643,6 +1665,7 @@ impl egret_dbt::githost::GitHost for FakeHost {
                 pr.state = s;
             }
         })
+        .map(|p| with_repo_id(repo, p))
         .ok_or(egret_dbt::githost::GitHostError::NotFound)
     }
     async fn set_draft(&self, node: &str, draft: bool) -> egret_dbt::githost::GitHostResult<()> {
@@ -1659,7 +1682,7 @@ impl egret_dbt::githost::GitHost for FakeHost {
         repo: &str,
         _: usize,
     ) -> egret_dbt::githost::GitHostResult<Vec<egret_dbt::githost::PrInfo>> {
-        Ok(FORGE
+        let open: Vec<_> = FORGE
             .lock()
             .unwrap()
             .get(repo)
@@ -1669,7 +1692,8 @@ impl egret_dbt::githost::GitHost for FakeHost {
                     .cloned()
                     .collect()
             })
-            .unwrap_or_default())
+            .unwrap_or_default();
+        Ok(open.into_iter().map(|p| with_repo_id(repo, p)).collect())
     }
     async fn list_reviews(
         &self,

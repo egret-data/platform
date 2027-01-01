@@ -418,10 +418,19 @@ impl DbtState {
         heard: crate::planning::links::Heard,
         merged_by: Option<Uuid>,
     ) -> egret_core::Result<crate::change_store::Applied> {
-        let a = self
+        let a = match self
             .changes
             .apply_pr(ws, project, asked, pr, author_user, actor, heard, merged_by)
-            .await?;
+            .await
+        {
+            Err(egret_core::Error::Conflict(m)) if m == crate::change_store::REPOSITORY_CHANGED => {
+                if let Err(e) = self.other_repository(ws, project, pr.base_repo_id).await {
+                    tracing::warn!(%project, error = %e, "dbt: repository change not marked");
+                }
+                return Err(egret_core::Error::Conflict(m));
+            }
+            other => other?,
+        };
         if pr.state == crate::githost::PrState::Open
             && a.kinds
                 .iter()
@@ -430,6 +439,36 @@ impl DbtState {
             refresh_status(self, ws, project, pr.number).await;
         }
         Ok(a)
+    }
+
+    /// Whether `seen`, the repository id the host just reported, is another repository than the
+    /// project's. When it is, marks the connection, with one audit entry for the change of state.
+    /// An answer without an id says nothing.
+    pub(crate) async fn other_repository(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        seen: Option<i64>,
+    ) -> egret_core::Result<bool> {
+        crate::repo_write::other_repository(&self.changes, &self.audit, ws, project, seen).await
+    }
+
+    /// Asked before every write a request makes on the host: see [`crate::repo_write`].
+    pub(crate) async fn may_write(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        host: &dyn crate::githost::GitHost,
+        repo: &str,
+    ) -> DbtResult<()> {
+        use crate::repo_write::NoWrite;
+        crate::repo_write::may_write(&self.changes, &self.audit, ws, project, host, repo)
+            .await
+            .map_err(|e| match e {
+                NoWrite::Host(e) => crate::cr_api::host_error(e),
+                NoWrite::OtherRepository(why) => Error::Conflict(why.into()).into(),
+                NoWrite::Failed(e) => e.into(),
+            })
     }
 }
 
@@ -895,8 +934,17 @@ async fn merge_attempt(
 ) -> DbtResult<DbtMergeResult> {
     // The host is the truth about the pull request: a webhook may be late, and a merge asked
     // for twice must not merge, record or audit twice. Read it before asking to merge.
+    if let Err(e) = st.may_write(ws, project, &*host, &repo).await {
+        st.changes.release_merge(cr_id, attempt, "failed").await?;
+        return Err(e);
+    }
     match host.get_pr(&repo, n).await {
         Ok(pr) => {
+            // A repository made again can have the same number and head: never merge into it.
+            if st.other_repository(ws, project, pr.base_repo_id).await? {
+                st.changes.release_merge(cr_id, attempt, "failed").await?;
+                return Err(Error::Conflict(crate::change_store::REPOSITORY_CHANGED.into()).into());
+            }
             if pr.merged || pr.state != crate::githost::PrState::Open {
                 st.changes.release_merge(cr_id, attempt, "failed").await?;
                 if let Err(e) = st
@@ -1492,8 +1540,10 @@ fn policy_dto(p: crate::gate_ops::PolicyState) -> DbtPolicyDto {
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:policy:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project not found", body = ErrorBody),
-        (status = 422, description = "`policy_invalid` or `policy_below_floor`", body = ErrorBody),
+        (status = 409, description = "No git host connection, or the repository under the project's name is not the one it is connected to", body = ErrorBody),
+        (status = 422, description = "`policy_invalid` or `policy_below_floor`. Or `git_host_unauthorized`: the git host refused the token", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
+        (status = 502, description = "The git host did not answer", body = ErrorBody),
     ),
 )]
 async fn reload_policy(
@@ -1504,6 +1554,8 @@ async fn reload_policy(
     need_to(&st, &ctx, DBT_POLICY_MANAGE, "reload the project policy").await?;
     let ws = ctx.workspace_id.0;
     let (host, repo, project) = crate::cr_api::open_host(&st, ws, id).await?;
+    // The policy becomes the project's: it must come from the project's own repository.
+    st.may_write(ws, id, &*host, &repo).await?;
     let errors =
         crate::gate_ops::refresh_policy(&st, id, &*host, &repo, &project.default_branch, None)
             .await?;

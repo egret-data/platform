@@ -66,6 +66,10 @@ pub struct DbtGitHostDto {
     pub repo: String,
     pub token_secret_id: Uuid,
     pub webhook: DbtGitHostWebhook,
+    /// Why the connection writes nothing, for a person to act on; absent while there is no
+    /// reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
     pub status_publish: DbtStatusPublish,
     pub token_check: Option<DbtGitHostTokenCheck>,
 }
