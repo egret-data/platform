@@ -322,7 +322,7 @@ test.describe("Sheets: co-editing docs screenshots, mocked screens (T17)", () =>
       await pushEvents(page, "__docsUndoStream", server.frames(other.event.rev - 1));
       await expect(page.locator('[data-name="coedit-status"]')).toContainText("Lan changed B2", { timeout: 10_000 });
       await page.keyboard.press("Control+z");
-      await expect(page.locator('[data-name="coedit-status"]')).toContainText("1 cells were kept because Lan changed them.", { timeout: 10_000 });
+      await expect(page.locator('[data-name="coedit-status"]')).toContainText("1 cell was kept because Lan changed them.", { timeout: 10_000 });
       const grid = await box(page, '[data-name="sheet-tab-grid"]');
       const bottom = await box(page, '[data-name="bottom-bar"]');
       await page.waitForTimeout(150);
