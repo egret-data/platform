@@ -35,6 +35,10 @@ sharedStore:
   # instance: redis://valkey:6379/1
   url: ""
   image: valkey/valkey:8-alpine
+  # Only the backend may connect to the bundled store (templates/networkpolicy-stores.yaml).
+  networkPolicy:
+    enabled: true
+    extraFrom: []
   # Set EXPLICITLY, not inherited. Redis/Valkey default to `noeviction`, under
   # which a full instance fails writes — and since the rate limiter fails CLOSED
   # on a store error, a full cache would become 503s on every rate-limited
@@ -384,6 +388,13 @@ deps:
     rootUser: egret
     rootPassword: egretsecret
     bucket: warehouse
+    # Who may connect: the backend, the init and bucket Jobs, the engines and in-cluster workflow
+    # task pods (templates/networkpolicy-stores.yaml). `extraFrom`: other NetworkPolicy peers, for
+    # example an engine you run yourself:
+    #   - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: trino } }
+    networkPolicy:
+      enabled: true
+      extraFrom: []
 storage:
   region: us-east-1
   pathStyle: true

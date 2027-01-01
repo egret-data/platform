@@ -50,4 +50,30 @@ ext=$(bare "${EXTDB[@]}") || fail "an external database needs no bundled passwor
 ! has 'postgres-password' "$ext" || fail "bundled password rendered with an external database"
 echo "database password OK"
 
+# --- other stores: who may connect ---
+r=$(doc "$def" NetworkPolicy egret-rustfs-ingress)
+[ -n "$r" ] || fail "no NetworkPolicy for the bundled object store"
+has 'podSelector: { matchLabels: { app: rustfs } }' "$r" || fail "object store policy selects the wrong pods"
+has '- { key: app, operator: In, values: [egret, egret-init, egret-rustfs-bucket] }' "$r" || fail "object store: backend, init job, bucket job"
+has 'matchLabels: { kubernetes.io/metadata.name: egret-engines }' "$r" || fail "object store must admit the engines"
+! has 'egret-tasks' "$r" || fail "task namespace admitted although tasks do not run in the cluster"
+has 'labels: { app: egret-rustfs-bucket }' "$(doc "$def" Job egret-rustfs-bucket)" || fail "bucket job label"
+TASKS=(--set workflow.containerRunner=kubernetes --set workflow.tasks.networkPolicy.podCidr=10.244.0.0/16
+  --set workflow.tasks.networkPolicy.serviceCidr=10.96.0.0/12 --set 'workflow.tasks.networkPolicy.apiServerCidrs={172.18.0.2/32}')
+has 'matchLabels: { kubernetes.io/metadata.name: egret-tasks }' "$(doc "$(tpl "${TASKS[@]}")" NetworkPolicy egret-rustfs-ingress)" || fail "object store must admit task pods"
+x=$(doc "$(tpl --set 'deps.rustfs.networkPolicy.extraFrom[0].podSelector.matchLabels.app=reporting')" NetworkPolicy egret-rustfs-ingress)
+has 'app: reporting' "$x" || fail "object store extraFrom missing"
+[ -z "$(doc "$def" NetworkPolicy egret-valkey-ingress)" ] || fail "shared store policy rendered without the shared store"
+v=$(doc "$(tpl --set sharedStore.enabled=true)" NetworkPolicy egret-valkey-ingress)
+has 'podSelector: { matchLabels: { app: valkey } }' "$v" || fail "no NetworkPolicy for the bundled shared store"
+has '- { key: app, operator: In, values: [egret] }' "$v" || fail "shared store: backend only"
+! has 'namespaceSelector' "$v" || fail "shared store must not admit other namespaces by default"
+[ -z "$(doc "$(tpl --set sharedStore.enabled=true --set sharedStore.url=redis://x:6379)" NetworkPolicy egret-valkey-ingress)" ] || fail "shared store policy with an external store"
+for k in deps.rustfs.networkPolicy sharedStore.networkPolicy; do
+  n=egret-rustfs-ingress; [ $k = sharedStore.networkPolicy ] && n=egret-valkey-ingress
+  [ -z "$(doc "$(tpl --set sharedStore.enabled=true --set $k.enabled=false)" NetworkPolicy $n)" ] || fail "$n cannot be switched off"
+  [ -n "$(doc "$(tpl --set sharedStore.enabled=true --set $k=null)" NetworkPolicy $n)" ] || fail "$n missing without the values key"
+done
+echo "other stores network OK"
+
 echo "bundled deps render OK"

@@ -130,6 +130,15 @@ helm upgrade --install egret deploy/helm/egret -n egret \
 
 ## Upgrade notes
 
+### Fewer pods may connect to the bundled object store and shared store
+
+`egret-rustfs-ingress` admits the backend, the init and bucket Jobs, every pod of `engineNamespace`
+and, with `workflow.containerRunner=kubernetes`, the task namespace. `egret-valkey-ingress` admits the
+backend. `helm upgrade` applies them without restarting either store. An engine, notebook or tool of
+yours outside these that reads the object store needs an entry in `deps.rustfs.networkPolicy.extraFrom`
+(`sharedStore.networkPolicy.extraFrom` for the shared store), or switch the policy off with
+`...networkPolicy.enabled=false`.
+
 ### The bundled database password
 
 `deps.postgres.password` is now empty by default. The password is kept in the Secret `egret-secrets`
