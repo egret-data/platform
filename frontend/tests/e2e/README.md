@@ -267,3 +267,25 @@ cd frontend && EGRET_E2E_KIND=1 EGRET_E2E_BASE_URL=http://localhost:30080 \
 
 Chart fixtures are overridable: `EGRET_E2E_TABLE_CHART`, `EGRET_E2E_PIE_CHART`,
 `EGRET_E2E_WORKSPACE`.
+
+## Planning journey e2e (`planning-journey-real.spec.ts`)
+
+Opt-in (`EGRET_E2E_PLANNING_JOURNEY=1`) against a fresh demo stack with dbt
+(`deploy/docker-compose.demo-dbt.yml`, seeded by `seed-dbt.sh`). Follows an
+issue from plan to production: branch, pull request, merge, release, staging,
+production, revert, rollback and a late webhook. It needs the Git host stub
+reachable from the test (publish its `:8099`) and `docker exec` into the
+stack's Postgres, which it uses for two people and the CI result only.
+
+```bash
+cd frontend && EGRET_E2E_PLANNING_JOURNEY=1 \
+  EGRET_E2E_BASE_URL=http://egret.localtest.me:8080 \
+  EGRET_E2E_DBT_PROJECT=<dbt project id> \
+  EGRET_E2E_GIT_STUB_URL=http://127.0.0.1:<published port> \
+  EGRET_E2E_PG_CONTAINER=<project>-postgres-1 \
+  npx playwright test planning-journey-real
+```
+
+It takes about a quarter of an hour: a release made shortly before a merge is
+read again five minutes after it, and the test waits for that. Set
+`EGRET_E2E_SHOTS=<dir>` to keep the pictures at device scale 2.
