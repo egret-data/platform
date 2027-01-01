@@ -10,6 +10,7 @@
 use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
+use sqlx::{Executor, PgConnection, Row};
 
 /// A write named a folder that no longer exists: the `folder_id` foreign key of
 /// any table that files things into `analytics.folders` refused it. A folder is
@@ -61,6 +62,67 @@ pub fn folder_gone(e: &sqlx::Error) -> bool {
 /// All SQL migrations, embedded at compile time from the workspace `migrations/` dir.
 pub static MIGRATOR: Migrator = sqlx::migrate!("../../migrations");
 
+/// Make a pool check each idle connection before it hands it out, and close one
+/// that is still inside a transaction. Every long-lived Postgres pool needs it.
+///
+/// sqlx 0.9 counts a transaction only once the server has answered `BEGIN`, and
+/// both its cancel guard and `Transaction`'s drop roll back only counted ones.
+/// So a `begin` or `begin_with` dropped while it waits (a client that hangs up,
+/// a timeout, a `select!`) gives the connection back with the transaction open,
+/// and its ping on release does not look. The next `REPEATABLE READ` begin then
+/// aborts that transaction, and every later statement on the connection fails.
+///
+/// The check takes the place of sqlx's `test_before_acquire` ping, so a reused
+/// connection still costs one round trip, and a dead one is still dropped.
+pub fn guard_pool(options: PgPoolOptions) -> PgPoolOptions {
+    options
+        .test_before_acquire(false)
+        .before_acquire(|conn, _meta| Box::pin(outside_transaction(conn)))
+}
+
+/// `false` closes the connection, which also rolls its transaction back.
+async fn outside_transaction(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
+    // Equal only in autocommit: inside a transaction `now()` is the time of
+    // its `BEGIN`. A simple query, because over the extended protocol `Bind`
+    // and `Execute` are stamped apart even in autocommit.
+    let probe = sqlx::raw_sql(
+        "SELECT now() = statement_timestamp(), (statement_timestamp() - now())::text",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .and_then(|row| Ok((row.try_get::<bool, _>(0)?, row.try_get::<String, _>(1)?)));
+    let (state, open_for) = match probe {
+        Ok((true, _)) => return Ok(true),
+        Ok((false, age)) => ("open", age),
+        // 25P02, in_failed_sql_transaction.
+        Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("25P02") => {
+            conn.execute("ROLLBACK").await?;
+            ("aborted", "unknown".to_owned())
+        }
+        Err(error) => {
+            tracing::info!(%error, "closing an idle connection that does not answer");
+            return Ok(false);
+        }
+    };
+    // A hint at who had it: what this session prepared last.
+    let last_prepared: Vec<String> = sqlx::query_scalar(
+        "SELECT left(statement, 200) FROM pg_prepared_statements \
+         ORDER BY prepare_time DESC LIMIT 5",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap_or_default();
+    tracing::warn!(
+        state,
+        open_for,
+        ?last_prepared,
+        "pooled_connection_in_transaction: closing a connection that was given back \
+         inside a transaction (a begin that was cancelled, or a BEGIN outside sqlx's \
+         Transaction)"
+    );
+    Ok(false)
+}
+
 /// A thin handle around the shared Postgres pool.
 #[derive(Clone)]
 pub struct Db {
@@ -70,7 +132,7 @@ pub struct Db {
 impl Db {
     /// Connect and build the pool.
     pub async fn connect(url: &str, max_connections: u32) -> Result<Self, sqlx::Error> {
-        let pool = PgPoolOptions::new()
+        let pool = guard_pool(PgPoolOptions::new())
             .max_connections(max_connections)
             .connect(url)
             .await?;
@@ -83,7 +145,7 @@ impl Db {
     /// building a full `WorkspaceState` to check that routes are mounted)
     /// without ever issuing a query against a live database.
     pub fn connect_lazy(url: &str) -> Result<Self, sqlx::Error> {
-        let pool = PgPoolOptions::new().connect_lazy(url)?;
+        let pool = guard_pool(PgPoolOptions::new()).connect_lazy(url)?;
         Ok(Self { pool })
     }
 
