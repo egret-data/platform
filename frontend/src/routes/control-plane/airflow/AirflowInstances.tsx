@@ -105,7 +105,9 @@ export default function AirflowInstances() {
           <TableHeader>
             <TableRow>
               {["Name", "Workspace", "Used for", "Status", "Version", "Age"].map((h) => (
-                <TableHead key={h}>{h}</TableHead>
+                <TableHead key={h} className={h === "Status" ? "hidden sm:table-cell" : undefined}>
+                  {h}
+                </TableHead>
               ))}
             </TableRow>
           </TableHeader>
@@ -116,10 +118,14 @@ export default function AirflowInstances() {
                   <Link className={ENTITY_LINK_CLASS} to={`/control-plane/airflow/${i.id}`}>
                     {i.name}
                   </Link>
+                  {/* On a phone the Status column is off screen, so the badge sits here; only one of the two is rendered to the page. */}
+                  <div className="mt-1 sm:hidden">
+                    <StateBadge phase={i.phase} />
+                  </div>
                 </TableCell>
                 <TableCell>{i.workspace_name}</TableCell>
                 <TableCell className="whitespace-nowrap">{TIER_TEXT[i.tier]}</TableCell>
-                <TableCell>
+                <TableCell className="hidden sm:table-cell">
                   <StateBadge phase={i.phase} />
                 </TableCell>
                 <TableCell className="text-muted-foreground">{i.version ?? "–"}</TableCell>

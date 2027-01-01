@@ -188,6 +188,13 @@ test.describe("airflow screens (mock API)", () => {
 
         await page.goto("/control-plane/airflow");
         await expect(page.getByRole("link", { name: "sales-prod" })).toBeVisible();
+        // A phone shows the status under the name, so a blocked instance is seen without scrolling.
+        // Once per row at each width: the hidden copy is out of the accessibility tree too.
+        const blocked = page.getByRole("row", { name: /finance-prod/ });
+        await expect(blocked.getByText("Blocked").filter({ visible: true })).toHaveCount(1);
+        await expect(blocked.getByText("Blocked").filter({ visible: true })).toBeInViewport({ ratio: 1 });
+        await expect(page.getByRole("columnheader", { name: "Status" })).toHaveCount(size === "phone" ? 0 : 1);
+        await expect(blocked.getByRole("cell", { name: /Blocked/ })).toHaveAccessibleName(size === "phone" ? /finance-prod.*Blocked/ : "Blocked");
         await check("1-list");
 
         await page.getByRole("button", { name: "Create instance" }).click();

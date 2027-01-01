@@ -26,8 +26,10 @@ describe("list", () => {
     show();
     const row = (await screen.findByRole("link", { name: "sales-prod" })).closest("tr")!;
     expect(screen.getByRole("link", { name: "sales-prod" })).toHaveAttribute("href", "/control-plane/airflow/i1");
-    for (const text of ["Sales", "Production", "Running", "3.4.1"]) expect(within(row).getByText(text)).toBeInTheDocument();
-    expect(within(screen.getByRole("link", { name: "sales-dev" }).closest("tr")!).getByText("Stopped")).toBeInTheDocument();
+    for (const text of ["Sales", "Production", "3.4.1"]) expect(within(row).getByText(text)).toBeInTheDocument();
+    // jsdom has no breakpoints, so both copies of the status are here: under the name and in its column.
+    expect(within(row).getAllByText("Running")).toHaveLength(2);
+    expect(within(screen.getByRole("link", { name: "sales-dev" }).closest("tr")!).getAllByText("Stopped")).toHaveLength(2);
   });
 
   test("a deleted workspace shows its kept name", async () => {
