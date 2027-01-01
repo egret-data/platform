@@ -574,41 +574,60 @@ async fn read_pid(root: &std::path::Path) -> i32 {
 #[tokio::test]
 async fn case_10_timeout_kills_process_group_and_cleans_pod_and_secret() {
     let (p, exec) = proc_setup(None).await;
-    // The 60 s floor of a job's timeout applies to API input; the operator cap below it is how a
-    // test (or an operator) shortens it.
-    let capped = JobRunner::new(
-        RunRepo::new(p.c.fx.db.clone()),
-        Some(exec.clone()),
-        Arc::new(common::FakeTokens),
-        egret_dbt::EngineDirectory::new(p.c.fx.db.clone()),
-        egret_audit::AuditSink::new(64).0,
-    )
-    .for_workspace(p.c.fx.ws.0)
-    .with_max_timeout(Duration::from_secs(3));
     let env = p.c.env("stg").await;
     let job = p.c.job(&env, "t", json!(["run"]), "skip").await;
     let job_id: Uuid = job.parse().unwrap();
-    let run = match RunRepo::new(p.c.fx.db.clone())
-        .create(
-            p.c.fx.ws.0,
-            p.c.project,
-            job_id,
-            egret_dbt::Trigger::Api,
-            None,
-            None,
+    // The limit counts from the moment the run is driven, so under load it can end before dbt
+    // has started. Such a run is `timed_out` and the step that never ran is `cancelled`; it is
+    // tried again with a longer limit until dbt was running when the limit ended. The first
+    // limit always ends early, so that both endings are checked on every machine.
+    let mut limits = [1, 3_000, 6_000, 12_000, 24_000]
+        .map(Duration::from_millis)
+        .into_iter();
+    let done = loop {
+        let limit = limits.next().expect("dbt never started within the limit");
+        // The 60 s floor of a job's timeout applies to API input; the operator cap below it is
+        // how a test (or an operator) shortens it.
+        let capped = JobRunner::new(
+            RunRepo::new(p.c.fx.db.clone()),
+            Some(exec.clone()),
+            Arc::new(common::FakeTokens),
+            egret_dbt::EngineDirectory::new(p.c.fx.db.clone()),
+            egret_audit::AuditSink::new(64).0,
         )
-        .await
-        .unwrap()
-    {
-        egret_dbt::Created::Run(id) => id,
-        _ => panic!("overlap"),
+        .for_workspace(p.c.fx.ws.0)
+        .with_max_timeout(limit);
+        let run = match RunRepo::new(p.c.fx.db.clone())
+            .create(
+                p.c.fx.ws.0,
+                p.c.project,
+                job_id,
+                egret_dbt::Trigger::Api,
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+        {
+            egret_dbt::Created::Run(id) => id.to_string(),
+            _ => panic!("overlap"),
+        };
+        capped.tick().await.unwrap();
+        tokio::time::sleep(limit).await;
+        let done =
+            p.c.wait(&run, "timed_out", |r| r["status"] == "timed_out")
+                .await;
+        if p.root.join("child.pid").exists() {
+            break done;
+        }
+        // No child: the step never started, or started and was cut before dbt ran.
+        let step = done["steps"][0]["status"].as_str().unwrap();
+        if limit < Duration::from_secs(1) {
+            assert_eq!(step, "cancelled", "a step that never ran: {done}");
+        } else {
+            assert!(["cancelled", "timed_out"].contains(&step), "{done}");
+        }
     };
-    capped.tick().await.unwrap();
-    let done =
-        p.c.wait(&run.to_string(), "timed_out", |r| {
-            r["status"] == "timed_out"
-        })
-        .await;
     assert_eq!(
         done["git_sha"], p.sha,
         "the run records the commit it checked out"
