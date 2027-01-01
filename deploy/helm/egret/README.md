@@ -130,6 +130,25 @@ helm upgrade --install egret deploy/helm/egret -n egret \
 
 ## Upgrade notes
 
+### The bundled database password
+
+`deps.postgres.password` is now empty by default. The password is kept in the Secret `egret-secrets`
+(`postgres-password`) and handed to Postgres and egret from there, not through the ConfigMap.
+
+- **Fresh install:** a random password is generated and kept over upgrades.
+- **`helm upgrade` of a running release:** the password in use is kept (`egret` for a release made
+  with the defaults), whether or not you set it. Postgres and the backend restart once.
+- **`helm template`, client dry runs, Argo CD:** the cluster cannot be read, so the render stops
+  until you set `deps.postgres.password`. For a release installed with the defaults, set `egret`.
+
+Postgres reads the password only when it creates the database. To change it later:
+
+```bash
+kubectl -n egret-system exec deploy/postgres -- psql -U egret -c "ALTER USER egret PASSWORD 'NEW'"
+helm upgrade egret deploy/helm/egret -n egret-system --reset-then-reuse-values --set deps.postgres.password=NEW
+kubectl -n egret-system rollout restart deploy/egret deploy/postgres
+```
+
 ### Only egret connects to the bundled Postgres
 
 The chart adds the NetworkPolicy `egret-postgres-ingress`: the backend and the init Job may connect

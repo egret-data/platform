@@ -356,7 +356,10 @@ deps:
   postgres:
     image: postgres:16
     user: egret
-    password: egret
+    # Empty = generated at install and kept in the Secret egret-secrets (`postgres-password`).
+    # Required with `helm template` and Argo CD; URL-safe characters only. Postgres takes it when
+    # the database is created: to change it later, see the chart README.
+    password: ""
     db: egret
     # Only the backend and the init Job may connect to the bundled database
     # (templates/networkpolicy-postgres.yaml). `extraFrom`: other NetworkPolicy peers, for example

@@ -28,6 +28,36 @@
 {{- $s := (lookup "v1" "Secret" .Release.Namespace "egret-secrets") -}}
 {{- if and $s (index $s.data "catalog-auth-token") -}}{{ index $s.data "catalog-auth-token" | b64dec }}{{- else -}}{{ randAlphaNum 40 }}{{- end -}}
 {{- end -}}
+{{/* The password of the bundled Postgres. Postgres reads it only when it initialises an empty data
+     directory, so it must never change under a running database. In order: the value set by hand;
+     the one already in egret-secrets; the one the running Deployment was given (releases from
+     before the password lived in egret-secrets); the former default when only the data volume is
+     left; else a new random one. Without a cluster to read (helm template, client dry run) a
+     random password would differ at every render, so that is refused.
+     Include it ONCE per render (secret.yaml): a second include would draw another password. */}}
+{{- define "egret.postgresPassword" -}}
+{{- if .Values.deps.postgres.password -}}
+{{- .Values.deps.postgres.password -}}
+{{- else -}}
+{{- $stored := "" -}}
+{{- $s := lookup "v1" "Secret" .Release.Namespace "egret-secrets" -}}
+{{- if $s -}}{{- with index ($s.data | default dict) "postgres-password" -}}{{- $stored = b64dec . -}}{{- end -}}{{- end -}}
+{{- $running := "" -}}
+{{- $d := lookup "apps/v1" "Deployment" .Release.Namespace "postgres" -}}
+{{- if $d -}}
+{{- range $d.spec.template.spec.containers -}}{{- range .env -}}
+{{- if and (eq .name "POSTGRES_PASSWORD") .value -}}{{- $running = .value -}}{{- end -}}
+{{- end -}}{{- end -}}
+{{- end -}}
+{{- if $stored -}}{{- $stored -}}
+{{- else if $running -}}{{- $running -}}
+{{- else if lookup "v1" "PersistentVolumeClaim" .Release.Namespace "postgres-data" -}}egret
+{{- else if lookup "v1" "Service" "default" "kubernetes" -}}{{- randAlphaNum 32 -}}
+{{- else -}}
+{{- fail "bundled Postgres: set deps.postgres.password. The cluster cannot be read here (helm template, a client dry run, Argo CD), so a generated password would change at every render. A release installed with the chart defaults so far uses 'egret': keep that value, the database keeps the password it was created with." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{/* An egret image published by .github/workflows/images.yml, at the chart's appVersion:
      `include "egret.image" (dict "name" "egret-apps" "root" $)`. */}}
 {{- define "egret.image" -}}ghcr.io/egret-data/{{ .name }}:{{ .root.Chart.AppVersion }}{{- end -}}
@@ -161,7 +191,10 @@ two cannot drift. Call with the root context.
 - { name: EGRET_STORAGE__ACCESS_KEY, valueFrom: { secretKeyRef: { name: {{ .Values.externalS3.existingSecret | quote }}, key: {{ .Values.externalS3.accessKeyKey | quote }} } } }
 - { name: EGRET_STORAGE__SECRET_KEY, valueFrom: { secretKeyRef: { name: {{ .Values.externalS3.existingSecret | quote }}, key: {{ .Values.externalS3.secretKeyKey | quote }} } } }
 {{- end }}
-{{- if not (include "egret.bundledPostgres" .) }}
+{{- if include "egret.bundledPostgres" . }}
+- { name: EGRET_DB_PASSWORD, valueFrom: { secretKeyRef: { name: egret-secrets, key: postgres-password } } }
+- { name: EGRET_DATABASE__URL, value: {{ printf "postgres://%s:$(EGRET_DB_PASSWORD)@postgres:5432/%s" .Values.deps.postgres.user .Values.deps.postgres.db | quote }} }
+{{- else }}
 {{- $db := .Values.externalDatabase }}
 {{- if include "egret.externalDbUrlMode" . }}
 - { name: EGRET_DATABASE__URL, valueFrom: { secretKeyRef: { name: {{ $db.existingSecret | quote }}, key: {{ $db.existingSecretUrlKey | quote }} } } }
