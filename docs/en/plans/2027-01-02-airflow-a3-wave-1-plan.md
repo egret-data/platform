@@ -54,7 +54,7 @@ workspace; an unknown workspace in the workspace route (404, same text as a fore
 **Done:** `cargo nextest run -p egret-airflow -p egret-core -p egret-audit`, the two contract tests of `egret-server`,
 the guard suites of `egret-bin`, `tsc`, clippy, fmt.
 
-## Task 2: image (Egret Backend DS, branch `feat/airflow-a3-image`)
+## Task 2: image (Egret Backend DS 2, branch `feat/airflow-a3-image`)
 
 **Files.** Create `airflow-image/{Dockerfile,README.md,requirements-airflow.txt,requirements-dbt-1.10.txt,requirements-dbt-1.11.txt,requirements-dbt-1.12.txt,tests/test_image.py,licences.py}`.
 Change `.github/workflows/ci.yml` (job `airflow-image`, only when `airflow-image/**` changes). **Not** `images.yml`: the
@@ -78,7 +78,7 @@ image is not published.
 **Edge cases:** a build without network to PyPI fails clearly; arm64 is built only if the base allows it, otherwise say so.
 **Done:** the test green on the built image, its size, build time, and what differs from the report.
 
-## Task 7: chart, namespaces and walls (Egret Backend DS 2, branch `feat/airflow-a3-chart`)
+## Task 7: chart, namespaces and walls (Egret Backend DS, branch `feat/airflow-a3-chart`)
 
 **Files.** Create `deploy/helm/egret/templates/airflow/{_helpers.tpl,namespaces,rbac,serviceaccounts,quota,limitrange,networkpolicies,probe-namespace}.yaml`,
 `deploy/helm/test-airflow-render.sh`. Change `values.yaml`, the chart README, `ci.yml` (beside the other render tests).
