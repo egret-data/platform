@@ -43,13 +43,15 @@ interface Opts {
   refuse?: RegExp;
   /** Answers the connection read without dbt:manage, which the real server refuses. */
   openRead?: boolean;
+  tweak?: (s: FakeDbtServer) => void;
 }
 
-function mount(path: string, { permissions, problem, refuse, openRead }: Opts, ui?: React.ReactNode) {
+function mount(path: string, { permissions, problem, refuse, openRead, tweak }: Opts, ui?: React.ReactNode) {
   server = new FakeDbtServer({ permissions: [...permissions] });
   server.seedChangeRequests();
   server.seedReviewGate();
   server.rg.ownerGroup.add("u1");
+  tweak?.(server);
   if (problem) server.gitHost = { ...server.gitHost!, problem };
   const handle = server.handle.bind(server);
   server.handle = (method, url, body) => {
@@ -156,5 +158,24 @@ describe("a refused action on the pull request page says why", () => {
     const card = box.closest("[data-name]") as HTMLElement;
     await userEvent.click(within(card).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent(SENTENCE), LONG);
+  });
+
+  it("create", async () => {
+    mount(`/explore/${WS}/dbt/changes`, { permissions: AUTHOR, refuse: /\/change-requests$/, tweak: (s) => s.remoteBranches.add("feature/new-thing") });
+    await userEvent.click(await screen.findByRole("button", { name: "New pull request" }, LONG));
+    const dialog = within(await screen.findByRole("dialog"));
+    await userEvent.click(await dialog.findByRole("button", { name: "feature/new-thing" }, LONG));
+    await userEvent.click(dialog.getByRole("button", { name: "Create pull request" }));
+    await waitFor(() => expect(dialog.getByRole("alert")).toHaveTextContent(SENTENCE), LONG);
+  });
+
+  it("reopen", async () => {
+    const closed = (s: FakeDbtServer) => {
+      const all = (s as unknown as { changeRequests: { number: number; status: string }[] }).changeRequests;
+      all.find((c) => c.number === 13)!.status = "closed";
+    };
+    pullRequest({ permissions: AUTHOR, refuse: /\/reopen$/, tweak: closed });
+    await userEvent.click(await screen.findByRole("button", { name: "Reopen" }, LONG));
+    await waitFor(() => expect(screen.getAllByRole("alert").map((a) => a.textContent)).toContain(SENTENCE), LONG);
   });
 });

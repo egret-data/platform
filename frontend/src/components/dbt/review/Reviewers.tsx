@@ -14,10 +14,12 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useDebounced } from "@/components/perm/useSuggestionCombobox";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { waitingText } from "@/components/dbt/review/reviewStatus";
 import { PersonAvatar } from "@/routes/pipelines/planning/IssueBadges";
 import { personName } from "@/routes/dbt/deploy/deployStatus";
+import { errorStatus } from "@/lib/httpStatus";
 
 interface Mark {
   icon: LucideIcon;
@@ -48,12 +50,19 @@ function saveError(e: unknown): string {
   return dbtErrorMessage(e, "Could not save the reviewers.");
 }
 
+function searchError(e: unknown): string {
+  // The server's 429 says only "too many requests".
+  if (errorStatus(e) === 429) return "Too many searches in a minute. Wait a moment, then type again.";
+  return dbtErrorMessage(e, "Could not load people.");
+}
+
 /** The gear: search the people who may be asked, and tick them. Each tick saves. */
 function AskMenu({ ws, projectId, n, items, open, onOpenChange }: { ws: string; projectId: string; n: number; items: readonly DbtCrReviewer[]; open: boolean; onOpenChange: (open: boolean) => void }) {
   const qc = useQueryClient();
   const [q, setQ] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const search = q.trim();
+  // One request when typing pauses; each word has its own query, so a late answer stays with its word.
+  const search = useDebounced(q.trim());
   const found = useDbtListCrReviewerCandidates(ws, projectId, n, search ? { q: search } : undefined, {
     query: { enabled: open, retry: false, placeholderData: keepPreviousData },
   });
@@ -101,7 +110,7 @@ function AskMenu({ ws, projectId, n, items, open, onOpenChange }: { ws: string; 
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         ) : null}
-        {found.isError ? <p className="text-sm text-destructive">{dbtErrorMessage(found.error, "Could not load people.")}</p> : null}
+        {found.isError ? <p className="text-sm text-destructive">{searchError(found.error)}</p> : null}
         <ul className="max-h-64 overflow-y-auto">
           {people.map((p) => (
             <li key={p.id}>
