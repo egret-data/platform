@@ -41,6 +41,13 @@ MAX_STATE_BYTES = 200 * 1024 * 1024
 # How long an interrupted (SIGINT) dbt may take to cancel its queries (`INTERRUPT_GRACE` in
 # egret-dbt). The environment override is for the tests; a project's env never reaches this process.
 INTERRUPT_GRACE = float(os.environ.get("EGRET_JOB_INTERRUPT_GRACE", "10"))
+# dbt-starrocks cancels nothing on SIGINT and dbt waits for its query to finish; StarRocks ends the
+# query when the process (its connection) is gone. So waiting only lets the query run on.
+STARROCKS_INTERRUPT_GRACE = 1.0
+
+
+def interrupt_grace(adapter):
+    return min(INTERRUPT_GRACE, STARROCKS_INTERRUPT_GRACE) if adapter == "starrocks" else INTERRUPT_GRACE
 ARTIFACT_NAMES = ("manifest.json", "run_results.json", "catalog.json", "sources.json", "index.html")
 # The docs step egret adds for a job with `generate_docs` (a step a person writes is refused by the
 # API and never reaches the pod). It takes no argument; `--static` makes one self-contained page.
@@ -329,6 +336,29 @@ def pid_file():
     return os.path.join(WORK, "dbt.pid")
 
 
+def interrupted_file():
+    """Created by whoever sends the step's one SIGINT: a second one stops dbt's cancelling."""
+    return os.path.join(WORK, "dbt.interrupted")
+
+
+def _first_interrupt():
+    try:
+        os.close(os.open(interrupted_file(), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        return False
+    except OSError:
+        pass  # better two signals than none
+    return True
+
+
+def _forget_step():
+    for path in (pid_file(), interrupted_file()):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
 def _running(pid):
     """Whether the process still runs (a zombie does not)."""
     try:
@@ -345,13 +375,14 @@ def _killpg(pid, sig):
         pass
 
 
-def stop_dbt(pid):
-    """SIGINT to dbt (which cancels its open queries), then TERM and KILL to its group."""
-    try:
-        os.kill(pid, signal.SIGINT)
-    except OSError:
-        pass
-    end = time.monotonic() + INTERRUPT_GRACE
+def stop_dbt(pid, adapter):
+    """SIGINT to dbt (dbt-trino cancels its open queries), then TERM and KILL to its group."""
+    if _first_interrupt():
+        try:
+            os.kill(pid, signal.SIGINT)
+        except OSError:
+            pass
+    end = time.monotonic() + interrupt_grace(adapter)
     while _running(pid) and time.monotonic() < end:
         time.sleep(0.05)
     _killpg(pid, signal.SIGTERM)
@@ -364,11 +395,12 @@ def interrupt():
     try:
         fd = os.open(pid_file(), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as f:
-            pid = int(f.read(32))
+            pid, adapter = f.read(32).decode().split()
+        pid = int(pid)
     except (OSError, ValueError):
         return 0  # no step is running
     if pid > 1:
-        stop_dbt(pid)
+        stop_dbt(pid, adapter)
     return 0
 
 
@@ -410,9 +442,10 @@ def step(req):
         proc = subprocess.Popen(argv, cwd=proj, env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 start_new_session=True)
+        _forget_step()  # a step whose job process was killed leaves both
         fd = os.open(pid_file(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as f:
-            f.write(str(proc.pid))
+            f.write(f"{proc.pid} {engine['adapter']}")
         timed_out = threading.Event()
 
         def kill_group():
@@ -424,7 +457,7 @@ def step(req):
         def watchdog():
             if not done.wait(timeout):
                 timed_out.set()
-                stop_dbt(proc.pid)
+                stop_dbt(proc.pid, engine["adapter"])
 
         done = threading.Event()
         threading.Thread(target=watchdog, daemon=True).start()
@@ -434,16 +467,14 @@ def step(req):
             if invocations.is_noise(line):
                 continue
             level, msg = invocations.parse_line(line)
-            if timed_out.is_set() and invocations.is_stop_traceback(msg):
+            stopped = timed_out.is_set() or os.path.exists(interrupted_file())
+            if stopped and invocations.is_stop_traceback(msg):
                 continue
             _emit(level, profile.redact(msg, token))
         code = proc.wait()
         done.set()
         kill_group()  # anything dbt left running dies with the step
-        try:
-            os.unlink(pid_file())
-        except OSError:
-            pass
+        _forget_step()
         if token:
             scrub_target(proj, token)
     if timed_out.is_set():

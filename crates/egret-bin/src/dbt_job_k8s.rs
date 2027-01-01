@@ -842,6 +842,10 @@ impl JobExecutor for KubernetesJobExecutor {
         let _ = self.cluster.delete_pod(pod_ref).await;
     }
 
+    fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
     async fn shutdown(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         let pods: Vec<String> = self

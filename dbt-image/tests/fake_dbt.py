@@ -67,6 +67,15 @@ if "tb_int" in select or "tb_other" in select:
     signal.signal(signal.SIGINT, on_int)
     log("sleeping")
     time.sleep(60)
+if "slow_int" in select:
+    # like dbt while it cancels its queries: another SIGINT lands in the middle of that
+    def cancelling(*a):
+        log("interrupted", "warn")
+        time.sleep(1.5)
+        sys.exit(130)
+    signal.signal(signal.SIGINT, cancelling)
+    log("sleeping")
+    time.sleep(60)
 if "ignore_int" in select:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     log("sleeping")

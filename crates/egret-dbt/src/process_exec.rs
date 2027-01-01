@@ -40,6 +40,10 @@ pub struct ProcessJobExecutor {
     stopping: watch::Sender<bool>,
 }
 
+/// The interrupt grace of a StarRocks step. dbt-starrocks cancels nothing on SIGINT and dbt waits
+/// for its query to finish; StarRocks ends the query when the process (its connection) is gone.
+const STARROCKS_INTERRUPT_GRACE: Duration = Duration::from_secs(1);
+
 /// How long a group has between SIGTERM and SIGKILL, after the interrupt grace.
 const TERM_GRACE: Duration = Duration::from_millis(500);
 
@@ -58,9 +62,19 @@ struct Process {
     /// Already handed to a task by a drop. If that task is dropped too (the runtime ends, and it
     /// drops what is spawned on it at once), the group is killed: spawning again would recurse.
     detached: bool,
+    /// The pod's `.pgid`: what a later `stop` of this pod signals.
+    record: PathBuf,
 }
 
 impl Process {
+    /// Ends what the step left running and forgets its number: once the group is gone the
+    /// system gives it to another process, which a later cancel must not signal.
+    fn reaped(&mut self) {
+        crate::git::kill_group(self.pid);
+        let _ = std::fs::remove_file(&self.record);
+        self.child = None;
+    }
+
     async fn stop(&mut self) {
         let Some(child) = self.child.as_mut() else {
             return;
@@ -85,7 +99,7 @@ impl Process {
         }
         crate::git::kill_group(self.pid);
         let _ = child.kill().await;
-        self.child = None;
+        self.reaped();
     }
 }
 
@@ -102,15 +116,13 @@ impl Drop for Process {
             deadline: self.deadline,
             done: self.done.take(),
             detached: true,
+            record: std::mem::take(&mut self.record),
         };
         match tokio::runtime::Handle::try_current() {
             Ok(rt) if !self.detached => {
                 rt.spawn(async move { left.stop().await });
             }
-            _ => {
-                crate::git::kill_group(left.pid);
-                left.child = None;
-            }
+            _ => left.reaped(),
         }
     }
 }
@@ -184,8 +196,13 @@ impl ProcessJobExecutor {
         if leftovers.contains_key(pod) {
             return;
         }
+        let record = self.dir(pod).map(|d| d.join(".pgid"));
+        let forget = move || {
+            let _ = record.map(std::fs::remove_file);
+        };
         if !alive(pid) {
             crate::git::kill_group(Some(pid)); // what it left running
+            forget();
             return;
         }
         crate::git::int_process(Some(pid));
@@ -199,6 +216,7 @@ impl ProcessJobExecutor {
                 tokio::time::sleep(TERM_GRACE).await;
             }
             crate::git::kill_group(Some(pid));
+            forget();
         });
         leftovers.insert(pod.to_string(), task);
     }
@@ -530,6 +548,10 @@ impl JobExecutor for ProcessJobExecutor {
         }
     }
 
+    fn stopping(&self) -> bool {
+        *self.stopping.borrow()
+    }
+
     async fn shutdown(&self) {
         self.stopping.send_replace(true);
         let steps: Vec<watch::Receiver<()>> = self
@@ -653,7 +675,8 @@ impl ProcessJobExecutor {
             }
         }
         // The StarRocks adapter reads a file (above); only Trino's profile asks for the variable.
-        if engine.get("adapter").and_then(Value::as_str) != Some("starrocks") {
+        let starrocks = engine.get("adapter").and_then(Value::as_str) == Some("starrocks");
+        if !starrocks {
             if let Some(t) = engine.get("token").and_then(Value::as_str) {
                 cmd.env("DBT_ENV_SECRET_EGRET_ENGINE_TOKEN", t);
             }
@@ -712,13 +735,19 @@ impl ProcessJobExecutor {
             child: Some(child),
             pid,
             group: shell.is_some(),
-            grace: self.grace,
+            // A custom check is a script of the project's: it keeps the full grace.
+            grace: if starrocks && shell.is_none() {
+                self.grace.min(STARROCKS_INTERRUPT_GRACE)
+            } else {
+                self.grace
+            },
             deadline: None,
             done: Some(done),
             detached: false,
+            record: dir.join(".pgid"),
         };
         if let Some(p) = pid {
-            let _ = tokio::fs::write(dir.join(".pgid"), p.to_string()).await;
+            let _ = tokio::fs::write(&process.record, p.to_string()).await;
         }
         // `None`: the server is shutting down.
         let end = {
@@ -737,7 +766,10 @@ impl ProcessJobExecutor {
         if matches!(end, None | Some(StepEnd::TimedOut | StepEnd::Cancelled)) {
             process.stop().await;
         }
-        process.child = None;
+        // A shutdown or a stopped step has done this already; a normal end has not.
+        if process.child.is_some() {
+            process.reaped();
+        }
         drop(process);
         let Some(end) = end else {
             return std::future::pending().await;
@@ -1227,8 +1259,10 @@ mod tests {
             format!(
                 "#!/bin/sh\ntrap 'echo INT >> {out}; {on_int}' INT\n\
                  trap 'echo TERM >> {out}; exit 143' TERM\necho $$ > {}\n\
-                 while :; do sleep 1 & wait; done\n",
-                root.join("ready").display()
+                 i=0; while [ $i -lt 120 ] && kill -0 $PPID 2>/dev/null; do sleep 1 & wait; i=$((i+1)); done\n\
+                 kill -0 $PPID 2>/dev/null || rm -rf {}\n",
+                root.join("ready").display(),
+                root.display()
             ),
         )
         .unwrap();
@@ -1244,22 +1278,34 @@ mod tests {
 
     impl Signals {
         fn new(on_int: &str) -> Self {
+            Self::with_grace(on_int, Duration::from_secs(2))
+        }
+
+        fn with_grace(on_int: &str, grace: Duration) -> Self {
             let root = std::env::temp_dir().join(format!("egret-proc-sig-{}", Uuid::new_v4()));
             let pod = pod_name(Uuid::new_v4());
             std::fs::create_dir_all(root.join("pods").join(&pod).join("work")).unwrap();
             let script = signal_dbt(&root, on_int);
             let exec = Arc::new(
                 ProcessJobExecutor::new(root.join("pods"), script.to_str().unwrap())
-                    .with_interrupt_grace(Duration::from_secs(2)),
+                    .with_interrupt_grace(grace),
             );
             Self { root, pod, exec }
         }
 
         async fn start(&self, timeout: Duration) -> tokio::task::JoinHandle<StepEnd> {
+            let engine = serde_json::json!({"host": "trino", "port": 8080,
+                "http_scheme": "http", "user": "svc", "catalog": "c", "schema": "s"});
+            self.start_on(engine, timeout).await
+        }
+
+        async fn start_on(
+            &self,
+            engine: Value,
+            timeout: Duration,
+        ) -> tokio::task::JoinHandle<StepEnd> {
             let (exec, pod) = (self.exec.clone(), self.pod.clone());
             let step = tokio::spawn(async move {
-                let engine = serde_json::json!({"host": "trino", "port": 8080,
-                    "http_scheme": "http", "user": "svc", "catalog": "c", "schema": "s"});
                 let (tx, _rx) = mpsc::unbounded_channel();
                 exec.run_step(&pod, 0, "run", &engine, timeout, tx).await
             });
@@ -1312,6 +1358,64 @@ mod tests {
             crate::git::kill_group(self.pid().map(|p| p as u32));
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    /// A test binary that is killed never runs `Drop`: the fake dbt must not outlive it (it would
+    /// keep the build slot it inherited).
+    #[test]
+    fn the_fake_dbt_ends_when_its_test_is_gone() {
+        let root = std::env::temp_dir().join(format!("egret-proc-sig-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let script = signal_dbt(&root, "exit 2");
+        // The parent stands in for the test binary: it ends once the fake dbt is ready.
+        let parent = std::process::Command::new("sh")
+            .args([
+                "-c",
+                r#""$1" >/dev/null 2>&1 & while [ ! -s "$2" ]; do sleep 0.05; done"#,
+                "sh",
+            ])
+            .arg(&script)
+            .arg(root.join("ready"))
+            .status()
+            .unwrap();
+        assert!(parent.success());
+        let t = std::time::Instant::now();
+        while root.exists() && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let left = root.exists();
+        if left {
+            let pid = std::fs::read_to_string(root.join("ready")).unwrap();
+            crate::git::kill_group(pid.trim().parse().ok());
+            let _ = std::process::Command::new("kill")
+                .args(["-9", pid.trim()])
+                .status();
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        assert!(!left, "the fake dbt still runs without its test");
+    }
+
+    /// A later cancel or stop reads `.pgid`: once the step ended, that number can be another
+    /// process's.
+    #[tokio::test]
+    async fn an_ended_step_forgets_its_process() {
+        let s = Signals::new("exit 2");
+        let recorded = s.root.join("pods").join(&s.pod).join(".pgid");
+        let step = s.start(Duration::from_secs(60)).await;
+        s.exec.cancel(&s.pod).await;
+        assert!(matches!(step.await.unwrap(), StepEnd::Cancelled));
+        assert!(!recorded.exists(), "kept after a cancel");
+
+        std::fs::write(s.root.join("fake-dbt"), "#!/bin/sh\nexit 0\n").unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let engine = serde_json::json!({"host": "trino", "port": 8080,
+            "http_scheme": "http", "user": "svc", "catalog": "c", "schema": "s"});
+        let end = s
+            .exec
+            .run_step(&s.pod, 1, "run", &engine, Duration::from_secs(60), tx)
+            .await;
+        assert!(matches!(end, StepEnd::Success));
+        assert!(!recorded.exists(), "kept after a normal end");
     }
 
     #[tokio::test]
@@ -1375,6 +1479,20 @@ mod tests {
         step.abort();
         assert!(s.gone(Duration::from_secs(3)).await);
         assert_eq!(s.seen(), ["INT"]);
+    }
+
+    /// dbt-starrocks does not cancel on SIGINT; only the end of the process ends its query.
+    #[tokio::test]
+    async fn a_cancel_of_a_starrocks_step_does_not_wait_the_full_grace() {
+        let s = Signals::with_grace(":", crate::job_runner::INTERRUPT_GRACE);
+        let engine = serde_json::json!({"adapter": "starrocks", "host": "sr-fe", "port": 9030,
+            "user": "svc", "catalog": "c", "schema": "s", "token": "t"});
+        let step = s.start_on(engine, Duration::from_secs(60)).await;
+        let t = std::time::Instant::now();
+        s.exec.cancel(&s.pod).await;
+        assert!(matches!(step.await.unwrap(), StepEnd::Cancelled));
+        assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
+        assert!(s.gone(Duration::from_secs(1)).await);
     }
 
     /// A restarted egret (or another replica) has only the group on disk.
