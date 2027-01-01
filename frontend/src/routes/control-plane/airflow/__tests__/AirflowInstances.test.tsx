@@ -1,0 +1,159 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, test, vi } from "vitest";
+
+import AirflowInstances from "../AirflowInstances";
+import { instance, options, workspace } from "./airflowMock";
+import { ALL, fail, fakeApi, renderAt } from "./harness";
+
+const LIST = "GET /control-plane/airflow/instances";
+const OPTS = "GET /control-plane/airflow/options";
+const CREATE = "POST /control-plane/airflow/instances";
+const WS = "GET /admin/workspaces";
+
+const base = () => ({
+  [LIST]: { instances: [instance(), instance({ id: "i2", name: "sales-dev", tier: "non_production", phase: "stopped" })] },
+  [OPTS]: options(),
+  [WS]: [workspace("w1", "Sales"), workspace("w2", "Marketing")],
+});
+const show = (perms = ALL) => renderAt("/control-plane/airflow", "/control-plane/airflow", <AirflowInstances />, perms);
+
+afterEach(() => vi.restoreAllMocks());
+
+describe("list", () => {
+  test("shows name, workspace, tier, status, version and age", async () => {
+    fakeApi(base());
+    show();
+    const row = (await screen.findByRole("link", { name: "sales-prod" })).closest("tr")!;
+    expect(screen.getByRole("link", { name: "sales-prod" })).toHaveAttribute("href", "/control-plane/airflow/i1");
+    for (const text of ["Sales", "Production", "Running", "3.4.1"]) expect(within(row).getByText(text)).toBeInTheDocument();
+    expect(within(screen.getByRole("link", { name: "sales-dev" }).closest("tr")!).getByText("Stopped")).toBeInTheDocument();
+  });
+
+  test("a deleted workspace shows its kept name", async () => {
+    fakeApi({ ...base(), [LIST]: { instances: [instance({ workspace_id: null, workspace_name: "Gone Co" })] } });
+    show();
+    expect(await screen.findByText("Gone Co")).toBeInTheDocument();
+  });
+
+  test("an error is not shown as empty, and Retry reads again", async () => {
+    const api = fakeApi({ ...base(), [LIST]: fail(500, "internal", "boom") });
+    show();
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(screen.queryByText("No Airflow instance yet")).not.toBeInTheDocument();
+    api.routes[LIST] = { instances: [instance()] };
+    await userEvent.click(retry);
+    expect(await screen.findByRole("link", { name: "sales-prod" })).toBeInTheDocument();
+  });
+
+  test("empty offers to create one, and says nothing about memory size", async () => {
+    fakeApi({ ...base(), [LIST]: { instances: [] } });
+    show();
+    expect(await screen.findByText("No Airflow instance yet")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Create instance" })).toBeEnabled();
+    expect(screen.queryByText(/GB/)).not.toBeInTheDocument();
+  });
+
+  test("without airflow:manage there is no create button", async () => {
+    fakeApi(base());
+    show(["airflow:read"]);
+    await screen.findByRole("link", { name: "sales-prod" });
+    expect(screen.queryByRole("button", { name: "Create instance" })).not.toBeInTheDocument();
+  });
+
+  test("not configured names the Helm values and has no create button", async () => {
+    fakeApi({ ...base(), [LIST]: { instances: [] }, [OPTS]: options({ configured: false, missing: ["enabled", "database_egress"], namespaces: [] }) });
+    show();
+    expect(await screen.findByText("airflow.enabled")).toBeInTheDocument();
+    expect(screen.getByText("airflow.database.egress")).toBeInTheDocument();
+    expect(screen.queryByText("airflow.image")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Create instance" })).not.toBeInTheDocument();
+  });
+
+  test("a refused read shows the refusal, not a list", async () => {
+    fakeApi({ ...base(), [LIST]: fail(403, "forbidden", "forbidden") });
+    show();
+    expect(await screen.findByRole("heading", { name: /access|permission|forbidden/i })).toBeInTheDocument();
+  });
+});
+
+async function openCreate() {
+  await userEvent.click(await screen.findByRole("button", { name: "Create instance" }));
+  const dialog = await screen.findByRole("dialog");
+  await waitFor(() => expect(within(dialog).getByRole("combobox", { name: "Workspace" })).toHaveTextContent(/Marketing|Sales/));
+  return dialog;
+}
+
+async function pick(dialog: HTMLElement, label: string, option: string) {
+  await userEvent.click(within(dialog).getByRole("combobox", { name: label }));
+  await userEvent.click(await screen.findByRole("option", { name: option }));
+}
+
+describe("create", () => {
+  test("sends name, workspace, tier, namespace and task limit", async () => {
+    const api = fakeApi({ ...base(), [CREATE]: instance({ id: "i9", phase: "waiting" }) });
+    show();
+    const dialog = await openCreate();
+    await pick(dialog, "Workspace", "Marketing");
+    await pick(dialog, "Namespace", "airflow-5");
+    const tasks = within(dialog).getByRole("spinbutton", { name: "Tasks at the same time" });
+    await userEvent.clear(tasks);
+    await userEvent.type(tasks, "7");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create instance" }));
+    await waitFor(() => expect(api.count(CREATE)).toBe(1));
+    expect(api.calls.find((c) => c.key === CREATE)!.body).toEqual({ name: "marketing-prod", workspace_id: "w2", tier: "production", namespace: "airflow-5", max_task_pods: 7 });
+    expect(await screen.findByText("elsewhere")).toBeInTheDocument();
+  });
+
+  test("a taken tier is refused before sending", async () => {
+    const api = fakeApi(base());
+    show();
+    const dialog = await openCreate();
+    await pick(dialog, "Workspace", "Sales");
+    expect(within(dialog).getByText("Sales already has a production instance.")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Create instance" })).toBeDisabled();
+    expect(api.count(CREATE)).toBe(0);
+  });
+
+  test.each([
+    ["0", false],
+    ["1", true],
+    ["20", true],
+    ["21", false],
+    ["2.5", false],
+  ])("tasks at the same time %s is accepted: %s", async (value, ok) => {
+    fakeApi(base());
+    show();
+    const dialog = await openCreate();
+    await pick(dialog, "Workspace", "Marketing");
+    const tasks = within(dialog).getByRole("spinbutton", { name: "Tasks at the same time" });
+    await userEvent.clear(tasks);
+    await userEvent.type(tasks, value);
+    const button = within(dialog).getByRole("button", { name: "Create instance" });
+    if (ok) expect(button).toBeEnabled();
+    else expect(button).toBeDisabled();
+  });
+
+  test.each([
+    ["airflow_tier_exists", "Used for"],
+    ["airflow_namespace_in_use", "Namespace"],
+    ["airflow_name_in_use", "Name"],
+  ])("the server's 409 %s is shown at %s and clears nothing", async (code, field) => {
+    fakeApi({ ...base(), [CREATE]: fail(409, code, `server says ${code}`) });
+    show();
+    const dialog = await openCreate();
+    await pick(dialog, "Workspace", "Marketing");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create instance" }));
+    const message = await within(dialog).findByText(`server says ${code}`);
+    expect(message.closest("[data-field]")).toHaveAttribute("data-field", field);
+    expect(within(dialog).getByRole("combobox", { name: "Workspace" })).toHaveTextContent("Marketing");
+  });
+
+  test("no free namespace names the Helm value", async () => {
+    fakeApi({ ...base(), [OPTS]: options({ namespaces: [] }) });
+    show();
+    const dialog = await openCreate();
+    expect(within(dialog).getByText("airflow.namespaces")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Create instance" })).toBeDisabled();
+  });
+});
