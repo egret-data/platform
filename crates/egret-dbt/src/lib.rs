@@ -148,6 +148,7 @@ mod session_store;
 mod sessions;
 mod sessions_api;
 mod store;
+mod switch;
 pub mod tls;
 mod validate;
 mod wap;

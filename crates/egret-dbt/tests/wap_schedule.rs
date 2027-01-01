@@ -334,6 +334,35 @@ impl Ctx {
 }
 
 #[tokio::test]
+async fn a_due_schedule_starts_nothing_while_dbt_is_off_and_is_not_caught_up() {
+    let c = setup().await;
+    let (s, b) = c.put_schedule(&c.admin, Ctx::daily(true)).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    c.due_now().await;
+    let before = c.deployments().await;
+
+    c.fx.set_feature(false).await;
+    let stats = redeploy_schedule_tick(&c.runner()).await;
+
+    assert_eq!(stats.started, 0, "{stats:?}");
+    assert_eq!(c.deployments().await, before, "nothing starts while off");
+    let ahead: bool = sqlx::query_scalar(
+        "SELECT next_run_at > now() AND claim_token IS NULL FROM dbt.redeploy_schedules \
+          WHERE environment_id = $1",
+    )
+    .bind(c.env)
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap();
+    assert!(ahead, "the schedule moved to its next tick");
+
+    c.fx.set_feature(true).await;
+    let stats = redeploy_schedule_tick(&c.runner()).await;
+    assert_eq!(stats.started, 0, "{stats:?}");
+    assert_eq!(c.deployments().await, before, "nothing is caught up");
+}
+
+#[tokio::test]
 async fn rule1_no_approval_needed_runs_at_once_and_starts_the_redeploy() {
     let c = setup().await;
     let (s, v) = c.put_schedule(&c.admin, Ctx::daily(true)).await;
