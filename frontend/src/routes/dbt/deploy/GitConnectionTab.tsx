@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Copy, KeyRound } from "lucide-react";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -44,6 +44,9 @@ export function GitConnectionTab({ ws, projectId }: { ws: string; projectId: str
   const secretList = secrets.data?.status === 200 ? secrets.data.data : [];
   const tokenSecret = picked ?? dto?.token_secret_id ?? "";
   const key = getDbtGetGitHostQueryKey(ws, projectId);
+  // A marked connection may be connected again with the secret in use: without pull requests that recovers it.
+  const sameSecret = tokenSecret === dto?.token_secret_id;
+  const again = Boolean(dto?.problem) && sameSecret;
 
   async function save() {
     setError(null);
@@ -82,6 +85,20 @@ export function GitConnectionTab({ ws, projectId }: { ws: string; projectId: str
       empty={<EmptyState icon={KeyRound} title="Not connected" description="" />}
     >
       <div className="max-w-2xl space-y-8" data-testid="git-connection">
+        {dto?.problem ? (
+          <Alert variant="destructive" data-testid="git-problem">
+            <AlertTitle>Egret writes nothing from this repository</AlertTitle>
+            <AlertDescription className="space-y-2">
+              <p>{dto.problem}</p>
+              <p>
+                Until this is solved, webhooks are answered ignored, the regular sync leaves the pull requests as they are, and creating, editing, closing, reopening or merging them in Egret is refused.
+              </p>
+              <p>
+                Connecting again does not help a project that has pull requests, because they belong to the old repository. A project without pull requests recovers when you connect again.
+              </p>
+            </AlertDescription>
+          </Alert>
+        ) : null}
         <p className="text-sm text-muted-foreground">
           Egret opens pull requests and reads their state with a token stored as a workspace secret, and learns about new commits from a webhook.
         </p>
@@ -113,11 +130,11 @@ export function GitConnectionTab({ ws, projectId }: { ws: string; projectId: str
                     ))}
                   </SelectContent>
                 </Select>
-                <Button size="sm" disabled={put.isPending || tokenSecret === "" || tokenSecret === dto?.token_secret_id} onClick={() => void save()}>
-                  {dto ? "Save" : "Connect"}
+                <Button size="sm" disabled={put.isPending || tokenSecret === "" || (sameSecret && !again)} onClick={() => void save()}>
+                  {again ? "Connect again" : dto ? "Save" : "Connect"}
                 </Button>
               </div>
-              {dto && tokenSecret !== "" && tokenSecret === dto.token_secret_id ? <p className="text-xs text-muted-foreground">This is the secret in use. Pick another one to change the token.</p> : null}
+              {dto && tokenSecret !== "" && sameSecret && !again ? <p className="text-xs text-muted-foreground">This is the secret in use. Pick another one to change the token.</p> : null}
               {secretList.length === 0 && !secrets.isLoading ? <p className="text-sm text-muted-foreground">The workspace has no secret yet. Create one in Workspace settings, then pick it here.</p> : null}
             </div>
           ) : (
