@@ -5,6 +5,7 @@ Needs Docker and the standard library only. Every check runs, each prints PASS o
 and the exit code is 1 if any failed. Independent checks run side by side.
 """
 
+import hashlib
 import json
 import re
 import subprocess
@@ -55,8 +56,24 @@ BANNED_FILES = {
 
 # What counts as a secret, in the layers and in the final file system.
 SECRET_NAMES = (".netrc", ".pypirc", ".git-credentials", "id_rsa", "id_ed25519")
-KEY_PATTERN = rb"-----BEGIN (RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----\s+[A-Za-z0-9+/]{40}"# Debian's GnuTLS carries the published keys of its own self-tests.
-SELF_TEST_KEYS = r"^usr/lib/[^/]+/libgnutls\.so\.[\d.]+$"
+KEY_PATTERN = rb"-----BEGIN (RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----\s+[A-Za-z0-9+/]{40}"
+# Debian's GnuTLS carries the published keys of its own self-tests: these blocks, by sha256, and no other.
+SELF_TEST_FILE = r"^usr/lib/[^/]+/libgnutls\.so\.[\d.]+$"
+KEY_BLOCK = rb"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----"
+SELF_TEST_KEYS = {
+    "fed7079dd4491609e4c996e232f366ac434fa4cc9df19df363391d079d470964",
+    "5a09eb5df3674472eda0077d83cbccef72692c3d052ab393368ac57295439c58",
+    "a4d138d7ef9748464117b44fb9c0a4b5b85a1599a127d02690abaa96d03c16e6",
+    "fa0b06a72461ec0a963dcfccb8d5b61bd88a6074fc7271573bff68ab86b8c1af",
+    "ef237ea8db4f2ae9ee100e8ced96d29b5dceb0e6a948443e6b8a00b1791f9ec9",
+    "f8766749b0c6f9b5661364568226af0ba7ae8d87c0073df24e440de4417521cd",
+    "293216817f0d585f0b54f225582f59e7b2e2a795b5f8002e2d71c5e3d49ce9b0",
+    "a0b9679665e29ac220dfb0b366317e1b9dd5fe31e9def8b2e511669a041389ae",
+    "934b3e9bfd9936c5e30c7f0ed7d36a05e2044f755c0aa433e1d6bef6a68d1391",
+    "91ea1699ff6b1a34b4a1d500a9c75a808441e47b9ea68da6fb0195e01ce1dc61",
+    "7c4c63ee462e0e700cd9e29c8e0f730b3f1b484c4abdd83f1e69fcd477c061fa",
+    "d039c8119a029ab9f9c83c04d67002d887b6bc6026c4264402ab27cdf24cf138",
+}
 
 # Runs inside the image as root: what only the final file system can answer.
 SCAN = f"SECRET_NAMES = {SECRET_NAMES!r}\nKEY_PATTERN = {KEY_PATTERN!r}\n" + r'''
@@ -154,7 +171,12 @@ def read_member(layer, member, key):
         if len(kept) < 1 << 24:
             kept += block
         tail = data[-4096:]
-    return found, kept.decode(errors="replace")
+    return found, kept
+
+
+def only_self_test_keys(data):
+    blocks = {m.start(): hashlib.sha256(m.group()).hexdigest() for m in re.finditer(KEY_BLOCK, data, re.S)}
+    return set(blocks.values()) <= SELF_TEST_KEYS and all(m.start() in blocks for m in re.finditer(KEY_PATTERN, data))
 
 
 def check_layers(image):
@@ -176,10 +198,10 @@ def check_layers(image):
                 if not member.isfile():
                     continue
                 holds_key, text = read_member(layer, member, key)
-                if (holds_key and not re.match(SELF_TEST_KEYS, path)) or path.rsplit("/", 1)[-1] in SECRET_NAMES:
+                if (holds_key and not (re.match(SELF_TEST_FILE, path) and only_self_test_keys(text))) or path.rsplit("/", 1)[-1] in SECRET_NAMES:
                     secrets.append(f"layer {number}: {path}")
                 if re.match(r"var/lib/dpkg/status($|\.d/[^/]+$)", path):
-                    for block in text.split("\n\n"):
+                    for block in text.decode(errors="replace").split("\n\n"):
                         name = re.search(r"^Package: (\S+)", block, re.M)
                         status = re.search(r"^Status: (.*)", block, re.M)
                         gone = status and status.group(1).endswith("not-installed")
