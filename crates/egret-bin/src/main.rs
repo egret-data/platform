@@ -2363,9 +2363,10 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     if let Err(e) = key_store.check_signing_key().await {
         tracing::error!(
             error = %e,
-            "the token signing key cannot be opened, so no token can be issued: restore \
-             secrets.master_key, or replace the key with POST \
-             /api/control-plane/signing-keys/rotate {{\"immediate\": true}}"
+            "the token signing key cannot be opened, so no token can be issued: check that \
+             every server has the same secrets.master_key, and restore it if it was changed; only if \
+             it is lost, replace the key with POST /api/control-plane/signing-keys/rotate \
+             {{\"immediate\": true}}"
         );
     }
 

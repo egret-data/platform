@@ -174,6 +174,9 @@ server-side apply is refused by the API with `rollingUpdate ... Forbidden`.
 helm upgrade egret deploy/helm/egret -n egret-system --reset-then-reuse-values --set backend.stopBeforeUpgrade=true
 ```
 
+The value stays set when the next upgrade reuses the values, and the API is then down during that one
+too: set it back to `false` with the next upgrade.
+
 ### Only egret connects to the bundled Postgres
 
 The chart adds the NetworkPolicy `egret-postgres-ingress`: the backend and the init Job may connect
