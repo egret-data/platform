@@ -681,3 +681,66 @@ async fn a_studio_session_does_not_push_into_a_repository_made_again() {
     assert_eq!(s, StatusCode::CONFLICT, "{b}");
     assert_marked(&c, c.pid).await;
 }
+
+async fn sync_states(c: &LinkCtx) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT sync_state FROM dbt.change_requests WHERE project_id = $1 AND status = 'open'",
+    )
+    .bind(c.pid)
+    .fetch_all(&c.fx.db.pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn open_pull_requests_of_a_marked_project_are_stale_until_the_original_returns() {
+    let (c, _) = ctx_with_id(Some(4242)).await;
+    assert_eq!(sync_states(&c).await, ["ok"]);
+    remade(&c.repo);
+
+    assert!(pass(&c).await.is_err());
+    assert_eq!(sync_states(&c).await, ["stale"]);
+
+    common::refs(&c.repo, |r| r.repo_id = Some(4242));
+    pass(&c).await.unwrap();
+    assert_eq!(sync_states(&c).await, ["ok"]);
+}
+
+#[tokio::test]
+async fn a_held_status_is_dropped_after_seven_days() {
+    let (c, _) = ctx_with_id(Some(4242)).await;
+    let ob = outbox(&c);
+    let (old, young) = ("a".repeat(40), "b".repeat(40));
+    ob.enqueue(c.pid, None, &old, "egret/ci", "success", "ok")
+        .await;
+    ob.enqueue(c.pid, None, &young, "egret/ci", "success", "ok")
+        .await;
+    for (sha, age) in [(&old, "7 days 1 minute"), (&young, "6 days 23 hours")] {
+        sqlx::query(
+            "UPDATE dbt.git_status_outbox SET created_at = now() - $3::interval \
+             WHERE project_id = $1 AND sha = $2",
+        )
+        .bind(c.pid)
+        .bind(sha)
+        .bind(age)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    }
+    remade(&c.repo);
+
+    assert_eq!(ob.tick_for(Some(c.pid)).await.unwrap(), 0);
+
+    let held: Vec<(String, bool, i32)> = sqlx::query_as(
+        "SELECT sha, sent_at IS NOT NULL, attempts FROM dbt.git_status_outbox \
+         WHERE project_id = $1 AND sha IN ($2, $3) ORDER BY sha",
+    )
+    .bind(c.pid)
+    .bind(&old)
+    .bind(&young)
+    .fetch_all(&c.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(held, [(old.clone(), true, 0), (young.clone(), false, 0)]);
+    assert_eq!(common::statuses(&c.repo), vec![]);
+}

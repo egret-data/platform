@@ -13,9 +13,11 @@ use uuid::Uuid;
 
 use crate::githost::{GitHostFactory, StatusState};
 
-/// Attempts before a status is given up (backoff: 5 s, 10 s, … capped at 15 min).
 /// How long a status of a marked connection waits before the host is asked again.
 const HELD_S: i64 = 300;
+/// How long after it was queued such a status is dropped.
+const HELD_DAYS: i32 = 7;
+/// Attempts before a status is given up (backoff: 5 s, 10 s, … capped at 15 min).
 pub const MAX_ATTEMPTS: i32 = 8;
 /// A claimed row is invisible to other tickers for this long.
 const CLAIM_S: i64 = 120;
@@ -217,17 +219,27 @@ impl StatusOutbox {
     }
 
     /// Keeps a status for a marked connection without using up an attempt: it is sent once the
-    /// original repository answers again.
+    /// original repository answers again, and dropped `HELD_DAYS` after it was queued.
     async fn hold(&self, d: &Due) -> Result<()> {
-        sqlx::query(
-            "UPDATE dbt.git_status_outbox SET next_at = now() + make_interval(secs => $2) \
-             WHERE id = $1",
+        let dropped: bool = sqlx::query_scalar(
+            "UPDATE dbt.git_status_outbox SET next_at = now() + make_interval(secs => $2), \
+               sent_at = CASE WHEN created_at < now() - make_interval(days => $3) THEN now() END \
+             WHERE id = $1 RETURNING sent_at IS NOT NULL",
         )
         .bind(d.id)
         .bind(HELD_S as f64)
-        .execute(&self.db.pool)
+        .bind(HELD_DAYS)
+        .fetch_one(&self.db.pool)
         .await
         .map_err(internal)?;
+        if dropped {
+            tracing::warn!(
+                project = %d.project_id,
+                context = %d.context,
+                sha = %d.sha,
+                "ci status: dropped, the repository under the name was another one for too long"
+            );
+        }
         Ok(())
     }
 

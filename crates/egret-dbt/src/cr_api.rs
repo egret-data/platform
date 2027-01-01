@@ -909,6 +909,7 @@ pub async fn reconcile_project(st: &DbtState, ws: Uuid, project: Uuid) -> Result
             .await
             .map_err(|e| e.to_string())?
         {
+            let _ = st.changes.set_sync_state(project, "stale").await;
             return Err(crate::change_store::REPOSITORY_CHANGED.into());
         }
     }
