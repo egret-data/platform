@@ -150,4 +150,37 @@ test.describe("dbt Deploy on the mock API", () => {
       await page.screenshot({ path: `${SHOTS}/environments-tab-${theme}-${width}.png`, fullPage: true });
     });
   }
+
+  for (const theme of ["light", "dark"] as const) {
+    for (const width of [1440, 768]) {
+      test(`Issues in a deployment, ${theme} ${width}px: both lists, no sideways scroll, passes axe`, async ({ page }) => {
+        const server = new FakeDbtServer({ permissions: [...DEPLOYER, "dbt:plan:read"] });
+        seed(server);
+        const ref = (number: number, title: string, state = "open") => ({ number, key: `EG-${number}`, title, state, close_reason: state === "closed" ? "completed" : null, status: "todo" });
+        server.deploymentIssues.dep3 = {
+          status: 200,
+          body: {
+            state: "ready",
+            same_release: false,
+            brings: [ref(12, "Daily revenue by region", "closed"), ref(15, "Add the order channel to the orders mart", "closed"), ref(21, "Customers without a first order date are missing from the retention model after the last change of the join")],
+            takes_back: [ref(9, "Round amounts to two decimals")],
+            truncated: false,
+          },
+        };
+        await mockApi(page, server);
+        await go(page, `deploy/${PROJECT}/deployments/dep3`, theme, width);
+
+        const section = page.getByRole("region", { name: "Issues in this deployment" });
+        await expect(section.getByRole("list", { name: "Will deliver" }).getByRole("link")).toHaveCount(3);
+        await expect(section.getByRole("list", { name: "Will take back" }).getByRole("link")).toHaveCount(1);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+        expect(await section.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        await page.addScriptTag({ path: "node_modules/axe-core/axe.min.js" });
+        type Axe = { run: (at: string) => Promise<{ violations: { id: string; nodes: { html: string }[] }[] }> };
+        const found = await page.evaluate(async () => (await (window as unknown as { axe: Axe }).axe.run('[aria-labelledby="dep-issues"]')).violations.map((v) => `${v.id}: ${v.nodes[0]?.html.slice(0, 160)}`));
+        expect(found).toEqual([]);
+        await page.screenshot({ path: `${SHOTS}/deployment-issues-${theme}-${width}.png`, fullPage: true });
+      });
+    }
+  }
 });

@@ -234,6 +234,8 @@ export class FakeDbtServer {
   /** P4.1 releases (newest first), deployments (newest first) and the dbt inbox; a test seeds them. */
   releases: Record<string, any>[] = [];
   deployments: Record<string, any>[] = [];
+  /** A10: the answer of `/deployments/{dep}/issues`, by deployment; none is a 404. */
+  deploymentIssues: Record<string, Reply> = {};
   /** The scheduled rerun of each environment (keyed by environment id). */
   redeploySchedules: Record<string, any> = {};
   /** How long the last build took, for the cost sentence. */
@@ -630,6 +632,10 @@ export class FakeDbtServer {
       const statuses = query.getAll("status");
       const items = this.deployments.filter((d) => (!envFilter || d.environment_id === envFilter) && (statuses.length === 0 || statuses.includes(d.status)));
       return { status: 200, body: { items: items.map((d) => this.asSeen(d)), next_cursor: null } };
+    }
+    const im = /^\/deployments\/([^/]+)\/issues$/.exec(rel);
+    if (im && method === "GET") {
+      return need("dbt:plan:read") ?? need("dbt:release:read") ?? this.deploymentIssues[im[1]] ?? err(404, "not_found", "dbt deployment not found");
     }
     const dm = /^\/deployments\/([^/]+)(?:\/(approve|reject|cancel))?$/.exec(rel);
     if (dm) {
