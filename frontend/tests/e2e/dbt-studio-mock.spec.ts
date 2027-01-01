@@ -460,6 +460,8 @@ test.describe("dbt Studio on the mock API", () => {
 
     test("Shift-Alt-F formats", async ({ page }) => {
       await dirtyEditor(page);
+      // The key is ignored until the session is ready; the button is enabled by the same state.
+      await expect(page.getByRole("button", { name: /^Format/ })).toBeEnabled();
       await page.keyboard.press("Shift+Alt+f");
       await expect(lines(page)).toContainText("SELECT id,");
     });
