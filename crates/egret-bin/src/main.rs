@@ -3494,6 +3494,12 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     let opa_on = opa.is_some();
     let opa_reapply_state = engine_mgmt.clone();
     let query_log_state = engine_mgmt.clone();
+    let airflow = Some(egret_airflow::AirflowState {
+        sessions: sessions.clone(),
+        workspaces: egret_workspace::workspaces::WorkspaceRepo::new(db.clone()),
+        authz: egret_workspace::rbac::Authorizer::new(db.clone()),
+        pdp: pdp.clone(),
+    });
     let control_plane = Some(egret_controlplane::CpState {
         storage: egret_catalog_engine::CatalogStore::new(db.clone()),
         storage_registry: egret_storage::StorageRegistry::new(db.clone()),
@@ -4243,6 +4249,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         sheets_api,
         apps_pod,
         dbt,
+        airflow,
     };
     let opa_listener_router = egret_server::opa_router(&app_state);
     let app = build_router(app_state);

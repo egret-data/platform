@@ -69,6 +69,14 @@ pub mod action {
     pub const DATABASE_CREATE: &str = "database:create";
     pub const DATABASE_UPDATE: &str = "database:update";
     pub const DATABASE_DELETE: &str = "database:delete";
+    pub const AIRFLOW_INSTANCE_CREATE: &str = "airflow_instance:create";
+    pub const AIRFLOW_INSTANCE_STOP: &str = "airflow_instance:stop";
+    pub const AIRFLOW_INSTANCE_START: &str = "airflow_instance:start";
+    pub const AIRFLOW_INSTANCE_CHECK: &str = "airflow_instance:check";
+    pub const AIRFLOW_INSTANCE_DELETE: &str = "airflow_instance:delete";
+    pub const AIRFLOW_INSTANCE_MAP: &str = "airflow_instance:map_environment";
+    pub const AIRFLOW_INSTANCE_UNMAP: &str = "airflow_instance:unmap_environment";
+    pub const AIRFLOW_KEY_ROTATE: &str = "airflow_key:rotate";
 }
 
 pub mod resource {
@@ -85,6 +93,8 @@ pub mod resource {
     pub const CATALOG: &str = "catalog";
     pub const WAREHOUSE: &str = "warehouse";
     pub const DATABASE: &str = "database";
+    pub const AIRFLOW_INSTANCE: &str = "airflow_instance";
+    pub const AIRFLOW_KEY: &str = "airflow_key";
 }
 
 /// Every action [`action`] defines, once. The Action filter offers these (with
@@ -147,6 +157,14 @@ pub const PLATFORM_ACTIONS: &[&str] = &[
     action::DATABASE_CREATE,
     action::DATABASE_UPDATE,
     action::DATABASE_DELETE,
+    action::AIRFLOW_INSTANCE_CREATE,
+    action::AIRFLOW_INSTANCE_STOP,
+    action::AIRFLOW_INSTANCE_START,
+    action::AIRFLOW_INSTANCE_CHECK,
+    action::AIRFLOW_INSTANCE_DELETE,
+    action::AIRFLOW_INSTANCE_MAP,
+    action::AIRFLOW_INSTANCE_UNMAP,
+    action::AIRFLOW_KEY_ROTATE,
 ];
 
 #[cfg(test)]

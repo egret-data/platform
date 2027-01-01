@@ -75,6 +75,9 @@ pub struct AppState {
     /// Egret Sheets API (`/api/v1/ws/{ws}/sheets…`): cookie session, behind CSRF;
     /// `None` in unit tests.
     pub sheets_api: Option<egret_sheets::SheetsApiState>,
+    /// Managed Airflow (`/api/control-plane/airflow…`, `/api/ws/{workspace}/airflow…`): cookie
+    /// session, behind CSRF; mounted whether or not Airflow is configured; `None` in unit tests.
+    pub airflow: Option<egret_airflow::AirflowState>,
     /// dbt Studio API (`/api/ws/{workspace}/dbt…`): cookie session, behind CSRF; gated by the
     /// `dbt` workspace feature (default off); `None` in unit tests.
     pub dbt: Option<egret_dbt::DbtState>,
@@ -112,6 +115,7 @@ impl AppState {
             apps: None,
             apps_api: None,
             sheets_api: None,
+            airflow: None,
             dbt: None,
             apps_pod: None,
             pdp_source: None,
@@ -228,6 +232,7 @@ pub fn openapi_doc() -> utoipa::openapi::OpenApi {
     doc.merge(egret_apps::openapi());
     doc.merge(egret_sheets::openapi());
     doc.merge(egret_dbt::openapi());
+    doc.merge(egret_airflow::openapi());
     // A SECOND document from the same crate, kept as its own line rather than
     // folded into the one above: the management surface is a browser-session API
     // under `/api/ws/{workspace}/…` and the serving surface is a machine API
@@ -470,6 +475,15 @@ pub fn build_router(state: AppState) -> Router {
         let group = Router::new()
             .nest("/api", egret_sheets::sheets_app(sheets_api))
             .layer(axum::middleware::from_fn(egret_auth::csrf::csrf_layer));
+        router = router.merge(group);
+    }
+
+    if let Some(airflow) = state.airflow.clone() {
+        let group = Router::new()
+            .nest("/api/control-plane", egret_airflow::control_router())
+            .nest("/api", egret_airflow::workspace_router())
+            .layer(axum::middleware::from_fn(egret_auth::csrf::csrf_layer))
+            .with_state(airflow);
         router = router.merge(group);
     }
 
