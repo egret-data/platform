@@ -85,7 +85,13 @@ impl Worker {
         .fetch_all(&self.st.changes.db.pool)
         .await?;
         contents::need(&self.st.changes.db, &unread, now).await?;
-        let queued = reverts::read_queued(&self.st.changes.db).await?;
+        // The queue of old descriptions is a side job: its failure must not stop the releases.
+        let queued = reverts::read_queued(&self.st.changes.db)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "dbt delivery: the queued reverts were not read");
+                false
+            });
         let Some(claim) = self.claim(now).await? else {
             return Ok(queued);
         };

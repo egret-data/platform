@@ -429,3 +429,26 @@ async fn a_deadlock_is_not_possible_with_apply_pr() {
         assert_eq!(rig.contents(r).await, Some(ready(&merged)));
     }
 }
+
+/// A queued description that cannot be taken off the queue, for good.
+#[tokio::test]
+async fn a_lasting_error_on_the_revert_queue_does_not_stop_the_releases() {
+    let (_db, rig) = Rig::private().await;
+    let (n, release) = released(&rig).await;
+    rig.make_due(release).await;
+    for sql in [
+        "INSERT INTO dbt.revert_reads (change_request_id) SELECT id FROM dbt.change_requests",
+        "CREATE FUNCTION refuse_read() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RAISE 'no'; END $$",
+        "CREATE TRIGGER refuse_read BEFORE DELETE ON dbt.revert_reads \
+         FOR EACH ROW EXECUTE FUNCTION refuse_read()",
+    ] {
+        sqlx::query(sql).execute(&rig.fx.db.pool).await.unwrap();
+    }
+    let (w, reader) = worker(&rig);
+    assert!(w.tick(later(secs(1))).await);
+    assert_eq!(reader.calls(), 1);
+    assert_eq!(rig.contents(release).await, Some(ready(&[n])));
+    // With nothing left to read it rests, rather than turning on the broken queue.
+    assert!(!w.tick(later(secs(2))).await);
+}
