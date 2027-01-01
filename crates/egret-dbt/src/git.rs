@@ -1160,6 +1160,22 @@ fn signal_group(signal: &str, pid: Option<u32>) {
     }
 }
 
+/// SIGINT one process.
+pub(crate) fn int_process(pid: Option<u32>) {
+    if let Some(pid) = pid {
+        let _ = std::process::Command::new("kill")
+            .args(["-INT", "--", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// SIGINT the process group led by `pid`.
+pub(crate) fn int_group(pid: Option<u32>) {
+    signal_group("-INT", pid);
+}
+
 /// SIGTERM the process group led by `pid` (it was started with `process_group(0)`).
 pub(crate) fn term_group(pid: Option<u32>) {
     signal_group("-TERM", pid);

@@ -294,3 +294,37 @@ async fn queued_descriptions_are_read_once() {
     .unwrap();
     assert_eq!(left, 0);
 }
+
+/// The webhooks of the target were lost until after the revert had merged.
+#[tokio::test]
+async fn a_revert_heard_before_its_target_is_linked_when_the_target_arrives() {
+    let rig = Rig::new().await;
+    let late_open = rig.open("open");
+    let late_merged = rig.open("merged");
+    let r = rig.open("r");
+    let body = format!(
+        "Reverts {}#{late_open}\nReverts #{late_merged}",
+        rig.project.repo
+    );
+    rig.edit(r, |pr| pr.body = Some(body));
+    rig.merged(r, &"a".repeat(40)).await;
+    assert_eq!(reverts(&rig, r).await, [0i32; 0]);
+
+    heard(&rig, "opened", late_open).await;
+    assert_eq!(reverts(&rig, r).await, [late_open]);
+    rig.merged(late_merged, &"b".repeat(40)).await;
+    assert_eq!(reverts(&rig, r).await, [late_open, late_merged]);
+}
+
+/// Waiting reverts follow the same rules as the others: the default branch only, and no quotes.
+#[tokio::test]
+async fn an_arriving_target_links_no_other_text() {
+    let rig = Rig::new().await;
+    let a = rig.open("a");
+    let elsewhere = open_with(&rig, "r", &format!("Reverts #{a}")).await;
+    move_to(&rig, elsewhere, "release-1").await;
+    let quoted = open_with(&rig, "q", &format!("> Reverts #{a}")).await;
+    heard(&rig, "opened", a).await;
+    assert_eq!(reverts(&rig, elsewhere).await, [0i32; 0]);
+    assert_eq!(reverts(&rig, quoted).await, [0i32; 0]);
+}

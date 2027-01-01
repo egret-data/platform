@@ -647,6 +647,7 @@ async fn search(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read, dbt:cr:read or dbt:cr:create, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Pull request not found", body = ErrorBody),
+        (status = 429, description = "More than 60 candidate searches a minute by this person", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -659,6 +660,13 @@ async fn list_cr_reviewer_candidates(
     need_to(&st, &ctx, DBT_CR_READ, "ask for reviews").await?;
     need_to(&st, &ctx, DBT_CR_CREATE, "ask for reviews").await?;
     let ws = ctx.workspace_id.0;
+    if !st
+        .planning
+        .candidate_searches
+        .admit(ws, ctx.principal.user_id.0)
+    {
+        return Err(Error::TooManyRequests.into());
+    }
     let cr = cr_of(&st, ws, id, n).await?;
     let authors = crate::review_api::author_users(&st, ws, &cr).await?;
     Ok(Json(DbtCrReviewerCandidates {

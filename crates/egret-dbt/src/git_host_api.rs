@@ -150,8 +150,11 @@ pub async fn put(
             api.as_deref(),
             req.token_secret_id,
             &info.scopes,
+            &p.repo_url,
+            info.repository_id,
         )
-        .await?;
+        .await?
+        .ok_or(ApiError::Domain(DbtHttpError::ProjectRepositoryInUse))?;
     audit(
         st,
         ctx,

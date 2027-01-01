@@ -233,7 +233,7 @@ async fn get_git_host(
     put,
     path = "/api/ws/{workspace}/dbt/projects/{id}/git-host",
     summary = "Connect the git host",
-    description = "Needs `dbt:manage` (the git-host connection is not a change-request permission). Stores the connection and probes the host with the token. 422 `git_host_unauthorized`, 502 `git_host_unreachable`.",
+    description = "Needs `dbt:manage` (the git-host connection is not a change-request permission). Stores the connection and probes the host with the token. 422 `git_host_unauthorized`, 502 `git_host_unreachable`. Once the project has pull requests its API host cannot change, also after a disconnect: 409 `project_repository_in_use`.",
     tag = "dbt",
     params(
         WorkspacePath,
@@ -247,6 +247,7 @@ async fn get_git_host(
         (status = 422, description = "`git_host_unauthorized` or `repo_host_blocked`", body = ErrorBody),
         (status = 502, description = "`git_host_unreachable` or `git_host_error`", body = ErrorBody),
         (status = 404, description = "Project not found", body = ErrorBody),
+        (status = 409, description = "`project_repository_in_use`", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]

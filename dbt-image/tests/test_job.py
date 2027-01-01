@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -316,6 +317,99 @@ class Steps(Base):
         self.assertEqual(r.returncode, 124)
         self.assertLess(time.time() - t0, 30)
         self.assertIn("timed out", " ".join(m["message"] for m in self.lines(r)))
+
+    def test_a_timeout_interrupts_dbt_first_so_that_it_cancels_its_queries(self):
+        r = self.step("build --select sleep", timeout_s=1)
+        self.assertEqual(r.returncode, 124)
+        self.assertIn("interrupted", [m["message"] for m in self.lines(r)])
+
+    def test_a_dbt_that_ignores_the_interrupt_dies_after_the_grace(self):
+        t0 = time.time()
+        r = self.run_job("step", {"command": "build --select ignore_int", "engine": ENGINE,
+                                  "timeout_s": 1}, env={"EGRET_JOB_INTERRUPT_GRACE": "1"})
+        self.assertEqual(r.returncode, 124)
+        self.assertGreaterEqual(time.time() - t0, 2)
+        self.assertLess(time.time() - t0, 30)
+
+    def start_step(self, command, env=None, engine=None):
+        """A running step, read up to the moment its dbt sleeps."""
+        e = dict(os.environ, EGRET_JOB_WORK=self.work, EGRET_DBT_COMMAND=json.dumps(FAKE),
+                 PYTHONPATH=ROOT, **(env or {}))
+        p = subprocess.Popen([sys.executable, "-m", "egret_dbt_server.job", "step"], env=e,
+                             cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(lambda: (p.kill(), p.wait(), p.stdout.close()))
+        p.stdin.write(json.dumps({"command": command, "engine": engine or ENGINE,
+                                  "timeout_s": 60}).encode())
+        p.stdin.close()
+        for raw in iter(p.stdout.readline, b""):
+            if json.loads(raw)["message"] == "sleeping":
+                return p
+        self.fail("dbt never started")
+
+    def test_interrupt_sends_sigint_to_the_dbt_of_the_running_step(self):
+        p = self.start_step("build --select sleep")
+        t0 = time.time()
+        self.assertEqual(self.run_job("interrupt").returncode, 0)
+        self.assertIn(b'"interrupted"', p.stdout.read())
+        self.assertEqual(p.wait(timeout=20), 130)
+        self.assertLess(time.time() - t0, 8)
+        self.assertFalse(os.path.exists(os.path.join(self.work, "dbt.pid")))
+
+    def test_interrupt_kills_a_dbt_that_ignores_it_after_the_grace(self):
+        env = {"EGRET_JOB_INTERRUPT_GRACE": "1"}
+        p = self.start_step("build --select ignore_int", env)
+        t0 = time.time()
+        self.assertEqual(self.run_job("interrupt", env=env).returncode, 0)
+        p.stdout.read()
+        self.assertNotEqual(p.wait(timeout=20), 0)
+        self.assertGreaterEqual(time.time() - t0, 1)
+
+    # dbt-starrocks does not cancel anything on SIGINT and dbt keeps waiting for its query; the
+    # server ends the query when the process is gone. So a StarRocks step gets a short grace.
+    def test_interrupt_does_not_wait_the_full_grace_for_a_starrocks_step(self):
+        p = self.start_step("build --select ignore_int", engine=dict(
+            ENGINE, adapter="starrocks", token=TOKEN))
+        t0 = time.time()
+        self.assertEqual(self.run_job("interrupt").returncode, 0)
+        self.assertLess(time.time() - t0, 5)
+        p.stdout.read()
+        self.assertNotEqual(p.wait(timeout=20), 0)
+
+    def test_a_starrocks_timeout_does_not_wait_the_full_grace(self):
+        t0 = time.time()
+        r = self.step("build --select ignore_int", timeout_s=1,
+                      engine=dict(ENGINE, adapter="starrocks", token=TOKEN))
+        self.assertEqual(r.returncode, 124)
+        self.assertLess(time.time() - t0, 7)
+
+    # A second SIGINT while dbt is cancelling leaves queries running: it is sent once, whoever
+    # asks (two server replicas, or the pod's own time limit beside a server).
+    def test_two_interrupts_send_one_sigint(self):
+        p = self.start_step("build --select slow_int")
+        t = threading.Thread(target=self.run_job, args=("interrupt",))
+        t.start()
+        time.sleep(0.4)  # dbt is still cancelling
+        self.assertEqual(self.run_job("interrupt").returncode, 0)
+        t.join()
+        self.assertEqual(p.stdout.read().count(b'"interrupted"'), 1)
+        self.assertEqual(p.wait(timeout=20), 130)
+
+    def test_the_next_step_can_be_interrupted_again(self):
+        for _ in range(2):
+            p = self.start_step("build --select sleep")
+            self.assertEqual(self.run_job("interrupt").returncode, 0)
+            self.assertIn(b'"interrupted"', p.stdout.read())
+            self.assertEqual(p.wait(timeout=20), 130)
+
+    def test_a_cancelled_step_does_not_end_in_a_keyboard_interrupt_traceback(self):
+        for select, kept in (("tb_int", False), ("tb_other", True)):
+            p = self.start_step("build --select " + select)
+            self.assertEqual(self.run_job("interrupt").returncode, 0)
+            self.assertEqual(b"Traceback" in p.stdout.read(), kept, select)
+            p.wait(timeout=20)
+
+    def test_interrupt_with_no_step_running_does_nothing(self):
+        self.assertEqual(self.run_job("interrupt").returncode, 0)
 
     def test_exit_status_is_dbts(self):
         self.assertEqual(self.step("build --select fail").returncode, 2)

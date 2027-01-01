@@ -199,6 +199,16 @@ describe("issues in a deployment", () => {
     expect(asked()).toBe(done);
   });
 
+  it.each([403, 404, 501])("stops asking once the answer is %i", async (status) => {
+    await pending();
+    server.deploymentIssues.dep1 = { status, body: { error: "no longer", code: "x" } };
+    await pass(15_100);
+    expect(asked()).toBe(2);
+    expect(screen.queryByText(TITLE)).toBeNull();
+    await pass(3 * 60_000);
+    expect(asked()).toBe(2);
+  });
+
   it("does not ask while the page is hidden", async () => {
     await pending();
     act(() => setVisibility("hidden"));

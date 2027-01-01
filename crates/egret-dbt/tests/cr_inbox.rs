@@ -297,6 +297,57 @@ async fn an_override_and_a_broken_policy_go_to_the_policy_managers_only() {
 }
 
 #[tokio::test]
+async fn an_override_names_the_pull_request_only_to_someone_who_can_read_them() {
+    let c = setup().await;
+    let au = c.fx.member("ws_editor").await;
+    let n = c.open(&au, "feat-a").await;
+    sqlx::query(
+        "UPDATE dbt.change_requests SET title = 'Secret Override Title', status = 'merged', \
+                merged_at = now(), merge_override_reason = 'hotfix' WHERE project_id = $1",
+    )
+    .bind(Uuid::parse_str(&c.pid).unwrap())
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+
+    let manager = c.fx.member("dbt_policy_only").await;
+    let items = c.inbox(&manager).await;
+    assert_eq!(Ctx::statuses(&items), ["override_used"], "{items:?}");
+    assert_eq!(
+        items[0]["title"],
+        json!(format!("#{n}: merged with the gate overridden")),
+        "{items:?}"
+    );
+    assert!(!items[0].to_string().contains("Secret"), "{items:?}");
+
+    let admin = c.fx.platform_admin().await;
+    let items = c.inbox(&admin).await;
+    assert_eq!(
+        items[0]["title"],
+        json!(format!(
+            "#{n} Secret Override Title: merged with the gate overridden"
+        )),
+        "{items:?}"
+    );
+}
+
+#[test]
+fn the_api_document_says_which_rights_the_inbox_items_need() {
+    let doc = serde_json::to_value(egret_dbt::openapi()).unwrap();
+    let text = doc["paths"]["/api/ws/{workspace}/dbt/inbox"]["get"]["description"]
+        .as_str()
+        .expect("inbox description");
+    assert!(
+        text.contains("pull requests (`dbt:read` and `dbt:cr:read`"),
+        "{text}"
+    );
+    assert!(
+        text.contains("`override_used` and `policy_invalid` need `dbt:policy:manage`"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
 async fn pull_requests_are_not_listed_to_someone_who_cannot_read_them() {
     let c = setup().await;
     let au = c.fx.member("ws_editor").await;

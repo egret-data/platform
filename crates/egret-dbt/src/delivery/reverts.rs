@@ -73,7 +73,8 @@ pub(crate) struct RevertSeen<'a> {
 
 /// Rewrites what this pull request reverts. Read on the first sight, on every change up to the
 /// merge and at the merge; frozen afterwards. A revert pull request that is merged into another
-/// branch and reaches the default branch later is not linked.
+/// branch and reaches the default branch later is not linked. On the first sight, later pull
+/// requests that were stored before this one and say they revert it are linked too.
 pub(crate) async fn on_pull_request(
     tx: &mut PgConnection,
     seen: &RevertSeen<'_>,
@@ -81,7 +82,9 @@ pub(crate) async fn on_pull_request(
     if !(seen.is_new || (!seen.was_merged && (seen.changed || seen.merged))) {
         return Ok(());
     }
-    if !seen.is_new {
+    if seen.is_new {
+        link_waiting(tx, seen).await?;
+    } else {
         sqlx::query("DELETE FROM dbt.change_request_reverts WHERE change_request_id = $1")
             .bind(seen.cr)
             .execute(&mut *tx)
@@ -95,6 +98,28 @@ pub(crate) async fn on_pull_request(
         return Ok(());
     }
     link(tx, seen.project, seen.cr, seen.number, &numbers).await
+}
+
+/// Links the reverts that were stored before the pull request they name: its webhooks were lost
+/// or late. Their descriptions are read again, as their links were not kept.
+// Two deliveries that store the two for the first time at the very same moment miss each other.
+async fn link_waiting(tx: &mut PgConnection, seen: &RevertSeen<'_>) -> Result<(), sqlx::Error> {
+    let later: Vec<(Uuid, i32, String)> = sqlx::query_as(
+        "SELECT c.id, c.number, c.description FROM dbt.change_requests c \
+         JOIN dbt.projects p ON p.id = c.project_id \
+         WHERE c.project_id = $1 AND c.number > $2 AND c.base_branch = p.default_branch \
+           AND c.description ILIKE '%reverts%'",
+    )
+    .bind(seen.project)
+    .bind(seen.number)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (cr, number, description) in later {
+        if reverts_in_text(&description, seen.repo).contains(&seen.number) {
+            link(&mut *tx, seen.project, cr, number, &[seen.number]).await?;
+        }
+    }
+    Ok(())
 }
 
 /// A pull request can only revert one opened before it, in its own dbt project.

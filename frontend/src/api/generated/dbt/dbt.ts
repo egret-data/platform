@@ -1600,7 +1600,7 @@ export const getDbtInboxUrl = (workspace: string,) => {
 }
 
 /**
- * What needs the caller: deployments waiting for their approval and failed runs of jobs they own (both need `dbt:release:read`), and pull requests (`dbt:read`; `kind: change_request`, `status`: `changes_requested`, `approved`, `merge_blocked_by_host`, `needs_review`, `override_used`, `policy_invalid`), and the caller's unread mentions and assignments (`kind: plan_notice`, `status`: `mentioned` or `assigned`; one item per issue or pull request).
+ * What needs the caller: deployments waiting for their approval and failed runs of jobs they own (both need `dbt:release:read`), and pull requests (`dbt:read` and `dbt:cr:read`; `kind: change_request`, `status`: `changes_requested`, `approved`, `merge_blocked_by_host`, and `needs_review`, where a review someone asked for also needs `dbt:review`). `override_used` and `policy_invalid` need `dbt:policy:manage`; `override_used` names the pull request's title only to someone who also holds `dbt:cr:read`. Also the caller's unread mentions and assignments (`kind: plan_notice`, `status`: `mentioned` or `assigned`; one item per issue or pull request).
  * @summary Home inbox
  */
 export const dbtInbox = async (workspace: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtInboxResponse> => {
@@ -1872,6 +1872,11 @@ export type dbtUpdateBoardResponse422 = {
   status: 422
 }
 
+export type dbtUpdateBoardResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
 export type dbtUpdateBoardResponse500 = {
   data: ErrorBody
   status: 500
@@ -1880,7 +1885,7 @@ export type dbtUpdateBoardResponse500 = {
 export type dbtUpdateBoardResponseSuccess = (dbtUpdateBoardResponse200) & {
   headers: Headers;
 };
-export type dbtUpdateBoardResponseError = (dbtUpdateBoardResponse400 | dbtUpdateBoardResponse401 | dbtUpdateBoardResponse403 | dbtUpdateBoardResponse422 | dbtUpdateBoardResponse500) & {
+export type dbtUpdateBoardResponseError = (dbtUpdateBoardResponse400 | dbtUpdateBoardResponse401 | dbtUpdateBoardResponse403 | dbtUpdateBoardResponse422 | dbtUpdateBoardResponse429 | dbtUpdateBoardResponse500) & {
   headers: Headers;
 };
 
@@ -3266,6 +3271,11 @@ export type dbtLinkPullRequestResponse409 = {
   status: 409
 }
 
+export type dbtLinkPullRequestResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
 export type dbtLinkPullRequestResponse500 = {
   data: ErrorBody
   status: 500
@@ -3274,7 +3284,7 @@ export type dbtLinkPullRequestResponse500 = {
 export type dbtLinkPullRequestResponseSuccess = (dbtLinkPullRequestResponse200) & {
   headers: Headers;
 };
-export type dbtLinkPullRequestResponseError = (dbtLinkPullRequestResponse400 | dbtLinkPullRequestResponse401 | dbtLinkPullRequestResponse403 | dbtLinkPullRequestResponse404 | dbtLinkPullRequestResponse409 | dbtLinkPullRequestResponse500) & {
+export type dbtLinkPullRequestResponseError = (dbtLinkPullRequestResponse400 | dbtLinkPullRequestResponse401 | dbtLinkPullRequestResponse403 | dbtLinkPullRequestResponse404 | dbtLinkPullRequestResponse409 | dbtLinkPullRequestResponse429 | dbtLinkPullRequestResponse500) & {
   headers: Headers;
 };
 
@@ -3387,6 +3397,11 @@ export type dbtUnlinkPullRequestResponse409 = {
   status: 409
 }
 
+export type dbtUnlinkPullRequestResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
 export type dbtUnlinkPullRequestResponse500 = {
   data: ErrorBody
   status: 500
@@ -3395,7 +3410,7 @@ export type dbtUnlinkPullRequestResponse500 = {
 export type dbtUnlinkPullRequestResponseSuccess = (dbtUnlinkPullRequestResponse204) & {
   headers: Headers;
 };
-export type dbtUnlinkPullRequestResponseError = (dbtUnlinkPullRequestResponse400 | dbtUnlinkPullRequestResponse401 | dbtUnlinkPullRequestResponse403 | dbtUnlinkPullRequestResponse404 | dbtUnlinkPullRequestResponse409 | dbtUnlinkPullRequestResponse500) & {
+export type dbtUnlinkPullRequestResponseError = (dbtUnlinkPullRequestResponse400 | dbtUnlinkPullRequestResponse401 | dbtUnlinkPullRequestResponse403 | dbtUnlinkPullRequestResponse404 | dbtUnlinkPullRequestResponse409 | dbtUnlinkPullRequestResponse429 | dbtUnlinkPullRequestResponse500) & {
   headers: Headers;
 };
 
@@ -3913,6 +3928,11 @@ export type dbtCreateLabelResponse422 = {
   status: 422
 }
 
+export type dbtCreateLabelResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
 export type dbtCreateLabelResponse500 = {
   data: ErrorBody
   status: 500
@@ -3921,7 +3941,7 @@ export type dbtCreateLabelResponse500 = {
 export type dbtCreateLabelResponseSuccess = (dbtCreateLabelResponse201) & {
   headers: Headers;
 };
-export type dbtCreateLabelResponseError = (dbtCreateLabelResponse400 | dbtCreateLabelResponse401 | dbtCreateLabelResponse403 | dbtCreateLabelResponse409 | dbtCreateLabelResponse422 | dbtCreateLabelResponse500) & {
+export type dbtCreateLabelResponseError = (dbtCreateLabelResponse400 | dbtCreateLabelResponse401 | dbtCreateLabelResponse403 | dbtCreateLabelResponse409 | dbtCreateLabelResponse422 | dbtCreateLabelResponse429 | dbtCreateLabelResponse500) & {
   headers: Headers;
 };
 
@@ -4024,6 +4044,11 @@ export type dbtDeleteLabelResponse404 = {
   status: 404
 }
 
+export type dbtDeleteLabelResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
 export type dbtDeleteLabelResponse500 = {
   data: ErrorBody
   status: 500
@@ -4032,7 +4057,7 @@ export type dbtDeleteLabelResponse500 = {
 export type dbtDeleteLabelResponseSuccess = (dbtDeleteLabelResponse204) & {
   headers: Headers;
 };
-export type dbtDeleteLabelResponseError = (dbtDeleteLabelResponse400 | dbtDeleteLabelResponse401 | dbtDeleteLabelResponse403 | dbtDeleteLabelResponse404 | dbtDeleteLabelResponse500) & {
+export type dbtDeleteLabelResponseError = (dbtDeleteLabelResponse400 | dbtDeleteLabelResponse401 | dbtDeleteLabelResponse403 | dbtDeleteLabelResponse404 | dbtDeleteLabelResponse429 | dbtDeleteLabelResponse500) & {
   headers: Headers;
 };
 
@@ -4146,6 +4171,11 @@ export type dbtUpdateLabelResponse422 = {
   status: 422
 }
 
+export type dbtUpdateLabelResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
 export type dbtUpdateLabelResponse500 = {
   data: ErrorBody
   status: 500
@@ -4154,7 +4184,7 @@ export type dbtUpdateLabelResponse500 = {
 export type dbtUpdateLabelResponseSuccess = (dbtUpdateLabelResponse200) & {
   headers: Headers;
 };
-export type dbtUpdateLabelResponseError = (dbtUpdateLabelResponse400 | dbtUpdateLabelResponse401 | dbtUpdateLabelResponse403 | dbtUpdateLabelResponse404 | dbtUpdateLabelResponse409 | dbtUpdateLabelResponse422 | dbtUpdateLabelResponse500) & {
+export type dbtUpdateLabelResponseError = (dbtUpdateLabelResponse400 | dbtUpdateLabelResponse401 | dbtUpdateLabelResponse403 | dbtUpdateLabelResponse404 | dbtUpdateLabelResponse409 | dbtUpdateLabelResponse422 | dbtUpdateLabelResponse429 | dbtUpdateLabelResponse500) & {
   headers: Headers;
 };
 
@@ -4414,6 +4444,11 @@ export type dbtCreateMilestoneResponse422 = {
   status: 422
 }
 
+export type dbtCreateMilestoneResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
 export type dbtCreateMilestoneResponse500 = {
   data: ErrorBody
   status: 500
@@ -4422,7 +4457,7 @@ export type dbtCreateMilestoneResponse500 = {
 export type dbtCreateMilestoneResponseSuccess = (dbtCreateMilestoneResponse201) & {
   headers: Headers;
 };
-export type dbtCreateMilestoneResponseError = (dbtCreateMilestoneResponse400 | dbtCreateMilestoneResponse401 | dbtCreateMilestoneResponse403 | dbtCreateMilestoneResponse409 | dbtCreateMilestoneResponse422 | dbtCreateMilestoneResponse500) & {
+export type dbtCreateMilestoneResponseError = (dbtCreateMilestoneResponse400 | dbtCreateMilestoneResponse401 | dbtCreateMilestoneResponse403 | dbtCreateMilestoneResponse409 | dbtCreateMilestoneResponse422 | dbtCreateMilestoneResponse429 | dbtCreateMilestoneResponse500) & {
   headers: Headers;
 };
 
@@ -4525,6 +4560,11 @@ export type dbtDeleteMilestoneResponse404 = {
   status: 404
 }
 
+export type dbtDeleteMilestoneResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
 export type dbtDeleteMilestoneResponse500 = {
   data: ErrorBody
   status: 500
@@ -4533,7 +4573,7 @@ export type dbtDeleteMilestoneResponse500 = {
 export type dbtDeleteMilestoneResponseSuccess = (dbtDeleteMilestoneResponse204) & {
   headers: Headers;
 };
-export type dbtDeleteMilestoneResponseError = (dbtDeleteMilestoneResponse400 | dbtDeleteMilestoneResponse401 | dbtDeleteMilestoneResponse403 | dbtDeleteMilestoneResponse404 | dbtDeleteMilestoneResponse500) & {
+export type dbtDeleteMilestoneResponseError = (dbtDeleteMilestoneResponse400 | dbtDeleteMilestoneResponse401 | dbtDeleteMilestoneResponse403 | dbtDeleteMilestoneResponse404 | dbtDeleteMilestoneResponse429 | dbtDeleteMilestoneResponse500) & {
   headers: Headers;
 };
 
@@ -4647,6 +4687,11 @@ export type dbtUpdateMilestoneResponse422 = {
   status: 422
 }
 
+export type dbtUpdateMilestoneResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
 export type dbtUpdateMilestoneResponse500 = {
   data: ErrorBody
   status: 500
@@ -4655,7 +4700,7 @@ export type dbtUpdateMilestoneResponse500 = {
 export type dbtUpdateMilestoneResponseSuccess = (dbtUpdateMilestoneResponse200) & {
   headers: Headers;
 };
-export type dbtUpdateMilestoneResponseError = (dbtUpdateMilestoneResponse400 | dbtUpdateMilestoneResponse401 | dbtUpdateMilestoneResponse403 | dbtUpdateMilestoneResponse404 | dbtUpdateMilestoneResponse409 | dbtUpdateMilestoneResponse422 | dbtUpdateMilestoneResponse500) & {
+export type dbtUpdateMilestoneResponseError = (dbtUpdateMilestoneResponse400 | dbtUpdateMilestoneResponse401 | dbtUpdateMilestoneResponse403 | dbtUpdateMilestoneResponse404 | dbtUpdateMilestoneResponse409 | dbtUpdateMilestoneResponse422 | dbtUpdateMilestoneResponse429 | dbtUpdateMilestoneResponse500) & {
   headers: Headers;
 };
 
@@ -12775,6 +12820,11 @@ export type dbtListCrReviewerCandidatesResponse404 = {
   status: 404
 }
 
+export type dbtListCrReviewerCandidatesResponse429 = {
+  data: ErrorBody
+  status: 429
+}
+
 export type dbtListCrReviewerCandidatesResponse500 = {
   data: ErrorBody
   status: 500
@@ -12783,7 +12833,7 @@ export type dbtListCrReviewerCandidatesResponse500 = {
 export type dbtListCrReviewerCandidatesResponseSuccess = (dbtListCrReviewerCandidatesResponse200) & {
   headers: Headers;
 };
-export type dbtListCrReviewerCandidatesResponseError = (dbtListCrReviewerCandidatesResponse401 | dbtListCrReviewerCandidatesResponse403 | dbtListCrReviewerCandidatesResponse404 | dbtListCrReviewerCandidatesResponse500) & {
+export type dbtListCrReviewerCandidatesResponseError = (dbtListCrReviewerCandidatesResponse401 | dbtListCrReviewerCandidatesResponse403 | dbtListCrReviewerCandidatesResponse404 | dbtListCrReviewerCandidatesResponse429 | dbtListCrReviewerCandidatesResponse500) & {
   headers: Headers;
 };
 
@@ -20184,6 +20234,11 @@ export type dbtPutGitHostResponse404 = {
   status: 404
 }
 
+export type dbtPutGitHostResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
 export type dbtPutGitHostResponse422 = {
   data: ErrorBody
   status: 422
@@ -20202,7 +20257,7 @@ export type dbtPutGitHostResponse502 = {
 export type dbtPutGitHostResponseSuccess = (dbtPutGitHostResponse200) & {
   headers: Headers;
 };
-export type dbtPutGitHostResponseError = (dbtPutGitHostResponse401 | dbtPutGitHostResponse403 | dbtPutGitHostResponse404 | dbtPutGitHostResponse422 | dbtPutGitHostResponse500 | dbtPutGitHostResponse502) & {
+export type dbtPutGitHostResponseError = (dbtPutGitHostResponse401 | dbtPutGitHostResponse403 | dbtPutGitHostResponse404 | dbtPutGitHostResponse409 | dbtPutGitHostResponse422 | dbtPutGitHostResponse500 | dbtPutGitHostResponse502) & {
   headers: Headers;
 };
 
@@ -20218,7 +20273,7 @@ export const getDbtPutGitHostUrl = (workspace: string,
 }
 
 /**
- * Needs `dbt:manage` (the git-host connection is not a change-request permission). Stores the connection and probes the host with the token. 422 `git_host_unauthorized`, 502 `git_host_unreachable`.
+ * Needs `dbt:manage` (the git-host connection is not a change-request permission). Stores the connection and probes the host with the token. 422 `git_host_unauthorized`, 502 `git_host_unreachable`. Once the project has pull requests its API host cannot change, also after a disconnect: 409 `project_repository_in_use`.
  * @summary Connect the git host
  */
 export const dbtPutGitHost = async (workspace: string,

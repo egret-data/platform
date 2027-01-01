@@ -17,6 +17,7 @@ use crate::planning::milestones::{self, MilestonePatch, NewMilestone};
 use crate::planning::{need_read, need_write};
 use crate::routes::DbtState;
 
+use super::issues::charge_write;
 use super::{body, milestone_state, uuid};
 
 pub(crate) fn router() -> Router<DbtState> {
@@ -95,6 +96,7 @@ pub(crate) async fn list_milestones(
         (status = 403, description = "Missing dbt:read or dbt:plan:write, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 409, description = "`plan_milestone_exists` or `plan_limit_reached`", body = ErrorBody),
         (status = 422, description = "`plan_text_too_long` (`details.field`, `details.max`)", body = ErrorBody),
+        (status = 429, description = "More than 60 planning writes a minute by this person", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -104,6 +106,7 @@ pub(crate) async fn create_milestone(
     raw_body: Result<Json<DbtPlanningCreateMilestone>, JsonRejection>,
 ) -> DbtResult<(StatusCode, Json<DbtPlanningMilestone>)> {
     need_write(&st, &ctx).await?;
+    charge_write(&st, ctx.workspace_id.0, ctx.principal.user_id.0)?;
     let req = body(raw_body)?;
     let ws = ctx.workspace_id.0;
     let by = ctx.principal.user_id.0;
@@ -149,6 +152,7 @@ pub(crate) async fn create_milestone(
         (status = 404, description = "No such milestone in this workspace", body = ErrorBody),
         (status = 409, description = "`plan_milestone_exists`", body = ErrorBody),
         (status = 422, description = "`plan_text_too_long` (`details.field`, `details.max`)", body = ErrorBody),
+        (status = 429, description = "More than 60 planning writes a minute by this person", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -159,6 +163,7 @@ pub(crate) async fn update_milestone(
     raw_body: Result<Json<DbtPlanningUpdateMilestone>, JsonRejection>,
 ) -> DbtResult<Json<DbtPlanningMilestone>> {
     need_write(&st, &ctx).await?;
+    charge_write(&st, ctx.workspace_id.0, ctx.principal.user_id.0)?;
     let id = uuid(&milestone, "milestone id")?;
     let req = body(raw_body)?;
     let ws = ctx.workspace_id.0;
@@ -204,6 +209,7 @@ pub(crate) async fn update_milestone(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:plan:write, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "No such milestone in this workspace", body = ErrorBody),
+        (status = 429, description = "More than 60 planning writes a minute by this person", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -213,6 +219,7 @@ pub(crate) async fn delete_milestone(
     Path((_ws, milestone)): Path<(String, String)>,
 ) -> DbtResult<StatusCode> {
     need_write(&st, &ctx).await?;
+    charge_write(&st, ctx.workspace_id.0, ctx.principal.user_id.0)?;
     let id = uuid(&milestone, "milestone id")?;
     let ws = ctx.workspace_id.0;
     let by = ctx.principal.user_id.0;

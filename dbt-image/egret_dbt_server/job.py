@@ -12,6 +12,11 @@ Modes (stdin -> stdout):
   step       {command, engine, timeout_s}  -> JSON log lines `{"level","message"}`; exit = dbt's
   artifact   <name> in argv[2]  -> the file's bytes (exit 3: absent or refused)
   put-state  the manifest bytes -> the directory to pass as `--state`
+  interrupt  SIGINT to the dbt of the running step, so that it cancels its warehouse queries; TERM
+             and KILL to its group after INTERRUPT_GRACE. Returns once it is gone. egret calls it
+             before it deletes the pod of a cancelled run, and when the server stops.
+
+A step that reaches its time limit is stopped the same way.
 
 The checkout and the staged deferral state live under WORK (an emptyDir), side by side: a project
 cannot ship its own state over the staged one.
@@ -33,6 +38,16 @@ WORK = os.environ.get("EGRET_JOB_WORK", "/work")
 GIT_TIMEOUT = 600  # the local clone from the gate's mirror
 MAX_ARTIFACT_BYTES = 50 * 1024 * 1024
 MAX_STATE_BYTES = 200 * 1024 * 1024
+# How long an interrupted (SIGINT) dbt may take to cancel its queries (`INTERRUPT_GRACE` in
+# egret-dbt). The environment override is for the tests; a project's env never reaches this process.
+INTERRUPT_GRACE = float(os.environ.get("EGRET_JOB_INTERRUPT_GRACE", "10"))
+# dbt-starrocks cancels nothing on SIGINT and dbt waits for its query to finish; StarRocks ends the
+# query when the process (its connection) is gone. So waiting only lets the query run on.
+STARROCKS_INTERRUPT_GRACE = 1.0
+
+
+def interrupt_grace(adapter):
+    return min(INTERRUPT_GRACE, STARROCKS_INTERRUPT_GRACE) if adapter == "starrocks" else INTERRUPT_GRACE
 ARTIFACT_NAMES = ("manifest.json", "run_results.json", "catalog.json", "sources.json", "index.html")
 # The docs step egret adds for a job with `generate_docs` (a step a person writes is refused by the
 # API and never reaches the pod). It takes no argument; `--static` makes one self-contained page.
@@ -317,6 +332,78 @@ def _meta():
     return {"subdirectory": d.get("subdirectory") or "", "env": env}
 
 
+def pid_file():
+    return os.path.join(WORK, "dbt.pid")
+
+
+def interrupted_file():
+    """Created by whoever sends the step's one SIGINT: a second one stops dbt's cancelling."""
+    return os.path.join(WORK, "dbt.interrupted")
+
+
+def _first_interrupt():
+    try:
+        os.close(os.open(interrupted_file(), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        return False
+    except OSError:
+        pass  # better two signals than none
+    return True
+
+
+def _forget_step():
+    for path in (pid_file(), interrupted_file()):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def _running(pid):
+    """Whether the process still runs (a zombie does not)."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            return f.read().rsplit(b")", 1)[1].split()[0] != b"Z"
+    except (OSError, IndexError):
+        return False
+
+
+def _killpg(pid, sig):
+    try:
+        os.killpg(pid, sig)
+    except OSError:
+        pass
+
+
+def stop_dbt(pid, adapter):
+    """SIGINT to dbt (dbt-trino cancels its open queries), then TERM and KILL to its group."""
+    if _first_interrupt():
+        try:
+            os.kill(pid, signal.SIGINT)
+        except OSError:
+            pass
+    end = time.monotonic() + interrupt_grace(adapter)
+    while _running(pid) and time.monotonic() < end:
+        time.sleep(0.05)
+    _killpg(pid, signal.SIGTERM)
+    if _running(pid):
+        time.sleep(0.5)
+    _killpg(pid, signal.SIGKILL)
+
+
+def interrupt():
+    try:
+        fd = os.open(pid_file(), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            pid, adapter = f.read(32).decode().split()
+        pid = int(pid)
+    except (OSError, ValueError):
+        return 0  # no step is running
+    if pid > 1:
+        stop_dbt(pid, adapter)
+    return 0
+
+
 def _emit(level, message):
     sys.stdout.write(json.dumps({"level": level, "message": message[:8192]}) + "\n")
     sys.stdout.flush()
@@ -355,6 +442,10 @@ def step(req):
         proc = subprocess.Popen(argv, cwd=proj, env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 start_new_session=True)
+        _forget_step()  # a step whose job process was killed leaves both
+        fd = os.open(pid_file(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(f"{proc.pid} {engine['adapter']}")
         timed_out = threading.Event()
 
         def kill_group():
@@ -366,7 +457,7 @@ def step(req):
         def watchdog():
             if not done.wait(timeout):
                 timed_out.set()
-                kill_group()
+                stop_dbt(proc.pid, engine["adapter"])
 
         done = threading.Event()
         threading.Thread(target=watchdog, daemon=True).start()
@@ -376,10 +467,14 @@ def step(req):
             if invocations.is_noise(line):
                 continue
             level, msg = invocations.parse_line(line)
+            stopped = timed_out.is_set() or os.path.exists(interrupted_file())
+            if stopped and invocations.is_stop_traceback(msg):
+                continue
             _emit(level, profile.redact(msg, token))
         code = proc.wait()
         done.set()
         kill_group()  # anything dbt left running dies with the step
+        _forget_step()
         if token:
             scrub_target(proj, token)
     if timed_out.is_set():
@@ -487,6 +582,8 @@ def main(argv):
         if mode == "put-state":
             put_state(sys.stdin.buffer.read(MAX_STATE_BYTES + 1))
             return 0
+        if mode == "interrupt":
+            return interrupt()
         if mode == "artifact":
             return artifact(argv[2] if len(argv) > 2 else "")
         req = json.loads(sys.stdin.buffer.read(16 * 1024 * 1024) or b"{}")

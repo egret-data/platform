@@ -247,6 +247,10 @@ pub struct Started {
 /// One log line from a step: (level, message).
 pub type LogLine = (String, String);
 
+/// How long an interrupted (SIGINT) dbt may take to cancel its warehouse queries before it is
+/// killed.
+pub const INTERRUPT_GRACE: Duration = Duration::from_secs(10);
+
 #[async_trait]
 pub trait JobExecutor: Send + Sync {
     /// Create the ephemeral pod for the run, check out `git_ref` of the project and report the
@@ -307,6 +311,13 @@ pub trait JobExecutor: Send + Sync {
     /// Remove whatever `start` made for this run, however far it got (the start was cancelled or
     /// timed out, so no `pod_ref` was recorded). Idempotent; a run that has nothing is fine.
     async fn abandon(&self, run: &RunPlanRow);
+    /// The server is shutting down: interrupt the commands this process runs, so that the
+    /// warehouse queries are cancelled. Bounded by [`INTERRUPT_GRACE`].
+    async fn shutdown(&self) {}
+    /// Whether `shutdown` was called: no queued run is claimed any more.
+    fn stopping(&self) -> bool {
+        false
+    }
     /// Kill the process group of the running step. Idempotent.
     async fn cancel(&self, pod_ref: &str);
     /// Delete the pod and its Secret. Idempotent.
@@ -673,7 +684,8 @@ impl JobRunner {
                 tracing::warn!(error = ?e, "advancing backfills failed");
             }
         }
-        if self.exec.is_none() {
+        // Shutting down: a run claimed now would never start its step.
+        if self.exec.as_ref().is_none_or(|e| e.stopping()) {
             return Ok(());
         }
         for id in self

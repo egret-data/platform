@@ -16,6 +16,7 @@ use crate::planning::read::{self, Reader};
 use crate::planning::{links, need_cr_read, need_link};
 use crate::routes::DbtState;
 
+use super::issues::charge_write;
 use super::{number, uuid};
 
 pub(crate) fn router() -> Router<DbtState> {
@@ -83,6 +84,7 @@ async fn issue_id(st: &DbtState, ws: Uuid, n: i32) -> DbtResult<Uuid> {
         (status = 403, description = "Missing dbt:read, dbt:plan:write or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "No such issue or pull request in this workspace", body = ErrorBody),
         (status = 409, description = "`plan_limit_reached` (10 pull requests per issue)", body = ErrorBody),
+        (status = 429, description = "More than 60 planning writes a minute by this person", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -92,6 +94,7 @@ pub(crate) async fn link_pull_request(
     Path((_ws, n, project, cr)): Path<(String, String, String, String)>,
 ) -> DbtResult<Json<DbtPlanningIssueDetail>> {
     need_link(&st, &ctx).await?;
+    charge_write(&st, ctx.workspace_id.0, ctx.principal.user_id.0)?;
     let n = number(&n, "issue number")?;
     let project = uuid(&project, "project id")?;
     let cr = number(&cr, "pull request number")?;
@@ -138,6 +141,7 @@ pub(crate) async fn link_pull_request(
         (status = 403, description = "Missing dbt:read, dbt:plan:write or dbt:cr:read, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "No such issue, pull request or link in this workspace", body = ErrorBody),
         (status = 409, description = "`plan_link_from_description`", body = ErrorBody),
+        (status = 429, description = "More than 60 planning writes a minute by this person", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -147,6 +151,7 @@ pub(crate) async fn unlink_pull_request(
     Path((_ws, n, project, cr)): Path<(String, String, String, String)>,
 ) -> DbtResult<StatusCode> {
     need_link(&st, &ctx).await?;
+    charge_write(&st, ctx.workspace_id.0, ctx.principal.user_id.0)?;
     let n = number(&n, "issue number")?;
     let project = uuid(&project, "project id")?;
     let cr = number(&cr, "pull request number")?;

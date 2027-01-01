@@ -45459,7 +45459,7 @@
           "dbt"
         ],
         "summary": "Home inbox",
-        "description": "What needs the caller: deployments waiting for their approval and failed runs of jobs they own (both need `dbt:release:read`), and pull requests (`dbt:read`; `kind: change_request`, `status`: `changes_requested`, `approved`, `merge_blocked_by_host`, `needs_review`, `override_used`, `policy_invalid`), and the caller's unread mentions and assignments (`kind: plan_notice`, `status`: `mentioned` or `assigned`; one item per issue or pull request).",
+        "description": "What needs the caller: deployments waiting for their approval and failed runs of jobs they own (both need `dbt:release:read`), and pull requests (`dbt:read` and `dbt:cr:read`; `kind: change_request`, `status`: `changes_requested`, `approved`, `merge_blocked_by_host`, and `needs_review`, where a review someone asked for also needs `dbt:review`). `override_used` and `policy_invalid` need `dbt:policy:manage`; `override_used` names the pull request's title only to someone who also holds `dbt:cr:read`. Also the caller's unread mentions and assignments (`kind: plan_notice`, `status`: `mentioned` or `assigned`; one item per issue or pull request).",
         "operationId": "inbox",
         "parameters": [
           {
@@ -45702,6 +45702,16 @@
           },
           "422": {
             "description": "`plan_text_too_long` (`details.field`, `details.max`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "More than 60 planning writes a minute by this person",
             "content": {
               "application/json": {
                 "schema": {
@@ -47128,6 +47138,16 @@
               }
             }
           },
+          "429": {
+            "description": "More than 60 planning writes a minute by this person",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -47252,6 +47272,16 @@
           },
           "409": {
             "description": "`plan_link_from_description`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "More than 60 planning writes a minute by this person",
             "content": {
               "application/json": {
                 "schema": {
@@ -47674,6 +47704,16 @@
               }
             }
           },
+          "429": {
+            "description": "More than 60 planning writes a minute by this person",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -47770,6 +47810,16 @@
           },
           "404": {
             "description": "No such label in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "More than 60 planning writes a minute by this person",
             "content": {
               "application/json": {
                 "schema": {
@@ -47909,6 +47959,16 @@
           },
           "422": {
             "description": "`plan_text_too_long` (`details.field`, `details.max`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "More than 60 planning writes a minute by this person",
             "content": {
               "application/json": {
                 "schema": {
@@ -48118,6 +48178,16 @@
               }
             }
           },
+          "429": {
+            "description": "More than 60 planning writes a minute by this person",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -48214,6 +48284,16 @@
           },
           "404": {
             "description": "No such milestone in this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "More than 60 planning writes a minute by this person",
             "content": {
               "application/json": {
                 "schema": {
@@ -48353,6 +48433,16 @@
           },
           "422": {
             "description": "`plan_text_too_long` (`details.field`, `details.max`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "More than 60 planning writes a minute by this person",
             "content": {
               "application/json": {
                 "schema": {
@@ -49638,7 +49728,7 @@
             }
           },
           "409": {
-            "description": "A project with this name already exists, or (`code` `project_repository_in_use`) `repo_url` names another repository and the project already has pull requests",
+            "description": "A project with this name already exists, or (`code` `project_repository_in_use`) `repo_url` names another repository and the project already has pull requests. A rename or transfer passes when the git host reports the same repository id for the new name",
             "content": {
               "application/json": {
                 "schema": {
@@ -55734,6 +55824,16 @@
           },
           "404": {
             "description": "Pull request not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "More than 60 candidate searches a minute by this person",
             "content": {
               "application/json": {
                 "schema": {
@@ -62802,7 +62902,7 @@
           "dbt"
         ],
         "summary": "Connect the git host",
-        "description": "Needs `dbt:manage` (the git-host connection is not a change-request permission). Stores the connection and probes the host with the token. 422 `git_host_unauthorized`, 502 `git_host_unreachable`.",
+        "description": "Needs `dbt:manage` (the git-host connection is not a change-request permission). Stores the connection and probes the host with the token. 422 `git_host_unauthorized`, 502 `git_host_unreachable`. Once the project has pull requests its API host cannot change, also after a disconnect: 409 `project_repository_in_use`.",
         "operationId": "put_git_host",
         "parameters": [
           {
@@ -62876,6 +62976,16 @@
           },
           "404": {
             "description": "Project not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`project_repository_in_use`",
             "content": {
               "application/json": {
                 "schema": {

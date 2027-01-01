@@ -1121,3 +1121,346 @@ async fn github_case_and_a_trailing_dot_host_keep_links_and_branches() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// A repository renamed or moved to another owner keeps its project.
+
+fn renamed_repo() -> String {
+    format!("newowner/{}", Uuid::new_v4().simple())
+}
+
+fn url_of(repo: &str) -> String {
+    format!("https://git.example.test/{repo}.git")
+}
+
+async fn stored_repo_id(c: &LinkCtx) -> Option<i64> {
+    sqlx::query_scalar("SELECT host_repo_id FROM dbt.projects WHERE id = $1")
+        .bind(c.pid)
+        .fetch_one(&c.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+/// A project whose host names its repository `id`, with one open pull request.
+async fn ctx_with_id(id: Option<i64>) -> (LinkCtx, i32) {
+    let repo = format!("acme/{}", Uuid::new_v4().simple());
+    common::refs(&repo, |r| r.repo_id = id);
+    let c = ctx_in(repo).await;
+    let n = c.open_pr("open-branch", None, DEFAULT_BRANCH, false);
+    assert_eq!(c.opened("d1", n).await.0, StatusCode::OK);
+    (c, n)
+}
+
+#[tokio::test]
+async fn a_renamed_repository_moves_the_project_and_its_webhooks_follow() {
+    let (c, n) = ctx_with_id(Some(4242)).await;
+    let i = c.issue(&c.writer, "by branch").await;
+    c.add_branch("feat-keep", i).await;
+    let renamed = renamed_repo();
+    common::refs(&renamed, |r| r.repo_id = Some(4242));
+
+    let (s, b) = patch_project(&c, json!({"repo_url": url_of(&renamed)})).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["repo_url"], url_of(&renamed), "{b}");
+    assert_eq!(c.branch_row("feat-keep").await, Some(i));
+    assert_eq!(c.cr_count(n).await, 1);
+
+    let first = common::forge_open(&renamed, "open-branch", false);
+    assert_eq!(first, n);
+    let second = common::forge_open(&renamed, "after-rename", false);
+    let hook = |delivery: &'static str, repo: String, number: i32| {
+        let c = &c;
+        async move {
+            common::planning_links::send_hook(
+                &c.fx,
+                c.pid,
+                &repo,
+                &c.secret,
+                "pull_request",
+                delivery,
+                "opened",
+                number,
+                false,
+            )
+            .await
+        }
+    };
+    let (s, b) = hook("new-name", renamed.clone(), second).await;
+    assert_eq!(
+        (s, b["outcome"].as_str()),
+        (StatusCode::OK, Some("accepted")),
+        "{b}"
+    );
+    assert_eq!(c.cr_count(second).await, 1);
+    let (s, b) = hook("old-name", c.repo.clone(), n).await;
+    assert_eq!(
+        (s, b["outcome"].as_str()),
+        (StatusCode::OK, Some("ignored")),
+        "{b}"
+    );
+}
+
+#[tokio::test]
+async fn a_move_needs_the_same_repository_id_from_the_same_host() {
+    let (c, _) = ctx_with_id(Some(4242)).await;
+    let before = project_row(&c).await;
+
+    let different = renamed_repo();
+    common::refs(&different, |r| r.repo_id = Some(4243));
+    let (s, b) = patch_project(&c, json!({"repo_url": url_of(&different)})).await;
+    assert_in_use(s, &b);
+
+    let unknown = renamed_repo();
+    let (s, b) = patch_project(&c, json!({"repo_url": url_of(&unknown)})).await;
+    assert_in_use(s, &b);
+
+    // An old name of the same repository, which the host still forwards.
+    let old_name = renamed_repo();
+    common::refs(&old_name, |r| {
+        r.repo_id = Some(4242);
+        r.forwarded_to = Some(renamed_repo());
+    });
+    let (s, b) = patch_project(&c, json!({"repo_url": url_of(&old_name)})).await;
+    assert_in_use(s, &b);
+
+    // The connection's host says nothing about a repository named on another web host.
+    let same = renamed_repo();
+    common::refs(&same, |r| r.repo_id = Some(4242));
+    let (s, b) = patch_project(
+        &c,
+        json!({"repo_url": format!("https://other.example.test/{same}.git")}),
+    )
+    .await;
+    assert_in_use(s, &b);
+    assert_eq!(project_row(&c).await, before);
+
+    // Another workspace cannot move it.
+    let other = common::Fixture::new().await;
+    other.set_feature(true).await;
+    let stranger = other.member("ws_admin").await;
+    let (s, b) = other
+        .send_json(
+            "PATCH",
+            &format!("/projects/{}", c.pid),
+            Some(&stranger),
+            true,
+            &json!({"repo_url": url_of(&same)}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{b}");
+    // Nor can a member without the right to manage the project.
+    let (s, b) =
+        c.fx.send_json(
+            "PATCH",
+            &format!("/projects/{}", c.pid),
+            Some(&c.writer),
+            true,
+            &json!({"repo_url": url_of(&same)}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    assert_eq!(project_row(&c).await, before);
+
+    // Without a connection there is no host to ask.
+    let (s, b) =
+        c.fx.send(
+            "DELETE",
+            &format!("/projects/{}/git-host", c.pid),
+            Some(&c.admin),
+            true,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    let (s, b) = patch_project(&c, json!({"repo_url": url_of(&same)})).await;
+    assert_in_use(s, &b);
+    assert_eq!(project_row(&c).await, before);
+}
+
+#[tokio::test]
+async fn a_repository_id_is_learned_by_the_reconcile_of_an_older_connection() {
+    let (c, _) = ctx_with_id(None).await;
+    assert_eq!(stored_repo_id(&c).await, None);
+    let renamed = renamed_repo();
+    common::refs(&renamed, |r| r.repo_id = Some(77));
+    let (s, b) = patch_project(&c, json!({"repo_url": url_of(&renamed)})).await;
+    assert_in_use(s, &b);
+
+    common::refs(&c.repo, |r| r.repo_id = Some(77));
+    egret_dbt::reconcile_project(&c.fx.state, c.fx.ws.0, c.pid)
+        .await
+        .unwrap();
+    assert_eq!(stored_repo_id(&c).await, Some(77));
+    let (s, b) = patch_project(&c, json!({"repo_url": url_of(&renamed)})).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(stored_repo_id(&c).await, Some(77));
+}
+
+#[tokio::test]
+async fn a_project_without_pull_requests_forgets_the_repository_id_when_it_moves() {
+    let repo = format!("acme/{}", Uuid::new_v4().simple());
+    common::refs(&repo, |r| r.repo_id = Some(1));
+    let c = ctx_in(repo).await;
+    assert_eq!(stored_repo_id(&c).await, Some(1));
+    let (s, b) = patch_project(&c, json!({"repo_url": another_repository()})).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(stored_repo_id(&c).await, None);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The API host of the connection is part of which repository the pull requests belong to.
+
+async fn connect_to(c: &LinkCtx, api: Option<&str>) -> (StatusCode, serde_json::Value) {
+    let token =
+        c.fx.secrets
+            .create_typed(
+                Some(c.fx.ws.0),
+                &format!("gh-{}", Uuid::new_v4().simple()),
+                None,
+                "kubernetes.io/basic-auth",
+                &[("username", "bot"), ("password", "good-token")]
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .into(),
+            )
+            .await
+            .unwrap();
+    let mut body = json!({"kind": "github", "token_secret_id": token});
+    if let Some(api) = api {
+        body["api_base_url"] = json!(api);
+    }
+    c.fx.send_json(
+        "PUT",
+        &format!("/projects/{}/git-host", c.pid),
+        Some(&c.admin),
+        true,
+        &body.to_string(),
+    )
+    .await
+}
+
+async fn stored_api(c: &LinkCtx) -> Option<Option<String>> {
+    sqlx::query_scalar("SELECT api_base_url FROM dbt.git_hosts WHERE project_id = $1")
+        .bind(c.pid)
+        .fetch_optional(&c.fx.db.pool)
+        .await
+        .unwrap()
+}
+
+const OTHER_API: &str = "https://ghe.example.test/api/v3";
+
+#[tokio::test]
+async fn a_project_with_pull_requests_keeps_its_api_host() {
+    let (c, _) = ctx_with_id(Some(5)).await;
+    for other in [OTHER_API, "https://api.github.com:8443"] {
+        let (s, b) = connect_to(&c, Some(other)).await;
+        assert_in_use(s, &b);
+        assert_eq!(stored_api(&c).await, Some(None), "{other}");
+    }
+    // Spelling out the default host changes nothing.
+    for same in [
+        Some("https://api.github.com"),
+        Some("https://API.GITHUB.COM./"),
+        None,
+    ] {
+        let (s, b) = connect_to(&c, same).await;
+        assert_eq!(s, StatusCode::OK, "{same:?}: {b}");
+    }
+    // Disconnecting does not forget where the pull requests came from.
+    let path = format!("/projects/{}/git-host", c.pid);
+    let (s, b) = c.fx.send("DELETE", &path, Some(&c.admin), true).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+    let (s, b) = connect_to(&c, Some(OTHER_API)).await;
+    assert_in_use(s, &b);
+    assert_eq!(stored_api(&c).await, None);
+    let (s, b) = connect_to(&c, None).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    // The right to connect is still asked first.
+    let (s, b) =
+        c.fx.send_json(
+            "PUT",
+            &path,
+            Some(&c.writer),
+            true,
+            &json!({"kind": "github", "token_secret_id": Uuid::new_v4()}).to_string(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+}
+
+#[tokio::test]
+async fn a_project_without_pull_requests_can_change_its_api_host() {
+    let c = ctx().await;
+    let (s, b) = connect_to(&c, Some(OTHER_API)).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, b) = connect_to(&c, None).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The planning writes share one limit per person.
+
+#[tokio::test]
+async fn links_board_labels_and_milestones_are_limited_like_issue_writes() {
+    let c = ctx().await;
+    let i = c.issue(&c.writer, "one").await;
+    let n = c.open_pr("f", None, DEFAULT_BRANCH, false);
+    assert_eq!(c.opened("d1", n).await.0, StatusCode::OK);
+    let pair = format!("/plan/issues/{i}/pull-requests/{}/{n}", c.pid);
+
+    let other = c.fx.member("dbt_plan_writer").await;
+    let make = |path: &'static str, body: serde_json::Value| {
+        let c = &c;
+        let who = &other;
+        async move {
+            let (s, b) =
+                c.fx.send_json("POST", path, Some(who), true, &body.to_string())
+                    .await;
+            assert_eq!(s, StatusCode::CREATED, "{b}");
+            b["id"].as_str().unwrap().to_string()
+        }
+    };
+    let label = make("/plan/labels", json!({"name": "kept"})).await;
+    let milestone = make("/plan/milestones", json!({"title": "kept"})).await;
+
+    // The writer has used one write; these are the rest of the minute's.
+    for k in 2..=60 {
+        c.issue(&c.writer, &format!("write {k}")).await;
+    }
+    let calls: Vec<(&str, String, serde_json::Value)> = vec![
+        ("PUT", pair.clone(), json!({})),
+        ("DELETE", pair.clone(), json!({})),
+        ("PATCH", "/plan/board".into(), json!({"name": "Board"})),
+        ("POST", "/plan/labels".into(), json!({"name": "new"})),
+        (
+            "PATCH",
+            format!("/plan/labels/{label}"),
+            json!({"name": "renamed"}),
+        ),
+        ("DELETE", format!("/plan/labels/{label}"), json!({})),
+        ("POST", "/plan/milestones".into(), json!({"title": "new"})),
+        (
+            "PATCH",
+            format!("/plan/milestones/{milestone}"),
+            json!({"title": "renamed"}),
+        ),
+        ("DELETE", format!("/plan/milestones/{milestone}"), json!({})),
+    ];
+    for (method, path, body) in &calls {
+        let (s, b) =
+            c.fx.send_json(method, path, Some(&c.writer), true, &body.to_string())
+                .await;
+        assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{method} {path}: {b}");
+        // A caller without the right is refused for that, whatever the limit says.
+        let (s, b) =
+            c.fx.send_json(method, path, Some(&c.reader), true, &body.to_string())
+                .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{method} {path}: {b}");
+    }
+    assert!(c.links().await.is_empty());
+    // The limit is each person's own.
+    for (method, path, body) in &calls {
+        let (s, b) =
+            c.fx.send_json(method, path, Some(&other), true, &body.to_string())
+                .await;
+        assert!(s.is_success(), "{method} {path}: {s} {b}");
+    }
+}

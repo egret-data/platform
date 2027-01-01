@@ -34,14 +34,17 @@
 //! The cluster is behind the [`Cluster`] trait so the flow is tested with a recording fake; the
 //! `kube` implementation ([`KubeCluster`]) is thin and is NOT exercised without a real cluster.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::Utc;
 use egret_dbt::{GitGrants, RunPlanRow};
-use egret_dbt::{JobExecutor, LogLine, Started, StepEnd, ARTIFACT_NAMES, MAX_ARTIFACT_BYTES};
+use egret_dbt::{
+    JobExecutor, LogLine, Started, StepEnd, ARTIFACT_NAMES, INTERRUPT_GRACE, MAX_ARTIFACT_BYTES,
+};
 use k8s_openapi::api::core::v1::{
     Container, ExecAction, LocalObjectReference, Pod, PodSpec, Probe, ResourceRequirements,
 };
@@ -50,7 +53,7 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use kube::api::{Api, AttachParams, DeleteParams, ListParams, PostParams};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::dbt_pod_k8s::{
     container_security, empty_dir, instance_label, mount, plain, pod_security, K8sDbtConfig,
@@ -82,8 +85,12 @@ const CTL_PORT: &str = "8081";
 const ORPHAN_AFTER: Duration = Duration::from_secs(60);
 /// Added to the run's timeout for the pod's own `activeDeadlineSeconds` backstop (start, checkout).
 const DEADLINE_MARGIN_S: i64 = 600;
-/// Slack on top of a step's timeout before egret itself kills the pod (the pod enforces it first).
-const STEP_GRACE: Duration = Duration::from_secs(15);
+/// Slack on top of a step's timeout before egret itself kills the pod (the pod enforces it first,
+/// and gives the interrupted dbt `INTERRUPT_GRACE`).
+const STEP_GRACE: Duration = Duration::from_secs(25);
+/// How long the `interrupt` call into a pod may take: the pod's grace, its TERM and KILL, and the
+/// call itself.
+const INTERRUPT_TIMEOUT: Duration = INTERRUPT_GRACE.saturating_add(Duration::from_secs(3));
 const MAX_STATE_BYTES: usize = 200 * 1024 * 1024;
 const MAX_LOG_LINE: usize = 8192;
 
@@ -327,6 +334,13 @@ pub struct KubernetesJobExecutor {
     grants: Arc<dyn GitGrants>,
     cfg: K8sDbtConfig,
     cancelled: Mutex<HashSet<String>>,
+    /// Pods with a step that has not ended: also one whose future was dropped, or whose exec was
+    /// lost, so that `stop` interrupts what may still run there.
+    stepping: Mutex<HashSet<String>>,
+    /// The interrupts under way, by pod: the channel closes when dbt is gone (or the call gave up).
+    interrupts: Mutex<HashMap<String, watch::Receiver<()>>>,
+    /// Set by `shutdown`: no step starts or reports after it.
+    stopping: AtomicBool,
     /// Pods whose `start()` has not returned: their `pod_ref` is not saved yet, so the reaper
     /// must not see them (a slow image pull or a big clone outlasts `ORPHAN_AFTER`).
     starting: Arc<Mutex<HashSet<String>>>,
@@ -411,6 +425,9 @@ impl KubernetesJobExecutor {
             grants,
             cfg,
             cancelled: Default::default(),
+            stepping: Default::default(),
+            interrupts: Default::default(),
+            stopping: AtomicBool::new(false),
             starting: Default::default(),
             poll: Duration::from_secs(1),
             grace: STEP_GRACE,
@@ -426,6 +443,41 @@ impl KubernetesJobExecutor {
 
     fn was_cancelled(&self, pod: &str) -> bool {
         self.cancelled.lock().expect("cancelled").contains(pod)
+    }
+
+    /// SIGINT to the dbt of the pod's running step (`job.py interrupt`), so that it cancels its
+    /// warehouse queries; deleting a pod is a SIGKILL. Runs on its own task: the receiver says
+    /// when it is done. One at a time per pod.
+    fn interrupt(&self, pod: &str) -> watch::Receiver<()> {
+        let mut interrupts = self.interrupts.lock().expect("interrupts");
+        interrupts.retain(|_, done| done.has_changed().is_ok());
+        if let Some(done) = interrupts.get(pod) {
+            return done.clone();
+        }
+        let (tx, rx) = watch::channel(());
+        let (cluster, pod_ref) = (self.cluster.clone(), pod.to_string());
+        tokio::spawn(async move {
+            let (out, _out) = mpsc::unbounded_channel();
+            let call = cluster.exec(&pod_ref, DBT, job_argv("interrupt", &[]), Vec::new(), out);
+            // A pod that is gone or does not answer has nothing left to save: it is deleted.
+            let _ = tokio::time::timeout(INTERRUPT_TIMEOUT, call).await;
+            drop(tx);
+        });
+        interrupts.insert(pod.to_string(), rx.clone());
+        rx
+    }
+
+    /// The interrupt already under way for the pod, if any.
+    fn interrupting(&self, pod: &str) -> Option<watch::Receiver<()>> {
+        let interrupts = self.interrupts.lock().expect("interrupts");
+        interrupts
+            .get(pod)
+            .filter(|done| done.has_changed().is_ok())
+            .cloned()
+    }
+
+    fn has_step(&self, pod: &str) -> bool {
+        self.stepping.lock().expect("stepping").contains(pod)
     }
 
     /// Wait for the pod to run; delete it and fail when it cannot.
@@ -617,6 +669,10 @@ impl JobExecutor for KubernetesJobExecutor {
         if !is_job_ref(pod_ref) {
             return StepEnd::Failed("unknown run".into());
         }
+        if self.stopping.load(Ordering::SeqCst) {
+            // The run stays `running` for the reaper.
+            std::future::pending::<()>().await;
+        }
         // The token goes to the gate (its own uid), on stdin, and dbt is pointed at the gate's
         // proxy without one: nothing dbt's uid can read holds it.
         // StarRocks (G7a, D1) speaks the MySQL protocol, which the gate's HTTP proxy cannot carry:
@@ -669,16 +725,26 @@ impl JobExecutor for KubernetesJobExecutor {
                 let _ = logs.send(parse_log(&String::from_utf8_lossy(&pending)));
             }
         });
+        self.stepping
+            .lock()
+            .expect("stepping")
+            .insert(pod_ref.to_string());
         let exec = self
             .cluster
             .exec(pod_ref, DBT, job_argv("step", &[]), stdin, tx);
         let end = tokio::select! {
-            r = exec => match r {
-                Ok(0) => StepEnd::Success,
-                Ok(124) => StepEnd::TimedOut,
-                Ok(code) => StepEnd::Failed(format!("dbt exited with status {code}")),
-                Err(_) => StepEnd::Failed("the job pod could not be reached".into()),
-            },
+            r = exec => {
+                // Only an exec that ended says dbt is gone: the others are interrupted later.
+                if r.is_ok() {
+                    self.stepping.lock().expect("stepping").remove(pod_ref);
+                }
+                match r {
+                    Ok(0) => StepEnd::Success,
+                    Ok(124) => StepEnd::TimedOut,
+                    Ok(code) => StepEnd::Failed(format!("dbt exited with status {code}")),
+                    Err(_) => StepEnd::Failed("the job pod could not be reached".into()),
+                }
+            }
             // The pod enforces the timeout itself; this is for a pod that stopped answering.
             _ = tokio::time::sleep(timeout + self.grace) => StepEnd::TimedOut,
         };
@@ -687,11 +753,14 @@ impl JobExecutor for KubernetesJobExecutor {
         if !direct {
             let _ = self.gate(pod_ref, "clear", Vec::new()).await;
         }
+        if self.stopping.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         match end {
             _ if self.was_cancelled(pod_ref) => StepEnd::Cancelled,
             StepEnd::TimedOut => {
                 // A timeout kills the pod: nothing dbt started may outlive the step.
-                let _ = self.cluster.delete_pod(pod_ref).await;
+                self.stop(pod_ref).await;
                 StepEnd::TimedOut
             }
             other => other,
@@ -747,7 +816,14 @@ impl JobExecutor for KubernetesJobExecutor {
             .lock()
             .expect("cancelled")
             .insert(pod_ref.to_string());
-        let _ = self.cluster.delete_pod(pod_ref).await;
+        // The step may run on another replica, so the pod is asked either way. The caller does
+        // not wait: the pod goes once dbt has cancelled its queries.
+        let mut done = self.interrupt(pod_ref);
+        let (cluster, pod_ref) = (self.cluster.clone(), pod_ref.to_string());
+        tokio::spawn(async move {
+            let _ = done.changed().await;
+            let _ = cluster.delete_pod(&pod_ref).await;
+        });
     }
 
     async fn stop(&self, pod_ref: &str) {
@@ -755,8 +831,34 @@ impl JobExecutor for KubernetesJobExecutor {
         if !is_job_ref(pod_ref) {
             return;
         }
+        let running = self
+            .interrupting(pod_ref)
+            .or_else(|| self.has_step(pod_ref).then(|| self.interrupt(pod_ref)));
+        if let Some(mut done) = running {
+            let _ = done.changed().await;
+        }
+        self.stepping.lock().expect("stepping").remove(pod_ref);
         self.cancelled.lock().expect("cancelled").remove(pod_ref);
         let _ = self.cluster.delete_pod(pod_ref).await;
+    }
+
+    fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    async fn shutdown(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        let pods: Vec<String> = self
+            .stepping
+            .lock()
+            .expect("stepping")
+            .iter()
+            .cloned()
+            .collect();
+        let interrupts: Vec<_> = pods.iter().map(|p| self.interrupt(p)).collect();
+        for mut done in interrupts {
+            let _ = done.changed().await;
+        }
     }
 
     async fn pods(&self) -> Vec<String> {
@@ -933,6 +1035,11 @@ mod tests {
         /// mode -> (exit code, output)
         replies: Mutex<HashMap<String, (i32, Vec<u8>)>>,
         hang_step: AtomicBool,
+        /// an `interrupt` exec does not answer while this is set
+        hold_interrupt: AtomicBool,
+        /// dbt ends a hanging step when it was interrupted
+        int_ends_step: AtomicBool,
+        interrupted: AtomicBool,
         phase: Mutex<Option<String>>,
         /// the grant body egret asks the gate to register
         grant_error: Mutex<Option<String>>,
@@ -1059,7 +1166,19 @@ mod tests {
                     if self.deleted.lock().unwrap().iter().any(|d| d == pod) {
                         return Err("pod deleted".into());
                     }
+                    if self.int_ends_step.load(Ordering::SeqCst)
+                        && self.interrupted.load(Ordering::SeqCst)
+                    {
+                        return Ok(130);
+                    }
                 }
+            }
+            if mode == "interrupt" {
+                while self.hold_interrupt.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                self.interrupted.store(true, Ordering::SeqCst);
+                return Ok(0);
             }
             let defaults: (i32, Vec<u8>) = match mode.as_str() {
                 "checkout" => (0, format!("SHA {SHA}\n").into_bytes()),
@@ -1575,7 +1694,119 @@ mod tests {
             .run_step(&pod, 0, "build", &engine(), Duration::from_millis(20), tx)
             .await;
         assert_eq!(end, StepEnd::TimedOut);
+        assert_eq!(f.execs_of("interrupt").len(), 1, "before the pod goes");
         assert_eq!(f.deleted(), vec![pod]);
+    }
+
+    /// Waits for `done` for at most a second.
+    async fn eventually(done: impl Fn() -> bool) -> bool {
+        for _ in 0..200 {
+            if done() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        false
+    }
+
+    async fn hanging_step(
+        f: &Arc<Fake>,
+        e: &Arc<KubernetesJobExecutor>,
+        pod: &str,
+    ) -> tokio::task::JoinHandle<StepEnd> {
+        f.hang_step.store(true, Ordering::SeqCst);
+        let (e, pod) = (e.clone(), pod.to_string());
+        let step = tokio::spawn(async move {
+            let (tx, _rx) = mpsc::unbounded_channel();
+            e.run_step(&pod, 0, "build", &engine(), Duration::from_secs(60), tx)
+                .await
+        });
+        assert!(eventually(|| f.execs_of("step").len() == 1).await);
+        step
+    }
+
+    /// A pod delete is a SIGKILL (grace 0): dbt is interrupted first, so that it cancels its
+    /// warehouse queries, and the caller of `cancel` does not wait for it.
+    #[tokio::test]
+    async fn a_cancel_answers_at_once_and_interrupts_dbt_before_the_pod_is_deleted() {
+        let f = Arc::new(Fake::default());
+        f.hold_interrupt.store(true, Ordering::SeqCst);
+        let e = Arc::new(exec(&f));
+        let pod = job_pod_name(uuid::Uuid::new_v4());
+        let step = hanging_step(&f, &e, &pod).await;
+        tokio::time::timeout(Duration::from_millis(200), e.cancel(&pod))
+            .await
+            .expect("cancel answers at once");
+        assert!(eventually(|| f.execs_of("interrupt").len() == 1).await);
+        // The runner stops the pod of a cancelled run: it waits for the interrupt too.
+        let (e2, p2) = (e.clone(), pod.clone());
+        let stop = tokio::spawn(async move { e2.stop(&p2).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(f.deleted().is_empty(), "{:?}", f.deleted());
+        assert!(!stop.is_finished());
+        f.hold_interrupt.store(false, Ordering::SeqCst);
+        stop.await.unwrap();
+        assert!(f.deleted().iter().all(|d| *d == pod) && !f.deleted().is_empty());
+        step.await.unwrap();
+        assert_eq!(f.execs_of("interrupt").len(), 1, "once");
+    }
+
+    /// The replica that gets the cancel need not be the one that runs the step.
+    #[tokio::test]
+    async fn a_cancel_of_a_step_this_replica_does_not_run_interrupts_it_too() {
+        let f = Arc::new(Fake::default());
+        let e = exec(&f);
+        let pod = job_pod_name(uuid::Uuid::new_v4());
+        e.cancel(&pod).await;
+        assert!(eventually(|| f.deleted() == vec![pod.clone()]).await);
+        assert_eq!(f.execs_of("interrupt").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_stop_interrupts_a_dropped_step_but_not_an_ended_one() {
+        let f = Arc::new(Fake::default());
+        let e = Arc::new(exec(&f));
+        let pod = job_pod_name(uuid::Uuid::new_v4());
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let end = e
+            .run_step(&pod, 0, "build", &engine(), Duration::from_secs(30), tx)
+            .await;
+        assert_eq!(end, StepEnd::Success);
+        e.stop(&pod).await;
+        assert!(f.execs_of("interrupt").is_empty());
+
+        let f = Arc::new(Fake::default());
+        let e = Arc::new(exec(&f));
+        let step = hanging_step(&f, &e, &pod).await;
+        step.abort();
+        let _ = step.await;
+        e.stop(&pod).await;
+        assert_eq!(f.execs_of("interrupt").len(), 1);
+        assert_eq!(f.deleted(), vec![pod]);
+    }
+
+    /// At a server shutdown the running dbt is interrupted; the run is left to the reaper.
+    #[tokio::test]
+    async fn a_shutdown_interrupts_the_running_steps_and_reports_no_end() {
+        let f = Arc::new(Fake::default());
+        f.int_ends_step.store(true, Ordering::SeqCst);
+        let e = Arc::new(exec(&f));
+        let pod = job_pod_name(uuid::Uuid::new_v4());
+        let step = hanging_step(&f, &e, &pod).await;
+        e.shutdown().await;
+        assert_eq!(f.execs_of("interrupt").len(), 1);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!step.is_finished(), "no step end after the shutdown");
+        assert!(f.deleted().is_empty(), "{:?}", f.deleted());
+        // and no new step starts
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let engine = engine();
+        let next = e.run_step(&pod, 1, "test", &engine, Duration::from_secs(30), tx);
+        assert!(tokio::time::timeout(Duration::from_millis(100), next)
+            .await
+            .is_err());
+        assert_eq!(f.execs_of("step").len(), 1);
+        step.abort();
     }
 
     #[tokio::test]

@@ -391,6 +391,11 @@ async fn seed_roles(db: &Db) {
     // pipeline step.
     roles.push(("dbt_runas_secrets".into(), vec!["workflow:use_secrets"]));
     roles.push(("dbt_only_read".into(), vec!["dbt:read"]));
+    // Manages the policy and reads no pull request.
+    roles.push((
+        "dbt_policy_only".into(),
+        vec!["dbt:read", "dbt:policy:manage"],
+    ));
     // The permission a test denies on one object (the PDP learns roles when it is built).
     roles.push(("dbt_deny_wf_read".into(), vec!["workflow:read"]));
     for (name, perms) in roles.iter().map(|(n, p)| (n.as_str(), p.as_slice())) {
@@ -1397,6 +1402,10 @@ pub fn forge_open(repo: &str, head: &str, from_fork: bool) -> i32 {
 /// The branches of one fake repository besides `main`, and how it answers the next calls.
 #[derive(Default)]
 pub struct FakeRefs {
+    /// The host's id of the repository; unset: the host names none.
+    pub repo_id: Option<i64>,
+    /// Set: the repository has this name now, and its old one is only forwarded.
+    pub forwarded_to: Option<String>,
     /// Branch lists asked for.
     pub lists: usize,
     /// The answer to a branch list.
@@ -1556,7 +1565,7 @@ impl egret_dbt::githost::GitHost for FakeHost {
     }
     async fn check(
         &self,
-        _repo: &str,
+        repo: &str,
     ) -> egret_dbt::githost::GitHostResult<egret_dbt::githost::TokenInfo> {
         use egret_dbt::githost::GitHostError as E;
         match self.0.as_str() {
@@ -1565,6 +1574,8 @@ impl egret_dbt::githost::GitHost for FakeHost {
             "err-token" => Err(E::Host("500 boom".into())),
             _ => Ok(egret_dbt::githost::TokenInfo {
                 scopes: vec!["repo".into()],
+                repository_id: refs(repo, |r| r.repo_id),
+                full_name: refs(repo, |r| r.forwarded_to.clone()).or_else(|| Some(repo.into())),
             }),
         }
     }

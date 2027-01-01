@@ -51,9 +51,13 @@ pub async fn issues(
     // tries stay as they are: one read, and a failure waits again. Only one of many readers
     // changes the row.
     sqlx::query(
-        "UPDATE dbt.release_contents SET state = 'due', reason = NULL, next_at = $2 \
-         WHERE release_id = ANY($1) AND state = 'failed' AND reason = 'unreachable' \
-           AND next_at <= $2",
+        // Locked in the order a merge and the worker lock them, so they cannot deadlock.
+        "WITH waited AS (SELECT release_id FROM dbt.release_contents \
+           WHERE release_id = ANY($1) AND state = 'failed' AND reason = 'unreachable' \
+             AND next_at <= $2 \
+           ORDER BY release_id FOR UPDATE) \
+         UPDATE dbt.release_contents c SET state = 'due', reason = NULL, next_at = $2 \
+         FROM waited WHERE c.release_id = waited.release_id",
     )
     .bind(&releases)
     .bind(now)

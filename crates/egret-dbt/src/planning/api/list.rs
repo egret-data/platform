@@ -16,6 +16,7 @@ use crate::planning::search;
 use crate::planning::{need_read, need_write};
 use crate::routes::DbtState;
 
+use super::issues::charge_write;
 use super::{body, limit, parse_query, value};
 
 pub(crate) fn router() -> Router<DbtState> {
@@ -115,6 +116,7 @@ pub(crate) async fn get_board(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:plan:write, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 422, description = "`plan_text_too_long` (`details.field`, `details.max`)", body = ErrorBody),
+        (status = 429, description = "More than 60 planning writes a minute by this person", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -124,6 +126,7 @@ pub(crate) async fn update_board(
     raw_body: Result<Json<DbtPlanningUpdateBoard>, JsonRejection>,
 ) -> DbtResult<Json<DbtPlanningBoardName>> {
     need_write(&st, &ctx).await?;
+    charge_write(&st, ctx.workspace_id.0, ctx.principal.user_id.0)?;
     let req = body(raw_body)?;
     let ws = ctx.workspace_id.0;
     let name = match &req.name {

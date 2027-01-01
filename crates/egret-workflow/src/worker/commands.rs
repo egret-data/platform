@@ -1582,6 +1582,52 @@ impl DockerRunner {
     }
 }
 
+/// The longest a `docker create` (with its image pull) is followed.
+const CREATE_BOUND: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The answer of a `docker create` on its way to the future that asked for it.
+struct Created {
+    binary: String,
+    out: Option<std::process::Output>,
+}
+
+impl Created {
+    fn claim(mut self) -> Result<std::process::Output> {
+        self.out
+            .take()
+            .ok_or_else(|| Error::Internal(anyhow::anyhow!("`docker create` answered twice")))
+    }
+}
+
+impl Drop for Created {
+    /// Unclaimed: the container, if one was made, has no owner. By id, so that a new holder's
+    /// container of the same name is never touched, and without `--force`, so that a running one
+    /// stays.
+    fn drop(&mut self) {
+        let Some(out) = self.out.take().filter(|o| o.status.success()) else {
+            return;
+        };
+        let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return; // the orphan sweep has it
+        };
+        let binary = self.binary.clone();
+        rt.spawn(async move {
+            let removed = Command::new(&binary)
+                .args(["rm", &id])
+                .stdin(Stdio::null())
+                .output()
+                .await;
+            if !removed.is_ok_and(|o| o.status.success()) {
+                tracing::warn!(
+                    container = %id,
+                    "could not remove a container that was created after its task gave up"
+                );
+            }
+        });
+    }
+}
+
 /// What `docker inspect --format {{.State.Status}}` says about a task's
 /// container, as far as [`DockerRunner::run`] cares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1894,16 +1940,51 @@ impl DockerRunner {
             name,
             env_file.as_ref().map(SecretEnvFile::path),
         );
-        let borrowed: Vec<&str> = borrowed_args.iter().map(String::as_str).collect();
-        let created = self.cli(&borrowed).await;
-        drop(env_file);
-        let created = created?;
+        let created = self.create(borrowed_args, env_file).await?;
         if !created.status.success() {
             return Err(self
                 .classify("create", &String::from_utf8_lossy(&created.stderr))
                 .await);
         }
         self.run_created(task, commands, observer, name).await
+    }
+
+    /// `docker create`, run to its end even when this future is dropped (a budget that
+    /// expired): killing the CLI does not stop the daemon, and a `cancel` that runs first finds
+    /// no container to remove. A container nobody is left to claim is removed by [`Created`].
+    async fn create(
+        &self,
+        args: Vec<String>,
+        env_file: Option<SecretEnvFile>,
+    ) -> Result<std::process::Output> {
+        let binary = self.binary.clone();
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let run = Command::new(&binary)
+                .args(&args)
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .output();
+            let out = tokio::time::timeout(CREATE_BOUND, run).await;
+            drop(env_file);
+            let out = match out {
+                Ok(out) => out.map_err(|e| {
+                    Error::Internal(anyhow::anyhow!("could not run `{binary} create`: {e}"))
+                }),
+                Err(_) => Err(Error::Internal(anyhow::anyhow!(
+                    "`{binary} create` did not answer within {CREATE_BOUND:?}"
+                ))),
+            };
+            // A send that fails drops the value, which removes the container.
+            let _ = answer.send(out.map(|out| Created {
+                binary,
+                out: Some(out),
+            }));
+        });
+        answered
+            .await
+            .map_err(|_| Error::Internal(anyhow::anyhow!("`docker create` was interrupted")))??
+            .claim()
     }
 
     /// Adopt a container a previous holder started: follow its log from the
@@ -5909,6 +5990,68 @@ mod tests {
         assert!(
             !alive,
             "the dropped future left `docker cp` (pid {pid}) running"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The daemon finishes a `docker create` whether or not anybody still waits for it: a
+    /// budget that expires meanwhile runs its `rm --force` before the container exists. The
+    /// container made for a future that is gone is removed by its id (never by its name, which a
+    /// new holder of the task reuses), and without `--force`, so one that runs stays.
+    #[tokio::test]
+    async fn a_container_created_after_the_run_future_was_dropped_is_removed() {
+        let dir = staging("late-create");
+        let log = dir.join("argv.log");
+        let shim = dir.join("docker-shim.sh");
+        std::fs::write(
+            &shim,
+            format!(
+                "#!/bin/sh\n\
+                 case \"$1\" in\n\
+                 \x20 create) sleep 1; echo made-late ;;\n\
+                 \x20 inspect) exit 1 ;;\n\
+                 \x20 *) echo \"$*\" >> {log} ;;\n\
+                 esac\n\
+                 exit 0\n",
+                log = log.display()
+            ),
+        )
+        .expect("write shim");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        }
+        seal_shim(&shim);
+
+        let runner = DockerRunner::with_binary(shim.display().to_string());
+        let task = leased(1_700_000_000);
+        let cmds = TaskCommands {
+            container_image: "alpine:3.20".into(),
+            commands: vec!["true".into()],
+            ..TaskCommands::default()
+        };
+        let sink = NoObserver;
+        let spec = RunnerSpec::defaults(crate::scripts::RunnerKind::Docker);
+        let fut = runner.run(&task, &cmds, &spec, &sink);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(300), fut)
+                .await
+                .is_err(),
+            "the create must still have been running"
+        );
+
+        let mut logged = String::new();
+        for _ in 0..200 {
+            logged = std::fs::read_to_string(&log).unwrap_or_default();
+            if logged.lines().any(|l| l == "rm made-late") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(
+            logged.lines().any(|l| l == "rm made-late"),
+            "the late container is removed by id, without --force: {logged:?}"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

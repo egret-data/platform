@@ -1280,6 +1280,34 @@ async fn queue_run(c: &E2e, job: &str, steps: Option<Vec<String>>) -> Uuid {
     }
 }
 
+/// A server that is shutting down takes no new run: its step would never start and the run would
+/// be reaped instead of running on another replica.
+#[tokio::test]
+async fn an_executor_that_is_shutting_down_claims_no_run() {
+    let (p, exec) = proc_setup(None).await;
+    let env = p.c.env("stg").await;
+    let job = p.c.job(&env, "t", json!(["run"]), "skip").await;
+    let run = queue_run(&p.c, &job, None).await;
+    exec.shutdown().await;
+    JobRunner::new(
+        RunRepo::new(p.c.fx.db.clone()),
+        Some(exec.clone()),
+        Arc::new(common::FakeTokens),
+        egret_dbt::EngineDirectory::new(p.c.fx.db.clone()),
+        egret_audit::AuditSink::new(64).0,
+    )
+    .for_workspace(p.c.fx.ws.0)
+    .tick()
+    .await
+    .unwrap();
+    let status: String = sqlx::query_scalar("SELECT status FROM dbt.job_runs WHERE id = $1")
+        .bind(run)
+        .fetch_one(&p.c.fx.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "queued");
+}
+
 /// R1: a run whose driver died (no heartbeat for longer than the lease) is settled by whichever
 /// replica reaps it, and two replicas reaping at once settle it once.
 #[tokio::test]

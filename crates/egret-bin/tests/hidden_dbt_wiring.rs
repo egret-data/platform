@@ -475,6 +475,18 @@ async fn start_runs_dbt_jobs_and_pipelines() {
 
     let safe = w.due_redeploy(release).await;
 
+    // A plan mail record past its day: only the mailer's retention removes it.
+    let old_mail = Uuid::new_v4();
+    let inserted = sqlx::query(
+        "INSERT INTO dbt.plan_notice_mails (target_id, user_id, sent_at) \
+         SELECT $1, id, now() - interval '2 days' FROM users LIMIT 1",
+    )
+    .bind(old_mail)
+    .execute(&w.fx.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(inserted.rows_affected(), 1);
+
     // ── Start ───────────────────────────────────────────────────────────────────────────────
     let db = w.fx.db.clone();
     let mut workflow = egret_config::Config::default().workflow;
@@ -568,6 +580,25 @@ async fn start_runs_dbt_jobs_and_pipelines() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(worked, "nothing read what the pinned release contains");
+
+    // The plan mailer is running, not only listed: its first round prunes.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let left: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM dbt.plan_notice_mails WHERE target_id = $1")
+                .bind(old_mail)
+                .fetch_one(&w.fx.db.pool)
+                .await
+                .unwrap();
+        if left == 0 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the plan mailer never pruned the old record"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 
     // ── Schedules: a job and a pipeline, through the ports ──────────────────────────────────
     w.succeeded(
