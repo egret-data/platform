@@ -1,5 +1,6 @@
 //! The stages of the merged pull requests of a page (A10 T5.5).
 
+use crate::delivery::contents::members;
 use crate::delivery::stage::{stage, Contents, Env, EnvKind, Revert, Stage};
 use egret_metastore::Db;
 use std::collections::{HashMap, HashSet};
@@ -62,19 +63,7 @@ pub async fn stages(
         .map(|(_, cr)| *cr)
         .chain(reverts.iter().map(|r| r.by))
         .collect();
-    let mut sets: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
-    for (release, cr) in sqlx::query_as::<_, (Uuid, Uuid)>(
-        "SELECT c.release_id, asked.id FROM dbt.release_contents c \
-         CROSS JOIN unnest($2::uuid[]) AS asked(id) \
-         WHERE c.release_id = ANY($1) AND asked.id = ANY(c.change_requests)",
-    )
-    .bind(&releases)
-    .bind(&asked)
-    .fetch_all(&db.pool)
-    .await?
-    {
-        sets.entry(release).or_default().insert(cr);
-    }
+    let sets = members(db, &releases, &asked).await?;
 
     let mut envs: HashMap<Uuid, Vec<Env>> = HashMap::new();
     for (project, kind, release, read, state) in pins {

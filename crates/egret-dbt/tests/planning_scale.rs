@@ -1,9 +1,11 @@
 //! A10 T9.3: planning and delivery measured on the data of `common::scale`.
 //!
-//! Both tests are ignored: they are slow, and the times count only on an idle machine. Run alone:
+//! Both tests are ignored, so CI (which runs no ignored test) builds them and never runs them:
+//! they are slow, and the times count only on an idle machine. One command measures, and refuses
+//! while the machine is busy:
 //!
 //! ```sh
-//! cargo nextest run -p egret-dbt --test planning_scale --run-ignored all --no-capture -j 1
+//! scripts/measure-planning.sh
 //! ```
 //!
 //! Plans come from `auto_explain`, switched on for this test's private database only, and read

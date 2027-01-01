@@ -6,7 +6,7 @@ use super::graph::{commit_id, CommitId, History};
 use chrono::{DateTime, Utc};
 use egret_metastore::Db;
 use sqlx::PgConnection;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// The merged pull requests of the dbt project with their merge commits.
@@ -42,6 +42,35 @@ pub(crate) async fn need(db: &Db, releases: &[Uuid], at: DateTime<Utc>) -> Resul
     .execute(&db.pool)
     .await?;
     Ok(())
+}
+
+/// Which of `asked` are in the stored set of each of `releases`, whatever the state of its row
+/// ([`Contents::stored`](super::stage::Contents::stored) says what the state means). A release
+/// without a row, without a set or with none of them has no entry. The sets stay in the
+/// database.
+///
+/// Each set is read once and hash-joined: `= ANY(change_requests)` per pull request asked about
+/// would read the whole array from its TOAST table for every pair of release and pull request.
+pub async fn members(
+    db: &Db,
+    releases: &[Uuid],
+    asked: &[Uuid],
+) -> Result<HashMap<Uuid, HashSet<Uuid>>, sqlx::Error> {
+    let found: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT c.release_id, held.id FROM dbt.release_contents c \
+         CROSS JOIN LATERAL unnest(c.change_requests) AS held(id) \
+         JOIN unnest($2::uuid[]) AS asked(id) ON asked.id = held.id \
+         WHERE c.release_id = ANY($1)",
+    )
+    .bind(releases)
+    .bind(asked)
+    .fetch_all(&db.pool)
+    .await?;
+    let mut sets: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
+    for (release, cr) in found {
+        sets.entry(release).or_default().insert(cr);
+    }
+    Ok(sets)
 }
 
 /// A pull request merged at `merged_at` may be part of every release made since then, or since
