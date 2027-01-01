@@ -33,6 +33,8 @@ base64.workspace = true
 # secret hash.
 sha2.workspace = true
 egret-metastore.workspace = true
+# The signing key is sealed with the secret store's master key.
+egret-secrets.workspace = true
 egret-core = { workspace = true, features = ["http"] }
 # OpenAPI emit (E0·P4b-1): `#[utoipa::path]` on the IdP router's handlers +
 # the `IdpApi` doc struct merged in `openapi()`.

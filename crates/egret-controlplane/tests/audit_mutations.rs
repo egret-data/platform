@@ -1052,3 +1052,55 @@ async fn refused_user_and_tag_mutations_emit_nothing() {
     }
     assert!(mutations(drain(&d).await).is_empty());
 }
+
+#[tokio::test]
+async fn signing_key_rotation_is_admin_only_and_audited() {
+    let Some(denied) = setup_with(std::sync::Arc::new(DenyAllPdp)).await else {
+        return;
+    };
+    let t = session_for(&denied, "sk-denied", false).await;
+    drain(&denied).await;
+    let (s, _) = call(&denied, "GET", "/signing-keys", &t, None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let body = Some(serde_json::json!({}));
+    let (s, _) = call(&denied, "POST", "/signing-keys/rotate", &t, body).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert!(mutations(drain(&denied).await).is_empty());
+
+    let Some(f) = setup().await else { return };
+    let t = session_for(&f, "sk", true).await;
+    let (s, j) = call(&f, "GET", "/signing-keys", &t, None).await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+    assert_eq!(j["keys"].as_array().unwrap().len(), 1);
+    assert_eq!(j["keys"][0]["state"], "signing");
+    drain(&f).await;
+
+    let body = Some(serde_json::json!({}));
+    let (s, j) = call(&f, "POST", "/signing-keys/rotate", &t, body.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+    assert_eq!(j["keys"][0]["state"], "pending");
+    assert_eq!(j["keys"][1]["state"], "signing");
+    assert!(
+        !j.to_string().contains("PRIVATE") && j["keys"][0].get("private_pem").is_none(),
+        "{j}"
+    );
+    let (a, rt, rid, detail) = only(drain(&f).await, "signing_key:rotate");
+    assert_eq!(
+        (a.as_str(), rt.as_str()),
+        ("signing_key:rotate", "signing_key")
+    );
+    assert_eq!(rid.as_deref(), j["keys"][0]["kid"].as_str());
+    assert_eq!(detail["immediate"], false);
+
+    let (s, j) = call(&f, "POST", "/signing-keys/rotate", &t, body).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{j}");
+    assert!(mutations(drain(&f).await).is_empty());
+
+    let body = Some(serde_json::json!({ "immediate": true }));
+    let (s, j) = call(&f, "POST", "/signing-keys/rotate", &t, body).await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+    assert_eq!(j["keys"][0]["state"], "signing");
+    assert_eq!(j["keys"][1]["state"], "retired");
+    let (_, _, _, detail) = only(drain(&f).await, "signing_key:rotate");
+    assert_eq!(detail["immediate"], true);
+}

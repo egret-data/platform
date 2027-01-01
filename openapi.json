@@ -18058,6 +18058,146 @@
         ]
       }
     },
+    "/api/control-plane/signing-keys": {
+      "get": {
+        "tags": [
+          "control-plane-signing-keys"
+        ],
+        "summary": "List token signing keys",
+        "operationId": "list",
+        "responses": {
+          "200": {
+            "description": "Every signing key, newest first, without key material",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SigningKeyList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires platform_admin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/control-plane/signing-keys/rotate": {
+      "post": {
+        "tags": [
+          "control-plane-signing-keys"
+        ],
+        "summary": "Rotate the token signing key",
+        "operationId": "rotate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateSigningKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "A new key is published; the keys after the rotation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SigningKeyList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires platform_admin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A new key is already waiting to sign",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/control-plane/storage": {
       "get": {
         "tags": [
@@ -112809,6 +112949,15 @@
           }
         }
       },
+      "RotateSigningKey": {
+        "type": "object",
+        "properties": {
+          "immediate": {
+            "type": "boolean",
+            "description": "Sign with the new key at once and retire every other key. Tokens already\nissued stop verifying, and an engine rejects new ones until it has read\nthe key set again."
+          }
+        }
+      },
       "RowFilterItemInput": {
         "type": "object",
         "properties": {
@@ -115302,6 +115451,62 @@
           "coedit": {
             "$ref": "#/components/schemas/CoeditSetting",
             "description": "`off` or `on`. `on` is refused with 400 on `coedit` while the server cannot do it yet, or\nkeeps documents at schema 1. Omit to keep; `null` is refused."
+          }
+        }
+      },
+      "SigningKeyDto": {
+        "type": "object",
+        "required": [
+          "kid",
+          "state",
+          "created_at",
+          "signs_from"
+        ],
+        "properties": {
+          "kid": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "description": "`signing`, `pending` (published, not signing yet), `published` (kept so\nthat its tokens keep verifying) or `retired`."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "signs_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "publish_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When a replaced key leaves the published key set."
+          },
+          "retired_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "SigningKeyList": {
+        "type": "object",
+        "required": [
+          "keys"
+        ],
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SigningKeyDto"
+            },
+            "description": "Newest first."
           }
         }
       },
@@ -122378,6 +122583,10 @@
     {
       "name": "control-plane-secrets",
       "description": "Global named secrets (platform control plane)"
+    },
+    {
+      "name": "control-plane-signing-keys",
+      "description": "Token signing keys (platform control plane)"
     },
     {
       "name": "control-plane-audit",
