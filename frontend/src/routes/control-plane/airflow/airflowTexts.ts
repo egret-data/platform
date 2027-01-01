@@ -16,6 +16,30 @@ export const STEP_TEXT: Record<CreatingPhase, string> = {
   starting: "Starting Airflow",
 };
 
+// A newer server may send a value this build does not know: every lookup below has an answer for that.
+const known = <T,>(map: Record<string, T>, key: string): T | undefined => (Object.hasOwn(map, key) ? map[key] : undefined);
+
+export const tierText = (tier: AirflowTier) => known(TIER_TEXT, tier) ?? "Unknown";
+export const componentText = (component: AirflowComponentName) => known(COMPONENT_TEXT, component) ?? component;
+export const isKnownPhase = (phase: AirflowPhase) => known(PHASE_BADGE, phase) !== undefined;
+export const phaseBadge = (phase: AirflowPhase) => known(PHASE_BADGE, phase) ?? ({ text: "Unknown", tone: "neutral" } as const);
+
+const ON_DATABASE = "Run this on the PostgreSQL server, then try again:";
+const ON_CLUSTER = "Run this against the Kubernetes cluster, then try again:";
+const RUN_WHERE: Record<AirflowReason, string> = {
+  namespace: ON_CLUSTER,
+  admission_policy: ON_CLUSTER,
+  network_policy: ON_CLUSTER,
+  database_access: ON_DATABASE,
+  database_unreachable: ON_DATABASE,
+  keys: ON_CLUSTER,
+  log_store: "Run this on the log store, then try again:",
+  image: ON_CLUSTER,
+  migration: ON_DATABASE,
+  quota: ON_CLUSTER,
+};
+export const runWhere = (reason: string | null | undefined) => known(RUN_WHERE, reason ?? "") ?? "Run this, then try again:";
+
 const BEING_CREATED = { text: "Being created", tone: "primary" } as const;
 export const PHASE_BADGE: Record<AirflowPhase, { text: string; tone: StatusTone }> = {
   waiting: BEING_CREATED,

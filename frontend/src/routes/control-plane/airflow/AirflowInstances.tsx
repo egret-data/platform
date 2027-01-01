@@ -18,7 +18,7 @@ import { Forbidden, isForbidden } from "@/routes/Forbidden";
 import { CreateInstanceDialog } from "./CreateInstanceDialog";
 import { StateBadge } from "./StateBadge";
 import { refreshInterval, useAirflowCan } from "./airflowQueries";
-import { TIER_TEXT } from "./airflowTexts";
+import { tierText } from "./airflowTexts";
 
 const HELM_VALUE: Record<AirflowMissing, string> = {
   enabled: "airflow.enabled",
@@ -72,7 +72,7 @@ export default function AirflowInstances() {
             <ul className="list-disc pl-5">
               {options.missing.map((m) => (
                 <li key={m}>
-                  <code className="break-all">{HELM_VALUE[m]}</code>
+                  <code className="break-all">{HELM_VALUE[m] ?? m}</code>
                 </li>
               ))}
             </ul>
@@ -118,13 +118,13 @@ export default function AirflowInstances() {
                   <Link className={ENTITY_LINK_CLASS} to={`/control-plane/airflow/${i.id}`}>
                     {i.name}
                   </Link>
-                  {/* On a phone the Status column is off screen, so the badge sits here; only one of the two is rendered to the page. */}
+                  {/* On a phone the Status column is hidden and the badge sits here. Both are in the DOM; CSS shows one per width, and what it hides is hidden from screen readers too. */}
                   <div className="mt-1 sm:hidden">
                     <StateBadge phase={i.phase} />
                   </div>
                 </TableCell>
                 <TableCell>{i.workspace_name}</TableCell>
-                <TableCell className="whitespace-nowrap">{TIER_TEXT[i.tier]}</TableCell>
+                <TableCell className="whitespace-nowrap">{tierText(i.tier)}</TableCell>
                 <TableCell className="hidden sm:table-cell">
                   <StateBadge phase={i.phase} />
                 </TableCell>

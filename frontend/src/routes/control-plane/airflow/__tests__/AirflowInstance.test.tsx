@@ -1,7 +1,8 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
+import type { AirflowComponentName, AirflowCreationStep, AirflowPhase, AirflowTier } from "@/api/generated/model";
 import { AirflowReason } from "@/api/generated/model/airflowReason";
 import AirflowInstance from "../AirflowInstance";
 import { REASON_TEXT, reasonText } from "../airflowTexts";
@@ -245,4 +246,70 @@ describe("reading again", () => {
     expect(api.count(GET)).toBe(2);
     act(() => focusManager.setFocused(undefined));
   });
+});
+
+describe("a newer server", () => {
+  const PAUSED = "paused" as AirflowPhase;
+
+  test("an unknown phase shows as Unknown and offers no action", async () => {
+    fakeApi({ [GET]: detail({ phase: PAUSED }) });
+    show();
+    await title();
+    expect(screen.getByText("Unknown")).toBeInTheDocument();
+    for (const name of ["Stop", "Start", "Delete", "Check now", "Try again"]) expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+  });
+
+  test("an unknown tier, component and creation step do not leave holes", async () => {
+    const d = detail({ phase: "installing", tier: "sandbox" as AirflowTier }, { creation_step: "warming" as AirflowCreationStep });
+    d.components = [{ component: "worker" as AirflowComponentName, ready: true }];
+    fakeApi({ [GET]: d });
+    show();
+    await title();
+    expect(screen.getByText(/Sales · Unknown/)).toBeInTheDocument();
+    expect(screen.getByText("worker")).toBeInTheDocument();
+    const current = within(screen.getByRole("list", { name: "Creation steps" })).getByRole("listitem", { current: "step" });
+    expect(current).toHaveTextContent("Creating keys and the database");
+  });
+
+  test("blocked at an unknown step shows no steps rather than none started", async () => {
+    fakeApi({ [GET]: detail({ phase: "blocked" }, { creation_step: "warming" as AirflowCreationStep }) });
+    show();
+    await title();
+    expect(screen.queryByRole("list", { name: "Creation steps" })).not.toBeInTheDocument();
+  });
+});
+
+test("a delete dialog left open does not come back after the instance was deleting", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const api = fakeApi({ [GET]: detail({ phase: "degraded" }) });
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+  api.routes[GET] = detail({ phase: "deleting" });
+  await act(() => vi.advanceTimersByTimeAsync(3_100));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  api.routes[GET] = detail({ phase: "blocked", reason: "database_access" });
+  await act(() => vi.advanceTimersByTimeAsync(3_100));
+  expect(screen.getByText("Blocked")).toBeInTheDocument();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+test.each(["stopped", "degraded"] as const)("a %s instance does not offer to skip the cluster clean-up", async (phase) => {
+  fakeApi({ [GET]: detail({ phase, reason: "namespace" }) });
+  show();
+  await userEvent.click(await screen.findByRole("button", { name: "Delete" }));
+  expect(screen.queryByRole("checkbox", { name: "The cluster objects are already removed" })).not.toBeInTheDocument();
+});
+
+test.each([
+  ["database_access", "Run this on the PostgreSQL server, then try again:"],
+  ["database_unreachable", "Run this on the PostgreSQL server, then try again:"],
+  ["migration", "Run this on the PostgreSQL server, then try again:"],
+  ["admission_policy", "Run this against the Kubernetes cluster, then try again:"],
+  ["log_store", "Run this on the log store, then try again:"],
+  ["something_new", "Run this, then try again:"],
+])("blocked by %s says where to run the command", async (reason, words) => {
+  fakeApi({ [GET]: detail({ phase: "blocked", reason: reason as AirflowReason }, { fix: { command: "do-it" } }) });
+  show();
+  expect(await screen.findByText(words)).toBeInTheDocument();
 });

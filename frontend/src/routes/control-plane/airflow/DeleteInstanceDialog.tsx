@@ -21,7 +21,7 @@ export function DeleteInstanceDialog({ detail, onClose }: { detail: AirflowInsta
   const [clusterGone, setClusterGone] = useState(false);
   const [failure, setFailure] = useState<string>();
   const confirmed = !deleteData || typed === instance.name;
-  const namespaceGone = instance.reason === "namespace";
+  const namespaceGone = instance.phase === "blocked" && instance.reason === "namespace";
 
   async function submit(e: FormEvent) {
     e.preventDefault();

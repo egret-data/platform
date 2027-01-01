@@ -183,6 +183,8 @@ test.describe("airflow screens (mock API)", () => {
           expect(await noSidewaysScroll(page), name).toBe(true);
           await shot(page, `${size}-${mode}-${name}`);
           // The page or the open dialog; the app frame has its own specs.
+          // A button that was just enabled is still fading in, which axe would read as low contrast. Spinners never end.
+          await page.evaluate(() => Promise.all(document.getAnimations().filter((x) => x instanceof CSSTransition).map((x) => x.finished.catch(() => undefined))));
           await assertNoAxeViolations(page, name, (await page.getByRole("dialog").count()) ? '[role="dialog"]' : "main");
         };
 

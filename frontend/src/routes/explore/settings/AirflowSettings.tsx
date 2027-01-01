@@ -18,7 +18,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useWorkspacePermissionState } from "@/hooks/useWorkspaceFeatures";
 import { errorText } from "@/lib/errorText";
-import { useAirflowCan } from "@/routes/control-plane/airflow/airflowQueries";
+import { refreshInterval, useAirflowCan } from "@/routes/control-plane/airflow/airflowQueries";
+import { isKnownPhase } from "@/routes/control-plane/airflow/airflowTexts";
 import { StateBadge } from "@/routes/control-plane/airflow/StateBadge";
 import { Forbidden, isForbidden } from "@/routes/Forbidden";
 
@@ -33,7 +34,14 @@ export default function AirflowSettings() {
   const [failure, setFailure] = useState<string>();
   const map = useAirflowMapEnvironment();
 
-  const instancesQ = useAirflowListWorkspaceInstances(ws, { query: { retry: false } });
+  const instancesQ = useAirflowListWorkspaceInstances(ws, {
+    query: {
+      retry: false,
+      // react-query does not poll a hidden tab.
+      refetchInterval: (q) =>
+        refreshInterval(q.state.data?.status === 200 ? q.state.data.data.instances.map((i) => ({ phase: i.state })) : [], q.state.error),
+    },
+  });
   const projectsQ = useDbtListProjects(ws, { query: { retry: false } });
   const projects = projectsQ.data?.status === 200 ? projectsQ.data.data : [];
   const envQs = useQueries({ queries: projects.map((p) => getDbtListEnvironmentsQueryOptions(ws, p.id, { query: { retry: false } })) });
@@ -111,7 +119,7 @@ export default function AirflowSettings() {
               const current = instances.find((i) => i.environments.some((e) => e.environment_id === env.id));
               const tier = env.deployment_type === "production" ? "production" : "non_production";
               const fits = (i: AirflowWorkspaceInstance) =>
-                i.id === current?.id || (i.tier === tier && i.state !== "deleting" && i.state !== "deleted");
+                i.id === current?.id || (i.tier === tier && isKnownPhase(i.state) && i.state !== "deleting" && i.state !== "deleted");
               return (
                 <TableRow key={env.id}>
                   <TableCell className="whitespace-normal [overflow-wrap:anywhere]">{label}</TableCell>

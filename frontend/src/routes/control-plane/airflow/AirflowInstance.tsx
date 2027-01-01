@@ -27,7 +27,7 @@ import { DeleteInstanceDialog } from "./DeleteInstanceDialog";
 import { IsolationChecks } from "./IsolationChecks";
 import { StateBadge } from "./StateBadge";
 import { invalidateAirflow, refreshInterval, useAirflowCan } from "./airflowQueries";
-import { COMPONENT_TEXT, isCreating, TIER_TEXT } from "./airflowTexts";
+import { componentText, CREATING_PHASES, isCreating, isKnownPhase, tierText } from "./airflowTexts";
 
 const BACK = { to: "/control-plane/airflow", label: "Airflow" };
 
@@ -63,6 +63,12 @@ function Instance({ id }: { id: string }) {
   const stop = useAirflowStopInstance();
   const start = useAirflowStartInstance();
   const busy = check.isPending || stop.isPending || start.isPending;
+
+  const shown = q.data?.status === 200 ? q.data.data.instance.phase : undefined;
+  // Delete is not safe in every phase, so a phase this build does not know does not offer it.
+  const deletable = shown !== undefined && isKnownPhase(shown) && shown !== "deleting" && shown !== "deleted";
+  // A dialog left open is dropped for good, not only hidden until the instance can be deleted again.
+  if (deleting && shown !== undefined && !deletable) setDeleting(false);
 
   // The error comes first: a failed refetch still holds the old answer.
   if (isForbidden(q.error)) return <Forbidden reason="This page needs the airflow:read permission." />;
@@ -104,7 +110,8 @@ function Instance({ id }: { id: string }) {
   const manage = can("airflow:manage");
   const live = phase === "running" || phase === "degraded";
   const canStop = manage && (live || isCreating(phase) || phase === "blocked");
-  const step = isCreating(phase) ? (detail.creation_step ?? phase) : phase === "blocked" ? detail.creation_step : undefined;
+  const reached = CREATING_PHASES.find((s) => s === detail.creation_step);
+  const step = isCreating(phase) ? (reached ?? phase) : phase === "blocked" ? reached : undefined;
 
   async function act(call: () => Promise<unknown>) {
     setFailure(undefined);
@@ -116,7 +123,7 @@ function Instance({ id }: { id: string }) {
     invalidateAirflow(qc, id);
   }
   const runCheck = () => void act(() => check.mutateAsync({ id }));
-  const notReady = detail.components.filter((c) => !c.ready).map((c) => COMPONENT_TEXT[c.component]);
+  const notReady = detail.components.filter((c) => !c.ready).map((c) => componentText(c.component));
 
   return (
     <PageContainer>
@@ -127,7 +134,7 @@ function Instance({ id }: { id: string }) {
         status={<StateBadge phase={phase} />}
         description={
           <>
-            {instance.workspace_name} · {TIER_TEXT[instance.tier]}
+            {instance.workspace_name} · {tierText(instance.tier)}
             {instance.version ? ` · Airflow ${instance.version}` : ""} · created <RelativeTime iso={instance.created_at} />
           </>
         }
@@ -143,7 +150,7 @@ function Instance({ id }: { id: string }) {
                 <Play aria-hidden="true" /> Start
               </Button>
             ) : null}
-            {can("airflow:delete") && phase !== "deleting" && phase !== "deleted" ? (
+            {can("airflow:delete") && deletable ? (
               <Button variant="outline" size="sm" disabled={busy} onClick={() => setDeleting(true)}>
                 <Trash2 aria-hidden="true" /> Delete
               </Button>
@@ -193,7 +200,7 @@ function Instance({ id }: { id: string }) {
             <ul className="divide-y">
               {detail.components.map((c) => (
                 <li key={c.component} className="flex justify-between gap-3 py-2">
-                  <span>{COMPONENT_TEXT[c.component]}</span>
+                  <span>{componentText(c.component)}</span>
                   <span className={c.ready && live ? "" : "text-muted-foreground"}>
                     {phase === "stopped" ? "Not running" : c.ready ? "Ready" : "Not ready"}
                   </span>
@@ -243,7 +250,7 @@ function Instance({ id }: { id: string }) {
         </TabsContent>
       </Tabs>
 
-      {deleting && can("airflow:delete") && phase !== "deleting" ? (
+      {deleting && can("airflow:delete") && deletable ? (
         <DeleteInstanceDialog detail={detail} onClose={() => setDeleting(false)} />
       ) : null}
     </PageContainer>

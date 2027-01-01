@@ -9,11 +9,14 @@ import { isCreating } from "./airflowTexts";
 const FAST_MS = 3_000;
 const SLOW_MS = 30_000;
 
-const isChanging = (i: AirflowInstance) =>
-  isCreating(i.phase) || i.phase === "stopping" || i.phase === "deleting" || i.phase === "degraded" || i.generation > i.observed_generation;
+type Watched = Pick<AirflowInstance, "phase"> & Partial<Pick<AirflowInstance, "generation" | "observed_generation">>;
+
+// The workspace list sends no generations, only the phase.
+const isChanging = (i: Watched) =>
+  isCreating(i.phase) || i.phase === "stopping" || i.phase === "deleting" || i.phase === "degraded" || (i.generation ?? 0) > (i.observed_generation ?? 0);
 
 /** How soon to read again: fast while something changes, never once the instance is gone. */
-export function refreshInterval(instances: readonly AirflowInstance[], error?: unknown): number | false {
+export function refreshInterval(instances: readonly Watched[], error?: unknown): number | false {
   if (errorStatus(error) === 404) return false;
   return instances.some(isChanging) ? FAST_MS : SLOW_MS;
 }

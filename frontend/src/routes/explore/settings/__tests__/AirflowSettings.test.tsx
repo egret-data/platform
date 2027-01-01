@@ -1,7 +1,9 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
+import type { AirflowPhase } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
 import { dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import AirflowSettings from "../AirflowSettings";
@@ -111,4 +113,45 @@ test("a mapped environment that cannot be changed or deleted says the way out", 
   expect(dbtErrorMessage(error, "x")).toBe(
     'This environment uses an Airflow instance. Set it to "Not connected" in Workspace settings → Airflow, then try again.',
   );
+});
+
+test("an instance in an unknown state is shown as Unknown and not offered", async () => {
+  const paused = "paused" as AirflowPhase;
+  fakeApi({
+    ...base(),
+    [INSTANCES]: {
+      instances: [
+        wsInstance({ state: paused, environments: [{ environment_id: "e1", project_id: "p1" }] }),
+        wsInstance({ id: "i2", name: "sales-dev", tier: "non_production", state: paused }),
+      ],
+    },
+  });
+  show();
+  expect(within(await row("shop / production")).getByText("Unknown")).toBeInTheDocument();
+  await userEvent.click(await select("shop / staging"));
+  expect(screen.getByRole("option", { name: "Not connected" })).toBeInTheDocument();
+  expect(screen.queryByRole("option", { name: "sales-dev" })).not.toBeInTheDocument();
+});
+
+test("reads again every 3 s while something changes, every 30 s otherwise, and not in a hidden tab", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const moving = { instances: [wsInstance({ state: "starting" })] };
+  const api = fakeApi({ ...base(), [INSTANCES]: moving });
+  show();
+  await row("shop / production");
+  await act(() => vi.advanceTimersByTimeAsync(3_100));
+  expect(api.count(INSTANCES)).toBe(2);
+  act(() => focusManager.setFocused(false));
+  await act(() => vi.advanceTimersByTimeAsync(10_000));
+  expect(api.count(INSTANCES)).toBe(2);
+  api.routes[INSTANCES] = { instances: [wsInstance()] };
+  act(() => focusManager.setFocused(true));
+  await act(() => vi.advanceTimersByTimeAsync(3_100));
+  const settled = api.count(INSTANCES);
+  await act(() => vi.advanceTimersByTimeAsync(20_000));
+  expect(api.count(INSTANCES)).toBe(settled);
+  await act(() => vi.advanceTimersByTimeAsync(11_000));
+  expect(api.count(INSTANCES)).toBe(settled + 1);
+  focusManager.setFocused(undefined);
+  vi.useRealTimers();
 });

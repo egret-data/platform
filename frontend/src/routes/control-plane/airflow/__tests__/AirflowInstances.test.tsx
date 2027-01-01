@@ -2,6 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
+import type { AirflowMissing, AirflowPhase, AirflowTier } from "@/api/generated/model";
 import AirflowInstances from "../AirflowInstances";
 import { instance, options, workspace } from "./airflowMock";
 import { ALL, fail, fakeApi, renderAt } from "./harness";
@@ -158,4 +159,30 @@ describe("create", () => {
     expect(within(dialog).getByText("airflow.namespaces")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Create instance" })).toBeDisabled();
   });
+});
+
+test("an unknown phase, tier or missing value does not break the list", async () => {
+  fakeApi({
+    ...base(),
+    [LIST]: { instances: [instance({ phase: "paused" as AirflowPhase, tier: "sandbox" as AirflowTier })] },
+    "GET /control-plane/airflow/options": options({ configured: false, missing: ["proxy" as AirflowMissing] }),
+  });
+  show();
+  const row = (await screen.findByRole("link", { name: "sales-prod" })).closest("tr")!;
+  // Both copies of the status: under the name and in its column.
+  expect(within(row).getAllByText("Unknown")).toHaveLength(3);
+  expect(await screen.findByText("proxy")).toBeInTheDocument();
+});
+
+// CI does not run the Playwright spec, so the classes that keep one status per width are checked here.
+test("only one of the two status copies shows at each width", async () => {
+  fakeApi(base());
+  show();
+  const row = (await screen.findByRole("link", { name: "sales-prod" })).closest("tr")!;
+  const [underName, inColumn] = within(row).getAllByText("Running");
+  expect(underName.closest(".sm\\:hidden")).not.toBeNull();
+  expect(underName.closest("td")).not.toHaveClass("hidden");
+  expect(inColumn.closest("td")).toHaveClass("hidden", "sm:table-cell");
+  expect(inColumn.closest(".sm\\:hidden")).toBeNull();
+  expect(screen.getByRole("columnheader", { name: "Status" })).toHaveClass("hidden", "sm:table-cell");
 });

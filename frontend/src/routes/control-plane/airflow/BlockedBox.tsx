@@ -3,7 +3,7 @@ import { AlertTriangle, Check, Copy } from "lucide-react";
 
 import type { AirflowInstanceDetail } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
-import { reasonText } from "./airflowTexts";
+import { reasonText, runWhere } from "./airflowTexts";
 
 function Fix({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -38,7 +38,7 @@ export function BlockedBox({ detail, onRetry, retrying }: { detail: AirflowInsta
       {detail.instance.detail ? <p className="mt-1 break-words text-muted-foreground">{detail.instance.detail}</p> : null}
       {command ? (
         <>
-          <p className="mt-3">Run this, then try again:</p>
+          <p className="mt-3">{runWhere(detail.instance.reason)}</p>
           <Fix key={command} text={command} />
         </>
       ) : null}
