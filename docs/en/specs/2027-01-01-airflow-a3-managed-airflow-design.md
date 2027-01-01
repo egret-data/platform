@@ -1,6 +1,6 @@
 # Slice A3: Managed Airflow
 
-- **Status:** draft for the owner's approval. No code before that.
+- **Status:** approved by the owner on 2027-01-02, with the defaults of section 15. Plans: `docs/en/plans/2027-01-02-airflow-a3-wave-1-plan.md`.
 - **Programme:** `2026-12-25-airflow-cosmos-programme-design.md`, slice A3. Its rules hold here; this document
   settles what it left to A3.
 - **Facts from:** the survey `docs/en/reports/2027-01-01-airflow-a3-survey.md`, the image report
