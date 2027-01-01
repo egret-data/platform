@@ -22,6 +22,16 @@ pub enum Contents {
 }
 
 impl Contents {
+    /// What the stored row of a release says. Only a `ready` row is current: a set in any
+    /// other state is older than a merge heard since, or could not be refreshed.
+    pub fn stored(state: Option<&str>, set: Option<HashSet<Uuid>>) -> Self {
+        match set {
+            Some(set) if state == Some("ready") => Contents::Known(set),
+            Some(set) => Contents::Old(set),
+            None => Contents::Unknown,
+        }
+    }
+
     /// The set that answers for `change`, and whether anything does. An old set says nothing
     /// about a change with a revert (of it, or of such a revert) that it does not hold: the
     /// release may hold it, and that is known only after it has been read again.

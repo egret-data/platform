@@ -1,7 +1,7 @@
 //! The issues a deployment brings and takes back (A10 T9.1): what the release it deploys
 //! contains, compared with what the release the environment ran before contained.
 
-use crate::delivery::stage::{counts, Revert};
+use crate::delivery::stage::{counts, Contents, Revert};
 use crate::planning::errors::StoreError;
 use crate::planning::read::load_issue_refs;
 use chrono::{DateTime, Utc};
@@ -15,8 +15,9 @@ const LIMIT: usize = 100;
 
 /// `None`: no such deployment of this dbt project in this workspace.
 ///
-/// A release that was never read is asked for at `now`, and the answer is `pending` until the
-/// worker has it. The number of queries does not depend on the number of issues.
+/// The answer is a list only when both releases are `ready`. A release that is not is
+/// `pending` until the worker has it: one that was never read is asked for at `now`, and one
+/// given up on as unreachable is asked for again once its waiting time is over. The number of queries does not depend on the number of issues.
 pub async fn issues(
     db: &Db,
     ws: Uuid,
@@ -45,18 +46,29 @@ pub async fn issues(
         }));
     }
 
-    // Whether each release has a set, or will never get one. A set that is due again still
-    // answers.
     let releases: Vec<Uuid> = std::iter::once(new).chain(old).collect();
-    let rows: Vec<(Uuid, bool, bool)> = sqlx::query_as(
-        "SELECT release_id, change_requests IS NOT NULL, state = 'failed' \
+    // No environment may run such a release any more, so only a page brings it back. The
+    // tries stay as they are: one read, and a failure waits again. Only one of many readers
+    // changes the row.
+    sqlx::query(
+        "UPDATE dbt.release_contents SET state = 'due', reason = NULL, next_at = $2 \
+         WHERE release_id = ANY($1) AND state = 'failed' AND reason = 'unreachable' \
+           AND next_at <= $2",
+    )
+    .bind(&releases)
+    .bind(now)
+    .execute(&db.pool)
+    .await
+    .map_err(StoreError::Db)?;
+    let rows: Vec<(Uuid, bool, String)> = sqlx::query_as(
+        "SELECT release_id, change_requests IS NOT NULL, state \
          FROM dbt.release_contents WHERE release_id = ANY($1)",
     )
     .bind(&releases)
     .fetch_all(&db.pool)
     .await
     .map_err(StoreError::Db)?;
-    if rows.iter().any(|(_, read, failed)| !read && *failed) {
+    if rows.iter().any(|(_, _, state)| state == "failed") {
         return Ok(Some(none(State::Unavailable)));
     }
     let missing: Vec<Uuid> = releases
@@ -64,7 +76,11 @@ pub async fn issues(
         .copied()
         .filter(|release| rows.iter().all(|row| row.0 != *release))
         .collect();
-    if !missing.is_empty() || rows.iter().any(|row| !row.1) {
+    let old_or_unread = rows.iter().any(|(_, read, state)| {
+        let contents = Contents::stored(Some(state), read.then(HashSet::new));
+        !matches!(contents, Contents::Known(_))
+    });
+    if !missing.is_empty() || old_or_unread {
         crate::delivery::contents::need(db, &missing, now)
             .await
             .map_err(StoreError::Db)?;

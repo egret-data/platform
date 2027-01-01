@@ -111,8 +111,15 @@ async fn read(rig: &Rig, dep: Uuid) -> Value {
     get(rig, &rig.admin, &path(rig, dep)).await
 }
 
+/// The worker reads every release that is due, as it does some minutes after a merge is heard.
+async fn settle(rig: &Rig) {
+    let (w, _) = worker(rig);
+    while w.tick(later(chrono::Duration::minutes(10))).await {}
+}
+
 /// `(brings, takes_back)` as issue numbers, of a `ready` answer.
 async fn listed(rig: &Rig, dep: Uuid) -> (Vec<i32>, Vec<i32>) {
+    settle(rig).await;
     let body = read(rig, dep).await;
     assert_eq!(body["state"], "ready", "{body}");
     assert_eq!(body["same_release"], false, "{body}");
@@ -277,6 +284,7 @@ async fn first_deployment_is_cut_at_one_hundred() {
     live(&rig, empty_env, t.before, "promote").await;
     live(&rig, empty_env, t.after, "promote").await;
     let back = live(&rig, empty_env, t.before, "rollback").await;
+    settle(&rig).await;
     let body = read(&rig, d).await;
     assert_eq!(numbers(&body["brings"]).len(), 100, "{body}");
     assert_eq!(body["truncated"], false);
@@ -369,6 +377,159 @@ async fn waiting_failed_and_rejected_answer_too() {
     }
 }
 
+/// A pull request that closes a new issue, squash-merged on the host and not heard yet.
+async fn merged_unheard(rig: &Rig, branch: &str) -> (i32, i32) {
+    let issue = issue(rig, branch, None).await;
+    let n = rig.open(branch);
+    rig.edit(n, |pr| pr.body = Some(format!("Closes EG-{issue}")));
+    let (s, b) = rig.deliver("opened", n, false).await;
+    assert!(s.is_success(), "{s} {b}");
+    rig.git.branch(branch, 1);
+    let sha = rig.git.squash(branch, n);
+    rig.merge_on_host(n, &sha);
+    (issue, n)
+}
+
+/// A release holds a revert that the webhook has not reported: once it is heard, the old sets
+/// say nothing, neither while they are due nor after the reads have failed.
+#[tokio::test]
+async fn an_old_set_gives_no_list_over_a_late_revert() {
+    let (rig, t) = two().await;
+    live(&rig, t.production, t.after, "promote").await;
+    let r = rig.open("r");
+    let body = format!("Reverts {}#{}", rig.project.repo, t.n);
+    rig.edit(r, |pr| pr.body = Some(body));
+    let revert = rig.git.revert(&t.sha, r);
+    rig.merge_on_host(r, &revert);
+    let without = rig.release(&rig.git.head()).await;
+    let d = live(&rig, t.production, without, "promote").await;
+
+    rig.hear_merge(r).await;
+    assert_eq!(read(&rig, d).await, empty("pending"));
+
+    let (w, reader) = worker(&rig);
+    reader.fail(true);
+    for n in 1..=5 {
+        assert!(w.tick(later(chrono::Duration::minutes(200 * n))).await);
+    }
+    assert_eq!(read(&rig, d).await, empty("unavailable"));
+
+    // The release that ran before is pinned nowhere now: the page asks for it again.
+    reader.fail(false);
+    let day = later(chrono::Duration::days(3));
+    while w.tick(day).await {}
+    assert_eq!(asked(&rig, d, day).await, "pending");
+    assert!(w.tick(day).await);
+    assert_eq!(listed(&rig, d).await, (vec![], vec![t.issue]));
+}
+
+/// A merge heard late: no deployment says it took back what an earlier one delivered.
+#[tokio::test]
+async fn a_late_merge_belongs_to_the_deployment_that_brought_it() {
+    let rig = Rig::new().await;
+    let r0 = release_now(&rig).await;
+    let (issue, n) = merged_unheard(&rig, "a").await;
+    let r1 = rig.release(&rig.git.head()).await;
+    let r2 = release_now(&rig).await;
+    let production = env(&rig, rig.project.pid, "production").await;
+    live(&rig, production, r0, "promote").await;
+    let first = live(&rig, production, r1, "promote").await;
+    let second = live(&rig, production, r2, "promote").await;
+
+    rig.hear_merge(n).await;
+    for d in [first, second] {
+        assert_eq!(read(&rig, d).await, empty("pending"));
+    }
+    assert_eq!(listed(&rig, first).await, (vec![issue], vec![]));
+    assert_eq!(listed(&rig, second).await, (vec![], vec![]));
+}
+
+/// The list as a page gets it at `at`.
+async fn asked(rig: &Rig, dep: Uuid, at: chrono::DateTime<chrono::Utc>) -> String {
+    let answer = egret_dbt::delivery::deployment_issues::issues(
+        &rig.fx.db,
+        rig.fx.ws.0,
+        rig.project.pid,
+        dep,
+        at,
+    )
+    .await
+    .unwrap()
+    .expect("the deployment");
+    serde_json::to_value(answer.state)
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// A release no environment runs, given up on as unreachable, is read again when a page asks
+/// after its waiting time: once, however many readers ask.
+#[tokio::test]
+async fn a_page_brings_back_an_unreachable_release() {
+    let (rig, t) = two().await;
+    live(&rig, t.production, t.before, "promote").await;
+    let d = live(&rig, t.production, t.after, "promote").await;
+    sql(
+        &rig,
+        "DELETE FROM dbt.release_contents WHERE release_id = $1",
+        t.before,
+    )
+    .await;
+    assert_eq!(asked(&rig, d, chrono::Utc::now()).await, "pending");
+    let (w, reader) = worker(&rig);
+    reader.fail(true);
+    // Five reads over the retry waits, unreachable for some hours.
+    for minutes in [2, 10, 45, 170, 300] {
+        assert!(w.tick(later(chrono::Duration::minutes(minutes))).await);
+    }
+    assert_eq!(rig.schedule(t.before).await.state, "failed");
+
+    // Within the waiting time a page changes nothing.
+    assert_eq!(
+        asked(&rig, d, later(chrono::Duration::hours(4))).await,
+        "unavailable"
+    );
+    assert_eq!(rig.schedule(t.before).await.state, "failed");
+
+    // After it, one read for all who ask; it fails, and the next waits again.
+    let day = later(chrono::Duration::days(2));
+    for _ in 0..3 {
+        assert_eq!(asked(&rig, d, day).await, "pending");
+    }
+    assert!(w.tick(day).await);
+    assert!(!w.tick(day).await);
+    assert_eq!(reader.calls(), 6);
+    assert_eq!(asked(&rig, d, day).await, "unavailable");
+
+    reader.fail(false);
+    let later_on = later(chrono::Duration::days(4));
+    assert_eq!(asked(&rig, d, later_on).await, "pending");
+    assert!(w.tick(later_on).await);
+    assert_eq!(asked(&rig, d, later_on).await, "ready");
+    assert_eq!(listed(&rig, d).await, (vec![t.issue], vec![]));
+}
+
+/// A commit that is gone or a history that is too long is not asked for again.
+#[tokio::test]
+async fn a_page_does_not_bring_back_what_cannot_be_read() {
+    let (rig, t) = two().await;
+    let d = live(&rig, t.production, t.after, "promote").await;
+    for reason in ["commit_gone", "history_too_long"] {
+        rig.sql(
+            &format!(
+                "UPDATE dbt.release_contents SET state = 'failed', reason = '{reason}', \
+                 next_at = NULL WHERE release_id = $1"
+            ),
+            t.after,
+        )
+        .await;
+        let at = later(chrono::Duration::days(30));
+        assert_eq!(asked(&rig, d, at).await, "unavailable");
+        assert_eq!(rig.schedule(t.after).await.state, "failed");
+    }
+}
+
 fn empty(state: &str) -> Value {
     json!({"state": state, "same_release": false, "brings": [], "takes_back": [],
            "truncated": false})
@@ -401,14 +562,20 @@ async fn unavailable() {
     let (rig, t) = two().await;
     live(&rig, t.production, t.before, "promote").await;
     let d = live(&rig, t.production, t.after, "promote").await;
-    // A stored set that is old or could not be refreshed still answers.
-    for set in [
-        "UPDATE dbt.release_contents SET state = 'due', next_at = now() WHERE release_id = $1",
-        "UPDATE dbt.release_contents SET state = 'failed', reason = 'commit_gone' \
-         WHERE release_id = $1",
+    // Only a `ready` release gives a list; a stored set that is old or failed does not.
+    for (set, state) in [
+        (
+            "UPDATE dbt.release_contents SET state = 'due', next_at = now() WHERE release_id = $1",
+            "pending",
+        ),
+        (
+            "UPDATE dbt.release_contents SET state = 'failed', reason = 'commit_gone' \
+             WHERE release_id = $1",
+            "unavailable",
+        ),
     ] {
         sql(&rig, set, t.after).await;
-        assert_eq!(listed(&rig, d).await, (vec![t.issue], vec![]), "{set}");
+        assert_eq!(read(&rig, d).await, empty(state), "{set}");
     }
     sql(
         &rig,
@@ -628,6 +795,7 @@ async fn query_count_is_fixed_for_3_and_300() {
     linked_issues(&rig, t.n, 1000, 2).await;
     live(&rig, t.production, t.before, "promote").await;
     let d = live(&rig, t.production, t.after, "promote").await;
+    settle(&rig).await;
     statements(&rig, d).await;
     let three = statements(&rig, d).await;
     assert!(three > 0, "the counter saw the queries");

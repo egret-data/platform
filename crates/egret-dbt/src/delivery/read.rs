@@ -5,6 +5,9 @@ use egret_metastore::Db;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+/// A pinned release: dbt project, environment type, release, whether it has a set, its state.
+type Pin = (Uuid, String, Option<Uuid>, bool, Option<String>);
+
 /// The stage of each of `merged` (`(dbt project, change request)`), by change request. A pull
 /// request of a dbt project without environments, or of another workspace, has none.
 ///
@@ -26,9 +29,9 @@ pub async fn stages(
         .collect();
 
     // What is pinned where. A release that was never read has no set.
-    let pins: Vec<(Uuid, String, Option<Uuid>, bool, bool)> = sqlx::query_as(
+    let pins: Vec<Pin> = sqlx::query_as(
         "SELECT e.project_id, e.deployment_type, e.release_id, c.change_requests IS NOT NULL, \
-                COALESCE(c.state = 'ready', false) \
+                c.state \
          FROM dbt.environments e \
          JOIN dbt.projects p ON p.id = e.project_id AND p.workspace_id = $1 \
          LEFT JOIN dbt.release_contents c ON c.release_id = e.release_id \
@@ -74,7 +77,7 @@ pub async fn stages(
     }
 
     let mut envs: HashMap<Uuid, Vec<Env>> = HashMap::new();
-    for (project, kind, release, read, ready) in pins {
+    for (project, kind, release, read, state) in pins {
         let kind = if kind == "production" {
             EnvKind::Production
         } else {
@@ -82,15 +85,10 @@ pub async fn stages(
         };
         let contents = match release {
             None => Contents::NoRelease,
-            Some(release) if read => {
-                let set = sets.get(&release).cloned().unwrap_or_default();
-                if ready {
-                    Contents::Known(set)
-                } else {
-                    Contents::Old(set)
-                }
+            Some(release) => {
+                let set = read.then(|| sets.get(&release).cloned().unwrap_or_default());
+                Contents::stored(state.as_deref(), set)
             }
-            Some(_) => Contents::Unknown,
         };
         envs.entry(project)
             .or_default()
