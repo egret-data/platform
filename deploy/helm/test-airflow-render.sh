@@ -271,3 +271,29 @@ is "$(airflow_rule "$tmp/on.out")" "$(echo '[{ from: [{ namespaceSelector: { mat
 is "$(get "$tmp/on.out" NetworkPolicy egret-engines egret-engine-isolation | yq '.spec.ingress | length')" \
    "$(( $(get "$tmp/def.yaml" NetworkPolicy egret-engines egret-engine-isolation | yq '.spec.ingress | length') + 1 ))" "one engine rule added"
 echo "engine ingress OK"
+
+# 11. quota, limits, priority. Pods: the task pods, 5 components (API server 2), one surge for each of
+# the 4 deployments, the migration job and the probe.
+for ns in af-a af-b; do
+  is "$(get "$tmp/on.out" ResourceQuota $ns airflow | yq .spec | canon)" '{"hard":{"pods":"31"}}' "quota $ns"
+  is "$(get "$tmp/on.out" LimitRange $ns airflow | yq .spec | canon)" \
+    "$(echo '{ limits: [{ type: Container, defaultRequest: { cpu: 100m, memory: 384Mi }, default: { cpu: "1", memory: 2Gi }, max: { cpu: "2", memory: 4Gi } }] }' | canon)" "limit range $ns"
+done
+on --set airflow.maxTaskPods=5 >"$tmp/q.out"
+is "$(get "$tmp/q.out" ResourceQuota af-a airflow | yq -o=json -I=0 .spec.hard.pods)" '"16"' "quota follows maxTaskPods"
+pc=$(yq 'select(.kind == "PriorityClass")' "$tmp/on.out")
+is "$(yq -o=json -I=0 '[.metadata.name, .value > 0, .globalDefault, .preemptionPolicy]' <<<"$pc")" \
+  '["egret-airflow-component",true,false,"Never"]' "priority class"
+echo "quota, limits, priority OK"
+
+# 12. namespaces: only when asked, restricted, and never removed by helm
+is "$(yq -N 'select(.kind == "Namespace") | .metadata.name' "$tmp/on.out" | grep -E 'af-|airflow' || true)" "" "namespaces without createNamespaces"
+on --set airflow.createNamespaces=true >"$tmp/ns.out"
+for ns in af-a af-b egret-airflow-probe; do
+  is "$(get "$tmp/ns.out" Namespace "" $ns | yq -o=json -I=0 '[.metadata.labels, .metadata.annotations]' | canon)" \
+    "$(echo '[{ pod-security.kubernetes.io/enforce: restricted, pod-security.kubernetes.io/enforce-version: latest }, { helm.sh/resource-policy: keep }]' | canon)" "namespace $ns"
+done
+is "$(added "$tmp/ns.out")" "$( { want; printf '%s\n' "Namespace -/af-a" "Namespace -/af-b" "Namespace -/$p"; } | sort)" "inventory with namespaces"
+is "$(added "$tmp/on.out")" "$(want | sort)" "inventory"
+is "$(yq -N 'select(.kind == "ClusterRole" or .kind == "ClusterRoleBinding") | .metadata.name' "$tmp/on.out")" "" "cluster roles"
+echo "namespaces and inventory OK"

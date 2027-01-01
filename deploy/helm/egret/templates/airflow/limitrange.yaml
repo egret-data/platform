@@ -1,0 +1,20 @@
+{{- /*
+Provisional container sizes, one size for now. Measured on kind (Airflow 3.4.1): an idle instance
+1.2 to 1.4 GB over four components, up to 3.7 GB under load; the API server was restarted at a 2 GiB
+limit by five readers of a 33 MB log.
+*/ -}}
+{{- if .Values.airflow.enabled }}
+{{- include "egret.airflow.validate" . }}
+{{- range $ns := .Values.airflow.namespaces }}
+---
+apiVersion: v1
+kind: LimitRange
+metadata: { name: airflow, namespace: {{ $ns }} }
+spec:
+  limits:
+    - type: Container
+      defaultRequest: { cpu: 100m, memory: 384Mi }
+      default: { cpu: "1", memory: 2Gi }
+      max: { cpu: "2", memory: 4Gi }
+{{- end }}
+{{- end }}
