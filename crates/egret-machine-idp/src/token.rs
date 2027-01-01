@@ -38,6 +38,23 @@ pub fn verify_with_jwk(
     Ok(data.claims)
 }
 
+/// [`verify_with_jwk`] against the key of the published set that the token's
+/// `kid` names. Signature only, like it: audience and expiry are the caller's.
+pub fn verify_with_jwks(
+    token: &str,
+    jwks: &[serde_json::Value],
+) -> Result<serde_json::Value, IdpError> {
+    let kid = jsonwebtoken::decode_header(token)
+        .map_err(|e| IdpError::Crypto(e.to_string()))?
+        .kid
+        .ok_or_else(|| IdpError::Crypto("token has no kid".into()))?;
+    let jwk = jwks
+        .iter()
+        .find(|k| k["kid"].as_str() == Some(kid.as_str()))
+        .ok_or_else(|| IdpError::Crypto("token kid is not in the key set".into()))?;
+    verify_with_jwk(token, jwk)
+}
+
 /// Verify `token` against any of `jwks` (by `kid`), require `iss == issuer` and an
 /// unexpired `exp`. Audience is NOT validated here; the caller checks it.
 ///

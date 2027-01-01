@@ -169,17 +169,10 @@ pub struct DataApiState {
     /// The machine-IdP's signing keys — the SAME store `IdpState` mints with, so
     /// there is one source of truth for what egret's signing key currently is.
     ///
-    /// **Sharing it does NOT make key rotation safe**, and it would be easy to
-    /// read it that way: `verify_serving_token` verifies against `active()`
-    /// only, and mint and verify both follow `active()` forward together, so at
-    /// a rotation every already-issued token becomes unverifiable no matter how
-    /// many instances of the store exist. Closing that needs verification
-    /// against every JWK from `all_public_jwks()`; deferred, because no rotation
-    /// tooling exists in-tree yet and the Data API TTL is 600s.
-    ///
-    /// Read only by [`crate::serving`]: `verify_serving_token` takes the active
-    /// key's public JWK. The management routes above authenticate a HUMAN
-    /// through `WsContext`/`SessionService` and never touch this.
+    /// Read only by [`crate::serving`] (`verify_serving_token` takes the
+    /// published key set) and by the "try it" mint. The management routes above
+    /// authenticate a HUMAN through `WsContext`/`SessionService` and never
+    /// touch this.
     pub keys: Arc<dyn egret_machine_idp::SigningKeyStore>,
     /// The machine-IdP's `iss` — a TOKEN CLAIM, not an address anyone fetches.
     ///

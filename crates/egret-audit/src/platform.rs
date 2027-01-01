@@ -14,6 +14,7 @@ pub mod action {
     pub const SECRET_CREATE: &str = "secret:create";
     pub const SECRET_UPDATE: &str = "secret:update";
     pub const SECRET_DELETE: &str = "secret:delete";
+    pub const SIGNING_KEY_ROTATE: &str = "signing_key:rotate";
     pub const STORAGE_CREATE: &str = "storage:create";
     pub const STORAGE_UPDATE: &str = "storage:update";
     pub const STORAGE_DELETE: &str = "storage:delete";
@@ -72,6 +73,7 @@ pub mod action {
 
 pub mod resource {
     pub const SECRET: &str = "secret";
+    pub const SIGNING_KEY: &str = "signing_key";
     pub const STORAGE: &str = "storage";
     pub const WORKSPACE: &str = "workspace";
     pub const GROUP: &str = "group";

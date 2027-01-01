@@ -34,6 +34,7 @@ mod lineage_sweep;
 /// engine page's Plugin tab).
 mod plugin_judgement;
 mod secrets;
+mod signing_keys;
 mod storage;
 /// KI-206/KI-129: which keys Browse and Download may touch.
 mod storage_scope;
@@ -166,6 +167,7 @@ pub fn control_plane_router() -> Router<CpState> {
     Router::new()
         .merge(storage::router())
         .merge(secrets::router())
+        .merge(signing_keys::router())
         .merge(access::router())
         .merge(audit::audit_router())
         .merge(tags::router())
@@ -190,6 +192,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     let mut doc = access::ControlPlaneAccessApi::openapi();
     doc.merge(storage::ControlPlaneStorageApi::openapi());
     doc.merge(secrets::ControlPlaneSecretsApi::openapi());
+    doc.merge(signing_keys::ControlPlaneSigningKeysApi::openapi());
     doc.merge(audit::ControlPlaneAuditApi::openapi());
     doc.merge(tags::ControlPlaneTagsApi::openapi());
     doc.merge(view_exposure::ControlPlaneViewExposureApi::openapi());

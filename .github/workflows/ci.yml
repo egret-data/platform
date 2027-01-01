@@ -195,6 +195,8 @@ jobs:
         run: helm lint deploy/helm/egret
       - name: Render the external Postgres/S3 variants (KI-150)
         run: deploy/helm/test-external-deps-render.sh
+      - name: Render the bundled Postgres and stores
+        run: deploy/helm/test-bundled-deps-render.sh
       # Static (yq) checks that images.yml publishes egret-backend-demo-dbt like
       # egret-backend-demo and ghcr-cleanup.yml keeps it. ubuntu-latest ships yq; the self-hosted
       # runner image (apt packages only) does not, so fetch the pinned release when it is missing.

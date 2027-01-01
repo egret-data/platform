@@ -4,7 +4,6 @@ metadata: { name: egret-env, namespace: {{ .Release.Namespace }} }
 data:
 {{- include "egret.validateExternal" . }}
 {{- if include "egret.bundledPostgres" . }}
-  EGRET_DATABASE__URL: "postgres://{{ .Values.deps.postgres.user }}:{{ .Values.deps.postgres.password }}@postgres:5432/{{ .Values.deps.postgres.db }}"
 {{- end }}
 {{- if include "egret.bundledRustfs" . }}
   EGRET_STORAGE__ENDPOINT: "http://rustfs:9000"

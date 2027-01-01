@@ -167,6 +167,8 @@ fn render(args: &[&str]) -> Option<String> {
     let chart = format!("{}/../../deploy/helm/egret", env!("CARGO_MANIFEST_DIR"));
     let out = match std::process::Command::new("helm")
         .args(["template", "egret", &chart])
+        // the bundled database needs a password where there is no cluster to read
+        .args(["--set", "deps.postgres.password=render-only"])
         .args(args)
         .output()
     {

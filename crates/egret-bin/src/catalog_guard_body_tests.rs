@@ -151,7 +151,10 @@ async fn env_with_profile(profile: Option<Value>) -> Option<Env> {
     .expect("warehouse");
 
     let guard: Arc<dyn egret_catalog_engine::CatalogGuard> = Arc::new(EgretCatalogGuard {
-        keys: egret_machine_idp::PgSigningKeyStore::new(db.clone()),
+        keys: egret_machine_idp::PgSigningKeyStore::new(
+            db.clone(),
+            egret_secrets::SecretStore::new(db.clone(), None),
+        ),
         catalog: egret_catalog_engine::CatalogStore::new(db.clone()),
         snapshot_cache: egret_catalog_engine::unified_decide::CatalogSnapshotCache::new(),
         enforcement_cache:
@@ -163,7 +166,10 @@ async fn env_with_profile(profile: Option<Value>) -> Option<Env> {
         _slot: slot,
         app: mount_catalog_engine(state.clone(), Some(guard), Some(hold), Some(hook)),
         raw: front_catalog_router(catalog_engine_router(state), None, None),
-        keys: egret_machine_idp::PgSigningKeyStore::new(db.clone()),
+        keys: egret_machine_idp::PgSigningKeyStore::new(
+            db.clone(),
+            egret_secrets::SecretStore::new(db.clone(), None),
+        ),
         catalog: egret_catalog_engine::CatalogStore::new(db),
         prefix,
         warehouse,

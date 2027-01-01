@@ -1,0 +1,27 @@
+{{- /*
+Who may connect to the bundled Postgres: the backend (`app: egret`) and the init Job
+(`app: egret-init`) of this release, on 5432, plus `deps.postgres.networkPolicy.extraFrom`.
+Everything else is refused, by a CNI that enforces NetworkPolicy. `kubectl exec` and
+`kubectl port-forward` (dumps, restores) do not go through the pod network and keep working.
+*/ -}}
+{{- $np := .Values.deps.postgres.networkPolicy | default dict }}
+{{- if and (include "egret.bundledPostgres" .) (ne (toString $np.enabled) "false") }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: egret-postgres-ingress, namespace: {{ .Release.Namespace }} }
+spec:
+  podSelector: { matchLabels: { app: postgres } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - { key: app, operator: In, values: [egret, egret-init] }
+      ports:
+        - { protocol: TCP, port: 5432 }
+    {{- with $np.extraFrom }}
+    - from: {{- toYaml . | nindent 8 }}
+      ports:
+        - { protocol: TCP, port: 5432 }
+    {{- end }}
+{{- end }}
