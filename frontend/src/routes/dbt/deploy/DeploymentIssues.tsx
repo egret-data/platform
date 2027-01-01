@@ -11,7 +11,9 @@ import { StateIcon } from "@/routes/pipelines/planning/IssueBadges";
 import { issuePath } from "@/routes/pipelines/planning/planUi";
 
 const POLL_MS = 15_000;
-const GIVE_UP_MS = 10 * 60_000;
+const SLOW_AFTER_MS = 10 * 60_000;
+// A repository that cannot be reached is retried for hours: the page keeps asking, slowly.
+const SLOW_POLL_MS = 60_000;
 
 const LIVE = ["Delivered", "Taken back"] as const;
 const OPEN = ["Will deliver", "Will take back"] as const;
@@ -72,20 +74,23 @@ export default function DeploymentIssues({
   status: DbtDeploymentStatus;
 }) {
   const can = useWorkspacePermission();
-  const [gaveUp, setGaveUp] = useState(false);
+  const [slow, setSlow] = useState(false);
   const q = useDbtGetDeploymentIssues(ws, projectId, depId, {
     query: {
       retry: false,
       enabled: can("dbt:plan:read"),
       // TanStack Query does not run the interval while the page is hidden.
-      refetchInterval: (query) => (!gaveUp && query.state.data?.status === 200 && query.state.data.data.state === "pending" ? POLL_MS : false),
+      refetchInterval: (query) => {
+        if (query.state.data?.status !== 200 || query.state.data.data.state !== "pending") return false;
+        return slow ? SLOW_POLL_MS : POLL_MS;
+      },
     },
   });
   const data = q.data?.status === 200 ? q.data.data : undefined;
   const pending = data?.state === "pending";
   useEffect(() => {
     if (!pending) return;
-    const timer = setTimeout(() => setGaveUp(true), GIVE_UP_MS);
+    const timer = setTimeout(() => setSlow(true), SLOW_AFTER_MS);
     return () => clearTimeout(timer);
   }, [pending]);
 
@@ -113,14 +118,14 @@ export default function DeploymentIssues({
         </div>
       ) : data.state === "pending" ? (
         <p role="status" className="text-sm text-muted-foreground">
-          {gaveUp ? "Reload the page to look again." : "Egret is reading what these releases contain."}
+          {slow ? "Still reading. Egret looks again every minute." : "Egret is reading what these releases contain."}
         </p>
       ) : data.state === "unavailable" ? (
         note("Egret could not read what these releases contain.")
       ) : data.same_release ? (
         note("This deployment runs the same release again, so it delivers no new change.")
       ) : data.brings.length === 0 && data.takes_back.length === 0 ? (
-        note("No issue is linked to the changes in this deployment.")
+        note("This deployment neither delivers nor takes back an issue.")
       ) : (
         <>
           <IssueList ws={ws} heading={brings} issues={data.brings} />

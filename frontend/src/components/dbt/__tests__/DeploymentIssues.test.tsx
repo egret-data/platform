@@ -20,8 +20,8 @@ const READ = ["dbt:read", "dbt:environment:read", "dbt:release:read"];
 const PLANNER = [...READ, "dbt:plan:read"];
 const TITLE = "Issues in this deployment";
 const READING = "Egret is reading what these releases contain.";
-const RELOAD = "Reload the page to look again.";
-const NONE = "No issue is linked to the changes in this deployment.";
+const SLOW = "Still reading. Egret looks again every minute.";
+const NONE = "This deployment neither delivers nor takes back an issue.";
 
 let server: FakeDbtServer;
 beforeEach(() => localStorage.clear());
@@ -174,17 +174,29 @@ describe("issues in a deployment", () => {
     expect(asked()).toBe(3);
   });
 
-  it("stops asking after ten minutes and says to reload", async () => {
+  it("asks only once a minute after ten minutes, until it is ready", async () => {
     await pending();
     await pass(9 * 60_000);
-    expect(screen.queryByText(RELOAD)).toBeNull();
+    expect(screen.queryByText(SLOW)).toBeNull();
     await pass(61_000);
-    expect((await section()).getByText(RELOAD)).toBeTruthy();
+    expect((await section()).getByText(SLOW)).toBeTruthy();
     expect(screen.queryByText(READING)).toBeNull();
     const before = asked();
     expect(before).toBeLessThanOrEqual(41);
-    await pass(5 * 60_000);
-    expect(asked()).toBe(before);
+    await pass(5 * 60_000 + 100);
+    expect(asked() - before).toBeGreaterThanOrEqual(4);
+    expect(asked() - before).toBeLessThanOrEqual(5);
+    act(() => setVisibility("hidden"));
+    const hidden = asked();
+    await pass(3 * 60_000);
+    expect(asked()).toBe(hidden);
+    act(() => setVisibility("visible"));
+    server.deploymentIssues.dep1 = both();
+    await pass(60_100);
+    expect((await section()).getByRole("list", { name: "Delivered" })).toBeTruthy();
+    const done = asked();
+    await pass(3 * 60_000);
+    expect(asked()).toBe(done);
   });
 
   it("does not ask while the page is hidden", async () => {
