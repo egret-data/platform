@@ -78,7 +78,8 @@ pub(crate) async fn open_host(
 }
 
 /// The id the host of the project's connection reports for the repository at `repo_url`.
-/// `None` when it cannot be read.
+/// `None` when it cannot be read, or when `repo_url` is an old name the host only forwards: that
+/// name can be given to another repository later.
 pub(crate) async fn repository_id(
     st: &DbtState,
     ws: Uuid,
@@ -87,7 +88,10 @@ pub(crate) async fn repository_id(
 ) -> Option<i64> {
     let (host, _, _) = open_host(st, ws, project).await.ok()?;
     let repo = crate::githost::repo_slug(repo_url)?;
-    host.check(&repo).await.ok()?.repository_id
+    let info = host.check(&repo).await.ok()?;
+    info.full_name
+        .filter(|name| name.eq_ignore_ascii_case(&repo))?;
+    info.repository_id
 }
 
 struct Viewer {

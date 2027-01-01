@@ -74,7 +74,7 @@ async fn create_get_list_and_status_speak_githubs_wire_format() {
                 note(&s, &h, None);
                 (
                     [("x-oauth-scopes", "repo, read:org")],
-                    Json(json!({"id": 4242})),
+                    Json(json!({"id": 4242, "full_name": "acme/shop"})),
                 )
             }),
         )
@@ -107,6 +107,7 @@ async fn create_get_list_and_status_speak_githubs_wire_format() {
     let info = h.check("acme/shop").await.unwrap();
     assert_eq!(info.scopes, ["repo", "read:org"]);
     assert_eq!(info.repository_id, Some(4242));
+    assert_eq!(info.full_name.as_deref(), Some("acme/shop"));
 
     let pr = h
         .create_pr(

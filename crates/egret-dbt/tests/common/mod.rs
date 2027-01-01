@@ -1404,6 +1404,8 @@ pub fn forge_open(repo: &str, head: &str, from_fork: bool) -> i32 {
 pub struct FakeRefs {
     /// The host's id of the repository; unset: the host names none.
     pub repo_id: Option<i64>,
+    /// Set: the repository has this name now, and its old one is only forwarded.
+    pub forwarded_to: Option<String>,
     /// Branch lists asked for.
     pub lists: usize,
     /// The answer to a branch list.
@@ -1573,6 +1575,7 @@ impl egret_dbt::githost::GitHost for FakeHost {
             _ => Ok(egret_dbt::githost::TokenInfo {
                 scopes: vec!["repo".into()],
                 repository_id: refs(repo, |r| r.repo_id),
+                full_name: refs(repo, |r| r.forwarded_to.clone()).or_else(|| Some(repo.into())),
             }),
         }
     }

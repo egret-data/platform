@@ -335,6 +335,10 @@ impl GitHost for GitHubHost {
         Ok(TokenInfo {
             scopes,
             repository_id: body.get("id").and_then(Value::as_i64),
+            full_name: body
+                .get("full_name")
+                .and_then(Value::as_str)
+                .map(str::to_string),
         })
     }
 

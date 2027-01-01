@@ -1214,6 +1214,15 @@ async fn a_move_needs_the_same_repository_id_from_the_same_host() {
     let (s, b) = patch_project(&c, json!({"repo_url": url_of(&unknown)})).await;
     assert_in_use(s, &b);
 
+    // An old name of the same repository, which the host still forwards.
+    let old_name = renamed_repo();
+    common::refs(&old_name, |r| {
+        r.repo_id = Some(4242);
+        r.forwarded_to = Some(renamed_repo());
+    });
+    let (s, b) = patch_project(&c, json!({"repo_url": url_of(&old_name)})).await;
+    assert_in_use(s, &b);
+
     // The connection's host says nothing about a repository named on another web host.
     let same = renamed_repo();
     common::refs(&same, |r| r.repo_id = Some(4242));

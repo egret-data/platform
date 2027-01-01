@@ -77,6 +77,9 @@ pub struct TokenInfo {
     pub scopes: Vec<String>,
     /// The host's own id of the repository: it stays the same through a rename or transfer.
     pub repository_id: Option<i64>,
+    /// The `owner/name` the repository has now. A host that forwards an old name answers with
+    /// the new one here.
+    pub full_name: Option<String>,
 }
 
 /// What a host review says (GitHub's `state`).
