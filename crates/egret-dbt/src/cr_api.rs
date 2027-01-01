@@ -13,7 +13,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::change_store::{encode_cursor, CrFilter, CrRow, EventRow};
-use crate::error::{DbtHttpError, DbtResult};
+use crate::error::{DbtHttpError, DbtResult, RenameUnchecked};
 use crate::githost::{GitHost, GitHostError, NewPr, PrInfo, PrPatch, PrState};
 use crate::planning::links::Heard;
 use crate::planning::people;
@@ -77,21 +77,34 @@ pub(crate) async fn open_host(
     ))
 }
 
-/// The id the host of the project's connection reports for the repository at `repo_url`.
-/// `None` when it cannot be read, or when `repo_url` is an old name the host only forwards: that
-/// name can be given to another repository later.
+/// The id the host of the project's connection reports for the repository at `repo_url`; `None`
+/// when the host names none. The error is why it cannot be used. An old name the host only
+/// forwards does not count: that name can be given to another repository later.
 pub(crate) async fn repository_id(
     st: &DbtState,
     ws: Uuid,
     project: Uuid,
     repo_url: &str,
-) -> Option<i64> {
-    let (host, _, _) = open_host(st, ws, project).await.ok()?;
-    let repo = crate::githost::repo_slug(repo_url)?;
-    let info = host.check(&repo).await.ok()?;
-    info.full_name
-        .filter(|name| name.eq_ignore_ascii_case(&repo))?;
-    info.repository_id
+) -> Result<Option<i64>, RenameUnchecked> {
+    let (host, _, _) = open_host(st, ws, project).await.map_err(|e| match e {
+        ApiError::Domain(DbtHttpError::GitHostUnauthorized) => RenameUnchecked::CannotRead,
+        ApiError::Domain(DbtHttpError::GitHostNotConnected) => RenameUnchecked::NotConnected,
+        _ => RenameUnchecked::NoAnswer,
+    })?;
+    let Some(repo) = crate::githost::repo_slug(repo_url) else {
+        return Ok(None);
+    };
+    let info = host.check(&repo).await.map_err(|e| match e {
+        GitHostError::Unauthorized | GitHostError::NotFound => RenameUnchecked::CannotRead,
+        GitHostError::Blocked | GitHostError::Unreachable | GitHostError::Host(_) => {
+            RenameUnchecked::NoAnswer
+        }
+    })?;
+    match info.full_name {
+        Some(name) if name.eq_ignore_ascii_case(&repo) => Ok(info.repository_id),
+        Some(_) => Err(RenameUnchecked::OldName),
+        None => Ok(None),
+    }
 }
 
 struct Viewer {
@@ -575,6 +588,7 @@ pub async fn create(
     {
         return Err(ApiError::Domain(DbtHttpError::ChangeRequestExists));
     }
+    st.changes.check_same_repository(ws, project).await?;
     let pr = host
         .create_pr(
             &repo,
@@ -673,6 +687,7 @@ pub async fn update(
         None => None,
     };
     if touches_host {
+        st.changes.check_same_repository(ws, project).await?;
         let (host, repo, _) = open_host(st, ws, project).await?;
         if req.expected_title.is_some() || req.expected_description.is_some() {
             // The host has no conditional write, so this narrows the window, it does not close it.
@@ -801,6 +816,7 @@ pub async fn set_open(
         return Err(ApiError::Domain(DbtHttpError::ChangeRequestMerged));
     }
     if (cur.status == "open") != open {
+        st.changes.check_same_repository(ws, project).await?;
         let (host, repo, _) = open_host(st, ws, project).await?;
         let pr = host
             .update_pr(
@@ -899,6 +915,15 @@ pub async fn reconcile_project(st: &DbtState, ws: Uuid, project: Uuid) -> Result
             .list_open_prs(&repo, RECONCILE_CAP)
             .await
             .map_err(|e| format!("{e:?}"))?;
+        // The answer says which repository it is about: another one stops the pass here.
+        let listed = open.iter().find_map(|p| p.base_repo_id);
+        if st
+            .other_repository(ws, project, listed)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            return Err(crate::change_store::REPOSITORY_CHANGED.into());
+        }
         let seen: std::collections::HashSet<i32> = open.iter().map(|p| p.number).collect();
         let mut first_error: Option<String> = None;
         for pr in open.iter().filter(|p| !p.from_fork()) {
@@ -954,6 +979,13 @@ pub async fn reconcile_project(st: &DbtState, ws: Uuid, project: Uuid) -> Result
                     continue;
                 }
             };
+            if st
+                .other_repository(ws, project, pr.base_repo_id)
+                .await
+                .map_err(|e| e.to_string())?
+            {
+                return Err(crate::change_store::REPOSITORY_CHANGED.into());
+            }
             if let Err(e) = st
                 .apply_pr_settled(ws, project, &repo, &pr, None, None, Heard::Other, None)
                 .await

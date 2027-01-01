@@ -92094,6 +92094,13 @@
           "webhook": {
             "$ref": "#/components/schemas/DbtGitHostWebhook"
           },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the connection writes nothing, for a person to act on; absent while there is no\nreason."
+          },
           "status_publish": {
             "$ref": "#/components/schemas/DbtStatusPublish"
           },

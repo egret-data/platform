@@ -170,6 +170,7 @@ fn parse_pr(v: &Value) -> Option<PrInfo> {
         base_branch: s(base, "ref")?,
         base_sha: s(base, "sha"),
         base_repo: base.get("repo").and_then(|r| s(r, "full_name"))?,
+        base_repo_id: base.pointer("/repo/id").and_then(Value::as_i64),
         url: s(v, "html_url").unwrap_or_default(),
         mergeable: v.get("mergeable").and_then(Value::as_bool),
         merged_sha: s(v, "merge_commit_sha")

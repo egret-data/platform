@@ -524,6 +524,7 @@ async fn connecting_a_repository_closes_nothing() {
             base_branch: DEFAULT_BRANCH.into(),
             base_sha: Some("b".repeat(40)),
             base_repo: c.repo.clone(),
+            base_repo_id: None,
             url: format!("https://git.example.test/{}/pull/{number}", c.repo),
             mergeable: Some(true),
             merged_sha: Some("c".repeat(40)),

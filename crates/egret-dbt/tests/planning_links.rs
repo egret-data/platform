@@ -950,9 +950,11 @@ fn another_repository() -> String {
 fn assert_in_use(s: StatusCode, b: &serde_json::Value) {
     assert_eq!(s, StatusCode::CONFLICT, "{b}");
     assert_eq!(b["code"], "project_repository_in_use", "{b}");
-    assert_eq!(
-        b["error"],
-        "This project already has pull requests. Create a new dbt project for another repository.",
+    // Which reason the sentence names is tested in `repository_identity.rs`.
+    assert!(
+        b["error"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("This project already has pull requests")),
         "{b}"
     );
 }

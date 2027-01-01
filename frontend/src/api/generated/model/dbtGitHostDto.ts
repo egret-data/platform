@@ -25,6 +25,12 @@ export interface DbtGitHostDto {
   repo: string;
   token_secret_id: string;
   webhook: DbtGitHostWebhook;
+  /**
+     * Why the connection writes nothing, for a person to act on; absent while there is no
+     * reason.
+     * @nullable
+     */
+  problem?: string | null;
   status_publish: DbtStatusPublish;
   token_check?: null | DbtGitHostTokenCheck;
 }

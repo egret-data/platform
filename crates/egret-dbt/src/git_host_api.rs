@@ -50,6 +50,9 @@ fn dto(st: &DbtState, slug: &str, repo: String, r: GitHostRow) -> DbtGitHostDto 
             last_delivery_at: r.last_delivery_at,
             last_delivery_status: r.last_delivery_status,
         },
+        problem: r
+            .repo_mismatch_at
+            .map(|_| crate::change_store::REPOSITORY_CHANGED.to_string()),
         status_publish: match r.status_publish.as_str() {
             "ok" => DbtStatusPublish::Ok,
             "failing" => DbtStatusPublish::Failing,
@@ -155,6 +158,11 @@ pub async fn put(
         )
         .await?
         .ok_or(ApiError::Domain(DbtHttpError::ProjectRepositoryInUse))?;
+    // A new connection can already answer for another repository than the project's.
+    let row = match st.other_repository(ws, project, info.repository_id).await? {
+        true => st.changes.git_host(ws, project).await?.unwrap_or(row),
+        false => row,
+    };
     audit(
         st,
         ctx,

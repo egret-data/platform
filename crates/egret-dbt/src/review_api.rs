@@ -418,10 +418,19 @@ impl DbtState {
         heard: crate::planning::links::Heard,
         merged_by: Option<Uuid>,
     ) -> egret_core::Result<crate::change_store::Applied> {
-        let a = self
+        let a = match self
             .changes
             .apply_pr(ws, project, asked, pr, author_user, actor, heard, merged_by)
-            .await?;
+            .await
+        {
+            Err(egret_core::Error::Conflict(m)) if m == crate::change_store::REPOSITORY_CHANGED => {
+                if let Err(e) = self.other_repository(ws, project, pr.base_repo_id).await {
+                    tracing::warn!(%project, error = %e, "dbt: repository change not marked");
+                }
+                return Err(egret_core::Error::Conflict(m));
+            }
+            other => other?,
+        };
         if pr.state == crate::githost::PrState::Open
             && a.kinds
                 .iter()
@@ -430,6 +439,37 @@ impl DbtState {
             refresh_status(self, ws, project, pr.number).await;
         }
         Ok(a)
+    }
+
+    /// Whether `seen`, the repository id the host just reported, is another repository than the
+    /// project's. When it is, marks the connection, with one audit entry for the change of state.
+    /// An answer without an id says nothing.
+    pub(crate) async fn other_repository(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        seen: Option<i64>,
+    ) -> egret_core::Result<bool> {
+        let Some(seen) = seen else { return Ok(false) };
+        if !self.changes.is_other_repository(ws, project, seen).await? {
+            return Ok(false);
+        }
+        if self
+            .changes
+            .mark_other_repository(ws, project, seen)
+            .await?
+        {
+            self.audit.emit(egret_audit::AuditEvent::Mutation {
+                actor: None,
+                impersonator: None,
+                workspace_id: Some(ws),
+                action: "dbt_git_host:repository_changed".into(),
+                resource_type: "dbt_git_host".into(),
+                resource_id: Some(project.to_string()),
+                detail: serde_json::json!({"actor": "system", "repository_id": seen}),
+            });
+        }
+        Ok(true)
     }
 }
 
@@ -897,6 +937,11 @@ async fn merge_attempt(
     // for twice must not merge, record or audit twice. Read it before asking to merge.
     match host.get_pr(&repo, n).await {
         Ok(pr) => {
+            // A repository made again can have the same number and head: never merge into it.
+            if st.other_repository(ws, project, pr.base_repo_id).await? {
+                st.changes.release_merge(cr_id, attempt, "failed").await?;
+                return Err(Error::Conflict(crate::change_store::REPOSITORY_CHANGED.into()).into());
+            }
             if pr.merged || pr.state != crate::githost::PrState::Open {
                 st.changes.release_merge(cr_id, attempt, "failed").await?;
                 if let Err(e) = st
