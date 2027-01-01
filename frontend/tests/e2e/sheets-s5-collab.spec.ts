@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { chromium, test, expect, type Browser, type BrowserContext, type Page, type Route } from "@playwright/test";
 import { Api, ADMIN, WS, loginAs, cellAt, type Json } from "./sheetsS2Real";
+import { settled } from "./settled";
 
 /**
  * Plan Q1: the S5 hand-over and live view in two real browsers (two `browser.newContext()`), two real users, one of them the owner
@@ -228,7 +229,7 @@ test.describe("Sheets S5 hand-over and live view (real server, two browsers, two
       // B cannot type
       const before = b.cellWrites();
       await type(b.page, "D32", "nope");
-      await b.page.waitForTimeout(1_000);
+      await settled(b.page);
       expect(b.cellWrites(), "B sent no cell write").toBe(before);
       expect((await held(id)).D32).toBeUndefined();
     } finally {
@@ -541,7 +542,7 @@ test.describe("Sheets S5 hand-over and live view (real server, two browsers, two
       const before = a.cellWrites();
       const box = (await a.page.locator('[data-name="sheet-tab-grid"] canvas').first().boundingBox())!;
       await a.page.mouse.click(box.x + GUTTER + 4 * COL_W + 20, box.y + HEADER + 4 * ROW_H + 10);
-      await a.page.waitForTimeout(1_000);
+      await settled(a.page);
       expect(a.cellWrites(), "the paint format release sent nothing").toBe(before);
       // a non-holder: toolbar and menu are locked, keys write nothing
       await select(a.page, "A1:B2");
@@ -553,7 +554,7 @@ test.describe("Sheets S5 hand-over and live view (real server, two browsers, two
       await expect(a.page.getByRole("menuitem", { name: "Merge all", exact: true })).toHaveAttribute("aria-disabled", "true");
       await a.page.keyboard.press("Escape");
       await a.page.keyboard.press("Control+b");
-      await a.page.waitForTimeout(1_000);
+      await settled(a.page);
       expect(a.cellWrites(), "no key wrote either").toBe(before);
       const o = await ada.open(id, TAB);
       expect(o.body.sheet.merges ?? [], "no merge").toEqual([]);

@@ -151,9 +151,14 @@ test.describe("Sheets G4: pivots on sheets (mock API)", () => {
       await page.waitForTimeout(300);
       await inView(page);
       await shot(page, `${name}-read`);
-      // Two taps open the rows, before anything covers the pivot.
-      await page.touchscreen.tap(p.x - 120, p.y);
-      await page.touchscreen.tap(p.x - 120, p.y);
+      // Two taps open the rows. The first one brings the editor up over the lower half of the screen, so the cell is
+      // scrolled clear of it: otherwise the second tap lands on the editor whenever it is drawn in time.
+      const clear = 5 * 21;
+      await scroller.evaluate((e, top) => e.scrollTo({ left: 120, top }), clear);
+      await expect.poll(() => scroller.evaluate((e) => e.scrollTop)).toBe(clear);
+      await page.waitForTimeout(300);
+      await page.touchscreen.tap(p.x - 120, p.y - clear);
+      await page.touchscreen.tap(p.x - 120, p.y - clear);
       await expect.poll(() => server.drills.length).toBe(1);
       await expect(page.getByRole("tab", { name: /Orders – done/ })).toHaveAttribute("aria-selected", "true");
       await expect(page.locator('canvas [role="gridcell"]', { hasText: "status-1" }).first()).toBeAttached();
@@ -161,7 +166,7 @@ test.describe("Sheets G4: pivots on sheets (mock API)", () => {
       await shot(page, `${name}-drilled`);
       await page.getByRole("tab", { name: /Plan/ }).tap();
       await expect.poll(() => shown(page, 10, 1)).toBe("done");
-      await scroller.evaluate((e) => e.scrollTo({ left: 120 }));
+      await scroller.evaluate((e) => e.scrollTo({ left: 120, top: 0 }));
       await page.waitForTimeout(300);
       await page.touchscreen.tap(p.x - 120, p.y);
       await expect(editor(page)).toBeVisible();

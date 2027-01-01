@@ -5,6 +5,24 @@ from the Vitest unit suite (`npm test`) and are **not** run in standard CI —
 most need a live backend (some also a real in-cluster kind deploy), so they
 are a manual / opt-in smoke of their respective money-paths.
 
+## Mock specs (`*-mock.spec.ts`)
+
+These need no backend, database or SSO: every `/api` call is answered in the browser. Run them against a production
+build:
+
+```bash
+npm run test:e2e:mock                      # all of them; builds dist-e2e and serves it on :5198
+npm run test:e2e:mock -- dbt-wap-mock      # some of them
+```
+
+Port 5198 must be free: the run does not reuse a server that is already there. To run beside another run, choose another
+port with `EGRET_E2E_MOCK_PORT=5231 npm run test:e2e:mock`.
+
+The build is `vite.config.ts` plus the harness pages (`tests/e2e/vite.mock.config.mts`), written to `dist-e2e`.
+Prefer it to the dev server: the dev server serves hundreds of modules per page, and a single one that is slow, or
+aborted with `net::ERR_NETWORK_CHANGED` when Docker adds or removes a network interface, leaves the page blank.
+The build is much less exposed to that, not immune.
+
 ## Prerequisites
 
 The plain-local-stack specs (not the `*-kind` ones, which deploy their own

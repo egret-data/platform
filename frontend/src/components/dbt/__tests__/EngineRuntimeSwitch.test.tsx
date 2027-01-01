@@ -82,7 +82,7 @@ describe("Step-by-step switch on the Environments tab", () => {
     expect(row).toHaveTextContent("Scheduled pipelines run on Egret's pipeline engine");
     expect(row).toHaveAttribute("data-state", "on");
     expect(screen.queryByRole("switch", { name: LABEL })).toBeNull();
-    expect(screen.getByTestId("engine-runtime-explainer").textContent).toContain("Run now, backfills and asset runs keep running the way they did");
+    expect(screen.getByTestId("engine-runtime-explainer").textContent).toContain("whether a schedule, Run now, a rerun, a backfill or an asset starts them");
   });
 
   it("reads off when the server omits the field", async () => {

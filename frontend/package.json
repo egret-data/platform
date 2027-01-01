@@ -24,7 +24,8 @@
     "lint": "eslint . && node scripts/lint-legacy.mjs",
     "lint:legacy": "node scripts/lint-legacy.mjs",
     "lint:harness": "cd .. && frontend/node_modules/.bin/eslint --config frontend/eslint.config.js scripts/harness",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:e2e:mock": "playwright test --config playwright.mock.config.ts"
   },
   "dependencies": {
     "@dagrejs/dagre": "3.1.1",
