@@ -57112,6 +57112,115 @@
         ]
       }
     },
+    "/api/ws/{workspace}/dbt/projects/{id}/deployments/{dep}/issues": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "List the issues of a dbt deployment",
+        "description": "The issues linked to a pull request whose change the deployment's release has and the previous release of the environment has not (`brings`), or the reverse (`takes_back`). A first deployment brings everything its release has. Needs `dbt:plan:read` and `dbt:release:read`. No pull request is named.",
+        "operationId": "get_deployment_issues",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "dep",
+            "in": "path",
+            "description": "Deployment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtDeploymentIssues"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, dbt:plan:read or dbt:release:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/ws/{workspace}/dbt/projects/{id}/deployments/{dep}/reject": {
       "post": {
         "tags": [
@@ -86868,11 +86977,32 @@
           {
             "type": "object",
             "required": [
-              "timeline"
+              "timeline",
+              "delivery",
+              "reverted_by"
             ],
             "properties": {
               "timeline": {
                 "$ref": "#/components/schemas/DbtCrEventPage"
+              },
+              "delivery": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DbtPlanningDelivery",
+                    "description": "`null` unless the pull request is merged and its dbt project has an environment; also\nfor a reader without `dbt:environment:read`."
+                  }
+                ]
+              },
+              "reverted_by": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "The pull request that reverted this one; set only when `delivery` is `reverted`."
               }
             }
           }
@@ -89575,6 +89705,53 @@
             "format": "date-time"
           }
         }
+      },
+      "DbtDeploymentIssues": {
+        "type": "object",
+        "description": "The issues whose change a deployment brings or takes back, compared with the release the\nenvironment ran before. For a deployment that waits or failed: what it would do. Both lists\nare empty unless `state` is `ready`.",
+        "required": [
+          "state",
+          "same_release",
+          "brings",
+          "takes_back",
+          "truncated"
+        ],
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/DbtDeploymentIssuesState"
+          },
+          "same_release": {
+            "type": "boolean",
+            "description": "The deployment runs the release the environment already had (a re-run, or taking one back)."
+          },
+          "brings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPlanningIssueRef"
+            },
+            "description": "Ordered by number, at most 100."
+          },
+          "takes_back": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtPlanningIssueRef"
+            },
+            "description": "Ordered by number, at most 100. An issue also in `brings` is not repeated here."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "A list was cut at 100."
+          }
+        }
+      },
+      "DbtDeploymentIssuesState": {
+        "type": "string",
+        "description": "Whether the issues of a deployment could be worked out.",
+        "enum": [
+          "ready",
+          "pending",
+          "unavailable"
+        ]
       },
       "DbtDeploymentKind": {
         "type": "string",
@@ -95502,7 +95679,7 @@
       },
       "DbtPlanningDelivery": {
         "type": "string",
-        "description": "The delivery stage of a pull request; `null` before T5.",
+        "description": "Where the change of a merged pull request is running: `production`, `staging`, `merged`\n(in neither), `reverted`, or `pending` while Egret has not yet read what a release contains.",
         "enum": [
           "production",
           "staging",
@@ -96202,7 +96379,7 @@
               },
               {
                 "$ref": "#/components/schemas/DbtPlanningDelivery",
-                "description": "`null` before T5 and for a reader without `dbt:cr:read`."
+                "description": "`null` unless the pull request is merged and its dbt project has an environment; also\nfor a reader without `dbt:environment:read`, and inside a timeline entry."
               }
             ]
           },
@@ -96212,7 +96389,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "`null` before T5."
+            "description": "The pull request that reverted this one; set only when `delivery` is `reverted`."
           },
           "from_description": {
             "type": "boolean"

@@ -234,6 +234,8 @@ export class FakeDbtServer {
   /** P4.1 releases (newest first), deployments (newest first) and the dbt inbox; a test seeds them. */
   releases: Record<string, any>[] = [];
   deployments: Record<string, any>[] = [];
+  /** A10: the answer of `/deployments/{dep}/issues`, by deployment; none is a 404. */
+  deploymentIssues: Record<string, Reply> = {};
   /** The scheduled rerun of each environment (keyed by environment id). */
   redeploySchedules: Record<string, any> = {};
   /** How long the last build took, for the cost sentence. */
@@ -631,6 +633,10 @@ export class FakeDbtServer {
       const items = this.deployments.filter((d) => (!envFilter || d.environment_id === envFilter) && (statuses.length === 0 || statuses.includes(d.status)));
       return { status: 200, body: { items: items.map((d) => this.asSeen(d)), next_cursor: null } };
     }
+    const im = /^\/deployments\/([^/]+)\/issues$/.exec(rel);
+    if (im && method === "GET") {
+      return need("dbt:plan:read") ?? need("dbt:release:read") ?? this.deploymentIssues[im[1]] ?? err(404, "not_found", "dbt deployment not found");
+    }
     const dm = /^\/deployments\/([^/]+)(?:\/(approve|reject|cancel))?$/.exec(rel);
     if (dm) {
       const dep = this.deployments.find((d) => d.id === dm[1]);
@@ -876,7 +882,7 @@ export class FakeDbtServer {
       status_publish: "ok",
       token_check: { ok: true, scopes: ["repo:status", "pull_requests:write"], checked_at: "2026-12-08T07:00:00Z" },
     };
-    const base = { host: { kind: "github", url: "https://github.com/acme/shop/pull/", mergeable: true }, base_branch: "main", created_at: "2026-12-07T09:00:00Z", updated_at: "2026-12-08T07:40:00Z", sync: { state: "ok", last_synced_at: "2026-12-08T07:40:00Z" } };
+    const base = { delivery: null, reverted_by: null, host: { kind: "github", url: "https://github.com/acme/shop/pull/", mergeable: true }, base_branch: "main", created_at: "2026-12-07T09:00:00Z", updated_at: "2026-12-08T07:40:00Z", sync: { state: "ok", last_synced_at: "2026-12-08T07:40:00Z" } };
     const mk = (n: number, o: Record<string, any>) => ({ id: `cr${n}`, number: n, ...base, host: { ...base.host, url: `${base.host.url}${n}` }, ...o });
     this.changeRequests = [
       mk(12, { title: "Add orders_daily model", status: "open", head_branch: "feature/orders-daily", head_sha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", author: { user: { id: this.userId, display_name: "Linh Tran" }, host_login: "linhtran" }, ci: { state: "passed", run_id: "run12b", head_sha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", finished_at: "2026-12-08T07:40:00Z" }, schema: { name: "ci_cr12", state: "active" }, description: "Daily rollup of orders for finance." }),

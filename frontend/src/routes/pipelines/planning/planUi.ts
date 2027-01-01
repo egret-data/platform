@@ -1,6 +1,9 @@
 import type {
   DbtPlanningCloseReason,
+  DbtPlanningDelivery,
   DbtPlanningIssueType,
+  DbtPlanningPullRef,
+  DbtPlanningPullState,
   DbtPlanningStatus,
 } from "@/api/generated/model";
 import { errorText } from "@/lib/errorText";
@@ -20,6 +23,28 @@ export const STATUS_SEARCH: Record<DbtPlanningStatus, string> = {
   in_review: "in-review",
   done: "done",
 };
+
+const DELIVERY_TEXT: Record<DbtPlanningDelivery, (revertedBy: number | null) => string | null> = {
+  production: () => "Live in production",
+  staging: () => "In staging",
+  reverted: (by) => (by === null ? "Reverted" : `Reverted by #${by}`),
+  merged: () => null,
+  pending: () => null,
+};
+
+/** Where a merged change is running, in words; null when there is nothing to say. */
+export function deliveryText(pr: Pick<DbtPlanningPullRef, "delivery" | "reverted_by">): string | null {
+  // A newer server may answer a value this build does not know.
+  if (!pr.delivery || !Object.hasOwn(DELIVERY_TEXT, pr.delivery)) return null;
+  return DELIVERY_TEXT[pr.delivery](pr.reverted_by);
+}
+
+/** The icon's name; `delivery` is the words of `deliveryText`, and only a merged one has any. */
+export function pullRequestName(state: DbtPlanningPullState, delivery?: string | null): string {
+  const name = state.charAt(0).toUpperCase() + state.slice(1);
+  if (state !== "merged" || !delivery) return name;
+  return `${name}, ${delivery.charAt(0).toLowerCase()}${delivery.slice(1)}`;
+}
 
 /** A label name or milestone title with a comma or a double quote breaks the search grammar. */
 export function invalidNameReason(kind: "label" | "milestone", value: string): string | null {

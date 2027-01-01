@@ -27,6 +27,7 @@ mod ci_store;
 mod cr_api;
 mod cr_conversation;
 pub mod data_diff;
+pub mod delivery;
 mod deploy_api;
 mod deploy_gate;
 mod deploy_store;
@@ -199,6 +200,11 @@ pub use engine::{
     STARROCKS_ADAPTER_PIN,
 };
 pub use error::{DbtApiError, DbtHttpError, DbtResult};
+#[doc(hidden)]
+pub use git::inspect_with;
+pub use git::{
+    read_graph_with, GitHistoryReader, HistoryReader, ReadError, ReadLimits, HISTORY_CLONE_PREFIX,
+};
 pub use git::{
     BranchProbe, CommitInspector, CommitMeta, CommitReport, GitBranchProbe, GitCommitInspector,
     GitCredential, GitSubdirectoryProbe, GitSubdirectoryProbeWithTimeout, InspectError,

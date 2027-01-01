@@ -842,11 +842,45 @@ describe("Sub-issues", () => {
     expect(within(section).getByText("EG-9")).toBeInTheDocument();
     expect(within(section).getByText("EG-10")).toBeInTheDocument();
     const row9 = section.querySelector('[data-name="sub EG-9"]') as HTMLElement;
-    expect(within(row9).getByRole("img", { name: "Open" })).toBeInTheDocument();
-    expect(within(row9).getByRole("link", { name: "#50" })).toHaveAttribute("href", "/pipelines/acme/changes/p1/50");
+    // The issue's own state and its pull request's.
+    expect(within(row9).getAllByRole("img", { name: "Open" })).toHaveLength(2);
+    expect(within(row9).getByRole("link", { name: "Open, #50" })).toHaveAttribute("href", "/pipelines/acme/changes/p1/50");
     expect(within(row9).getByRole("img", { name: "minh" })).toBeInTheDocument();
     const header = document.querySelector("header")!;
     expect(within(header).getByTitle("Sub-issues")).toHaveTextContent("1 / 3");
+  });
+
+  it("reads a pull request's stage in the name and title of its link, and shows only the number", async () => {
+    const child = (number: number, over: Parameters<typeof pullRef>[0]) => ({
+      ...ISSUES.find((i) => i.number === 9)!,
+      number,
+      key: `EG-${number}`,
+      title: `Child ${number}`,
+      pull_requests: [pullRef({ state: "merged", title: "A change", ...over })],
+    });
+    resetServer({
+      children: [
+        child(21, { number: 45, delivery: "production" }),
+        child(22, { number: 46, delivery: "staging" }),
+        child(23, { number: 47, delivery: "reverted", reverted_by: 55 }),
+        child(24, { number: 48, delivery: "pending" }),
+      ],
+      sub_issues: subIssues(4, 4),
+    });
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    for (const [key, name, title] of [
+      ["EG-21", "Merged, live in production, #45", "A change · Live in production"],
+      ["EG-22", "Merged, in staging, #46", "A change · In staging"],
+      ["EG-23", "Merged, reverted by #55, #47", "A change · Reverted by #55"],
+      ["EG-24", "Merged, #48", "A change"],
+    ] as const) {
+      const row = subSection().querySelector(`[data-name="sub ${key}"]`) as HTMLElement;
+      const link = within(row).getByRole("link", { name });
+      expect(link).toHaveAttribute("title", title);
+      expect(link).toHaveTextContent(/^#4\d$/);
+      expect(within(link).getByRole("img", { name: name.replace(/, #4\d$/, "") })).toBeInTheDocument();
+    }
   });
 
   it("Create sub-issue opens the dialog with the parent set and Task preset, creates under it and opens the child", async () => {
@@ -1517,8 +1551,69 @@ describe("Delete issue and Development", () => {
     expect(within(dev).getByRole("img", { name: "Merged" })).toBeInTheDocument();
     expect(within(dev).getByRole("img", { name: "Closed" })).toBeInTheDocument();
     expect(within(dev).getByRole("link", { name: /#50/ })).toHaveAttribute("href", "/pipelines/acme/changes/p1/50");
-    expect(within(dev).getAllByText("Core data").length).toBeGreaterThan(0);
-    expect(within(dev).getByText("Ops")).toBeInTheDocument();
+    expect(within(dev).getByText("#50 · Core data")).toBeInTheDocument();
+    expect(within(dev).getByText("#51 · Ops")).toBeInTheDocument();
+  });
+
+  const staged = (number: number, over: Parameters<typeof pullRef>[0]) =>
+    pullRef({
+      number,
+      state: "merged",
+      title: `Change ${number}`,
+      project: { id: "p1", name: "Core data" },
+      href: `/pipelines/acme/changes/p1/${number}`,
+      ...over,
+    });
+  const lineOf = (number: number) =>
+    within(development()).getByRole("link", { name: new RegExp(`#${number} `) }).parentElement!;
+
+  it("says the number under each title, with where a merged change is running when known", async () => {
+    projectsData = [projectDto({ id: "p1", name: "Core data" })];
+    const pulls = [
+      staged(45, { delivery: "production" }),
+      staged(46, { delivery: "staging" }),
+      staged(47, { delivery: "reverted", reverted_by: 55 }),
+      staged(48, { delivery: "merged" }),
+      staged(49, { delivery: "pending" }),
+      staged(51, { delivery: null }),
+    ];
+    resetServer({ pull_requests: pulls, pull_requests_count: pulls.length });
+    projectsData = [projectDto({ id: "p1", name: "Core data" })];
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    expect(within(lineOf(45)).getByText("#45 · Live in production")).toHaveClass("text-muted-foreground");
+    expect(within(lineOf(46)).getByText("#46 · In staging")).toBeInTheDocument();
+    expect(within(lineOf(47)).getByText("#47 · Reverted by #55")).toBeInTheDocument();
+    for (const n of [48, 49, 51]) expect(within(lineOf(n)).getByText(`#${n}`)).toBeInTheDocument();
+    // The number is on the second line only; the link still says it to a screen reader.
+    const link = within(development()).getByRole("link", { name: "#45 Change 45" });
+    expect(link).toHaveTextContent(/^Change 45$/);
+  });
+
+  it("names the dbt project after the number when there are several", async () => {
+    const pulls = [
+      staged(45, { delivery: "production" }),
+      staged(46, { delivery: null, project: { id: "p2", name: "Ops" } }),
+    ];
+    resetServer({ pull_requests: pulls, pull_requests_count: 2 });
+    renderPage();
+    await screen.findByRole("heading", { level: 1 });
+    expect(within(lineOf(45)).getByText("#45 · Core data · Live in production")).toBeInTheDocument();
+    expect(within(lineOf(46)).getByText("#46 · Ops")).toBeInTheDocument();
+  });
+
+  it("changes the line after a refetch and keeps the open menu", async () => {
+    const user = userEvent.setup();
+    resetServer({ pull_requests: [staged(45, { delivery: "staging" })], pull_requests_count: 1 });
+    renderPage(undefined, true);
+    await screen.findByRole("heading", { level: 1 });
+    await user.click(within(development()).getByRole("button", { name: "Edit development" }));
+    await user.type(await screen.findByLabelText("Search pull requests"), "refund");
+    current = { ...current, pull_requests: [staged(45, { delivery: "production" })] };
+    // Not a user click: a pointer press outside would close the menu by itself.
+    fireEvent.click(screen.getByText("Refetch"));
+    await waitFor(() => expect(development()).toHaveTextContent("Live in production"));
+    expect(screen.getByLabelText("Search pull requests")).toHaveValue("refund");
   });
 
   it("hides the dbt project name when only one project exists", async () => {

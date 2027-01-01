@@ -5,7 +5,9 @@
 //! egret view of one pull request on the project's git host; its `number` is the host's PR number.
 //! See `drafts/p4.2-api-contract.md` (sections 1 to 3).
 
-use crate::planning::{DbtPlanningIssueRef, DbtPlanningProjectRef, DbtPlanningPullState};
+use crate::planning::{
+    DbtPlanningDelivery, DbtPlanningIssueRef, DbtPlanningProjectRef, DbtPlanningPullState,
+};
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
@@ -312,6 +314,13 @@ pub struct DbtChangeRequestDetailDto {
     #[serde(flatten)]
     pub change_request: DbtChangeRequestDto,
     pub timeline: DbtCrEventPage,
+    /// `null` unless the pull request is merged and its dbt project has an environment; also
+    /// for a reader without `dbt:environment:read`.
+    #[schema(required = true)]
+    pub delivery: Option<DbtPlanningDelivery>,
+    /// The pull request that reverted this one; set only when `delivery` is `reverted`.
+    #[schema(required = true)]
+    pub reverted_by: Option<i32>,
 }
 
 /// One page of pull requests, most recently updated first.

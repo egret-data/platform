@@ -595,6 +595,8 @@ pub struct NewRelease {
     pub changelog: Vec<DbtChangelogEntry>,
     /// `pipelines/*.yml` at `sha`, read and checked; stamped into the release.
     pub pipelines: Vec<crate::pipeline_store::Prepared>,
+    /// The commit and all its ancestors, compared with the merged pull requests.
+    pub history: crate::delivery::graph::History,
 }
 
 /// (user, display name, decision, reason, when)
@@ -699,6 +701,17 @@ impl ReleaseRepo {
             _ => internal(e),
         })?;
         crate::pipeline_store::insert(&mut tx, id, project, &n.pipelines).await?;
+        // Under the project lock taken above: a merge recorded before is seen here, a later one
+        // marks this release. In a savepoint, because this never stops a release: without the
+        // row the worker reads the repository again.
+        let mut save = sqlx::Acquire::begin(&mut *tx).await.map_err(internal)?;
+        match crate::delivery::contents::store_new(&mut save, project, id, &n.history).await {
+            Ok(()) => save.commit().await.map_err(internal)?,
+            Err(e) => {
+                tracing::warn!(error = %e, release = %id, "what the release contains was not stored");
+                save.rollback().await.map_err(internal)?;
+            }
+        }
         let dto = release_in(&mut tx, ws, project, id).await?;
         // A commit no change request merged through the gate (pushed straight to the branch, or
         // merged on the host): allowed, flagged, and the deploy gate warns (contract P4.2 Q14).

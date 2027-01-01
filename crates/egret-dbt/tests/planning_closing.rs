@@ -527,6 +527,7 @@ async fn connecting_a_repository_closes_nothing() {
             url: format!("https://git.example.test/{}/pull/{number}", c.repo),
             mergeable: Some(true),
             merged_sha: Some("c".repeat(40)),
+            merged_at: None,
             author_login: "someone".into(),
             node_id: None,
         };

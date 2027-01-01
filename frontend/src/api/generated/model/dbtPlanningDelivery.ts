@@ -7,7 +7,8 @@
  */
 
 /**
- * The delivery stage of a pull request; `null` before T5.
+ * Where the change of a merged pull request is running: `production`, `staging`, `merged`
+ * (in neither), `reverted`, or `pending` while Egret has not yet read what a release contains.
  */
 export type DbtPlanningDelivery = typeof DbtPlanningDelivery[keyof typeof DbtPlanningDelivery];
 

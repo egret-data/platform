@@ -5,8 +5,10 @@
 //! an SSH deploy key is written to a 0600 file in a fresh private directory that is removed
 //! before this function returns. Any secret that git echoes back in an error is redacted.
 
+use crate::delivery::graph::{commit_id, Graph, History, MAX_COMMITS};
 use base64::Engine as _;
 use egret_egress::{DestinationError, Resolver, SsrfPolicy};
+use std::collections::HashSet;
 use std::net::IpAddr;
 use std::process::Stdio;
 use std::time::Duration;
@@ -43,7 +45,11 @@ struct TempDir(std::path::PathBuf);
 
 impl TempDir {
     fn new(prefix: &str) -> Self {
-        Self(std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4())))
+        Self::under(&std::env::temp_dir(), prefix)
+    }
+
+    fn under(base: &std::path::Path, prefix: &str) -> Self {
+        Self(base.join(format!("{prefix}-{}", uuid::Uuid::new_v4())))
     }
 
     fn path(&self) -> &std::path::Path {
@@ -208,6 +214,20 @@ async fn run_net(
     run_net_program("git", args, cwd, cred, allow_protocols, pin, timeout).await
 }
 
+const OWN_LIMIT_GRACE: Duration = Duration::from_secs(5);
+
+/// The `timeout` program, where the host has one (coreutils, busybox).
+fn own_limit() -> Option<&'static std::path::Path> {
+    static FOUND: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            std::env::split_paths(&std::env::var_os("PATH")?)
+                .map(|dir| dir.join("timeout"))
+                .find(|p| p.is_file())
+        })
+        .as_deref()
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_net_program(
     program: &str,
@@ -218,7 +238,18 @@ async fn run_net_program(
     pin: Option<&Pin>,
     timeout: Duration,
 ) -> Result<String, String> {
-    let mut cmd = Command::new(program);
+    // A server killed with -9 runs no clean-up, so git also ends by a limit of its own:
+    // `timeout` ends the whole group a little after the limit used here.
+    let mut cmd = match own_limit() {
+        Some(limit) => {
+            let seconds = (timeout + OWN_LIMIT_GRACE).as_secs().max(1);
+            let mut cmd = Command::new(limit);
+            // TERM, not KILL: uutils' `timeout` passes KILL to its child alone, not to `ssh`.
+            cmd.args(["-k", "5"]).arg(seconds.to_string()).arg(program);
+            cmd
+        }
+        None => Command::new(program),
+    };
     cmd.args(args);
     if let Some(d) = cwd {
         cmd.current_dir(d);
@@ -254,7 +285,8 @@ async fn run_net_program(
     }
 
     let mut secrets: Vec<String> = Vec::new();
-    let mut key_dir: Option<std::path::PathBuf> = None;
+    // Removed on every way out, also when the caller drops this future.
+    let mut _key_dir: Option<TempDir> = None;
     match cred {
         Some(GitCredential::Basic { username, password }) => {
             let token =
@@ -263,10 +295,10 @@ async fn run_net_program(
             secrets.extend([password.clone(), token]);
         }
         Some(GitCredential::SshKey(key)) => {
-            let dir = std::env::temp_dir().join(format!("egret-dbt-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir(&dir).map_err(|e| format!("cannot stage ssh key: {e}"))?;
-            set_mode(&dir, 0o700);
-            let path = dir.join("id");
+            let dir = TempDir::new("egret-dbt");
+            std::fs::create_dir(dir.path()).map_err(|e| format!("cannot stage ssh key: {e}"))?;
+            set_mode(dir.path(), 0o700);
+            let path = dir.path().join("id");
             // A trailing newline is required by OpenSSH.
             let mut body = key.clone();
             if !body.ends_with('\n') {
@@ -284,7 +316,7 @@ async fn run_net_program(
                 ),
             );
             secrets.push(key.clone());
-            key_dir = Some(dir);
+            _key_dir = Some(dir);
         }
         None => {
             if !ssh_pin.is_empty() {
@@ -308,18 +340,14 @@ async fn run_net_program(
     let result = match cmd.spawn() {
         Err(e) => Ok(Err(e)),
         Ok(child) => {
-            let pid = child.id();
+            let mut group = GroupGuard(child.id());
             let r = tokio::time::timeout(timeout, child.wait_with_output()).await;
-            if r.is_err() {
-                // Take the whole group down: `git` forks `ssh`/`git-remote-https`.
-                kill_group(pid);
+            if r.is_ok() {
+                group.0 = None;
             }
             r
         }
     };
-    if let Some(dir) = key_dir {
-        let _ = std::fs::remove_dir_all(dir);
-    }
     let refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
     match result {
         Err(_) => Err(format!("git timed out after {}s", timeout.as_secs())),
@@ -512,6 +540,8 @@ pub struct CommitReport {
     pub log: Vec<CommitMeta>,
     /// The `pipelines/*.yml` files at `head`, read once so the release carries its own copy.
     pub pipelines: Vec<PipelineFile>,
+    /// `head` and all its ancestors, for the delivery stage. Never a reason to refuse.
+    pub history: History,
 }
 
 /// One `pipelines/<name>.yml` of a commit.
@@ -719,14 +749,215 @@ pub async fn inspect_with(
                 text,
             });
         }
+        let history = history_of(&dir_path, sha, MAX_COMMITS).await;
         Ok(CommitReport {
             head,
             log,
             pipelines,
+            history,
         })
     }
     .await;
     out
+}
+
+/// Why a repository's commits could not be read. The text goes to the log only, already
+/// redacted.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReadError {
+    Unreachable(String),
+    /// Too many commits, or a clone over the size limit.
+    TooLong,
+}
+
+/// Reads all commits of a branch, to say what releases made earlier contain.
+#[async_trait::async_trait]
+pub trait HistoryReader: Send + Sync {
+    async fn graph(
+        &self,
+        url: &str,
+        branch: &str,
+        cred: Option<&GitCredential>,
+        policy: &SsrfPolicy,
+        resolver: &dyn Resolver,
+    ) -> Result<Graph, ReadError>;
+}
+
+/// What one history clone may take.
+#[derive(Debug, Clone, Copy)]
+pub struct ReadLimits {
+    pub time: Duration,
+    pub commits: usize,
+    /// Size of the clone on disk. A server that ignores the filter sends every file.
+    pub bytes: u64,
+}
+
+impl Default for ReadLimits {
+    fn default() -> Self {
+        Self {
+            time: CLONE_TIMEOUT,
+            commits: MAX_COMMITS,
+            bytes: 1 << 30,
+        }
+    }
+}
+
+/// Name of the clone folders of [`GitHistoryReader`], without the random part.
+pub const HISTORY_CLONE_PREFIX: &str = "egret-dbt-hist";
+
+pub struct GitHistoryReader {
+    pub tmp: std::path::PathBuf,
+}
+
+#[async_trait::async_trait]
+impl HistoryReader for GitHistoryReader {
+    async fn graph(
+        &self,
+        url: &str,
+        branch: &str,
+        cred: Option<&GitCredential>,
+        policy: &SsrfPolicy,
+        resolver: &dyn Resolver,
+    ) -> Result<Graph, ReadError> {
+        let pin = vet_remote(url, policy, resolver).await.map_err(|e| {
+            ReadError::Unreachable(match e {
+                VetError::Blocked => "the repository host is not allowed".into(),
+                VetError::Unresolvable => "the repository host does not resolve".into(),
+            })
+        })?;
+        read_graph_with(
+            &self.tmp,
+            url,
+            branch,
+            cred,
+            "https:ssh",
+            Some(&pin),
+            ReadLimits::default(),
+        )
+        .await
+    }
+}
+
+/// Bytes under `dir`; files that vanish while it is read count for nothing.
+fn size_of(dir: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|e| match e.metadata() {
+            Ok(m) if m.is_dir() => size_of(&e.path()),
+            Ok(m) => m.len(),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+/// Clone the commits of `branch` (no trees, no blobs) into a private folder under `tmp` and list
+/// them. The folder and the git processes are gone when this returns or is dropped.
+pub async fn read_graph_with(
+    tmp: &std::path::Path,
+    url: &str,
+    branch: &str,
+    cred: Option<&GitCredential>,
+    allow_protocols: &str,
+    pin: Option<&Pin>,
+    limits: ReadLimits,
+) -> Result<Graph, ReadError> {
+    let dir = TempDir::under(tmp, HISTORY_CLONE_PREFIX);
+    let args: Vec<String> = [
+        "clone",
+        "--quiet",
+        "--bare",
+        "--filter=tree:0",
+        "--no-tags",
+        "--single-branch",
+        "--branch",
+        branch,
+        "--",
+        url,
+        &dir.path().display().to_string(),
+    ]
+    .iter()
+    .map(|a| a.to_string())
+    .collect();
+    let too_big = async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            if size_of(dir.path()) > limits.bytes {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        r = run_net(&args, None, cred, allow_protocols, pin, limits.time) => {
+            r.map_err(ReadError::Unreachable)?;
+        }
+        () = too_big => return Err(ReadError::TooLong),
+    }
+    if size_of(dir.path()) > limits.bytes {
+        return Err(ReadError::TooLong);
+    }
+    let count = format!("--max-count={}", limits.commits + 1);
+    let out = local_git(
+        dir.path(),
+        &["rev-list", "--parents", &count, "HEAD"],
+        HISTORY_TIMEOUT,
+    )
+    .await
+    .ok_or_else(|| ReadError::Unreachable("cannot list the commits".into()))?;
+    if out.lines().count() > limits.commits {
+        return Err(ReadError::TooLong);
+    }
+    Graph::parse(&out).map_err(ReadError::Unreachable)
+}
+
+const HISTORY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// `sha` and all its ancestors, from a local clone. A walk that hits `limit` stores nothing: a
+/// part of a history would read as "this change is not here".
+async fn history_of(dir: &std::path::Path, sha: &str, limit: usize) -> History {
+    let count = format!("--max-count={}", limit + 1);
+    let Some(out) = local_git(dir, &["rev-list", &count, sha], HISTORY_TIMEOUT).await else {
+        return History::Unreadable;
+    };
+    if out.lines().count() > limit {
+        return History::TooLong;
+    }
+    match out.lines().map(commit_id).collect::<Option<HashSet<_>>>() {
+        Some(all) if !all.is_empty() => History::Known(all),
+        _ => History::Unreadable,
+    }
+}
+
+/// A `git` command on a local clone: no network, its own process group, a time limit.
+async fn local_git(dir: &std::path::Path, args: &[&str], timeout: Duration) -> Option<String> {
+    let child = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", std::env::temp_dir())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    let mut group = GroupGuard(child.id());
+    let out = tokio::time::timeout(timeout, child.wait_with_output())
+        .await
+        .ok()?
+        .ok()?;
+    group.0 = None;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Most save-time subdirectory probes that clone at once. A save that finds every permit taken
@@ -906,6 +1137,17 @@ pub fn change_requests(subjects: &[&str]) -> Vec<i32> {
         }
     }
     out
+}
+
+/// Takes the whole process group down when dropped with a pid in it: after a timeout, and when
+/// the future that waits for the process is itself dropped. `git` forks `ssh` and
+/// `git-remote-https`, which killing `git` alone would leave running.
+struct GroupGuard(Option<u32>);
+
+impl Drop for GroupGuard {
+    fn drop(&mut self) {
+        kill_group(self.0.take());
+    }
 }
 
 fn signal_group(signal: &str, pid: Option<u32>) {
@@ -1379,6 +1621,27 @@ mod tests {
         (dir, url)
     }
 
+    /// A walk that reaches its limit gives nothing, not the part it walked.
+    #[tokio::test]
+    async fn a_history_over_the_limit_is_not_kept() {
+        let (dir, _) = local_subdirectory_repo();
+        for n in ["second", "third"] {
+            let o = std::process::Command::new("git")
+                .args(["-c", "user.name=Ann", "-c", "user.email=ann@example.com"])
+                .args(["commit", "-q", "--allow-empty", "-m", n])
+                .current_dir(&dir)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(o.status.success());
+        }
+        let all = history_of(&dir, "HEAD", 3).await;
+        let cut = history_of(&dir, "HEAD", 2).await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(matches!(all, History::Known(h) if h.len() == 3));
+        assert!(matches!(cut, History::TooLong));
+    }
+
     /// KI-420 follow-up: the save-time subdirectory probe gives up at its own short timeout, not
     /// the two-minute clone timeout.
     #[tokio::test(start_paused = true)]
@@ -1550,6 +1813,45 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    }
+
+    /// A server killed during a clone runs none of its own clean-up: git still ends, by a limit
+    /// of its own. Forgetting the future stands for the kill.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_network_git_ends_without_its_parent() {
+        let scratch = std::env::temp_dir().join(format!("egret-dbt-wrap-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let (_, sleep_bin) = real_git_and_sleep();
+        let child_file = scratch.join("child.pid");
+        let program = git_wrapper(
+            &scratch,
+            &format!(
+                "{sleep_bin} 300 &\necho $! > {}\nwait",
+                child_file.display()
+            ),
+        );
+        let mut run = Box::pin(async move {
+            run_net_program(
+                &program,
+                &[],
+                None,
+                None,
+                "file",
+                None,
+                Duration::from_secs(1),
+            )
+            .await
+        });
+        let pid = tokio::select! {
+            pid = read_pid_file(&child_file) => pid,
+            out = &mut run => panic!("ended before it started its child: {out:?}"),
+        };
+        std::mem::forget(run);
+        let gone = wait_for_process_exit(pid, Duration::from_secs(15)).await;
+        kill_pid(pid);
+        let _ = std::fs::remove_dir_all(&scratch);
+        assert!(gone, "git's child {pid} outlived the time limit");
     }
 
     /// A probe future dropped while its local `git ls-tree` runs kills that child process.

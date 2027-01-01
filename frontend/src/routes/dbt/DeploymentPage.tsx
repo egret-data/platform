@@ -32,6 +32,7 @@ import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { errorText } from "@/lib/errorText";
 import { dbtErrorKind, dbtErrorMessage, deploymentFailureText } from "@/components/dbt/dbtErrors";
+import DeploymentIssues from "@/routes/dbt/deploy/DeploymentIssues";
 import PhaseStepper from "@/routes/dbt/deploy/PhaseStepper";
 import {
   DEPLOYMENT_STATUS_LABEL,
@@ -354,6 +355,8 @@ export default function DeploymentPage() {
             ) : null}
           </dl>
         </section>
+
+        <DeploymentIssues key={depId} ws={ws} projectId={projectId} depId={depId} status={dep.status} />
 
         <section aria-labelledby="dep-approvals" className="space-y-3">
           <h2 id="dep-approvals" className="text-base font-semibold">

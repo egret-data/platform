@@ -8,6 +8,9 @@
 //! who may call a route (`dbt:read` / `dbt:develop` / `dbt:manage`), that the `dbt` feature is
 //! off by default, and that the router and the OpenAPI document declare the same routes.
 
+pub mod delivery;
+pub mod delivery_worker;
+pub mod git_repo;
 pub mod planning_links;
 pub mod pod;
 pub mod rig;
@@ -171,6 +174,7 @@ impl egret_dbt::CommitInspector for FakeCommits {
             log: vec![head.clone(), earlier],
             head,
             pipelines,
+            history: egret_dbt::delivery::graph::History::Unreadable,
         })
     }
 }
@@ -368,6 +372,16 @@ async fn seed_roles(db: &Db) {
             all.into_iter().filter(|p| *p != without).collect(),
         ));
     }
+    // A10 T9: may list the issues of a deployment and nothing about pull requests.
+    // The two rights of the issues of a deployment, without `dbt:read`.
+    roles.push((
+        "dbt_issue_noread".into(),
+        vec!["dbt:plan:read", "dbt:release:read"],
+    ));
+    roles.push((
+        "dbt_issue_viewer".into(),
+        vec!["dbt:read", "dbt:plan:read", "dbt:release:read"],
+    ));
     // May create releases but holds no `pipeline:*` permission (G8 QA A5).
     roles.push((
         "dbt_release_no_pipeline".into(),
@@ -748,6 +762,13 @@ impl Fixture {
     }
 
     /// The same fixture whose save-time subdirectory probe is `probe`.
+    #[allow(dead_code)]
+    pub fn with_commits(mut self, commits: Arc<dyn egret_dbt::CommitInspector>) -> Self {
+        self.state.commits = commits;
+        self.router = router_of(&self.state);
+        self
+    }
+
     #[allow(dead_code)]
     pub fn with_subdirectories(mut self, probe: Arc<dyn egret_dbt::SubdirectoryProbe>) -> Self {
         self.state.subdirectories = probe;
@@ -1366,6 +1387,7 @@ pub fn forge_open(repo: &str, head: &str, from_fork: bool) -> i32 {
         url: format!("https://git.example.test/{repo}/pull/{number}"),
         mergeable: Some(true),
         merged_sha: None,
+        merged_at: None,
         author_login: "someone".into(),
         node_id: Some(format!("PR_{repo}_{number}")),
     });
@@ -1573,6 +1595,7 @@ impl egret_dbt::githost::GitHost for FakeHost {
             url: format!("https://git.example.test/{repo}/pull/{number}"),
             mergeable: Some(true),
             merged_sha: None,
+            merged_at: None,
             author_login: "bot".into(),
             node_id: Some(format!("PR_{repo}_{number}")),
         };

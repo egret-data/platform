@@ -272,6 +272,7 @@ struct PrCur {
     draft: bool,
     head_sha: String,
     base_branch: String,
+    merged_sha: Option<String>,
 }
 
 /// What applying a pull request to its change request did.
@@ -436,7 +437,7 @@ impl ChangeRepo {
         };
         let status = status_of(pr);
         let cur: Option<PrCur> = sqlx::query_as(
-            "SELECT id, status, title, description, draft, head_sha, base_branch \
+            "SELECT id, status, title, description, draft, head_sha, base_branch, merged_sha \
              FROM dbt.change_requests WHERE project_id = $1 AND number = $2 FOR UPDATE",
         )
         .bind(project)
@@ -444,6 +445,10 @@ impl ChangeRepo {
         .fetch_optional(&mut *tx)
         .await
         .map_err(internal)?;
+        let is_new = cur.is_none();
+        let changed = cur
+            .as_ref()
+            .is_some_and(|old| old.description != pr.body || old.base_branch != pr.base_branch);
         let old_state = cur.as_ref().map(|old| PrState {
             status: old.status.clone(),
             body: old.description.clone(),
@@ -453,6 +458,10 @@ impl ChangeRepo {
         let mut kinds: Vec<&'static str> = Vec::new();
         let mut stale_from: Option<String> = None;
         let mut events: Vec<(&'static str, serde_json::Value)> = Vec::new();
+        // What the row knew of a merge before this write: (merged, has the merge commit).
+        let was_merged = cur
+            .as_ref()
+            .map(|old| (old.status == "merged", old.merged_sha.is_some()));
         let (id, created) = match cur {
             None => {
                 if !crate::githost::repo_slug(&repo_url)
@@ -590,6 +599,34 @@ impl ChangeRepo {
         if stale_from.is_some() {
             crate::review_store::mark_stale(&mut tx, project, id, &pr.head_sha, actor).await?;
         }
+        // A merge heard now, perhaps after a release that already contains it.
+        let newly_merged = effective_status == "merged"
+            && match was_merged {
+                Some((true, had_commit)) => !had_commit && pr.merged_sha.is_some(),
+                _ => true,
+            };
+        if newly_merged {
+            crate::delivery::contents::merge_recorded(&mut tx, project, pr.merged_at)
+                .await
+                .map_err(internal)?;
+        }
+        crate::delivery::reverts::on_pull_request(
+            &mut tx,
+            &crate::delivery::reverts::RevertSeen {
+                project,
+                cr: id,
+                number: pr.number,
+                repo: &pr.base_repo,
+                was_merged: was_merged.is_some_and(|(merged, _)| merged),
+                merged: effective_status == "merged",
+                is_new,
+                base_is_default: pr.base_branch == default_branch,
+                body: pr.body.as_deref(),
+                changed,
+            },
+        )
+        .await
+        .map_err(internal)?;
         // The planning hook runs in this transaction: an error of the hook fails the whole
         // write, so the pull request never ends up merged in Egret with its effect lost.
         crate::planning::links::on_pull_request(

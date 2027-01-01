@@ -35,7 +35,7 @@ import { SearchBox } from "./SearchBox";
 import { hasTerm, toggleTerm } from "./searchTerms";
 import { usePlanShortcuts } from "./usePlanShortcuts";
 import { useSearch } from "./useSearch";
-import { PLAN_READ_REASON, REASON_LABEL, issuePath } from "./planUi";
+import { PLAN_READ_REASON, REASON_LABEL, deliveryText, issuePath } from "./planUi";
 
 type TabState = "open" | "closed";
 
@@ -270,6 +270,14 @@ function StateTab({
   );
 }
 
+/** What the one icon of a row says for all its linked pull requests: only what is true of each. */
+function iconName(prs: NonNullable<DbtPlanningIssue["pull_requests"]>) {
+  const first = prs[0]!;
+  if (prs.some((p) => p.state !== first.state)) return { name: `${prs.length} pull requests` };
+  const delivery = deliveryText(first);
+  return { delivery: prs.every((p) => deliveryText(p) === delivery) ? delivery : undefined };
+}
+
 function IssueRow({
   issue,
   ws,
@@ -333,7 +341,7 @@ function IssueRow({
               title="Linked pull requests"
               className="inline-flex items-center gap-1 hover:underline"
             >
-              <PullRequestIcon state={prs[0]!.state} />
+              <PullRequestIcon state={prs[0]!.state} {...iconName(prs)} />
               <span className="tabular-nums">{prs.length}</span>
             </Link>
           ) : null}

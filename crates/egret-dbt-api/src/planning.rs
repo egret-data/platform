@@ -74,7 +74,8 @@ pub enum DbtPlanningPullState {
     Closed,
 }
 
-/// The delivery stage of a pull request; `null` before T5.
+/// Where the change of a merged pull request is running: `production`, `staging`, `merged`
+/// (in neither), `reverted`, or `pending` while Egret has not yet read what a release contains.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DbtPlanningDelivery {
@@ -188,10 +189,11 @@ pub struct DbtPlanningPullRef {
     pub number: i32,
     pub title: String,
     pub state: DbtPlanningPullState,
-    /// `null` before T5 and for a reader without `dbt:cr:read`.
+    /// `null` unless the pull request is merged and its dbt project has an environment; also
+    /// for a reader without `dbt:environment:read`, and inside a timeline entry.
     #[schema(required = true)]
     pub delivery: Option<DbtPlanningDelivery>,
-    /// `null` before T5.
+    /// The pull request that reverted this one; set only when `delivery` is `reverted`.
     #[schema(required = true)]
     pub reverted_by: Option<i32>,
     pub from_description: bool,

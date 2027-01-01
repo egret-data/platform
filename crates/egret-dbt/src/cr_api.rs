@@ -465,9 +465,24 @@ pub async fn get(
     let id = r.id;
     let v = viewer(st, ctx).await;
     let plan_read = can_read_plans(st, ctx).await;
+    let change_request = to_dto(r, &v, true);
+    let stage = if change_request.status == DbtChangeRequestStatus::Merged
+        && egret_core::authz::require(&*st.pdp, ctx, crate::DBT_ENVIRONMENT_READ)
+            .await
+            .is_ok()
+    {
+        crate::delivery::read::stages(&st.changes.db, ws, &[(project, id)])
+            .await
+            .map_err(crate::change_store::internal)?
+            .remove(&id)
+    } else {
+        None
+    };
     Ok(DbtChangeRequestDetailDto {
-        change_request: to_dto(r, &v, true),
+        change_request,
         timeline: timeline_page(st, ctx, ws, id, TIMELINE_ON_DETAIL, None, plan_read).await?,
+        delivery: stage.map(|s| s.delivery),
+        reverted_by: stage.and_then(|s| s.reverted_by),
     })
 }
 
