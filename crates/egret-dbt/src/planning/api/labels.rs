@@ -17,6 +17,7 @@ use crate::planning::labels::{self, LabelPatch};
 use crate::planning::{need_read, need_write};
 use crate::routes::DbtState;
 
+use super::issues::charge_write;
 use super::{body, uuid};
 
 pub(crate) fn router() -> Router<DbtState> {
@@ -84,6 +85,7 @@ pub(crate) async fn list_labels(
         (status = 403, description = "Missing dbt:read or dbt:plan:write, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 409, description = "`plan_label_exists` or `plan_limit_reached`", body = ErrorBody),
         (status = 422, description = "`plan_text_too_long` (`details.field`, `details.max`)", body = ErrorBody),
+        (status = 429, description = "More than 60 planning writes a minute by this person", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -93,6 +95,7 @@ pub(crate) async fn create_label(
     raw_body: Result<Json<DbtPlanningCreateLabel>, JsonRejection>,
 ) -> DbtResult<(StatusCode, Json<DbtPlanningLabel>)> {
     need_write(&st, &ctx).await?;
+    charge_write(&st, ctx.workspace_id.0, ctx.principal.user_id.0)?;
     let req = body(raw_body)?;
     let ws = ctx.workspace_id.0;
     let mut tx = st.planning.db.pool.begin().await.map_err(internal)?;
@@ -127,6 +130,7 @@ pub(crate) async fn create_label(
         (status = 404, description = "No such label in this workspace", body = ErrorBody),
         (status = 409, description = "`plan_label_exists`", body = ErrorBody),
         (status = 422, description = "`plan_text_too_long` (`details.field`, `details.max`)", body = ErrorBody),
+        (status = 429, description = "More than 60 planning writes a minute by this person", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -137,6 +141,7 @@ pub(crate) async fn update_label(
     raw_body: Result<Json<DbtPlanningUpdateLabel>, JsonRejection>,
 ) -> DbtResult<Json<DbtPlanningLabel>> {
     need_write(&st, &ctx).await?;
+    charge_write(&st, ctx.workspace_id.0, ctx.principal.user_id.0)?;
     let id = uuid(&label, "label id")?;
     let req = body(raw_body)?;
     let ws = ctx.workspace_id.0;
@@ -180,6 +185,7 @@ pub(crate) async fn update_label(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:plan:write, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "No such label in this workspace", body = ErrorBody),
+        (status = 429, description = "More than 60 planning writes a minute by this person", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -189,6 +195,7 @@ pub(crate) async fn delete_label(
     Path((_ws, label)): Path<(String, String)>,
 ) -> DbtResult<StatusCode> {
     need_write(&st, &ctx).await?;
+    charge_write(&st, ctx.workspace_id.0, ctx.principal.user_id.0)?;
     let id = uuid(&label, "label id")?;
     let ws = ctx.workspace_id.0;
     let by = ctx.principal.user_id.0;

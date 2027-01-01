@@ -319,7 +319,7 @@ fn named_head(f: &Value, status: &str) -> Option<String> {
 #[async_trait::async_trait]
 impl GitHost for GitHubHost {
     async fn check(&self, repo: &str) -> GitHostResult<TokenInfo> {
-        let (_, headers, _) = self
+        let (_, headers, body) = self
             .call(Method::GET, &format!("/repos/{repo}"), None)
             .await?;
         let scopes = headers
@@ -332,7 +332,10 @@ impl GitHost for GitHubHost {
                     .collect()
             })
             .unwrap_or_default();
-        Ok(TokenInfo { scopes })
+        Ok(TokenInfo {
+            scopes,
+            repository_id: body.get("id").and_then(Value::as_i64),
+        })
     }
 
     async fn create_pr(&self, repo: &str, new: &NewPr) -> GitHostResult<PrInfo> {

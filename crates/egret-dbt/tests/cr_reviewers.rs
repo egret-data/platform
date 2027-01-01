@@ -557,6 +557,24 @@ async fn asking_is_limited_like_the_other_pull_request_writes() {
 }
 
 #[tokio::test]
+async fn searching_for_a_reviewer_is_limited_per_person() {
+    let c = setup().await;
+    let n = c.open(&c.author, "feat-a").await;
+    for i in 1..=60 {
+        let (s, b) = c.get(&c.author, n, "/reviewers/candidates?q=a").await;
+        assert_eq!(s, StatusCode::OK, "search {i}: {b}");
+    }
+    let (s, b) = c.get(&c.author, n, "/reviewers/candidates?q=a").await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{b}");
+    // A caller without the right is refused for that; another person is not limited.
+    let reader = c.fx.member("dbt_only_read").await;
+    let (s, b) = c.get(&reader, n, "/reviewers/candidates?q=a").await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+    let (s, b) = c.get(&c.admin, n, "/reviewers/candidates?q=a").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+}
+
+#[tokio::test]
 async fn a_search_text_that_cannot_be_stored_is_refused() {
     let c = setup().await;
     let n = c.open(&c.author, "feat-a").await;

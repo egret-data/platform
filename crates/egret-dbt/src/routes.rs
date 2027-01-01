@@ -495,7 +495,7 @@ async fn get_project(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:manage, or the dbt module is disabled for this workspace. Without the bind right (secret:use in this workspace, or the Platform secret:read), `code` says why: `git_secret_bind_forbidden` when attaching a credential, `git_host_change_requires_bind` when moving a credentialed repository to another host, port or transport", body = ErrorBody),
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
-        (status = 409, description = "A project with this name already exists, or (`code` `project_repository_in_use`) `repo_url` names another repository and the project already has pull requests", body = ErrorBody),
+        (status = 409, description = "A project with this name already exists, or (`code` `project_repository_in_use`) `repo_url` names another repository and the project already has pull requests. A rename or transfer passes when the git host reports the same repository id for the new name", body = ErrorBody),
         (status = 400, description = "Invalid field", body = ErrorBody),
         (status = 422, description = "The engine cannot enforce a personal schema (`personal_schema_unsupported`), the repository host is internal address space (`repo_host_blocked`), the default branch is not on the remote (`default_branch_not_found`), or the subdirectory is not in the repository on that branch (`subdirectory_not_found`; only checked when the remote is reachable, a save is not blocked by a Git outage)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),

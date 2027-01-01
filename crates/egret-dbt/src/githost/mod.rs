@@ -75,6 +75,8 @@ pub struct PrPatch {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TokenInfo {
     pub scopes: Vec<String>,
+    /// The host's own id of the repository: it stays the same through a rename or transfer.
+    pub repository_id: Option<i64>,
 }
 
 /// What a host review says (GitHub's `state`).

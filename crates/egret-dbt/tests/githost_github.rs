@@ -72,7 +72,10 @@ async fn create_get_list_and_status_speak_githubs_wire_format() {
             "/repos/acme/shop",
             get(|State(s): State<Shared>, h: HeaderMap| async move {
                 note(&s, &h, None);
-                ([("x-oauth-scopes", "repo, read:org")], Json(json!({})))
+                (
+                    [("x-oauth-scopes", "repo, read:org")],
+                    Json(json!({"id": 4242})),
+                )
             }),
         )
         .route(
@@ -103,6 +106,7 @@ async fn create_get_list_and_status_speak_githubs_wire_format() {
 
     let info = h.check("acme/shop").await.unwrap();
     assert_eq!(info.scopes, ["repo", "read:org"]);
+    assert_eq!(info.repository_id, Some(4242));
 
     let pr = h
         .create_pr(

@@ -77,6 +77,19 @@ pub(crate) async fn open_host(
     ))
 }
 
+/// The id the host of the project's connection reports for the repository at `repo_url`.
+/// `None` when it cannot be read.
+pub(crate) async fn repository_id(
+    st: &DbtState,
+    ws: Uuid,
+    project: Uuid,
+    repo_url: &str,
+) -> Option<i64> {
+    let (host, _, _) = open_host(st, ws, project).await.ok()?;
+    let repo = crate::githost::repo_slug(repo_url)?;
+    host.check(&repo).await.ok()?.repository_id
+}
+
 struct Viewer {
     user: Uuid,
     manage: bool,
@@ -860,9 +873,23 @@ pub async fn sync(
 /// the pass goes on, and the project's open change requests are marked stale at the end so the
 /// next pass repeats it.
 pub async fn reconcile_project(st: &DbtState, ws: Uuid, project: Uuid) -> Result<(), String> {
-    let (host, repo, _) = open_host(st, ws, project)
+    let (host, repo, p) = open_host(st, ws, project)
         .await
         .map_err(|e| format!("{e:?}"))?;
+    // A connection made before the id was kept learns it here.
+    match st.changes.lacks_repository_id(project).await {
+        Ok(true) => {
+            if let Ok(info) = host.check(&repo).await {
+                if let Some(id) = info.repository_id {
+                    if let Err(e) = st.changes.set_repository_id(project, &p.repo_url, id).await {
+                        tracing::warn!(%project, error = %e, "dbt reconcile: repository id not kept");
+                    }
+                }
+            }
+        }
+        Ok(false) => {}
+        Err(e) => tracing::warn!(%project, error = %e, "dbt reconcile: repository id not read"),
+    }
     let result: Result<(), String> = async {
         let open = host
             .list_open_prs(&repo, RECONCILE_CAP)

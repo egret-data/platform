@@ -41,6 +41,25 @@ const COLS: &str = "h.project_id, h.kind, h.api_base_url, h.token_secret_id, h.w
 /// The conflict of a second open change request for one branch.
 pub(crate) const BRANCH_TAKEN: &str = "an open pull request exists for this branch";
 
+/// The API host a connection talks to, as `host[:port]`; unset is github.com's.
+fn api_host(api_base_url: Option<&str>) -> String {
+    let Some(url) = api_base_url else {
+        return "api.github.com".into();
+    };
+    let Ok(parsed) = url::Url::parse(url) else {
+        return url.to_ascii_lowercase();
+    };
+    let host = parsed
+        .host_str()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    }
+}
+
 impl ChangeRepo {
     pub fn new(db: Db) -> Self {
         Self { db }
@@ -58,7 +77,34 @@ impl ChangeRepo {
         .map_err(internal)
     }
 
-    /// Stores the connection (the webhook secret ids survive a reconnect).
+    /// Whether the host's id of the project's repository is still unknown.
+    pub async fn lacks_repository_id(&self, project: Uuid) -> Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM dbt.projects WHERE id = $1 AND host_repo_id IS NULL)",
+        )
+        .bind(project)
+        .fetch_one(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// Keeps the id, unless one is kept already or the project moved since it was read.
+    pub async fn set_repository_id(&self, project: Uuid, repo_url: &str, id: i64) -> Result<()> {
+        sqlx::query(
+            "UPDATE dbt.projects SET host_repo_id = $3 \
+             WHERE id = $1 AND repo_url = $2 AND host_repo_id IS NULL",
+        )
+        .bind(project)
+        .bind(repo_url)
+        .bind(id)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(())
+    }
+
+    /// Stores the connection (the webhook secret ids survive a reconnect). `None`: refused, as
+    /// the project has change requests from another API host.
     #[allow(clippy::too_many_arguments)]
     pub async fn upsert_git_host(
         &self,
@@ -68,8 +114,62 @@ impl ChangeRepo {
         api_base_url: Option<&str>,
         token_secret_id: Uuid,
         scopes: &[String],
-    ) -> Result<GitHostRow> {
-        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        repo_url: &str,
+        repository_id: Option<i64>,
+    ) -> Result<Option<GitHostRow>> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        // The lock `apply_pr` shares while it writes a change request.
+        let held: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT pr_api_host FROM dbt.projects WHERE workspace_id = $1 AND id = $2 FOR UPDATE",
+        )
+        .bind(ws)
+        .bind(project)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?;
+        let held = held.ok_or_else(|| Error::NotFound("dbt project".into()))?;
+        let used: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM dbt.change_requests WHERE project_id = $1)",
+        )
+        .bind(project)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(internal)?;
+        let next = api_host(api_base_url);
+        if used {
+            let held = match held {
+                Some(h) => Some(h),
+                None => sqlx::query_scalar::<_, Option<String>>(
+                    "SELECT api_base_url FROM dbt.git_hosts WHERE project_id = $1",
+                )
+                .bind(project)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(internal)?
+                .map(|url| api_host(url.as_deref())),
+            };
+            if held.is_some_and(|h| h != next) {
+                return Ok(None);
+            }
+        }
+        // With change requests the id they belong to stays; without, it is the one just read.
+        sqlx::query(
+            "UPDATE dbt.projects SET pr_api_host = $2, \
+                    host_repo_id = CASE \
+                        WHEN repo_url <> $3 THEN host_repo_id \
+                        WHEN $5 THEN COALESCE(host_repo_id, $4) \
+                        ELSE $4 END \
+             WHERE id = $1",
+        )
+        .bind(project)
+        .bind(&next)
+        .bind(repo_url)
+        .bind(repository_id)
+        .bind(used)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
+        let row = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "INSERT INTO dbt.git_hosts AS h (project_id, kind, api_base_url, token_secret_id, \
                  token_ok, token_scopes, token_checked_at, created_by) \
              SELECT p.id, 'github', $3, $4, true, $5, now(), $6 \
@@ -85,10 +185,11 @@ impl ChangeRepo {
         .bind(token_secret_id)
         .bind(scopes)
         .bind(by)
-        .fetch_optional(&self.db.pool)
+        .fetch_one(&mut *tx)
         .await
-        .map_err(internal)?
-        .ok_or_else(|| Error::NotFound("dbt project".into()))
+        .map_err(internal)?;
+        tx.commit().await.map_err(internal)?;
+        Ok(Some(row))
     }
 
     /// Removes the connection; open change requests stay and stop syncing. Returns the secret ids

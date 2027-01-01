@@ -115,19 +115,30 @@ fn same_repository(a: &str, b: &str, github: bool) -> bool {
     }
 }
 
+/// Both URLs name the same web host and port.
+fn same_web_host(a: &str, b: &str) -> bool {
+    match (repository_identity(a), repository_identity(b)) {
+        (Some(x), Some(y)) => x.0 == y.0 && x.1 == y.1,
+        _ => false,
+    }
+}
+
 /// Whether writing `next` points the project at another repository; refused when it has a
-/// change request. The project row is locked first: `apply_pr` holds it `FOR SHARE` while it
-/// writes one.
+/// change request, unless `next_id`, the id the connection's host reports for `next`, is the one
+/// the project holds: the same repository under a new name. The project row is locked first:
+/// `apply_pr` holds it `FOR SHARE` while it writes a change request.
 async fn check_move(
     tx: &mut sqlx::PgConnection,
     ws: Uuid,
     id: Uuid,
     next: &str,
     connected: bool,
+    next_id: Option<i64>,
 ) -> DbtResult<bool> {
     let internal = |e: sqlx::Error| DbtApiError::from(Error::Internal(e.into()));
-    let held: Option<String> = sqlx::query_scalar(
-        "SELECT repo_url FROM dbt.projects WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
+    let held: Option<(String, Option<i64>)> = sqlx::query_as(
+        "SELECT repo_url, host_repo_id FROM dbt.projects \
+         WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
     )
     .bind(id)
     .bind(ws)
@@ -135,7 +146,7 @@ async fn check_move(
     .await
     .map_err(internal)?;
     // A project that is gone answers 404 from the update itself.
-    let Some(held) = held.filter(|held| held != next) else {
+    let Some((held, held_id)) = held.filter(|(held, _)| held != next) else {
         return Ok(false);
     };
     let used: bool = sqlx::query_scalar(
@@ -150,8 +161,18 @@ async fn check_move(
         return Ok(false);
     }
     if used {
+        // Not a move: what the project knows about the repository still holds.
+        if held_id.is_some() && held_id == next_id && same_web_host(&held, next) {
+            return Ok(false);
+        }
         return Err(ApiError::Domain(DbtHttpError::ProjectRepositoryInUse));
     }
+    sqlx::query("UPDATE dbt.projects SET host_repo_id = NULL WHERE id = $1 AND workspace_id = $2")
+        .bind(id)
+        .bind(ws)
+        .execute(&mut *tx)
+        .await
+        .map_err(internal)?;
     Ok(true)
 }
 
@@ -525,6 +546,16 @@ pub async fn update(
         _ => Vec::new(),
     };
     let connected = next.repo_url != cur.repo_url && st.changes.git_host(ws, id).await?.is_some();
+    // Asked before the transaction: what the host calls the new address, when it could be the
+    // same repository renamed or transferred.
+    let next_id = if connected
+        && !same_repository(&cur.repo_url, &next.repo_url, true)
+        && same_web_host(&cur.repo_url, &next.repo_url)
+    {
+        crate::cr_api::repository_id(st, ws, id, &next.repo_url).await
+    } else {
+        None
+    };
     let mut tx = st
         .projects
         .db()
@@ -534,7 +565,7 @@ pub async fn update(
         .map_err(|e| DbtApiError::from(Error::Internal(e.into())))?;
     // Change requests are keyed by their number in the repository, so a project that has one
     // keeps its repository.
-    let moves = check_move(&mut tx, ws, id, &next.repo_url, connected).await?;
+    let moves = check_move(&mut tx, ws, id, &next.repo_url, connected, next_id).await?;
     let updated = st.projects.update(&mut tx, ws, id, &next).await?;
     if moves {
         crate::planning::links::drop_project_branches(&mut tx, ws, id).await?;

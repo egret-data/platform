@@ -218,7 +218,12 @@ pub(crate) async fn items(
         for (project, n, title, at) in rows {
             out.push(item(
                 "override_used",
-                format!("#{n} {title}: merged with the gate overridden"),
+                // The title is the pull request's: only for someone who may read it.
+                if can_read_cr {
+                    format!("#{n} {title}: merged with the gate overridden")
+                } else {
+                    format!("#{n}: merged with the gate overridden")
+                },
                 at,
                 change_request_href(slug, project, n),
             ));
