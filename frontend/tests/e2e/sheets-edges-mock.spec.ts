@@ -229,7 +229,9 @@ test.describe("keys and presses in a real browser (mock)", () => {
     }
     expect(saved).toEqual([]);
     await drag(page, status, 60);
-    // Right after it, so Glide takes the two for a double-click: the second drag's own width is the one kept.
+    // Right after it, so Glide takes the two for a double-click: the second drag's own width is the one kept. Only
+    // once the new width is drawn, or the press misses the edge.
+    await settled(page);
     await drag(page, { x: status.x + 60, y: status.y }, 40);
     await expect.poll(() => width("status")).toBeGreaterThan(294);
     await pastAutosave(page);
