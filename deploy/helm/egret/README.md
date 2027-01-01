@@ -130,6 +130,15 @@ helm upgrade --install egret deploy/helm/egret -n egret \
 
 ## Upgrade notes
 
+### Only egret connects to the bundled Postgres
+
+The chart adds the NetworkPolicy `egret-postgres-ingress`: the backend and the init Job may connect
+to the bundled database on 5432, other pods may not (on a CNI that enforces NetworkPolicy).
+`helm upgrade` applies it to a running release without restarting the database. If something else of
+yours reads this database (a report tool, a catalog that uses it as a source), list it in
+`deps.postgres.networkPolicy.extraFrom` before you upgrade, or set
+`deps.postgres.networkPolicy.enabled=false`. `kubectl exec` and `kubectl port-forward` are not affected.
+
 ### `deps.enabled=false` alone now fails at render
 
 Before, `--set deps.enabled=false` rendered a config that pointed at services that no longer existed.
