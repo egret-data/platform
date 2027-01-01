@@ -4,7 +4,7 @@ in for another instance. Its egress is open and it restricts no ingress (the sta
 control, and the instance's own egress wall is what has to keep an instance off it). No instance
 namespace admits it. egret runs jobs here and nothing else.
 */ -}}
-{{- if .Values.airflow.enabled }}
+{{- if ((.Values.airflow | default dict).enabled) }}
 {{- include "egret.airflow.validate" . }}
 {{- $ns := .Values.airflow.probeNamespace }}
 apiVersion: v1

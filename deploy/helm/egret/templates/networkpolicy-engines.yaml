@@ -75,7 +75,7 @@ spec:
         - { protocol: TCP, port: {{ .Values.dbt.pod.networkPolicy.starrocks.port }} }
         {{- end }}
     {{- end }}
-    {{- if .Values.airflow.enabled }}
+    {{- if ((.Values.airflow | default dict).enabled) }}
     # 2c. Airflow instance namespaces: the query ports only
     - from:
         - namespaceSelector:

@@ -13,7 +13,7 @@ stays denied.
 
 NOTE: kind's older kindnet does NOT enforce NetworkPolicy; the probe of an instance checks the walls.
 */ -}}
-{{- if .Values.airflow.enabled }}
+{{- if ((.Values.airflow | default dict).enabled) }}
 {{- include "egret.airflow.validate" . }}
 {{- $a := .Values.airflow }}
 {{- $public := list "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16" "100.64.0.0/10" "169.254.0.0/16" "0.0.0.0/8" "127.0.0.0/8" "192.0.0.0/24" "198.18.0.0/15" "224.0.0.0/4" "240.0.0.0/4" "168.63.129.16/32" }}
@@ -84,7 +84,7 @@ spec:
             except: {{ toJson (uniq $public) }}
       ports:
         - { protocol: TCP, port: 443 }
-    {{- range $e := $a.egress.extraRanges }}
+    {{- range $e := ($a.egress | default dict).extraRanges }}
     # a listed private source
     - to:
         - ipBlock: { cidr: {{ $e.cidr }} }

@@ -11,12 +11,12 @@ wrong value stops the render with one sentence whichever template Helm renders f
 {{- if not $a.namespaces -}}{{- $missing = append $missing "airflow.namespaces" -}}{{- end -}}
 {{- if not $a.probeNamespace -}}{{- $missing = append $missing "airflow.probeNamespace" -}}{{- end -}}
 {{- if not $a.image -}}{{- $missing = append $missing "airflow.image" -}}{{- end -}}
-{{- if not $a.database.egress -}}{{- $missing = append $missing "airflow.database.egress" -}}{{- end -}}
-{{- if not $a.logs.egress -}}{{- $missing = append $missing "airflow.logs.egress" -}}{{- end -}}
+{{- if not ($a.database | default dict).egress -}}{{- $missing = append $missing "airflow.database.egress" -}}{{- end -}}
+{{- if not ($a.logs | default dict).egress -}}{{- $missing = append $missing "airflow.logs.egress" -}}{{- end -}}
 {{- if not (include "egret.airflow.apiServers" . | fromJsonArray) -}}
 {{- $missing = append $missing "airflow.kubernetesApi (the `default/kubernetes` Endpoints could not be looked up)" -}}
 {{- end -}}
-{{- if and $a.egress.extraRanges (not $a.clusterCidrs) -}}
+{{- if and ($a.egress | default dict).extraRanges (not $a.clusterCidrs) -}}
 {{- $missing = append $missing "airflow.clusterCidrs (required with airflow.egress.extraRanges)" -}}
 {{- end -}}
 {{- if $missing -}}
@@ -76,7 +76,7 @@ would open everything, so an entry has exactly the keys of one form.
 {{- include "egret.airflow.port" (dict "port" $e.port "where" $where) -}}
 {{- end -}}
 {{- end -}}
-{{- range $e := $a.egress.extraRanges -}}
+{{- range $e := ($a.egress | default dict).extraRanges -}}
 {{- if not (and (eq (keys $e | sortAlpha | join ",") "cidr,ports") $e.ports) -}}
 {{- fail (printf "airflow.egress.extraRanges: each entry is {cidr, ports} with at least one port, not %s" (toJson $e)) -}}
 {{- end -}}

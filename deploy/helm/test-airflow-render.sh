@@ -33,6 +33,17 @@ tpl >"$tmp/def.yaml"
 ! grep -qi airflow "$tmp/def.yaml" || fail "default renders Airflow"
 on --set airflow.enabled=false --set airflow.createNamespaces=true >"$tmp/off.yaml"
 diff <(mask <"$tmp/def.yaml") <(mask <"$tmp/off.yaml") >/dev/null || fail "enabled=false differs from the default render"
+# an upgrade with --reuse-values from a release without these keys has no `airflow` at all
+tpl --set airflow=null >"$tmp/nokey.yaml" || fail "no airflow key does not render"
+diff <(mask <"$tmp/def.yaml") <(mask <"$tmp/nokey.yaml") >/dev/null || fail "no airflow key differs from the default render"
+# and when Airflow is switched on in such a release, a missing group is named, not a nil pointer
+for k in database logs egress; do
+  out=$(on --set "airflow.$k=null" 2>&1) || true
+  ! grep -qF 'nil pointer' <<<"$out" || fail "airflow.$k missing: $out"
+done
+refused 'airflow.database.egress' --set airflow.database=null
+refused 'airflow.logs.egress' --set airflow.logs=null
+on --set airflow.egress=null >/dev/null || fail "no airflow.egress does not render"
 echo "off OK"
 
 # 2. on is refused until released

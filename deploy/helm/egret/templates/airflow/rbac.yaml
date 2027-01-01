@@ -6,7 +6,7 @@ namespaces and no `exec`, so it cannot widen its own access. Everything is a nam
 
 The scheduler's account creates task pods and reads their logs, and nothing else.
 */ -}}
-{{- if .Values.airflow.enabled }}
+{{- if ((.Values.airflow | default dict).enabled) }}
 {{- include "egret.airflow.validate" . }}
 {{- range $ns := .Values.airflow.namespaces }}
 ---
