@@ -50,8 +50,7 @@ pub(crate) const REPOSITORY_CHANGED: &str = "The repository under this name is n
 /// The same for a project without pull requests, which connecting again repairs.
 const REPOSITORY_CHANGED_EMPTY: &str = "The repository under this name is not the one this \
     project is connected to: it was deleted and made again, or another repository took the name. \
-    Nothing is written from it or to it. Disconnect the Git host and connect it again to use this \
-    repository.";
+    Nothing is written from it or to it. Connect the Git host again to use this repository.";
 
 /// The API host a connection talks to, as `host[:port]`; unset is github.com's.
 fn api_host(api_base_url: Option<&str>) -> String {

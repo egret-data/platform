@@ -572,12 +572,10 @@ async fn nothing_is_created_in_a_repository_made_again_before_the_first_detectio
         p.starts_with("The repository under this name is not the one"),
         "{p}"
     );
-    assert!(p.contains("connect it again"), "{p}");
+    assert!(p.contains("Connect the Git host again"), "{p}");
     assert!(!p.contains("new dbt project"), "{p}");
 
     // And what it says works.
-    let (s, b) = change(&c, "DELETE", "/git-host", json!({})).await;
-    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
     connect(&c).await;
     assert_eq!(problem(&c, c.pid).await, Value::Null);
     let (s, b) = change(
