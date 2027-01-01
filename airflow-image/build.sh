@@ -16,6 +16,9 @@ constraints_sha256=dbd0a9fe315eab527fe1bca014421bb03e046dc4e8b007e45ed067565f1a3
 # The hardened Python image that the official 3.4.1-python3.12 image was built from.
 python_image=ghcr.io/apache/airflow/base/python:3.12.16-debian13-dev@sha256:696f343916948987f54df49ca17540090e455018d0f66a7d7f0d3fbcfeccf6c7
 
+# Airflow's Dockerfile names its build frontend by tag; this pins it, to the same one as our Dockerfile.
+frontend=docker/dockerfile:1.4@sha256:9ba7531bd80fb0a858632727cf7a112fbfd19b17e94c4e84ced81e24ef1a0dbc
+
 # Airflow's default list without freetds-bin and tdsodbc (FreeTDS).
 runtime_apt_deps="libffi8 libldap2 libssl3t64 netcat-openbsd apt-transport-https apt-utils curl dumb-init \
 git gnupg iputils-ping krb5-user ldap-utils libev4 libgeos-dev libsasl2-2 libsasl2-modules libxmlsec1 \
@@ -41,6 +44,7 @@ limit=()
 [ -n "${BUILD_MEMORY:-}" ] && limit=(--resource "memory=$BUILD_MEMORY")
 
 docker buildx build --load "${limit[@]}" --tag "$base" \
+    --build-arg BUILDKIT_SYNTAX="$frontend" \
     --build-arg BASE_IMAGE="$python_image" \
     --build-arg AIRFLOW_VERSION=3.4.1 \
     --build-arg AIRFLOW_PYTHON_VERSION=3.12.16 \

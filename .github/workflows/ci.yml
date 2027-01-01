@@ -128,6 +128,7 @@ jobs:
           filters: |
             airflow_image:
               - 'airflow-image/**'
+              - 'dbt-image/requirements-*.txt'
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: helm
         with:
@@ -179,7 +180,8 @@ jobs:
         run: ENFORCE=1 dbt-image/tests/run_isolation_in_pod_profile.sh
 
   # The Airflow image of managed Airflow: built, checked and its package list compared. It is not published
-  # (airflow-image/README.md), so images.yml does not know it. A change to airflow-image/** runs it.
+  # (airflow-image/README.md), so images.yml does not know it. A change to airflow-image/** or to dbt-image's
+  # requirements (the bounds of the dbt pins) runs it.
   airflow-image:
     needs: changes
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.airflow_image == 'true') }}

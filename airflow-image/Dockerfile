@@ -8,7 +8,7 @@ FROM ${BASE_IMAGE}
 # /tmp is a tmpfs while pip runs: the sub-build of a source package writes a cache despite --no-cache-dir.
 USER root
 # /var/tmp is world-writable in the base image; only /tmp and Airflow's logs and DAGs may be.
-RUN mkdir /opt/dbt && chown airflow:root /opt/dbt && chmod 0755 /var/tmp
+RUN chmod 0755 /var/tmp
 USER 50000
 
 RUN --mount=type=tmpfs,target=/tmp \
@@ -16,6 +16,9 @@ RUN --mount=type=tmpfs,target=/tmp \
     --mount=type=bind,from=constraints,source=constraints.txt,target=/mnt/constraints.txt \
     pip install --no-cache-dir -r /mnt/requirements.txt --constraint /mnt/constraints.txt \
     || { echo "egret-airflow: pip could not install Airflow's packages (is PyPI reachable?)" >&2; exit 1; }
+
+# The dbt environments are installed as root, so the runtime user can run them and not change them.
+USER root
 RUN --mount=type=tmpfs,target=/tmp \
     --mount=type=bind,source=requirements-dbt-1.10.txt,target=/mnt/requirements.txt \
     python -m venv /opt/dbt/1.10 && /opt/dbt/1.10/bin/pip install --no-cache-dir -r /mnt/requirements.txt \
@@ -28,3 +31,4 @@ RUN --mount=type=tmpfs,target=/tmp \
     --mount=type=bind,source=requirements-dbt-1.12.txt,target=/mnt/requirements.txt \
     python -m venv /opt/dbt/1.12 && /opt/dbt/1.12/bin/pip install --no-cache-dir -r /mnt/requirements.txt \
     || { echo "egret-airflow: pip could not install dbt 1.12 (is PyPI reachable?)" >&2; exit 1; }
+USER 50000
