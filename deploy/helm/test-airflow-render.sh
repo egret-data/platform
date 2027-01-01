@@ -74,3 +74,64 @@ refused 'airflow.kubernetesApi' --set-json 'airflow.kubernetesApi=[]'
 refused 'airflow.probeNamespace' --set airflow.probeNamespace=
 refused 'airflow.clusterCidrs' --set-json 'airflow.egress.extraRanges=[{"cidr":"10.50.0.0/24","ports":[5432]}]'
 echo "required values OK"
+
+# 5. refused namespaces, in the list and as the probe namespace
+for ns in egret egret-engines egret-tasks egret-apps egret-dbt egret-dbt-jobs default kube-system kube-public kube-x; do
+  refused "namespace \"$ns\"" --set "airflow.namespaces={af-a,$ns}"
+  refused "namespace \"$ns\"" --set "airflow.probeNamespace=$ns"
+done
+# the names are the configured ones, not the defaults
+for k in engineNamespace workflow.tasks.namespace apps.pod.namespace dbt.pod.namespace dbt.job.namespace; do
+  refused 'namespace "mine"' --set "$k=mine" --set 'airflow.namespaces={mine}'
+done
+refused 'namespace "rel"' -n rel --set 'airflow.namespaces={rel}'
+refused 'listed twice' --set 'airflow.namespaces={af-a,af-b,af-a}'
+refused 'is the probe namespace' --set 'airflow.namespaces={af-a,egret-airflow-probe}'
+refused 'not a namespace name' --set 'airflow.namespaces={Af_A}'
+refused 'not a namespace name' --set 'airflow.namespaces={"af-a\nx: y"}'
+refused 'not a namespace name' --set-json 'airflow.namespaces=[""]'
+echo "refused namespaces OK"
+
+# 6. refused ranges: every place that takes an address
+range() { refused "$1" --set-json "airflow.egress.extraRanges=[{\"cidr\":\"$2\",\"ports\":[5432]}]" \
+  --set-json 'airflow.clusterCidrs=["10.244.0.0/16","10.96.0.0/12","172.18.0.0/16","fd00:10:244::/56"]'; }
+for c in 10.244.3.0/24 10.244.0.0/16 10.0.0.0/8 10.96.0.1/32 172.18.255.255/32 172.16.0.0/12; do range 'overlaps the cluster range' "$c"; done
+for c in 169.254.169.254/32 169.254.0.0/16 169.254.170.2/32 100.100.100.200/32 168.63.129.16/32 192.0.0.192/32 100.64.0.0/10; do
+  range 'metadata' "$c"; done
+range 'every address' 0.0.0.0/0
+for c in '::/0' '::ffff:169.254.169.254/128' 'fd00:ec2::254/128' '::ffff:10.244.0.1/128' '2001:db8::/32'; do range 'IPv4 only' "$c"; done
+for c in 10.1.2.3 10.1.2.0/33 10.1.2.256/32 010.1.2.0/24 ' 10.1.2.0/24' 10.1.2.0/24,0.0.0.0/0; do range 'not an IPv4 range' "$c"; done
+# next to a cluster range is not in it
+for c in 10.243.255.255/32 10.245.0.0/16 10.112.0.0/16 172.19.0.0/16; do
+  on --set-json "airflow.egress.extraRanges=[{\"cidr\":\"$c\",\"ports\":[5432]}]" \
+    --set-json 'airflow.clusterCidrs=["10.244.0.0/16","10.96.0.0/12","172.18.0.0/16"]' >/dev/null || fail "$c refused"
+done
+cl='airflow.clusterCidrs=["10.244.0.0/16"]'
+refused 'not an IPv4 range' --set-json 'airflow.clusterCidrs=["10.244.0.0"]'
+for k in airflow.database.egress airflow.logs.egress; do
+  refused 'every address' --set-json "$k=[{\"cidr\":\"0.0.0.0/0\",\"port\":5432}]"
+  refused 'metadata' --set-json "$k=[{\"cidr\":\"169.254.169.254/32\",\"port\":80}]"
+  refused 'overlaps the cluster range' --set-json "$cl" --set-json "$k=[{\"cidr\":\"10.244.1.1/32\",\"port\":5432}]"
+  refused 'IPv4 only' --set-json "$k=[{\"cidr\":\"::/0\",\"port\":5432}]"
+  # a rule with no destination or no port would open everything
+  for e in '{}' '{"port":5432}' '{"cidr":"","port":5432}' '{"namespace":"db","port":5432}' \
+           '{"namespace":"db","podSelector":{},"port":5432}' '{"podSelector":{"a":"b"},"port":5432}' \
+           '{"cidr":"203.0.113.1/32","namespace":"db","podSelector":{"a":"b"},"port":5432}' \
+           '{"cidr":"203.0.113.1/32"}' '{"cidr":"203.0.113.1/32","port":0}' '{"cidr":"203.0.113.1/32","port":65536}' \
+           '{"cidr":"203.0.113.1/32","ports":[5432]}' '{"cidr":"203.0.113.1/32","port":"all"}'; do
+    refused "$k" --set-json "$k=[$e]"
+  done
+  # a neighbour instance is not a database
+  for ns in af-b egret-airflow-probe; do
+    refused "$k" --set-json "$k=[{\"namespace\":\"$ns\",\"podSelector\":{\"a\":\"b\"},\"port\":5432}]"
+  done
+done
+for e in '{"cidr":"10.50.0.0/24"}' '{"cidr":"10.50.0.0/24","ports":[]}' '{"cidr":"10.50.0.0/24","ports":[0]}' '{"ports":[5432]}'; do
+  refused 'airflow.egress.extraRanges' --set-json "$cl" --set-json "airflow.egress.extraRanges=[$e]"
+done
+for e in '{"address":"0.0.0.0/0","port":443}' '{"address":"10.0.0.0/8","port":443}' '{"address":"::1","port":443}' \
+         '{"address":"169.254.169.254","port":443}' '{"address":"0.0.0.0","port":443}' '{"address":"10.0.0.1"}' '{"port":443}'; do
+  refused 'airflow.kubernetesApi' --set-json "airflow.kubernetesApi=[$e]"
+done
+for v in 0 -1 many 1.5; do refused 'airflow.maxTaskPods' --set "airflow.maxTaskPods=$v"; done
+echo "refused ranges OK"
