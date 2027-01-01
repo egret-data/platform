@@ -1,0 +1,73 @@
+{{- /*
+What egret's account may do in each instance namespace (design section 3). It creates the instance's
+objects and removes pods at stop. It has no write on roles, bindings, service accounts, policies or
+namespaces and no `exec`, so it cannot widen its own access. Everything is a namespaced Role:
+`get` on the namespace object works from a Role in that namespace, so no ClusterRole is needed.
+
+The scheduler's account creates task pods and reads their logs, and nothing else.
+*/ -}}
+{{- if .Values.airflow.enabled }}
+{{- include "egret.airflow.validate" . }}
+{{- range $ns := .Values.airflow.namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: egret-airflow, namespace: {{ $ns }} }
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: [{{ $ns | quote }}]
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get","list","watch","create","patch","update","delete"]
+  - apiGroups: [""]
+    resources: ["services","configmaps","secrets"]
+    verbs: ["get","list","watch","create","patch","update","delete"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get","list","watch","create","delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get","list","watch","delete"]
+  # the checks read these; only the chart and the operator write them
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["list"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: egret-airflow, namespace: {{ $ns }} }
+subjects:
+  - kind: ServiceAccount
+    name: egret
+    namespace: {{ $.Release.Namespace }}
+roleRef: { kind: Role, name: egret-airflow, apiGroup: rbac.authorization.k8s.io }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: airflow-scheduler, namespace: {{ $ns }} }
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get","list","watch","create","patch","delete"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: airflow-scheduler, namespace: {{ $ns }} }
+subjects:
+  - kind: ServiceAccount
+    name: airflow-scheduler
+    namespace: {{ $ns }}
+roleRef: { kind: Role, name: airflow-scheduler, apiGroup: rbac.authorization.k8s.io }
+{{- end }}
+{{- end }}

@@ -3,6 +3,7 @@
 # Needs helm (3.18.6 and 4) and mikefarah yq v4. No cluster. HELM=<path> picks the helm to use.
 set -euo pipefail
 cd "$(dirname "$0")/egret"
+export LC_ALL=C
 HELM=${HELM:-helm}
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -135,3 +136,71 @@ for e in '{"address":"0.0.0.0/0","port":443}' '{"address":"10.0.0.0/8","port":44
 done
 for v in 0 -1 many 1.5; do refused 'airflow.maxTaskPods' --set "airflow.maxTaskPods=$v"; done
 echo "refused ranges OK"
+
+# 7. rights. The whole rule set of each role is spelled out: one verb or resource more fails.
+on >"$tmp/on.out"
+# get <file> <kind> <namespace> <name>
+get() { local d; d=$(K=$2 NS=$3 N=$4 yq 'select(.kind == strenv(K) and (.metadata.namespace // "") == strenv(NS) and .metadata.name == strenv(N))' "$1")
+  [ -n "$d" ] || fail "no $2 $3/$4"; printf '%s\n' "$d"; }
+rules() { yq '.rules[] | . as $r | $r.resources[] | ($r.apiGroups | join(",")) + "/" + . + " " + (($r.resourceNames // []) | join(",")) + " " + ($r.verbs | sort | join(","))' | sort; }
+binding() { yq -o=json -I=0 '[.roleRef.kind, .roleRef.name, [.subjects[] | .kind + ":" + .namespace + "/" + .name]]'; }
+is() { [ "$1" = "$2" ] || fail "$3:
+--- got
+$1
+--- want
+$2"; }
+all='create,delete,get,list,patch,update,watch'
+for ns in af-a af-b; do
+  is "$(get "$tmp/on.out" Role $ns egret-airflow | rules)" "$(sort <<EOT
+/configmaps  $all
+/namespaces $ns get
+/pods  delete,get,list,watch
+/secrets  $all
+/serviceaccounts  list
+/services  $all
+apps/deployments  $all
+batch/jobs  create,delete,get,list,watch
+networking.k8s.io/networkpolicies  list
+rbac.authorization.k8s.io/rolebindings  list
+EOT
+)" "egret's role in $ns"
+  is "$(get "$tmp/on.out" RoleBinding $ns egret-airflow | binding)" '["Role","egret-airflow",["ServiceAccount:egret/egret"]]' "egret binding $ns"
+  is "$(get "$tmp/on.out" Role $ns airflow-scheduler | rules)" "$(sort <<EOT
+/pods  create,delete,get,list,patch,watch
+/pods/log  get
+EOT
+)" "scheduler role in $ns"
+  is "$(get "$tmp/on.out" RoleBinding $ns airflow-scheduler | binding)" "[\"Role\",\"airflow-scheduler\",[\"ServiceAccount:$ns/airflow-scheduler\"]]" "scheduler binding $ns"
+  for sa in scheduler:true worker:false component:false probe:false; do
+    got=$(get "$tmp/on.out" ServiceAccount $ns "airflow-${sa%:*}" | yq .automountServiceAccountToken)
+    is "$got" "${sa#*:}" "token mount of airflow-${sa%:*} in $ns"
+  done
+done
+p=egret-airflow-probe
+is "$(get "$tmp/on.out" Role $p egret-airflow | rules)" "$(sort <<EOT
+/namespaces $p get
+/pods  delete,get,list,watch
+batch/jobs  create,delete,get,list,watch
+EOT
+)" "egret's role in the probe namespace"
+is "$(get "$tmp/on.out" RoleBinding $p egret-airflow | binding)" '["Role","egret-airflow",["ServiceAccount:egret/egret"]]' "probe binding"
+is "$(get "$tmp/on.out" ServiceAccount $p airflow-probe | yq .automountServiceAccountToken)" false "probe token"
+# the release namespace is the one egret's account lives in
+on -n rel >"$tmp/rel.out"
+is "$(get "$tmp/rel.out" RoleBinding af-a egret-airflow | binding)" '["Role","egret-airflow",["ServiceAccount:rel/egret"]]' "binding follows the release namespace"
+
+# 8. the whole inventory: nothing else is rendered (no cluster role, no further binding or account)
+inventory() { yq -N '.kind + " " + (.metadata.namespace // "-") + "/" + .metadata.name' "$1" | grep -v '^ -/$' | sort; }
+added() { comm -13 <(inventory "$tmp/def.yaml") <(inventory "$1"); }
+is "$(comm -23 <(inventory "$tmp/def.yaml") <(inventory "$tmp/on.out"))" "" "objects lost by enabling airflow"
+want() {
+  for ns in af-a af-b; do
+    printf '%s\n' "Role $ns/egret-airflow" "RoleBinding $ns/egret-airflow" "Role $ns/airflow-scheduler" "RoleBinding $ns/airflow-scheduler" \
+      "ServiceAccount $ns/airflow-scheduler" "ServiceAccount $ns/airflow-worker" "ServiceAccount $ns/airflow-component" "ServiceAccount $ns/airflow-probe" \
+      "NetworkPolicy $ns/airflow-default-deny" "NetworkPolicy $ns/airflow-egress" "NetworkPolicy $ns/airflow-api-ingress" \
+      "ResourceQuota $ns/airflow" "LimitRange $ns/airflow"
+  done
+  printf '%s\n' "Role $p/egret-airflow" "RoleBinding $p/egret-airflow" "ServiceAccount $p/airflow-probe" \
+    "NetworkPolicy $p/airflow-probe" "PriorityClass -/egret-airflow-component"
+}
+echo "rights OK"
