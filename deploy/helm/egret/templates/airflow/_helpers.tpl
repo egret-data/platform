@@ -94,6 +94,9 @@ would open everything, so an entry has exactly the keys of one form.
 {{- end -}}
 {{- end -}}
 
+{{- /* egret's internal listener for instances; its server side comes with the listener. */ -}}
+{{- define "egret.airflow.internalPort" -}}8084{{- end -}}
+
 {{- define "egret.airflow.port" -}}
 {{- $p := toString .port -}}
 {{- if not (and (regexMatch "^[1-9][0-9]{0,4}$" $p) (le (atoi $p) 65535)) -}}

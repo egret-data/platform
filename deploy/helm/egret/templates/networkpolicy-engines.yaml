@@ -23,6 +23,7 @@ networkpolicy-tasks.yaml), and nothing else in the cluster has a reason to. So i
    controller), on the engine HTTP ports (StarRocks FE 8030, Trino 8080 and 8443). Leave it empty and
    an engine Ingress gets no traffic;
 5. `engineNetworkPolicy.extraFrom`: any other peers, on every port (for example a metrics scraper).
+Also, only with `airflow.enabled`: the Airflow instance namespaces, by namespace, on 8443 and 9030.
 
 Egress is not restricted: an engine reaches egret (policies, catalog), object storage and external
 catalogs. The kubelet's probes are not subject to a NetworkPolicy.
@@ -73,6 +74,16 @@ spec:
         {{- if .Values.dbt.pod.networkPolicy.starrocks.enabled }}
         - { protocol: TCP, port: {{ .Values.dbt.pod.networkPolicy.starrocks.port }} }
         {{- end }}
+    {{- end }}
+    {{- if .Values.airflow.enabled }}
+    # 2c. Airflow instance namespaces: the query ports only
+    - from:
+        - namespaceSelector:
+            matchExpressions:
+              - { key: kubernetes.io/metadata.name, operator: In, values: {{ toJson .Values.airflow.namespaces }} }
+      ports:
+        - { protocol: TCP, port: 8443 }
+        - { protocol: TCP, port: 9030 }
     {{- end }}
     {{- if $np.operatorNamespaces }}
     # 3. the StarRocks operator: FE HTTP and query ports

@@ -204,3 +204,70 @@ want() {
     "NetworkPolicy $p/airflow-probe" "PriorityClass -/egret-airflow-component"
 }
 echo "rights OK"
+
+# 9. network walls. The whole spec of each policy is spelled out: one destination or port more fails.
+canon() { yq -o=json -I=0 'sort_keys(..)' -; }
+spec() { get "$1" NetworkPolicy "$2" "$3" | yq .spec | canon; }
+private='10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 0.0.0.0/8, 127.0.0.0/8, 192.0.0.0/24, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4, 168.63.129.16/32'
+ns_is() { echo "{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: $1 } } }"; }
+cat >"$tmp/egress.want" <<EOT
+podSelector: {}
+policyTypes: [Egress]
+egress:
+  - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }, podSelector: { matchLabels: { k8s-app: kube-dns } } }]
+    ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+  - to: [{ podSelector: { matchLabels: { egret/component: api-server } } }]
+    ports: [{ protocol: TCP, port: 8080 }]
+  - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: egret } }, podSelector: { matchLabels: { app: egret } } }]
+    ports: [{ protocol: TCP, port: 8084 }]
+  - to: [$(ns_is egret-engines)]
+    ports: [{ protocol: TCP, port: 8443 }, { protocol: TCP, port: 9030 }]
+  - to: [{ ipBlock: { cidr: 203.0.113.10/32 } }]
+    ports: [{ protocol: TCP, port: 5432 }]
+  - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: store } }, podSelector: { matchLabels: { app: rustfs } } }]
+    ports: [{ protocol: TCP, port: 9000 }]
+  - to: [{ ipBlock: { cidr: 172.18.0.2/32 } }]
+    ports: [{ protocol: TCP, port: 6443 }]
+  - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [$private] } }]
+    ports: [{ protocol: TCP, port: 443 }]
+EOT
+for ns in af-a af-b; do
+  is "$(spec "$tmp/on.out" $ns airflow-default-deny)" "$(echo '{ podSelector: {}, policyTypes: [Ingress, Egress] }' | canon)" "default deny $ns"
+  is "$(spec "$tmp/on.out" $ns airflow-egress)" "$(canon <"$tmp/egress.want")" "egress $ns"
+  is "$(spec "$tmp/on.out" $ns airflow-api-ingress)" "$(canon <<EOT
+podSelector: { matchLabels: { egret/component: api-server } }
+policyTypes: [Ingress]
+ingress:
+  - from: [{ podSelector: {} }, { namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: egret } }, podSelector: { matchLabels: { app: egret } } }]
+    ports: [{ protocol: TCP, port: 8080 }]
+EOT
+)" "api ingress $ns"
+done
+is "$(spec "$tmp/on.out" egret-airflow-probe airflow-probe)" "$(echo '{ podSelector: {}, policyTypes: [Egress], egress: [{}] }' | canon)" "probe policy"
+
+# the optional parts: cluster ranges are excepted (IPv4 only), each extra range has its own ports,
+# every API server address has its own port
+on --set-json 'airflow.clusterCidrs=["10.244.0.0/16","203.0.113.128/25","fd00:10:244::/56"]' \
+  --set-json 'airflow.egress.extraRanges=[{"cidr":"10.50.0.0/24","ports":[5432,8443]},{"cidr":"192.168.7.7/32","ports":[22]}]' \
+  --set-json 'airflow.kubernetesApi=[{"address":"172.18.0.2","port":6443},{"address":"172.18.0.3","port":443}]' >"$tmp/x.out"
+rule() { spec "$tmp/x.out" af-a airflow-egress | yq -p=json -o=json -I=0 "$1"; }
+is "$(rule '.egress[] | select(.to[0].ipBlock.cidr == "10.50.0.0/24") | .ports[].port' | xargs)" "5432 8443" "extra range ports"
+is "$(rule '.egress[] | select(.to[0].ipBlock.cidr == "192.168.7.7/32") | .ports[].port' | xargs)" "22" "second extra range"
+is "$(rule '.egress[] | select(.to[0].ipBlock.cidr == "172.18.0.3/32") | .ports[].port' | xargs)" "443" "second API address"
+is "$(rule '.egress[] | select(.to[0].ipBlock.cidr == "0.0.0.0/0") | .to[0].ipBlock.except | join(",")' | tr -d '"')" \
+  "$(tr -d ' ' <<<"$private"),10.244.0.0/16,203.0.113.128/25" "cluster ranges excepted"
+is "$(rule '.egress | length')" 11 "rule count with extras"
+# names that can be configured are followed
+on -n rel --set engineNamespace=eng >"$tmp/y.out"
+got=$(spec "$tmp/y.out" af-a airflow-egress)
+grep -q '"kubernetes.io/metadata.name":"eng"' <<<"$got" || fail "engine namespace not followed"
+grep -q '"kubernetes.io/metadata.name":"rel"' <<<"$got" || fail "release namespace not followed"
+echo "egress and ingress OK"
+
+# 10. the engines admit the instance namespaces, by namespace, on the query ports only
+airflow_rule() { get "$1" NetworkPolicy egret-engines egret-engine-isolation \
+  | yq -o=json -I=0 '[.spec.ingress[] | select(.from[0].namespaceSelector.matchExpressions != null)]' | canon; }
+is "$(airflow_rule "$tmp/on.out")" "$(echo '[{ from: [{ namespaceSelector: { matchExpressions: [{ key: kubernetes.io/metadata.name, operator: In, values: [af-a, af-b] }] } }], ports: [{ protocol: TCP, port: 8443 }, { protocol: TCP, port: 9030 }] }]' | canon)" "engine ingress"
+is "$(get "$tmp/on.out" NetworkPolicy egret-engines egret-engine-isolation | yq '.spec.ingress | length')" \
+   "$(( $(get "$tmp/def.yaml" NetworkPolicy egret-engines egret-engine-isolation | yq '.spec.ingress | length') + 1 ))" "one engine rule added"
+echo "engine ingress OK"
