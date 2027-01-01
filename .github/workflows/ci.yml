@@ -56,6 +56,7 @@ jobs:
       frontend_docs: ${{ steps.frontend_docs.outputs.frontend_docs }}
       opa: ${{ steps.opa.outputs.opa }}
       dbt_image: ${{ steps.dbt_image.outputs.dbt_image }}
+      airflow_image: ${{ steps.airflow_image.outputs.airflow_image }}
       helm: ${{ steps.helm.outputs.helm }}
     steps:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
@@ -122,6 +123,12 @@ jobs:
               - 'dbt-image/**'
               - '.github/workflows/ci.yml'
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: airflow_image
+        with:
+          filters: |
+            airflow_image:
+              - 'airflow-image/**'
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: helm
         with:
           # The chart and its render tests, plus the demo shell tests (fake docker, no daemon) that
@@ -170,6 +177,24 @@ jobs:
         run: python3 -I -m unittest discover -s dbt-image/tests -t dbt-image -v
       - name: dbt-image credential isolation (pod profile, enforced)
         run: ENFORCE=1 dbt-image/tests/run_isolation_in_pod_profile.sh
+
+  # The Airflow image of managed Airflow: built, checked and its package list compared. It is not published
+  # (airflow-image/README.md), so images.yml does not know it. A change to airflow-image/** runs it.
+  airflow-image:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.airflow_image == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: airflow-image/build.sh egret-airflow:ci
+      - name: Check the image
+        run: python3 -I airflow-image/tests/test_image.py egret-airflow:ci
+      - name: No package outside the accepted list
+        run: python3 -I airflow-image/licences.py egret-airflow:ci --check
 
   # The chart's render assertions on every pull request that can move them (and on the nightly and
   # manual runs). KI-150's external Postgres/S3 test lives in deploy/helm/, and until this job it ran
