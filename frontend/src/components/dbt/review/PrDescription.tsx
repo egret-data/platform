@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { getDbtGetChangeRequestQueryKey, useDbtUpdateChangeRequest } from "@/api/generated/dbt/dbt";
 import { ApiError } from "@/api/client";
 import type { DbtChangeRequestDto } from "@/api/generated/model";
-import { dbtErrorKind } from "@/components/dbt/dbtErrors";
+import { conflictSentence, dbtErrorKind } from "@/components/dbt/dbtErrors";
 import { authorName } from "@/components/dbt/review/PrHeader";
 import { CommentCard } from "@/routes/pipelines/planning/Timeline";
 
@@ -29,7 +29,7 @@ export function PrDescription({ ws, projectId, cr }: { ws: string; projectId: st
       describeError={(e) =>
         dbtErrorKind(e) === "change_request_text_stale"
           ? "The description changed since you opened it. Save again to replace their text, or Cancel to see it."
-          : null
+          : conflictSentence(e)
       }
       entry={{
         id: "description",

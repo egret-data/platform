@@ -1,6 +1,7 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { FakeDbtServer, PROJECT, WS } from "../../src/components/dbt/__tests__/fakeDbtServer";
+import { settled } from "./settled";
 
 /**
  * The dbt Studio in a real browser, against an IN-MEMORY MOCK of the API (the backend does not
@@ -460,6 +461,10 @@ test.describe("dbt Studio on the mock API", () => {
 
     test("Shift-Alt-F formats", async ({ page }) => {
       await dirtyEditor(page);
+      // The key is ignored until the session is ready; the button is enabled by the same state.
+      await expect(page.getByRole("button", { name: /^Format/ })).toBeEnabled();
+      // The editor's key takes up the typed text after the paint that shows it: pressed earlier, it formats the old text.
+      await settled(page);
       await page.keyboard.press("Shift+Alt+f");
       await expect(lines(page)).toContainText("SELECT id,");
     });

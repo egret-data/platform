@@ -9,7 +9,7 @@ use egret_secrets::SecretsError;
 use std::time::Duration;
 use uuid::Uuid;
 
-use crate::error::{DbtApiError, DbtHttpError, DbtResult};
+use crate::error::{DbtApiError, DbtHttpError, DbtResult, RenameUnchecked};
 use crate::git::{self, GitCredential};
 use crate::routes::DbtState;
 use crate::store::{EngineInfo, NewProject};
@@ -125,7 +125,8 @@ fn same_web_host(a: &str, b: &str) -> bool {
 
 /// Whether writing `next` points the project at another repository; refused when it has a
 /// change request, unless `next_id`, the id the connection's host reports for `next`, is the one
-/// the project holds: the same repository under a new name. The project row is locked first:
+/// the project holds: the same repository under a new name. A refusal names why that could not be
+/// shown. The project row is locked first:
 /// `apply_pr` holds it `FOR SHARE` while it writes a change request.
 async fn check_move(
     tx: &mut sqlx::PgConnection,
@@ -133,7 +134,7 @@ async fn check_move(
     id: Uuid,
     next: &str,
     connected: bool,
-    next_id: Option<i64>,
+    next_id: Result<Option<i64>, RenameUnchecked>,
 ) -> DbtResult<bool> {
     let internal = |e: sqlx::Error| DbtApiError::from(Error::Internal(e.into()));
     let held: Option<(String, Option<i64>)> = sqlx::query_as(
@@ -162,11 +163,27 @@ async fn check_move(
     }
     if used {
         // Not a move: what the project knows about the repository still holds.
-        if held_id.is_some() && held_id == next_id && same_web_host(&held, next) {
-            return Ok(false);
+        let refused = |why| Err(ApiError::Domain(DbtHttpError::ProjectRenameUnchecked(why)));
+        let other = Err(ApiError::Domain(DbtHttpError::ProjectRepositoryInUse));
+        if !same_web_host(&held, next) {
+            return other;
         }
-        return Err(ApiError::Domain(DbtHttpError::ProjectRepositoryInUse));
+        if !connected {
+            return refused(RenameUnchecked::NotConnected);
+        }
+        if held_id.is_none() {
+            return refused(RenameUnchecked::NotLearned);
+        }
+        return match next_id {
+            Err(why) => refused(why),
+            Ok(next_id) if next_id == held_id => {
+                forget_mismatch(tx, id).await?;
+                Ok(false)
+            }
+            Ok(_) => other,
+        };
     }
+    forget_mismatch(tx, id).await?;
     sqlx::query("UPDATE dbt.projects SET host_repo_id = NULL WHERE id = $1 AND workspace_id = $2")
         .bind(id)
         .bind(ws)
@@ -174,6 +191,16 @@ async fn check_move(
         .await
         .map_err(internal)?;
     Ok(true)
+}
+
+/// The mark said the old address answered for another repository; the project has a new one.
+async fn forget_mismatch(tx: &mut sqlx::PgConnection, id: Uuid) -> DbtResult<()> {
+    sqlx::query("UPDATE dbt.git_hosts SET repo_mismatch_at = NULL WHERE project_id = $1")
+        .bind(id)
+        .execute(tx)
+        .await
+        .map_err(|e| DbtApiError::from(Error::Internal(e.into())))?;
+    Ok(())
 }
 
 /// The repository host must not be internal address space (operator allow-list applies).
@@ -554,7 +581,7 @@ pub async fn update(
     {
         crate::cr_api::repository_id(st, ws, id, &next.repo_url).await
     } else {
-        None
+        Ok(None)
     };
     let mut tx = st
         .projects

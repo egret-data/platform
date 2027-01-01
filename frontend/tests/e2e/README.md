@@ -5,6 +5,24 @@ from the Vitest unit suite (`npm test`) and are **not** run in standard CI —
 most need a live backend (some also a real in-cluster kind deploy), so they
 are a manual / opt-in smoke of their respective money-paths.
 
+## Mock specs (`*-mock.spec.ts`)
+
+These need no backend, database or SSO: every `/api` call is answered in the browser. Run them against a production
+build:
+
+```bash
+npm run test:e2e:mock                      # all of them; builds dist-e2e and serves it on :5198
+npm run test:e2e:mock -- dbt-wap-mock      # some of them
+```
+
+Port 5198 must be free: the run does not reuse a server that is already there. To run beside another run, choose another
+port with `EGRET_E2E_MOCK_PORT=5231 npm run test:e2e:mock`.
+
+The build is `vite.config.ts` plus the harness pages (`tests/e2e/vite.mock.config.mts`), written to `dist-e2e`.
+Prefer it to the dev server: the dev server serves hundreds of modules per page, and a single one that is slow, or
+aborted with `net::ERR_NETWORK_CHANGED` when Docker adds or removes a network interface, leaves the page blank.
+The build is much less exposed to that, not immune.
+
 ## Prerequisites
 
 The plain-local-stack specs (not the `*-kind` ones, which deploy their own
@@ -267,3 +285,25 @@ cd frontend && EGRET_E2E_KIND=1 EGRET_E2E_BASE_URL=http://localhost:30080 \
 
 Chart fixtures are overridable: `EGRET_E2E_TABLE_CHART`, `EGRET_E2E_PIE_CHART`,
 `EGRET_E2E_WORKSPACE`.
+
+## Planning journey e2e (`planning-journey-real.spec.ts`)
+
+Opt-in (`EGRET_E2E_PLANNING_JOURNEY=1`) against a fresh demo stack with dbt
+(`deploy/docker-compose.demo-dbt.yml`, seeded by `seed-dbt.sh`). Follows an
+issue from plan to production: branch, pull request, merge, release, staging,
+production, revert, rollback and a late webhook. It needs the Git host stub
+reachable from the test (publish its `:8099`) and `docker exec` into the
+stack's Postgres, which it uses for two people and the CI result only.
+
+```bash
+cd frontend && EGRET_E2E_PLANNING_JOURNEY=1 \
+  EGRET_E2E_BASE_URL=http://egret.localtest.me:8080 \
+  EGRET_E2E_DBT_PROJECT=<dbt project id> \
+  EGRET_E2E_GIT_STUB_URL=http://127.0.0.1:<published port> \
+  EGRET_E2E_PG_CONTAINER=<project>-postgres-1 \
+  npx playwright test planning-journey-real
+```
+
+It takes about a quarter of an hour: a release made shortly before a merge is
+read again five minutes after it, and the test waits for that. Set
+`EGRET_E2E_SHOTS=<dir>` to keep the pictures at device scale 2.

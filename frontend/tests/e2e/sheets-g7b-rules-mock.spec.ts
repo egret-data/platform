@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { settled } from "./settled";
 import { withRules } from "../../src/components/sheets/format/__tests__/fakeRules";
 import { COLUMNS, FakeSheetsServer, WORKBOOK, WS } from "../../src/components/sheets/grid/__tests__/fakeSheetsServer";
 import type { CondRule, SheetObject } from "../../src/api/generated/model";
@@ -125,8 +126,11 @@ test.describe("Sheets G7b rules panel", () => {
     await expect.poll(() => fake.ops).toEqual([{ op: "cond_move", id: "cf_3", to: 0 }]);
     await expect(sentences(page)).toHaveText("A1:A5 is greater than 3");
     await drag("cf_1", "cf_1");
-    await page.waitForTimeout(200);
-    expect(fake.ops).toHaveLength(1);
+    // A real move after it: rule ops leave in order, so a send for the drop on itself would stand between the two.
+    await drag("cf_1", "cf_2");
+    await expect.poll(() => fake.ops.length).toBeGreaterThan(1);
+    await settled(page);
+    expect(fake.ops.map((o) => [o.op, "id" in o ? o.id : null])).toEqual([["cond_move", "cf_3"], ["cond_move", "cf_1"]]);
   });
 
   test("=A1>AVERAGE(A:A) refused: the server's sentence beside the formula, which stays; the sheet is not stopped", async ({ page }) => {

@@ -26,6 +26,10 @@ const LOCK_KEY: &str = "sheets.refresh.reconcile";
 /// Bring every scheduled policy's row in step with its policy once.
 pub async fn reconcile_once(st: &SheetsApiState) -> Result<Reconciled, String> {
     let mut conn = st.db.pool.acquire().await.map_err(|e| e.to_string())?;
+    // A session lock: a pass that is dropped must close its connection, not
+    // return it to the pool still locked. Set before the lock is asked for,
+    // so a drop while waiting for the answer is covered too.
+    conn.close_on_drop();
     let got: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtext($1))")
         .bind(LOCK_KEY)
         .fetch_one(&mut *conn)

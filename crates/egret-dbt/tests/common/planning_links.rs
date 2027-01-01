@@ -98,7 +98,7 @@ pub async fn send_hook(
     n: i32,
     merged: bool,
 ) -> (StatusCode, Value) {
-    let body = json!({
+    let mut body = json!({
         "action": action,
         "number": n,
         "pull_request": {
@@ -108,8 +108,11 @@ pub async fn send_hook(
             "head": {"repo": {"full_name": repo}},
         },
         "repository": {"full_name": repo},
-    })
-    .to_string();
+    });
+    if let Some(id) = super::refs(repo, |r| r.repo_id) {
+        body["repository"]["id"] = json!(id);
+    }
+    let body = body.to_string();
     let sig = sign(secret, &body);
     fx.hook(
         &fx.slug,

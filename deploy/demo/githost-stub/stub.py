@@ -4,7 +4,7 @@
 It serves, from one process (stdlib only, plus the `git` binary):
   * git smart HTTP (clone, fetch, push) through `git http-backend`, on http :8099 and https :8443;
   * the part of the GitHub REST API that egret's GitHub adapter calls (crates/egret-dbt/src/githost/github.rs):
-    repo check, pull requests (create, get, patch, list), reviews, changed files, file contents,
+    repo check, pull requests (create, get, patch, list), reviews, changed files, comparisons, file contents,
     merge (merge, squash, rebase when it fast-forwards), commit statuses, and the GraphQL draft toggle;
   * `/__stub/*` helpers for tests: state dump, submit a review as any login, sign and send a webhook.
 
@@ -135,28 +135,41 @@ def commits_of(slug, n):
     return out
 
 
-def files_of(slug, n):
-    p = STATE["prs"][slug][str(n)]
-    head, base = sha_of(slug, p["head"]), sha_of(slug, p["base"])
-    mb = git(slug, "merge-base", base, head, check=False).stdout.strip() or base
+def diff_files(slug, old, new):
     out = []
-    names = git(slug, "diff", "--name-status", "-M", mb, head).stdout.splitlines()
+    names = git(slug, "diff", "--name-status", "-M", old, new).stdout.splitlines()
     nums = {}
-    for line in git(slug, "diff", "--numstat", "-M", mb, head).stdout.splitlines():
+    for line in git(slug, "diff", "--numstat", "-M", old, new).stdout.splitlines():
         a, d, *f = line.split("\t")
         nums[f[-1]] = (0 if a == "-" else int(a), 0 if d == "-" else int(d))
     for line in names:
         parts = line.split("\t")
         code, path = parts[0], parts[-1]
         status = {"A": "added", "D": "removed", "R": "renamed"}.get(code[0], "modified")
-        patch = git(slug, "diff", "-M", mb, head, "--", path, check=False).stdout
+        patch = git(slug, "diff", "-M", old, new, "--", path, check=False).stdout
         patch = patch.split("\n@@", 1)
         a, d = nums.get(path, (0, 0))
         out.append({"filename": path, "status": status, "additions": a, "deletions": d,
                     "patch": ("@@" + patch[1]) if len(patch) > 1 else None,
                     "previous_filename": parts[1] if code[0] == "R" else None,
-                    "blob_url": f"{PUBLIC}/{slug}/blob/{head}/{path}"})
+                    "blob_url": f"{PUBLIC}/{slug}/blob/{new}/{path}"})
     return out
+
+
+def files_of(slug, n):
+    p = STATE["prs"][slug][str(n)]
+    head, base = sha_of(slug, p["head"]), sha_of(slug, p["base"])
+    mb = git(slug, "merge-base", base, head, check=False).stdout.strip() or base
+    return diff_files(slug, mb, head)
+
+
+def compare(slug, base, head):
+    """GitHub's three-dot comparison: what `head` changed since it forked from `base`."""
+    base, head = sha_of(slug, base), sha_of(slug, head)
+    mb = git(slug, "merge-base", base, head, check=False).stdout.strip() if base and head else ""
+    if not mb:
+        return 404, {"message": "Not Found"}
+    return 200, {"merge_base_commit": {"sha": mb}, "files": diff_files(slug, mb, head)}
 
 
 def merge_pr(slug, n, b):
@@ -337,6 +350,10 @@ class H(BaseHTTPRequestHandler):
             if sub == "/merge" and method == "PUT":
                 c, o = merge_pr(slug, n, b)
                 return c, o, None
+        m = re.match(r"^/compare/(.+?)\.\.\.(.+)$", rest)
+        if m and method == "GET":
+            c, o = compare(slug, unquote(m.group(1)), unquote(m.group(2)))
+            return c, o, None
         if rest == "/branches" and method == "GET":
             per, page = int(q.get("per_page", ["30"])[0]), int(q.get("page", ["1"])[0])
             names = git(slug, "for-each-ref", "--format=%(refname:strip=2)", "refs/heads/").stdout.split()

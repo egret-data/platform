@@ -1,4 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
+import { settled } from "./settled";
+import { AUTOSAVE_DEBOUNCE_MS } from "../../src/components/sheets/doc/useWorkbookEditor";
 import { FakeSheetsServer, WORKBOOK, WS } from "../../src/components/sheets/grid/__tests__/fakeSheetsServer";
 
 /**
@@ -48,6 +50,8 @@ async function openData(page: Page, server: FakeSheetsServer) {
     return route.fulfill({ status: reply.status, contentType: "application/json", headers: reply.headers, body: reply.body === undefined ? undefined : JSON.stringify(reply.body) });
   });
   await page.setViewportSize({ width: 1600, height: 900 });
+  // A document save waits out a debounce: the tests fire it with `page.clock.runFor` instead of sleeping.
+  await page.clock.install();
   await page.goto(`/explore/${WS}/sheets/${WORKBOOK}`);
   await expect(page.locator('[data-name="sheet-grid"] canvas').first()).toBeVisible();
   await expect(page.locator('[data-name="sheet-status-bar"]')).toContainText("1,000");
@@ -60,8 +64,28 @@ async function goTo(page: Page, address: string) {
   await box.press("Enter");
   await expect.poll(() => page.evaluate(() => document.querySelector('[data-name="sheet-tab-grid"]')!.contains(document.activeElement))).toBe(true);
 }
+/** Past any pending autosave and its request, by the page's own clock. */
+async function pastAutosave(page: Page) {
+  await settled(page);
+  await page.clock.runFor(AUTOSAVE_DEBOUNCE_MS + 500);
+  await settled(page);
+}
+
 const nameBox = (page: Page) => page.getByRole("textbox", { name: "Name box" });
 const inGrid = (page: Page) => page.evaluate(() => document.querySelector('[data-name="sheet-tab-grid"]')!.contains(document.activeElement));
+
+/**
+ * "Nothing was written": write D5 on purpose. Ops leave through one queue in order, so anything written before it
+ * would be posted ahead of it and the list could never equal this one.
+ */
+async function onlyOurWrite(page: Page, posted: Op[], before: Record<string, unknown>[] = []) {
+  await page.keyboard.press("Escape");
+  await goTo(page, "D5");
+  await page.keyboard.type("7");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => posted).toMatchObject([...before, { op: "set", r: 4, c: 3, input: "7" }]);
+  expect(posted).toHaveLength(before.length + 1);
+}
 
 test.describe("keys and presses in a real browser (mock)", () => {
   test.skip(!ENABLED, "set EGRET_E2E_SHEETS_EDGES_MOCK=1");
@@ -78,8 +102,7 @@ test.describe("keys and presses in a real browser (mock)", () => {
     // Held: the key repeats, opening and leaving one cell after the other.
     for (let i = 0; i < 12; i++) await page.keyboard.down("Enter");
     await page.keyboard.up("Enter");
-    await page.waitForTimeout(400);
-    expect(posted).toEqual([]);
+    await onlyOurWrite(page, posted);
   });
 
   test("Enter held in the formula bar writes nothing", async ({ page }) => {
@@ -89,9 +112,9 @@ test.describe("keys and presses in a real browser (mock)", () => {
     await bar.click();
     for (let i = 0; i < 9; i++) await page.keyboard.down("Enter");
     await page.keyboard.up("Enter");
-    await page.waitForTimeout(400);
+    await settled(page);
     await expect(bar).toHaveValue(/^[^\n]*$/);
-    expect(posted).toEqual([]);
+    await onlyOurWrite(page, posted);
   });
 
   test("a data tab: Enter held on a cell and in a calculated column's formula box saves nothing", async ({ page }) => {
@@ -113,9 +136,14 @@ test.describe("keys and presses in a real browser (mock)", () => {
     await expect(formula).toHaveValue("=[@order_id]/2");
     for (let i = 0; i < 4; i++) await page.keyboard.down("Enter");
     await page.keyboard.up("Enter");
-    await page.waitForTimeout(1500);
+    await pastAutosave(page);
     await expect(formula).toHaveValue("=[@order_id]/2");
     expect(saves).toEqual([]);
+    // The same box does save a changed formula, once: the silence above was the product's choice.
+    await formula.fill("=[@order_id]/3");
+    await formula.press("Enter");
+    await pastAutosave(page);
+    expect(saves).toHaveLength(1);
   });
 
   /** Where the right edge of column `col` is, inside Glide's grab zone, in the header row. */
@@ -154,12 +182,12 @@ test.describe("keys and presses in a real browser (mock)", () => {
     await page.mouse.move(at.x, at.y);
     await page.mouse.down();
     await page.mouse.up();
+    // Not a check: long enough that the grid does not read this press and the next as one double-click.
     await page.waitForTimeout(700);
-    expect(posted).toEqual([]);
     await page.mouse.dblclick(at.x, at.y);
-    await expect.poll(() => posted.length).toBe(1);
-    await page.waitForTimeout(500);
-    expect(posted).toHaveLength(1);
+    await expect.poll(() => posted.length).toBeGreaterThan(0);
+    // One resize and no more, from the press or the double-click.
+    await onlyOurWrite(page, posted, [{ op: "resize" }]);
     // "TP. Hồ Chí Minh" at 13 px and the padding.
     const width = (posted[0] as unknown as { cols: Record<string, number> }).cols["0"]!;
     expect(width).toBeGreaterThan(105);
@@ -171,7 +199,11 @@ test.describe("keys and presses in a real browser (mock)", () => {
     const at = await edge(page, 0, 1);
     await drag(page, at, 80);
     await page.mouse.dblclick(at.x + 80, at.y);
-    await page.waitForTimeout(800);
+    // A viewer cannot write a sentinel: a press on a cell shows the grid has handled the pointer since.
+    const grid = (await page.locator('[data-name="sheet-tab-grid"]').boundingBox())!;
+    await page.mouse.click(grid.x + GUTTER + 200, grid.y + HEADER + 100);
+    await expect(nameBox(page)).toHaveValue(/^B\d+$/);
+    await settled(page);
     expect(posted).toEqual([]);
   });
 
@@ -192,15 +224,17 @@ test.describe("keys and presses in a real browser (mock)", () => {
       await page.mouse.move(at.x, at.y);
       await page.mouse.down();
       await page.mouse.up();
-      await page.waitForTimeout(700);
+      // Past the autosave, and far enough that the next press is not a double-click.
+      await pastAutosave(page);
     }
-    await page.waitForTimeout(1500);
     expect(saved).toEqual([]);
     await drag(page, status, 60);
-    // Right after it, so Glide takes the two for a double-click: the second drag's own width is the one kept.
+    // Right after it, so Glide takes the two for a double-click: the second drag's own width is the one kept. Only
+    // once the new width is drawn, or the press misses the edge.
+    await settled(page);
     await drag(page, { x: status.x + 60, y: status.y }, 40);
     await expect.poll(() => width("status")).toBeGreaterThan(294);
-    await page.waitForTimeout(1500);
+    await pastAutosave(page);
     expect(width("status")).toBeLessThan(304);
     expect(width("order_id")).toBe(600);
     await page.mouse.dblclick(status.x + 100, status.y);
@@ -221,8 +255,7 @@ test.describe("keys and presses in a real browser (mock)", () => {
     await expect(size).toBeFocused();
     await page.keyboard.press("Enter");
     await expect.poll(() => inGrid(page)).toBe(true);
-    await page.waitForTimeout(300);
-    expect(posted).toEqual([]);
+    await onlyOurWrite(page, posted);
   });
 
   test("size box: Enter and Space on + and - keep the focus there; a click gives it to the grid", async ({ page }) => {
@@ -234,13 +267,13 @@ test.describe("keys and presses in a real browser (mock)", () => {
     await page.keyboard.press("Enter");
     await page.keyboard.press("Space");
     await expect.poll(() => posted.length).toBe(2);
-    await page.waitForTimeout(300);
-    await expect(plus).toBeFocused();
+    await settled(page);
+    await expect(plus).toBeFocused({ timeout: 0 });
     await minus.focus();
     await page.keyboard.press("Space");
     await expect.poll(() => posted.length).toBe(3);
-    await page.waitForTimeout(300);
-    await expect(minus).toBeFocused();
+    await settled(page);
+    await expect(minus).toBeFocused({ timeout: 0 });
     await plus.click();
     await expect.poll(() => inGrid(page)).toBe(true);
   });

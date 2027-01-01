@@ -467,3 +467,56 @@ async fn upgrade_then_reconcile_makes_two_rows() {
     drop(pool);
     drop_pre_319().await;
 }
+
+#[tokio::test]
+async fn a_dropped_pass_does_not_keep_the_lock() {
+    let _g = DB_LOCK.lock().await;
+    let x = rx().await;
+    let wb = scheduled(&x.f, sched("daily", 0, Some(8), None, "UTC")).await;
+    drop_row(&x.f, &[wb]).await;
+
+    // Stop a pass on its first page: it has the advisory lock by then.
+    let mut blocker = x.f.db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE sheets.refresh_policies IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let st = x.f.state.clone();
+    let pass = tokio::spawn(async move { reconcile_once(&st).await });
+    let waiting = "SELECT EXISTS (SELECT 1 FROM pg_locks l \
+                    WHERE l.relation = 'sheets.refresh_policies'::regclass AND NOT l.granted)";
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !sqlx::query_scalar::<_, bool>(waiting)
+            .fetch_one(&x.f.db.pool)
+            .await
+            .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the pass reaches its first page");
+    pass.abort();
+    assert!(pass.await.unwrap_err().is_cancelled());
+    blocker.rollback().await.unwrap();
+
+    // Another replica, so another pool: the session that took the lock could
+    // take it again. The server frees it when that session's backend ends.
+    let opts = (*x.f.db.pool.connect_options()).clone();
+    let mut replica = x.f.state.clone();
+    replica.db = Db {
+        pool: sqlx::PgPool::connect_with(opts).await.unwrap(),
+    };
+    let mut synced = 0;
+    for _ in 0..100 {
+        synced = reconcile_once(&replica).await.unwrap().synced;
+        if synced > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        synced, 1,
+        "every later pass skipped: the lock stayed behind"
+    );
+}

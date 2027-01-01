@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Route } from "@playwright/test";
+import { settled } from "./settled";
 import { FakeSheetsServer, IMPORT_PREVIEW, WB_URL, WORKBOOK, WS } from "../../src/components/sheets/grid/__tests__/fakeSheetsServer";
 
 /**
@@ -140,7 +141,14 @@ test.describe("Sheets S4 import and export, mock API", () => {
   test.setTimeout(180_000);
   test.use({ actionTimeout: 15_000 });
 
+  /** Runs the page's polling timers far past their interval (the test installed `page.clock`). */
+  const pastPolls = async (page: Page) => {
+    await page.clock.runFor(30_000);
+    await settled(page);
+  };
+
   test("File ▸ Export tab as Excel: progress shows, the file downloads exactly once", async ({ page }) => {
+    await page.clock.install();
     const { io } = await open(page, { pollsUntilDone: 2 });
     // An anchor download is fetched by the browser itself, outside page.route: count the download events instead.
     const downloads: string[] = [];
@@ -153,12 +161,13 @@ test.describe("Sheets S4 import and export, mock API", () => {
     await expect(toast.getByRole("status")).toHaveText("Downloaded Orders.xlsx");
     // Polling has stopped and the one-time file is never fetched again.
     const polls = io.polls.j1;
-    await page.waitForTimeout(2_500);
+    await pastPolls(page);
     expect(io.polls.j1).toBe(polls);
     expect(downloads).toEqual([`Orders.xlsx ${WB_URL}/exports/j1/file`]);
   });
 
   test("tab menu ▸ Download as CSV: Cancel stops polling and nothing downloads", async ({ page }) => {
+    await page.clock.install();
     const { io } = await open(page, { pollsUntilDone: Infinity });
     let downloads = 0;
     page.on("download", () => (downloads += 1));
@@ -170,7 +179,7 @@ test.describe("Sheets S4 import and export, mock API", () => {
     await expect(toast.getByRole("status")).toHaveText("Export cancelled");
     await expect.poll(() => io.log.filter((l) => l === `DELETE ${WB_URL}/exports/j1`).length).toBe(1);
     const polls = io.polls.j1;
-    await page.waitForTimeout(2_500);
+    await pastPolls(page);
     expect(io.polls.j1).toBe(polls);
     expect(downloads).toBe(0);
   });
@@ -256,11 +265,15 @@ test.describe("Sheets S4 import and export, mock API", () => {
     await expect(importItem).toHaveAttribute("aria-disabled", "true");
     await expect(importItem).toHaveAccessibleDescription("You can view this workbook but not edit it");
     // a pointer click on the off item opens no file chooser and uploads nothing
-    let choosers = 0;
-    page.on("filechooser", () => (choosers += 1));
+    // Counted in the page as it happens: the `filechooser` event reaches the test some time later.
+    await page.evaluate(() => {
+      const w = window as unknown as { choosers: number };
+      w.choosers = 0;
+      document.addEventListener("click", (e) => (w.choosers += e.target instanceof HTMLInputElement && e.target.type === "file" ? 1 : 0), true);
+    });
     await importItem.click({ force: true });
-    await page.waitForTimeout(500);
-    expect(choosers).toBe(0);
+    await settled(page);
+    expect(await page.evaluate(() => (window as unknown as { choosers: number }).choosers)).toBe(0);
     expect(io.log.filter((l) => l.includes("/imports"))).toEqual([]);
     if (await page.getByRole("menuitem", { name: "Import file…" }).isVisible()) await page.keyboard.press("Escape");
     await page.getByRole("menuitem", { name: "File" }).click();
@@ -272,6 +285,7 @@ test.describe("Sheets S4 import and export, mock API", () => {
   });
 
   test("a viewer drops a file on the grid: nothing is uploaded and no import starts", async ({ page }) => {
+    await page.clock.install();
     const { io } = await open(page, { permissions: ["sheet:read", "workspace:read"] });
     const before = page.url();
     const area = page.locator('[data-name="workbook-grid-area"]');
@@ -295,7 +309,9 @@ test.describe("Sheets S4 import and export, mock API", () => {
     }, dataTransfer);
     // held from the browser, which would otherwise open the file and leave the workbook
     expect(dropHeld).toBe(true);
-    await page.waitForTimeout(1_000);
+    // An upload that starts late must be caught too: run the page's timers first.
+    await page.clock.runFor(5_000);
+    await settled(page);
     expect(io.uploads).toBe(0);
     expect(io.log.filter((l) => l.includes("/imports"))).toEqual([]);
     await expect(page.getByRole("dialog")).toHaveCount(0);

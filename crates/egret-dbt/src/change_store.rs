@@ -32,14 +32,25 @@ pub struct GitHostRow {
     pub token_ok: Option<bool>,
     pub token_scopes: Vec<String>,
     pub token_checked_at: Option<DateTime<Utc>>,
+    pub repo_mismatch_at: Option<DateTime<Utc>>,
 }
 
 const COLS: &str = "h.project_id, h.kind, h.api_base_url, h.token_secret_id, h.webhook_secret_id, \
     h.webhook_secret_prev_id, h.prev_expires_at, h.last_delivery_at, h.last_delivery_status, \
-    h.status_publish, h.token_ok, h.token_scopes, h.token_checked_at";
+    h.status_publish, h.token_ok, h.token_scopes, h.token_checked_at, h.repo_mismatch_at";
 
 /// The conflict of a second open change request for one branch.
 pub(crate) const BRANCH_TAKEN: &str = "an open pull request exists for this branch";
+
+/// Why nothing is written while the repository under the stored name is not the held one.
+pub(crate) const REPOSITORY_CHANGED: &str = "The repository under this name is not the one this \
+    project is connected to: it was deleted and made again, or another repository took the name. \
+    Nothing is written from it or to it. Create a new dbt project for this repository.";
+
+/// The same for a project without pull requests, which connecting again repairs.
+const REPOSITORY_CHANGED_EMPTY: &str = "The repository under this name is not the one this \
+    project is connected to: it was deleted and made again, or another repository took the name. \
+    Nothing is written from it or to it. Connect the Git host again to use this repository.";
 
 /// The API host a connection talks to, as `host[:port]`; unset is github.com's.
 fn api_host(api_base_url: Option<&str>) -> String {
@@ -86,6 +97,95 @@ impl ChangeRepo {
         .fetch_one(&self.db.pool)
         .await
         .map_err(internal)
+    }
+
+    /// Whether `seen` is another repository than the one the project holds. Not learned yet is
+    /// not another one.
+    pub(crate) async fn is_other_repository(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        seen: i64,
+    ) -> Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM dbt.projects \
+             WHERE id = $1 AND workspace_id = $2 AND host_repo_id <> $3)",
+        )
+        .bind(project)
+        .bind(ws)
+        .bind(seen)
+        .fetch_one(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
+    /// Marks the connection as answering for another repository. `true` only for the call that
+    /// set the mark, so concurrent deliveries and passes record it once.
+    pub(crate) async fn mark_other_repository(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        seen: i64,
+    ) -> Result<bool> {
+        let done = sqlx::query(
+            "UPDATE dbt.git_hosts h SET repo_mismatch_at = now() FROM dbt.projects p \
+             WHERE p.id = h.project_id AND p.id = $1 AND p.workspace_id = $2 \
+               AND p.host_repo_id <> $3 AND h.repo_mismatch_at IS NULL",
+        )
+        .bind(project)
+        .bind(ws)
+        .bind(seen)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    pub(crate) async fn is_marked(&self, ws: Uuid, project: Uuid) -> Result<bool> {
+        Ok(self
+            .git_host(ws, project)
+            .await?
+            .is_some_and(|h| h.repo_mismatch_at.is_some()))
+    }
+
+    /// Removes the mark once the held repository answers under the name again.
+    pub(crate) async fn clear_other_repository(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        seen: i64,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE dbt.git_hosts h SET repo_mismatch_at = NULL FROM dbt.projects p \
+             WHERE p.id = h.project_id AND p.id = $1 AND p.workspace_id = $2 \
+               AND p.host_repo_id = $3 AND h.repo_mismatch_at IS NOT NULL",
+        )
+        .bind(project)
+        .bind(ws)
+        .bind(seen)
+        .execute(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(())
+    }
+
+    /// The sentence for a marked connection: a project without pull requests has another way out.
+    pub(crate) async fn repository_changed(&self, ws: Uuid, project: Uuid) -> Result<&'static str> {
+        let has_pull_requests: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM dbt.change_requests c \
+             JOIN dbt.projects p ON p.id = c.project_id \
+             WHERE p.id = $1 AND p.workspace_id = $2)",
+        )
+        .bind(project)
+        .bind(ws)
+        .fetch_one(&self.db.pool)
+        .await
+        .map_err(internal)?;
+        Ok(if has_pull_requests {
+            REPOSITORY_CHANGED
+        } else {
+            REPOSITORY_CHANGED_EMPTY
+        })
     }
 
     /// Keeps the id, unless one is kept already or the project moved since it was read.
@@ -176,7 +276,10 @@ impl ChangeRepo {
                FROM dbt.projects p WHERE p.workspace_id = $1 AND p.id = $2 \
              ON CONFLICT (project_id) DO UPDATE SET api_base_url = EXCLUDED.api_base_url, \
                  token_secret_id = EXCLUDED.token_secret_id, token_ok = true, \
-                 token_scopes = EXCLUDED.token_scopes, token_checked_at = now(), updated_at = now() \
+                 token_scopes = EXCLUDED.token_scopes, token_checked_at = now(), updated_at = now(), \
+                 repo_mismatch_at = CASE WHEN (SELECT host_repo_id FROM dbt.projects \
+                     WHERE id = h.project_id) IS NOT DISTINCT FROM $7 THEN NULL \
+                     ELSE h.repo_mismatch_at END \
              RETURNING {COLS}"
         )))
         .bind(ws)
@@ -185,6 +288,7 @@ impl ChangeRepo {
         .bind(token_secret_id)
         .bind(scopes)
         .bind(by)
+        .bind(repository_id)
         .fetch_one(&mut *tx)
         .await
         .map_err(internal)?;
@@ -524,8 +628,8 @@ impl ChangeRepo {
             ..pr.clone()
         };
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
-        let held: Option<(String, String)> = sqlx::query_as(
-            "SELECT default_branch, repo_url FROM dbt.projects \
+        let held: Option<(String, String, Option<i64>)> = sqlx::query_as(
+            "SELECT default_branch, repo_url, host_repo_id FROM dbt.projects \
              WHERE id = $1 AND workspace_id = $2 FOR SHARE",
         )
         .bind(project)
@@ -533,9 +637,25 @@ impl ChangeRepo {
         .fetch_optional(&mut *tx)
         .await
         .map_err(internal)?;
-        let Some((default_branch, repo_url)) = held else {
+        let Some((default_branch, repo_url, repo_id)) = held else {
             return Err(Error::NotFound("dbt project".into()));
         };
+        match (repo_id, pr.base_repo_id) {
+            (Some(held), Some(seen)) if held != seen => {
+                return Err(Error::Conflict(REPOSITORY_CHANGED.into()));
+            }
+            (Some(_), Some(_)) => {
+                sqlx::query(
+                    "UPDATE dbt.git_hosts SET repo_mismatch_at = NULL \
+                     WHERE project_id = $1 AND repo_mismatch_at IS NOT NULL",
+                )
+                .bind(project)
+                .execute(&mut *tx)
+                .await
+                .map_err(internal)?;
+            }
+            _ => {}
+        }
         let status = status_of(pr);
         let cur: Option<PrCur> = sqlx::query_as(
             "SELECT id, status, title, description, draft, head_sha, base_branch, merged_sha \

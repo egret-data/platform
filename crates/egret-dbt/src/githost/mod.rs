@@ -33,6 +33,8 @@ pub struct PrInfo {
     pub base_branch: String,
     pub base_sha: Option<String>,
     pub base_repo: String,
+    /// The host's id of the base repository; `None` when the answer names none.
+    pub base_repo_id: Option<i64>,
     pub url: String,
     /// `None` while the host has not computed it.
     pub mergeable: Option<bool>,
@@ -433,6 +435,7 @@ mod tests {
             base_branch: "main".into(),
             base_sha: None,
             base_repo: "acme/shop".into(),
+            base_repo_id: None,
             url: "u".into(),
             mergeable: None,
             merged_sha: None,

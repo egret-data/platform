@@ -18,6 +18,8 @@ import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
 import { runEditorCommand, stub } from "./monacoStub";
 
 const LONG = { timeout: 6000 };
+const REPLACED =
+  "The repository under this name is not the one this project is connected to: it was deleted and made again, or another repository took the name. Nothing is written from it or to it. Create a new dbt project for this repository.";
 vi.setConfig({ testTimeout: 20000 });
 let server: FakeDbtServer;
 
@@ -31,6 +33,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -386,6 +389,23 @@ describe("dbt Studio", () => {
       await waitFor(() => expect(screen.queryByLabelText("Commit message")).toBeNull(), LONG);
       expect(server.calls.filter((c) => c.path.endsWith("/git/commit"))).toHaveLength(1);
       expect(server.calls.filter((c) => c.path.endsWith("/git/push"))).toHaveLength(2);
+    });
+
+    // The server asks the Git host before it writes, so a push can be refused for a reason that is not the credential.
+    it.each([
+      [409, { error: `conflict: ${REPLACED}` }, REPLACED],
+      [502, { error: "the git host cannot be reached", code: "git_host_unreachable" }, /Egret could not reach the Git host/],
+      [422, { error: "the git host rejected the token or it lacks permissions", code: "git_host_unauthorized" }, /The Git host refused the token/],
+    ])("says why the server refused the push with %i", async (status, body, shown) => {
+      const handle = FakeDbtServer.prototype.handle;
+      vi.spyOn(FakeDbtServer.prototype, "handle").mockImplementation(function (this: FakeDbtServer, method, url, sent) {
+        return url.endsWith("/git/push") ? { status, body } : handle.call(this, method, url, sent);
+      });
+      await commitOnFeature("unused");
+      expect(await screen.findByText(shown, undefined, LONG)).toBeTruthy();
+      expect(screen.queryByText(/This usually means the project has no git credential|Details from git/)).toBeNull();
+      // A link to attach a credential would not help where the repository was replaced.
+      if (status === 409) expect(screen.queryByRole("link", { name: /attach a git credential/i })).toBeNull();
     });
   });
 

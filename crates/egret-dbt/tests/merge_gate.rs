@@ -929,3 +929,28 @@ async fn an_owner_without_a_host_login_has_a_name_and_no_login() {
     assert!(!w["user"]["display_name"].as_str().unwrap().is_empty());
     assert!(w["login"].is_null(), "{w}");
 }
+
+#[tokio::test]
+async fn a_repository_made_again_under_the_same_name_is_not_merged_into() {
+    let c = setup().await;
+    let au = c.fx.member("ws_editor").await;
+    let (n, head) = c.ready(&au, "feat-a").await;
+    let pid = Uuid::parse_str(&c.pid).unwrap();
+    common::refs(&c.repo, |r| r.repo_id = Some(1));
+    egret_dbt::reconcile_project(&c.fx.state, c.fx.ws.0, pid)
+        .await
+        .unwrap();
+    // Made again with the same commits: the number and the head both match.
+    common::refs(&c.repo, |r| r.repo_id = Some(2));
+    let (s, r) = c.merge(&au, n, &head, json!({})).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{r}");
+    assert!(
+        r["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Create a new dbt project"),
+        "{r}"
+    );
+    assert!(common::forge_merge_calls(&c.repo).is_empty());
+    assert_eq!(c.cr_status(n).await, "open");
+}

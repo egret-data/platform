@@ -264,6 +264,16 @@ function serverText(error: unknown): string | null {
   return text && !looksRaw(text, { allowLong: true }) ? text : null;
 }
 
+/**
+ * A 409 without a code words its reason for the reader, after `conflict: ` (a repository that was made
+ * again is one), and it can be longer than `errorText` lets through. Lower-case reasons are left to `errorText`.
+ */
+export function conflictSentence(error: unknown): string | null {
+  if (!(error instanceof ApiError) || error.status !== 409 || error.code) return null;
+  const said = /^conflict: ([A-Z].*)$/.exec(serverText(error) ?? "")?.[1];
+  return said && !looksRaw(said, { allowLong: true }) ? said : null;
+}
+
 /** A bare "forbidden" says nothing; a sentence the server wrote is kept. */
 function forbiddenText(error: unknown): string {
   const text = serverText(error);
@@ -472,7 +482,7 @@ export function dbtErrorMessage(error: unknown, fallback: string): string {
     default:
       // Uncoded failures: a 4xx sentence the server worded stays, a 5xx never shows the raw
       // response body (KI-434), and raw HTML/SQL/stack text falls back to the caller's sentence.
-      return error instanceof Error ? errorText(error, fallback) : fallback;
+      return conflictSentence(error) ?? (error instanceof Error ? errorText(error, fallback) : fallback);
   }
 }
 
@@ -529,7 +539,10 @@ export function sessionWarning(warning: string | null | undefined): { code: stri
  * stderr untouched, so say what it usually means: no (or the wrong) git
  * credential on the project. The raw text stays available as `detail`.
  */
-export function pushFailure(error: unknown): { message: string; detail: string | null } {
+export function pushFailure(error: unknown): { message: string; detail: string | null; credential?: false } {
+  // The server refused the push itself (the repository was replaced): a git credential would not help.
+  const said = conflictSentence(error);
+  if (said) return { message: said, detail: null, credential: false };
   const kind = dbtErrorKind(error);
   if (kind !== "other") return { message: dbtErrorMessage(error, "The push failed."), detail: null };
   const raw = error instanceof Error ? error.message.trim() : "";

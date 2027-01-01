@@ -225,7 +225,13 @@ async fn process(
     let base = v["pull_request"]["base"]["repo"]["full_name"].as_str();
     let head = v["pull_request"]["head"]["repo"]["full_name"].as_str();
     // Another repository's delivery, or a fork's pull request: not ours to adopt.
-    if base.is_none_or(|b| !b.eq_ignore_ascii_case(&repo))
+    if base.is_none_or(|b| !b.eq_ignore_ascii_case(&repo)) {
+        return Ok("ignored");
+    }
+    // The name alone does not prove the repository: it can have been made again.
+    if st
+        .other_repository(ws, project, v["repository"]["id"].as_i64())
+        .await?
         || head.is_none_or(|h| !h.eq_ignore_ascii_case(&repo))
     {
         return Ok("ignored");
