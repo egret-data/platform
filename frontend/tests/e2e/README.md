@@ -15,6 +15,9 @@ npm run test:e2e:mock                      # all of them; builds dist-e2e and se
 npm run test:e2e:mock -- dbt-wap-mock      # some of them
 ```
 
+Port 5198 must be free: the run does not reuse a server that is already there. To run beside another run, choose another
+port with `EGRET_E2E_MOCK_PORT=5231 npm run test:e2e:mock`.
+
 The build is `vite.config.ts` plus the harness pages (`tests/e2e/vite.mock.config.mts`), written to `dist-e2e`.
 Prefer it to the dev server: the dev server serves hundreds of modules per page, and a single one that is slow, or
 aborted with `net::ERR_NETWORK_CHANGED` when Docker adds or removes a network interface, leaves the page blank.

@@ -285,6 +285,7 @@ test.describe("Sheets S4 import and export, mock API", () => {
   });
 
   test("a viewer drops a file on the grid: nothing is uploaded and no import starts", async ({ page }) => {
+    await page.clock.install();
     const { io } = await open(page, { permissions: ["sheet:read", "workspace:read"] });
     const before = page.url();
     const area = page.locator('[data-name="workbook-grid-area"]');
@@ -308,6 +309,8 @@ test.describe("Sheets S4 import and export, mock API", () => {
     }, dataTransfer);
     // held from the browser, which would otherwise open the file and leave the workbook
     expect(dropHeld).toBe(true);
+    // An upload that starts late must be caught too: run the page's timers first.
+    await page.clock.runFor(5_000);
     await settled(page);
     expect(io.uploads).toBe(0);
     expect(io.log.filter((l) => l.includes("/imports"))).toEqual([]);

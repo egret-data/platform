@@ -149,6 +149,7 @@ test.describe("Workbook screen polish, mock API", () => {
     expect(server.sessionDocs.get(session)!.tabs!.find((t) => t.key === "t1")!.sort).toEqual([{ column: "order_id", dir: "desc" }]);
   });
   test("sorting from the column menu by keyboard keeps focus in the grid", async ({ page }) => {
+    await page.clock.install();
     const server = seed();
     await mockApi(page, server);
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -176,6 +177,8 @@ test.describe("Workbook screen polish, mock API", () => {
     // Checked on the new grid, once it has painted and its follow-ups have run.
     await expect(page.locator('[data-name="sheet-grid"][data-before-sort]')).toHaveCount(0);
     await expect(grid.locator("canvas").first()).toBeVisible();
+    // Focus that is taken away again later must be caught too: run the page's timers first.
+    await page.clock.runFor(5_000);
     await settled(page);
     expect(await page.evaluate(() => document.querySelector('[data-name="sheet-grid"]')?.contains(document.activeElement))).toBe(true);
     await page.keyboard.press("ArrowRight");
