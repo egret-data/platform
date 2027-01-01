@@ -102,6 +102,7 @@ jobs:
               - 'frontend/src/components/chart/format.ts'
               - 'frontend/src/components/perm/ScopePicker.tsx'
               - 'frontend/src/routes/dbt/DbtRoutes.tsx'
+              - 'frontend/src/routes/dbt/deploy/GitConnectionTab.tsx'
               - 'frontend/src/routes/explore/dataapi/**'
               - 'frontend/src/routes/governance/**'
               - 'frontend/src/routes/pipelines/PipelinesRoutes.tsx'
