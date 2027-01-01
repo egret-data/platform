@@ -243,6 +243,7 @@ jobs:
         run: |
           deploy/demo/test-preflight.sh
           deploy/demo/test-justfile-demo.sh
+          PYTHONDONTWRITEBYTECODE=1 python3 deploy/demo/githost-stub/test_stub.py
 
   # Frontend-only pull requests skip `rust`. The one Rust test that scans the whole frontend tree
   # (no engine image is floating or unpinned) still runs here, so such a change cannot slip past it.
