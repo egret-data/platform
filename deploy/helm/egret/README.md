@@ -144,6 +144,12 @@ pods, a pod quota and a limit range. Once: the probe namespace and the priority 
 Required when enabled: `airflow.namespaces`, `airflow.image`, `airflow.database.egress`,
 `airflow.logs.egress`, and the Kubernetes API's address (looked up, or `airflow.kubernetesApi`).
 
+`airflow.clusterCidrs` (pod, service and node ranges) must hold at least one IPv4 range when
+`airflow.egress.extraRanges` is set or when `database.egress` or `logs.egress` has a `{cidr, port}`
+entry; those entries are checked against it. Set it also on a cluster whose pod or node addresses are
+public: the public 443 rule leaves out private and reserved ranges by itself, and beyond those only
+what is listed here.
+
 - A destination is `{cidr, port}` or, for a service in the cluster, `{namespace, podSelector, port}`.
   Use the second form in the cluster, with the **pod's** port.
 - Refused: ranges that overlap `airflow.clusterCidrs`, a metadata address, `0.0.0.0/0`, and IPv6 (every

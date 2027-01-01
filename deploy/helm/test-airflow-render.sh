@@ -19,6 +19,7 @@ airflow:
   logs:
     egress: [{ namespace: store, podSelector: { app: rustfs }, port: 9000 }]
   kubernetesApi: [{ address: 172.18.0.2, port: 6443 }]
+  clusterCidrs: [10.244.0.0/16]
 EOF
 tpl() { "$HELM" template egret . -n egret "$@"; }
 on() { tpl -f "$tmp/on.yaml" "$@"; }
@@ -84,7 +85,23 @@ refused 'airflow.database.egress' --set-json 'airflow.database.egress=[]'
 refused 'airflow.logs.egress' --set-json 'airflow.logs.egress=[]'
 refused 'airflow.kubernetesApi' --set-json 'airflow.kubernetesApi=[]'
 refused 'airflow.probeNamespace' --set airflow.probeNamespace=
-refused 'airflow.clusterCidrs' --set-json 'airflow.egress.extraRanges=[{"cidr":"10.50.0.0/24","ports":[5432]}]'
+# a range written as an address needs the cluster's ranges to be compared with, and an IPv6 one does not count
+v4="airflow.clusterCidrs (an IPv4 range is required"
+six='airflow.clusterCidrs=["fd00:10:244::/56"]'
+extra='airflow.egress.extraRanges=[{"cidr":"10.50.0.0/24","ports":[5432]}]'
+refused "$v4" --set-json 'airflow.clusterCidrs=[]'
+refused "$v4" --set-json "$six"
+refused "$v4" --set-json "$six" --set-json "$extra"
+# each of the three places on its own: the other two hold no address
+svc='[{"namespace":"store","podSelector":{"app":"x"},"port":9000}]'
+for k in airflow.database.egress airflow.logs.egress; do
+  refused "$v4" --set-json 'airflow.clusterCidrs=[]' --set-json "airflow.database.egress=$svc" --set-json "airflow.logs.egress=$svc" \
+    --set-json "$k=[{\"cidr\":\"10.0.0.0/8\",\"port\":5432}]"
+done
+refused "$v4" --set-json 'airflow.clusterCidrs=[]' --set-json "airflow.database.egress=$svc" --set-json "airflow.logs.egress=$svc" --set-json "$extra"
+# services in the cluster only: no range to compare
+on --set-json 'airflow.clusterCidrs=[]' --set-json "airflow.database.egress=$svc" --set-json "airflow.logs.egress=$svc" >/dev/null \
+  || fail "in-cluster destinations need no clusterCidrs"
 echo "required values OK"
 
 # 5. refused namespaces, in the list and as the probe namespace
@@ -244,7 +261,7 @@ egress:
     ports: [{ protocol: TCP, port: 9000 }]
   - to: [{ ipBlock: { cidr: 172.18.0.2/32 } }]
     ports: [{ protocol: TCP, port: 6443 }]
-  - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [$private] } }]
+  - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: [$private, 10.244.0.0/16] } }]
     ports: [{ protocol: TCP, port: 443 }]
 EOT
 for ns in af-a af-b; do

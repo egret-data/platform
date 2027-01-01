@@ -16,8 +16,15 @@ wrong value stops the render with one sentence whichever template Helm renders f
 {{- if not (include "egret.airflow.apiServers" . | fromJsonArray) -}}
 {{- $missing = append $missing "airflow.kubernetesApi (the `default/kubernetes` Endpoints could not be looked up)" -}}
 {{- end -}}
-{{- if and ($a.egress | default dict).extraRanges (not $a.clusterCidrs) -}}
-{{- $missing = append $missing "airflow.clusterCidrs (required with airflow.egress.extraRanges)" -}}
+{{- /* A destination written as an address is compared with the cluster's ranges, so they are needed then. */ -}}
+{{- $byAddress := not (empty ($a.egress | default dict).extraRanges) -}}
+{{- range $e := concat (($a.database | default dict).egress | default list) (($a.logs | default dict).egress | default list) -}}
+{{- if and (kindIs "map" $e) (hasKey $e "cidr") -}}{{- $byAddress = true -}}{{- end -}}
+{{- end -}}
+{{- $ipv4 := false -}}
+{{- range $c := $a.clusterCidrs -}}{{- if not (contains ":" (toString $c)) -}}{{- $ipv4 = true -}}{{- end -}}{{- end -}}
+{{- if and $byAddress (not $ipv4) -}}
+{{- $missing = append $missing "airflow.clusterCidrs (an IPv4 range is required with airflow.egress.extraRanges and with any {cidr, port} in airflow.database.egress or airflow.logs.egress)" -}}
 {{- end -}}
 {{- if $missing -}}
 {{- fail (printf "airflow.enabled=true needs these values: %s" (join ", " $missing)) -}}

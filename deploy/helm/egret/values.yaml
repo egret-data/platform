@@ -413,7 +413,9 @@ airflow:
   egress:
     # Sources in private networks an instance may reach: `[{cidr: 10.50.0.0/24, ports: [5432]}]`.
     extraRanges: []
-  # Pod, service and node ranges of the cluster. Required with egress.extraRanges.
+  # Pod, service and node ranges of the cluster. At least one IPv4 range is required with
+  # egress.extraRanges and with any `{cidr, port}` in database.egress or logs.egress. Set them too
+  # when the cluster's pod or node addresses are public ones.
   clusterCidrs: []
   # Upper limit of task pods of one instance.
   maxTaskPods: 20
