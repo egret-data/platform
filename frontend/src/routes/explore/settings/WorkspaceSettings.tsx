@@ -9,6 +9,7 @@ import {
   Table2,
   ShieldCheck,
   Users,
+  Wind,
 } from "lucide-react";
 import { Navigate, NavLink, Outlet, useParams } from "react-router-dom";
 
@@ -76,6 +77,7 @@ const GROUPS: SettingsGroup[] = [
     heading: "Pipelines",
     items: [
       { to: "pools", label: "Concurrency pools", icon: Gauge, perm: "dbt:read" },
+      { to: "airflow", label: "Airflow", icon: Wind, perm: "dbt:environment:read", feature: "dbt" },
     ],
   },
 ];

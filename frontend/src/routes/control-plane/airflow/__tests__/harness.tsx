@@ -17,16 +17,17 @@ export interface Call { key: string; body: unknown }
 /** `routes` maps `"GET /path"` to a body, or a function that answers or throws. Change it mid-test to move the server on. */
 export function fakeApi(routes: Record<string, Handler>) {
   const calls: Call[] = [];
-  vi.spyOn(client, "apiFetch").mockImplementation(
-    jsonFetch((path, init) => {
-      const key = `${(init?.method ?? "GET").toUpperCase()} ${path.split("?")[0]}`;
-      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
-      calls.push({ key, body });
-      if (!(key in routes)) throw new client.ApiError(404, "not mocked", "not_found");
-      const h = routes[key];
-      return typeof h === "function" ? (h as (b: unknown) => unknown)(body) : h;
-    }),
-  );
+  const fetched = jsonFetch((path, init) => {
+    const key = `${(init?.method ?? "GET").toUpperCase()} ${path.split("?")[0]}`;
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    calls.push({ key, body });
+    if (!(key in routes)) throw new client.ApiError(404, "not mocked", "not_found");
+    const h = routes[key];
+    return typeof h === "function" ? (h as (b: unknown) => unknown)(body) : h;
+  });
+  vi.spyOn(client, "apiFetch").mockImplementation(fetched);
+  // `apiJson` calls `apiFetch` inside its own module, which the spy above does not reach.
+  vi.spyOn(client, "apiJson").mockImplementation((async (path: string, init?: RequestInit) => (await fetched(path, init)).json()) as typeof client.apiJson);
   return { routes, calls, count: (key: string) => calls.filter((c) => c.key === key).length };
 }
 

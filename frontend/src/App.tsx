@@ -54,7 +54,8 @@ const PipelinesRoutes = lazy(() => import("@/routes/pipelines/PipelinesRoutes"))
 /** `/explore/:ws/dbt/*` and `/explore/:ws/pipelines/*` -> `/pipelines/:ws/*`, for two releases. Only the pure path map: no dbt page code. */
 const LegacyDbtRedirect = lazy(() => import("@/routes/pipelines/LegacyDbtRedirect"));
 /** Workspace settings → Concurrency pools (P4.4). Lazy for the same reason. */
-/** Airflow instances (Control Plane): its own chunk. */
+/** Airflow instances (Control Plane) and the workspace section: their own chunks. */
+const AirflowSettings = lazy(() => import("@/routes/explore/settings/AirflowSettings"));
 const AirflowRoutes = lazy(() => import("@/routes/control-plane/airflow/AirflowRoutes"));
 const PoolsPage = lazy(() => import("@/routes/dbt/pools/PoolsPage"));
 const PoolDetailPage = lazy(() => import("@/routes/dbt/pools/PoolDetailPage"));
@@ -451,6 +452,16 @@ function ExploreRoutes() {
             <Route path="shares" element={<SharedObjects />} />
             <Route path="requests" element={<AccessRequests />} />
             <Route path="engines" element={<DatabasesPage />} />
+            <Route
+              path="airflow"
+              element={
+                <RequireFeature feature="dbt">
+                  <LazyRouteArea area="Airflow" fallback={<ListSkeleton cols={3} />}>
+                    <AirflowSettings />
+                  </LazyRouteArea>
+                </RequireFeature>
+              }
+            />
             <Route path="general" element={<WorkspaceGeneral />} />
             <Route path="notifications" element={<Notifications />} />
             <Route path="sheets" element={<RequireFeature feature="sheets"><SheetsSettings /></RequireFeature>} />

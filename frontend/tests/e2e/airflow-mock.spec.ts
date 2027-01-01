@@ -4,7 +4,7 @@ import { assertNoAxeViolations } from "./axe";
 
 /**
  * The Airflow screens (slice A3) in a real browser, against an in-memory mock: list, create,
- * instance page, blocked instance and delete, in light and dark and at 390 px, by keyboard too.
+ * instance page, blocked instance, delete and the workspace settings section, in light and dark and at 390 px, by keyboard too.
  * Proves the UI, not the backend. Opt-in: EGRET_E2E_AIRFLOW_MOCK=1. Screenshots go to
  * EGRET_E2E_SHOTS, never into the repo.
  */
@@ -119,6 +119,45 @@ async function mockApi(page: Page, opts: { instances?: typeof INSTANCES; options
   });
 }
 
+/** The workspace side: two dbt environments, one instance per tier; the map call is remembered. */
+async function mockWorkspace(page: Page) {
+  const held: Record<string, string | null> = { e1: "i1", e2: null };
+  await page.route((u) => u.pathname.startsWith("/api/me/workspaces") || u.pathname.startsWith("/api/ws/sales/"), async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+    if (path === "/api/me/workspaces")
+      return json([{ id: "w1", slug: "sales", name: "Sales", status: "active", features: ["dbt"], permissions: ["dbt:environment:read", "dbt:environment:manage"] }]);
+    if (path === "/api/ws/sales/airflow")
+      return json({
+        instances: [
+          ["i1", "sales-prod", "production", "running"],
+          ["i2", "sales-dev", "non_production", "stopped"],
+        ].map(([id, name, tier, state]) => ({
+          id,
+          name,
+          tier,
+          state,
+          environments: Object.entries(held)
+            .filter(([, v]) => v === id)
+            .map(([e]) => ({ environment_id: e, project_id: "p1" })),
+        })),
+      });
+    if (path === "/api/ws/sales/dbt/projects") return json([{ id: "p1", name: "shop" }]);
+    if (path === "/api/ws/sales/dbt/projects/p1/environments")
+      return json([
+        { id: "e1", project_id: "p1", name: "production", deployment_type: "production" },
+        { id: "e2", project_id: "p1", name: "staging", deployment_type: "staging" },
+      ]);
+    const map = path.match(/^\/api\/ws\/sales\/airflow\/environments\/([^/]+)$/);
+    if (map && req.method() === "PUT") {
+      held[map[1]] = (req.postDataJSON() as { instance_id: string | null }).instance_id;
+      return route.fulfill({ status: 204 });
+    }
+    return json([]);
+  });
+}
+
 async function theme(page: Page, value: "light" | "dark", width = 1280, height = 900) {
   await page.setViewportSize({ width, height });
   await page.addInitScript((t) => localStorage.setItem("egret-theme", t), value);
@@ -174,6 +213,23 @@ test.describe("airflow screens (mock API)", () => {
         await page.getByRole("checkbox", { name: "Also delete run history and logs" }).click();
         await expect(page.getByRole("textbox", { name: "Type sales-prod to confirm" })).toBeVisible();
         await check("7-delete");
+      });
+
+      test(`${mode}, ${size}: workspace settings connects an environment`, async ({ page }) => {
+        await theme(page, mode, width, height);
+        await mockApi(page);
+        await mockWorkspace(page);
+        await page.goto("/explore/sales/settings/airflow");
+        const staging = page.getByRole("combobox", { name: "Airflow of shop / staging" });
+        await expect(staging).toBeVisible();
+        await staging.click();
+        await page.getByRole("option", { name: "sales-dev" }).click();
+        await expect(staging).toHaveText("sales-dev");
+        expect(await noSidewaysScroll(page)).toBe(true);
+        // The status column is on screen too, not scrolled out of the table.
+        expect(await page.getByRole("table").evaluate((t) => t.scrollWidth <= t.parentElement!.clientWidth + 1)).toBe(true);
+        await shot(page, `${size}-${mode}-8-workspace-settings`);
+        await assertNoAxeViolations(page, "workspace settings", "main");
       });
     }
   }
