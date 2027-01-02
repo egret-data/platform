@@ -30,6 +30,33 @@ limits the memory of the build (buildx 0.39 or later).
 Only amd64 has been built and checked. The Python base image also has an arm64 variant; the build for it is not
 verified.
 
+## Egret's package
+
+The image carries Egret's package in `/opt/egret`: the auth manager, the cluster policy and the block on
+`executor_config`. **No Airflow process starts without its configuration**, task pods and the migration job included:
+
+| Variable | Value |
+|---|---|
+| `EGRET_AIRFLOW_INSTANCE_ID` | the instance's UUID, the audience of Egret's tokens |
+| `EGRET_AIRFLOW_WORKSPACE_ID` | the UUID of the Egret workspace |
+| `EGRET_AIRFLOW_PUBLIC_KEYS` | path of a mounted JWKS file with Egret's public P-256 keys, each with its own `kid` |
+| `EGRET_AIRFLOW_INTERRUPT_GUARD` | `on` stops dbt when a Cosmos task is cut short; `off` if unset |
+
+The image sets `PYTHONPATH=/opt/egret` and `AIRFLOW__CORE__AUTH_MANAGER`; a pod must not override them.
+
+- **API.** Only `/api/v2` and the Execution API are served: no web UI, no sign-in, no token route, no documentation
+  pages. Health and version answer without a token. Everything else under `/api/v2` needs a bearer token.
+- **Token.** ES256 with a `kid`; claims `iss` (`egret`), `aud`, `workspace`, `sub`, `op` (`read` or `operate`),
+  `jti`, `iat`, `nbf`, `exp`; at most 120 s, 30 s of clock skew, at most 4096 characters. `read_extra` may list
+  `xcom`, `rendered`, `source`, `logs`, which a token does not see otherwise.
+- **Writes** of an `operate` token: trigger, clear, pause. Connections, variables and configuration are refused to all.
+- **Keys** are read at start: rotating them needs a restart of the API servers.
+- **`executor_config`** is not supported: a Dag that sets it does not load, and the stored value is never read.
+  The executor must be `KubernetesExecutor`.
+
+The block replaces two methods of Airflow's classes at start-up. `tests/test_package.py IMAGE` checks all of the above
+against a running instance (Docker Compose, about two minutes); run it after every Airflow upgrade.
+
 ## How the base is built
 
 `build.sh` fetches Airflow's own `Dockerfile` of 3.4.1 and `constraints-3.12.txt` by commit, checks both hashes

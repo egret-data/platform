@@ -7,6 +7,7 @@ and the exit code is 1 if any failed. Independent checks run side by side.
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -120,6 +121,7 @@ for top, dirs, files in os.walk("/opt/dbt"):
 print(json.dumps(sorted(set(found))))
 '''
 
+_key_file = None
 # The results of the group of checks that runs in this thread.
 group = threading.local()
 
@@ -137,8 +139,35 @@ def check(name, problems):
         group.results.append(f"PASS {name}")
 
 
+# Airflow does not start without its configuration (see README.md). The key is a public key made
+# for this test; nothing holds its private half.
+PUBLIC_KEY = (
+    '{"keys":['
+    '{"kty":"EC","crv":"P-256","x":"CnRt3bir-PW6HXabQ-SQhhXyRzAmlUWCeokKFVMg7Uc","y":"tJ83Fzzq4b3aQ0VkGEYOEcKHUXGjfrbUB5swxniZjkA","kid":"test"}'
+    ']}'
+)
+KEY_FILE = "/tmp/egret-test-keys.json"
+CONFIG = (
+    "-e", "EGRET_AIRFLOW_INSTANCE_ID=00000000-0000-4000-8000-000000000001",
+    "-e", "EGRET_AIRFLOW_WORKSPACE_ID=00000000-0000-4000-8000-000000000002",
+    "-e", f"EGRET_AIRFLOW_PUBLIC_KEYS={KEY_FILE}",
+)
+
+
+def configured():
+    """CONFIG with the key file mounted."""
+    global _key_file
+    if _key_file is None:
+        handle = tempfile.NamedTemporaryFile("w", prefix="egret-test-keys-", delete=False)
+        handle.write(PUBLIC_KEY)
+        handle.close()
+        os.chmod(handle.name, 0o644)
+        _key_file = handle.name
+    return ("-v", f"{_key_file}:{KEY_FILE}:ro", *CONFIG)
+
+
 def inside(image, program, *args, user=None, stdin=None, extra=()):
-    options = ["docker", "run", "--rm", "-i", "--network", "none", *extra]
+    options = ["docker", "run", "--rm", "-i", "--network", "none", *configured(), *extra]
     if user is not None:
         options += ["--user", user]
     return run(*options, "--entrypoint", program, image, *args, stdin=stdin)
@@ -235,7 +264,9 @@ def check_restricted(image):
         "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--tmpfs", "/tmp", "--tmpfs", "/opt/airflow/logs:mode=1777",
     )
-    result = run("docker", "run", "--rm", "--network", "none", *walls, image, "airflow", "version")
+    result = run("docker", "run", "--rm", "--network", "none", *walls, *configured(), image, "airflow", "version")
+    bare = run("docker", "run", "--rm", "--network", "none", *walls, image, "airflow", "version")
+    check("does not start without its configuration", [None if bare.returncode and "egret-airflow:" in bare.stderr else f"exit {bare.returncode}"])
     check(
         "starts read-only, no capabilities, RuntimeDefault seccomp",
         [failed(result, "airflow version"), None if "3.4.1" in result.stdout else "no 3.4.1 in the output"],
@@ -312,6 +343,11 @@ def outside_dbt_image(minor):
     return problems
 
 
+def check_package(image):
+    result = inside(image, "sh", "-c", "find /opt/egret -writable; find /opt/egret ! -user root")
+    check("Egret's package is root's and the runtime user cannot write it", [failed(result, "find"), *result.stdout.split()])
+
+
 def check_files(image):
     result = inside(image, AIRFLOW_PYTHON, "-", user="0", stdin=SCAN)
     error = failed(result, "scan")
@@ -334,13 +370,15 @@ def main():
         function(image, *args)
         return group.results
 
-    jobs = [(check_user,), (check_restricted,), (check_layers,), (check_airflow,), (check_dbt_owner,)]
+    configured()  # the key file, before the checks run side by side
+    jobs = [(check_user,), (check_restricted,), (check_layers,), (check_airflow,), (check_dbt_owner,), (check_package,)]
     jobs += [(check_dbt, minor) for minor in MINORS] + [(check_files,)]
     failures = 0
     with ThreadPoolExecutor(max_workers=4) as pool:
         for lines in pool.map(results, jobs):
             print("\n".join(lines), flush=True)
             failures += sum(line.startswith("FAIL ") for line in lines)
+    os.unlink(_key_file)
     print(f"{failures} failed")
     sys.exit(1 if failures else 0)
 

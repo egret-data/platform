@@ -1,0 +1,51 @@
+# One small instance for test_package.py. Every value here is for the test only.
+x-airflow: &airflow
+  image: ${IMAGE}
+  environment: &env
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://apiserver:8080/execution/
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__CORE__FERNET_KEY: ${FERNET}
+    AIRFLOW__API_AUTH__JWT_SECRET: ${JWT_SECRET}
+    AIRFLOW__SCHEDULER__SCHEDULER_HEARTBEAT_SEC: "1"
+    AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: "5"
+    EGRET_AIRFLOW_INSTANCE_ID: ${INSTANCE_ID}
+    EGRET_AIRFLOW_WORKSPACE_ID: ${WORKSPACE_ID}
+    EGRET_AIRFLOW_PUBLIC_KEYS: /keys/jwks.json
+  volumes: &volumes
+    - ${KEYS}:/keys:ro
+    - ./dags:/opt/airflow/dags:ro
+    - .:/test:ro
+    - ${PACKAGE}:/opt/egret:ro
+  mem_limit: 2g
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+services:
+  postgres:
+    image: postgres:16
+    environment: {POSTGRES_USER: airflow, POSTGRES_PASSWORD: airflow, POSTGRES_DB: airflow}
+    tmpfs: [/var/lib/postgresql/data]
+    mem_limit: 512m
+    healthcheck: {test: [CMD, pg_isready, -U, airflow], interval: 1s, retries: 60}
+  migrate:
+    <<: *airflow
+    command: [airflow, db, migrate]
+    depends_on:
+      postgres:
+        condition: service_healthy
+  apiserver:
+    <<: *airflow
+    command: [airflow, api-server, --workers, "1"]
+    healthcheck:
+      test: [CMD, curl, -fsS, "http://localhost:8080/api/v2/monitor/health"]
+      interval: 2s
+      retries: 90
+  scheduler:
+    <<: *airflow
+    command: [airflow, scheduler]
+  dagprocessor:
+    <<: *airflow
+    command: [airflow, dag-processor]
