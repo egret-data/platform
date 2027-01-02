@@ -120,12 +120,35 @@ fn refusal(e: sqlx::Error) -> AirflowError {
         Some("environment_instances_environment") => {
             return egret_core::Error::NotFound("environment".into()).into()
         }
+        Some("environment_instances_safe_publish") => C::SafePublish,
+        Some("pointers_held") => return AirflowError::Held(None),
         _ => return internal(e).into(),
     };
     AirflowError::Coded(code)
 }
 
 impl AirflowStore {
+    /// [`refusal`], with who holds the pointer when that is what refused.
+    async fn refused_mapping(&self, e: sqlx::Error, column: &str, id: Uuid) -> AirflowError {
+        match refusal(e) {
+            AirflowError::Held(_) => {
+                let sql = format!(
+                    "SELECT holder_kind FROM airflow.pointers \
+                     WHERE {column} = $1 AND holder_kind IS NOT NULL LIMIT 1"
+                );
+                match sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                    .bind(id)
+                    .fetch_optional(&self.db.pool)
+                    .await
+                {
+                    Ok(holder) => AirflowError::Held(holder),
+                    Err(e) => internal(e).into(),
+                }
+            }
+            other => other,
+        }
+    }
+
     /// An instance wanted `running`, in an active workspace.
     pub(crate) async fn create(
         &self,
@@ -217,11 +240,14 @@ impl AirflowStore {
             }
             _ => {}
         }
-        sqlx::query("DELETE FROM airflow.environment_instances WHERE instance_id = $1")
-            .bind(id)
-            .execute(&mut *tx)
-            .await
-            .map_err(internal)?;
+        if let Err(e) =
+            sqlx::query("DELETE FROM airflow.environment_instances WHERE instance_id = $1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+        {
+            return Err(self.refused_mapping(e, "instance_id", id).await);
+        }
         let row = sqlx::query(
             "UPDATE airflow.instances SET desired = 'deleted', delete_data = $2, \
              cluster_already_removed = $3, generation = generation + 1, next_at = now(), \
@@ -319,7 +345,7 @@ impl AirflowStore {
             .ok_or_else(|| egret_core::Error::NotFound("airflow mapping".into()))?;
         let mut changed = Vec::new();
         if before != target {
-            match target {
+            let written = match target {
                 Some(id) => sqlx::query(
                     "INSERT INTO airflow.environment_instances \
                      (environment_id, instance_id, project_id) VALUES ($1, $2, $3) \
@@ -334,8 +360,12 @@ impl AirflowStore {
                 .bind(environment_id),
             }
             .execute(&mut *tx)
-            .await
-            .map_err(refusal)?;
+            .await;
+            if let Err(e) = written {
+                return Err(self
+                    .refused_mapping(e, "environment_id", environment_id)
+                    .await);
+            }
             let sides = [
                 (action::AIRFLOW_INSTANCE_UNMAP, before),
                 (action::AIRFLOW_INSTANCE_MAP, target),

@@ -692,3 +692,65 @@ async fn of_two_mappings_at_once_both_apply_in_turn() {
             .expect("clear");
     }
 }
+
+#[tokio::test]
+async fn an_environment_with_safe_publish_is_not_mapped() {
+    let (_db, f, _) = fixture().await;
+    let (_, token) = f.member("ws_admin").await;
+    let id = f.instance(f.ws.0, non_production()).await;
+    let (_, env) = f.environment(f.ws.0, "staging").await;
+    sqlx::query(
+        "UPDATE dbt.environments SET wap = jsonb_build_object('enabled', true) WHERE id = $1",
+    )
+    .bind(env)
+    .execute(&f.db.pool)
+    .await
+    .expect("safe publish");
+    let answer = f
+        .send(Some(&token), "PUT", &map_uri(&f.slug, env), to(id))
+        .await;
+    assert_eq!(
+        coded(&answer),
+        (409, "airflow_safe_publish"),
+        "{}",
+        answer.1
+    );
+    assert_eq!(used_by(&f, env).await, None);
+}
+
+#[tokio::test]
+async fn a_held_pointer_keeps_the_mapping_and_the_instance() {
+    let (_db, f, admin) = fixture().await;
+    let (_, token) = f.member("ws_admin").await;
+    let id = f.instance(f.ws.0, non_production()).await;
+    let (project, env) = f.environment(f.ws.0, "staging").await;
+    f.map(env, id, project).await;
+    let uri = map_uri(&f.slug, env);
+    for holder in ["deployment", "try"] {
+        sqlx::query(
+            "UPDATE airflow.pointers SET holder_kind = $2, holder_id = gen_random_uuid(), \
+             held_since = now() WHERE environment_id = $1",
+        )
+        .bind(env)
+        .bind(holder)
+        .execute(&f.db.pool)
+        .await
+        .expect("hold");
+        for answer in [
+            f.send(Some(&token), "PUT", &uri, json!({ "instance_id": null }))
+                .await,
+            f.send(Some(&admin), "DELETE", &format!("{CP}/{id}"), json!({}))
+                .await,
+        ] {
+            assert_eq!(
+                coded(&answer),
+                (409, "airflow_pointer_held"),
+                "{}",
+                answer.1
+            );
+            assert_eq!(answer.1["details"], json!({ "holder": holder }));
+        }
+        assert_eq!(used_by(&f, env).await, Some(id));
+        assert_eq!(removal(&f, id).await.0, "running");
+    }
+}

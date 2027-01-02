@@ -1056,6 +1056,78 @@ async fn drive_due_runs_waiting_deployments_and_fails_the_ones_whose_worker_died
     assert_eq!(d["timeline"]["error"], "worker_lost");
 }
 
+#[tokio::test]
+async fn the_worker_of_write_audit_publish_leaves_airflow_deployments_alone() {
+    use egret_dbt::wap_deploy::drive_due;
+    let c = setup().await;
+    let (_env, _rel, dep) = c.deployment(true).await;
+    let sql = Sql {
+        faults: Faults::default(),
+        log: c.log.clone(),
+        existing: vec![],
+        fail_views: false,
+        lookups: std::sync::atomic::AtomicUsize::new(0),
+        statements: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let guard = Guard {
+        faults: Faults::default(),
+        log: c.log.clone(),
+        err: None,
+    };
+    let builder = Builder {
+        faults: Faults::default(),
+        log: c.log.clone(),
+        red: false,
+    };
+    let deps = DeployDeps {
+        pool: &c.fx.db.pool,
+        sql: &sql,
+        guard: &guard,
+        builder: &builder,
+        audit: None,
+        retry: Retry {
+            attempts: 1,
+            wait: Duration::from_millis(1),
+        },
+        beat: Duration::from_millis(10),
+    };
+    let row = || async {
+        sqlx::query_as::<_, (String, Option<String>, serde_json::Value)>(
+            "SELECT status, phase, wap FROM dbt.deployments WHERE id = $1",
+        )
+        .bind(dep)
+        .fetch_one(&c.fx.db.pool)
+        .await
+        .unwrap()
+    };
+    for phase in [
+        "checking",
+        "pointing",
+        "confirming",
+        "starting",
+        "returning",
+    ] {
+        for wap in ["{}", "{\"heartbeat\":\"x\",\"claim\":\"y\"}"] {
+            sqlx::query(
+                "UPDATE dbt.deployments SET status = 'deploying', phase = $2, \
+                 updated_at = now() - interval '2 hours', wap = $3::jsonb WHERE id = $1",
+            )
+            .bind(dep)
+            .bind(phase)
+            .bind(wap)
+            .execute(&c.fx.db.pool)
+            .await
+            .unwrap();
+            let before = row().await;
+            drive(&deps, dep).await.unwrap();
+            let n = drive_due(&deps, Some(c.fx.ws.0), Duration::from_secs(60))
+                .await
+                .unwrap();
+            assert_eq!((n, row().await), (0, before), "{phase} {wap}");
+        }
+    }
+}
+
 impl Ctx {
     async fn release_of(&self, c: char) -> Uuid {
         let (s, r) = self

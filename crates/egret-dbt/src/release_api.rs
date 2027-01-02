@@ -66,7 +66,7 @@ fn bad(msg: &str) -> DbtApiError {
 }
 
 /// What the caller may do with deployments, for the `viewer_can` of every one they read.
-async fn viewer(st: &DbtState, ctx: &WorkspaceContext) -> Viewer {
+pub(crate) async fn viewer(st: &DbtState, ctx: &WorkspaceContext) -> Viewer {
     let allowed = |perm| async move {
         egret_core::authz::require(&*st.pdp, ctx, perm)
             .await

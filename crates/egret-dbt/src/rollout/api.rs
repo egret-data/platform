@@ -5,11 +5,12 @@ use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use chrono::{DateTime, Utc};
 use egret_core::http::{ApiError, ErrorBody};
 use egret_core::{Error, WorkspaceContext, WorkspacePath};
 use egret_dbt_api::{
-    codes, DbtCreateDagCheckRequest, DbtCreateTryRequest, DbtDagCheck, DbtRollout, DbtTry,
-    DbtTryList, DbtTryOptions,
+    codes, DbtCreateDagCheckRequest, DbtCreateTryRequest, DbtDagCheck, DbtReleaseRef, DbtRollout,
+    DbtTry, DbtTryList, DbtTryOptions,
 };
 use egret_workspace::context::WsContext;
 use uuid::Uuid;
@@ -17,7 +18,10 @@ use uuid::Uuid;
 use crate::deploy_api::need;
 use crate::env_access::{EnvAccessRepo, Want};
 use crate::error::{DbtApiError, DbtHttpError, DbtResult};
-use crate::release_api::{body_error, need_to};
+use crate::release_api::{body_error, need_to, viewer};
+use crate::release_store::{in_freeze, parse_policy};
+use crate::rollout::refusal::{self, TryFacts};
+use crate::rollout::store::{self, MayStop, TryFilter};
 use crate::routes::DbtState;
 use crate::{git, validate, DBT_DEPLOY, DBT_DEVELOP, DBT_RELEASE_READ};
 
@@ -126,24 +130,12 @@ async fn get_rollout(
 ) -> DbtResult<Json<DbtRollout>> {
     need_to(&st, &ctx, DBT_RELEASE_READ, "read a release").await?;
     project(&st, &ctx, id).await?;
-    let found: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM dbt.releases WHERE id = $1 AND project_id = $2)",
-    )
-    .bind(release)
-    .bind(id)
-    .fetch_one(&st.projects.db().pool)
-    .await
-    .map_err(|e| ApiError::from(Error::Internal(e.into())))?;
-    if !found {
-        return Err(not_found("dbt release"));
-    }
-    Ok(Json(DbtRollout {
-        release_id: release,
-        previous_release: None,
-        dag_check: None,
-        environments: Vec::new(),
-        dags: Vec::new(),
-    }))
+    let viewer = viewer(&st, &ctx).await;
+    let db = st.projects.db();
+    let ws = ctx.workspace_id.0;
+    Ok(Json(
+        store::rollout(&db, ws, id, release, st.airflow_enabled, viewer).await?,
+    ))
 }
 
 #[utoipa::path(
@@ -241,11 +233,11 @@ async fn branch_tip(
 async fn get_dag_check(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, id, _check)): Path<(String, Uuid, Uuid)>,
+    Path((_ws, id, check)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtDagCheck>> {
     need(&st, &ctx, &[]).await?;
     project(&st, &ctx, id).await?;
-    Err(not_found("DAG check"))
+    Ok(Json(store::dag_check(&st.projects.db(), id, check).await?))
 }
 
 #[utoipa::path(
@@ -274,19 +266,122 @@ async fn get_try_options(
     Path((_ws, id, env)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtTryOptions>> {
     need(&st, &ctx, &[]).await?;
+    let may_deploy = may_deploy(&st, &ctx).await?;
     let environment_name = environment(&st, &ctx, id, env).await?;
+    let (facts, now) = facts(&st, &ctx, id, env, environment_name, may_deploy).await?;
+    let refusal = refusal::refusal(&facts);
     Ok(Json(DbtTryOptions {
-        allowed: false,
-        refusal: Some(egret_dbt_api::DbtTryRefusal {
-            code: codes::AIRFLOW_NOT_READY.into(),
-            message: "this environment has no running Airflow instance".into(),
-            details: Some(serde_json::json!({ "why": why_not_ready(&st) })),
-        }),
-        environment_name,
-        release_now: None,
-        scheduled_jobs: 0,
+        allowed: refusal.is_none(),
+        refusal,
+        environment_name: facts.environment_name,
+        release_now: now.release,
+        scheduled_jobs: now.scheduled_jobs,
+        // No run of a DAG is recorded yet.
         active_runs: Vec::new(),
     }))
+}
+
+async fn may_deploy(st: &DbtState, ctx: &WorkspaceContext) -> DbtResult<bool> {
+    match egret_core::authz::require(&*st.pdp, ctx, DBT_DEPLOY).await {
+        Ok(()) => Ok(true),
+        Err(Error::Forbidden) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// `dbt:deploy` and "request" on the environment's access list.
+async fn may_request(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    env: Uuid,
+    may_deploy: bool,
+) -> DbtResult<bool> {
+    let standing = EnvAccessRepo::new(st.projects.db())
+        .standing(ctx.workspace_id.0, env, ctx.principal.user_id.0)
+        .await?;
+    Ok(may_deploy && standing.allows(Want::Request))
+}
+
+/// What `try-options` shows beside the refusal.
+struct Now {
+    release: Option<DbtReleaseRef>,
+    scheduled_jobs: i64,
+}
+
+/// (promotion policy, production, release id, release number, mapped, phase, desired,
+/// open deployment, requested at, scheduled jobs)
+type FactsRow = (
+    serde_json::Value,
+    bool,
+    Option<Uuid>,
+    Option<i32>,
+    bool,
+    Option<String>,
+    Option<String>,
+    Option<Uuid>,
+    Option<DateTime<Utc>>,
+    i64,
+);
+
+async fn facts(
+    st: &DbtState,
+    ctx: &WorkspaceContext,
+    project: Uuid,
+    env: Uuid,
+    environment_name: String,
+    may_deploy: bool,
+) -> DbtResult<(TryFacts, Now)> {
+    let db = st.projects.db();
+    let (policy, production, release, number, mapped, phase, desired, open, since, jobs): FactsRow =
+        sqlx::query_as(
+            "SELECT e.promotion_policy, e.deployment_type = 'production', e.release_id, r.number, \
+                    ei.environment_id IS NOT NULL, i.phase, i.desired, d.id, d.requested_at, \
+                    (SELECT count(*) FROM dbt.jobs j WHERE j.environment_id = e.id \
+                        AND j.enabled AND j.schedule_cron IS NOT NULL) \
+               FROM dbt.environments e \
+               LEFT JOIN dbt.releases r ON r.id = e.release_id \
+               LEFT JOIN airflow.environment_instances ei ON ei.environment_id = e.id \
+               LEFT JOIN airflow.instances i ON i.id = ei.instance_id \
+               LEFT JOIN LATERAL (SELECT id, requested_at FROM dbt.deployments \
+                     WHERE environment_id = e.id \
+                       AND status IN ('pending_approval', 'approved', 'deploying') \
+                     ORDER BY requested_at, id LIMIT 1) d ON true \
+              WHERE e.id = $1 AND e.project_id = $2",
+        )
+        .bind(env)
+        .bind(project)
+        .fetch_one(&db.pool)
+        .await
+        .map_err(|e| ApiError::from(Error::Internal(e.into())))?;
+    let not_ready = match (mapped, phase.as_deref(), desired.as_deref()) {
+        _ if !st.airflow_enabled => Some("disabled"),
+        (false, ..) => Some("not_mapped"),
+        (true, Some("running" | "degraded"), Some("running")) => None,
+        (true, Some("stopping" | "stopped"), _) | (true, _, Some("stopped")) => Some("stopped"),
+        _ => Some("blocked"),
+    };
+    let policy = parse_policy(policy);
+    let facts = TryFacts {
+        environment_name,
+        production,
+        not_ready,
+        may_request: may_request(st, ctx, env, may_deploy).await?,
+        needs_approval: policy.required_approvals > 0,
+        frozen: in_freeze(&policy, Utc::now()),
+        running_try: store::open_try(&db, project, env).await?,
+        open_deployment: open.zip(since),
+        dag_busy: false,
+        check_passed: None,
+        dag_known: None,
+    };
+    let now = Now {
+        release: release.zip(number).map(|(id, n)| DbtReleaseRef {
+            id,
+            label: format!("r{n}"),
+        }),
+        scheduled_jobs: jobs,
+    };
+    Ok((facts, now))
 }
 
 #[utoipa::path(
@@ -321,36 +416,27 @@ async fn create_try(
     body: Result<Json<DbtCreateTryRequest>, JsonRejection>,
 ) -> DbtResult<(StatusCode, Json<DbtTry>)> {
     need(&st, &ctx, &[]).await?;
-    let may_deploy = match egret_core::authz::require(&*st.pdp, &ctx, DBT_DEPLOY).await {
-        Ok(()) => true,
-        Err(Error::Forbidden) => false,
-        Err(e) => return Err(e.into()),
-    };
-    let Json(_) = body.map_err(body_error)?;
+    let may_deploy = may_deploy(&st, &ctx).await?;
+    let Json(req) = body.map_err(body_error)?;
     let name = environment(&st, &ctx, id, env).await?;
-    if !st.airflow_enabled {
-        return Err(not_ready("disabled"));
-    }
-    may_request(&st, &ctx, env, name, may_deploy).await?;
-    Err(not_ready("not_mapped"))
-}
-
-/// `dbt:deploy` and "request" on the environment's access list: 403
-/// `deploy_not_allowed_in_env` otherwise.
-async fn may_request(
-    st: &DbtState,
-    ctx: &WorkspaceContext,
-    env: Uuid,
-    name: String,
-    may_deploy: bool,
-) -> DbtResult<()> {
-    let standing = EnvAccessRepo::new(st.projects.db())
-        .standing(ctx.workspace_id.0, env, ctx.principal.user_id.0)
-        .await?;
-    if may_deploy && standing.allows(Want::Request) {
-        Ok(())
-    } else {
-        Err(ApiError::Domain(DbtHttpError::DeployNotAllowedInEnv(name)))
+    let (mut facts, _) = facts(&st, &ctx, id, env, name, may_deploy).await?;
+    let dag_known: Option<bool> = sqlx::query_scalar(
+        "SELECT COALESCE(result->'dags' @> jsonb_build_array(jsonb_build_object('dag_id', $3::text)), \
+                false) \
+           FROM airflow.dag_checks WHERE id = $1 AND project_id = $2 AND state = 'passed'",
+    )
+    .bind(req.dag_check_id)
+    .bind(id)
+    .bind(&req.dag_id)
+    .fetch_optional(&st.projects.db().pool)
+    .await
+    .map_err(|e| ApiError::from(Error::Internal(e.into())))?;
+    facts.check_passed = Some(dag_known.is_some());
+    facts.dag_known = dag_known;
+    match refusal::refusal(&facts) {
+        Some(r) => Err(refusal::error(r)),
+        // Nothing carries a try out yet.
+        None => Err(not_ready("blocked")),
     }
 }
 
@@ -384,21 +470,31 @@ async fn list_tries(
     RawQuery(raw): RawQuery,
 ) -> DbtResult<Json<DbtTryList>> {
     need_to(&st, &ctx, DBT_RELEASE_READ, "list tries").await?;
+    let mut filter = TryFilter {
+        limit: 50,
+        ..TryFilter::default()
+    };
     for (key, value) in url::form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
         match key.as_ref() {
             "environment" => {
-                value
-                    .parse::<Uuid>()
-                    .map_err(|_| invalid("invalid environment"))?;
+                let env = value.parse::<Uuid>();
+                filter.environment = Some(env.map_err(|_| invalid("invalid environment"))?);
             }
+            "commit" => filter.commit = Some(value.into_owned()),
             "limit" => {
-                value.parse::<u32>().map_err(|_| invalid("invalid limit"))?;
+                let limit = value.parse::<u32>().ok().filter(|l| *l > 0);
+                let limit = limit.ok_or_else(|| invalid("invalid limit"))?;
+                filter.limit = limit.min(50).into();
             }
             _ => {}
         }
     }
     project(&st, &ctx, id).await?;
-    Ok(Json(DbtTryList { items: Vec::new() }))
+    let may_stop = may_stop(&st, &ctx, id).await?;
+    let caller = ctx.principal.user_id.0;
+    Ok(Json(DbtTryList {
+        items: store::tries(&st.projects.db(), id, filter, caller, &may_stop).await?,
+    }))
 }
 
 #[utoipa::path(
@@ -423,11 +519,41 @@ async fn list_tries(
 async fn get_try(
     State(st): State<DbtState>,
     WsContext(ctx): WsContext,
-    Path((_ws, id, _try)): Path<(String, Uuid, Uuid)>,
+    Path((_ws, id, try_id)): Path<(String, Uuid, Uuid)>,
 ) -> DbtResult<Json<DbtTry>> {
     need_to(&st, &ctx, DBT_RELEASE_READ, "read a try").await?;
     project(&st, &ctx, id).await?;
-    Err(not_found("try"))
+    let may_stop = may_stop(&st, &ctx, id).await?;
+    let filter = TryFilter {
+        id: Some(try_id),
+        limit: 1,
+        ..TryFilter::default()
+    };
+    let caller = ctx.principal.user_id.0;
+    let found = store::tries(&st.projects.db(), id, filter, caller, &may_stop).await?;
+    Ok(Json(
+        found.into_iter().next().ok_or_else(|| not_found("try"))?,
+    ))
+}
+
+/// The environments of the project where the caller may stop a try of somebody else.
+async fn may_stop(st: &DbtState, ctx: &WorkspaceContext, project: Uuid) -> DbtResult<MayStop> {
+    let mut out = MayStop::new();
+    if !may_deploy(st, ctx).await? {
+        return Ok(out);
+    }
+    let envs: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM dbt.environments WHERE project_id = $1")
+            .bind(project)
+            .fetch_all(&st.projects.db().pool)
+            .await
+            .map_err(|e| ApiError::from(Error::Internal(e.into())))?;
+    for env in envs {
+        if may_request(st, ctx, env, true).await? {
+            out.insert(env);
+        }
+    }
+    Ok(out)
 }
 
 #[utoipa::path(

@@ -82,8 +82,7 @@ async fn release(pool: &PgPool, project: Uuid, number: i32) -> Uuid {
         pool,
         &format!(
             "INSERT INTO dbt.releases (project_id, number, sha, dbt_version, source) \
-             VALUES ($1, {number}, '{}', '1.10', 'manual') RETURNING id",
-            format!("{number:040x}")
+             VALUES ($1, {number}, '{number:040x}', '1.10', 'manual') RETURNING id"
         ),
         &[project],
     )
@@ -283,9 +282,9 @@ async fn a_version(pool: &PgPool, project: Uuid) -> Uuid {
     id_of(
         pool,
         &format!(
-            "INSERT INTO airflow.archives (project_id, commit) VALUES ($1, '{}') \
+            "INSERT INTO airflow.archives (project_id, commit) VALUES ($1, '{:0>40}') \
              RETURNING version",
-            format!("{:0>40}", tag())
+            tag()
         ),
         &[project],
     )

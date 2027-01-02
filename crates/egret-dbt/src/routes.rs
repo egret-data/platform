@@ -292,6 +292,13 @@ fn project_router() -> Router<DbtState> {
 
 // ── Handlers (contract only) ────────────────────────────────────────────────
 
+/// While Airflow is off, no answer shows an environment as mapped.
+fn shown(st: &DbtState, project: &mut DbtProjectDto) {
+    if !st.airflow_enabled {
+        project.try_environment_id = None;
+    }
+}
+
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects",
@@ -313,7 +320,9 @@ async fn list_projects(
     WsContext(ctx): WsContext,
 ) -> DbtResult<Json<Vec<DbtProjectDto>>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_READ).await?;
-    Ok(Json(st.projects.list(ctx.workspace_id.0).await?))
+    let mut projects = st.projects.list(ctx.workspace_id.0).await?;
+    projects.iter_mut().for_each(|p| shown(&st, p));
+    Ok(Json(projects))
 }
 
 #[utoipa::path(
@@ -481,7 +490,9 @@ async fn get_project(
     Path((_ws, id)): Path<(String, Uuid)>,
 ) -> DbtResult<Json<DbtProjectDto>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_READ).await?;
-    Ok(Json(st.projects.get(ctx.workspace_id.0, id).await?))
+    let mut project = st.projects.get(ctx.workspace_id.0, id).await?;
+    shown(&st, &mut project);
+    Ok(Json(project))
 }
 
 #[utoipa::path(
@@ -513,7 +524,9 @@ async fn update_project(
 ) -> DbtResult<Json<DbtProjectDto>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_MANAGE).await?;
     let Json(req) = body.map_err(body_error)?;
-    Ok(Json(projects::update(&st, &ctx, id, req).await?))
+    let mut project = projects::update(&st, &ctx, id, req).await?;
+    shown(&st, &mut project);
+    Ok(Json(project))
 }
 
 #[utoipa::path(
