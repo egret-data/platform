@@ -7,27 +7,23 @@ import type { AirflowPhase } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
 import { dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import AirflowSettings from "../AirflowSettings";
-import { wsInstance } from "@/routes/control-plane/airflow/__tests__/airflowMock";
+import { wsEnvironment, wsInstance, wsView } from "@/routes/control-plane/airflow/__tests__/airflowMock";
 import { fail, fakeApi, renderAt } from "@/routes/control-plane/airflow/__tests__/harness";
 
 const INSTANCES = "GET /ws/sales/airflow";
-const PROJECTS = "GET /ws/sales/dbt/projects";
-const ENVS = "GET /ws/sales/dbt/projects/p1/environments";
 const MAP = (env: string) => `PUT /ws/sales/airflow/environments/${env}`;
 const MINE = "GET /me/workspaces";
 
-const env = (id: string, name: string, deployment_type: string) => ({ id, project_id: "p1", name, deployment_type });
+const environments = [
+  wsEnvironment({ instance_id: "i1" }),
+  wsEnvironment({ environment_id: "e2", environment_name: "staging", deployment_type: "staging" }),
+];
+const dev = wsInstance({ id: "i2", name: "sales-dev", tier: "non_production", state: "stopped" });
+const view = (over: Parameters<typeof wsView>[0] = {}) => wsView({ instances: [wsInstance(), dev], environments, ...over });
 
 const base = (perms = ["dbt:environment:read", "dbt:environment:manage"]) => ({
   [MINE]: [{ id: "w1", slug: "sales", name: "Sales", status: "active", features: ["dbt"], permissions: perms }],
-  [PROJECTS]: [{ id: "p1", name: "shop" }],
-  [ENVS]: [env("e1", "production", "production"), env("e2", "staging", "staging")],
-  [INSTANCES]: {
-    instances: [
-      wsInstance({ environments: [{ environment_id: "e1", project_id: "p1" }] }),
-      wsInstance({ id: "i2", name: "sales-dev", tier: "non_production", state: "stopped" }),
-    ],
-  },
+  [INSTANCES]: view(),
 });
 const show = (perms?: string[]) => renderAt("/explore/sales/settings/airflow", "/explore/:workspace/settings/airflow", <AirflowSettings />, perms ?? []);
 const row = async (name: string) => (await screen.findByText(name)).closest("tr")!;
@@ -81,7 +77,7 @@ describe("workspace Airflow section", () => {
   });
 
   test("no instance: ask an administrator", async () => {
-    fakeApi({ ...base(), [INSTANCES]: { instances: [] } });
+    fakeApi({ ...base(), [INSTANCES]: view({ instances: [] }) });
     show();
     expect(await screen.findByText("No Airflow instance yet")).toBeInTheDocument();
     expect(screen.getByText("Ask an administrator to create one.")).toBeInTheDocument();
@@ -89,13 +85,33 @@ describe("workspace Airflow section", () => {
   });
 
   test("no instance: someone who manages Airflow gets the link", async () => {
-    fakeApi({ ...base(), [INSTANCES]: { instances: [] } });
+    fakeApi({ ...base(), [INSTANCES]: view({ instances: [] }) });
     show(["airflow:read", "airflow:manage"]);
     expect(await screen.findByRole("link", { name: "Create one in Control Plane" })).toHaveAttribute("href", "/control-plane/airflow");
   });
 
-  test("a failed read of the environments is not shown as none", async () => {
-    fakeApi({ ...base(), [ENVS]: fail(500, "internal", "boom") });
+  test("reads names, type and instance in one request", async () => {
+    const api = fakeApi(base());
+    show();
+    await select("shop / production");
+    expect(api.calls.map((c) => c.key).filter((k) => k !== MINE)).toEqual([INSTANCES]);
+  });
+
+  test("no environment the reader may see", async () => {
+    fakeApi({ ...base(), [INSTANCES]: view({ environments: [] }) });
+    show();
+    expect(await screen.findByText("No environments yet")).toBeInTheDocument();
+  });
+
+  test("switched off by the operator says so", async () => {
+    fakeApi({ ...base(), [INSTANCES]: view({ enabled: false, instances: [], environments: [] }) });
+    show(["airflow:manage"]);
+    expect(await screen.findByText("Airflow is not switched on")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Create one in Control Plane" })).not.toBeInTheDocument();
+  });
+
+  test("a failed read is not shown as none", async () => {
+    fakeApi({ ...base(), [INSTANCES]: fail(500, "internal", "boom") });
     show();
     expect(await screen.findByRole("button", { name: "Retry" })).toBeInTheDocument();
     expect(screen.queryByText("No environments yet")).not.toBeInTheDocument();
@@ -119,12 +135,7 @@ test("an instance in an unknown state is shown as Unknown and not offered", asyn
   const paused = "paused" as AirflowPhase;
   fakeApi({
     ...base(),
-    [INSTANCES]: {
-      instances: [
-        wsInstance({ state: paused, environments: [{ environment_id: "e1", project_id: "p1" }] }),
-        wsInstance({ id: "i2", name: "sales-dev", tier: "non_production", state: paused }),
-      ],
-    },
+    [INSTANCES]: view({ instances: [wsInstance({ state: paused }), { ...dev, state: paused }] }),
   });
   show();
   expect(within(await row("shop / production")).getByText("Unknown")).toBeInTheDocument();
@@ -135,7 +146,7 @@ test("an instance in an unknown state is shown as Unknown and not offered", asyn
 
 test("reads again every 3 s while something changes, every 30 s otherwise, and not in a hidden tab", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  const moving = { instances: [wsInstance({ state: "starting" })] };
+  const moving = view({ instances: [wsInstance({ state: "starting" })] });
   const api = fakeApi({ ...base(), [INSTANCES]: moving });
   show();
   await row("shop / production");
@@ -144,7 +155,7 @@ test("reads again every 3 s while something changes, every 30 s otherwise, and n
   act(() => focusManager.setFocused(false));
   await act(() => vi.advanceTimersByTimeAsync(10_000));
   expect(api.count(INSTANCES)).toBe(2);
-  api.routes[INSTANCES] = { instances: [wsInstance()] };
+  api.routes[INSTANCES] = view({ instances: [wsInstance()] });
   act(() => focusManager.setFocused(true));
   await act(() => vi.advanceTimersByTimeAsync(3_100));
   const settled = api.count(INSTANCES);

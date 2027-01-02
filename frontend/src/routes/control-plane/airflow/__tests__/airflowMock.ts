@@ -2,6 +2,8 @@
 // spec, so it imports types only, by relative path.
 import type { AirflowInstance } from "../../../../api/generated/model/airflowInstance";
 import type { AirflowInstanceDetail } from "../../../../api/generated/model/airflowInstanceDetail";
+import type { AirflowWorkspaceEnvironment } from "../../../../api/generated/model/airflowWorkspaceEnvironment";
+import type { AirflowWorkspaceInstanceList } from "../../../../api/generated/model/airflowWorkspaceInstanceList";
 import type { AirflowOptions } from "../../../../api/generated/model/airflowOptions";
 import type { AirflowWorkspaceInstance } from "../../../../api/generated/model/airflowWorkspaceInstance";
 import type { WorkspaceDto } from "../../../../api/generated/model/workspaceDto";
@@ -36,6 +38,7 @@ export function detail(over: Partial<AirflowInstance> = {}, rest: Partial<Airflo
     environments: [{ environment_id: "e1", environment_name: "production", project_id: "p1", project_name: "shop" }],
     events: [{ at: NOW, phase: "running", message: "Airflow started" }],
     keys: [],
+    namespace_gone: false,
     ...rest,
   };
 }
@@ -50,4 +53,12 @@ export function workspace(id: string, name: string): WorkspaceDto {
 
 export function wsInstance(over: Partial<AirflowWorkspaceInstance> = {}): AirflowWorkspaceInstance {
   return { id: "i1", name: "sales-prod", tier: "production", state: "running", version: "3.4.1", environments: [], ...over };
+}
+
+export function wsEnvironment(over: Partial<AirflowWorkspaceEnvironment> = {}): AirflowWorkspaceEnvironment {
+  return { environment_id: "e1", environment_name: "production", deployment_type: "production", project_id: "p1", project_name: "shop", instance_id: null, ...over };
+}
+
+export function wsView(over: Partial<AirflowWorkspaceInstanceList> = {}): AirflowWorkspaceInstanceList {
+  return { enabled: true, instances: [wsInstance()], environments: [wsEnvironment()], ...over };
 }

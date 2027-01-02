@@ -62,7 +62,9 @@ function detail(i: (typeof INSTANCES)[number]) {
     instance: i,
     creation_step: blocked ? "installing" : null,
     fix: blocked ? { command: "GRANT CONNECT ON DATABASE airflow_finance TO airflow_finance;" } : null,
-    components: ["api_server", "scheduler", "dag_processor", "triggerer"].map((component) => ({ component, ready: !blocked })),
+    components: ["api_server", "scheduler", "dag_processor", "triggerer"].map((component) => ({ component, ready: !blocked, replicas: blocked ? null : 2, ready_replicas: blocked ? null : 2 })),
+    running_task_pods: blocked ? null : 3,
+    namespace_gone: false,
     checks: checks(blocked),
     environments: blocked ? [] : [{ environment_id: "e1", environment_name: "production", project_id: "p1", project_name: "shop" }],
     events: [
@@ -130,6 +132,15 @@ async function mockWorkspace(page: Page) {
       return json([{ id: "w1", slug: "sales", name: "Sales", status: "active", features: ["dbt"], permissions: ["dbt:environment:read", "dbt:environment:manage"] }]);
     if (path === "/api/ws/sales/airflow")
       return json({
+        enabled: true,
+        environments: Object.keys(held).map((e) => ({
+          environment_id: e,
+          environment_name: e === "e1" ? "production" : "staging",
+          deployment_type: e === "e1" ? "production" : "staging",
+          project_id: "p1",
+          project_name: "shop",
+          instance_id: held[e],
+        })),
         instances: [
           ["i1", "sales-prod", "production", "running"],
           ["i2", "sales-dev", "non_production", "stopped"],
@@ -143,12 +154,6 @@ async function mockWorkspace(page: Page) {
             .map(([e]) => ({ environment_id: e, project_id: "p1" })),
         })),
       });
-    if (path === "/api/ws/sales/dbt/projects") return json([{ id: "p1", name: "shop" }]);
-    if (path === "/api/ws/sales/dbt/projects/p1/environments")
-      return json([
-        { id: "e1", project_id: "p1", name: "production", deployment_type: "production" },
-        { id: "e2", project_id: "p1", name: "staging", deployment_type: "staging" },
-      ]);
     const map = path.match(/^\/api\/ws\/sales\/airflow\/environments\/([^/]+)$/);
     if (map && req.method() === "PUT") {
       held[map[1]] = (req.postDataJSON() as { instance_id: string | null }).instance_id;
@@ -211,6 +216,8 @@ test.describe("airflow screens (mock API)", () => {
 
         await page.goto("/control-plane/airflow/i1");
         await expect(page.getByRole("heading", { name: "sales-prod" })).toBeVisible();
+        await expect(page.getByText("Tasks running now: 3 of 20")).toBeVisible();
+        await expect(page.getByText("2 of 2 ready")).toHaveCount(4);
         await check("5-running");
 
         await page.goto("/control-plane/airflow/i3");
@@ -231,6 +238,7 @@ test.describe("airflow screens (mock API)", () => {
         await page.goto("/explore/sales/settings/airflow");
         const staging = page.getByRole("combobox", { name: "Airflow of shop / staging" });
         await expect(staging).toBeVisible();
+        await expect(page.getByRole("link", { name: "Airflow", exact: true }).filter({ visible: true }).last()).toBeVisible();
         await staging.click();
         await page.getByRole("option", { name: "sales-dev" }).click();
         await expect(staging).toHaveText("sales-dev");

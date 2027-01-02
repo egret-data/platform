@@ -1,3 +1,4 @@
+import { ApiError } from "@/api/client";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -150,6 +151,39 @@ describe("create", () => {
     const message = await within(dialog).findByText(`server says ${code}`);
     expect(message.closest("[data-field]")).toHaveAttribute("data-field", field);
     expect(within(dialog).getByRole("combobox", { name: "Workspace" })).toHaveTextContent("Marketing");
+  });
+
+  test.each([
+    ["name", "Name", "is already reserved"],
+    ["max_task_pods", "Tasks at the same time", "must be between 1 and 10"],
+    ["namespace", "Namespace", "is not a valid name"],
+    ["tier", "Used for", "is not a known tier"],
+  ])("the server's invalid %s is shown at %s", async (name, field, words) => {
+    const refuse = () => {
+      throw new ApiError(400, `invalid input: ${name}: ${words}`, undefined, { details: { field: name } });
+    };
+    fakeApi({ ...base(), [CREATE]: refuse });
+    show();
+    const dialog = await openCreate();
+    await pick(dialog, "Workspace", "Marketing");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create instance" }));
+    const message = await within(dialog).findByText(words[0].toUpperCase() + words.slice(1));
+    expect(message.closest("[data-field]")).toHaveAttribute("data-field", field);
+    expect(within(dialog).getAllByRole("alert")).toHaveLength(1);
+  });
+
+  test("an invalid field the dialog does not have is said under the form", async () => {
+    fakeApi({
+      ...base(),
+      [CREATE]: () => {
+        throw new ApiError(400, "invalid input: other: is wrong", undefined, { details: { field: "other" } });
+      },
+    });
+    show();
+    const dialog = await openCreate();
+    await pick(dialog, "Workspace", "Marketing");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create instance" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("invalid input: other: is wrong");
   });
 
   test("no free namespace names the Helm value", async () => {

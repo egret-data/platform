@@ -202,12 +202,22 @@ function Instance({ id }: { id: string }) {
                 <li key={c.component} className="flex justify-between gap-3 py-2">
                   <span>{componentText(c.component)}</span>
                   <span className={c.ready && live ? "" : "text-muted-foreground"}>
-                    {phase === "stopped" ? "Not running" : c.ready ? "Ready" : "Not ready"}
+                    {phase === "stopped"
+                      ? "Not running"
+                      : c.ready_replicas != null && c.replicas != null
+                        ? `${c.ready_replicas} of ${c.replicas} ready`
+                        : c.ready
+                          ? "Ready"
+                          : "Not ready"}
                   </span>
                 </li>
               ))}
             </ul>
-            <p className="border-t pt-2">Tasks at the same time: up to {instance.max_task_pods}</p>
+            <p className="border-t pt-2">
+              {detail.running_task_pods != null
+                ? `Tasks running now: ${detail.running_task_pods} of ${instance.max_task_pods}`
+                : `Tasks at the same time: up to ${instance.max_task_pods}`}
+            </p>
           </Card>
           <IsolationChecks checks={detail.checks} onCheck={manage && live ? runCheck : undefined} checking={busy} />
           <Card title="Environments using it">

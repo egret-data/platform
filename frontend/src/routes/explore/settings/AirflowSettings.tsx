@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Wind } from "lucide-react";
 
 import {
@@ -8,8 +8,7 @@ import {
   useAirflowListWorkspaceInstances,
   useAirflowMapEnvironment,
 } from "@/api/generated/airflow/airflow";
-import { getDbtListEnvironmentsQueryOptions, useDbtListProjects } from "@/api/generated/dbt/dbt";
-import type { AirflowWorkspaceInstance, DbtEnvironmentDto } from "@/api/generated/model";
+import type { AirflowWorkspaceInstance } from "@/api/generated/model";
 import { EmptyState } from "@/components/explore/EmptyState";
 import { ListStates } from "@/components/explore/ListStates";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -42,18 +41,10 @@ export default function AirflowSettings() {
         refreshInterval(q.state.data?.status === 200 ? q.state.data.data.instances.map((i) => ({ phase: i.state })) : [], q.state.error),
     },
   });
-  const projectsQ = useDbtListProjects(ws, { query: { retry: false } });
-  const projects = projectsQ.data?.status === 200 ? projectsQ.data.data : [];
-  const envQs = useQueries({ queries: projects.map((p) => getDbtListEnvironmentsQueryOptions(ws, p.id, { query: { retry: false } })) });
-
-  const instances = instancesQ.data?.status === 200 ? instancesQ.data.data.instances : [];
-  const rows = projects.flatMap((project, n) => {
-    const res = envQs[n]?.data;
-    const envs: DbtEnvironmentDto[] = res?.status === 200 ? res.data : [];
-    return envs.map((env) => ({ env, label: `${project.name} / ${env.name}` }));
-  });
-  const queries = [instancesQ, projectsQ, ...envQs];
-  const error = queries.find((q) => q.isError)?.error;
+  const view = instancesQ.data?.status === 200 ? instancesQ.data.data : undefined;
+  const instances = view?.instances ?? [];
+  const rows = (view?.environments ?? []).map((env) => ({ env, label: `${env.project_name} / ${env.environment_name}` }));
+  const error = instancesQ.error ?? undefined;
 
   if (isForbidden(error)) return <Forbidden level="section" reason="You need the dbt:environment:read permission." />;
 
@@ -79,15 +70,17 @@ export default function AirflowSettings() {
         </Alert>
       ) : null}
       <ListStates
-        isLoading={permissions.loading || queries.some((q) => q.isLoading)}
+        isLoading={permissions.loading || instancesQ.isLoading}
         isError={error !== undefined}
         error={error}
         errorText="Could not load the Airflow settings."
-        onRetry={() => queries.forEach((q) => void q.refetch())}
+        onRetry={() => void instancesQ.refetch()}
         hasData={instances.length > 0 && rows.length > 0}
         skeletonCols={3}
         empty={
-          instances.length === 0 ? (
+          view && !view.enabled ? (
+            <EmptyState variant="dashed" icon={Wind} title="Airflow is not switched on" description="The operator of this installation switches it on." />
+          ) : instances.length === 0 ? (
             <EmptyState
               variant="dashed"
               icon={Wind}
@@ -116,16 +109,16 @@ export default function AirflowSettings() {
           </TableHeader>
           <TableBody>
             {rows.map(({ env, label }) => {
-              const current = instances.find((i) => i.environments.some((e) => e.environment_id === env.id));
+              const current = instances.find((i) => i.id === env.instance_id);
               const tier = env.deployment_type === "production" ? "production" : "non_production";
               const fits = (i: AirflowWorkspaceInstance) =>
                 i.id === current?.id || (i.tier === tier && isKnownPhase(i.state) && i.state !== "deleting" && i.state !== "deleted");
               return (
-                <TableRow key={env.id}>
+                <TableRow key={env.environment_id}>
                   <TableCell className="whitespace-normal [overflow-wrap:anywhere]">{label}</TableCell>
                   <TableCell>
                     {canManage ? (
-                      <Select value={current?.id ?? NONE} disabled={map.isPending} onValueChange={(v) => void connect(env.id, v)}>
+                      <Select value={current?.id ?? NONE} disabled={map.isPending} onValueChange={(v) => void connect(env.environment_id, v)}>
                         <SelectTrigger aria-label={`Airflow of ${label}`} className="w-32 sm:w-48">
                           <SelectValue />
                         </SelectTrigger>

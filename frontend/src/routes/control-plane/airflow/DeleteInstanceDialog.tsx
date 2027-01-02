@@ -13,7 +13,7 @@ import { errorText } from "@/lib/errorText";
 import { invalidateAirflow } from "./airflowQueries";
 
 export function DeleteInstanceDialog({ detail, onClose }: { detail: AirflowInstanceDetail; onClose: () => void }) {
-  const { instance, environments } = detail;
+  const { instance, environments, namespace_gone: namespaceGone } = detail;
   const qc = useQueryClient();
   const remove = useAirflowDeleteInstance();
   const [deleteData, setDeleteData] = useState(false);
@@ -21,7 +21,6 @@ export function DeleteInstanceDialog({ detail, onClose }: { detail: AirflowInsta
   const [clusterGone, setClusterGone] = useState(false);
   const [failure, setFailure] = useState<string>();
   const confirmed = !deleteData || typed === instance.name;
-  const namespaceGone = instance.phase === "blocked" && instance.reason === "namespace";
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -31,7 +30,7 @@ export function DeleteInstanceDialog({ detail, onClose }: { detail: AirflowInsta
       await remove.mutateAsync({
         id: instance.id,
         data: {
-          confirm_name: deleteData ? typed : instance.name,
+          ...(deleteData ? { confirm_name: typed } : {}),
           delete_data: deleteData,
           ...(namespaceGone && clusterGone ? { cluster_already_removed: true } : {}),
         },

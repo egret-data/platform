@@ -12,20 +12,39 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { errorText } from "@/lib/errorText";
-import { errorCode } from "@/lib/httpStatus";
+import { errorCode, errorStatus } from "@/lib/httpStatus";
 import { invalidateAirflow } from "./airflowQueries";
 import { TIER_TEXT } from "./airflowTexts";
 
 const NAME_MAX = 40;
 const NAME_PATTERN = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
 
-type Field = "Used for" | "Namespace" | "Name";
+type Field = "Used for" | "Namespace" | "Name" | "Tasks at the same time";
 const FIELD_OF_CODE: Record<string, Field> = {
   airflow_tier_exists: "Used for",
   airflow_namespace_in_use: "Namespace",
   airflow_namespace_not_listed: "Namespace",
   airflow_name_in_use: "Name",
 };
+/** `details.field` of a 400, as the server names the values of the request. */
+const FIELD_OF_VALUE: Record<string, Field> = {
+  tier: "Used for",
+  namespace: "Namespace",
+  name: "Name",
+  max_task_pods: "Tasks at the same time",
+};
+
+/** Where a refused create is said, and in which words; without a field it is said under the form. */
+function refusal(err: unknown): { field?: Field; message: string } {
+  const message = errorText(err, "Could not create the instance.");
+  const code = errorCode(err) ?? "";
+  if (Object.hasOwn(FIELD_OF_CODE, code)) return { field: FIELD_OF_CODE[code], message };
+  const value = errorStatus(err) === 400 ? (err as { body?: { details?: { field?: unknown } } }).body?.details?.field : undefined;
+  if (typeof value !== "string" || !Object.hasOwn(FIELD_OF_VALUE, value)) return { message };
+  // At the field, the server's "invalid input: <name>:" in front says nothing new.
+  const words = message.replace(`invalid input: ${value}: `, "");
+  return { field: FIELD_OF_VALUE[value], message: words.charAt(0).toUpperCase() + words.slice(1) };
+}
 
 /** `<slug>-prod|dev` inside the name's rules, with a number when the name is taken. */
 export function suggestName(slug: string, tier: AirflowTier, taken: readonly string[]): string {
@@ -99,8 +118,7 @@ export function CreateInstanceDialog({ options, instances, onClose }: { options:
       invalidateAirflow(qc);
       if ("id" in res.data) navigate(`/control-plane/airflow/${res.data.id}`);
     } catch (err) {
-      const code = errorCode(err) ?? "";
-      setFailure({ field: Object.hasOwn(FIELD_OF_CODE, code) ? FIELD_OF_CODE[code] : undefined, message: errorText(err, "Could not create the instance.") });
+      setFailure(refusal(err));
       // Someone else took the tier or the namespace: read the list again.
       invalidateAirflow(qc);
     }
@@ -143,9 +161,9 @@ export function CreateInstanceDialog({ options, instances, onClose }: { options:
               id="airflow-tasks"
               label="Tasks at the same time"
               hint={`At most ${options.max_task_pods} on this cluster.`}
-              error={tasksOk ? undefined : `Enter a whole number from 1 to ${options.max_task_pods}.`}
+              error={tasksOk ? errorAt("Tasks at the same time") : `Enter a whole number from 1 to ${options.max_task_pods}.`}
             >
-              <Input id="airflow-tasks" type="number" min={1} max={options.max_task_pods} value={tasks} aria-invalid={!tasksOk} onChange={(e) => change(setTasks)(e.target.value)} />
+              <Input id="airflow-tasks" type="number" min={1} max={options.max_task_pods} value={tasks} aria-invalid={!tasksOk || !!errorAt("Tasks at the same time")} onChange={(e) => change(setTasks)(e.target.value)} />
             </Row>
             <Row field="Namespace" id="airflow-ns" label="Namespace" hint="Chosen for you; change it if needed." error={errorAt("Namespace")}>
               <Select value={chosenNamespace} onValueChange={change(setNamespace)}>
@@ -170,7 +188,7 @@ export function CreateInstanceDialog({ options, instances, onClose }: { options:
               hint={`Lowercase letters, digits and hyphens inside, at most ${NAME_MAX}.`}
               error={errorAt("Name") ?? (nameOk ? undefined : "This name is not allowed.")}
             >
-              <Input id="airflow-name" value={name} maxLength={NAME_MAX} aria-invalid={!nameOk} onChange={(e) => change(setTypedName)(e.target.value)} />
+              <Input id="airflow-name" value={name} maxLength={NAME_MAX} aria-invalid={!nameOk || !!errorAt("Name")} onChange={(e) => change(setTypedName)(e.target.value)} />
             </Row>
           ) : null}
           {free.length === 0 ? (

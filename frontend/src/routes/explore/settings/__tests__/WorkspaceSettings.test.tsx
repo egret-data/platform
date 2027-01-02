@@ -211,6 +211,55 @@ describe("WorkspaceSettings Pipelines group", () => {
   });
 });
 
+describe("WorkspaceSettings Airflow tab", () => {
+  const AIRFLOW = "/api/ws/demo/airflow";
+  const reply = (body: unknown, status = 200) =>
+    Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }));
+  const serve = (airflow: () => Promise<Response>, permissions = ["dbt:read", "dbt:environment:read"], features = ["dbt"]) => {
+    const asked: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input instanceof Request ? input.url : input);
+      asked.push(url);
+      return url.endsWith(AIRFLOW) ? airflow() : reply([{ id: "1", slug: "demo", name: "Demo", features, permissions }]);
+    });
+    return () => asked.filter((u) => u.endsWith(AIRFLOW)).length;
+  };
+  const view = (enabled: boolean) => () => reply({ enabled, instances: [], environments: [] });
+  const noTab = () => expect(screen.queryByRole("link", { name: "Airflow" })).not.toBeInTheDocument();
+
+  it("shows when the operator has switched Airflow on", async () => {
+    serve(view(true));
+    renderAt("/explore/demo/settings/general");
+    await waitFor(() => expect(links("Airflow").length).toBe(2));
+  });
+
+  it.each([
+    ["off", view(false)],
+    ["failing", () => reply({ error: "boom", code: "internal" }, 500)],
+    ["still loading", () => new Promise<Response>(() => {})],
+  ])("stays out while Airflow is %s, and the other settings stay", async (_, airflow) => {
+    const count = serve(airflow);
+    renderAt("/explore/demo/settings/general");
+    await waitFor(() => expect(count()).toBe(1));
+    await new Promise((r) => setTimeout(r, 20));
+    noTab();
+    expect(links("Concurrency pools").length).toBeGreaterThan(0);
+    expect(screen.getByText("General pane")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["the dbt module is off", ["dbt:environment:read"], []],
+    ["the reader may not read environments", ["dbt:read"], ["dbt"]],
+  ])("does not ask when %s", async (_, permissions, features) => {
+    const count = serve(view(true), permissions, features);
+    renderAt("/explore/demo/settings/general");
+    await waitFor(() => expect(links("General").length).toBeGreaterThan(0));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(count()).toBe(0);
+    noTab();
+  });
+});
+
 // KI-005: one Collapse on the page, the app sidebar's.
 describe("WorkspaceSettings has no Collapse of its own", () => {
   it("renders no collapse control for the settings nav", async () => {

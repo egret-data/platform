@@ -165,6 +165,39 @@ describe("checks", () => {
   });
 });
 
+describe("counts", () => {
+  const replicas = (ready_replicas: number | null, replicas: number | null) =>
+    detail().components.map((c) => ({ ...c, replicas, ready_replicas }));
+
+  test.each([3, 0])("says that %i of the task pods run now, and how many pods of each component are ready", async (running) => {
+    fakeApi({ [GET]: detail({}, { running_task_pods: running, components: replicas(2, 2) }) });
+    show();
+    await title();
+    expect(screen.getByText(`Tasks running now: ${running} of 20`)).toBeInTheDocument();
+    expect(screen.getAllByText("2 of 2 ready")).toHaveLength(4);
+    expect(screen.queryByText(/Tasks at the same time/)).not.toBeInTheDocument();
+  });
+
+  test.each([
+    ["null", null, null],
+    ["half known", null, 2],
+  ])("a value that is %s is not shown as a number", async (_, ready, wanted) => {
+    fakeApi({ [GET]: detail({}, { running_task_pods: null, components: replicas(ready, wanted) }) });
+    show();
+    await title();
+    expect(screen.getByText("Tasks at the same time: up to 20")).toBeInTheDocument();
+    expect(screen.getAllByText("Ready")).toHaveLength(4);
+    expect(screen.queryByText(/of \d+ ready|running now/)).not.toBeInTheDocument();
+  });
+
+  test("a stopped instance still says not running", async () => {
+    fakeApi({ [GET]: detail({ phase: "stopped" }, { components: replicas(0, 0) }) });
+    show();
+    await title();
+    expect(screen.getAllByText("Not running")).toHaveLength(4);
+  });
+});
+
 describe("delete", () => {
   const open = async () => {
     await userEvent.click(await screen.findByRole("button", { name: "Delete" }));
@@ -179,7 +212,7 @@ describe("delete", () => {
     expect(within(dialog).queryByRole("checkbox", { name: /cluster objects/i })).not.toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: "Delete instance" }));
     await waitFor(() => expect(api.count(DEL)).toBe(1));
-    expect(api.calls.find((c) => c.key === DEL)!.body).toEqual({ confirm_name: "sales-prod", delete_data: false });
+    expect(api.calls.find((c) => c.key === DEL)!.body).toEqual({ delete_data: false });
   });
 
   test("deleting history needs the name typed exactly", async () => {
@@ -201,13 +234,13 @@ describe("delete", () => {
   });
 
   test("asks about the cluster only when the server says the namespace is gone", async () => {
-    const api = fakeApi({ [GET]: detail({ phase: "blocked", reason: "namespace" }), [DEL]: detail().instance });
+    const api = fakeApi({ [GET]: detail({ phase: "stopped" }, { namespace_gone: true }), [DEL]: detail().instance });
     show();
     const dialog = await open();
     await userEvent.click(within(dialog).getByRole("checkbox", { name: /cluster objects/i }));
     await userEvent.click(within(dialog).getByRole("button", { name: "Delete instance" }));
     await waitFor(() => expect(api.count(DEL)).toBe(1));
-    expect(api.calls.find((c) => c.key === DEL)!.body).toEqual({ confirm_name: "sales-prod", delete_data: false, cluster_already_removed: true });
+    expect(api.calls.find((c) => c.key === DEL)!.body).toEqual({ delete_data: false, cluster_already_removed: true });
   });
 
   test("another tab deleted it: the page says it is gone", async () => {
@@ -294,8 +327,8 @@ test("a delete dialog left open does not come back after the instance was deleti
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
-test.each(["stopped", "degraded"] as const)("a %s instance does not offer to skip the cluster clean-up", async (phase) => {
-  fakeApi({ [GET]: detail({ phase, reason: "namespace" }) });
+test("blocked for the namespace does not offer to skip the clean-up while the namespace is there", async () => {
+  fakeApi({ [GET]: detail({ phase: "blocked", reason: "namespace" }) });
   show();
   await userEvent.click(await screen.findByRole("button", { name: "Delete" }));
   expect(screen.queryByRole("checkbox", { name: "The cluster objects are already removed" })).not.toBeInTheDocument();
