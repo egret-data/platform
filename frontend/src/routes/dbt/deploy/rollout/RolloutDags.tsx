@@ -30,7 +30,7 @@ export default function RolloutDags({ rollout }: { rollout: DbtRollout }) {
         <p className="text-sm text-muted-foreground">{message}</p>
       ) : (
         <div className="rounded-lg border">
-          <Table aria-labelledby="rollout-dags">
+          <Table aria-labelledby="rollout-dags" scrollLabel={T.dagsHeading}>
             <TableHeader>
               <TableRow>
                 <TableHead>{T.dag}</TableHead>

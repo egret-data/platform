@@ -411,7 +411,8 @@ function Deployed(props: Props & { dep: DbtDeploymentDetailDto; uid: string }) {
         </Alert>
       ) : null}
 
-      {dep.failure ? (
+      {/* The failed step's line already says it; the alert is for a failure no line shows. */}
+      {dep.failure && !(airflow && dep.steps?.some((s) => s.state === "failed" && s.code === dep.failure?.code)) ? (
         <Alert variant="destructive" className="mb-4">
           <AlertDescription>{CODE_TEXT[dep.failure.code] ?? T.unknown}</AlertDescription>
         </Alert>

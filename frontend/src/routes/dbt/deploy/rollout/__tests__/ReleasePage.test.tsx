@@ -96,7 +96,7 @@ describe("the release page", () => {
     const failed = deployment({ status: "failed", failure: { code: "not_confirmed", message: "x" }, steps: [step("confirming", "failed", 13, 73, { code: "not_confirmed" }), step("returning", "done", 73, 75)] });
     open({ environments: [environment({ environment_id: "env-stg", environment_name: "staging", confirmed: false, deployment: failed }), environment({ deployment: deployment({ status: "active" }) })] });
     const s = await card("staging");
-    expect(within(s).getAllByText("Airflow did not load the release in time.").length).toBeGreaterThan(0);
+    expect(within(s).getAllByText("Airflow did not load the release in time.")).toHaveLength(1);
     expect(within(s).getByText("Put r7 back")).toBeTruthy();
     expect(within(s).getByText("Airflow has not confirmed r7.")).toBeTruthy();
     expect(within(s).queryByText(/If Airflow has not loaded/)).toBeNull();
