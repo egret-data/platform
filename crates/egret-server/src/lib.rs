@@ -18,7 +18,11 @@ use egret_workspace::routes::{
     access_request_router, admin_user_router, admin_workspace_router, me_router, ws_member_router,
     WorkspaceState,
 };
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::server::graceful::GracefulShutdown;
+use hyper_util::service::TowerToHyperService;
 use std::future::IntoFuture;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Application state shared by all handlers.
@@ -910,6 +914,104 @@ where
         }
     });
     SideListener { name, task }
+}
+
+/// What one client, or many, can hold of a listener.
+#[derive(Debug, Clone, Copy)]
+pub struct ConnectionLimits {
+    /// Connections open at once; further ones wait in the socket's backlog.
+    pub max_connections: usize,
+    /// How long a connection has to send its request headers.
+    pub header_read_timeout: Duration,
+}
+
+/// The limits of the listener for Airflow instances: every pod of an instance namespace reaches
+/// it, and it shares the backend's file descriptors with the public API.
+pub const AIRFLOW_INTERNAL_LIMITS: ConnectionLimits = ConnectionLimits {
+    max_connections: 256,
+    header_read_timeout: Duration::from_secs(10),
+};
+
+/// [`spawn_side_listener`] for a listener that untrusted code reaches: HTTP/1 only, at most
+/// `limits.max_connections` open, and each connection answers one request and is closed, so none
+/// stays open without being timed.
+pub fn spawn_limited_side_listener<F>(
+    name: &'static str,
+    listener: tokio::net::TcpListener,
+    app: Router,
+    limits: ConnectionLimits,
+    shutdown: F,
+    drain_deadline: Duration,
+) -> SideListener
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let task = tokio::spawn(serve_limited(
+        name,
+        listener,
+        app,
+        limits,
+        shutdown,
+        drain_deadline,
+    ));
+    SideListener { name, task }
+}
+
+async fn serve_limited<F>(
+    name: &'static str,
+    listener: tokio::net::TcpListener,
+    app: Router,
+    limits: ConnectionLimits,
+    shutdown: F,
+    drain_deadline: Duration,
+) where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let mut server = hyper::server::conn::http1::Builder::new();
+    server
+        .timer(TokioTimer::new())
+        .header_read_timeout(limits.header_read_timeout)
+        .keep_alive(false);
+    let free = Arc::new(tokio::sync::Semaphore::new(limits.max_connections));
+    let open = GracefulShutdown::new();
+    tokio::pin!(shutdown);
+    loop {
+        // a place first, so a connection past the cap takes no file descriptor
+        let accept = async {
+            let place = free.clone().acquire_owned().await;
+            (place, listener.accept().await)
+        };
+        let (place, accepted) = tokio::select! {
+            () = &mut shutdown => break,
+            next = accept => next,
+        };
+        let stream = match accepted {
+            Ok((stream, _)) => stream,
+            Err(e) => {
+                tracing::warn!(listener = name, error = %e, "accept failed");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+        };
+        let connection = open.watch(
+            server.serve_connection(TokioIo::new(stream), TowerToHyperService::new(app.clone())),
+        );
+        tokio::spawn(async move {
+            // a client that sends nothing or goes away ends here: not worth a log line
+            let _ = connection.await;
+            drop(place);
+        });
+    }
+    drop(listener);
+    if tokio::time::timeout(drain_deadline, open.shutdown())
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            listener = name,
+            "requests still in flight at the drain deadline"
+        );
+    }
 }
 
 /// Waits until every side listener has drained, so the process does not exit
