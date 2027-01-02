@@ -9,9 +9,9 @@ import { AsUser } from "@/test/asUser";
 import AirflowRoutes from "../AirflowRoutes";
 import PipelinesIndex from "../PipelinesIndex";
 import { fakeAirflow } from "./fakeAirflowRuns";
+import { NOW } from "./now";
 
-/** A fixed afternoon; only `Date` is faked, so nothing here waits on a real clock. */
-export const NOW = new Date(2027, 0, 2, 14, 2, 0);
+export { NOW };
 
 export function serve() {
   const fake = fakeAirflow(NOW);
