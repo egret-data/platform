@@ -26,6 +26,8 @@ fn spec(production: bool) -> InstanceSpec {
         image: "registry.example/egret-airflow:1".into(),
         max_task_pods: 20,
         production,
+        default_priority_class: String::new(),
+        wait_for: ("egret.egret.svc".into(), 8080),
     }
 }
 
@@ -337,6 +339,25 @@ fn names_hold_the_instance_id_and_fit() {
 }
 
 #[test]
+fn the_admission_config_map_names_the_default_priority_class_only_when_there_is_one() {
+    let admission = |spec: &InstanceSpec| {
+        all(spec, DB_URL)
+            .into_iter()
+            .find(|o| name(o) == "egret-airflow-admission")
+            .expect("admission config")["data"]
+            .clone()
+    };
+    let mut s = spec(false);
+    assert!(admission(&s).get("priorityClass").is_none());
+    s.default_priority_class = "site-default".into();
+    assert_eq!(admission(&s)["priorityClass"], "site-default");
+    // and no pod of Egret's names it
+    assert!(!task_template(&all(&s, DB_URL))
+        .to_string()
+        .contains("site-default"));
+}
+
+#[test]
 fn a_setting_with_quotes_percent_or_a_line_break_stays_one_value() {
     let mut s = spec(false);
     s.image = "reg/a\"b'c%d\n  - name: x:1".into();
@@ -447,4 +468,24 @@ async fn the_migration_result_is_the_pods_status() {
         migration_job(&s)["spec"]["template"]["spec"]["restartPolicy"],
         "Never"
     );
+}
+
+#[test]
+fn author_code_starts_only_once_the_policies_hold() {
+    let spec = spec(false);
+    for object in workload_objects(&spec) {
+        if object["kind"] != "Deployment" {
+            continue;
+        }
+        let name = object["metadata"]["labels"]["egret/component"]
+            .as_str()
+            .unwrap();
+        let init = &object["spec"]["template"]["spec"]["initContainers"];
+        if matches!(name, "dag-processor" | "triggerer") {
+            assert_eq!(init[0]["image"], spec.image.as_str(), "{name}");
+            assert_eq!(init[0]["env"][0]["value"], "egret.egret.svc:8080", "{name}");
+        } else {
+            assert!(init.is_null(), "{name}");
+        }
+    }
 }

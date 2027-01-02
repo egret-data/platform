@@ -34,6 +34,8 @@ axum.workspace = true
 # runtime dependency and not a dev one — the graceful shutdown is shipped code.
 tokio.workspace = true
 tower-http.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 # OpenAPI aggregator (E0·P4): base doc + `.merge(egret_query::openapi())`,

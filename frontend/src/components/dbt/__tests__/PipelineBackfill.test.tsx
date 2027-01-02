@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -423,10 +423,15 @@ describe("Backfill detail", () => {
   });
 
   it("keeps the data and offers Reconnect when a poll fails", async () => {
+    // The poll is on the clock: fake the timers too, and move to it instead of sleeping.
+    vi.useRealTimers();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(FIXED_NOW);
     setup(BF, ALL, (s) => s.backfills.seedRunningBackfill());
     await screen.findByTestId("progress-text", undefined, LONG);
     server.permissions = [];
     // The page asks again every 3 s; a refused poll keeps the days on screen and says updates stopped.
+    await act(() => vi.advanceTimersByTimeAsync(3500));
     expect((await screen.findByTestId("live-paused", undefined, { timeout: 8000 })).textContent).toContain("Live updates paused.");
     expect(screen.getByTestId("progress-text").textContent).toBe("14/31 partitions");
   });

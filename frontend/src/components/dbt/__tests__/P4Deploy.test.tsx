@@ -226,8 +226,6 @@ describe("Deploy page", () => {
 
   it("shows the pinned release, a running-HEAD warning, the latest deployment and the policy", async () => {
     open("deploy", READ, seed);
-    const table = await screen.findByRole("table", { name: "" }, LONG).catch(() => null);
-    expect(table === null || table).toBeTruthy();
     const prod = (await screen.findAllByText("prod", undefined, LONG))[0].closest("tr")!;
     expect(within(prod).getByText("r1")).toBeTruthy();
     expect(within(prod).getByText("Waiting for approval")).toBeTruthy();

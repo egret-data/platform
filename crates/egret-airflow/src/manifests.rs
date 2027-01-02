@@ -14,12 +14,33 @@ use crate::InstanceKeys;
 /// The pod of a task: the one file the backend mounts and the admission policy is tested with.
 const TASK_POD: &str = include_str!("../../../deploy/helm/airflow-task-pod.yaml");
 
+const WAIT: &str = include_str!("probe/wait.py");
+
+/// The init step that waits for the network policies (design section 6).
+fn wait_step(spec: &InstanceSpec) -> Value {
+    json!({
+        "name": "wait-for-policies",
+        "image": spec.image,
+        "command": ["python", "-I", "-c", WAIT],
+        "env": [{ "name": "TARGET", "value": format!("{}:{}", spec.wait_for.0, spec.wait_for.1) }],
+        "securityContext": {
+            "allowPrivilegeEscalation": false,
+            "capabilities": { "drop": ["ALL"] },
+            "readOnlyRootFilesystem": true,
+        },
+        "resources": {
+            "requests": { "cpu": "50m", "memory": "64Mi" },
+            "limits": { "cpu": "500m", "memory": "128Mi" },
+        },
+    })
+}
+
 /// Fixed by the admission policy.
 const ADMISSION_CONFIG: &str = "egret-airflow-admission";
-/// Fixed by the admission policy. Egret's loop writes it; here it is only mounted.
-const LOG_CREDENTIAL: &str = "airflow-log-credential";
+/// Fixed by the admission policy. `logs.rs` writes it; here it is only mounted.
+pub(crate) const LOG_CREDENTIAL: &str = "airflow-log-credential";
 /// Made by the chart: components are scheduled before task pods.
-const PRIORITY_CLASS: &str = "egret-airflow-component";
+pub(crate) const PRIORITY_CLASS: &str = "egret-airflow-component";
 
 const PUBLIC_KEYS_DIR: &str = "/etc/airflow/egret-keys";
 const SIGNING_KEY_DIR: &str = "/etc/airflow/signing-key";
@@ -35,6 +56,11 @@ pub struct InstanceSpec {
     pub max_task_pods: i32,
     /// The production tier: two API servers and a disruption budget.
     pub production: bool,
+    /// The cluster's default priority class, or empty when it has none.
+    pub default_priority_class: String,
+    /// A host and port no pod of the instance may reach and that answers others, such as Egret's
+    /// API inside the cluster. Author code waits until it is refused.
+    pub wait_for: (String, u16),
 }
 
 /// The secrets an instance is configured with, and Egret's public keys.
@@ -162,11 +188,12 @@ pub fn config_objects(
         "EGRET_AIRFLOW_INSTANCE_ID": spec.id.to_string(),
         "EGRET_AIRFLOW_WORKSPACE_ID": spec.workspace.to_string(),
     });
+    let mut admission = json!({ "image": spec.image, "instance": spec.id.to_string() });
+    if !spec.default_priority_class.is_empty() {
+        admission["priorityClass"] = spec.default_priority_class.as_str().into();
+    }
     Ok(vec![
-        map(
-            ADMISSION_CONFIG,
-            json!({ "image": spec.image, "instance": spec.id.to_string() }),
-        ),
+        map(ADMISSION_CONFIG, admission),
         map(&object_name(spec, "config"), env),
         map(
             &object_name(spec, "public-keys"),
@@ -189,7 +216,7 @@ pub fn config_objects(
 
 /// The template with the instance's values put into its parsed strings, so a value can never
 /// add to the pod's shape.
-fn task_pod(spec: &InstanceSpec) -> Result<String, ManifestError> {
+pub(crate) fn task_pod(spec: &InstanceSpec) -> Result<String, ManifestError> {
     fn fill(value: &mut Value, image: &str, instance: &str) {
         match value {
             // the instance first: an image is taken as it is
@@ -205,6 +232,11 @@ fn task_pod(spec: &InstanceSpec) -> Result<String, ManifestError> {
     }
     let mut pod: Value = serde_norway::from_str(TASK_POD).map_err(|_| ManifestError::Template)?;
     fill(&mut pod, &spec.image, &spec.id.to_string());
+    // after the template is filled: the script is taken as it is
+    pod["spec"]["initContainers"]
+        .as_array_mut()
+        .ok_or(ManifestError::Template)?
+        .push(wait_step(spec));
     serde_norway::to_string(&pod).map_err(|_| ManifestError::Template)
 }
 
@@ -314,11 +346,12 @@ fn pod(spec: &InstanceSpec, component: Component) -> Value {
                 json!({ "preStop": { "exec": { "command": ["sleep", "10"] } } });
         }
     }
+    let init = matches!(component, DagProcessor | Triggerer).then(|| wait_step(spec));
     let account = match component {
         Scheduler => "airflow-scheduler",
         _ => "airflow-component",
     };
-    json!({
+    let mut pod = json!({
         "metadata": { "labels": labels(spec, Some(component)) },
         "spec": {
             "serviceAccountName": account,
@@ -333,7 +366,11 @@ fn pod(spec: &InstanceSpec, component: Component) -> Value {
             "containers": [container],
             "volumes": volumes,
         },
-    })
+    });
+    if let Some(step) = init {
+        pod["spec"]["initContainers"] = json!([step]);
+    }
+    pod
 }
 
 /// The one-try job that brings the instance's database to the image's version.
@@ -402,7 +439,7 @@ fn field<'a>(object: &'a Value, path: &str) -> &'a str {
 }
 
 /// Whether the object of this kind and name is absent, ours, or somebody else's (an error).
-async fn exists(
+pub(crate) async fn exists(
     kube: &dyn KubeClient,
     id: Uuid,
     (api_version, kind, namespace, name): (&str, &str, &str, &str),

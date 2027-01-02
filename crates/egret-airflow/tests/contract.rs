@@ -62,8 +62,13 @@ fn contract() -> Vec<(&'static str, String, Vec<&'static str>, Vec<&'static str>
         (
             "put",
             format!("{WS}/environments/{{env}}"),
-            vec!["202", "401", "403", "404", "409", "422"],
-            vec!["airflow_busy", "airflow_tier_mismatch", NC],
+            vec!["202", "400", "401", "403", "404", "409", "422"],
+            vec![
+                "airflow_busy",
+                "airflow_environment_mapped",
+                "airflow_tier_mismatch",
+                NC,
+            ],
         ),
     ];
     for action in ["/stop", "/start", "/check"] {
