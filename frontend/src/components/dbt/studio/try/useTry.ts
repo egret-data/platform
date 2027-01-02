@@ -1,11 +1,12 @@
 import { useCallback, useState } from "react";
-import { useDbtDbtCreateDagCheck, useDbtDbtGetDagCheck, useDbtDbtGetTryOptions } from "@/api/generated/dbt/dbt";
+import { useDbtDbtCreateDagCheck, useDbtDbtGetDagCheck, useDbtDbtGetTryOptions, useDbtDbtListTries } from "@/api/generated/dbt/dbt";
 import type { DbtDagCheckState, DbtTryRef } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
 import { dbtErrorMessage } from "../../dbtErrors";
-import { sentence } from "./tryTexts";
+import { newestTry, sentence } from "./tryTexts";
 
 const CHECK_POLL_MS = 2_000;
+const TRY_POLL_MS = 5_000;
 export const isCheckOver = (state: DbtDagCheckState | undefined) => state === "passed" || state === "failed" || state === "errored";
 
 /**
@@ -56,4 +57,19 @@ export const optionsRefusal = (r: { code: string; message: string; details?: unk
 export function refusalOf(error: unknown, fallback: string): Refusal {
   if (error instanceof ApiError && error.code) return asRefusal(error.code, error.message, (error.body as { details?: Details } | undefined)?.details);
   return { code: "", message: dbtErrorMessage(error, fallback) };
+}
+
+/** The newest try of the branch on the environment, read again while it runs (TanStack pauses in a hidden tab). */
+export function useBranchTry(ws: string, projectId: string, envId: string, branch: string) {
+  const read = useDbtDbtListTries(ws, projectId, { environment: envId }, {
+    query: {
+      retry: false,
+      refetchInterval: (q) => {
+        const t = q.state.data?.status === 200 ? newestTry(q.state.data.data.items, branch) : null;
+        return t && t.state !== "done" ? TRY_POLL_MS : false;
+      },
+    },
+  });
+  const items = read.data?.status === 200 ? read.data.data.items : null;
+  return { loaded: items !== null, latest: items && newestTry(items, branch), error: items === null && read.error ? dbtErrorMessage(read.error, "The tries could not be read.") : null };
 }

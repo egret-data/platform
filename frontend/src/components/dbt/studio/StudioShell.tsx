@@ -277,7 +277,7 @@ function StudioShellBody({
               extra={
                 <>
                   <DeferControl ws={ws} projectId={projectId} session={session} />
-                  <TryButton ws={ws} projectId={projectId} project={project} branch={branch} files={files} git={git} onStarted={() => {}} />
+                  <TryButton ws={ws} projectId={projectId} project={project} branch={branch} files={files} git={git} onStarted={() => setConsoleTab("try")} />
                 </>
               }
               onLintOnSave={(on) => {
@@ -311,6 +311,7 @@ function StudioShellBody({
                   lint={lintApi.lint}
                   onGoTo={(line, column) => editor.current?.reveal(line, column)}
                   onOpenNode={openNode}
+                  tryRun={project?.try_environment_id ? { envId: project.try_environment_id, branch } : null}
                 />
               </Panel>
             </Group>

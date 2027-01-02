@@ -115,6 +115,8 @@ describe("Try on staging", () => {
     fireEvent.click(await start());
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument(), LONG);
     expect(fake.posts.filter((p) => p.path.endsWith("/tries"))).toEqual([{ path: "/environments/env-staging/tries", body: { dag_check_id: "chk-1", dag_id: "daily_sales", branch: "feat/daily-sales" } }]);
+    // The console turns to the try that was just started.
+    expect(screen.getByRole("tab", { name: "Try run" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("without a release before, says staging is cleared and never names one", async () => {

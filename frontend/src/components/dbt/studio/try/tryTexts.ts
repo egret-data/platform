@@ -1,4 +1,4 @@
-import type { DbtDagCheckReason, DbtDagCheckTask, DbtGitStatusDto } from "@/api/generated/model";
+import type { DbtDagCheckReason, DbtDagCheckTask, DbtGitStatusDto, DbtTry, DbtTryLine, DbtTryOutcome, DbtTryTaskState } from "@/api/generated/model";
 
 /** `path` and `folder` both start at the project folder, as Studio's file list does. */
 export function isDagFile(path: string | null, folder: string | undefined): boolean {
@@ -55,3 +55,59 @@ export const T = {
   keptTables: (env: string) => `${capitalize(env)} tables keep what this run writes.`,
   jobs: "Its scheduled dbt jobs keep running and may write the same tables.",
 } as const;
+
+/** The tab follows the branch, not the person: a colleague's try of it counts too. */
+export function newestTry(items: DbtTry[], branch: string): DbtTry | null {
+  return items.filter((t) => t.branch === branch).sort((a, b) => b.created_at.localeCompare(a.created_at))[0] ?? null;
+}
+
+export function lineTitle(line: Pick<DbtTryLine, "line" | "done" | "total">, release: string | null, env: string): string {
+  switch (line.line) {
+    case "checking":
+      return "DAG files load";
+    case "loading":
+      return "Airflow loaded the branch";
+    case "running":
+      return line.total > 0 ? `Run the DAG once: ${line.done} of ${line.total} tasks done` : "Run the DAG once";
+    default:
+      return release ? `Put release ${release} back` : `Clear ${env}`;
+  }
+}
+
+const OUTCOME: Record<DbtTryOutcome, (t: DbtTry) => string> = {
+  passed: () => "The run passed.",
+  run_failed: (t) => {
+    const task = t.tasks.find((x) => x.state === "failed");
+    return task ? `The run failed in ${task.task_id}.` : "The run failed.";
+  },
+  not_loaded: () => "Airflow did not load your branch.",
+  stopped: (t) => `Stopped by ${t.stopped_by?.display_name ?? "someone"}.`,
+  time_limit: () => "The run took longer than 2 hours and was stopped.",
+  error: () => "The try could not be finished.",
+};
+
+/** How it ended, and where the environment is now; "is back" only once the server says `done`. */
+export function endText(t: DbtTry): string | null {
+  if (!t.outcome && !t.waiting_for_instance) return null;
+  const env = capitalize(t.environment_name);
+  const release = t.release_before?.label ?? null;
+  const now = t.waiting_for_instance
+    ? `${env} is not ${release ? "back" : "cleared"} yet: its Airflow is stopped.`
+    : t.state === "done"
+      ? `${env} is ${release ? `back on ${release}` : "cleared"}.`
+      : release
+        ? `Putting ${release} back…`
+        : `Clearing ${t.environment_name}…`;
+  return t.outcome ? `${OUTCOME[t.outcome](t)} ${now}` : now;
+}
+
+export const TASK_WORD: Record<DbtTryTaskState, string> = {
+  not_started: "Not started",
+  queued: "Queued",
+  running: "Running",
+  success: "Done",
+  failed: "Failed",
+  skipped: "Skipped",
+  retrying: "Retrying",
+  upstream_failed: "Not run: a task before it failed",
+};
