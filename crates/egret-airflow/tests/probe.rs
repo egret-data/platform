@@ -29,6 +29,7 @@ fn spec() -> InstanceSpec {
         image: "egret-airflow:1".into(),
         max_task_pods: 4,
         production: false,
+        default_priority_class: String::new(),
         wait_for: ("egret.egret.svc".into(), 8080),
     }
 }
