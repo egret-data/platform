@@ -877,6 +877,28 @@ impl JobExecutor for KubernetesJobExecutor {
             Err(_) => Vec::new(),
         }
     }
+
+    async fn ended_pods(&self) -> Vec<String> {
+        match self
+            .cluster
+            .list_pods(&selector(&self.cfg.instance_id))
+            .await
+        {
+            // The kubelet ends a pod at its `activeDeadlineSeconds`: `Failed`.
+            Ok(pods) => pods
+                .into_iter()
+                .filter(|p| is_job_pod(&p.metadata, &self.cfg.instance_id))
+                .filter(|p| {
+                    matches!(
+                        p.status.as_ref().and_then(|s| s.phase.as_deref()),
+                        Some("Succeeded" | "Failed")
+                    )
+                })
+                .filter_map(|p| p.metadata.name)
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    }
 }
 
 /// The `kube` implementation. Needs a cluster; not exercised by the unit tests.
@@ -1599,6 +1621,28 @@ mod tests {
         }
         assert_eq!(f.deleted(), vec![dead], "only the dead run's pod");
         assert!(!f.deleted().contains(&live));
+    }
+
+    #[tokio::test]
+    async fn only_job_pods_in_which_nothing_runs_count_as_ended() {
+        let f = Arc::new(Fake::default());
+        let with_phase = |name: &str, instance: &str, phase: &str| {
+            let mut p = old_pod(name, instance, 900, ROLE_JOB);
+            p.status = Some(k8s_openapi::api::core::v1::PodStatus {
+                phase: Some(phase.to_string()),
+                ..Default::default()
+            });
+            p
+        };
+        *f.listed.lock().unwrap() = vec![
+            with_phase(&jname(1), "egret-a", "Running"),
+            with_phase(&jname(2), "egret-a", "Failed"),
+            with_phase(&jname(3), "egret-a", "Succeeded"),
+            with_phase(&jname(4), "egret-a", "Pending"),
+            with_phase(&jname(5), "egret-b", "Failed"), // another install's
+            old_pod(&jname(6), "egret-a", 900, ROLE_JOB), // no status
+        ];
+        assert_eq!(exec(&f).ended_pods().await, vec![jname(2), jname(3)]);
     }
 
     #[tokio::test]

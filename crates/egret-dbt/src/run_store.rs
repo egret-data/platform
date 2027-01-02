@@ -1938,6 +1938,15 @@ impl RunRepo {
         .map_err(internal)
     }
 
+    /// Which of `ids` are job runs, in any state.
+    pub async fn job_run_ids(&self, ids: &[Uuid]) -> Result<Vec<Uuid>> {
+        sqlx::query_scalar("SELECT id FROM dbt.job_runs WHERE id = ANY($1)")
+            .bind(ids)
+            .fetch_all(&self.db.pool)
+            .await
+            .map_err(internal)
+    }
+
     /// Delete finished runs of `job` beyond the newest `keep` (steps, logs and artifacts go with
     /// them), except the newest `success`: it is what environments defer to and what the "last
     /// good run" shows, however many failures came after it. Returns how many.
