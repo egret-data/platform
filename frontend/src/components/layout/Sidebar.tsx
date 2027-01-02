@@ -5,7 +5,7 @@ import {
   Activity, HeartPulse, Bot, ChevronDown, ChevronRight, CircleDot, Columns3, Compass, Database, GitPullRequest, Home, Rocket,
   FolderKanban, Gauge, HardDrive, History, KeyRound, Library, ListChecks, type LucideIcon, Milestone,
   PanelLeftClose, PanelLeftOpen, PencilRuler, Plug, ScrollText, Server, Settings, Share2, ShieldCheck,
-  Cable, Table2, Tags, TerminalSquare, UserCog, Users, UsersRound, Workflow,
+  Cable, Table2, Tags, TerminalSquare, UserCog, Users, UsersRound, Wind, Workflow,
 } from "lucide-react";
 import {
   Tooltip,
@@ -251,6 +251,7 @@ const CONTROL_PLANE_GROUPS: NavGroup[] = [
     items: [
       { label: "Workspaces", icon: FolderKanban },
       { label: "Engines", icon: Server, perm: "engine:read" },
+      { label: "Airflow", icon: Wind, perm: "airflow:read" },
       { label: "Catalogs", icon: Library, perm: "catalog_registry:read" },
       { label: "Storage", icon: HardDrive, perm: "storage:read" },
       { label: "Secrets", icon: KeyRound, perm: "secret:read" },

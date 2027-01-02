@@ -285,6 +285,9 @@ function forbiddenText(error: unknown): string {
 export function dbtErrorMessage(error: unknown, fallback: string): string {
   if (isNetworkError(error)) return NETWORK_ERROR_TEXT;
   if (error instanceof ApiError && error.code === "engine_runtime_required") return ENGINE_RUNTIME_REQUIRED_TEXT;
+  if (error instanceof ApiError && error.code === "airflow_environment_mapped") {
+    return `${serverText(error) ?? "This environment uses an Airflow instance."} Set it to "Not connected" in Workspace settings → Airflow, then try again.`;
+  }
   switch (dbtErrorKind(error)) {
     case "session_not_ready":
       return "The session is still starting. It will be ready in a moment; then try again.";

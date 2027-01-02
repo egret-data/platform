@@ -9,9 +9,11 @@ import {
   Table2,
   ShieldCheck,
   Users,
+  Wind,
 } from "lucide-react";
 import { Navigate, NavLink, Outlet, useParams } from "react-router-dom";
 
+import { useAirflowListWorkspaceInstances } from "@/api/generated/airflow/airflow";
 import { useMyWorkspaces } from "@/api/hooks";
 import { useWorkspaceFeatures, useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { PageContainer } from "@/components/layout/PageContainer";
@@ -76,6 +78,7 @@ const GROUPS: SettingsGroup[] = [
     heading: "Pipelines",
     items: [
       { to: "pools", label: "Concurrency pools", icon: Gauge, perm: "dbt:read" },
+      { to: "airflow", label: "Airflow", icon: Wind, perm: "dbt:environment:read", feature: "dbt" },
     ],
   },
 ];
@@ -88,13 +91,19 @@ const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible
 function useVisibleGroups(): SettingsGroup[] {
   const holds = useWorkspacePermission();
   const features = useWorkspaceFeatures();
+  const slug = useParams().workspace!;
   // `useWorkspaceFeatures` lists every key while `/me/workspaces` loads; a module entry waits for the real list
   // instead, or it would flash in and vanish when the module is off.
   const { data: workspaces } = useMyWorkspaces(true);
   const featuresLoaded = workspaces !== undefined;
   const open = (i: SettingsItem) =>
     holds(i.perm) && (i.feature === undefined || (featuresLoaded && features.includes(i.feature)));
-  return GROUPS.map((g) => ({ ...g, items: g.items.filter(open) })).filter(
+  // Airflow is listed only once the server says the operator has switched it on: not while asking, and not when
+  // asking failed. An answer already held stays through a failed refetch.
+  const airflowItem = GROUPS.flatMap((g) => g.items).find((i) => i.to === "airflow")!;
+  const airflow = useAirflowListWorkspaceInstances(slug, { query: { enabled: featuresLoaded && open(airflowItem), retry: false } });
+  const airflowOn = airflow.data?.status === 200 && airflow.data.data.enabled;
+  return GROUPS.map((g) => ({ ...g, items: g.items.filter((i) => open(i) && (i !== airflowItem || airflowOn)) })).filter(
     (g) => g.items.length > 0,
   );
 }

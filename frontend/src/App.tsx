@@ -54,6 +54,9 @@ const PipelinesRoutes = lazy(() => import("@/routes/pipelines/PipelinesRoutes"))
 /** `/explore/:ws/dbt/*` and `/explore/:ws/pipelines/*` -> `/pipelines/:ws/*`, for two releases. Only the pure path map: no dbt page code. */
 const LegacyDbtRedirect = lazy(() => import("@/routes/pipelines/LegacyDbtRedirect"));
 /** Workspace settings → Concurrency pools (P4.4). Lazy for the same reason. */
+/** Airflow instances (Control Plane) and the workspace section: their own chunks. */
+const AirflowSettings = lazy(() => import("@/routes/explore/settings/AirflowSettings"));
+const AirflowRoutes = lazy(() => import("@/routes/control-plane/airflow/AirflowRoutes"));
 const PoolsPage = lazy(() => import("@/routes/dbt/pools/PoolsPage"));
 const PoolDetailPage = lazy(() => import("@/routes/dbt/pools/PoolDetailPage"));
 
@@ -449,6 +452,16 @@ function ExploreRoutes() {
             <Route path="shares" element={<SharedObjects />} />
             <Route path="requests" element={<AccessRequests />} />
             <Route path="engines" element={<DatabasesPage />} />
+            <Route
+              path="airflow"
+              element={
+                <RequireFeature feature="dbt">
+                  <LazyRouteArea area="Airflow" fallback={<ListSkeleton cols={3} />}>
+                    <AirflowSettings />
+                  </LazyRouteArea>
+                </RequireFeature>
+              }
+            />
             <Route path="general" element={<WorkspaceGeneral />} />
             <Route path="notifications" element={<Notifications />} />
             <Route path="sheets" element={<RequireFeature feature="sheets"><SheetsSettings /></RequireFeature>} />
@@ -564,6 +577,7 @@ function WarehouseRedirect() {
 // platform_admin-only "workspaces" default.
 const FIRST_SECTION_BY_PERM: { path: string; perm: string }[] = [
   { path: "engines", perm: "engine:read" },
+  { path: "airflow", perm: "airflow:read" },
   { path: "catalogs", perm: "catalog_registry:read" },
   { path: "storage", perm: "storage:read" },
   { path: "secrets", perm: "secret:read" },
@@ -604,6 +618,14 @@ function ControlPlaneRoutes() {
           <Route path="engines/new" element={<RequirePermission perm="engine:create"><EngineCreate /></RequirePermission>} />
           <Route path="engines/register" element={<RequirePermission perm="engine:create"><EngineRegister /></RequirePermission>} />
           <Route path="engines/:id" element={<RequirePermission perm="engine:read"><EngineDetail /></RequirePermission>} />
+          <Route
+            path="airflow/*"
+            element={
+              <LazyRouteArea area="Airflow" fallback={<div className="p-4"><ListSkeleton cols={6} /></div>}>
+                <AirflowRoutes />
+              </LazyRouteArea>
+            }
+          />
           <Route path="catalogs" element={<RequirePermission perm="catalog_registry:read"><Catalogs /></RequirePermission>} />
           <Route path="catalogs/new" element={<RequirePermission perm="catalog_registry:create"><CatalogCreate /></RequirePermission>} />
           <Route path="catalogs/:id" element={<RequirePermission perm="catalog_registry:read"><CatalogDetail /></RequirePermission>} />

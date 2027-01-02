@@ -13,6 +13,7 @@ import type { Me, WorkspaceSummary } from "@/api/hooks";
  */
 export const CONTROL_PLANE_PERMS: readonly string[] = [
   "engine:read",
+  "airflow:read",
   // D3: `catalog_registry:read` gates the Catalogs section. It joined this
   // list in the SAME change that added the section, alongside `warehouse:read`
   // — the two keys overlapped through SP3c-1 so a user holding either was
