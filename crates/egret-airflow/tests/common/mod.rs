@@ -27,8 +27,8 @@ pub struct Fixture {
     pub foreign: String,
     pub ws: egret_core::WorkspaceId,
     pub owner: egret_core::UserId,
-    audit: egret_audit::AuditSink,
-    events: Arc<std::sync::Mutex<tokio::sync::mpsc::Receiver<egret_audit::AuditEvent>>>,
+    pub audit: egret_audit::AuditSink,
+    pub events: Arc<std::sync::Mutex<tokio::sync::mpsc::Receiver<egret_audit::AuditEvent>>>,
 }
 
 pub fn sessions(db: &Db) -> SessionService {
