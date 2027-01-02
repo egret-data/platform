@@ -14,7 +14,10 @@ cd "$(dirname "$0")"
 HELM=${HELM:-helm}
 cluster=airflow-admission-$$
 tmp=$(mktemp -d)
-cleanup() { kind delete cluster --name "$cluster" >/dev/null 2>&1 || true; rm -rf "$tmp"; }
+cleanup() {
+  kind delete cluster --name "$cluster" >/dev/null 2>&1 || echo "WARNING: kind cluster $cluster was not removed" >&2
+  rm -rf "$tmp"
+}
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 fail() { echo "FAIL: $*" >&2; exit 1; }
