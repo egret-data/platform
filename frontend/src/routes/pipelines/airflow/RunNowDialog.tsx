@@ -53,7 +53,7 @@ export function RunNowDialog({
   onClose,
 }: {
   ws: string;
-  envType: "production" | "staging";
+  envType: "production" | "staging" | null;
   pipeline: AirflowPipeline;
   onClose: () => void;
 }) {
@@ -149,7 +149,7 @@ export function RunNowDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-2 text-sm">
-          <p>{`It really runs: it writes ${envType} tables.`}</p>
+          <p>{`It really runs: it writes ${envType ? `${envType} ` : ""}tables.`}</p>
           {pipeline.switch !== "on" ? (
             <>
               <p>The pipeline is off. It runs once and stays off.</p>

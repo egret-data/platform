@@ -1,5 +1,6 @@
 import { useParams, useSearchParams } from "react-router-dom";
 import { useAirflowListWorkspaceInstances } from "@/api/generated/airflow/airflow";
+import { isFinalReadError } from "@/components/dbt/dbtErrors";
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { useWorkspacePermissionState } from "@/hooks/useWorkspaceFeatures";
@@ -8,7 +9,7 @@ import { AirflowPipelinesPage } from "./AirflowPipelinesPage";
 
 /**
  * What `/pipelines/:workspace` shows: the Airflow list for a reader of runs in a workspace that uses Airflow,
- * and today's list in every other case, a failed read included. Neither is drawn before the choice is known.
+ * and today's list in every other case, a first read that fails included. Neither is drawn before the choice is known.
  */
 export function PipelinesIndex() {
   const { workspace = "" } = useParams();
@@ -27,7 +28,8 @@ export function PipelinesIndex() {
     );
   }
   const data = read.data?.status === 200 ? read.data.data : undefined;
-  if (!mayRead || read.isError || !data?.enabled || !data.environments.some((e) => e.instance_id)) {
+  // A read that fails later keeps what an earlier one said: the page and an open dialog stay.
+  if (!mayRead || isFinalReadError(read.error) || !data?.enabled || !data.environments.some((e) => e.instance_id)) {
     return <PipelinesListPage />;
   }
   return <AirflowPipelinesPage environments={data.environments} />;

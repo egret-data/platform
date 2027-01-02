@@ -1,5 +1,5 @@
-import { ListStates } from "@/components/explore/ListStates";
 import MonacoEditor from "@/components/monaco/MonacoEditor";
+import { ReadStates } from "./ReadStates";
 import { useCode } from "./runsApi";
 
 const MISSING = {
@@ -12,16 +12,7 @@ export function CodeView({ ws, env, dag }: { ws: string; env: string; dag: strin
   const read = useCode(ws, env, dag);
   const code = read.data;
   return (
-    <ListStates
-      isLoading={read.isPending}
-      isError={read.isError}
-      error={read.error}
-      errorText="The code could not be read."
-      onRetry={() => void read.refetch()}
-      hasData={code !== undefined}
-      skeletonCols={1}
-      empty={null}
-    >
+    <ReadStates read={read} errorText="The code could not be read." skeletonCols={1}>
       {code && (code.missing || code.text === null) ? (
         <p className="text-sm text-muted-foreground">{(code.missing && MISSING[code.missing]) || "There is no code to show."}</p>
       ) : code ? (
@@ -39,6 +30,6 @@ export function CodeView({ ws, env, dag }: { ws: string; env: string; dag: strin
           </div>
         </div>
       ) : null}
-    </ListStates>
+    </ReadStates>
   );
 }

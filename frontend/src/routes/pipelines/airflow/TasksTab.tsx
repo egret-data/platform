@@ -1,9 +1,9 @@
 import { Link } from "react-router-dom";
-import { ListStates } from "@/components/explore/ListStates";
 import { ENTITY_LINK_CLASS } from "@/components/ui/entity-link";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { taskPath } from "./airflowPaths";
+import { ReadStates } from "./ReadStates";
 import { taskState, taskType } from "./runStates";
 import { duration } from "./runTexts";
 import { useTasks } from "./runsApi";
@@ -12,12 +12,9 @@ export function TasksTab({ ws, env, dag }: { ws: string; env: string; dag: strin
   const read = useTasks(ws, env, dag);
   const items = read.data?.items ?? [];
   return (
-    <ListStates
-      isLoading={read.isPending}
-      isError={read.isError}
-      error={read.error}
+    <ReadStates
+      read={read}
       errorText="The tasks could not be read."
-      onRetry={() => void read.refetch()}
       hasData={items.length > 0}
       skeletonCols={4}
       empty={<p className="text-sm text-muted-foreground">No tasks.</p>}
@@ -51,6 +48,6 @@ export function TasksTab({ ws, env, dag }: { ws: string; env: string; dag: strin
           })}
         </TableBody>
       </Table>
-    </ListStates>
+    </ReadStates>
   );
 }

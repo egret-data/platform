@@ -4,7 +4,7 @@
  */
 import { replaceEqualDeep, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { customInstance } from "@/api/mutator";
-import { errorStatus } from "@/lib/httpStatus";
+import { isFinalReadError } from "@/components/dbt/dbtErrors";
 import type {
   AirflowAction, AirflowCode, AirflowGrid, AirflowPipelineDetail, AirflowPipelinePageData, AirflowPipelineTasks,
   AirflowRunDetail,
@@ -23,20 +23,29 @@ export function newest<T extends { as_of: string | null }>(old: T | undefined, n
   return next;
 }
 
-/** Rights or the thing itself are gone: nothing to ask again. */
-const gone = (e: unknown) => errorStatus(e) === 403 || errorStatus(e) === 404;
-
 type Dated = { as_of: string | null };
 
 const keepNewest = (old: unknown, next: unknown) => replaceEqualDeep(old, newest(old as Dated | undefined, next as Dated));
 
+type Pages = { pages: Dated[]; pageParams: unknown[] };
+
+/** `keepNewest` for each page of a list, against the page that was asked with the same cursor. */
+function keepNewestPages(old: unknown, next: unknown) {
+  const before = old as Pages | undefined;
+  const after = next as Pages;
+  const pages = after.pages.map((page, i) =>
+    before?.pageParams[i] === after.pageParams[i] ? newest(before?.pages[i], page) : page,
+  );
+  return replaceEqualDeep(old, { ...after, pages });
+}
+
 function liveOptions<T>(busy: (data: T) => boolean) {
   return {
     refetchInterval: (query: { state: { data?: unknown; error: unknown } }) => {
-      if (gone(query.state.error)) return false as const;
+      if (isFinalReadError(query.state.error)) return false as const;
       return pollEvery(query.state.data !== undefined && busy(query.state.data as T));
     },
-    retry: (count: number, e: Error) => !gone(e) && count < 1,
+    retry: (count: number, e: Error) => !isFinalReadError(e) && count < 1,
   };
 }
 
@@ -68,6 +77,7 @@ export function usePipelines(ws: string, filter: ListFilter) {
       get<AirflowPipelinePageData>(url(ws, "/pipelines", { ...filter, cursor: pageParam }), signal),
     initialPageParam: null as string | null,
     getNextPageParam: (page) => page.next_cursor,
+    structuralSharing: keepNewestPages,
     ...liveOptions<{ pages: AirflowPipelinePageData[] }>((d) =>
       d.pages.some((p) => p.items.some((i) => running(i.last_run?.state))),
     ),
@@ -106,7 +116,7 @@ export function useCode(ws: string, env: string, dag: string) {
   return useQuery({
     queryKey: [...runsKey(ws), "code", env, dag],
     queryFn: ({ signal }) => get<AirflowCode>(url(ws, `${envPipeline(env)}/code`, { dag_id: dag }), signal),
-    retry: (count, e) => !gone(e) && count < 1,
+    retry: (count, e) => !isFinalReadError(e) && count < 1,
   });
 }
 
@@ -117,6 +127,7 @@ export function useTaskCopies(ws: string, runId: string, taskId: string) {
       get<AirflowRunDetail>(url(ws, `/runs/${encodeURIComponent(runId)}`, { task_id: taskId, cursor: pageParam }), signal),
     initialPageParam: null as string | null,
     getNextPageParam: (page) => page.next_cursor,
+    structuralSharing: keepNewestPages,
     ...liveOptions<{ pages: AirflowRunDetail[] }>((d) => running(d.pages[0]?.run.state)),
   });
 }

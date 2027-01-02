@@ -6,19 +6,15 @@ import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { DetailFact } from "@/components/layout/DetailFact";
 import { DetailHeader } from "@/components/layout/DetailHeader";
 import { PageContainer } from "@/components/layout/PageContainer";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { errorText } from "@/lib/errorText";
-import { errorStatus } from "@/lib/httpStatus";
-import { Forbidden } from "@/routes/Forbidden";
-import { NotFound } from "@/routes/NotFound";
 import { listPath, releasePath, type PipelineTab } from "./airflowPaths";
 import type { AirflowGridRun, AirflowPipeline } from "./airflowRunTypes";
 import { CodeView } from "./CodeView";
 import { OverviewTab } from "./OverviewTab";
+import { Failed, gone, Refused } from "./Refused";
 import { PipelineSwitch } from "./PipelineSwitch";
 import { RunGrid } from "./RunGrid";
 import { RunButton, RunNowDialog } from "./RunNowDialog";
@@ -41,24 +37,6 @@ function nextRun(p: AirflowPipeline, planned: boolean) {
   if (p.switch === "off_after_run") return "Off after the current run";
   if (p.switch !== "on") return "Paused";
   return planned && p.next_run_at ? dayTime(p.next_run_at) : "—";
-}
-
-function Refused({ error }: { error: unknown }) {
-  if (errorStatus(error) === 403) return <Forbidden />;
-  return <NotFound />;
-}
-
-const gone = (e: unknown) => errorStatus(e) === 403 || errorStatus(e) === 404;
-
-function Failed({ error, retry }: { error: unknown; retry: () => void }) {
-  return (
-    <Alert variant="destructive">
-      <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-        <span>{errorText(error, "The pipeline could not be read.")}</span>
-        <Button variant="outline" size="sm" onClick={retry}>Retry</Button>
-      </AlertDescription>
-    </Alert>
-  );
 }
 
 function RunsTab({ ws, env, dag }: { ws: string; env: string; dag: string }) {
@@ -103,7 +81,7 @@ function RunsTab({ ws, env, dag }: { ws: string; env: string; dag: string }) {
           </SelectContent>
         </Select>
       </div>
-      {read.isError ? <Failed error={read.error} retry={() => void read.refetch()} /> : null}
+      {read.isError ? <Failed error={read.error} retry={() => void read.refetch()} fallback="The pipeline could not be read." /> : null}
       {read.isPending ? <ListSkeleton cols={8} /> : null}
       {read.data && runs.length === 0 ? <p className="text-sm text-muted-foreground">No runs yet.</p> : null}
       {read.data && runs.length > 0 ? (
@@ -133,11 +111,12 @@ export function PipelinePage() {
   const tab = TABS.find((t) => t.value === params.get("tab"))?.value ?? "runs";
   const read = usePipeline(workspace, envId, dag);
   const instances = useAirflowListWorkspaceInstances(workspace, { query: { retry: false } });
-  const envType =
-    instances.data?.status === 200 &&
-    instances.data.data.environments.find((e) => e.environment_id === envId)?.deployment_type === "staging"
-      ? "staging"
-      : "production";
+  // Null until the environment is read: no environment is named before it is known.
+  const deployment =
+    instances.data?.status === 200
+      ? instances.data.data.environments.find((e) => e.environment_id === envId)?.deployment_type
+      : undefined;
+  const envType = deployment === undefined ? null : deployment === "staging" ? "staging" : "production";
   const [toRun, setToRun] = useState<AirflowPipeline | null>(null);
 
   if (gone(read.error)) return <Refused error={read.error} />;
@@ -145,7 +124,7 @@ export function PipelinePage() {
   if (!detail) {
     return (
       <PageContainer>
-        {read.isError ? <Failed error={read.error} retry={() => void read.refetch()} /> : <ListSkeleton cols={6} />}
+        {read.isError ? <Failed error={read.error} retry={() => void read.refetch()} fallback="The pipeline could not be read." /> : <ListSkeleton cols={6} />}
       </PageContainer>
     );
   }
@@ -181,7 +160,7 @@ export function PipelinePage() {
       />
       <div className="space-y-3">
         <SourceNote state={detail.source_state} asOf={detail.as_of} />
-        {read.isError ? <Failed error={read.error} retry={() => void read.refetch()} /> : null}
+        {read.isError ? <Failed error={read.error} retry={() => void read.refetch()} fallback="The pipeline could not be read." /> : null}
         <Tabs
           value={tab}
           // A new history entry each time: Back walks the tabs.

@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ArrowUp, Check, ChevronDown, ChevronRight, X, type LucideIcon } from "lucide-react";
+import { isFinalReadError } from "@/components/dbt/dbtErrors";
 import { Button } from "@/components/ui/button";
 import { ScrollX } from "@/components/ui/scroll-cue";
 import type { StatusTone } from "@/components/ui/status-badge";
@@ -41,10 +42,14 @@ const FIRST = "sticky left-0 z-10 w-36 max-w-36 bg-background pr-2 text-left fon
 
 function Copies({ ws, runId, taskId }: { ws: string; runId: string; taskId: string }) {
   const read = useTaskCopies(ws, runId, taskId);
-  if (read.isError) return <p className="text-destructive">The copies could not be read.</p>;
-  if (!read.data) return <p className="text-muted-foreground">Reading the copies…</p>;
+  const failed = read.isError ? <p className="w-full text-destructive">The copies could not be read.</p> : null;
+  // A later read that fails keeps the copies; only 403 and 404 take them away.
+  if (!read.data || isFinalReadError(read.error)) {
+    return failed ?? <p className="text-muted-foreground">Reading the copies…</p>;
+  }
   return (
     <div className="flex flex-wrap items-center gap-2">
+      {failed}
       {read.data.pages.flatMap((p) => p.tasks).map((t) => {
         const shown = taskState(t.state);
         return (
