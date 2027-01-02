@@ -795,11 +795,62 @@ impl std::fmt::Debug for AirflowDatabaseConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct AirflowLogsConfig {
     /// Where the log store is: network policy egress rules.
     pub egress: Vec<serde_json::Value>,
+    /// The bucket of the task logs; empty means `[storage] bucket`.
+    pub bucket: String,
+    /// Each instance's logs are under `{prefix}{instance id}/`.
+    pub prefix: String,
+}
+
+impl Default for AirflowLogsConfig {
+    fn default() -> Self {
+        Self {
+            egress: Vec::new(),
+            bucket: String::new(),
+            prefix: "airflow/".to_string(),
+        }
+    }
+}
+
+impl AirflowLogsConfig {
+    /// A credential is limited to the prefix by a policy, so the prefix is a plain folder, and it
+    /// neither holds nor lies in one of `egret`'s own in `egret_bucket`.
+    fn validate(&self, egret_bucket: &str, egret: [&str; 3]) -> Result<(), String> {
+        let p = &self.prefix;
+        if p.is_empty()
+            || !p.ends_with('/')
+            || p.starts_with('/')
+            || p.contains("//")
+            || p.contains("..")
+            || !p
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && !b"*?$".contains(&b))
+        {
+            return Err(format!(
+                "airflow.logs.prefix {p:?} must be a folder: non-empty, ending with '/', not \
+                 starting with one, without '//', '..', '*', '?', '$' or spaces \
+                 (EGRET_AIRFLOW__LOGS__PREFIX)"
+            ));
+        }
+        if !self.bucket.is_empty() && !self.bucket.eq_ignore_ascii_case(egret_bucket) {
+            return Ok(());
+        }
+        let logs = p.to_lowercase();
+        for own in egret {
+            let own = own.trim_matches('/').to_lowercase();
+            let own = format!("{own}/");
+            if own != "/" && (logs.starts_with(&own) || own.starts_with(&logs)) {
+                return Err(format!(
+                    "airflow.logs.prefix {p:?} overlaps {own:?}, where Egret keeps its own objects"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// `[sheets]` — server-wide Egret Sheets settings (S2 spec §7.4). Env: `EGRET_SHEETS__<KEY>`.
@@ -3334,6 +3385,16 @@ impl Config {
             );
         }
         self.apps.storage.validate()?;
+        if self.airflow.enabled {
+            self.airflow.logs.validate(
+                &self.storage.bucket,
+                [
+                    &self.engine.results_prefix,
+                    &self.apps.storage.prefix,
+                    &self.workflow.storage.prefix,
+                ],
+            )?;
+        }
         self.engines.validate()?;
         self.dbt.validate()?;
         self.sheets.validate()?;
@@ -3741,6 +3802,66 @@ mod tests {
             assert_eq!(a.database.egress[0]["port"], 5432);
             let shown = format!("{a:?}");
             assert!(!shown.contains("hunter2"), "{shown}");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn airflow_logs_prefix_stays_apart_from_egrets_own() {
+        figment::Jail::expect_with(|jail| {
+            jail.clear_env();
+            let mut cfg = Config::load()?;
+            assert_eq!(cfg.airflow.logs.bucket, "");
+            assert_eq!(cfg.airflow.logs.prefix, "airflow/");
+            cfg.airflow.enabled = true;
+            cfg.storage.bucket = "egret".into();
+            cfg.storage.access_key = "key".into();
+            cfg.storage.secret_key = "secret".into();
+            assert_eq!(cfg.validate(), Ok(()));
+
+            let bad = [
+                "",
+                "airflow",
+                "/airflow/",
+                "a//b/",
+                "a/../b/",
+                "a*/",
+                "a?/",
+                "${x}/",
+                "a b/",
+                // Egret's own, what holds them, what is inside them, in any letter case.
+                "query-results/",
+                "apps/",
+                "workflow/",
+                "Workflow/",
+                "apps/airflow/",
+            ];
+            for prefix in bad {
+                cfg.airflow.logs.prefix = prefix.into();
+                let err = cfg.validate().expect_err(prefix);
+                assert!(err.contains("airflow.logs.prefix"), "{prefix}: {err}");
+            }
+            // The operator's own prefixes count, not the defaults.
+            cfg.engine.results_prefix = "x/results".into();
+            cfg.airflow.logs.prefix = "x/".into();
+            assert!(cfg.validate().is_err());
+            // The same store by name, and another one.
+            cfg.airflow.logs.bucket = "egret".into();
+            assert!(cfg.validate().is_err());
+            cfg.airflow.logs.bucket = "logs-only".into();
+            assert_eq!(cfg.validate(), Ok(()));
+            // Off: nothing of Airflow is checked.
+            cfg.airflow.logs.prefix = String::new();
+            cfg.airflow.enabled = false;
+            assert_eq!(cfg.validate(), Ok(()));
+
+            jail.set_env("EGRET_AIRFLOW__LOGS__BUCKET", "logs-only");
+            jail.set_env("EGRET_AIRFLOW__LOGS__PREFIX", "air/logs/");
+            let logs = Config::load()?.airflow.logs;
+            assert_eq!(
+                (logs.bucket.as_str(), logs.prefix.as_str()),
+                ("logs-only", "air/logs/")
+            );
             Ok(())
         });
     }

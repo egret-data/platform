@@ -202,6 +202,33 @@ Egress entries as the backend's config loader reads them from an environment var
 {{- end }}
 - { name: EGRET_AIRFLOW__DATABASE__EGRESS, value: {{ include "egret.airflow.egressEnv" $a.database.egress | quote }} }
 - { name: EGRET_AIRFLOW__LOGS__EGRESS, value: {{ include "egret.airflow.egressEnv" $a.logs.egress | quote }} }
+- { name: EGRET_AIRFLOW__LOGS__PREFIX, value: {{ include "egret.airflow.logPrefix" . | quote }} }
+{{- if $a.logs.bucket }}
+- { name: EGRET_AIRFLOW__LOGS__BUCKET, value: {{ $a.logs.bucket | quote }} }
+{{- end }}
+{{- end -}}
+
+{{- /*
+The prefix of the task logs. The backend refuses the same at start; this refuses it at render. Egret's own
+prefixes are the server's defaults: the chart sets none of them.
+*/ -}}
+{{- define "egret.airflow.logPrefix" -}}
+{{- $logs := .Values.airflow.logs -}}
+{{- $p := "airflow/" -}}
+{{- if hasKey $logs "prefix" -}}{{- $p = toString $logs.prefix -}}{{- end -}}
+{{- if not (and (regexMatch "^[!-~]+/$" $p) (not (hasPrefix "/" $p)) (not (regexMatch "//|\\.\\.|[*?$]" $p))) -}}
+{{- fail (printf "airflow.logs.prefix: %q must be a folder: non-empty, ending with '/', not starting with one, without '//', '..', '*', '?', '$' or spaces" $p) -}}
+{{- end -}}
+{{- $own := .Values.deps.rustfs.bucket -}}
+{{- if not (include "egret.bundledRustfs" .) -}}{{- $own = .Values.externalS3.bucket -}}{{- end -}}
+{{- if or (not $logs.bucket) (eq (lower (toString $logs.bucket)) (lower (toString $own))) -}}
+{{- range $egret := list "query-results/" "apps/" "workflow/" -}}
+{{- if or (hasPrefix $egret (lower $p)) (hasPrefix (lower $p) $egret) -}}
+{{- fail (printf "airflow.logs.prefix: %q overlaps %q, where Egret keeps its own objects" $p $egret) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $p -}}
 {{- end -}}
 
 {{- define "egret.airflow.port" -}}

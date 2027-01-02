@@ -46,6 +46,22 @@ for k in database logs egress; do
   ! grep -qF 'nil pointer' <<<"$out" || fail "airflow.$k missing: $out"
 done
 refused 'airflow.database.egress' --set airflow.database=null
+
+# the log store's bucket and prefix reach the server, and the prefix stays apart from Egret's own
+on >"$tmp/logs.out"
+grep -qF 'name: EGRET_AIRFLOW__LOGS__PREFIX, value: "airflow/"' "$tmp/logs.out" || fail "no default log prefix"
+! grep -qF 'EGRET_AIRFLOW__LOGS__BUCKET' "$tmp/logs.out" || fail "a log bucket nobody set"
+on --set airflow.logs.bucket=task-logs --set airflow.logs.prefix=apps/ >"$tmp/logs.out"
+grep -qF 'name: EGRET_AIRFLOW__LOGS__BUCKET, value: "task-logs"' "$tmp/logs.out" || fail "log bucket not passed"
+grep -qF 'name: EGRET_AIRFLOW__LOGS__PREFIX, value: "apps/"' "$tmp/logs.out" || fail "log prefix not passed"
+for p in airflow /airflow/ a//b/ a/../b/ 'a*/' 'a?/' 'a b/'; do
+  refused 'airflow.logs.prefix' --set-string "airflow.logs.prefix=$p"
+done
+refused 'airflow.logs.prefix' --set-string airflow.logs.prefix=
+for p in query-results/ apps/ workflow/ Workflow/ apps/airflow/; do
+  refused 'overlaps' --set-string "airflow.logs.prefix=$p"
+done
+refused 'overlaps' --set airflow.logs.prefix=apps/ --set airflow.logs.bucket=warehouse
 refused 'airflow.logs.egress' --set airflow.logs=null
 on --set airflow.egress=null >/dev/null || fail "no airflow.egress does not render"
 echo "off OK"
