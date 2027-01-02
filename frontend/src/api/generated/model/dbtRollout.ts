@@ -9,12 +9,14 @@ import type { DbtReleaseRef } from './dbtReleaseRef';
 import type { DbtRolloutCheck } from './dbtRolloutCheck';
 import type { DbtRolloutDag } from './dbtRolloutDag';
 import type { DbtRolloutEnvironment } from './dbtRolloutEnvironment';
+import type { DbtUserRef } from './dbtUserRef';
 
 /**
  * One release in every environment, and its DAGs.
  */
 export interface DbtRollout {
   release_id: string;
+  release_created_by?: null | DbtUserRef;
   previous_release?: null | DbtReleaseRef;
   dag_check?: null | DbtRolloutCheck;
   environments: DbtRolloutEnvironment[];

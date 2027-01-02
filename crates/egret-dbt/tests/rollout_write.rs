@@ -168,7 +168,27 @@ async fn the_permission_comes_before_the_lookup_and_others_are_not_found() {
         c.fx.send_json("POST", &path, Some(&c.admin), true, &body.to_string())
             .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
-    // A try without dbt:deploy is refused with the code of the environment's access.
+    // A try without dbt:deploy is refused with the code of the environment's access. Whether
+    // Airflow is ready is asked first, so the environment is mapped.
+    let instance: Uuid = sqlx::query_scalar(
+        "INSERT INTO airflow.instances (name, namespace, workspace_id, workspace_name, tier, \
+         phase, max_task_pods) VALUES ('w', 'ns-w', $1, 't', 'non_production', 'running', 5) \
+         RETURNING id",
+    )
+    .bind(c.fx.ws.0)
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO airflow.environment_instances (environment_id, instance_id, project_id) \
+         VALUES ($1, $2, $3)",
+    )
+    .bind(c.staging)
+    .bind(instance)
+    .bind(c.project)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
     let (s, b) = c.start_try(&reader).await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
     assert_eq!(b["code"], "deploy_not_allowed_in_env", "{b}");

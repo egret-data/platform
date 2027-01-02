@@ -82,8 +82,7 @@ async fn release(pool: &PgPool, project: Uuid, number: i32) -> Uuid {
         pool,
         &format!(
             "INSERT INTO dbt.releases (project_id, number, sha, dbt_version, source) \
-             VALUES ($1, {number}, '{}', '1.10', 'manual') RETURNING id",
-            format!("{number:040x}")
+             VALUES ($1, {number}, '{number:040x}', '1.10', 'manual') RETURNING id"
         ),
         &[project],
     )
@@ -283,9 +282,9 @@ async fn a_version(pool: &PgPool, project: Uuid) -> Uuid {
     id_of(
         pool,
         &format!(
-            "INSERT INTO airflow.archives (project_id, commit) VALUES ($1, '{}') \
+            "INSERT INTO airflow.archives (project_id, commit) VALUES ($1, '{:0>40}') \
              RETURNING version",
-            format!("{:0>40}", tag())
+            tag()
         ),
         &[project],
     )
@@ -588,6 +587,40 @@ async fn a_mapping_makes_its_pointer_and_unmapping_removes_it_with_the_names() {
     assert_eq!(run(&pool, UNMAP, &[s.env]).await, "ok");
     assert_eq!(count(&pool, POINTERS, s.env).await, 0);
     assert_eq!(count(&pool, NAMES, s.instance).await, 0);
+}
+
+/// A holder that is being taken counts: the unmap waits for it and is refused.
+#[tokio::test]
+async fn an_unmap_waits_for_a_holder_being_taken() {
+    let pool = db().await;
+    let s = seed(&pool).await;
+    map(&pool, &s).await;
+    let mut taking = pool.begin().await.expect("begin");
+    sqlx::query(HOLD)
+        .bind(s.env)
+        .bind(Uuid::new_v4())
+        .execute(&mut *taking)
+        .await
+        .expect("hold");
+    let commit_when_waited_for = async {
+        for _ in 0..500 {
+            let waiting = sqlx::query(
+                "SELECT 1 FROM pg_stat_activity \
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            )
+            .fetch_optional(&pool)
+            .await
+            .expect("activity");
+            if waiting.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        taking.commit().await.expect("commit");
+    };
+    let env = [s.env];
+    let (unmapped, ()) = tokio::join!(run(&pool, UNMAP, &env), commit_when_waited_for);
+    assert_eq!(unmapped, "pointers_held");
 }
 
 #[tokio::test]

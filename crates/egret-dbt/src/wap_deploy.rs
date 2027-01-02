@@ -200,25 +200,11 @@ SELECT p.workspace_id, d.project_id, d.environment_id, d.release_id, r.number, \
   JOIN dbt.environments e ON e.id = d.environment_id \
  WHERE d.id = $1";
 
-/// Runs the deployment from `granting` to the end, or takes up the publishing a dead worker left.
-/// A deployment that is not `deploying` with a phase, or that another worker already holds, is
-/// left alone.
-pub async fn drive(deps: &DeployDeps<'_>, deployment: Uuid) -> R<()> {
-    let claim = Uuid::new_v4().to_string();
-    let claimed: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE dbt.deployments SET wap = wap || \
-           jsonb_build_object('heartbeat', now()::text, 'claim', $2::text), updated_at = now() \
-         WHERE id = $1 AND status = 'deploying' AND phase IS NOT NULL \
-           AND NOT (wap ? 'heartbeat') RETURNING id",
-    )
-    .bind(deployment)
-    .bind(&claim)
-    .fetch_optional(deps.pool)
-    .await?;
-    if claimed.is_none() {
-        return Ok(());
-    }
-    Machine::load(deps, deployment, claim).await?.run().await
+/// The phases of write-audit-publish, as SQL. The others of `deployments.phase` are Airflow's.
+macro_rules! wap_phases {
+    () => {
+        "('granting','writing','auditing','publishing','gc')"
+    };
 }
 
 /// Drives every WAP deployment nobody holds. One whose worker stopped saying it is alive for
@@ -230,14 +216,15 @@ pub async fn drive_due(
     only_workspace: Option<Uuid>,
     lost_after: std::time::Duration,
 ) -> R<usize> {
-    let lost: Vec<(Uuid, String, String, i64, String)> = sqlx::query_as(
+    let lost: Vec<(Uuid, String, String, i64, String)> = sqlx::query_as(concat!(
         "SELECT d.id, d.phase, d.kind, COALESCE((d.wap->>'resumes')::bigint, 0), \
                 COALESCE(d.wap->>'claim', '') \
            FROM dbt.deployments d JOIN dbt.projects p ON p.id = d.project_id \
-          WHERE d.status = 'deploying' AND d.phase IS NOT NULL AND d.wap ? 'heartbeat' \
-            AND d.updated_at < now() - make_interval(secs => $1) \
-            AND ($2::uuid IS NULL OR p.workspace_id = $2) LIMIT 10",
-    )
+          WHERE d.status = 'deploying' AND d.wap ? 'heartbeat' AND d.phase IN ",
+        wap_phases!(),
+        " AND d.updated_at < now() - make_interval(secs => $1) \
+            AND ($2::uuid IS NULL OR p.workspace_id = $2) LIMIT 10"
+    ))
     .bind(lost_after.as_secs_f64())
     .bind(only_workspace)
     .fetch_all(deps.pool)
@@ -291,11 +278,12 @@ pub async fn drive_due(
         .execute(deps.pool)
         .await?;
     }
-    let ids: Vec<Uuid> = sqlx::query_scalar(
+    let ids: Vec<Uuid> = sqlx::query_scalar(concat!(
         "SELECT d.id FROM dbt.deployments d JOIN dbt.projects p ON p.id = d.project_id \
-         WHERE d.status = 'deploying' AND d.phase IS NOT NULL AND NOT (d.wap ? 'heartbeat') \
-           AND ($1::uuid IS NULL OR p.workspace_id = $1) ORDER BY d.updated_at LIMIT 10",
-    )
+         WHERE d.status = 'deploying' AND NOT (d.wap ? 'heartbeat') AND d.phase IN ",
+        wap_phases!(),
+        " AND ($1::uuid IS NULL OR p.workspace_id = $1) ORDER BY d.updated_at LIMIT 10"
+    ))
     .bind(only_workspace)
     .fetch_all(deps.pool)
     .await?;
@@ -310,6 +298,28 @@ impl<'a, 'b> AdoptOwner for Machine<'a, 'b> {
     async fn held(&self) -> Result<bool, sqlx::Error> {
         self.owned().await
     }
+}
+
+/// Runs the deployment from `granting` to the end, or takes up the publishing a dead worker left.
+/// A deployment that is not `deploying` with a phase, or that another worker already holds, is
+/// left alone.
+pub async fn drive(deps: &DeployDeps<'_>, deployment: Uuid) -> R<()> {
+    let claim = Uuid::new_v4().to_string();
+    let claimed: Option<Uuid> = sqlx::query_scalar(concat!(
+        "UPDATE dbt.deployments SET wap = wap || \
+           jsonb_build_object('heartbeat', now()::text, 'claim', $2::text), updated_at = now() \
+         WHERE id = $1 AND status = 'deploying' AND phase IN ",
+        wap_phases!(),
+        " AND NOT (wap ? 'heartbeat') RETURNING id"
+    ))
+    .bind(deployment)
+    .bind(&claim)
+    .fetch_optional(deps.pool)
+    .await?;
+    if claimed.is_none() {
+        return Ok(());
+    }
+    Machine::load(deps, deployment, claim).await?.run().await
 }
 
 struct Machine<'a, 'b> {

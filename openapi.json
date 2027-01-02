@@ -101747,6 +101747,17 @@
             "type": "string",
             "format": "uuid"
           },
+          "release_created_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtUserRef",
+                "description": "Who created the release; `null` when the person no longer exists."
+              }
+            ]
+          },
           "previous_release": {
             "oneOf": [
               {

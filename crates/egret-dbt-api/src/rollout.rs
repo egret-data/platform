@@ -252,6 +252,8 @@ pub struct DbtRolloutEnvironment {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct DbtRollout {
     pub release_id: Uuid,
+    /// Who created the release; `null` when the person no longer exists.
+    pub release_created_by: Option<DbtUserRef>,
     /// What `change` compares with.
     pub previous_release: Option<DbtReleaseRef>,
     /// `null` when the release was never checked.
