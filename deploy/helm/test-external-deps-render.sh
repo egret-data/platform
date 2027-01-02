@@ -6,7 +6,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 DB=(--set postgresql.enabled=false --set externalDatabase.host=pg.example.com --set externalDatabase.existingSecret=pgsec)
 S3=(--set rustfs.enabled=false --set externalS3.endpoint=https://s3.example.com --set externalS3.bucket=wh
     --set externalS3.existingSecret=s3sec)
-tpl() { helm template egret . -n egret "$@"; }
+tpl() { helm template egret . -n egret --set deps.postgres.password=egret "$@"; }
 has() { grep -q -- "$1" <<<"$2"; }
 # one rendered document by kind and name (first match)
 doc() { awk -v k="$2" -v n="$3" 'BEGIN{RS="\n---\n"} $0 ~ "(^|\n)kind: " k "\n" && $0 ~ "(\n  name: |metadata: \\{ name: )" n "([,\n ]|$)" {print; exit}' <<<"$1"; }
@@ -22,10 +22,10 @@ def=$(tpl)
 has 'name: postgres$' "$def" || fail "default lacks bundled postgres"
 has 'name: rustfs$' "$def" || fail "default lacks bundled rustfs"
 has 'name: egret-rustfs-bucket' "$def" || fail "default lacks bucket job"
-has 'EGRET_DATABASE__URL: "postgres://egret:egret@postgres:5432/egret"' "$def" || fail "default db url"
+has 'postgres://egret:$(EGRET_DB_PASSWORD_URL)@postgres:5432/egret' "$def" || fail "default db url"
 has 'EGRET_STORAGE__ENDPOINT: "http://rustfs:9000"' "$def" || fail "default s3 endpoint"
 has 'storage-access-key: "egret"' "$def" || fail "default storage creds"
-! has 'EGRET_DB_PASSWORD' "$def" || fail "default renders external db env"
+! has 'sslmode=' "$def" || fail "default renders external db env"
 # default == explicit bundled switches
 diff <(mask <<<"$def") <(mask <<<"$(tpl --set postgresql.enabled=true --set rustfs.enabled=true)") >/dev/null || fail "explicit bundled differs from default"
 echo "default OK"

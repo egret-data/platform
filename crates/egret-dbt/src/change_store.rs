@@ -1107,3 +1107,21 @@ impl ChangeRepo {
         Ok(r.rows_affected())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{REPOSITORY_CHANGED, REPOSITORY_CHANGED_EMPTY};
+
+    /// The Git connection tab offers "Connect again" by a phrase of the server's sentence.
+    #[test]
+    fn the_connection_tab_and_the_server_share_the_connect_again_phrase() {
+        const PHRASE: &str = "Connect the Git host again";
+        let tab = include_str!("../../../frontend/src/routes/dbt/deploy/GitConnectionTab.tsx");
+        assert!(tab.contains(&format!("includes(\"{PHRASE}\")")), "the tab");
+        assert!(REPOSITORY_CHANGED_EMPTY.contains(PHRASE), "empty project");
+        assert!(
+            !REPOSITORY_CHANGED.contains(PHRASE),
+            "project with pull requests"
+        );
+    }
+}

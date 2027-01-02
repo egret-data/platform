@@ -1,0 +1,59 @@
+{{- /*
+Who may connect to the bundled stores (by a CNI that enforces NetworkPolicy).
+
+Object store (9000, console 9001): the backend, the init and bucket Jobs, the engines in
+`engineNamespace`, workflow task pods when they run in this cluster (their code may read and write
+objects), and `deps.rustfs.networkPolicy.extraFrom`.
+Shared store (6379): the backend and `sharedStore.networkPolicy.extraFrom`.
+`kubectl port-forward` does not go through the pod network and keeps working.
+*/ -}}
+{{- $s3 := .Values.deps.rustfs.networkPolicy | default dict }}
+{{- if and (include "egret.bundledRustfs" .) (ne (toString $s3.enabled) "false") }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: egret-rustfs-ingress, namespace: {{ .Release.Namespace }} }
+spec:
+  podSelector: { matchLabels: { app: rustfs } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - { key: app, operator: In, values: [egret, egret-init, egret-rustfs-bucket] }
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: {{ .Values.engineNamespace }} }
+        {{- if eq .Values.workflow.containerRunner "kubernetes" }}
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: {{ .Values.workflow.tasks.namespace }} }
+        {{- end }}
+      ports:
+        - { protocol: TCP, port: 9000 }
+    {{- with $s3.extraFrom }}
+    - from: {{- toYaml . | nindent 8 }}
+      ports:
+        - { protocol: TCP, port: 9000 }
+        - { protocol: TCP, port: 9001 }
+    {{- end }}
+{{- end }}
+{{- $kv := .Values.sharedStore.networkPolicy | default dict }}
+{{- if and .Values.sharedStore.enabled (not .Values.sharedStore.url) (ne (toString $kv.enabled) "false") }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: egret-valkey-ingress, namespace: {{ .Release.Namespace }} }
+spec:
+  podSelector: { matchLabels: { app: valkey } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - { key: app, operator: In, values: [egret] }
+      ports:
+        - { protocol: TCP, port: 6379 }
+    {{- with $kv.extraFrom }}
+    - from: {{- toYaml . | nindent 8 }}
+      ports:
+        - { protocol: TCP, port: 6379 }
+    {{- end }}
+{{- end }}

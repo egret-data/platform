@@ -47,6 +47,17 @@ impl SecretStore {
         self.crypto.as_ref().ok_or(SecretsError::NotConfigured)
     }
 
+    /// Seal a value that its owner stores in a column of its own. Returns
+    /// `(nonce, ciphertext)`.
+    pub fn seal(&self, plaintext: &str) -> Result<(Vec<u8>, Vec<u8>), SecretsError> {
+        self.crypto()?.seal(plaintext)
+    }
+
+    /// Open a value sealed by [`SecretStore::seal`].
+    pub fn open(&self, nonce: &[u8], ciphertext: &[u8]) -> Result<String, SecretsError> {
+        self.crypto()?.open(nonce, ciphertext)
+    }
+
     /// Create a typed secret: validate, insert the `secrets` row, seal + insert one
     /// `secret_data` row per key (atomically). Returns the new id.
     pub async fn put_typed(

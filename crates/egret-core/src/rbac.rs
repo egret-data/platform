@@ -710,6 +710,7 @@ pub static ADMIN_GRAPH_ACTIONS: &[&str] = &[
     "group:manage_members",
     "user:assign_platform_role",
     "audit:read",
+    "signing_key:rotate",
 ];
 
 /// True if `key` is an admin-graph (non-delegatable) action.

@@ -119,16 +119,11 @@ struct SleepyKeys(Duration);
 #[async_trait::async_trait]
 impl SigningKeyStore for SleepyKeys {
     async fn active(&self) -> Result<KeyMaterial, IdpError> {
-        tokio::time::sleep(self.0).await;
-        let km = active_key();
-        Ok(KeyMaterial {
-            kid: km.kid.clone(),
-            private_pem: km.private_pem.clone(),
-            public_jwk: km.public_jwk.clone(),
-        })
+        unreachable!("not reached on the serving path")
     }
     async fn all_public_jwks(&self) -> Result<Vec<serde_json::Value>, IdpError> {
-        unreachable!("not reached on the serving path")
+        tokio::time::sleep(self.0).await;
+        Ok(vec![active_key().public_jwk.clone()])
     }
 }
 
@@ -148,6 +143,9 @@ struct SlowKeys {
 #[async_trait::async_trait]
 impl SigningKeyStore for SlowKeys {
     async fn active(&self) -> Result<KeyMaterial, IdpError> {
+        unreachable!("not reached on the serving path")
+    }
+    async fn all_public_jwks(&self) -> Result<Vec<serde_json::Value>, IdpError> {
         // Registered BEFORE the counter is bumped. The other order has a real
         // race: a waiter counted but not yet subscribed would miss
         // `notify_waiters` and hang the test — an intermittent failure that
@@ -157,15 +155,7 @@ impl SigningKeyStore for SlowKeys {
         parked.as_mut().enable();
         self.entered.fetch_add(1, Ordering::SeqCst);
         parked.await;
-        let km = active_key();
-        Ok(KeyMaterial {
-            kid: km.kid.clone(),
-            private_pem: km.private_pem.clone(),
-            public_jwk: km.public_jwk.clone(),
-        })
-    }
-    async fn all_public_jwks(&self) -> Result<Vec<serde_json::Value>, IdpError> {
-        unreachable!("not reached on the serving path")
+        Ok(vec![active_key().public_jwk.clone()])
     }
 }
 
@@ -296,6 +286,42 @@ async fn a_request_that_never_finishes_is_answered_504_by_the_deadline() {
     );
 }
 
+/// Wait until `target` requests are parked in the key store. A request that ends
+/// before it gets there would leave the count short for ever, so this gives up
+/// after a deadline and says what the finished requests answered.
+async fn wait_until_entered(
+    entered: &AtomicUsize,
+    target: usize,
+    requests: &mut [tokio::task::JoinHandle<StatusCode>],
+) {
+    let all_in = async {
+        while entered.load(Ordering::SeqCst) < target {
+            tokio::task::yield_now().await;
+        }
+    };
+    if tokio::time::timeout(Duration::from_secs(20), all_in)
+        .await
+        .is_ok()
+    {
+        return;
+    }
+    let mut finished = Vec::new();
+    for request in requests.iter_mut().filter(|r| r.is_finished()) {
+        finished.push(match request.await {
+            Ok(status) => status.to_string(),
+            Err(e) => format!("task failed: {e}"),
+        });
+    }
+    let total = finished.len();
+    finished.sort();
+    finished.dedup();
+    panic!(
+        "only {} of {target} requests reached the key store within 20s; {total} \
+         had already finished, answering {finished:?}",
+        entered.load(Ordering::SeqCst)
+    );
+}
+
 /// The bulkhead, filled for real.
 ///
 /// `SERVING_MAX_CONCURRENCY` requests are parked inside the handler — counted,
@@ -327,9 +353,7 @@ async fn the_bulkhead_sheds_once_max_concurrency_requests_are_in_flight() {
 
     // Wait for the slots to be genuinely occupied. Sleeping instead would make
     // this test's outcome depend on scheduling luck.
-    while entered.load(Ordering::SeqCst) < SERVING_MAX_CONCURRENCY {
-        tokio::task::yield_now().await;
-    }
+    wait_until_entered(&entered, SERVING_MAX_CONCURRENCY, &mut held).await;
 
     let res = app
         .clone()
@@ -376,22 +400,17 @@ async fn the_bulkhead_sheds_once_max_concurrency_requests_are_in_flight() {
     // Measured by ADMISSION (the handler is entered) rather than by the final
     // status — this store parks every caller, so a completed status would only
     // ever be the deadline firing.
-    let recovery = tokio::spawn({
+    let mut recovery = [tokio::spawn({
         let app = app.clone();
         async move {
-            let _ = app
-                .oneshot(serving_request("GET").body(Body::empty()).unwrap())
-                .await;
+            app.oneshot(serving_request("GET").body(Body::empty()).unwrap())
+                .await
+                .unwrap()
+                .status()
         }
-    });
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while entered.load(Ordering::SeqCst) <= SERVING_MAX_CONCURRENCY {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("a request after the drain was never admitted — permits are not released");
-    recovery.abort();
+    })];
+    wait_until_entered(&entered, SERVING_MAX_CONCURRENCY + 1, &mut recovery).await;
+    recovery[0].abort();
 }
 
 /// The body cap, exceeded for real — one byte over, declared honestly.
@@ -495,9 +514,7 @@ async fn a_router_built_per_trial_still_shares_one_process_wide_bulkhead() {
                 .status()
         }));
     }
-    while entered.load(Ordering::SeqCst) < egret_dataapi::TRIAL_MAX_CONCURRENCY {
-        tokio::task::yield_now().await;
-    }
+    wait_until_entered(&entered, egret_dataapi::TRIAL_MAX_CONCURRENCY, &mut held).await;
 
     // A SECOND router, built exactly as the next trial would build it.
     let second = trial_app(keys());

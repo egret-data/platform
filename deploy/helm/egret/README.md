@@ -130,6 +130,62 @@ helm upgrade --install egret deploy/helm/egret -n egret \
 
 ## Upgrade notes
 
+### Fewer pods may connect to the bundled object store and shared store
+
+`egret-rustfs-ingress` admits the backend, the init and bucket Jobs, every pod of `engineNamespace`
+and, with `workflow.containerRunner=kubernetes`, the task namespace. `egret-valkey-ingress` admits the
+backend. `helm upgrade` applies them without restarting either store. An engine, notebook or tool of
+yours outside these that reads the object store needs an entry in `deps.rustfs.networkPolicy.extraFrom`
+(`sharedStore.networkPolicy.extraFrom` for the shared store), or switch the policy off with
+`...networkPolicy.enabled=false`.
+
+### The bundled database password
+
+`deps.postgres.password` is now empty by default. The password is kept in the Secret `egret-secrets`
+(`postgres-password`) and handed to Postgres and egret from there, not through the ConfigMap.
+It may hold any characters: the chart keeps a percent-encoded copy (`postgres-password-url`) for
+egret's connection URL.
+
+- **Fresh install:** a random password is generated and kept over upgrades.
+- **`helm upgrade` of a running release:** the password in use is kept (`egret` for a release made
+  with the defaults), whether or not you set it. Postgres and the backend restart once.
+- **`helm template`, client dry runs, Argo CD:** the cluster cannot be read, so the render stops
+  until you set `deps.postgres.password`. For a release installed with the defaults, set `egret`.
+- **`egret-secrets` is gone but the data volume is not:** the upgrade keeps the password of a release
+  that still gets it in the Deployment `postgres` (`egret` for an old default release). Otherwise it
+  stops until you set `deps.postgres.password` to the password the database was created with.
+
+Postgres reads the password only when it creates the database. To change it later:
+
+```bash
+kubectl -n egret-system exec deploy/postgres -- psql -U egret -c "ALTER USER egret PASSWORD 'NEW'"
+helm upgrade egret deploy/helm/egret -n egret-system --reset-then-reuse-values --set deps.postgres.password=NEW
+kubectl -n egret-system rollout restart deploy/egret deploy/postgres
+```
+
+### Stop the backend before an upgrade
+
+`backend.stopBeforeUpgrade=true` makes the backend Deployment `Recreate`: every old pod stops before
+a new one starts, and the API is down in between. Use it for an upgrade whose notes say to stop the
+old server first, instead of scaling by hand. With Helm 4 add `--server-side=false` to the upgrade:
+server-side apply is refused by the API with `rollingUpdate ... Forbidden`.
+
+```bash
+helm upgrade egret deploy/helm/egret -n egret-system --reset-then-reuse-values --set backend.stopBeforeUpgrade=true
+```
+
+The value stays set when the next upgrade reuses the values, and the API is then down during that one
+too: set it back to `false` with the next upgrade.
+
+### Only egret connects to the bundled Postgres
+
+The chart adds the NetworkPolicy `egret-postgres-ingress`: the backend and the init Job may connect
+to the bundled database on 5432, other pods may not (on a CNI that enforces NetworkPolicy).
+`helm upgrade` applies it to a running release without restarting the database. If something else of
+yours reads this database (a report tool, a catalog that uses it as a source), list it in
+`deps.postgres.networkPolicy.extraFrom` before you upgrade, or set
+`deps.postgres.networkPolicy.enabled=false`. `kubectl exec` and `kubectl port-forward` are not affected.
+
 ### `deps.enabled=false` alone now fails at render
 
 Before, `--set deps.enabled=false` rendered a config that pointed at services that no longer existed.

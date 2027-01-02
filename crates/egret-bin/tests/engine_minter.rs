@@ -23,7 +23,10 @@ async fn mints_egret_signed_token_for_local_user(pool: sqlx::PgPool) {
         .expect("insert local user");
 
     let groups = GroupRepo::new(db.clone());
-    let keys = PgSigningKeyStore::new(db.clone());
+    let keys = PgSigningKeyStore::new(
+        db.clone(),
+        egret_secrets::SecretStore::new(db.clone(), None),
+    );
 
     let minter = MachineIdpEngineMinter::new(
         keys.clone(),
@@ -75,7 +78,10 @@ async fn minted_token_carries_user_groups_from_db(pool: sqlx::PgPool) {
         .await
         .expect("add member");
 
-    let keys = PgSigningKeyStore::new(db.clone());
+    let keys = PgSigningKeyStore::new(
+        db.clone(),
+        egret_secrets::SecretStore::new(db.clone(), None),
+    );
     let minter = MachineIdpEngineMinter::new(
         keys.clone(),
         users,

@@ -409,6 +409,7 @@ jobs:
           helm lint deploy/helm/egret
           deploy/helm/test-dbt-render.sh
           deploy/helm/test-external-deps-render.sh
+          deploy/helm/test-bundled-deps-render.sh
           helm package deploy/helm/egret "${args[@]}" --destination "$RUNNER_TEMP/chart"
           echo "tgz=$(ls "$RUNNER_TEMP"/chart/egret-*.tgz)" | tee -a "$GITHUB_OUTPUT"
       - name: Push oci://ghcr.io/egret-data/charts/egret

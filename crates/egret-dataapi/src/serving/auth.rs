@@ -15,7 +15,7 @@
 //!   unrevokable Data API token acceptable simply stops existing.
 //!
 //! So this module asserts all three itself: `exp` present and future, `aud` is
-//! ours, signature against the IdP's active key. `EgretCatalogGuard`
+//! ours, signature against a key the IdP publishes. `EgretCatalogGuard`
 //! (`crates/egret-bin/src/main.rs`) does exactly this for the catalog audience
 //! and carries the same reasoning — it is the house pattern, not a local habit.
 //!
@@ -80,29 +80,10 @@ fn refuse(reason: &'static str) -> ServingError {
 /// "someone is replaying a catalog token" without the prober learning the same
 /// thing. Task 5's access log records the CODE; this is where the reason lives.
 ///
-/// # It verifies against the ACTIVE key only, so a rotation invalidates every
-/// live token
+/// # It verifies against every published key
 ///
-/// Stated here, beside the three checks this function does make, rather than
-/// only in a ledger somewhere: `keys.active()` below is the single JWK this
-/// verifies against, and both minting and verification follow `active()`
-/// forward together. So the instant the signing key rotates, **every
-/// already-issued `data-api` token stops verifying** and its holder gets 401s
-/// until it re-exchanges — up to the full 600s TTL of blanket failure across
-/// every client at once, indistinguishable from a bad credential and looking to
-/// the operator like a mass outage.
-///
-/// Not fireable today: no rotation tooling exists in-tree, so `active()` never
-/// changes in a running deployment. The fix when it does is to verify against
-/// every JWK from `all_public_jwks()` — which the [`SigningKeyStore`] trait
-/// already exposes, and which is exactly why it exposes it — accepting any that
-/// validates. **Whoever adds rotation must do that first**, in the same change
-/// and not after; a rotation shipped ahead of it is a scheduled outage.
-///
-/// This note lives in the doc rather than only in a design ledger deliberately.
-/// The reason `verify_with_jwk` checks neither `aud` nor `exp` — the thing this
-/// function exists to compensate for — survived three phases as a ledger entry
-/// nobody opened while reading this code.
+/// The IdP publishes a replaced key until the tokens it signed have expired, so
+/// a rotation does not refuse live tokens.
 pub async fn verify_serving_token(
     keys: &dyn SigningKeyStore,
     bearer: &str,
@@ -116,16 +97,15 @@ pub async fn verify_serving_token(
     // A key-store failure is OUR outage, not a bad credential. Reporting it as
     // 401 would send an operator to rotate a client secret that is perfectly
     // fine while the real fault goes unlogged.
-    let jwk = keys
-        .active()
+    let jwks = keys
+        .all_public_jwks()
         .await
-        .map_err(|e| ServingError::Internal(anyhow::anyhow!("idp signing key: {e}")))?
-        .public_jwk;
+        .map_err(|e| ServingError::Internal(anyhow::anyhow!("idp signing key: {e}")))?;
 
     // The error is logged HERE and nowhere else: it is the only point at which
     // "malformed JWT" and "signature does not verify" are distinguishable at
     // all, and jsonwebtoken's message is the only description of which.
-    let claims = egret_machine_idp::verify_with_jwk(bearer, &jwk).map_err(|e| {
+    let claims = egret_machine_idp::verify_with_jwks(bearer, &jwks).map_err(|e| {
         tracing::debug!(reason = "signature", error = %e, "data-api serving token refused");
         ServingError::Unauthorized
     })?;

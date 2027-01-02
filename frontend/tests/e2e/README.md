@@ -293,7 +293,12 @@ Opt-in (`EGRET_E2E_PLANNING_JOURNEY=1`) against a fresh demo stack with dbt
 issue from plan to production: branch, pull request, merge, release, staging,
 production, revert, rollback and a late webhook. It needs the Git host stub
 reachable from the test (publish its `:8099`) and `docker exec` into the
-stack's Postgres, which it uses for two people and the CI result only.
+stack's Postgres, which it uses for two people and the CI result only. The two
+people (`journey-approver@egret.local`, a `ws_admin`, and
+`journey-reader@egret.local`) have a fixed password; the test deletes both at
+the end, also after a failure (if the server keeps one for what it owns, the
+account is disabled). A killed run leaves them: delete them by hand.
+The `journey_reader` role and everything else the test made stay.
 
 ```bash
 cd frontend && EGRET_E2E_PLANNING_JOURNEY=1 \

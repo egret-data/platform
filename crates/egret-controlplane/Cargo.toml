@@ -25,6 +25,8 @@ egret-dataapi.workspace = true
 egret-storage.workspace = true
 async-trait.workspace = true
 egret-secrets.workspace = true
+# The token signing keys an administrator lists and rotates.
+egret-machine-idp.workspace = true
 egret-metastore.workspace = true
 base64.workspace = true
 sqlx.workspace = true

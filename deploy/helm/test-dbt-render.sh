@@ -2,18 +2,20 @@
 # Render assertions for the dbt Studio NetworkPolicy/RBAC/engine-ingress (needs helm + ruby).
 set -euo pipefail
 cd "$(dirname "$0")/egret"
+# the bundled database needs a password under `helm template`
+tpl() { helm template egret . -n egret --set deps.postgres.password=egret "$@"; }
 on=(--set dbt.launcher=kubernetes --set dbt.pod.networkPolicy.podCidr=10.244.0.0/16
     --set dbt.pod.networkPolicy.serviceCidr=10.96.0.0/12 --set 'dbt.pod.networkPolicy.apiServerCidrs={172.18.0.2/32}')
 # off by default: nothing dbt-shaped is rendered
-out=$(helm template egret . -n egret)
+out=$(tpl)
 ! grep -q 'egret-dbt' <<<"$out" || { echo "dbt rendered while launcher=none"; exit 1; }
 # required CIDRs are enforced
-out=$(helm template egret . -n egret --set dbt.launcher=kubernetes 2>&1 || true)
+out=$(tpl --set dbt.launcher=kubernetes 2>&1 || true)
 grep -q 'podCidr and serviceCidr must be set' <<<"$out" || { echo "missing CIDR not rejected"; exit 1; }
 # release namespace refused
-out=$(helm template egret . -n egret "${on[@]}" --set dbt.pod.namespace=egret 2>&1 || true)
+out=$(tpl "${on[@]}" --set dbt.pod.namespace=egret 2>&1 || true)
 grep -q 'must not be the release namespace' <<<"$out" || { echo "same namespace not rejected"; exit 1; }
-helm template egret . -n egret "${on[@]}" | ruby -ryaml -e '
+tpl "${on[@]}" | ruby -ryaml -e '
 docs = YAML.load_stream($stdin.read).compact
 get = ->(k, n) { docs.find { |d| d["kind"] == k && d["metadata"]["name"] == n } or raise "missing #{k}/#{n}" }
 chk = ->(c, m) { raise "assert: #{m}" unless c }
@@ -43,11 +45,11 @@ chk.(blk["except"].uniq.size == blk["except"].size, "no duplicate except entries
 puts "dbt render OK"
 '
 # the install id defaults to <release>-<namespace>, and can be set
-helm template egret . -n egret "${on[@]}" | grep -A1 'EGRET_DBT__INSTANCE_ID' | grep -q 'value: "egret-egret"' || { echo "default instance id"; exit 1; }
-helm template egret . -n egret "${on[@]}" --set dbt.instanceId=prod-a | grep 'EGRET_DBT__INSTANCE_ID' | grep -q 'value: "prod-a"' || { echo "instance id override"; exit 1; }
+tpl "${on[@]}" | grep -A1 'EGRET_DBT__INSTANCE_ID' | grep -q 'value: "egret-egret"' || { echo "default instance id"; exit 1; }
+tpl "${on[@]}" --set dbt.instanceId=prod-a | grep 'EGRET_DBT__INSTANCE_ID' | grep -q 'value: "prod-a"' || { echo "instance id override"; exit 1; }
 echo "instanceId OK"
 # engineCidrs opens TCP 8443 to exactly those CIDRs (a private engine outside the cluster)
-helm template egret . -n egret "${on[@]}" --set 'dbt.pod.networkPolicy.engineCidrs={10.20.30.0/24}' | ruby -ryaml -e '
+tpl "${on[@]}" --set 'dbt.pod.networkPolicy.engineCidrs={10.20.30.0/24}' | ruby -ryaml -e '
 docs = YAML.load_stream($stdin.read).compact
 np = docs.find { |d| d["kind"] == "NetworkPolicy" && d["metadata"]["name"] == "egret-dbt-pod-isolation" }
 eg = np["spec"]["egress"]
@@ -58,7 +60,7 @@ puts "engineCidrs OK"
 net=(--set dbt.pod.networkPolicy.podCidr=10.244.0.0/16 --set dbt.pod.networkPolicy.serviceCidr=10.96.0.0/12
      --set 'dbt.pod.networkPolicy.apiServerCidrs={172.18.0.2/32}')
 for l in none kubernetes; do for j in none kubernetes; do
-  helm template egret . -n egret "${net[@]}" --set dbt.launcher=$l --set dbt.jobExecutor=$j | L=$l J=$j ruby -ryaml -e '
+  tpl "${net[@]}" --set dbt.launcher=$l --set dbt.jobExecutor=$j | L=$l J=$j ruby -ryaml -e '
 l, j = ENV["L"], ENV["J"]
 docs = YAML.load_stream($stdin.read).compact
 has = ->(k, n) { docs.any? { |d| d["kind"] == k && d["metadata"]["name"] == n } }
@@ -109,16 +111,16 @@ puts "matrix launcher=#{l} job_executor=#{j}: ok (namespaces #{ns.grep(/dbt/).in
 '
 done; done
 # job namespace guards
-out=$(helm template egret . -n egret "${net[@]}" --set dbt.jobExecutor=kubernetes --set dbt.job.namespace=egret 2>&1 || true)
+out=$(tpl "${net[@]}" --set dbt.jobExecutor=kubernetes --set dbt.job.namespace=egret 2>&1 || true)
 grep -q 'dbt.job.namespace must not be the release namespace' <<<"$out" || { echo "job ns == release ns not rejected"; exit 1; }
-out=$(helm template egret . -n egret "${net[@]}" --set dbt.jobExecutor=kubernetes --set dbt.launcher=kubernetes --set dbt.job.namespace=egret-dbt 2>&1 || true)
+out=$(tpl "${net[@]}" --set dbt.jobExecutor=kubernetes --set dbt.launcher=kubernetes --set dbt.job.namespace=egret-dbt 2>&1 || true)
 grep -q 'dbt.job.namespace must differ from dbt.pod.namespace' <<<"$out" || { echo "job ns == session ns not rejected"; exit 1; }
-out=$(helm template egret . -n egret --set dbt.jobExecutor=kubernetes 2>&1 || true)
+out=$(tpl --set dbt.jobExecutor=kubernetes 2>&1 || true)
 grep -q 'podCidr and serviceCidr must be set' <<<"$out" || { echo "job executor without CIDRs not rejected"; exit 1; }
 echo "job namespace guards OK"
 # mTLS to the session pods (#961): the CA Secret, its mount and the config keys
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-helm template egret . -n egret "${on[@]}" >"$tmp/on.yaml"
+tpl "${on[@]}" >"$tmp/on.yaml"
 ruby -ryaml -e '
 docs = YAML.load_stream(File.read(ARGV[0])).compact
 chk = ->(c, m) { raise "assert: #{m}" unless c }
@@ -148,19 +150,19 @@ echo "CA Secret OK"
 # the pod key is never rendered into the dbt namespace
 ! grep -B2 -A8 'namespace: egret-dbt$' "$tmp/on.yaml" | grep -q 'ca.key' || { echo "CA key leaked into the dbt namespace"; exit 1; }
 # mode=off: no Secret, no mount, no CA keys, old behaviour
-helm template egret . -n egret "${on[@]}" --set dbt.pod.tls.mode=off >"$tmp/off.yaml"
+tpl "${on[@]}" --set dbt.pod.tls.mode=off >"$tmp/off.yaml"
 ! grep -q 'egret-dbt-ca\|dbt-ca\|CA_KEY_FILE' "$tmp/off.yaml" || { echo "mode=off still renders the CA"; exit 1; }
 grep -q 'EGRET_DBT__POD__TLS__MODE, value: "off"' "$tmp/off.yaml" || { echo "mode=off not passed"; exit 1; }
 # own Secret: the chart creates none but mounts it; prevCa adds the second certificate
-helm template egret . -n egret "${on[@]}" --set dbt.pod.tls.caSecret=my-ca --set dbt.pod.tls.prevCa=true >"$tmp/own.yaml"
+tpl "${on[@]}" --set dbt.pod.tls.caSecret=my-ca --set dbt.pod.tls.prevCa=true >"$tmp/own.yaml"
 ! grep -q 'name: egret-dbt-ca' "$tmp/own.yaml" || { echo "chart created a CA next to a custom one"; exit 1; }
 grep -q 'secretName: my-ca' "$tmp/own.yaml" && grep -q 'CA_PREV_CERT_FILE, value: /etc/egret-dbt-ca/ca-prev.crt' "$tmp/own.yaml" && grep -q 'key: ca-prev.crt' "$tmp/own.yaml" || { echo "custom CA / prevCa not wired"; exit 1; }
 # launcher=none, job executor only: no session TLS at all
-helm template egret . -n egret "${net[@]}" --set dbt.jobExecutor=kubernetes >"$tmp/job.yaml"
+tpl "${net[@]}" --set dbt.jobExecutor=kubernetes >"$tmp/job.yaml"
 ! grep -q 'dbt-ca\|POD__TLS' "$tmp/job.yaml" || { echo "job executor alone renders session TLS"; exit 1; }
 echo "dbt mTLS render OK"
 # G7c: the per-minor image env vars render only when set (empty default = not offered)
-helm template egret . -n egret "${on[@]}" \
+tpl "${on[@]}" \
   --set dbt.pod.image_1_11=registry.example/egret-dbt:1.11 \
   --set dbt.pod.image_1_12=registry.example/egret-dbt:1.12 >"$tmp/minors.yaml"
 grep -q 'EGRET_DBT__POD__IMAGE_1_11, value: "registry.example/egret-dbt:1.11"' "$tmp/minors.yaml" || { echo "IMAGE_1_11 not rendered"; exit 1; }

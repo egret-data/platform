@@ -78,7 +78,7 @@ function seedPeople(): void {
     INSERT INTO users (provider, email, name, password_hash) VALUES
       ('local', '${REVIEWER}', 'Journey Approver', '${USER_HASH}'),
       ('local', '${READER}', 'Journey Reader', '${USER_HASH}')
-    ON CONFLICT (email) DO NOTHING;
+    ON CONFLICT (email) DO UPDATE SET status = 'active';
     INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, scope_id, granted_by)
     SELECT 'user', u.id, r.id, 'workspace', w.id, u.id
     FROM (VALUES ('${REVIEWER}', 'ws_admin'), ('${READER}', 'journey_reader')) m(email, role)
@@ -87,6 +87,22 @@ function seedPeople(): void {
     JOIN workspaces w ON w.slug = '${WS}'
     ON CONFLICT DO NOTHING;
   `);
+}
+
+/** Deletes the two people, so no account with the known password stays; their approvals go with
+ *  them. Where the server keeps a person for what they own (409), it disables the account instead. */
+async function removePeople(page: Page): Promise<void> {
+  const ids = sql(`SELECT id FROM users WHERE email IN ('${REVIEWER}', '${READER}')`).split("\n").filter(Boolean);
+  const headers = await csrf(page.context());
+  for (const id of ids) {
+    const res = await page.request.delete(`/api/control-plane/users/${id}`, { headers });
+    if (res.status() === 409) {
+      const off = await page.request.patch(`/api/control-plane/users/${id}`, { data: { status: "disabled" }, headers });
+      expect(off.ok(), `disable user ${id}: ${off.status()} ${await off.text()}`).toBe(true);
+    } else {
+      expect(res.ok(), `delete user ${id}: ${res.status()} ${await res.text()}`).toBe(true);
+    }
+  }
 }
 
 /** A passed CI run with the required checks, for the pull request's present head. */
@@ -175,6 +191,11 @@ test.describe("an issue followed from plan to production", () => {
   test.skip(!ENABLED || !PID, "opt-in: EGRET_E2E_PLANNING_JOURNEY=1 and EGRET_E2E_DBT_PROJECT=<project id>");
   test.setTimeout(2_400_000);
   test.use({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: SHOTS ? 2 : 1, actionTimeout: 30_000, navigationTimeout: 30_000 });
+
+  // After a failure too. `page` is still the admin's, signed in.
+  test.afterEach(async ({ page }) => {
+    if (ENABLED && PID) await removePeople(page);
+  });
 
   test("issue, branch, pull request, merge, release, staging, production, revert, rollback", async ({ page, browser, context }) => {
     const problems: string[] = [];
@@ -486,10 +507,10 @@ test.describe("an issue followed from plan to production", () => {
     await page.waitForURL(deploymentUrl());
     const rolledBack = page.url();
     await expect(heading1(page)).toBeVisible();
-    await expect(status(page, "Waiting for approval").or(status(page, "Active"))).toBeVisible({ timeout: 180_000 });
-    if (await status(page, "Waiting for approval").isVisible()) await approveDeployment(rolledBack);
-    await page.goto(rolledBack);
+    // Active with nobody's approval, although the environment asks for one.
     await active(page);
+    await expect(page.getByText("A rollback needs no approval.", { exact: true })).toBeVisible();
+    await page.goto(rolledBack);
     await expect(list("Delivered")).toContainText(`EG-${first}`, CONTENTS);
     await expect(list("Taken back")).toContainText(`EG-${second}`, CONTENTS);
     await expect(list("Taken back")).not.toContainText(`EG-${first}`);
@@ -523,6 +544,7 @@ test.describe("an issue followed from plan to production", () => {
     const release3 = await createRelease();
     const lateDeployment = await deploy(STAGING, release3);
     await active(page);
+    expect((await call<{ state: string }>(page, "GET", `/dbt/plan/issues/${late.number}`)).state).toBe("open");
     const { secret } = await call<{ secret: string }>(page, "POST", `/dbt/projects/${PID}/git-host/webhook-secret`);
     const body = JSON.stringify({
       action: "closed",

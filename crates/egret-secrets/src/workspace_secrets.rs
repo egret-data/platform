@@ -116,6 +116,11 @@ const USED_BY: &str = "\
     + (SELECT count(*) FROM dbt.projects WHERE git_secret_id = ws.id)";
 
 impl WorkspaceSecretStore {
+    /// The underlying store, for values sealed outside `workspace_secrets`.
+    pub fn secret_store(&self) -> &SecretStore {
+        &self.secrets
+    }
+
     pub fn new(db: Db, secrets: SecretStore) -> Self {
         Self { db, secrets }
     }
