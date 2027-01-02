@@ -287,8 +287,8 @@ pub(crate) fn mapping_request(body: &Value) -> Result<Option<Uuid>, AirflowError
 }
 
 impl AirflowStore {
-    /// Maps the environment of `workspace_id` to `target`, or unmaps it. The instances involved
-    /// are locked first, in the order a delete of one takes its locks.
+    /// Maps the environment of `workspace_id` to `target`, or unmaps it. The project is locked
+    /// first, then the instances involved: the order of Airflow deployments and tries.
     pub(crate) async fn map(
         &self,
         workspace_id: Uuid,
@@ -306,7 +306,7 @@ impl AirflowStore {
             .map_err(internal)?;
         let project_id: Uuid = sqlx::query_scalar(
             "SELECT p.id FROM dbt.environments e JOIN dbt.projects p ON p.id = e.project_id \
-             WHERE e.id = $1 AND p.workspace_id = $2",
+             WHERE e.id = $1 AND p.workspace_id = $2 FOR SHARE OF p",
         )
         .bind(environment_id)
         .bind(workspace_id)
@@ -345,22 +345,30 @@ impl AirflowStore {
             .ok_or_else(|| egret_core::Error::NotFound("airflow mapping".into()))?;
         let mut changed = Vec::new();
         if before != target {
-            let written = match target {
-                Some(id) => sqlx::query(
+            // Deleted and inserted, not updated: the pointer refers to the instance of a
+            // mapping, which therefore cannot change in place.
+            let mut written = Ok(());
+            if before.is_some() {
+                written = sqlx::query(
+                    "DELETE FROM airflow.environment_instances WHERE environment_id = $1",
+                )
+                .bind(environment_id)
+                .execute(&mut *tx)
+                .await
+                .map(drop);
+            }
+            if let (Ok(()), Some(id)) = (&written, target) {
+                written = sqlx::query(
                     "INSERT INTO airflow.environment_instances \
-                     (environment_id, instance_id, project_id) VALUES ($1, $2, $3) \
-                     ON CONFLICT (environment_id) DO UPDATE SET instance_id = $2",
+                     (environment_id, instance_id, project_id) VALUES ($1, $2, $3)",
                 )
                 .bind(environment_id)
                 .bind(id)
-                .bind(project_id),
-                None => sqlx::query(
-                    "DELETE FROM airflow.environment_instances WHERE environment_id = $1",
-                )
-                .bind(environment_id),
+                .bind(project_id)
+                .execute(&mut *tx)
+                .await
+                .map(drop);
             }
-            .execute(&mut *tx)
-            .await;
             if let Err(e) = written {
                 return Err(self
                     .refused_mapping(e, "environment_id", environment_id)
