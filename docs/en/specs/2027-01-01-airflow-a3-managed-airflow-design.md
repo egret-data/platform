@@ -131,6 +131,11 @@ stop a running instance, but no instance starts without it.
 
 Requests only write the desired state and answer `202`.
 
+**For the reconciler, from task 6:** a database server with many databases takes minutes to check, so the lease is renewed
+while a check runs. Another instance's open database is a finding about its owner, which is then checked itself, also when
+it is stopped. A login that `pg_hba.conf` rejects counts as "not checked": Egret's address is not the instance's. A
+fresh server fails until the shown commands for `postgres` and `template1` are run; the docs say so.
+
 **Stop:** the scheduler goes to zero (DAGs are left as they are) and task pods get 10 minutes. Then the other
 components go to zero and every pod and job in the namespace is removed, whatever its labels, until none is left.
 Database, keys and logs stay.
