@@ -23,7 +23,8 @@ airflow:
   kubernetesApi: [{ address: 172.18.0.2, port: 6443 }]
   clusterCidrs: [10.244.0.0/16]
 EOF
-tpl() { "$HELM" template egret . -n egret "$@"; }
+# without a cluster the chart asks for the bundled database's password
+tpl() { "$HELM" template egret . -n egret --set deps.postgres.password=render-test "$@"; }
 on() { tpl -f "$tmp/on.yaml" "$@"; }
 # the render must fail and say $1
 refused() { local want=$1 out; shift
