@@ -10,6 +10,7 @@ import type { TableObject as TableObjectDoc } from "../../doc/objects";
 import { withRules } from "../../format/__tests__/fakeRules";
 import { sheetDoc } from "../../grid/__tests__/fakeObjectsServer";
 import { TableObject, type TableHandle, type TableObjectProps } from "../TableObject";
+import { settle as elapse } from "@/test/settle";
 
 /** The grid's props as the table hands them over; the grid itself is the real one. */
 const grids = vi.hoisted(() => ({ last: new Map<string, Record<string, unknown>>(), visible: [] as number[] }));
@@ -168,7 +169,7 @@ describe("TableObject: its session", () => {
     view.unmount();
     expect(signal!.aborted).toBe(true);
     const before = server.requests.length;
-    await act(async () => void (await new Promise(r => setTimeout(r, 30))));
+    await elapse(30);
     expect(server.requests).toHaveLength(before);
   });
 
@@ -180,7 +181,7 @@ describe("TableObject: its session", () => {
     expect(signal?.aborted).toBe(false);
     view.unmount();
     expect(signal!.aborted).toBe(true);
-    await act(async () => void (await new Promise(r => setTimeout(r, 30))));
+    await elapse(30);
     expect([sent("window"), sent("count")]).toEqual([[], []]);
   });
 
@@ -308,7 +309,7 @@ describe("TableObject: its session", () => {
     view.update({ header: header({ pinned: false, data_as_of: "2026-12-26T03:00:00Z" }) });
     await waitFor(() => expect(sent("open")).toHaveLength(3));
     view.update({ header: header({ pinned: false, data_as_of: "2026-12-26T04:00:00Z" }) });
-    await act(async () => void (await new Promise(r => setTimeout(r, 20))));
+    await elapse(20);
     expect(sent("open")).toHaveLength(3);
   });
 });
@@ -348,7 +349,7 @@ describe("TableObject: when the source cannot be read", () => {
   it("the sheet's open already said source_forbidden: the same message, and the source is not opened", async () => {
     mount({ header: header({ columns: [], error: "source_forbidden" }) });
     expect(screen.getByRole("alert")).toHaveTextContent("You do not have access to iceberg.sales.orders");
-    await act(async () => void (await new Promise(r => setTimeout(r, 20))));
+    await elapse(20);
     expect(sent("open")).toHaveLength(0);
   });
 
@@ -682,7 +683,7 @@ describe("TableObject: control, focus and zoom", () => {
     if (scroll === null) act(() => ref.current!.scrollToRow(10));
     else scroll();
     await answer();
-    await act(async () => void (await new Promise(resolve => setTimeout(resolve, 20))));
+    await elapse(20);
     expect(grids.visible.some(y => y > 2_950)).toBe(false);
     expect(said()).toEqual([]);
   });

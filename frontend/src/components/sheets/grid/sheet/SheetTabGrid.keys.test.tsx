@@ -8,6 +8,7 @@ import { SheetTabGrid } from "./SheetTabGrid";
 import type { SheetGridApi } from "../../shell/gridApi";
 import type { CellOp, CellRange, SheetSnapshot } from "./types";
 import type { SheetOps } from "./useSheetOps";
+import { settle as elapse } from "@/test/settle";
 
 const snapshot: SheetSnapshot = {
   rows: 100,
@@ -61,7 +62,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   // glide debounces its focus state by 5 ms; let that timer fire while the environment still exists.
-  await act(async () => void (await new Promise(resolve => setTimeout(resolve, 20))));
+  await elapse(20);
   restore?.();
   vi.unstubAllGlobals();
   delete (Element.prototype as { scrollTo?: unknown }).scrollTo;
@@ -114,7 +115,7 @@ describe("SheetTabGrid: the cell editor keeps focus", () => {
     const box = await screen.findByRole("textbox", { name: "Formula" });
     await vi.waitFor(() => expect(box).toHaveFocus());
     // The grid's own delayed focus call, long after the editor opened.
-    await act(async () => void (await new Promise(resolve => setTimeout(resolve, 600))));
+    await elapse(600);
     act(() => canvas.focus());
     expect(box).toHaveFocus();
     // A press on the grid is the user leaving the editor: focus is not pulled back.
@@ -807,7 +808,7 @@ describe("SheetTabGrid: the grid's keys do nothing while an overlay is open", ()
       try {
         const { ops, canvas } = await mount();
         fireEvent.keyDown(canvas, { key: "Delete", code: "Delete", keyCode: 46 });
-        await act(async () => void (await new Promise(resolve => setTimeout(resolve, 30))));
+        await elapse(30);
         expect(ops.submit, role).not.toHaveBeenCalled();
         // A grid shortcut with an id (F2 opens the editor) is blocked as well.
         fireEvent.keyDown(canvas, { key: "F2", code: "F2", keyCode: 113 });
@@ -835,7 +836,7 @@ describe("SheetTabGrid: the grid's keys do nothing while an overlay is open", ()
       const inTable = await screen.findByRole("button", { name: "in the table" });
       inTable.focus();
       fireEvent.keyDown(inTable, { key: "z", code: "KeyZ", keyCode: 90, ctrlKey: true });
-      await act(async () => void (await new Promise(resolve => setTimeout(resolve, 20))));
+      await elapse(20);
       expect(ops.undo).not.toHaveBeenCalled();
       over.remove();
       fireEvent.keyDown(inTable, { key: "z", code: "KeyZ", keyCode: 90, ctrlKey: true });

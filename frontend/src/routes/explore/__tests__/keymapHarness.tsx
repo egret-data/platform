@@ -9,6 +9,7 @@ import { FakeSheetsServer, WORKBOOK, WS } from "@/components/sheets/grid/__tests
 import { KEYMAP, type Chord } from "@/components/sheets/shell/keymap";
 import { regionOf } from "@/components/sheets/shell/regions";
 import SheetView from "../SheetView";
+import { settle as elapse } from "@/test/settle";
 
 // G6 T8 step 4: the harness that presses one chord of the keyboard map on the real workbook screen (a sheet tab, its
 // grid focused) and says what it did. SheetView.keymap.*.test.tsx hold the expected answers per platform.
@@ -150,7 +151,7 @@ export async function pressAndRecord(chord: Chord, mac: boolean, id: string, opt
     fireEvent(document.activeElement ?? grid, clipEvent);
     if (kind !== "paste") notes.push(`clipboard ${JSON.stringify(clip.data.get("text/plain"))}`);
   }
-  await act(async () => void (await new Promise(resolve => setTimeout(resolve, 30))));
+  await elapse(30);
   const sent = opsSent().slice(before.ops);
   if (sent.length > 0) notes.push(`ops ${JSON.stringify(sent)}`);
   if (activeTab() !== before.tab) notes.push(`tab ${activeTab()}`);
@@ -187,7 +188,7 @@ beforeEach(() => {
   server = new FakeSheetsServer();
 });
 afterEach(async () => {
-  await act(async () => void (await new Promise(resolve => setTimeout(resolve, 20))));
+  await elapse(20);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });

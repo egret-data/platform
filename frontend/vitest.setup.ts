@@ -8,7 +8,8 @@ import { cleanup, configure } from "@testing-library/react";
 // Trade-off: a test that is really wrong goes red up to 4 s later than with the default, and when the
 // wait is the last step it can report "Test timed out" instead of the failed assertion. Both are
 // slower feedback, not lost coverage: the test still fails.
-configure({ asyncUtilTimeout: 5_000 });
+// CI doubles it, with the test timeout (vitest.config.ts).
+configure({ asyncUtilTimeout: process.env.CI ? 10_000 : 5_000 });
 import { afterEach, beforeEach, vi } from "vitest";
 
 // Unmounting a Radix menu, popover or dialog schedules FocusScope's restore-focus callback with setTimeout(0), and the

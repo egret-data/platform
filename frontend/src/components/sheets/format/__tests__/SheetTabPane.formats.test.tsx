@@ -15,6 +15,7 @@ import { alternatingAction } from "../condActions";
 import { besideArea, rulesInReply } from "../useSheetFormats";
 import { announceSignOut, noteSignedIn } from "../../collab/signOutSync";
 import { withRules, type FakeRules } from "./fakeRules";
+import { settle as elapse } from "@/test/settle";
 
 /** The rules' colours in the real sheet and its tables, and the panel over them: what the canvas is given for each cell. */
 const h = vi.hoisted(() => ({ grids: new Map<string, Record<string, unknown>>() }));
@@ -65,13 +66,13 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => ({ x: 0, y: 0, left: 0, top: 0, right: 900, bottom: 400, width: 900, height: 400, toJSON: () => ({}) }) as DOMRect);
 });
 afterEach(async () => {
-  await act(async () => void (await new Promise(r => setTimeout(r, 20))));
+  await elapse(20);
   host.remove();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   for (const side of ["clientWidth", "clientHeight"]) Reflect.deleteProperty(HTMLElement.prototype, side);
 });
-const pause = (ms = 200) => act(async () => void (await new Promise(r => setTimeout(r, ms))));
+const pause = (ms = 200) => elapse(ms);
 
 async function mount(objects: SheetObject[] = [], more: Partial<SheetTabPaneProps> = {}) {
   server.workbook = { ...server.workbook, doc: { schema: 2, active_tab: "s1", tabs: [{ key: "s1", name: "Plan", kind: "sheet", objects }] } };

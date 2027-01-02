@@ -13,6 +13,7 @@ vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> 
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
 import PipelinesRoutes from "@/routes/pipelines/PipelinesRoutes";
 import { frontRollout } from "@/routes/dbt/deploy/rollout/__tests__/fakeRollout";
+import { settle as elapse } from "@/test/settle";
 
 const LONG = { timeout: 6000 };
 vi.setConfig({ testTimeout: 20000 });
@@ -141,7 +142,7 @@ describe("issues in a deployment", () => {
   ])("has no section %s", async (_, permissions, reply, requests) => {
     open("active", reply, permissions);
     await screen.findByText("Timeline", undefined, LONG);
-    await act(() => new Promise((r) => setTimeout(r, 50)));
+    await elapse(50);
     expect(screen.queryByText(TITLE)).toBeNull();
     expect(asked()).toBe(requests);
   });
