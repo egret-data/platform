@@ -7,6 +7,8 @@ ALTER TABLE airflow.instances
     -- A person asked to try a failed migration once more.
     ADD COLUMN rerun_migration boolean NOT NULL DEFAULT false,
     ADD COLUMN not_checked_since timestamptz,
+    -- When a running instance goes through all steps again, because a check could not run.
+    ADD COLUMN recheck_at timestamptz,
     -- The administrators were told about what is in the way now.
     ADD COLUMN alerted boolean NOT NULL DEFAULT false,
     ADD COLUMN unready_since timestamptz;

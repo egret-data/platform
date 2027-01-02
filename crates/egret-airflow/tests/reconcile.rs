@@ -570,6 +570,75 @@ async fn not_checked_lets_none_start_and_stops_none_and_alerts_after_24_hours() 
 }
 
 #[tokio::test]
+async fn a_check_that_could_not_run_on_a_running_instance_is_tried_again_every_5_minutes() {
+    let w = World::new().await;
+    let id = w.running().await;
+    w.fake.set("walls", Do::Answer(Verdict::NotChecked));
+    w.ask(id, "POST", "/check").await;
+    w.clock.advance(1);
+    w.pass(id).await;
+    assert_eq!(w.fake.calls(), CREATE);
+    for round in 0..3 {
+        // Its health is looked at every minute meanwhile.
+        for _ in 0..4 {
+            assert_eq!(w.wait(id).await, 60, "{round}");
+            w.clock.advance(60);
+            w.pass(id).await;
+            assert_eq!(w.fake.calls(), ["health"], "{round}");
+        }
+        w.clock.advance(60);
+        w.pass(id).await;
+        assert_eq!(w.fake.calls(), CREATE, "{round}");
+        assert_eq!(w.state(id).await.phase, "running");
+    }
+    let s = w.state(id).await;
+    assert_eq!(s.observed_generation, s.generation);
+
+    // 15 minutes are over. The alert comes after 24 hours, and once.
+    w.clock.advance(23 * 3600);
+    w.pass(id).await;
+    assert_eq!(w.fake.calls(), CREATE);
+    w.clock.advance(3600);
+    w.pass(id).await;
+    let calls = w.fake.calls();
+    assert_eq!(calls.iter().filter(|c| *c == "alert NotChecked").count(), 1);
+    w.clock.advance(60);
+    w.pass(id).await;
+    w.clock.advance(300);
+    w.pass(id).await;
+    let calls = w.fake.calls();
+    assert!(calls.contains(&"walls".to_string()));
+    assert!(!calls.iter().any(|c| c.starts_with("alert")), "{calls:?}");
+
+    // An error in between does not end the tries.
+    w.fake.set("config", Do::Fail);
+    w.clock.advance(300);
+    w.pass(id).await;
+    w.fake.clear();
+    w.clock.advance(11);
+    w.pass(id).await;
+    assert_eq!(w.fake.calls(), CREATE);
+    // The walls passed: only health again, and a later gap counts its own 24 hours.
+    w.clock.advance(301);
+    w.pass(id).await;
+    assert_eq!(w.fake.calls(), ["health"]);
+    w.fake.set("walls", Do::Answer(Verdict::NotChecked));
+    w.ask(id, "POST", "/check").await;
+    w.clock.advance(1);
+    w.pass(id).await;
+    assert_eq!(w.fake.calls(), CREATE);
+    assert_eq!(w.events(id).await.last().unwrap().0, "running");
+
+    // Found open at a later try, it is halted.
+    let failed = Verdict::Failed(AirflowReason::NetworkPolicy);
+    w.fake.set("walls", Do::Answer(failed));
+    w.clock.advance(300);
+    w.pass(id).await;
+    assert!(w.fake.calls().contains(&"halt".to_string()));
+    assert_eq!(w.state(id).await.phase, "blocked");
+}
+
+#[tokio::test]
 async fn a_component_not_ready_for_2_minutes_is_degraded() {
     let w = World::new().await;
     let id = w.running().await;
