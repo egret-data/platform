@@ -974,3 +974,17 @@ async fn safe_publish_is_not_turned_on_for_a_mapped_environment() {
     assert_eq!(s, StatusCode::CONFLICT, "{b}");
     assert_eq!(b["code"], "airflow_environment_mapped", "{b}");
 }
+
+#[tokio::test]
+async fn a_confirming_step_that_has_counted_nothing_says_nothing_about_a_dag() {
+    let c = setup().await;
+    let (dep, path) = confirming(&c, 0, 0, "").await;
+    assert_eq!(dag_states(&c.ok(&path).await), ["unknown", "unknown"]);
+    // The columns may be empty altogether.
+    c.sql(
+        "UPDATE airflow.steps SET done = NULL, total = NULL WHERE deployment_id = $1",
+        &[dep],
+    )
+    .await;
+    assert_eq!(dag_states(&c.ok(&path).await), ["unknown", "unknown"]);
+}

@@ -319,6 +319,10 @@ fn dag_state(here: &Here, dag: &str, removed: bool) -> DbtRolloutDagState {
     if back {
         return D::NotDeployed;
     }
+    // A step that has counted nothing says nothing about any DAG.
+    if step.total == 0 {
+        return D::Unknown;
+    }
     // The list is cut at five: only a complete one says something about the others.
     let missing = i64::from(step.total) - i64::from(step.done);
     if missing <= step.waiting_for.len() as i64 {
