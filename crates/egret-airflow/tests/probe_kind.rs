@@ -30,7 +30,6 @@ async fn one_check() {
         max_task_pods: 4,
         default_priority_class: String::new(),
         production: false,
-        default_priority_class: String::new(),
         wait_for: ("egret.egret.svc".into(), 8080),
     };
     let kube = LiveKube::from_kubeconfig().await.expect("cluster");

@@ -31,7 +31,6 @@ fn spec() -> InstanceSpec {
         production: false,
         default_priority_class: String::new(),
         wait_for: ("egret.egret.svc".into(), 8080),
-        default_priority_class: String::new(),
     }
 }
 
