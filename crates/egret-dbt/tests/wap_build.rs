@@ -97,6 +97,10 @@ impl JobExecutor for Pod {
         s.schemas
             .push(engine["schema"].as_str().unwrap().to_string());
         *self.last.lock().unwrap() = command.split_whitespace().next().unwrap().to_string();
+        if let Some(why) = common::pod_refusal(command, "/state") {
+            s.events.push(format!("refused:{command}: {why}"));
+            return StepEnd::Failed("dbt exited with status 2".into());
+        }
         if self.fail.iter().any(|c| command.starts_with(c)) {
             return StepEnd::Failed("dbt exited with status 1".into());
         }
@@ -554,6 +558,7 @@ async fn write_and_record(c: &Ctx, j: &DeployJob, refuse: bool) -> (Vec<String>,
         .iter()
         .filter_map(|e| match e.as_str() {
             "before" | "stop" => Some(e.clone()),
+            r if r.starts_with("refused:") => Some(e.clone()),
             e => Some(e.strip_prefix("step:")?.split(' ').next()?.to_string()),
         })
         .collect();
@@ -603,6 +608,36 @@ async fn what_runs_before_the_build_gets_the_builds_own_manifest_and_selection()
     let (steps, before, _) = write_and_record(&c, &j, false).await;
     assert_eq!(steps, ["parse", "before", "build", "stop"]);
     assert_eq!(before.told.lock().unwrap()[0].1, None);
+}
+
+/// A write-audit-publish write and audit send only commands the job pod accepts, with and without
+/// a baseline.
+#[tokio::test]
+async fn every_command_a_wap_build_sends_passes_the_job_pods_check() {
+    let c = setup().await;
+    let j = c.job().await;
+    for with_baseline in [false, true] {
+        if with_baseline {
+            run_the_release(&c, &j).await;
+        }
+        let (steps, _, ok) = write_and_record(&c, &j, false).await;
+        assert!(
+            !steps.iter().any(|s| s.starts_with("refused:")),
+            "{steps:?}"
+        );
+        assert!(ok, "{steps:?}");
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let _ = c.builder(pod(&seen, "mart__r1", "pass")).audit(&j).await;
+        let events = seen.lock().unwrap().events.clone();
+        assert!(
+            events.iter().any(|e| e.starts_with("step:test")),
+            "{events:?}"
+        );
+        assert!(
+            !events.iter().any(|e| e.starts_with("refused:")),
+            "{events:?}"
+        );
+    }
 }
 
 #[tokio::test]

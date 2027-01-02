@@ -282,6 +282,14 @@ class Steps(Base):
         msgs = " ".join(m["message"] for m in self.lines(r))
         self.assertIn('PROFILE {"egret": {"target": "dev"', msgs)  # profiles.yml holds that profile
 
+    def test_parse_is_accepted_bare_and_nothing_else(self):
+        from egret_dbt_server import job
+        self.assertEqual(job.build_args("parse", "/state"), ["parse"])
+        for bad in ("parse --vars {}", "parse --select a", "parse --defer --state /state",
+                    "parse --profiles-dir /x", " parse", "parse ", "parse\nbuild"):
+            with self.subTest(bad), self.assertRaises(job.Refused):
+                job.build_args(bad, "/state")
+
     def test_the_docs_step_runs_docs_generate_static_and_nothing_more(self):
         r = self.step("docs generate")
         self.assertEqual(r.returncode, 0, r.stdout)
