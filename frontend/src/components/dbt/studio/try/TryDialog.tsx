@@ -121,7 +121,7 @@ export function TryDialog(props: Props) {
           ) : null}
 
           {passed && options && !refusal ? (
-            <div className="space-y-2 break-words rounded-lg border border-warning/50 bg-warning/10 p-4">
+            <div className="space-y-2 break-words rounded-lg border border-amber-500/50 bg-amber-500/10 p-4">
               <p>
                 <strong>{capitalize(env)} is shared.</strong> {sharedText(env, options.release_now?.label ?? null)}
               </p>

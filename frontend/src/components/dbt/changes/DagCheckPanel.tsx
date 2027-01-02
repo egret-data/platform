@@ -54,7 +54,7 @@ export function DagCheckPanel({ ws, projectId, checkId }: { ws: string; projectI
         </Alert>
       ) : null}
       <Problems items={check.errors} label="Errors" tone="border-destructive/50" />
-      <Problems items={check.warnings} label="Warnings" tone="border-warning/50" />
+      <Problems items={check.warnings} label="Warnings" tone="border-amber-500/50" />
       {check.truncated ? note("The check found more than is shown here.") : null}
       {(all ? check.dags : check.dags.slice(0, FIRST_BLOCKS)).map((dag) => (
         <div key={dag.dag_id} role="group" aria-label={dag.dag_id} className="rounded-md border p-3">
