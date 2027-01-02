@@ -98,7 +98,7 @@ Each mapped project is one Airflow bundle, named by the project's id. Egret's cl
 
 | When | It asks Egret's internal listener | Then |
 |---|---|---|
-| The DAG processor refreshes, every 5 s | `GET /airflow/v1/projects/{project}/current` | Downloads the version if it is not on disk, and parses it. No version: an empty folder |
+| The DAG processor refreshes, every 10 s as measured | `GET /airflow/v1/projects/{project}/current` | Downloads the version if it is not on disk, and parses it. No version: an empty folder |
 | A task pod or the triggerer starts for a run | `GET …/versions/{version}` for the checksum, `GET …/versions/{version}/archive` | Checks the SHA-256 and every entry, unpacks beside the target, renames |
 | A download fails | the same again for at most 4 minutes | Writes the reason to the task log and gives up; Airflow then uses up a retry |
 
@@ -388,7 +388,7 @@ Under Egret's conventions; project routes are `/api/ws/{workspace}/dbt/projects/
 | `PATCH …/projects/{id}` | as today | `dags_folder` |
 
 Errors: `409 airflow_try_running` (who, since when), `airflow_deploy_open`, `airflow_dag_busy`, `airflow_needs_approval`,
-`airflow_safe_publish`, `airflow_environment_mapped`, `airflow_pointer_held`; `409 freeze_window` as today; `422 airflow_not_ready`
+`airflow_safe_publish`, `airflow_environment_mapped`, `airflow_pointer_held`; `423 freeze_window` as today; `422 airflow_not_ready`
 (instance missing, stopped or blocked), `airflow_check_not_passed`, `airflow_dag_unknown`, `airflow_production_try`; `404` for
 anything of another workspace.
 Failure codes of a deployment: `dags_do_not_load`, `dag_id_taken`, `archive_failed`, `archive_too_large`, `not_confirmed`,
@@ -417,3 +417,103 @@ Egret's audit log only.
 - **Environment:** "Staging runs a41c9e2 for Linh Tran's try" while it does.
 
 Light, dark, 390 px, keyboard, state also as text. The pictures are approved, so no new mock.
+
+## 12. When something fails
+
+| Failure | Effect | Who repairs it |
+|---|---|---|
+| Egret is down | Active tasks go on. A new task waits up to 4 minutes for its files, then costs a retry; without a connection its dbt fails. Schedules go on | By itself. Longer outages fail runs, which A5 shows |
+| Egret is killed during a deployment | The next loop continues at the step in the row; the 60 seconds count from the move, so a long outage ends in `returning` | By itself |
+| The object store is down | No check, no deployment; new tasks as with Egret down | Operator; the page names the store |
+| Airflow's API does not answer | `confirming` runs out, then `returning`. The pointer is Egret's, so it moves anyway | By itself when it answers |
+| The instance is stopped or blocked in the middle | The pointer goes back; confirmation and DAG states wait | Platform administrator, as in A3 |
+| A deployment is asked for while the instance is not running | `422 airflow_not_ready`; an automatic promotion is recorded as failed with that reason, not dropped | Person deploys again |
+| `dbt deps` or `dbt parse` fails | The archive is `failed` with the last lines of the log; the gate says so | Author |
+| The archive was damaged in the store | The pod refuses it by its checksum; the task log says so | Operator restores it; a new release otherwise |
+| The cluster's published keys cannot be read | The last known keys are used for an hour, then every request is refused | Operator; alert |
+| The person who started a try loses access or is deleted | The try ends and returns as usual | Nobody |
+| A DAG was paused or unpaused by someone during a try | `restoring` puts back the state from before the try | The person repeats it; the page lists what was restored |
+
+## 13. Tests
+
+Red first. Everything about states runs against a fake Airflow and the fake Kubernetes client; what depends on Airflow
+itself runs on kind with the real image.
+
+- **Killed after every step:** the loop is stopped before and after each write of every state, for a deployment and a
+  try. Each time the end state is the same, and the fake Airflow shows one run, not two.
+- **Two at once:** two tries, two deployments, a try and a deployment, two projects with one `dag_id`, two loops with one
+  lease. One wins, the other gets its error or waits.
+- **Broker:** one test for each of the six checks, each with the mutation that removes the check. Among them: a token of
+  the other tier, another audience, the DAG processor's account, a deleted pod, a stopped instance, an unmapped project.
+- **Hostile DAGs on kind**, added to A3's: **E1** ask for the production environment's connection from non-production, for a
+  project of another workspace, with a copied token; **E2** read another project's archive of another instance; **E3** a file that
+  writes a false check result, forks, fills the disk, opens the network, never ends; **E4** archives with links, `..`, a
+  million entries, a packed bomb; **E5** change the pod's labels and ask as another task (gets the same, and the audit says
+  "as the pod says it").
+- **The engine:** the exact token is absent from task log, rendered fields, XCom, Egret's log and the audit; the account reads its
+  schema and is refused the other tier's, on Trino and on StarRocks.
+- **Airflow's behaviour we rely on** is a test of its own, run on every new version: draining, a stranded run, the release of
+  an unchanged DAG, `bundle_version` in the trigger, new DAGs paused.
+- **Portability:** the sample DAG runs in Egret and in plain Airflow with a connection `warehouse`.
+- **Screens:** every state of 7.3 and 4.3, 390 px, dark, keyboard.
+
+## 14. Tasks
+
+One pull request each, tests first, docs with it. **R**: security review by Egret QA before the merge. DS = Egret Backend DS,
+DS2 = Egret Backend DS 2, FE = Egret Frontend DS. If a bot fails a task twice, Sonnet takes it.
+
+| # | Task | Size, bot | Needs | Proves |
+|---|---|---|---|---|
+| 1 | **Spike K-4, StarRocks:** token from a task pod, dbt build, other tier refused, a run longer than the token | M, DS | nothing | Whether section 6.2 holds for StarRocks |
+| 2 | **Spike K-10, releases under runs:** the four bold rows of section 2, a run stranded and resumed, restart of the components with running tasks, missed schedules after a pause | M, DS2 | nothing | Sections 4.4 and 7.3 |
+| 3 | Contract: migrations, guards of section 8, types, routes answering `422`, `openapi.json`, client | M, DS | approval | Uniqueness, lock order, `404` for other workspaces |
+| 4 | Archive: pack mode, limits, store, keep and delete **R** | M, DS2 | 3 | E4; same bytes read back |
+| 5 | Check: runner in the image, pod without network, limits, result **R** | M, DS | 3, 4 | E3; each error of section 5 |
+| 6 | `dags-load` in pull request checks and at release creation | S, DS2 | 5 | Skipped without Airflow; result reused |
+| 7 | Listener: pod identity, keys of the cluster, account rules, audit of refusals **R** | M, DS2 | 3 | The broker tests but the connection |
+| 8 | Bundle class, versions and archive routes, pointer read, disk limit, retry **R** | M, DS | 4, 7 | E2; K-3's checks again on the product code |
+| 9 | Connection and settings routes, secrets backend, `PATH` and variables; Trino **R** | M, DS2 | 7; 8 for the cluster run | E1, E5; done-when 1 (Trino) and 2 |
+| 10 | StarRocks profile and token file **R** | S, DS | 1, 9 | Done-when 1 (StarRocks) |
+| 11 | Pod volume, admission policy, bundle list in the manifests, restart on mapping, auth manager, policy for paused DAGs **R** | M, DS | 7, A3's reconciler | A3's hostile DAGs still red without each wall |
+| 12 | Deployment loop: check, point, confirm, start, return; gate requirements; names **R** | M, DS2, two pull requests | 2, 5, 8, 11 | Killed after every step; done-when 3 |
+| 13 | Try: states, draining, stop, restore, waiting deployments **R** | M, DS, two pull requests | 2, 12 | Killed after every step; done-when 4 |
+| 14 | Release page with rollout | M, FE | 3; real check after 12 | States of 4.3 |
+| 15 | Studio: try dialog and tab; pull request: `dags-load` | M, FE | 3; real check after 13 | States of 7.3 |
+| 16 | Exit: done-when 1 to 4 on an enforcing cluster, docs, pictures | M, QA and FE | all | all |
+
+**Order:** 1 and 2 at once, without waiting for the approval, because they decide parts of this design. After the approval 3; then
+4, 7 and the screens 14 and 15 beside each other; 5, 8; 6, 9, 11; 10, 12; 13; 16. The plans are written in waves, as for A3.
+Everything stays behind `airflow.enabled`, which the released chart refuses until A3's exit has passed.
+
+**Clean-up:** each bot removes its worktree, build folder, kind cluster and images at the end of its task; the Lead removes
+branches after the merge. Spikes leave only their findings and scripts.
+
+## 15. Risks
+
+1. **A person's DAG code shares the instance with other projects' staging.** That is the owner's choice of a shared staging and A3's
+   trust zone; the dialog, the approval page and the docs say it.
+2. **The way back is the most important part of a try.** It is one path for every outcome, tested at every step.
+3. **Draining is young in Airflow** and was only read. If task 2 finds it wanting, Egret pauses the other DAGs instead; then the
+   active runs on staging stand still during a try, and the dialog says so.
+4. **60 seconds may be short for large projects on a busy DAG processor.** The limit grows with the check's measured time; task 2
+   measures 50 files.
+5. **Cosmos and the secrets backend** touch parts that change with versions: both are pinned in the image, and the tests of
+   section 13 run on every change of it.
+
+## 16. Questions for the owner
+
+| # | Question | Default |
+|---|---|---|
+| 1 | An environment with write-audit-publish cannot use Airflow in this version. Is that acceptable? Otherwise scheduled runs would publish without the audit, or we first build runs that publish through it (estimated as a slice of its own) | Yes: one or the other, and the page says why |
+| 2 | Do new DAGs start their schedule by themselves once a release is confirmed? | Yes, unless the file says it wants to start paused |
+| 3 | Who may try on staging? | Whoever may deploy to staging; no try where staging asks for an approval |
+
+## 17. Not verified
+
+- Nothing here was built. StarRocks from a task pod was never run [K-4].
+- The behaviour of Airflow marked [R] was read in the source of 3.4.1 on 2027-01-02 and not run; task 2 runs it.
+- K-3 measured a fake Egret with a static token. The real listener, archives from the object store, and the check pod
+  exist only here.
+- That a restart of scheduler and DAG processor leaves running tasks alone, and how long it takes.
+- That Cosmos's copy of a project of 256 MB fits a task pod, and the cost of that copy per task.
+- Engines that only other operators than dbt use through the connection `warehouse`.
