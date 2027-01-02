@@ -3150,6 +3150,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "egret-airflow"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "egret-audit",
+ "egret-auth",
+ "egret-config",
+ "egret-core",
+ "egret-events",
+ "egret-metastore",
+ "egret-provisioner",
+ "egret-secrets",
+ "egret-test-db",
+ "egret-workspace",
+ "hmac 0.12.1",
+ "jsonwebtoken",
+ "rand 0.8.7",
+ "rcgen",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "sha2 0.10.9",
+ "sqlx",
+ "testcontainers",
+ "thiserror 2.0.20",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "utoipa",
+ "uuid",
+]
+
+[[package]]
 name = "egret-analytics-api"
 version = "0.1.0"
 dependencies = [
@@ -3376,6 +3414,7 @@ dependencies = [
  "bytes",
  "chrono",
  "clap",
+ "egret-airflow",
  "egret-analytics-api",
  "egret-apps",
  "egret-audit",
@@ -3541,6 +3580,7 @@ dependencies = [
  "figment",
  "serde",
  "serde_ignored",
+ "serde_json",
  "url",
 ]
 
@@ -4113,6 +4153,7 @@ dependencies = [
  "async-trait",
  "axum",
  "chrono",
+ "egret-airflow",
  "egret-analytics-api",
  "egret-apps",
  "egret-audit",
@@ -4142,11 +4183,14 @@ dependencies = [
  "egret-storage",
  "egret-test-db",
  "egret-workspace",
+ "figment",
  "hex",
  "http-body-util",
  "metrics",
  "metrics-exporter-prometheus",
+ "serde",
  "serde_json",
+ "serde_norway",
  "sha2 0.10.9",
  "sqlx",
  "tokio",

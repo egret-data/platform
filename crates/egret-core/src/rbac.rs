@@ -689,6 +689,24 @@ pub static PERMISSIONS: &[Permission] = &[
         "Manage workspace members and workspace-scoped resources",
         Scope::Workspace
     ),
+    perm!(
+        "airflow:read",
+        "Airflow",
+        "See the Airflow instances Egret runs",
+        Scope::Platform
+    ),
+    perm!(
+        "airflow:manage",
+        "Airflow",
+        "Create, stop, start and check Airflow instances and rotate Egret's key",
+        Scope::Platform
+    ),
+    perm!(
+        "airflow:delete",
+        "Airflow",
+        "Delete Airflow instances",
+        Scope::Platform
+    ),
 ];
 
 /// True if `key` is a known catalog permission.

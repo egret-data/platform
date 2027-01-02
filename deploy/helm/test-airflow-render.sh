@@ -170,7 +170,10 @@ for e in '{"address":"0.0.0.0/0","port":443}' '{"address":"10.0.0.0/8","port":44
          '{"address":"169.254.169.254","port":443}' '{"address":"0.0.0.0","port":443}' '{"address":"10.0.0.1"}' '{"port":443}'; do
   refused 'airflow.kubernetesApi' --set-json "airflow.kubernetesApi=[$e]"
 done
-for v in 0 -1 many 1.5; do refused 'airflow.maxTaskPods' --set "airflow.maxTaskPods=$v"; done
+for v in 0 -1 many 1.5; do refused 'airflow.maxTaskPods must be a whole number' --set "airflow.maxTaskPods=$v"; done
+for v in 'airflow.maxTaskPods=null' 'airflow.maxTaskPods='; do
+  refused 'airflow.maxTaskPods (it has to be set' --set "$v"
+done
 echo "refused ranges OK"
 
 # 7. rights. The whole rule set of each role is spelled out: one verb or resource more fails.
@@ -195,15 +198,15 @@ for ns in af-a af-b; do
 /serviceaccounts  list
 /services  $all
 apps/deployments  $all
-batch/jobs  create,delete,get,list,watch
+batch/jobs  create,delete,get,list,patch,watch
 networking.k8s.io/networkpolicies  list
+policy/poddisruptionbudgets  $all
 rbac.authorization.k8s.io/rolebindings  list
 EOT
 )" "egret's role in $ns"
   is "$(get "$tmp/on.out" RoleBinding $ns egret-airflow | binding)" '["Role","egret-airflow",["ServiceAccount:egret/egret"]]' "egret binding $ns"
   is "$(get "$tmp/on.out" Role $ns airflow-scheduler | rules)" "$(sort <<EOT
 /pods  create,delete,get,list,patch,watch
-/pods/log  get
 EOT
 )" "scheduler role in $ns"
   is "$(get "$tmp/on.out" RoleBinding $ns airflow-scheduler | binding)" "[\"Role\",\"airflow-scheduler\",[\"ServiceAccount:$ns/airflow-scheduler\"]]" "scheduler binding $ns"
@@ -237,7 +240,8 @@ want() {
       "ResourceQuota $ns/airflow" "LimitRange $ns/airflow"
   done
   printf '%s\n' "Role $p/egret-airflow" "RoleBinding $p/egret-airflow" "ServiceAccount $p/airflow-probe" \
-    "NetworkPolicy $p/airflow-probe" "PriorityClass -/egret-airflow-component"
+    "NetworkPolicy $p/airflow-probe" "PriorityClass -/egret-airflow-component" \
+    "ValidatingAdmissionPolicy -/egret-airflow-task-pods" "ValidatingAdmissionPolicyBinding -/egret-airflow-task-pods"
 }
 echo "rights OK"
 
@@ -342,3 +346,90 @@ is "$(kept "$tmp/on.out")" "$(for ns in af-a af-b; do
     "ResourceQuota $ns/airflow" "LimitRange $ns/airflow" "Role $ns/egret-airflow" "RoleBinding $ns/egret-airflow"
 done | sort)" "kept objects"
 echo "kept objects OK"
+
+# 14. the admission policy for task pods (what it refuses is shown on a cluster: test-airflow-admission-kind.sh)
+vap() { get "$tmp/on.out" "$1" "" egret-airflow-task-pods | yq "$2" | canon; }
+P=ValidatingAdmissionPolicy B=ValidatingAdmissionPolicyBinding
+is "$(vap $P '[.apiVersion, .spec.failurePolicy, .spec.paramKind]')" \
+  '["admissionregistration.k8s.io/v1","Fail",{"apiVersion":"v1","kind":"ConfigMap"}]' "policy head"
+is "$(vap $P '.spec.matchConstraints.resourceRules')" \
+  "$(echo '[{ apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE, DELETE], resources: [pods, pods/ephemeralcontainers, pods/resize] }]' | canon)" "what is matched"
+is "$(vap $P '.spec.matchConditions[].expression')" \
+  "\"request.userInfo.username in ['system:serviceaccount:af-a:airflow-scheduler','system:serviceaccount:af-b:airflow-scheduler']\"" "who is matched"
+listed="$(echo '{ matchExpressions: [{ key: kubernetes.io/metadata.name, operator: In, values: [af-a, af-b] }] }' | canon)"
+is "$(vap $B .spec.policyName)" '"egret-airflow-task-pods"' "binding's policy"
+is "$(vap $B .spec.validationActions)" '["Deny"]' "binding denies"
+is "$(vap $B .spec.paramRef)" "$(echo '{ name: egret-airflow-admission, parameterNotFoundAction: Deny }' | canon)" "parameters"
+is "$(vap $B .spec.matchResources.namespaceSelector)" "$listed" "listed namespaces"
+# the size is the limit range's maximum
+max=$(yq -o=json -I=0 'select(.kind == "LimitRange" and .metadata.namespace == "af-a") | .spec.limits[0].max' "$tmp/on.out")
+for r in cpu memory; do
+  grep -qF "quantity('$(yq -p=json ".$r" <<<"$max")')" "$tmp/on.out" || fail "policy does not bound $r at the limit range's max"
+done
+echo "admission policy OK"
+
+# 15. Kubernetes 1.30 is the first with this policy API
+for v in 1.29.9 1.29.0-gke.100 1.24.0; do refused 'Kubernetes 1.30' --kube-version "$v"; done
+for v in 1.30.0 1.30.0-gke.100 1.37.0; do on --kube-version "$v" >/dev/null || fail "Kubernetes $v refused"; done
+tpl --kube-version 1.29.0 >/dev/null || fail "with Airflow off, Kubernetes 1.29 is refused"
+echo "Kubernetes version OK"
+
+# 16. bundled stores: a destination that IS the bundled database or object store opens that store's
+# ingress to the instance namespaces, on the data port only
+listed_ns='{ namespaceSelector: { matchExpressions: [{ key: kubernetes.io/metadata.name, operator: In, values: [af-a, af-b] }] } }'
+admit() { echo "{ from: [$listed_ns], ports: [{ protocol: TCP, port: $1 }] }" | canon; }
+ingress() { get "$1" NetworkPolicy egret "$2" | yq -o=json -I=0 .spec.ingress; }
+# <file> <policy> <port>: the default render's rules, then exactly one for the instances
+opened() { is "$(ingress "$1" "$2" | canon)" "$({ ingress "$tmp/def.yaml" "$2"; admit "$3"; } | yq -p=json -o=json -I=0 ea '[.] | .[0] + [.[1]] | sort_keys(..)')" "$2 admits the instances"; }
+untouched() { is "$(ingress "$1" "$2" | canon)" "$(ingress "$tmp/def.yaml" "$2" | canon)" "$2 unchanged"; }
+pg='{"namespace":"egret","podSelector":{"app":"postgres"},"port":5432}'
+s3='{"namespace":"egret","podSelector":{"app":"rustfs"},"port":9000}'
+for p in egret-postgres-ingress egret-rustfs-ingress; do untouched "$tmp/on.out" $p; done
+on --set-json "airflow.database.egress=[$pg]" >"$tmp/pg.out"
+opened "$tmp/pg.out" egret-postgres-ingress 5432
+untouched "$tmp/pg.out" egret-rustfs-ingress
+on --set-json "airflow.logs.egress=[$s3]" >"$tmp/s3.out"
+opened "$tmp/s3.out" egret-rustfs-ingress 9000
+untouched "$tmp/s3.out" egret-postgres-ingress
+# either list points at either store; two entries for one store give one rule
+on --set-json "airflow.database.egress=[$s3,$pg]" --set-json "airflow.logs.egress=[$pg,$s3]" >"$tmp/both.out"
+opened "$tmp/both.out" egret-postgres-ingress 5432
+opened "$tmp/both.out" egret-rustfs-ingress 9000
+# the console stays closed to instances when other peers are given it
+on --set-json "airflow.logs.egress=[$s3]" --set-json 'deps.rustfs.networkPolicy.extraFrom=[{"podSelector":{"matchLabels":{"a":"b"}}}]' >"$tmp/x9.out"
+got=$(ingress "$tmp/x9.out" egret-rustfs-ingress | yq -p=json -o=json -I=0 '[.[] | select(.from[0].namespaceSelector.matchExpressions != null)]' | canon)
+is "$got" "$(echo "[$(admit 9000)]" | canon)" "console closed with extraFrom"
+for e in "${pg/5432/5433}" "${s3/9000/9001}"; do
+  refused 'instances are admitted on' --set-json "airflow.logs.egress=[$e]"
+done
+# the release namespace holds Egret: nothing there is a destination except a bundled store
+into='only the bundled database'
+for e in "${pg/postgres/mydb}" "${pg/postgres/egret-backend}" '{"namespace":"egret","podSelector":{"app":"postgres","tier":"x"},"port":5432}'; do
+  for list in database logs; do refused "$into" --set-json "airflow.$list.egress=[$e]"; done
+done
+# a bundled store that is switched off is not one
+refused "$into" --set postgresql.enabled=false --set externalDatabase.host=db --set externalDatabase.existingSecret=s \
+  --set-json "airflow.database.egress=[$pg]"
+refused "$into" --set rustfs.enabled=false --set externalS3.endpoint=http://s3:9000 --set externalS3.bucket=b \
+  --set externalS3.existingSecret=s --set-json "airflow.logs.egress=[$s3]"
+# outside the release namespace the chart has no say
+for e in "${pg/\"egret\"/\"db\"}" '{"namespace":"db","podSelector":{"app":"mydb"},"port":6000}'; do
+  on --set-json "airflow.database.egress=[$e]" >"$tmp/n.out" || fail "$e refused"
+  untouched "$tmp/n.out" egret-postgres-ingress
+done
+echo "bundled stores OK"
+
+# 17. the internal listener: port 8084 on the pod and the Service, admitted from the instance
+# namespaces only, and none of it with Airflow off
+is "$(ingress "$tmp/on.out" egret-ingress | canon)" "$({ ingress "$tmp/def.yaml" egret-ingress; admit 8084; } | yq -p=json -o=json -I=0 ea '[.] | .[0] + [.[1]] | sort_keys(..)')" "listener ingress"
+port_of() { get "$1" "$2" egret egret | yq -o=json -I=0 "$3" ; }
+is "$(port_of "$tmp/on.out" Service '[.spec.ports[] | select(.port == 8084) | [.name, .targetPort]]')" '[["airflow",8084]]' "service port"
+is "$(port_of "$tmp/on.out" Deployment '[.spec.template.spec.containers[0].ports[] | select(.containerPort == 8084)] | length')" 1 "container port"
+! grep -q 8084 "$tmp/def.yaml" || fail "8084 with Airflow off"
+refused 'opa.port' --set opa.port=8084 --set ranger.enabled=true
+echo "internal listener OK"
+
+# 18. settings: where the administrator URL comes from
+refused 'airflow.database.adminUrl and airflow.database.existingSecret' \
+  --set airflow.database.adminUrl=postgres://a@b/c --set airflow.database.existingSecret=mine
+echo "settings OK"

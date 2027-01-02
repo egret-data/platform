@@ -1,4 +1,5 @@
 import type { Me, WorkspaceSummary } from "@/api/hooks";
+import { AIRFLOW_RELEASED } from "@/lib/releasedFeatures";
 
 /**
  * Who may enter each top-level app, and which app a URL belongs to.
@@ -13,6 +14,7 @@ import type { Me, WorkspaceSummary } from "@/api/hooks";
  */
 export const CONTROL_PLANE_PERMS: readonly string[] = [
   "engine:read",
+  "airflow:read",
   // D3: `catalog_registry:read` gates the Catalogs section. It joined this
   // list in the SAME change that added the section, alongside `warehouse:read`
   // — the two keys overlapped through SP3c-1 so a user holding either was
@@ -67,7 +69,8 @@ function isAdminOrHoldsAny(me: Me | null | undefined, perms: readonly string[]):
 
 /** platform_admin, or any Control Plane read permission. */
 export function canEnterControlPlane(me: Me | null | undefined): boolean {
-  return isAdminOrHoldsAny(me, CONTROL_PLANE_PERMS);
+  // Until Airflow is released, `airflow:read` alone has nothing to open there.
+  return isAdminOrHoldsAny(me, CONTROL_PLANE_PERMS.filter((p) => p !== "airflow:read" || AIRFLOW_RELEASED));
 }
 
 /** platform_admin, or any Governance read permission. */

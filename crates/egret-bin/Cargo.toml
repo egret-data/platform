@@ -30,6 +30,7 @@ egret-controlplane.workspace = true
 egret-machine-idp.workspace = true
 egret-dataapi.workspace = true
 egret-workflow.workspace = true
+egret-airflow.workspace = true
 egret-dbt.workspace = true
 egret-dbt-api.workspace = true
 egret-sheets.workspace = true

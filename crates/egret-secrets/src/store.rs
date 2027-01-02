@@ -58,6 +58,34 @@ impl SecretStore {
         self.crypto()?.open(nonce, ciphertext)
     }
 
+    /// [`SecretStore::put`] on the caller's connection, so that the secret and the row that
+    /// names it are written in one transaction.
+    pub async fn put_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        kind: &str,
+        plaintext: &str,
+    ) -> Result<Uuid, SecretsError> {
+        let (nonce, ct) = self.crypto()?.seal(plaintext)?;
+        let id: Uuid =
+            sqlx::query_scalar("INSERT INTO secrets (kind, type) VALUES ($1, $2) RETURNING id")
+                .bind(kind)
+                .bind(crate::secret_type::OPAQUE)
+                .fetch_one(&mut *conn)
+                .await?;
+        sqlx::query(
+            "INSERT INTO secret_data (secret_id, key, nonce, ciphertext, key_id) \
+             VALUES ($1, 'value', $2, $3, $4)",
+        )
+        .bind(id)
+        .bind(nonce)
+        .bind(ct)
+        .bind(&self.key_id)
+        .execute(conn)
+        .await?;
+        Ok(id)
+    }
+
     /// Create a typed secret: validate, insert the `secrets` row, seal + insert one
     /// `secret_data` row per key (atomically). Returns the new id.
     pub async fn put_typed(

@@ -1,6 +1,7 @@
 {{- /*
 Who may connect to the bundled Postgres: the backend (`app: egret`) and the init Job
-(`app: egret-init`) of this release, on 5432, plus `deps.postgres.networkPolicy.extraFrom`.
+(`app: egret-init`) of this release, on 5432, plus `deps.postgres.networkPolicy.extraFrom`. With Airflow enabled and a destination that is this store,
+also the instance namespaces.
 Everything else is refused, by a CNI that enforces NetworkPolicy. `kubectl exec` and
 `kubectl port-forward` (dumps, restores) do not go through the pod network and keep working.
 */ -}}
@@ -21,6 +22,12 @@ spec:
         - { protocol: TCP, port: 5432 }
     {{- with $np.extraFrom }}
     - from: {{- toYaml . | nindent 8 }}
+      ports:
+        - { protocol: TCP, port: 5432 }
+    {{- end }}
+    {{- if include "egret.airflow.opens" (dict "root" . "app" "postgres" "port" 5432) }}
+    - from:
+        {{- include "egret.airflow.instancePeer" . | nindent 8 }}
       ports:
         - { protocol: TCP, port: 5432 }
     {{- end }}

@@ -49,6 +49,7 @@ egret-dataapi-api = { path = "crates/egret-dataapi-api" }
 egret-dataapi = { path = "crates/egret-dataapi" }
 egret-apps = { path = "crates/egret-apps" }
 egret-sheets = { path = "crates/egret-sheets" }
+egret-airflow = { path = "crates/egret-airflow" }
 # Test-only: one private, already-migrated Postgres per test process. A
 # dev-dependency of every crate whose tests talk to a database; never linked
 # into a shipped binary.

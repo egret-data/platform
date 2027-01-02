@@ -8,6 +8,44 @@ use figment::{
 };
 use serde::{Deserialize, Serialize};
 
+/// A load error is printed at start, and a setting may hold a password (a URL pasted one level
+/// too high). Keeps which key and what was expected there, drops what was found. A message of
+/// our own checks must therefore not quote the value either.
+fn without_values(error: figment::Error) -> figment::Error {
+    use figment::error::{Actual, Kind};
+    const HIDDEN: &str = "a value that is not shown";
+    let hidden = || Actual::Other(HIDDEN.to_string());
+    let mut errors: Vec<figment::Error> = error
+        .into_iter()
+        .map(|mut e| {
+            e.kind = match e.kind {
+                Kind::InvalidType(_, expected) => Kind::InvalidType(hidden(), expected),
+                Kind::InvalidValue(_, expected) => Kind::InvalidValue(hidden(), expected),
+                Kind::Unsupported(_) => Kind::Unsupported(hidden()),
+                Kind::UnsupportedKey(_, expected) => Kind::UnsupportedKey(hidden(), expected),
+                Kind::UnknownVariant(_, expected) => {
+                    Kind::UnknownVariant(HIDDEN.to_string(), expected)
+                }
+                // A file that does not parse: the parser draws the line it stopped at.
+                Kind::Message(text) => Kind::Message(
+                    text.lines()
+                        .filter(|line| !line.contains('|'))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+                other => other,
+            };
+            e
+        })
+        .collect();
+    // Iteration goes from the head to what was before it; chain them up again in that order.
+    let mut all = errors.pop().expect("an error is at least one");
+    while let Some(next) = errors.pop() {
+        all = all.chain(next);
+    }
+    all
+}
+
 /// Whether `s` is a non-negative Kubernetes quantity: decimal number, then nothing, a decimal
 /// suffix (`m k M G T P E`), a binary one (`Ki Mi Gi Ti Pi Ei`) or an exponent (`e3`, `E-2`).
 fn is_k8s_quantity(s: &str) -> bool {
@@ -57,9 +95,9 @@ fn quantity<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> 
     if is_k8s_quantity(&text) {
         Ok(text)
     } else {
-        Err(serde::de::Error::custom(format!(
-            "invalid Kubernetes quantity {text:?} (expected e.g. 2, 0.5, 500m, 2Gi, 1e3)"
-        )))
+        Err(serde::de::Error::custom(
+            "invalid Kubernetes quantity (expected e.g. 2, 0.5, 500m, 2Gi, 1e3)",
+        ))
     }
 }
 
@@ -695,6 +733,69 @@ pub struct Config {
     /// Egret Sheets server-wide knobs. Serde-defaulted: a deployment's TOML predates the section.
     #[serde(default)]
     pub sheets: SheetsConfig,
+    /// Airflow that Egret installs. Serde-defaulted: a deployment's TOML predates the section.
+    #[serde(default)]
+    pub airflow: AirflowConfig,
+}
+
+/// `[airflow]` — what the operator allows Egret to install Airflow with. Env:
+/// `EGRET_AIRFLOW__<KEY>`. Off by default.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct AirflowConfig {
+    pub enabled: bool,
+    /// The namespaces an instance may be installed in.
+    pub namespaces: Vec<String>,
+    /// The Airflow image.
+    pub image: String,
+    /// The most task pods at the same time one instance may be given.
+    pub max_task_pods: i32,
+    pub database: AirflowDatabaseConfig,
+    pub logs: AirflowLogsConfig,
+}
+
+impl Default for AirflowConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            namespaces: Vec::new(),
+            image: String::new(),
+            max_task_pods: 20,
+            database: AirflowDatabaseConfig::default(),
+            logs: AirflowLogsConfig::default(),
+        }
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct AirflowDatabaseConfig {
+    /// A role that may create databases and roles; empty when the operator creates them. It
+    /// holds a password, so `Debug` does not print it.
+    pub admin_url: String,
+    /// Where the database is: network policy egress rules.
+    pub egress: Vec<serde_json::Value>,
+}
+
+impl std::fmt::Debug for AirflowDatabaseConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let admin_url = if self.admin_url.is_empty() {
+            "unset"
+        } else {
+            "set"
+        };
+        f.debug_struct("AirflowDatabaseConfig")
+            .field("admin_url", &admin_url)
+            .field("egress", &self.egress)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct AirflowLogsConfig {
+    /// Where the log store is: network policy egress rules.
+    pub egress: Vec<serde_json::Value>,
 }
 
 /// `[sheets]` — server-wide Egret Sheets settings (S2 spec §7.4). Env: `EGRET_SHEETS__<KEY>`.
@@ -2954,6 +3055,7 @@ impl Default for Config {
             apps: default_apps(),
             dbt: DbtConfig::default(),
             sheets: SheetsConfig::default(),
+            airflow: AirflowConfig::default(),
             engines: EnginesConfig::default(),
             governance: GovernanceConfig::default(),
             audit: AuditConfig {
@@ -2986,7 +3088,7 @@ impl Config {
     /// Load and validate configuration from all layers.
     #[allow(clippy::result_large_err)]
     pub fn load() -> Result<Self, figment::Error> {
-        let mut cfg: Self = Self::figment().extract()?;
+        let mut cfg: Self = Self::figment().extract().map_err(without_values)?;
         cfg.derive_unset_urls();
         Ok(cfg)
     }
@@ -3606,6 +3708,35 @@ mod tests {
                 let err = s.validate().expect_err("out of range");
                 assert!(err.contains("sheets.doc_schema"), "{err}");
             }
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn airflow_is_off_by_default_and_reads_the_env() {
+        figment::Jail::expect_with(|jail| {
+            jail.clear_env();
+            let a = Config::load()?.airflow;
+            assert_eq!(a, AirflowConfig::default());
+            assert!(!a.enabled);
+            assert_eq!(a.max_task_pods, 20);
+            jail.set_env("EGRET_AIRFLOW__ENABLED", "true");
+            jail.set_env("EGRET_AIRFLOW__NAMESPACES", "[\"air-a\",\"air-b\"]");
+            jail.set_env(
+                "EGRET_AIRFLOW__DATABASE__ADMIN_URL",
+                "postgres://admin:hunter2@db:5432/postgres",
+            );
+            jail.set_env(
+                "EGRET_AIRFLOW__DATABASE__EGRESS",
+                "[{cidr=\"10.0.0.5/32\",port=5432}]",
+            );
+            let a = Config::load()?.airflow;
+            assert!(a.enabled);
+            assert_eq!(a.namespaces, ["air-a", "air-b"]);
+            assert_eq!(a.database.egress.len(), 1);
+            assert_eq!(a.database.egress[0]["port"], 5432);
+            let shown = format!("{a:?}");
+            assert!(!shown.contains("hunter2"), "{shown}");
             Ok(())
         });
     }
@@ -6590,5 +6721,61 @@ values = { allowed-images = [] }
             prefix: "apps".into(),
         };
         assert!(cfg.validate().is_err());
+    }
+}
+
+#[cfg(test)]
+mod load_error_tests {
+    use super::*;
+
+    const SECRET: &str = "marker-pw-7f3a";
+
+    /// The text and the debug form of the error `Config::load` gives, as `main` prints both.
+    // `Jail` fixes the closure's error type.
+    #[allow(clippy::result_large_err)]
+    fn refused(set: impl FnOnce(&mut figment::Jail)) -> String {
+        let mut shown = String::new();
+        figment::Jail::expect_with(|jail| {
+            jail.clear_env();
+            set(jail);
+            let e = Config::load().expect_err("a wrong shape");
+            shown = format!("{e}\n{e:?}");
+            Ok(())
+        });
+        shown
+    }
+
+    #[test]
+    fn a_setting_of_the_wrong_shape_names_its_key_and_not_its_value() {
+        let url = format!("postgres://admin:{SECRET}@db.test/postgres");
+        for (var, key) in [
+            ("EGRET_AIRFLOW__DATABASE", "database"),
+            ("EGRET_AIRFLOW__DATABASE__EGRESS", "egress"),
+            ("EGRET_DATABASE", "database"),
+            ("EGRET_SECURITY", "security"),
+            ("EGRET_OIDC__ENABLED", "enabled"),
+            ("EGRET_SERVER__PORT", "port"),
+        ] {
+            let shown = refused(|jail| jail.set_env(var, &url));
+            assert!(!shown.contains(SECRET), "{var}: {shown}");
+            assert!(shown.to_lowercase().contains(key), "{var}: {shown}");
+        }
+    }
+
+    #[test]
+    fn a_value_refused_by_its_own_check_is_not_repeated() {
+        let shown = refused(|jail| jail.set_env("EGRET_DBT__POD__CPU_LIMIT", SECRET));
+        assert!(!shown.contains(SECRET), "{shown}");
+        assert!(shown.to_lowercase().contains("cpu_limit"), "{shown}");
+    }
+
+    #[test]
+    fn a_broken_file_says_where_without_the_line() {
+        let shown = refused(|jail| {
+            let text = format!("[airflow.database]\nadmin_url = \"{SECRET}\n");
+            jail.create_file("egret.toml", &text).expect("file");
+        });
+        assert!(!shown.contains(SECRET), "{shown}");
+        assert!(shown.contains("line 2"), "{shown}");
     }
 }

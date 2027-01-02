@@ -301,6 +301,8 @@ pub const FEATURES: &[Feature] = &[
 /// belong to no single module, and so must not be held hostage to any module's
 /// on/off state.
 pub const UNGATED: &[&str] = &[
+    // Gated on `dbt` by its own extractor, after membership (`egret-airflow`).
+    "airflow",
     "access-requests",
     "databases",
     "engines",

@@ -1,0 +1,69 @@
+# The pod of a Managed Airflow task (Airflow's `pod_template_file`), not part of the chart: Egret
+# writes one per instance, replacing ${IMAGE} and ${INSTANCE} with the values it puts into the
+# namespace's config map `egret-airflow-admission`.
+# The admission policy (egret/templates/airflow/admission-policy.yaml) accepts exactly these volumes
+# and this Secret. Change both together; test-airflow-admission-kind.sh checks this file against it.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: task # Airflow gives every pod its own name
+  labels:
+    egret/component: task
+    egret/instance: "${INSTANCE}"
+spec:
+  serviceAccountName: airflow-worker
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 50000
+    seccompProfile: { type: RuntimeDefault }
+  # No Airflow process starts without Egret's public keys. The admission policy allows the task
+  # pod no further volume, so they are written from the config map into the pod's /tmp.
+  initContainers:
+    - name: public-keys
+      image: "${IMAGE}"
+      command:
+        - python
+        - -c
+        - import os; open("/tmp/jwks.json", "w").write(os.environ["JWKS"])
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: { drop: [ALL] }
+        readOnlyRootFilesystem: true
+      env:
+        - name: JWKS
+          valueFrom: { configMapKeyRef: { name: "airflow-public-keys-${INSTANCE}", key: jwks.json } }
+      resources:
+        requests: { cpu: 100m, memory: 64Mi }
+        limits: { cpu: "1", memory: 256Mi }
+      volumeMounts:
+        - { name: tmp, mountPath: /tmp }
+  containers:
+    - name: base # the name KubernetesExecutor puts the task's command on
+      image: "${IMAGE}"
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: { drop: [ALL] }
+        readOnlyRootFilesystem: true
+      envFrom:
+        - configMapRef: { name: "airflow-config-${INSTANCE}" }
+      env:
+        - name: EGRET_AIRFLOW_PUBLIC_KEYS
+          value: /tmp/jwks.json
+        - name: AWS_SHARED_CREDENTIALS_FILE
+          value: /var/run/egret/log-credential/credentials
+      resources:
+        requests: { cpu: 100m, memory: 384Mi }
+        limits: { cpu: "1", memory: 2Gi }
+      volumeMounts:
+        - { name: logs, mountPath: /opt/airflow/logs }
+        - { name: tmp, mountPath: /tmp }
+        - { name: log-credential, mountPath: /var/run/egret/log-credential, readOnly: true }
+  volumes:
+    - name: logs
+      emptyDir: { sizeLimit: 1Gi }
+    - name: tmp
+      emptyDir: { sizeLimit: 1Gi }
+    - name: log-credential
+      secret: { secretName: airflow-log-credential }

@@ -14,3 +14,8 @@ spec:
     # (networkpolicy-egret.yaml).
     - { name: opa, port: {{ .Values.opa.port }}, targetPort: {{ .Values.opa.port }} }
     {{- end }}
+    {{- if ((.Values.airflow | default dict).enabled) }}
+    # egret's internal listener for Airflow instances: admitted only from their namespaces
+    # (networkpolicy-egret.yaml).
+    - { name: airflow, port: {{ include "egret.airflow.internalPort" . }}, targetPort: {{ include "egret.airflow.internalPort" . }} }
+    {{- end }}

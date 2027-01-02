@@ -418,12 +418,16 @@ airflow:
   # Image for new instances. Required. It is not published: build it from airflow-image/.
   image: ""
   database:
-    # `managed` mode: an administrator URL (or a Secret holding it); both empty: `supplied` mode.
+    # `managed` mode: an administrator URL, or a Secret of yours in the release namespace holding it
+    # under the key `admin-url` (set one, not both). Both empty: `supplied` mode.
     adminUrl: ""
     existingSecret: ""
     # The database server as instances reach it. Required. Each entry is an address and port,
     # `{cidr: 10.0.1.5/32, port: 5432}`, or a service in the cluster,
     # `{namespace: db, podSelector: {app: postgres}, port: 5432}` (the pod's port, not the Service's).
+    # Bundled stores: the release namespace with `{app: postgres}` (5432) or `{app: rustfs}` (9000);
+    # the store then admits the instance namespaces.
+    # Anything else in the release namespace is refused.
     egress: []
   logs:
     # The object store as instances reach it, entries as in database.egress. Required.

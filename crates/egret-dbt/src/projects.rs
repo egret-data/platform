@@ -646,6 +646,10 @@ pub async fn update(
 pub async fn delete(st: &DbtState, ctx: &WorkspaceContext, id: Uuid) -> DbtResult<()> {
     let ws = ctx.workspace_id.0;
     let cur = st.projects.get(ws, id).await?;
+    // Before anything is stopped: a refused delete changes nothing.
+    if st.projects.airflow_mapped(ws, id).await? {
+        return Err(ApiError::Domain(DbtHttpError::AirflowEnvironmentMapped));
+    }
     // Pods first: the cascade would drop the rows that say which pods exist.
     if let Some(m) = &st.studio {
         let stopped = m.stop_project(id).await?;
@@ -657,7 +661,13 @@ pub async fn delete(st: &DbtState, ctx: &WorkspaceContext, id: Uuid) -> DbtResul
         Some(m) => m.plan_grant_revocation(&cur).await?,
         None => Vec::new(),
     };
-    st.projects.delete(ws, id).await?;
+    if let Err(e) = st.projects.delete(ws, id).await {
+        // Mapped since the check above: the foreign key of migration 0333 refused it.
+        if st.projects.airflow_mapped(ws, id).await? {
+            return Err(ApiError::Domain(DbtHttpError::AirflowEnvironmentMapped));
+        }
+        return Err(e.into());
+    }
     // The row is gone; the working copies (uncommitted work of every user) go with it. A failure
     // here never blocks the delete: it is audited and the orphan reaper retries it.
     let vol = match &st.studio {
