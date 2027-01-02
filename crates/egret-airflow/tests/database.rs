@@ -551,6 +551,23 @@ async fn a_role_that_cannot_be_dropped(server: &Server, managed: &ManagedDatabas
     // The other database's table is still there.
     server.run_in("theirs", "SELECT * FROM t").await;
     server.run("DROP DATABASE theirs").await;
+
+    // A right on a shared object that is no database, with nothing else left: no change of owner
+    // takes it away, and no other command is there to do it.
+    let id = Uuid::new_v4();
+    let name = instance_database_name(id);
+    managed.ensure(id, PASSWORD).await.expect("ensure");
+    server
+        .run(&format!("GRANT CREATE ON TABLESPACE pg_default TO {name}"))
+        .await;
+    let err = managed.delete(id).await.expect_err("held");
+    let DatabaseError::RoleHeld(commands) = err else {
+        panic!("{err}");
+    };
+    for command in &commands {
+        server.run(command).await;
+    }
+    managed.delete(id).await.expect("delete");
 }
 
 /// The connection ends at each statement, before the server has it or before its answer arrives,

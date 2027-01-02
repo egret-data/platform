@@ -848,8 +848,11 @@ async fn holds(connection: &mut PgConnection, name: &str) -> Result<Vec<String>,
                 "REVOKE ALL ON DATABASE {} FROM {role};",
                 quote_ident(&database)
             ),
-            // A tablespace or another shared object.
-            (None, None, _) => format!("REASSIGN OWNED BY {role} TO CURRENT_USER;"),
+            // A tablespace or another shared object: `REASSIGN OWNED` moves what the role owns,
+            // `DROP OWNED` takes what it was only granted.
+            (None, None, _) => {
+                format!("REASSIGN OWNED BY {role} TO CURRENT_USER;\nDROP OWNED BY {role};")
+            }
         })
         .collect();
     commands.dedup();
