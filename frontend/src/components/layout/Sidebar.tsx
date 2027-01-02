@@ -16,6 +16,7 @@ import { useAuth } from "@/auth/useAuth";
 import { appForPath, isSharedWorkspace, SHARED_WORKSPACE_FEATURE } from "@/auth/appAccess";
 import { useWorkspaceFeatures, useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { useMyWorkspaces } from "@/api/hooks";
+import { AIRFLOW_RELEASED } from "@/lib/releasedFeatures";
 import { useDesignsAvailable } from "@/api/designs";
 import { usePlanningAvailable } from "@/api/planning";
 import { EXPLORE_MODULES } from "@/lib/exploreModules";
@@ -251,7 +252,7 @@ const CONTROL_PLANE_GROUPS: NavGroup[] = [
     items: [
       { label: "Workspaces", icon: FolderKanban },
       { label: "Engines", icon: Server, perm: "engine:read" },
-      { label: "Airflow", icon: Wind, perm: "airflow:read" },
+      { label: "Airflow", icon: Wind, perm: "airflow:read", to: "airflow" },
       { label: "Catalogs", icon: Library, perm: "catalog_registry:read" },
       { label: "Storage", icon: HardDrive, perm: "storage:read" },
       { label: "Secrets", icon: KeyRound, perm: "secret:read" },
@@ -323,7 +324,7 @@ export function useNavGroups() {
     ? permissionGroups.map((group) => ({
         ...group,
         items: group.items.filter(
-          (item) => isPlatformAdmin || holdsAny(permissions, item.perm),
+          (item) => (item.to !== "airflow" || AIRFLOW_RELEASED) && (isPlatformAdmin || holdsAny(permissions, item.perm)),
         ),
       })).filter((group) => group.items.length > 0)
     : outsideWorkspace

@@ -10,6 +10,9 @@ import AirflowSettings from "../AirflowSettings";
 import { wsEnvironment, wsInstance, wsView } from "@/routes/control-plane/airflow/__tests__/airflowMock";
 import { fail, fakeApi, renderAt } from "@/routes/control-plane/airflow/__tests__/harness";
 
+// The link to Control Plane is tested as released; `airflowRelease.test.tsx` covers it switched off.
+vi.mock("@/lib/releasedFeatures", () => ({ AIRFLOW_RELEASED: true }));
+
 const INSTANCES = "GET /ws/sales/airflow";
 const MAP = (env: string) => `PUT /ws/sales/airflow/environments/${env}`;
 const MINE = "GET /me/workspaces";

@@ -24,6 +24,7 @@ import { LoginPage } from "@/auth/LoginPage";
 import { NoWorkspaceYet } from "@/auth/NoWorkspaceYet";
 import { NotFound } from "@/routes/NotFound";
 import { useAuth } from "@/auth/useAuth";
+import { AIRFLOW_RELEASED } from "@/lib/releasedFeatures";
 import { canEnterControlPlane, canEnterGovernance, pipelinesTargetWorkspace, readLastWorkspace } from "@/auth/appAccess";
 import { useMyWorkspaces } from "@/api/hooks";
 import { queryClient } from "@/api/queryClient";
@@ -595,7 +596,7 @@ function ControlPlaneIndex() {
   const { me } = useAuth();
   if (me?.platform_roles.includes("platform_admin")) return <Navigate to="/control-plane/workspaces" replace />;
   const perms = me?.permissions ?? [];
-  const first = FIRST_SECTION_BY_PERM.find((s) => perms.includes(s.perm));
+  const first = FIRST_SECTION_BY_PERM.find((s) => perms.includes(s.perm) && (s.path !== "airflow" || AIRFLOW_RELEASED));
   if (first) return <Navigate to={`/control-plane/${first.path}`} replace />;
   // `RequireControlPlaneAccess` admits anyone holding a Control Plane read
   // permission (see `CONTROL_PLANE_PERMS`), but not every one of those unlocks

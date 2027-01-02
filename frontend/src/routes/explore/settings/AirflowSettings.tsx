@@ -17,6 +17,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useWorkspacePermissionState } from "@/hooks/useWorkspaceFeatures";
 import { errorText } from "@/lib/errorText";
+import { AIRFLOW_RELEASED } from "@/lib/releasedFeatures";
 import { refreshInterval, useAirflowCan } from "@/routes/control-plane/airflow/airflowQueries";
 import { isKnownPhase } from "@/routes/control-plane/airflow/airflowTexts";
 import { StateBadge } from "@/routes/control-plane/airflow/StateBadge";
@@ -87,7 +88,7 @@ export default function AirflowSettings() {
               title="No Airflow instance yet"
               description="Ask an administrator to create one."
               action={
-                canCreate ? (
+                canCreate && AIRFLOW_RELEASED ? (
                   <Button asChild size="sm" variant="outline">
                     <Link to="/control-plane/airflow">Create one in Control Plane</Link>
                   </Button>
