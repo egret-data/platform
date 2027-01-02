@@ -2010,3 +2010,28 @@ pub fn forge_merge_calls(repo: &str) -> Vec<(i32, String, String, String)> {
         .map(|c| (c.1, c.2.clone(), c.3.clone(), c.4.clone()))
         .collect()
 }
+
+/// The job pod's own argument check (`dbt-image/egret_dbt_server/job.py`, `build_args`), run on a
+/// command exactly as egret sent it: `Some(why)` when the pod would refuse the step. Fake
+/// executors call it, so a command a caller builds cannot drift from what the pod accepts.
+#[allow(dead_code)]
+pub fn pod_refusal(command: &str, state_dir: &str) -> Option<String> {
+    const CHECK: &str = "import sys\n\
+        sys.path.insert(0, sys.argv[1])\n\
+        from egret_dbt_server import job\n\
+        try:\n    job.build_args(sys.argv[2], sys.argv[3])\n\
+        except job.Refused as e:\n    print(e)\n    sys.exit(3)\n";
+    let image = concat!(env!("CARGO_MANIFEST_DIR"), "/../../dbt-image");
+    let out = std::process::Command::new("python3")
+        .args(["-I", "-B", "-c", CHECK, image, command, state_dir])
+        .output()
+        .expect("python3 runs the job pod's argument check");
+    match out.status.code() {
+        Some(0) => None,
+        Some(3) => Some(String::from_utf8_lossy(&out.stdout).trim().to_string()),
+        _ => panic!(
+            "the job pod's argument check did not run: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    }
+}

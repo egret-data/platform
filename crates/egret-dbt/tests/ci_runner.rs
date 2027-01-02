@@ -64,6 +64,13 @@ impl JobExecutor for Exec {
     ) -> StepEnd {
         self.events.lock().unwrap().push(format!("step:{command}"));
         let _ = logs.send(("info".into(), format!("ran {command}")));
+        if let Some(why) = common::pod_refusal(command, "/state") {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("refused:{command}: {why}"));
+            return StepEnd::Failed("dbt exited with status 2".into());
+        }
         if self
             .fail_commands
             .lock()
@@ -859,6 +866,33 @@ async fn compile_release_keeps_the_manifest_or_leaves_it_to_the_first_run() {
             .await
             .unwrap();
     assert_eq!(none, 0);
+}
+
+/// Everything CI sends into a job pod, checked by the pod's own rules: the pull request checks
+/// (with the baseline compiled on the way) and the manifest of a new release.
+#[tokio::test]
+async fn every_command_ci_sends_passes_the_job_pods_check() {
+    let refused = |ev: &[String]| -> Vec<String> {
+        ev.iter()
+            .filter(|e| e.starts_with("refused:"))
+            .cloned()
+            .collect()
+    };
+    let r = rig(&[("a", "2")], Some(&[("a", "1")]), false, &[], false).await;
+    r.go().await;
+    assert_eq!(refused(&r.events()), Vec::<String>::new());
+    assert_eq!(r.status().await, "passed");
+
+    let r = rig(&[("a", "2")], Some(&[("a", "1")]), false, &[], false).await;
+    let pid = Uuid::parse_str(&r.c.pid).unwrap();
+    let rel: Uuid = sqlx::query_scalar("SELECT id FROM dbt.releases WHERE project_id = $1")
+        .bind(pid)
+        .fetch_one(&r.c.fx.db.pool)
+        .await
+        .unwrap();
+    let kept = r.runner.compile_release(pid, rel).await;
+    assert_eq!(refused(&r.events()), Vec::<String>::new());
+    assert!(kept);
 }
 
 /// F2: a mask or row filter on the whole catalog also applies to the CI service account, and
