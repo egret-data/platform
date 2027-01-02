@@ -281,3 +281,22 @@ describe("what goes away", () => {
     expect(screen.getByText("This Airflow was deleted. Its history stays. As of 14:02.")).toBeInTheDocument();
   });
 });
+
+describe("the head while Airflow does not run", () => {
+  it.each(["stopped", "blocked"] as const)("promises no next run while Airflow is %s", async (state) => {
+    fake.db.sourceState = state;
+    show(PAGE);
+    await grid();
+    expect(screen.getByText("Next run").parentElement).toHaveTextContent(/^Next run:?\s*—$/);
+    expect(screen.getByRole("button", { name: "Run now" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("switch")).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("keeps Paused", async () => {
+    fake.db.sourceState = "stopped";
+    fake.db.pipelines[0].switch = "off";
+    show(PAGE);
+    await grid();
+    expect(screen.getByText("Next run").parentElement).toHaveTextContent("Paused");
+  });
+});

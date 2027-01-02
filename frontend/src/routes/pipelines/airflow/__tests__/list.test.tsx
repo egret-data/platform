@@ -45,8 +45,12 @@ describe("which list /pipelines shows", () => {
   it("does not flash today's page before it knows, and keeps it reachable", async () => {
     show();
     expect(screen.queryByText("Pipelines of today")).toBeNull();
-    const link = await screen.findByRole("link", { name: "Pipelines in YAML" });
+    const link = await screen.findByRole("link", { name: "their own list" });
     expect(link).toHaveAttribute("href", "/pipelines/ws?list=yaml");
+    // A sentence under the description, not a word beside the environment choice.
+    expect(link.parentElement).toHaveTextContent("Your YAML pipelines are in their own list.");
+    expect(link.closest("header div")).toContainElement(screen.getByRole("heading", { level: 1 }));
+    expect(link).toHaveClass("underline");
     fireEvent.click(link);
     expect(await screen.findByText("Pipelines of today")).toBeInTheDocument();
   });
@@ -193,5 +197,19 @@ describe("the list", () => {
     fake.db.sourceState = "stopped";
     show();
     expect(await screen.findByText("Airflow is stopped. Schedules do not run. As of 14:02.")).toBeInTheDocument();
+  });
+
+  it.each(["stopped", "blocked"] as const)("promises no next run while Airflow is %s", async (state) => {
+    fake.db.sourceState = state;
+    show();
+    const daily = within(await row("daily_sales"));
+    expect(daily.queryByText("Jan 3, 06:00")).toBeNull();
+    expect(daily.queryByText("in 16 hours")).toBeNull();
+    expect(daily.getByText("—")).toBeInTheDocument();
+    for (const control of [daily.getByRole("button", { name: "Run now" }), daily.getByRole("switch")]) {
+      expect(control).toHaveAttribute("aria-disabled", "true");
+      expect(control).toHaveAttribute("title", "This environment has no running Airflow instance.");
+    }
+    expect(within(await row("finance_close")).getByText("Paused")).toBeInTheDocument();
   });
 });

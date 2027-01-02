@@ -23,7 +23,7 @@ import { useSwitch } from "./PipelineSwitch";
 import { RecentRuns } from "./RecentRuns";
 import { RunButton, RunNowDialog } from "./RunNowDialog";
 import { runState } from "./runStates";
-import { ago, clock, dayTime, until } from "./runTexts";
+import { ago, clock, dayTime, runsSchedules, until } from "./runTexts";
 import { usePipelines, type ListFilter } from "./runsApi";
 import { SourceNote } from "./SourceNote";
 
@@ -61,13 +61,13 @@ function LastRun({ p }: { p: AirflowPipeline }) {
   );
 }
 
-function NextRun({ p }: { p: AirflowPipeline }) {
+function NextRun({ p, planned }: { p: AirflowPipeline; planned: boolean }) {
   if (p.overdue_since) {
     return <StatusBadge tone="highlight">{`Should have started at ${clock(p.overdue_since)}`}</StatusBadge>;
   }
   if (p.switch === "off_after_run") return <span className="text-muted-foreground">Off after the current run</span>;
   if (p.switch !== "on") return <StatusBadge tone="highlight">Paused</StatusBadge>;
-  if (!p.next_run_at) return <span className="text-muted-foreground">—</span>;
+  if (!planned || !p.next_run_at) return <span className="text-muted-foreground">—</span>;
   return (
     <div className="tabular-nums">
       <p>{dayTime(p.next_run_at)}</p>
@@ -78,11 +78,11 @@ function NextRun({ p }: { p: AirflowPipeline }) {
 
 const Bars = ({ ws, p }: { ws: string; p: AirflowPipeline }) => <RecentRuns ws={ws} dag={p.dag_id} runs={p.recent} />;
 
-type Row = { ws: string; p: AirflowPipeline; onRun: (p: AirflowPipeline) => void };
+type Row = { ws: string; p: AirflowPipeline; planned: boolean; onRun: (p: AirflowPipeline) => void };
 
 const rowKey = (p: AirflowPipeline) => `${p.environment.id}/${p.project.id}/${p.dag_id}`;
 
-function TableRow({ ws, p, onRun }: Row) {
+function TableRow({ ws, p, planned, onRun }: Row) {
   const { control, note } = useSwitch(ws, p);
   return (
     <>
@@ -92,7 +92,7 @@ function TableRow({ ws, p, onRun }: Row) {
         <td className="px-3 py-2">{p.schedule ?? "No schedule"}</td>
         <td className="px-3 py-2"><LastRun p={p} /></td>
         <td className="px-3 py-2"><Bars ws={ws} p={p} /></td>
-        <td className="whitespace-nowrap px-3 py-2"><NextRun p={p} /></td>
+        <td className="whitespace-nowrap px-3 py-2"><NextRun p={p} planned={planned} /></td>
         <td className="px-3 py-2">{p.owner ?? "—"}</td>
         <td className="px-3 py-2 text-right"><RunButton pipeline={p} onRun={onRun} /></td>
       </tr>
@@ -105,7 +105,7 @@ function TableRow({ ws, p, onRun }: Row) {
   );
 }
 
-function PipelineTable({ ws, items, onRun }: { ws: string; items: AirflowPipeline[]; onRun: Row["onRun"] }) {
+function PipelineTable({ ws, items, planned, onRun }: Omit<Row, "p"> & { items: AirflowPipeline[] }) {
   return (
     <ScrollX className="rounded-md border">
       {/* Hand-written (FE-PAGE-4): a row holds controls of its own and a sentence may follow it. */}
@@ -119,14 +119,14 @@ function PipelineTable({ ws, items, onRun }: { ws: string; items: AirflowPipelin
           </tr>
         </thead>
         <tbody>
-          {items.map((p) => <TableRow key={rowKey(p)} ws={ws} p={p} onRun={onRun} />)}
+          {items.map((p) => <TableRow key={rowKey(p)} ws={ws} p={p} planned={planned} onRun={onRun} />)}
         </tbody>
       </table>
     </ScrollX>
   );
 }
 
-function Card({ ws, p, onRun }: Row) {
+function Card({ ws, p, planned, onRun }: Row) {
   const { control, note } = useSwitch(ws, p);
   return (
     <li className="space-y-3 rounded-md border p-3 text-sm">
@@ -142,7 +142,7 @@ function Card({ ws, p, onRun }: Row) {
       </div>
       <div className="flex items-center justify-between gap-3 border-t pt-3">
         <span className="text-muted-foreground">Next run</span>
-        <div className="text-right"><NextRun p={p} /></div>
+        <div className="text-right"><NextRun p={p} planned={planned} /></div>
       </div>
       <div className="flex justify-end"><RunButton pipeline={p} onRun={onRun} /></div>
     </li>
@@ -187,10 +187,11 @@ export function AirflowPipelinesPage({ environments }: { environments: AirflowWo
       const title = head.source_state === "none" || !hasAirflow ? NO_AIRFLOW : head.counts.all === 0 ? NO_DAGS : tab.empty;
       return <EmptyState icon={Workflow} title={title} />;
     }
-    if (!phone) return <PipelineTable ws={workspace} items={items} onRun={setToRun} />;
+    const planned = runsSchedules(head.source_state);
+    if (!phone) return <PipelineTable ws={workspace} items={items} planned={planned} onRun={setToRun} />;
     return (
       <ul className="space-y-3">
-        {items.map((p) => <Card key={rowKey(p)} ws={workspace} p={p} onRun={setToRun} />)}
+        {items.map((p) => <Card key={rowKey(p)} ws={workspace} p={p} planned={planned} onRun={setToRun} />)}
       </ul>
     );
   };
@@ -198,12 +199,20 @@ export function AirflowPipelinesPage({ environments }: { environments: AirflowWo
   return (
     <ListPageShell
       title="Pipelines"
-      description={`The DAGs that run in the chosen environment${oneRelease ? `, from release ${oneRelease}` : ""}.`}
+      description={
+        <>
+          {`The DAGs that run in the chosen environment${oneRelease ? `, from release ${oneRelease}` : ""}.`}
+          <span className="block">
+            {"Your YAML pipelines are in "}
+            <Link to={`${listPath(workspace, {})}?list=yaml`} className="font-medium text-foreground underline underline-offset-4">
+              their own list
+            </Link>
+            .
+          </span>
+        </>
+      }
       action={
         <>
-          <Link to={`${listPath(workspace, {})}?list=yaml`} className="text-sm font-medium hover:underline">
-            Pipelines in YAML
-          </Link>
           {projects.length > 1 ? (
             <Select value={project ?? "all"} onValueChange={(v) => set("project", v === "all" ? null : v)}>
               <SelectTrigger aria-label="Project" className="w-40"><SelectValue /></SelectTrigger>

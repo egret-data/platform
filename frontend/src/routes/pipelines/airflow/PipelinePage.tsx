@@ -23,7 +23,7 @@ import { PipelineSwitch } from "./PipelineSwitch";
 import { RunGrid } from "./RunGrid";
 import { RunButton, RunNowDialog } from "./RunNowDialog";
 import { RunSummaryCard } from "./RunSummaryCard";
-import { dayTime } from "./runTexts";
+import { dayTime, runsSchedules } from "./runTexts";
 import { useGrid, usePipeline } from "./runsApi";
 import { SourceNote } from "./SourceNote";
 import { TasksTab } from "./TasksTab";
@@ -36,11 +36,11 @@ const TABS: { value: PipelineTab; label: string }[] = [
 ];
 const COUNTS = [14, 25, 50];
 
-function nextRun(p: AirflowPipeline) {
+function nextRun(p: AirflowPipeline, planned: boolean) {
   if (p.overdue_since) return `Overdue since ${dayTime(p.overdue_since)}`;
   if (p.switch === "off_after_run") return "Off after the current run";
   if (p.switch !== "on") return "Paused";
-  return p.next_run_at ? dayTime(p.next_run_at) : "—";
+  return planned && p.next_run_at ? dayTime(p.next_run_at) : "—";
 }
 
 function Refused({ error }: { error: unknown }) {
@@ -168,7 +168,7 @@ export function PipelinePage() {
         meta={
           <div className="mt-2 grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:flex sm:flex-wrap">
             <DetailFact icon={Clock} label="Schedule" value={p.schedule ?? "No schedule"} />
-            <DetailFact icon={Calendar} label="Next run" value={nextRun(p)} />
+            <DetailFact icon={Calendar} label="Next run" value={nextRun(p, runsSchedules(detail.source_state))} />
             <DetailFact icon={User} label="Owner" value={p.owner ?? "—"} />
             <DetailFact
               icon={Package}

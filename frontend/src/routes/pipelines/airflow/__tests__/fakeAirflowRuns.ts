@@ -114,13 +114,28 @@ export function fakeAirflow(now: Date = new Date()) {
   const ok = (body: unknown, status = 200): FakeReply => ({ status, body });
   const no = (r: FakeRefusal): FakeReply => ({ status: r.status, body: { error: r.error, code: r.code, details: r.details ?? null } });
   const head = () => ({ as_of: db.asOf, source_state: db.sourceState });
+  /** Why nothing runs, when nothing does: then no action is taken, on a page or by a write. */
+  const why = () =>
+    ({ stopped: "stopped", blocked: "blocked", deleted: "disabled", unmapped: "not_mapped" } as Record<string, string>)[db.sourceState];
+  const notReady = (reason: string): FakeRefusal => ({
+    status: 422, code: "airflow_not_ready", error: "This environment has no running Airflow instance.", details: { why: reason },
+  });
+  /** A pipeline as a page shows it now. */
+  const seen = (p: AirflowPipeline): AirflowPipeline => {
+    const reason = why();
+    if (!reason) return p;
+    const { code, error: message, details } = notReady(reason);
+    const refused: AirflowMayAct = { allowed: false, refusal: { code, message, details } };
+    return { ...p, actions: { run: refused, switch: refused } };
+  };
   const notFound: FakeRefusal = { status: 404, code: "not_found", error: "Not found." };
 
   function write(body: Record<string, unknown>, kind: AirflowAction["kind"], apply: () => void): FakeReply {
     const id = String(body.action_id);
     const known = actions.get(id);
     if (known) return ok(known.action, 202);
-    const refusal = db.refusals.shift();
+    const reason = why();
+    const refusal = db.refusals.shift() ?? (reason ? notReady(reason) : undefined);
     if (refusal) return no(refusal);
     const action: AirflowAction = {
       id, kind, state: "sending", code: null, message: null, run: null,
@@ -153,7 +168,7 @@ export function fakeAirflow(now: Date = new Date()) {
       const failed = all.filter((p) => p.last_run?.state === "failed");
       const paused = all.filter((p) => p.switch !== "on");
       const state = q.get("state") ?? "all";
-      return ok({ ...head(), counts: { all: all.length, failed: failed.length, paused: paused.length }, items: state === "failed" ? failed : state === "paused" ? paused : all, next_cursor: null });
+      return ok({ ...head(), counts: { all: all.length, failed: failed.length, paused: paused.length }, items: (state === "failed" ? failed : state === "paused" ? paused : all).map(seen), next_cursor: null });
     }
 
     const action = /^\/actions\/(.+)$/.exec(path);
@@ -179,7 +194,7 @@ export function fakeAirflow(now: Date = new Date()) {
       if (method === "POST") return write(body!, "run", () => {});
       if (sub === "") {
         return ok({
-          ...head(), pipeline: found, description: null, task_count: tasks.length, standing_runs: db.standingRuns,
+          ...head(), pipeline: seen(found), description: null, task_count: tasks.length, standing_runs: db.standingRuns,
           last_failure: found.last_run?.state === "failed" ? { run: found.last_run, failure } : null,
           failing_tests: null, alerts: null, issue: null, ...db.detail,
         });

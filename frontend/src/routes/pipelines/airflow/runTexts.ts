@@ -2,7 +2,7 @@ import dayjs from "dayjs";
 import type { ApiError } from "@/api/client";
 import { errorText } from "@/lib/errorText";
 import { timeAgo } from "@/lib/relativeTime";
-import type { AirflowFailure } from "./airflowRunTypes";
+import type { AirflowFailure, AirflowSourceState } from "./airflowRunTypes";
 
 export const clock = (iso: string) => dayjs(iso).format("HH:mm");
 export const dayTime = (iso: string) => dayjs(iso).format("MMM D, HH:mm");
@@ -12,6 +12,9 @@ export const ago = (iso: string) => (dayjs(iso).isAfter(dayjs()) ? "a few second
 
 /** What is to come; a time that has passed is due. */
 export const until = (iso: string) => (dayjs(iso).isAfter(dayjs()) ? dayjs(iso).fromNow() : "due now");
+
+/** Whether this Airflow can start anything on its own: a planned time is a promise only then. */
+export const runsSchedules = (s: AirflowSourceState) => !["stopped", "blocked", "deleted", "unmapped"].includes(s);
 
 export function duration(s: number | null | undefined): string {
   if (s === null || s === undefined) return "—";
