@@ -41,6 +41,9 @@ spec:
             {{- if and .Values.opa.enabled .Values.ranger.enabled }}
             - { name: opa, containerPort: {{ .Values.opa.port }} }
             {{- end }}
+            {{- if ((.Values.airflow | default dict).enabled) }}
+            - { name: airflow, containerPort: {{ include "egret.airflow.internalPort" . }} }
+            {{- end }}
           envFrom:
             - configMapRef: { name: egret-env }
           env:
@@ -52,6 +55,10 @@ spec:
             - { name: EGRET_OIDC__CLIENT_SECRET, valueFrom: { secretKeyRef: { name: egret-secrets, key: oidc-client-secret } } }
             {{- if .Values.metrics.token }}
             - { name: EGRET_METRICS__TOKEN, valueFrom: { secretKeyRef: { name: egret-secrets, key: metrics-token } } }
+            {{- end }}
+            {{- if ((.Values.airflow | default dict).enabled) }}
+            {{- include "egret.airflow.validate" . }}
+            {{- include "egret.airflow.env" . | nindent 12 }}
             {{- end }}
             {{- if .Values.ingress.tls.enabled }}
             # TLS ends at the ingress, so the backend itself sees plain http; its cookies must still be

@@ -670,6 +670,15 @@ pub fn opa_router(state: &AppState) -> Option<Router> {
     })
 }
 
+/// The listener Airflow instances reach ([`egret_airflow::internal_router`], its own port). It takes
+/// no part of the application state, so no public route or session can be on it. `None` unless
+/// Airflow is enabled.
+pub fn airflow_internal_router(config: &egret_config::AirflowConfig) -> Option<Router> {
+    config
+        .enabled
+        .then(|| request_id::with_request_id(egret_airflow::internal_router()))
+}
+
 /// Liveness: the process is up. Always 200.
 async fn healthz() -> impl IntoResponse {
     Json(serde_json::json!({ "status": "ok" }))

@@ -49,6 +49,10 @@ sha2.workspace = true
 
 [dev-dependencies]
 tower.workspace = true
+# `helm_airflow.rs` reads the rendered chart and loads the config from exactly its env.
+serde_norway = "0.9"
+serde.workspace = true
+figment = { version = "0.10", features = ["toml", "env", "test"] }
 # A lazy pool with a SHORT `acquire_timeout`. `Db::connect_lazy` uses sqlx's
 # 30 s default, so every test whose request reaches a database call — the
 # `/readyz` 503 and the serving path's own access-log insert — paid 30 s to fail.

@@ -372,3 +372,55 @@ for v in 1.29.9 1.29.0-gke.100 1.24.0; do refused 'Kubernetes 1.30' --kube-versi
 for v in 1.30.0 1.30.0-gke.100 1.37.0; do on --kube-version "$v" >/dev/null || fail "Kubernetes $v refused"; done
 tpl --kube-version 1.29.0 >/dev/null || fail "with Airflow off, Kubernetes 1.29 is refused"
 echo "Kubernetes version OK"
+
+# 16. bundled stores: a destination that IS the bundled database or object store opens that store's
+# ingress to the instance namespaces, on the data port only
+listed_ns='{ namespaceSelector: { matchExpressions: [{ key: kubernetes.io/metadata.name, operator: In, values: [af-a, af-b] }] } }'
+admit() { echo "{ from: [$listed_ns], ports: [{ protocol: TCP, port: $1 }] }" | canon; }
+ingress() { get "$1" NetworkPolicy egret "$2" | yq -o=json -I=0 .spec.ingress; }
+# <file> <policy> <port>: the default render's rules, then exactly one for the instances
+opened() { is "$(ingress "$1" "$2" | canon)" "$({ ingress "$tmp/def.yaml" "$2"; admit "$3"; } | yq -p=json -o=json -I=0 ea '[.] | .[0] + [.[1]] | sort_keys(..)')" "$2 admits the instances"; }
+untouched() { is "$(ingress "$1" "$2" | canon)" "$(ingress "$tmp/def.yaml" "$2" | canon)" "$2 unchanged"; }
+pg='{"namespace":"egret","podSelector":{"app":"postgres"},"port":5432}'
+s3='{"namespace":"egret","podSelector":{"app":"rustfs"},"port":9000}'
+for p in egret-postgres-ingress egret-rustfs-ingress; do untouched "$tmp/on.out" $p; done
+on --set-json "airflow.database.egress=[$pg]" >"$tmp/pg.out"
+opened "$tmp/pg.out" egret-postgres-ingress 5432
+untouched "$tmp/pg.out" egret-rustfs-ingress
+on --set-json "airflow.logs.egress=[$s3]" >"$tmp/s3.out"
+opened "$tmp/s3.out" egret-rustfs-ingress 9000
+untouched "$tmp/s3.out" egret-postgres-ingress
+# either list points at either store; two entries for one store give one rule
+on --set-json "airflow.database.egress=[$s3,$pg]" --set-json "airflow.logs.egress=[$pg,$s3]" >"$tmp/both.out"
+opened "$tmp/both.out" egret-postgres-ingress 5432
+opened "$tmp/both.out" egret-rustfs-ingress 9000
+# the console stays closed to instances when other peers are given it
+on --set-json "airflow.logs.egress=[$s3]" --set-json 'deps.rustfs.networkPolicy.extraFrom=[{"podSelector":{"matchLabels":{"a":"b"}}}]' >"$tmp/x9.out"
+got=$(ingress "$tmp/x9.out" egret-rustfs-ingress | yq -p=json -o=json -I=0 '[.[] | select(.from[0].namespaceSelector.matchExpressions != null)]' | canon)
+is "$got" "$(echo "[$(admit 9000)]" | canon)" "console closed with extraFrom"
+for e in "${pg/5432/5433}" "${s3/9000/9001}"; do
+  refused 'instances are admitted on' --set-json "airflow.logs.egress=[$e]"
+done
+# not the bundled store: nothing opens and nothing is refused
+for e in "${pg/\"egret\"/\"db\"}" "${pg/postgres/mydb}" '{"namespace":"egret","podSelector":{"app":"postgres","tier":"x"},"port":6000}'; do
+  on --set-json "airflow.database.egress=[$e]" >"$tmp/n.out" || fail "$e refused"
+  untouched "$tmp/n.out" egret-postgres-ingress
+done
+on --set postgresql.enabled=false --set externalDatabase.host=db --set externalDatabase.existingSecret=s \
+  --set-json "airflow.database.egress=[${pg/5432/6000}]" >/dev/null || fail "no bundled database, yet its port is demanded"
+echo "bundled stores OK"
+
+# 17. the internal listener: port 8084 on the pod and the Service, admitted from the instance
+# namespaces only, and none of it with Airflow off
+is "$(ingress "$tmp/on.out" egret-ingress | canon)" "$({ ingress "$tmp/def.yaml" egret-ingress; admit 8084; } | yq -p=json -o=json -I=0 ea '[.] | .[0] + [.[1]] | sort_keys(..)')" "listener ingress"
+port_of() { get "$1" "$2" egret egret | yq -o=json -I=0 "$3" ; }
+is "$(port_of "$tmp/on.out" Service '[.spec.ports[] | select(.port == 8084) | [.name, .targetPort]]')" '[["airflow",8084]]' "service port"
+is "$(port_of "$tmp/on.out" Deployment '[.spec.template.spec.containers[0].ports[] | select(.containerPort == 8084)] | length')" 1 "container port"
+! grep -q 8084 "$tmp/def.yaml" || fail "8084 with Airflow off"
+refused 'opa.port' --set opa.port=8084 --set ranger.enabled=true
+echo "internal listener OK"
+
+# 18. settings: where the administrator URL comes from
+refused 'airflow.database.adminUrl and airflow.database.existingSecret' \
+  --set airflow.database.adminUrl=postgres://a@b/c --set airflow.database.existingSecret=mine
+echo "settings OK"

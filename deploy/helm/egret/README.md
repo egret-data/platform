@@ -131,7 +131,8 @@ helm upgrade --install egret deploy/helm/egret -n egret \
 ### Managed Airflow (not released)
 
 `airflow.enabled` is `false` and the render refuses `true`. With it off, nothing of Airflow is rendered.
-The chart part that exists prepares the walls around instances; egret cannot create an instance yet.
+The chart part that exists prepares the walls around instances and starts the internal listener; egret
+cannot create an instance yet.
 With Airflow enabled the chart needs Kubernetes 1.30 or newer.
 
 Per namespace in `airflow.namespaces`: a Role for egret's account (deployments, services, config maps,
@@ -144,6 +145,21 @@ each per cluster, so one release per cluster can enable Airflow).
 
 Required when enabled: `airflow.namespaces`, `airflow.image`, `airflow.database.egress`,
 `airflow.logs.egress`, and the Kubernetes API's address (looked up, or `airflow.kubernetesApi`).
+
+**Backend.** With Airflow enabled the chart passes these settings to egret as `EGRET_AIRFLOW__*`. The
+database administrator URL comes from a Secret: `airflow.database.adminUrl` (stored in `egret-secrets`;
+restart the backend after changing it) or `airflow.database.existingSecret`, a Secret of yours with the
+key `admin-url`. Set one, not both; with neither, databases are supplied by you.
+
+**Internal listener.** egret also listens on port 8084 (`GET /healthz` only), with none of the public
+API's routes or sessions. With `engineNetworkPolicy.enabled` (the default) `egret-ingress` admits the
+instance namespaces to it and no one else. With it set to `false` there is no such policy, and any pod
+can reach the health answer. `opa.port` cannot be 8084.
+
+**Bundled stores.** A `database.egress` or `logs.egress` entry `{namespace: <release namespace>,
+podSelector: {app: postgres}, port: 5432}` or `{..., podSelector: {app: rustfs}, port: 9000}` also opens
+that store's ingress policy to the instance namespaces, on that port only (never the object store's
+console). Another port for these selectors is refused.
 
 `airflow.clusterCidrs` (the cluster's pod, service and node ranges) must hold at least one IPv4 range
 when `airflow.egress.extraRanges` is set or when `database.egress` or `logs.egress` has a `{cidr, port}`

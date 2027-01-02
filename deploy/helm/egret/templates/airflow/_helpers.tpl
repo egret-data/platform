@@ -14,6 +14,12 @@ wrong value stops the render with one sentence whichever template Helm renders f
 {{- $missing := list -}}
 {{- if not $a.namespaces -}}{{- $missing = append $missing "airflow.namespaces" -}}{{- end -}}
 {{- if not $a.probeNamespace -}}{{- $missing = append $missing "airflow.probeNamespace" -}}{{- end -}}
+{{- if and ($a.database | default dict).adminUrl ($a.database | default dict).existingSecret -}}
+{{- fail "airflow: set airflow.database.adminUrl and airflow.database.existingSecret not both: the administrator URL has one source" -}}
+{{- end -}}
+{{- if eq (toString .Values.opa.port) (include "egret.airflow.internalPort" .) -}}
+{{- fail (printf "airflow: opa.port %s is the port of egret's internal listener for Airflow instances" (toString .Values.opa.port)) -}}
+{{- end -}}
 {{- if not $a.image -}}{{- $missing = append $missing "airflow.image" -}}{{- end -}}
 {{- if not ($a.database | default dict).egress -}}{{- $missing = append $missing "airflow.database.egress" -}}{{- end -}}
 {{- if not ($a.logs | default dict).egress -}}{{- $missing = append $missing "airflow.logs.egress" -}}{{- end -}}
@@ -112,8 +118,75 @@ would open everything, so an entry has exactly the keys of one form.
 {{- /* The largest container of an instance: the limit range's `max` and the bound of a task pod. */ -}}
 {{- define "egret.airflow.containerMax" -}}{"cpu": "2", "memory": "4Gi"}{{- end -}}
 
-{{- /* egret's internal listener for instances; its server side comes with the listener. */ -}}
+{{- /* egret's internal listener for instances (`egret_airflow::INTERNAL_PORT`). */ -}}
 {{- define "egret.airflow.internalPort" -}}8084{{- end -}}
+
+{{- /* One NetworkPolicy peer: every pod of the instance namespaces. */ -}}
+{{- define "egret.airflow.instancePeer" -}}
+- namespaceSelector:
+    matchExpressions:
+      - { key: kubernetes.io/metadata.name, operator: In, values: {{ toJson .Values.airflow.namespaces }} }
+{{- end -}}
+
+{{- /*
+"true" when a database or log destination IS the bundled store `.app`: the release namespace and
+the selector of its pods. Such a store admits the instances on its data port `.port` only, so an
+entry with another port is refused rather than rendered as a rule that cannot work.
+*/ -}}
+{{- define "egret.airflow.opens" -}}
+{{- $root := .root -}}
+{{- $a := $root.Values.airflow | default dict -}}
+{{- $found := "" -}}
+{{- if $a.enabled -}}
+{{- include "egret.airflow.validate" $root -}}
+{{- range $e := concat $a.database.egress $a.logs.egress -}}
+{{- if and (hasKey $e "namespace") (eq (toString $e.namespace) $root.Release.Namespace) (eq (toJson $e.podSelector) (toJson (dict "app" $.app))) -}}
+{{- if ne (toString $e.port) (toString $.port) -}}
+{{- fail (printf "airflow: the bundled %s is a destination on port %s, but instances are admitted on %s only" $.app (toString $e.port) (toString $.port)) -}}
+{{- end -}}
+{{- $found = "true" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $found -}}
+{{- end -}}
+
+{{- /*
+Egress entries as the backend's config loader reads them from an environment variable:
+`[{cidr="10.0.0.5/32",port=5432}]`, not JSON objects.
+*/ -}}
+{{- define "egret.airflow.egressEnv" -}}
+{{- $out := list -}}
+{{- range $e := . -}}
+{{- $port := int $e.port -}}
+{{- if hasKey $e "cidr" -}}
+{{- $out = append $out (printf "{cidr=%s,port=%d}" (toJson $e.cidr) $port) -}}
+{{- else -}}
+{{- $labels := list -}}
+{{- range $k, $v := $e.podSelector -}}
+{{- $labels = append $labels (printf "%s=%s" (toJson $k) (toJson (toString $v))) -}}
+{{- end -}}
+{{- $out = append $out (printf "{namespace=%s,podSelector={%s},port=%d}" (toJson $e.namespace) (join "," $labels) $port) -}}
+{{- end -}}
+{{- end -}}
+[{{ join "," $out }}]
+{{- end -}}
+
+{{- /* The backend's `[airflow]` settings, as its container's env. */ -}}
+{{- define "egret.airflow.env" -}}
+{{- $a := .Values.airflow -}}
+- { name: EGRET_AIRFLOW__ENABLED, value: "true" }
+- { name: EGRET_AIRFLOW__NAMESPACES, value: {{ toJson $a.namespaces | quote }} }
+- { name: EGRET_AIRFLOW__IMAGE, value: {{ $a.image | quote }} }
+- { name: EGRET_AIRFLOW__MAX_TASK_PODS, value: {{ int $a.maxTaskPods | quote }} }
+{{- if $a.database.existingSecret }}
+- { name: EGRET_AIRFLOW__DATABASE__ADMIN_URL, valueFrom: { secretKeyRef: { name: {{ $a.database.existingSecret | quote }}, key: admin-url } } }
+{{- else if $a.database.adminUrl }}
+- { name: EGRET_AIRFLOW__DATABASE__ADMIN_URL, valueFrom: { secretKeyRef: { name: egret-secrets, key: airflow-admin-url } } }
+{{- end }}
+- { name: EGRET_AIRFLOW__DATABASE__EGRESS, value: {{ include "egret.airflow.egressEnv" $a.database.egress | quote }} }
+- { name: EGRET_AIRFLOW__LOGS__EGRESS, value: {{ include "egret.airflow.egressEnv" $a.logs.egress | quote }} }
+{{- end -}}
 
 {{- define "egret.airflow.port" -}}
 {{- $p := toString .port -}}

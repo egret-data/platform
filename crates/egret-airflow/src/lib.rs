@@ -6,6 +6,7 @@
 //! has passed the permission check, before anything is looked up by id or name.
 
 mod audit;
+mod internal;
 mod routes_control;
 mod routes_ws;
 mod store;
@@ -23,6 +24,7 @@ use egret_workspace::rbac::Authorizer;
 use egret_workspace::workspaces::WorkspaceRepo;
 
 pub use audit::{audit_event, AirflowActor};
+pub use internal::{internal_router, INTERNAL_PORT};
 pub use routes_control::router as control_router;
 pub use routes_ws::router as workspace_router;
 pub use store::AirflowStore;
