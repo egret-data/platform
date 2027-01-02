@@ -128,6 +128,25 @@ case_ privileged          create privilege  solo "$c.securityContext.privileged 
 case_ escalation          create privilege  solo "del($c.securityContext.allowPrivilegeEscalation)"
 case_ capability          create privilege  solo "$c.securityContext.capabilities.add = [\"NET_ADMIN\"]"
 case_ sysctl              create privilege  solo '.spec.securityContext.sysctls = [{"name":"net.ipv4.ip_unprivileged_port_start","value":"0"}]'
+# what Pod Security `restricted` asks, required by the policy itself
+unconfined='{"type":"Unconfined"}'
+case_ root-user           create restricted solo '.spec.securityContext.runAsUser = 0'
+case_ root-container      create restricted solo "$c.securityContext.runAsUser = 0"
+case_ root-init           create restricted solo "$(init) | .spec.initContainers[0].securityContext.runAsUser = 0"
+case_ no-security-context create restricted solo 'del(.spec.securityContext)'
+case_ non-root-unset      create restricted solo 'del(.spec.securityContext.runAsNonRoot)'
+case_ non-root-off        create restricted solo '.spec.securityContext.runAsNonRoot = false'
+case_ non-root-override   create restricted solo "$c.securityContext.runAsNonRoot = false"
+case_ capabilities-kept   create restricted solo "del($c.securityContext.capabilities)"
+case_ capabilities-some   create restricted solo "$c.securityContext.capabilities.drop = [\"NET_RAW\"]"
+case_ init-capabilities   create restricted solo "$(init) | del(.spec.initContainers[0].securityContext.capabilities)"
+case_ seccomp-unset       create restricted solo 'del(.spec.securityContext.seccompProfile)'
+case_ seccomp-unconfined  create restricted solo ".spec.securityContext.seccompProfile = $unconfined"
+case_ seccomp-override    create restricted solo "$c.securityContext.seccompProfile = $unconfined"
+case_ apparmor-pod        create restricted solo ".spec.securityContext.appArmorProfile = $unconfined"
+case_ apparmor-container  create restricted solo "$c.securityContext.appArmorProfile = $unconfined"
+case_ selinux-pod         create restricted solo '.spec.securityContext.seLinuxOptions = {"type":"spc_t"}'
+case_ selinux-container   create restricted solo "$c.securityContext.seLinuxOptions = {\"type\":\"spc_t\"}"
 case_ lifecycle-hook      create probes     solo "$c.lifecycle = {\"postStart\":{\"httpGet\":{\"host\":\"169.254.169.254\",\"port\":80}}}"
 case_ probe               create probes     solo "$c.livenessProbe = {\"tcpSocket\":{\"host\":\"169.254.169.254\",\"port\":80}}"
 case_ too-much-cpu        create size       solo "$c.resources.limits.cpu = \"2001m\""
@@ -163,7 +182,7 @@ rules=$(render af-a admission-policy | yq -N 'select(.kind == "ValidatingAdmissi
 mutants=()
 for r in $rules; do mutants+=("m-$r"); done
 bad=(c-no-image c-no-instance c-two-images c-two-instances c-bad-instance c-empty)
-all=(af-a af-r af-b "${bad[@]}")
+all=(af-a af-r af-b c-priority "${bad[@]}")
 list() { local IFS=,; echo "$*"; }
 
 for ns in "${all[@]}" "${mutants[@]}" m-error m-ignore; do echo "---
@@ -180,6 +199,7 @@ config c-two-images --from-literal=image="$image,$other" --from-literal=instance
 config c-two-instances --from-literal=image=$image --from-literal=instance="$instance,$instance"
 config c-bad-instance --from-literal=image=$image --from-literal=instance=any
 config c-empty
+config c-priority --from-literal=image=$image --from-literal=instance=$instance --from-literal=priorityClass=site-default
 
 kubectl apply -f - >/dev/null <<EOF
 apiVersion: node.k8s.io/v1
@@ -388,4 +408,25 @@ request m-error create . "$tmp/mut/error"; refused "$tmp/mut/error" "$policy-m-e
 wait_for m-ignore "I7/"
 request m-ignore create . "$tmp/mut/ignore"; accepted "$tmp/mut/ignore" "the same with failurePolicy Ignore"
 echo "an error in an expression refuses (and would pass with failurePolicy Ignore)"
+# ---------------------------------------------------------------- a cluster default priority class
+# The API server writes it into a pod that names none, before the policy sees the pod. Last, as it
+# changes every pod of the cluster.
+kubectl apply -f - >/dev/null <<EOF
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: { name: site-default }
+value: 10
+globalDefault: true
+EOF
+for _ in $(seq 60); do
+  request af-a create . "$tmp/real/default-class"
+  [ "$(cat "$tmp/real/default-class.rc")" = no ] && break
+  sleep 1
+done
+refused "$tmp/real/default-class" $policy "I7/priority:" "a default class that is not in the config map"
+request c-priority create . "$tmp/real/default-class-named"
+accepted "$tmp/real/default-class-named" "the default class named in the config map"
+request c-priority create '.spec.priorityClassName = "system-cluster-critical"' "$tmp/real/other-class"
+refused "$tmp/real/other-class" $policy "I7/priority:" "another class than the named one"
+echo "default priority class OK: accepted only under the name in the config map"
 echo "admission checks OK in $((SECONDS-start)) s"

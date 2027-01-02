@@ -167,8 +167,8 @@ describe("useSheetOps: conflicts and errors", () => {
 describe("useSheetOps: undo and redo through inverse ops", () => {
   async function typed(hook: ReturnType<typeof setup>["hook"], index: number, input: string, rev: number, inverse: CellOp[]) {
     const before = calls.length;
-    act(() => void hook.result.current.submit([set(index, 0, input)]));
-    await waitFor(() => expect(calls).toHaveLength(before + 1));
+    await act(async () => void hook.result.current.submit([set(index, 0, input)]));
+    expect(calls).toHaveLength(before + 1);
     await act(async () => calls[before]!.resolve(reply({ rev, inverse })));
   }
 
@@ -224,8 +224,9 @@ describe("useSheetOps: undo and redo through inverse ops", () => {
     let undone = 0;
     while (hook.result.current.canUndo) {
       const before = calls.length;
-      act(() => void hook.result.current.undo());
-      await waitFor(() => expect(calls).toHaveLength(before + 1));
+      // Awaited `act`, not `waitFor`: a hook renders nothing, so `waitFor` would sit out its 50 ms poll a hundred times.
+      await act(async () => void hook.result.current.undo());
+      expect(calls).toHaveLength(before + 1);
       await act(async () => calls.at(-1)!.resolve(reply({ rev: 500 + undone, inverse: [set(0, 0, "x")] })));
       undone++;
       if (undone > 200) break;

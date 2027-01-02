@@ -3154,6 +3154,9 @@ name = "egret-airflow"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
+ "aws-sdk-s3",
+ "aws-sdk-sts",
  "axum",
  "base64 0.22.1",
  "chrono",
@@ -3165,6 +3168,7 @@ dependencies = [
  "egret-metastore",
  "egret-provisioner",
  "egret-secrets",
+ "egret-storage",
  "egret-test-db",
  "egret-workspace",
  "hmac 0.12.1",
@@ -4186,6 +4190,8 @@ dependencies = [
  "figment",
  "hex",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "metrics",
  "metrics-exporter-prometheus",
  "serde",

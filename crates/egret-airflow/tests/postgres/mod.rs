@@ -205,6 +205,70 @@ pub enum Cut {
     After,
 }
 
+/// A pooler in front of the server: its clients name a user and a database of its own.
+pub struct Pooler {
+    pub url: String,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Pooler {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Pooler {
+    pub const USER: &str = "egret_admin.tenant";
+    pub const DATABASE: &str = "pooled";
+
+    pub async fn start(server: &Server) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let upstream = format!("{}:{}", server.host, server.port);
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut client, _)) = listener.accept().await else {
+                    return;
+                };
+                let Ok(mut server) = TcpStream::connect(&upstream).await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    // Without TLS the first message is the startup message: its length, the
+                    // protocol, and names and values ended by a zero byte.
+                    let mut length = [0u8; 4];
+                    client.read_exact(&mut length).await.ok()?;
+                    let size = (u32::from_be_bytes(length) as usize).checked_sub(4)?;
+                    let mut body = vec![0u8; size];
+                    client.read_exact(&mut body).await.ok()?;
+                    let mut renamed = body.get(..4)?.to_vec();
+                    for part in body.get(4..)?.split_inclusive(|b| *b == 0) {
+                        renamed.extend_from_slice(match part {
+                            b"egret_admin.tenant\0" => b"egret_admin\0",
+                            b"pooled\0" => b"postgres\0",
+                            other => other,
+                        });
+                    }
+                    let length = (renamed.len() as u32 + 4).to_be_bytes();
+                    server.write_all(&length).await.ok()?;
+                    server.write_all(&renamed).await.ok()?;
+                    tokio::io::copy_bidirectional(&mut client, &mut server)
+                        .await
+                        .ok()
+                });
+            }
+        });
+        Self {
+            url: format!(
+                "postgres://{}:admin@127.0.0.1:{port}/{}?sslmode=disable",
+                Self::USER,
+                Self::DATABASE
+            ),
+            task,
+        }
+    }
+}
+
 /// Forwards to the server until a client sends `needle` for the first time; that connection ends.
 pub struct Proxy {
     port: u16,

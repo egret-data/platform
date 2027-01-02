@@ -4,8 +4,8 @@ lets it create, patch and delete pods; this policy narrows that to task pods of 
 deploy/helm/airflow-task-pod.yaml. Whoever holds the account chooses the command and the environment
 of the allowed image and nothing else.
 
-Egret writes the allowed image and the instance id into the namespace's config map
-`egret-airflow-admission`. Without it, with an unusable value in it, or when an expression fails,
+Egret writes the allowed image, the instance id and, on a cluster with a default priority class, its
+name (`airflow.defaultPriorityClass`) into the namespace's config map `egret-airflow-admission`. Without it, with an unusable value in it, or when an expression fails,
 the request is refused.
 
 The names and sources of the volumes, the one Secret and the labels are fixed here. The limit on cpu
@@ -119,8 +119,11 @@ spec:
         !variables.create || variables.envFrom.all(l, l.all(e, !has(e.secretRef)
         || e.secretRef.?name.orValue('') == 'airflow-log-credential'))
       message: "I7/env-from: no Secret but the log credential"
-    - expression: "!variables.create || !has(object.spec.priorityClassName) || object.spec.priorityClassName == ''"
-      message: "I7/priority: no priority class"
+    # the cluster writes its default class, if it has one, into a pod that names none
+    - expression: >-
+        !variables.create || object.spec.?priorityClassName.orValue('') == ''
+        || object.spec.priorityClassName == params.?data[?'priorityClass'].orValue('')
+      message: "I7/priority: no priority class but the cluster's default one (airflow.defaultPriorityClass)"
     - expression: "!variables.create || !has(object.spec.nodeName) || object.spec.nodeName == ''"
       message: "I7/node-name: no node name"
     - expression: "!variables.create || (!has(object.spec.nodeSelector) && !has(object.spec.affinity) && !has(object.spec.topologySpreadConstraints))"
@@ -148,6 +151,17 @@ spec:
         && c.securityContext.?capabilities.?add.orValue([]).size() == 0 && !has(c.securityContext.procMount)
         && !has(c.securityContext.windowsOptions) && !has(c.volumeDevices))
       message: "I7/privilege: no privilege"
+    - expression: >-
+        !variables.create || (object.spec.?securityContext.?runAsNonRoot.orValue(false)
+        && object.spec.?securityContext.?runAsUser.orValue(1) != 0
+        && object.spec.?securityContext.?seccompProfile.?type.orValue('') == 'RuntimeDefault'
+        && !has(object.spec.securityContext.appArmorProfile) && !has(object.spec.securityContext.seLinuxOptions)
+        && variables.containers.all(c, c.?securityContext.?runAsNonRoot.orValue(true)
+        && c.?securityContext.?runAsUser.orValue(1) != 0
+        && 'ALL' in c.?securityContext.?capabilities.?drop.orValue([])
+        && !has(c.securityContext.seccompProfile) && !has(c.securityContext.appArmorProfile)
+        && !has(c.securityContext.seLinuxOptions)))
+      message: "I7/restricted: non-root, all capabilities dropped, the runtime's seccomp profile, no AppArmor or SELinux setting"
     # probes and hooks can make the node send requests, past the network policies
     - expression: >-
         !variables.create || variables.containers.all(c, !has(c.lifecycle) && !has(c.livenessProbe)

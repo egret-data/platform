@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -23,8 +23,13 @@ const ALL = [...READ, "dbt:job:run", "dbt:job:manage"];
 
 let server: FakeDbtServer;
 beforeEach(() => localStorage.clear());
+// The pages poll on the clock: move it instead of sleeping until the next poll. `shouldAdvanceTime` keeps `findBy` going.
+const fakeClock = () => vi.useFakeTimers({ shouldAdvanceTime: true });
+const later = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -158,10 +163,12 @@ describe("Runs tab", () => {
   });
 
   it("refreshes a list that holds an active run until it finishes", async () => {
+    fakeClock();
     open("?tab=runs", ALL, () => server.runs.push(aRun("run00001", { status: "running", finished_at: null })));
     await screen.findByText("Running", undefined, LONG);
     server.runs[0]!.status = "success";
     server.runs[0]!.finished_at = "2026-12-06T07:03:10Z";
+    await later(2500);
     await screen.findByText("Success", undefined, LONG);
   });
 
@@ -252,10 +259,12 @@ describe("Run page", () => {
   });
 
   it("polls a running run until it shows the result", async () => {
+    fakeClock();
     open("/runs/run00001", ALL, () => server.runs.push(aRun("run00001", { status: "running", finished_at: null })));
     await screen.findByRole("button", { name: /Cancel run/ }, LONG);
     server.runs[0]!.status = "success";
     server.runs[0]!.finished_at = "2026-12-06T07:03:10Z";
+    await later(2500);
     await vi.waitFor(() => expect(screen.queryByRole("button", { name: /Cancel run/ })).toBeNull(), LONG);
   });
 

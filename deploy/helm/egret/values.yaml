@@ -446,6 +446,10 @@ airflow:
   clusterCidrs: []
   # Upper limit of task pods of one instance.
   maxTaskPods: 20
+  # The name of the cluster's default PriorityClass (`globalDefault: true`), if it has one. The
+  # cluster writes it into every pod that names none, and task pods are refused ("I7/priority: no
+  # priority class") until it is named here. Empty = a task pod has no priority class.
+  defaultPriorityClass: ""
 
 # master/secret keys: generated-and-persisted by the chart (see secret.yaml); do
 # NOT put real secrets here.

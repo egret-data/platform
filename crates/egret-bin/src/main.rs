@@ -361,13 +361,20 @@ async fn init(config: Config, force: bool) -> anyhow::Result<()> {
 /// KI-206: what the Storage router keeps closed to anyone but a platform admin, and the opener
 /// of a connection's store. The `wait.object` probe is built from the same value.
 fn storage_scope_of(config: &Config) -> egret_controlplane::StorageScope {
+    let logs = &config.airflow.logs;
+    // The task logs of Airflow, when they are written into Egret's bucket.
+    let airflow_logs = (config.airflow.enabled
+        && (logs.bucket.is_empty() || logs.bucket.eq_ignore_ascii_case(&config.storage.bucket)))
+    .then_some(logs.prefix.as_str());
     egret_controlplane::StorageScope::s3(egret_controlplane::SystemPrefixes::new(
         &config.storage.bucket,
         [
             config.engine.results_prefix.as_str(),
             config.apps.storage.prefix.as_str(),
             config.workflow.storage.prefix.as_str(),
-        ],
+        ]
+        .into_iter()
+        .chain(airflow_logs),
     ))
 }
 
@@ -3501,6 +3508,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         pdp: pdp.clone(),
         store: egret_airflow::AirflowStore::new(db.clone()),
         config: std::sync::Arc::new(config.airflow.clone()),
+        audit: audit_sink.clone(),
     });
     let control_plane = Some(egret_controlplane::CpState {
         storage: egret_catalog_engine::CatalogStore::new(db.clone()),
@@ -4284,10 +4292,11 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             .await
             .with_context(|| format!("binding Airflow internal listener {internal_addr}"))?;
         tracing::info!(addr = %internal_addr, "Airflow internal listener listening");
-        side_listeners.push(egret_server::spawn_side_listener(
+        side_listeners.push(egret_server::spawn_limited_side_listener(
             "airflow",
             internal_listener,
             router,
+            egret_server::AIRFLOW_INTERNAL_LIMITS,
             egret_server::shutdown_signal(),
             egret_server::DRAIN_DEADLINE,
         ));
@@ -4843,5 +4852,34 @@ mod provisioner_selection_tests {
         assert_eq!(sel(Docker, false), Ok(Selection::Docker));
         assert_eq!(sel(None, true), Ok(Selection::Disabled));
         assert_eq!(sel(None, false), Ok(Selection::Disabled));
+    }
+}
+
+#[cfg(test)]
+mod storage_scope_tests {
+    use super::storage_scope_of;
+    use egret_config::Config;
+
+    fn closed(config: &Config) -> bool {
+        format!("{:?}", storage_scope_of(config).system).contains("\"airflow/\"")
+    }
+
+    #[test]
+    fn the_airflow_log_prefix_is_closed_when_the_logs_are_in_egrets_bucket() {
+        let mut config = Config::default();
+        config.storage.bucket = "egret".into();
+        assert!(
+            !closed(&config),
+            "nothing writes there while Airflow is off"
+        );
+        config.airflow.enabled = true;
+        assert!(closed(&config), "an empty log bucket is Egret's");
+        config.airflow.logs.bucket = "Egret".into();
+        assert!(closed(&config));
+        config.airflow.logs.bucket = "logs-only".into();
+        assert!(
+            !closed(&config),
+            "the same name in Egret's bucket is not the logs'"
+        );
     }
 }
