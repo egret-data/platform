@@ -462,6 +462,9 @@ jobs:
           for _ in $(seq 60); do docker exec "$pg" pg_isready -U egret && break; sleep 1; done
           docker exec "$pg" psql -U egret -d egret_test -Atc "SHOW max_locks_per_transaction"
       - name: Test
+        env:
+          # The database of an Airflow instance: PostgreSQL 16 on every run, 14 and 18 as well on the scheduled one.
+          EGRET_TEST_AIRFLOW_PG_ALL: ${{ github.event_name == 'schedule' && '1' || '' }}
         run: EGRET_ALLOW_ENGINE_SKIP=1 EGRET_ALLOW_DOCKER_SKIP=1 cargo nextest run --workspace --profile ci
       # nextest does not run doctests.
       - name: Doctests
