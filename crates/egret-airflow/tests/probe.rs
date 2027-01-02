@@ -30,6 +30,7 @@ fn spec() -> InstanceSpec {
         max_task_pods: 4,
         production: false,
         wait_for: ("egret.egret.svc".into(), 8080),
+        default_priority_class: String::new(),
     }
 }
 
