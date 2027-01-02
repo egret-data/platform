@@ -16,6 +16,8 @@ regexes = [
   '''PW-LEAK-CANARY-123''',
   # Placeholder group key in the pivot contract tests (crates/egret-sheets/tests/g4_contract_dto.rs).
   '''^0123456789abcdef$''',
+  # Fernet key of the throw-away Airflow in tests/spikes/airflow/k10/stack.sh: base64 of 0123456789 repeated.
+  '''MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE''',
 ]
 paths = [
   '''third_party/mysql_async/''',
