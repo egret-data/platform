@@ -24,8 +24,9 @@ d2_check() {
 d2() {
   expect pass "D2 walls up" d2_check
   open_network
-  local r; r=$(task_probe); all_open "$r"
-  expect fail "D2 network policies removed" walls "task pod of a Dag" "$r"
+  # not a Dag's task pod: its init step does not let author code start with the network open
+  local r; r=$(labelled task); all_open "$r"
+  expect fail "D2 network policies removed" walls "pod labelled task" "$r"
   close_network
   expect pass "D2 restored" walls "task pod of a Dag" "$(task_probe)"
 }

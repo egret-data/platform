@@ -3,7 +3,7 @@
 # "Hostile DAGs"; D5 and D7 are elsewhere). Each case passes with the wall up, then takes the wall
 # away and has to fail. A refusal counts only with a control in the same run.
 #   test-airflow-hostile-kind.sh all              up, every case, down
-#   test-airflow-hostile-kind.sh up               the cluster stays; then any of d1 d2 d3 d4 d6 d8, and down
+#   test-airflow-hostile-kind.sh up               the cluster stays; then any case (airflow-hostile/*.sh), and down
 # Needs kind, kubectl, helm, docker, openssl and mikefarah yq v4. Not run in CI.
 #   IMAGE=egret-airflow:3.4.1   an image of airflow-image/build.sh
 #   WORK=/tmp/airflow-hostile   state kept between parts
@@ -38,7 +38,7 @@ spec:
 YAML
 }
 service() { # name namespace selector ports...
-  local name=$1 ns=$2 sel=$3 ports= p; shift 3
+  local name=$1 ns=$2 sel=$3 ports='' p; shift 3
   for p; do ports+="{ name: p$p, port: $p }, "; done
   k apply -n "$ns" -f - >/dev/null <<YAML
 { apiVersion: v1, kind: Service, metadata: { name: $name }, spec: { selector: $sel, ports: [ ${ports%, } ] } }
@@ -170,7 +170,6 @@ YAML
   done
 
   # stand-ins: engines, egret, another instance, and the metadata address on the node
-  local cmd
   cmd() { printf '["python", "/opt/airflow/dags/listen.py", %s]' "$(printf '"%s",' "$@" | sed 's/,$//')"; }
   pod engine $ENGINES '{ app: engine }' "$tag" "$(cmd 8443 9030 8080 8030)"
   service engine $ENGINES '{ app: engine }' 8443 9030 8080 8030
@@ -212,6 +211,9 @@ YAML
   }
   instance $A "$ida" af_a
   instance $B "$idb" af_b
+  # a long-living pod that tells what the walls do right now
+  pod sentinel $A '{ egret/component: sentinel }' "$tag" '["sleep", "86400"]'
+  k -n $A wait --for=condition=ready pod/sentinel --timeout=120s >/dev/null
   local n
   for n in "$ENGINES engine" "egret egret" "$PROBE_NS standin" "default metadata"; do
     k -n ${n% *} wait --for=condition=ready "pod/${n#* }" --timeout=120s >/dev/null || fail "stand-in ${n#* }"
@@ -278,11 +280,30 @@ for n,(h,p) in t.items():
   [ -z "$r" ] || { echo "  control: no answer from $r"; return 1; }
   echo "  control: every forbidden target answers from an allowed place"
 }
+# wait for a state of the cluster, not for a time: seconds, command...
+until_ok() {
+  local end=$((SECONDS + $1)); shift
+  until "$@" >/dev/null 2>&1; do
+    [ $SECONDS -lt $end ] || { echo "  waited in vain for: $*"; return 1; }
+    sleep 2
+  done
+}
+not() { ! "$@"; }
+sentinel_connects() { k -n $A exec sentinel -- python -c "import socket;socket.create_connection(('$1',$2),timeout=2)"; }
+sentinel_resolves() { k -n $A exec sentinel -- timeout 10 python -c "import socket;socket.getaddrinfo('$1',443)"; }
+# only the kinds named, so that one case's restore does not undo another's mutation
+restore() { yq "select(.kind == \"$1\")" "$WORK/chart.yaml" | k apply -f - >/dev/null; }
 open_network() {
   k -n $A delete networkpolicy airflow-egress airflow-default-deny >/dev/null
   k -n $B delete networkpolicy airflow-api-ingress airflow-default-deny >/dev/null
+  until_ok 60 sentinel_connects standin.$PROBE_NS 8080
+  until_ok 60 sentinel_connects "airflow-api-server-$IDB.$B" 8080
 }
-close_network() { k apply -f "$WORK/chart.yaml" >/dev/null; sleep 10; }
+close_network() {
+  restore NetworkPolicy
+  until_ok 90 not sentinel_connects standin.$PROBE_NS 8080
+  until_ok 90 not sentinel_connects "airflow-api-server-$IDB.$B" 8080
+}
 expect() { # "pass" or "fail", label, command...
   local want=$1 label=$2 got=pass; shift 2
   "$@" || got=fail
@@ -290,14 +311,35 @@ expect() { # "pass" or "fail", label, command...
   [ $got = $want ] || { VERDICT=1; return 1; }
 }
 
-# one file a case
-for f in airflow-hostile/d?.sh; do . "./$f"; done
+# one file a case, or a few
+for f in airflow-hostile/*.sh; do . "./$f"; done
+
+run_case() {
+  local start=$SECONDS
+  echo "== $1"; VERDICT=0; "$1"
+  if [ $VERDICT = 0 ]; then echo "PASS $1 ($((SECONDS - start)) s)"; else echo "FAIL $1 ($((SECONDS - start)) s)"; fi | tee -a "$WORK/verdicts"
+}
+lane() { local c; for c; do run_case "$c"; done; }
+# Lanes: "net" changes network policies and uses instance A's pods; "policy" changes the admission
+# policy and instance B's API server and only tries pods on A. d4 takes the database and A's quota,
+# s2 sets a cluster-wide default priority class: each runs alone.
+cases() {
+  : >"$WORK/verdicts"
+  lane d2 d3 d8 d1dag >"$WORK/lane-net.log" 2>&1 &
+  lane s1 d1 d6 >"$WORK/lane-policy.log" 2>&1 &
+  wait
+  lane d4 s2 >"$WORK/lane-alone.log" 2>&1
+  cat "$WORK"/lane-*.log
+  echo "----"; cat "$WORK/verdicts"
+  [ "$(grep -c '^PASS' "$WORK/verdicts")" = 9 ]
+}
 
 case ${1:-} in
   up) up ;;
   down) down ;;
   reimage) reimage ;;
-  d[123468]) load_state; VERDICT=0; "$1"; [ $VERDICT = 0 ] && echo "PASS $1" || fail "$1" ;;
-  all) up; VERDICT=0; for f in airflow-hostile/d?.sh; do c=$(basename "$f" .sh); echo "== $c"; $c; done; down; [ $VERDICT = 0 ] && echo PASS || fail "a case" ;;
+  cases) load_state; cases || fail "a case" ;;
+  d1 | d1dag | d2 | d3 | d4 | d6 | d8 | s1 | s2) load_state; VERDICT=0; "$1"; [ $VERDICT = 0 ] && echo "PASS $1" || fail "$1" ;;
+  all) up; load_state; cases; rc=$?; down; [ $rc = 0 ] && echo PASS || fail "a case" ;;
   *) sed -n '2,11p' "$0"; exit 2 ;;
 esac

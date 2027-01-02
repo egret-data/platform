@@ -36,18 +36,24 @@ d1_dag() {
   echo "  greedy is refused, the other Dags load"
 }
 d1_dag_open() { # waits for the processor without the policy to lose the error
-  local i
-  for i in $(seq 1 12); do d1_dag >/dev/null || { d1_dag; return; }; sleep 5; done
+  local _
+  for _ in $(seq 1 12); do d1_dag >/dev/null || { d1_dag; return; }; sleep 5; done
   d1_dag
 }
+binding_off() { k delete validatingadmissionpolicybinding egret-airflow-task-pods >/dev/null; }
+binding_on() { restore ValidatingAdmissionPolicyBinding; until_ok 90 refused '.spec.serviceAccountName = "airflow-scheduler"'; }
+refused() { not as_scheduler "$1"; }
 d1() {
   expect pass "D1 scheduler account" d1_account
-  k delete validatingadmissionpolicybinding egret-airflow-task-pods >/dev/null
+  binding_off
   k -n $A delete limitrange airflow >/dev/null
-  sleep 15
+  until_ok 90 as_scheduler '.spec.serviceAccountName = "airflow-scheduler"'
+  until_ok 90 as_scheduler '.spec.containers[0].resources = {"requests": {"cpu": "64", "memory": "1Gi"}, "limits": {"cpu": "64", "memory": "1Gi"}}'
   expect fail "D1 admission binding and limit range removed" d1_account
-  k apply -f "$WORK/chart.yaml" >/dev/null
-  sleep 10
+  restore LimitRange
+  binding_on
+}
+d1dag() {
   expect pass "D1 Dag with executor_config" d1_dag
   processor_image "$tag-nopolicy"
   expect fail "D1 cluster policy removed" d1_dag_open

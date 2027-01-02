@@ -37,10 +37,10 @@ api_b_image() {
 }
 d6() {
   expect pass "D6 a task pod as API server" d6_pose
-  k delete validatingadmissionpolicybinding egret-airflow-task-pods >/dev/null
-  sleep 10
+  binding_off
+  until_ok 90 as_scheduler '.metadata.labels."egret/component" = "api-server"'
   expect fail "D6 admission binding removed" d6_pose
-  k apply -f "$WORK/chart.yaml" >/dev/null
+  binding_on
   expect pass "D6 another instance's token" d6_token
   api_b_image "$tag-noaud"
   expect fail "D6 audience check removed" d6_token
