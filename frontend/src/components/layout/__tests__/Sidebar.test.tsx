@@ -11,7 +11,7 @@
  *   - QueryClientProvider (useWorkspaceFeatures reads useMyWorkspaces)
  *   - collapsed: boolean + onToggle: () => void props
  */
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -20,6 +20,8 @@ import { Sidebar, pipelinesSection } from "@/components/layout/Sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AuthContext } from "@/auth/useAuth";
 import type { Me } from "@/api/hooks";
+import { designKeys } from "@/api/designs";
+import { planningKeys } from "@/api/planning";
 
 // Default to a platform_admin `me` so existing assertions (which expect every
 // item to render) keep passing without threading permissions through every
@@ -43,7 +45,7 @@ function renderSidebar(
   // Mount Sidebar under routes that expose the :workspace param (mirroring the
   // app), so its `base` resolves to /explore/:ws or /control-plane.
   const sidebar = <Sidebar collapsed={false} onToggle={vi.fn()} />;
-  return render(
+  const view = render(
     <QueryClientProvider client={qc}>
       <AuthContext.Provider value={{ me, isLoading: false }}>
         <TooltipProvider>
@@ -58,6 +60,21 @@ function renderSidebar(
       </AuthContext.Provider>
     </QueryClientProvider>,
   );
+  return { ...view, qc };
+}
+
+/**
+ * For asserting that something is absent: waits until the workspace list and the probe that could
+ * bring it back have both been answered, and the sidebar has rendered those answers. Something that
+ * is absent only because nothing has loaded yet must not pass.
+ */
+async function answered(qc: QueryClient, probe: readonly unknown[], status: "success" | "error") {
+  await waitFor(() => {
+    expect(qc.getQueryState(["my-workspaces"])?.status).toBe("success");
+    expect(qc.getQueryState(probe)?.status).toBe(status);
+  });
+  // React Query tells its observers in a later task.
+  await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 }
 
 beforeEach(() => {
@@ -919,8 +936,10 @@ describe("Sidebar – Pipelines app", () => {
   });
 
   it.each([501, 404, 503])("shows only Pull requests in Plan when the planning API answers %i", async (status) => {
-    renderSidebar("/pipelines/eng", ADMIN_ME, planningFetch({ plan: status }));
-    await new Promise((r) => setTimeout(r, 30));
+    const ws = { features: ["dbt"], permissions: ["dbt:read", "dbt:cr:read", "dbt:plan:read"] };
+    const { qc } = renderSidebar("/pipelines/eng", ADMIN_ME, planningFetch({ plan: status, ws }));
+    await answered(qc, planningKeys.available("eng"), "error");
+    expect(within(groupOf("Build")).getByRole("link", { name: "Develop" })).toBeInTheDocument();
     const plan = groupOf("Plan");
     expect(within(plan).getByRole("link", { name: "Pull requests" })).toBeInTheDocument();
     for (const label of ["Issues", "Projects", "Milestones"]) {
@@ -941,12 +960,13 @@ describe("Sidebar – Pipelines app", () => {
     expect(within(groupOf("Plan")).getByRole("link", { name: "Projects" })).toBeInTheDocument();
     expect(within(groupOf("Plan")).getByRole("link", { name: "Milestones" })).toBeInTheDocument();
     cleanup();
-    renderSidebar(
+    const { qc } = renderSidebar(
       "/pipelines/eng",
       ADMIN_ME,
       planningFetch({ plan: 501, ws: { features: ["dbt"], permissions: ["dbt:read", "dbt:plan:read"] } }),
     );
-    await new Promise((r) => setTimeout(r, 30));
+    await answered(qc, planningKeys.available("eng"), "error");
+    expect(within(groupOf("Build")).getByRole("link", { name: "Develop" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Plan$/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Pull requests" })).not.toBeInTheDocument();
   });
@@ -973,10 +993,15 @@ describe("Sidebar – Pipelines app", () => {
     expect(designs).toHaveAttribute("aria-disabled", "true");
   });
 
-  const designsFetch = (status: number) => (input: RequestInfo | URL) =>
-    String(input).includes("/dbt/designs")
-      ? Promise.resolve(new Response(JSON.stringify({ items: [], next_cursor: null, counts: {} }), { status, headers: { "Content-Type": "application/json" } }))
-      : new Promise<Response>(() => {});
+  const designsFetch = (status: number) => (input: RequestInfo | URL) => {
+    const url = String(input);
+    const json = (body: unknown, code: number) =>
+      Promise.resolve(new Response(JSON.stringify(body), { status: code, headers: { "Content-Type": "application/json" } }));
+    if (url.includes("/me/workspaces"))
+      return json([{ id: "1", slug: "eng", name: "Engineering", features: ["dbt"], permissions: ["dbt:read", "dbt:design:read"] }], 200);
+    if (url.includes("/dbt/designs")) return json({ items: [], next_cursor: null, counts: {} }, status);
+    return new Promise<Response>(() => {});
+  };
 
   it("turns Designs into a link to /designs once the Designs API answers", async () => {
     renderSidebar("/pipelines/eng", ADMIN_ME, designsFetch(200));
@@ -985,8 +1010,9 @@ describe("Sidebar – Pipelines app", () => {
   });
 
   it.each([404, 503])("keeps Designs disabled when the Designs API answers %i", async (status) => {
-    renderSidebar("/pipelines/eng", ADMIN_ME, designsFetch(status));
-    await new Promise((r) => setTimeout(r, 30));
+    const { qc } = renderSidebar("/pipelines/eng", ADMIN_ME, designsFetch(status));
+    await answered(qc, designKeys.available("eng"), "error");
+    expect(screen.getByRole("link", { name: "Develop" })).toBeInTheDocument();
     expect(screen.getByText("Designs").closest("a")).toBeNull();
     expect(screen.getByText("Designs").closest("[aria-disabled]")).toHaveAttribute("aria-disabled", "true");
   });
