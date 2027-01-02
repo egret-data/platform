@@ -479,4 +479,17 @@ describe("project form DAG folder", () => {
     expect(field).toHaveAttribute("aria-invalid", "true");
     expect(screen.getAllByText(msg)).toHaveLength(1);
   });
+
+  it("drops the server's answer once the folder is edited", async () => {
+    await open(true);
+    const field = await screen.findByLabelText("DAG folder", undefined, LONG);
+    const msg = "dags_folder must be a relative path inside the project";
+    server.failNext.set("PATCH ", { status: 400, body: { error: msg, code: "validation" } });
+    await userEvent.type(field, "..");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(field).toHaveAccessibleDescription(msg), LONG);
+    await userEvent.type(field, "x");
+    expect(screen.queryByText(msg)).toBeNull();
+    expect(field).toHaveAttribute("aria-invalid", "false");
+  });
 });
