@@ -29,6 +29,7 @@ async fn one_check() {
         image: var("EGRET_AIRFLOW_PROBE_IMAGE"),
         max_task_pods: 4,
         production: false,
+        default_priority_class: String::new(),
         wait_for: ("egret.egret.svc".into(), 8080),
     };
     let kube = LiveKube::from_kubeconfig().await.expect("cluster");
