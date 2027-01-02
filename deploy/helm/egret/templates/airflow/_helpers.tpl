@@ -30,6 +30,9 @@ wrong value stops the render with one sentence whichever template Helm renders f
 {{- if and $byAddress (not $ipv4) -}}
 {{- $missing = append $missing "airflow.clusterCidrs (an IPv4 range is required with airflow.egress.extraRanges and with any {cidr, port} in airflow.database.egress or airflow.logs.egress)" -}}
 {{- end -}}
+{{- if or (kindIs "invalid" $a.maxTaskPods) (eq (toString $a.maxTaskPods) "") -}}
+{{- $missing = append $missing "airflow.maxTaskPods (it has to be set: a whole number from 1)" -}}
+{{- end -}}
 {{- if $missing -}}
 {{- fail (printf "airflow.enabled=true needs these values: %s" (join ", " $missing)) -}}
 {{- end -}}

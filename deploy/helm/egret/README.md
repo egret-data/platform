@@ -145,8 +145,8 @@ each per cluster, so one release per cluster can enable Airflow).
 Required when enabled: `airflow.namespaces`, `airflow.image`, `airflow.database.egress`,
 `airflow.logs.egress`, and the Kubernetes API's address (looked up, or `airflow.kubernetesApi`).
 
-`airflow.clusterCidrs` (pod, service and node ranges) must hold at least one IPv4 range when
-`airflow.egress.extraRanges` is set or when `database.egress` or `logs.egress` has a `{cidr, port}`
+`airflow.clusterCidrs` (the cluster's pod, service and node ranges) must hold at least one IPv4 range
+when `airflow.egress.extraRanges` is set or when `database.egress` or `logs.egress` has a `{cidr, port}`
 entry; those entries are checked against it. Set it also on a cluster whose pod or node addresses are
 public: the public 443 rule leaves out private and reserved ranges by itself, and beyond those only
 what is listed here.
@@ -195,8 +195,12 @@ Reading a log cannot be refused by an admission policy, so the scheduler's Role 
      role/egret-airflow rolebinding/egret-airflow
    ```
 
-These objects are also kept with `airflow.enabled=false` and on `helm uninstall`. Until they are
-removed, putting the name back (same release name and release namespace) makes Helm adopt them again.
+**Switching Airflow off or uninstalling.** Delete every instance in Egret first. Then set
+`airflow.enabled=false` or run `helm uninstall`, and afterwards run the command of step 3 in every
+instance namespace. The same objects are kept there, and no upgrade updates the kept policies any more.
+
+Until the kept objects are removed, putting the name back (same release name and release namespace)
+makes Helm adopt them again.
 
 ## Upgrade notes
 

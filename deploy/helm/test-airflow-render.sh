@@ -169,7 +169,10 @@ for e in '{"address":"0.0.0.0/0","port":443}' '{"address":"10.0.0.0/8","port":44
          '{"address":"169.254.169.254","port":443}' '{"address":"0.0.0.0","port":443}' '{"address":"10.0.0.1"}' '{"port":443}'; do
   refused 'airflow.kubernetesApi' --set-json "airflow.kubernetesApi=[$e]"
 done
-for v in 0 -1 many 1.5; do refused 'airflow.maxTaskPods' --set "airflow.maxTaskPods=$v"; done
+for v in 0 -1 many 1.5; do refused 'airflow.maxTaskPods must be a whole number' --set "airflow.maxTaskPods=$v"; done
+for v in 'airflow.maxTaskPods=null' 'airflow.maxTaskPods='; do
+  refused 'airflow.maxTaskPods (it has to be set' --set "$v"
+done
 echo "refused ranges OK"
 
 # 7. rights. The whole rule set of each role is spelled out: one verb or resource more fails.
