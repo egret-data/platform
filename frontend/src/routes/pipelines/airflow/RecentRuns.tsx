@@ -24,9 +24,9 @@ export function RecentRuns({ ws, dag, runs }: { ws: string; dag: string; runs: A
   const current = bars.some((r) => r.id === chosen) ? chosen : bars[bars.length - 1].id;
   const longest = Math.max(...bars.map((r) => r.duration_s ?? 0));
 
-  const onKeyDown = (e: KeyboardEvent<HTMLUListElement>) => {
-    const links = Array.from(e.currentTarget.querySelectorAll("a"));
-    const here = links.indexOf(e.target as HTMLAnchorElement);
+  const onKeyDown = (e: KeyboardEvent<HTMLAnchorElement>) => {
+    const links = Array.from(e.currentTarget.closest("ul")!.querySelectorAll("a"));
+    const here = links.indexOf(e.currentTarget);
     const to = new Map([
       ["ArrowLeft", here - 1], ["ArrowRight", here + 1], ["Home", 0], ["End", links.length - 1],
     ]).get(e.key);
@@ -38,7 +38,7 @@ export function RecentRuns({ ws, dag, runs }: { ws: string; dag: string; runs: A
   };
 
   return (
-    <ul aria-label={`Recent runs of ${dag}`} className="flex h-6 items-end" onKeyDown={onKeyDown}>
+    <ul aria-label={`Recent runs of ${dag}`} className="flex h-6 items-end">
       {bars.map((r) => {
         const shown = runState({ state: r.state, interrupted: r.interrupted, stopping: false });
         const name = [`${dayTime(r.run_after)}: ${shown.label.toLowerCase()}`, r.duration_s === null ? null : duration(r.duration_s)]
@@ -53,6 +53,7 @@ export function RecentRuns({ ws, dag, runs }: { ws: string; dag: string; runs: A
               title={name}
               tabIndex={r.id === current ? 0 : -1}
               onFocus={() => setChosen(r.id)}
+              onKeyDown={onKeyDown}
               className="flex h-6 w-2 items-end rounded-sm px-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <span className={cn("w-full rounded-sm", FILL[shown.tone] ?? "bg-muted-foreground/50")} style={{ height: `${height}px` }} />

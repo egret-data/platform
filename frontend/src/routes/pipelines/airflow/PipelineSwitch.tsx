@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { Switch } from "@/components/ui/switch";
 import type { AirflowPipeline } from "./airflowRunTypes";
 import { NOT_DONE, refusalSentence } from "./runTexts";
@@ -17,9 +17,7 @@ export function useSwitch(ws: string, p: AirflowPipeline): { control: ReactNode;
   const done = write.action?.state === "done";
 
   // The read has caught up: from here on the server's value alone is shown.
-  useEffect(() => {
-    if (done && asked && on === asked.to) setAsked(null);
-  }, [done, asked, on]);
+  if (done && asked && on === asked.to) setAsked(null);
 
   const shown = asked && write.busy ? asked.from : asked && done ? asked.to : on;
   const { allowed, refusal } = p.actions.switch;
