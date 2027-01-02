@@ -55,7 +55,7 @@ const asRefusal = (code: string, message: string, details: Details): Refusal => 
 export const optionsRefusal = (r: { code: string; message: string; details?: unknown }): Refusal => asRefusal(r.code, r.message, r.details as Details);
 
 export function refusalOf(error: unknown, fallback: string): Refusal {
-  if (error instanceof ApiError && error.code) return asRefusal(error.code, error.message, (error.body as { details?: Details } | undefined)?.details);
+  if (error instanceof ApiError && error.code) return asRefusal(error.code, dbtErrorMessage(error, fallback), (error.body as { details?: Details } | undefined)?.details);
   return { code: "", message: dbtErrorMessage(error, fallback) };
 }
 

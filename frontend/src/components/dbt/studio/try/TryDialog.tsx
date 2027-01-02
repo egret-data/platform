@@ -121,7 +121,7 @@ export function TryDialog(props: Props) {
           ) : null}
 
           {passed && options && !refusal ? (
-            <div className="space-y-2 break-words rounded-lg border border-amber-500/50 bg-amber-500/10 p-4">
+            <div className="space-y-2 break-words rounded-lg border border-highlight/50 bg-highlight/10 p-4">
               <p>
                 <strong>{capitalize(env)} is shared.</strong> {sharedText(env, options.release_now?.label ?? null)}
               </p>
@@ -244,10 +244,10 @@ function CheckState({ check, error, env, onAgain }: { check: DbtDagCheck | null;
     return (
       <div className="space-y-2">
         <ul className="space-y-2" aria-label="DAG errors">
-          {check.errors.map((e, i) => (
+          {check.errors.map((problem, i) => (
             <li key={i} className="break-words">
-              <span className="font-mono text-xs">{where(e)}</span>
-              <span className="block whitespace-pre-wrap">{e.message}</span>
+              <span className="font-mono text-xs">{where(problem)}</span>
+              <span className="block whitespace-pre-wrap">{problem.message}</span>
             </li>
           ))}
         </ul>

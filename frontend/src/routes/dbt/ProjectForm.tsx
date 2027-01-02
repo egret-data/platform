@@ -161,7 +161,8 @@ export default function ProjectForm() {
       // The backend names the refusal in `code`; only a 403 without one falls back to comparing hosts.
       const kind = dbtErrorKind(err);
       // The 400 names no field: the folder's rule is the one that mentions DAGs.
-      if (showDags && err instanceof ApiError && err.status === 400 && /\bdags?(_| |\b)/i.test(err.message)) setDagsError(err.message);
+      const refused = err instanceof ApiError && err.status === 400 ? dbtErrorMessage(err, "") : "";
+      if (showDags && /\bdags?(_| |\b)/i.test(refused)) setDagsError(refused);
       else if (kind === "git_host_change_requires_bind") setError(GIT_HOST_CHANGE_FORBIDDEN);
       else if (kind === "git_secret_bind_forbidden") setError(GIT_SECRET_FORBIDDEN);
       else if (kind === "forbidden" && secretId !== NO_SECRET) {
