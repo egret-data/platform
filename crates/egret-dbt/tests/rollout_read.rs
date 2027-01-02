@@ -988,3 +988,55 @@ async fn a_confirming_step_that_has_counted_nothing_says_nothing_about_a_dag() {
     .await;
     assert_eq!(dag_states(&c.ok(&path).await), ["unknown", "unknown"]);
 }
+
+#[tokio::test]
+async fn a_removed_dag_is_not_said_to_be_gone_before_airflow_confirmed_the_release() {
+    let c = setup().await;
+    let (r1, r2) = (c.release(1).await, c.release(2).await);
+    c.map(c.staging, "non_production").await;
+    c.dag_check(r1, "passed", &[("a", "1"), ("gone", "1")])
+        .await;
+    c.dag_check(r2, "passed", &[("a", "1")]).await;
+    c.sql(
+        "UPDATE dbt.environments SET release_id = $2 WHERE id = $1",
+        &[c.staging, r1],
+    )
+    .await;
+    let dep = c.deployment(c.staging, r2, "deploying", 10).await;
+    let path = format!("/releases/{r2}/rollout");
+    c.step("deployment_id", dep, "confirming", "running", 5, 0, 1, "a")
+        .await;
+    assert_eq!(dag_states(&c.ok(&path).await), ["waiting", "waiting"]);
+    // Every DAG of the release is there, and the step has not ended.
+    c.sql(
+        "UPDATE airflow.steps SET done = 1, waiting_for = '{}' WHERE deployment_id = $1",
+        &[dep],
+    )
+    .await;
+    assert_eq!(dag_states(&c.ok(&path).await), ["loaded", "waiting"]);
+    // It failed, and the environment is not back yet.
+    c.sql(
+        "UPDATE airflow.steps SET state = 'failed', finished_at = now() WHERE deployment_id = $1",
+        &[dep],
+    )
+    .await;
+    assert_eq!(dag_states(&c.ok(&path).await), ["loaded", "unknown"]);
+    c.sql(
+        "UPDATE airflow.steps SET state = 'done' WHERE deployment_id = $1",
+        &[dep],
+    )
+    .await;
+    assert_eq!(dag_states(&c.ok(&path).await), ["loaded", "not_deployed"]);
+    // A redeploy of what the environment already runs: the DAG went with the first one.
+    c.sql(
+        "UPDATE airflow.steps SET state = 'running', finished_at = NULL WHERE deployment_id = $1",
+        &[dep],
+    )
+    .await;
+    c.sql(
+        "UPDATE dbt.environments SET release_id = $2 WHERE id = $1",
+        &[c.staging, r2],
+    )
+    .await;
+    assert_eq!(dag_states(&c.ok(&path).await), ["loaded", "not_deployed"]);
+}

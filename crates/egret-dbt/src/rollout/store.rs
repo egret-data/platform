@@ -319,6 +319,13 @@ fn dag_state(here: &Here, dag: &str, removed: bool) -> DbtRolloutDagState {
     if back {
         return D::NotDeployed;
     }
+    // A DAG this release removes stays in Airflow until Airflow has confirmed the release.
+    if removed && !here.runs_it {
+        return match step.state {
+            DbtRolloutStepState::Failed => D::Unknown,
+            _ => D::Waiting,
+        };
+    }
     // A step that has counted nothing says nothing about any DAG.
     if step.total == 0 {
         return D::Unknown;
