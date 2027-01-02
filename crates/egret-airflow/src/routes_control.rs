@@ -8,6 +8,7 @@ use axum::{Json, Router};
 use egret_audit::platform::action;
 use egret_auth::principal::Auth;
 use egret_core::http::ErrorBody;
+use egret_core::Principal;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -15,12 +16,50 @@ use crate::audit::refused;
 use crate::writes;
 use crate::{
     audit_event, AirflowActor, AirflowCreateInstance, AirflowCreationStep, AirflowDatabaseMode,
-    AirflowDeleteInstance, AirflowError, AirflowErrorCode, AirflowEvent, AirflowInstance,
-    AirflowInstanceDetail, AirflowInstanceList, AirflowKey, AirflowMissing, AirflowOptions,
-    AirflowPhase, AirflowState, DELETE, MANAGE, NOT_CONFIGURED, READ,
+    AirflowDeleteInstance, AirflowDesired, AirflowError, AirflowErrorCode, AirflowEvent,
+    AirflowInstance, AirflowInstanceDetail, AirflowInstanceList, AirflowKey, AirflowMissing,
+    AirflowOptions, AirflowPhase, AirflowState, DELETE, MANAGE, NOT_CONFIGURED, READ,
 };
 
 type Accepted = (StatusCode, Json<AirflowInstance>);
+
+/// Audits a write to one instance, done or refused, and answers it.
+async fn audited(
+    st: &AirflowState,
+    p: &Principal,
+    action: &'static str,
+    id: Uuid,
+    done: Result<AirflowInstance, AirflowError>,
+) -> Result<Accepted, AirflowError> {
+    let actor = AirflowActor::Person(p);
+    match done {
+        Ok(i) => {
+            st.audit.emit(audit_event(
+                actor,
+                action,
+                i.workspace_id,
+                Some((i.id, &i.name)),
+            ));
+            Ok((StatusCode::ACCEPTED, Json(i)))
+        }
+        Err(e) => {
+            if let Some(code) = e.code() {
+                if let Some(r) = st.store.get(id).await? {
+                    let i = r.instance;
+                    st.audit.emit(refused(
+                        actor,
+                        action,
+                        i.workspace_id,
+                        Some(i.id),
+                        &i.name,
+                        code,
+                    ));
+                }
+            }
+            Err(e)
+        }
+    }
+}
 
 /// Checked after the permission and before anything is looked up by id or name.
 fn enabled(st: &AirflowState) -> Result<(), AirflowError> {
@@ -294,9 +333,12 @@ pub(crate) async fn delete_instance(
 pub(crate) async fn stop_instance(
     State(st): State<AirflowState>,
     Auth(p): Auth,
-) -> Result<Json<AirflowInstance>, AirflowError> {
+    Path(id): Path<Uuid>,
+) -> Result<Accepted, AirflowError> {
     egret_core::authz::require(&*st.pdp, &p, MANAGE).await?;
-    Err(NOT_CONFIGURED)
+    enabled(&st)?;
+    let done = st.store.want(id, Some(AirflowDesired::Stopped)).await;
+    audited(&st, &p, action::AIRFLOW_INSTANCE_STOP, id, done).await
 }
 
 #[utoipa::path(
@@ -317,9 +359,12 @@ pub(crate) async fn stop_instance(
 pub(crate) async fn start_instance(
     State(st): State<AirflowState>,
     Auth(p): Auth,
-) -> Result<Json<AirflowInstance>, AirflowError> {
+    Path(id): Path<Uuid>,
+) -> Result<Accepted, AirflowError> {
     egret_core::authz::require(&*st.pdp, &p, MANAGE).await?;
-    Err(NOT_CONFIGURED)
+    enabled(&st)?;
+    let done = st.store.want(id, Some(AirflowDesired::Running)).await;
+    audited(&st, &p, action::AIRFLOW_INSTANCE_START, id, done).await
 }
 
 #[utoipa::path(
@@ -340,9 +385,12 @@ pub(crate) async fn start_instance(
 pub(crate) async fn check_instance(
     State(st): State<AirflowState>,
     Auth(p): Auth,
-) -> Result<Json<AirflowInstance>, AirflowError> {
+    Path(id): Path<Uuid>,
+) -> Result<Accepted, AirflowError> {
     egret_core::authz::require(&*st.pdp, &p, MANAGE).await?;
-    Err(NOT_CONFIGURED)
+    enabled(&st)?;
+    let done = st.store.want(id, None).await;
+    audited(&st, &p, action::AIRFLOW_INSTANCE_CHECK, id, done).await
 }
 
 #[utoipa::path(

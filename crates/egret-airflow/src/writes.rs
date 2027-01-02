@@ -5,7 +5,10 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::store::{internal, record, to_code};
-use crate::{AirflowCreateInstance, AirflowError, AirflowErrorCode, AirflowInstance, AirflowStore};
+use crate::{
+    AirflowCreateInstance, AirflowDesired, AirflowError, AirflowErrorCode, AirflowInstance,
+    AirflowStore,
+};
 
 fn invalid(field: &'static str, message: &'static str) -> AirflowError {
     AirflowError::Invalid { field, message }
@@ -107,4 +110,35 @@ impl AirflowStore {
         .ok_or_else(|| egret_core::Error::NotFound("workspace".into()))?;
         Ok(record(&row)?.instance)
     }
+
+    /// Wants `desired`, or with none only another look (**check**), and calls the reconciler.
+    /// Only a change of what is wanted, and every check, is a new generation.
+    pub(crate) async fn want(
+        &self,
+        id: Uuid,
+        desired: Option<AirflowDesired>,
+    ) -> Result<AirflowInstance, AirflowError> {
+        let row = sqlx::query(
+            "UPDATE airflow.instances SET \
+             generation = generation + CASE WHEN desired = $2 THEN 0 ELSE 1 END, \
+             desired = COALESCE($2, desired), next_at = now(), tries = 0 \
+             WHERE id = $1 AND phase <> 'deleted' AND desired <> 'deleted' RETURNING *",
+        )
+        .bind(id)
+        .bind(desired.map(to_code).transpose()?)
+        .fetch_optional(&self.db.pool)
+        .await
+        .map_err(refusal)?;
+        match row {
+            Some(row) => Ok(record(&row)?.instance),
+            None if self.get(id).await?.is_some() => {
+                Err(AirflowError::Coded(AirflowErrorCode::Busy))
+            }
+            None => Err(no_instance()),
+        }
+    }
+}
+
+pub(crate) fn no_instance() -> AirflowError {
+    egret_core::Error::NotFound("airflow instance".into()).into()
 }

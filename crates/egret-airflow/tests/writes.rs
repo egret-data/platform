@@ -3,7 +3,7 @@
 mod common;
 
 use axum::http::StatusCode;
-use common::{tag, Fixture};
+use common::{tag, Fixture, Row};
 use egret_config::AirflowConfig;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -200,5 +200,86 @@ async fn of_two_creates_at_once_one_wins() {
                 .await
                 .expect("clear");
         }
+    }
+}
+
+// ── stop, start, check ──────────────────────────────────────────────────────
+
+async fn wanted(f: &Fixture, id: Uuid) -> (String, i64, i32, bool) {
+    sqlx::query_as(
+        "SELECT desired, generation, tries, next_at <= now() \
+         FROM airflow.instances WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(&f.db.pool)
+    .await
+    .expect("instance")
+}
+
+/// Puts the reconciler's next turn off, as after a few failed tries.
+const LATER: &str = "UPDATE airflow.instances SET next_at = now() + interval '1 hour', tries = 3 \
+                     WHERE id = $1";
+
+#[tokio::test]
+async fn stop_start_and_check_record_what_is_wanted() {
+    let (_db, f, admin) = fixture().await;
+    let id = f.instance(f.ws.0, Row::default()).await;
+    // Only a change of what is wanted, and every check, is a new generation.
+    for (action, desired, generation) in [
+        ("stop", "stopped", 2),
+        ("stop", "stopped", 2),
+        ("start", "running", 3),
+        ("check", "running", 4),
+        ("check", "running", 5),
+    ] {
+        f.exec(LATER, id).await;
+        let uri = format!("{CP}/{id}/{action}");
+        let (status, body) = f.call(Some(&admin), "POST", &uri).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{action} {body}");
+        assert_eq!(body["desired"], desired);
+        assert_eq!(body["generation"], generation);
+        assert_eq!(body["phase"], "waiting", "the phase is the reconciler's");
+        assert_eq!(
+            wanted(&f, id).await,
+            (desired.to_string(), generation, 0, true),
+            "{action}"
+        );
+        let audited = f.audited();
+        assert_eq!(audited.len(), 1);
+        assert_eq!(audited[0].0, format!("airflow_instance:{action}"));
+        assert_eq!(audited[0].2, Some(id.to_string()));
+    }
+}
+
+#[tokio::test]
+async fn stop_start_and_check_of_no_instance_or_a_deleted_one() {
+    let (_db, f, admin) = fixture().await;
+    let gone = f
+        .instance(
+            f.ws.0,
+            Row {
+                phase: "deleted",
+                ..Default::default()
+            },
+        )
+        .await;
+    let going = f.instance(f.ws.0, Row::default()).await;
+    f.exec(
+        "UPDATE airflow.instances SET desired = 'deleted' WHERE id = $1",
+        going,
+    )
+    .await;
+    for action in ["stop", "start", "check"] {
+        for id in [Uuid::new_v4(), gone] {
+            let uri = format!("{CP}/{id}/{action}");
+            let (status, body) = f.call(Some(&admin), "POST", &uri).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{action} {body}");
+        }
+        assert_eq!(f.audited(), []);
+        let uri = format!("{CP}/{going}/{action}");
+        let answer = f.call(Some(&admin), "POST", &uri).await;
+        assert_eq!(coded(&answer), (409, "airflow_busy"), "{action}");
+        assert_eq!(f.audited()[0].3["refused"], "airflow_busy");
+        assert_eq!(wanted(&f, going).await.1, 1);
     }
 }
