@@ -1,9 +1,12 @@
-//! The database of an instance (design §4, §6 I3) against real servers: `managed` mode on
-//! PostgreSQL 16 and 18, `supplied` mode on 14.
+//! The database of an instance (design §4, §6 I3) against real servers.
 //!
-//! Roles and databases belong to a whole server, so each test starts a server of its own in a
-//! container and never touches `DATABASE_URL`. Without Docker the tests fail, unless
-//! `EGRET_ALLOW_DB_SKIP=1` is set.
+//! Every run: one PostgreSQL 16 container, `supplied` mode and then `managed` mode on it. With
+//! `EGRET_TEST_AIRFLOW_PG_ALL=1` also `supplied` on 14 and `managed` on 18, a container each.
+//!
+//! The server behind `DATABASE_URL` is shared by every test and cannot be used here: the check
+//! logs into every database of the server, and passing it means taking `CONNECT` on `postgres`
+//! and `template1` from `PUBLIC` and making server-wide roles. Without Docker the tests fail,
+//! unless `EGRET_ALLOW_DB_SKIP=1` is set.
 
 mod postgres;
 
@@ -531,10 +534,7 @@ async fn a_dropped_connection_at_each_step(server: &Server, managed: &ManagedDat
     }
 }
 
-async fn managed_mode(version: &str) {
-    let Some(server) = Server::start(version).await else {
-        return;
-    };
+async fn managed_mode(server: &Server) {
     server.admin().await;
     let managed = ManagedDatabases::new(&server.url(ADMIN, "admin", "postgres")).expect("url");
     assert!(matches!(
@@ -542,39 +542,72 @@ async fn managed_mode(version: &str) {
         Err(DatabaseError::Password)
     ));
 
-    let id = a_new_instance(&server, &managed).await;
-    each_forbidden_attribute(&server, &managed, id).await;
-    memberships(&server, &managed, id).await;
-    owned_elsewhere(&server, &managed, id).await;
-    open_databases_of_others(&server, &managed, id).await;
-    the_own_database_and_neighbours(&server, &managed, id).await;
-    made_by_someone_else(&server, &managed).await;
-    an_administrator_without_rights(&server).await;
-    not_checked(&server, &managed, id).await;
-    keep_and_delete(&server, &managed, id).await;
-    a_role_that_cannot_be_dropped(&server, &managed).await;
-    a_dropped_connection_at_each_step(&server, &managed).await;
+    let id = a_new_instance(server, &managed).await;
+    each_forbidden_attribute(server, &managed, id).await;
+    memberships(server, &managed, id).await;
+    owned_elsewhere(server, &managed, id).await;
+    open_databases_of_others(server, &managed, id).await;
+    the_own_database_and_neighbours(server, &managed, id).await;
+    made_by_someone_else(server, &managed).await;
+    an_administrator_without_rights(server).await;
+    not_checked(server, &managed, id).await;
+    keep_and_delete(server, &managed, id).await;
+    a_role_that_cannot_be_dropped(server, &managed).await;
+    a_dropped_connection_at_each_step(server, &managed).await;
+}
+
+/// The versions beside 16 run only when asked, so that an ordinary run pulls no further image.
+async fn server_if_all_versions(version: &str) -> Option<Server> {
+    if std::env::var("EGRET_TEST_AIRFLOW_PG_ALL").as_deref() != Ok("1") {
+        eprintln!("SKIPPED: PostgreSQL {version} runs only with EGRET_TEST_AIRFLOW_PG_ALL=1");
+        return None;
+    }
+    Server::start(version).await
 }
 
 #[tokio::test]
-async fn managed_mode_on_postgresql_16() {
-    managed_mode("16").await;
+async fn both_modes_on_postgresql_16() {
+    let Some(server) = Server::start("16").await else {
+        return;
+    };
+    supplied_mode(&server).await;
+    // `managed` starts from a new server.
+    server.run("DROP DATABASE airflow_db").await;
+    server.run("DROP DATABASE other_db").await;
+    server.run("DROP ROLE airflow").await;
+    server.run("DROP ROLE other").await;
+    server
+        .run("GRANT CONNECT ON DATABASE postgres, template1 TO PUBLIC")
+        .await;
+    managed_mode(&server).await;
 }
 
 #[tokio::test]
 async fn managed_mode_on_postgresql_18() {
-    managed_mode("18").await;
+    let Some(server) = server_if_all_versions("18").await else {
+        return;
+    };
+    managed_mode(&server).await;
 }
 
 #[tokio::test]
 async fn supplied_mode_on_postgresql_14() {
-    let Some(server) = Server::start("14").await else {
+    let Some(server) = server_if_all_versions("14").await else {
         return;
     };
+    supplied_mode(&server).await;
+    managed_mode_is_too_old(&server).await;
+}
+
+/// The operator types this one into SQL, so it is in the server's log. It is not `PASSWORD`,
+/// which `managed_mode` looks for in that log, on the same server.
+const OPERATOR_PASSWORD: &str = "operator-Passw0rd";
+
+async fn supplied_mode(server: &Server) {
     // What the operator prepares.
     server
         .run(&format!(
-            "CREATE ROLE airflow LOGIN CONNECTION LIMIT 20 PASSWORD '{PASSWORD}'"
+            "CREATE ROLE airflow LOGIN CONNECTION LIMIT 20 PASSWORD '{OPERATOR_PASSWORD}'"
         ))
         .await;
     server.run("CREATE DATABASE airflow_db OWNER airflow").await;
@@ -586,7 +619,14 @@ async fn supplied_mode_on_postgresql_14() {
         role: "airflow".into(),
         database: "airflow_db".into(),
     };
-    let check = || check_database(&login, PASSWORD, AirflowDatabaseMode::Supplied, &[]);
+    let check = || {
+        check_database(
+            &login,
+            OPERATOR_PASSWORD,
+            AirflowDatabaseMode::Supplied,
+            &[],
+        )
+    };
 
     let open = check().await;
     assert_eq!(open.state, AirflowCheckState::Failed, "{open:?}");
@@ -621,7 +661,7 @@ async fn supplied_mode_on_postgresql_14() {
     assert_eq!(check().await.state, AirflowCheckState::Failed);
     let known = check_database(
         &login,
-        PASSWORD,
+        OPERATOR_PASSWORD,
         AirflowDatabaseMode::Supplied,
         &["other_db".into()],
     )
@@ -632,8 +672,9 @@ async fn supplied_mode_on_postgresql_14() {
     // Keeping the data is a command for the operator.
     server.run(&supplied_keep_command("airflow")).await;
     assert!(!server.can_login("airflow").await);
+}
 
-    // `managed` mode needs PostgreSQL 16.
+async fn managed_mode_is_too_old(server: &Server) {
     server.admin().await;
     server
         .run("GRANT CONNECT ON DATABASE postgres TO egret_admin")
