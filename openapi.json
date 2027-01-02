@@ -2953,6 +2953,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid `name` or `max_task_pods`; `details.field` names it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Not signed in",
             "content": {
@@ -3121,6 +3131,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AirflowInstance"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`confirm_name` missing with `delete_data` or not the name, or `cluster_already_removed` while the namespace is there; `details.field` names it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -78692,6 +78712,22 @@
           },
           "ready": {
             "type": "boolean"
+          },
+          "replicas": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Pods the component should have; null when not known."
+          },
+          "ready_replicas": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Pods of it that are ready; null when not known."
           }
         }
       },
@@ -78754,13 +78790,13 @@
       },
       "AirflowDeleteInstance": {
         "type": "object",
-        "required": [
-          "confirm_name"
-        ],
         "properties": {
           "confirm_name": {
-            "type": "string",
-            "description": "The instance's name, typed by the person."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The instance's name, typed by the person. Required with `delete_data`, optional\nwithout, and checked whenever it is sent."
           },
           "delete_data": {
             "type": "boolean",
@@ -78768,9 +78804,17 @@
           },
           "cluster_already_removed": {
             "type": "boolean",
-            "description": "The person states that the cluster objects are already gone."
+            "description": "The person states that the cluster objects are already gone. Refused unless the\ninstance's `namespace_gone` is true."
           }
         }
+      },
+      "AirflowDeploymentType": {
+        "type": "string",
+        "description": "The type of a dbt environment.",
+        "enum": [
+          "staging",
+          "production"
+        ]
       },
       "AirflowDesired": {
         "type": "string",
@@ -78950,6 +78994,7 @@
         "type": "object",
         "required": [
           "instance",
+          "namespace_gone",
           "components",
           "checks",
           "environments",
@@ -78970,6 +79015,18 @@
                 "description": "The step it is at, or stopped at, before it has first run; null otherwise."
               }
             ]
+          },
+          "running_task_pods": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Task pods running now; null when not known."
+          },
+          "namespace_gone": {
+            "type": "boolean",
+            "description": "The namespace, or Egret's role in it, is gone. Only then may a delete carry\n`cluster_already_removed`."
           },
           "fix": {
             "oneOf": [
@@ -79213,6 +79270,44 @@
           "non_production"
         ]
       },
+      "AirflowWorkspaceEnvironment": {
+        "type": "object",
+        "description": "An environment of a project the caller may read, mapped or not.",
+        "required": [
+          "environment_id",
+          "environment_name",
+          "deployment_type",
+          "project_id",
+          "project_name"
+        ],
+        "properties": {
+          "environment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "environment_name": {
+            "type": "string"
+          },
+          "deployment_type": {
+            "$ref": "#/components/schemas/AirflowDeploymentType"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_name": {
+            "type": "string"
+          },
+          "instance_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The instance it uses; null when it uses none."
+          }
+        }
+      },
       "AirflowWorkspaceInstance": {
         "type": "object",
         "description": "An instance as a member of its workspace sees it: nothing about the cluster.",
@@ -79264,14 +79359,27 @@
       "AirflowWorkspaceInstanceList": {
         "type": "object",
         "required": [
-          "instances"
+          "enabled",
+          "instances",
+          "environments"
         ],
         "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the operator has switched Airflow on."
+          },
           "instances": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/AirflowWorkspaceInstance"
             }
+          },
+          "environments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AirflowWorkspaceEnvironment"
+            },
+            "description": "Only those of projects the caller may read."
           }
         }
       },

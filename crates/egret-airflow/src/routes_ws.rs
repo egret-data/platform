@@ -80,7 +80,9 @@ pub(crate) async fn list_workspace_instances(
 ) -> Result<Json<AirflowWorkspaceInstanceList>, AirflowError> {
     egret_core::authz::require(&*st.pdp, &ctx, "dbt:environment:read").await?;
     Ok(Json(AirflowWorkspaceInstanceList {
+        enabled: false,
         instances: Vec::new(),
+        environments: Vec::new(),
     }))
 }
 

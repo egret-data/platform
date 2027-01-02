@@ -59,6 +59,12 @@ impl FromRef<AirflowState> for Authorizer {
 pub enum AirflowError {
     Core(egret_core::Error),
     Coded(AirflowErrorCode),
+    /// A value of the request is not valid: 400 like the product's other validation errors,
+    /// with `details.field` naming it.
+    Invalid {
+        field: &'static str,
+        message: &'static str,
+    },
 }
 
 impl From<egret_core::Error> for AirflowError {
@@ -71,6 +77,18 @@ impl IntoResponse for AirflowError {
     fn into_response(self) -> Response {
         match self {
             Self::Core(e) => e.into_response(),
+            Self::Invalid { field, message } => {
+                let error = egret_core::Error::InvalidInput(format!("{field}: {message}"));
+                (
+                    error.status_code(),
+                    Json(ErrorBody {
+                        error: error.to_string(),
+                        code: None,
+                        details: Some(serde_json::json!({ "field": field })),
+                    }),
+                )
+                    .into_response()
+            }
             Self::Coded(code) => (
                 StatusCode::from(code),
                 Json(ErrorBody {
@@ -110,4 +128,29 @@ struct AirflowApi;
 /// This crate's part of the OpenAPI document.
 pub fn openapi() -> utoipa::openapi::OpenApi {
     <AirflowApi as utoipa::OpenApi>::openapi()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn invalid_input_is_a_400_that_names_the_field() {
+        let response = AirflowError::Invalid {
+            field: "max_task_pods",
+            message: "must be between 1 and 20",
+        }
+        .into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).expect("json"),
+            serde_json::json!({
+                "error": "invalid input: max_task_pods: must be between 1 and 20",
+                "details": { "field": "max_task_pods" },
+            })
+        );
+    }
 }

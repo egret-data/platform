@@ -17,6 +17,16 @@ import type { AirflowMappedEnvironment } from './airflowMappedEnvironment';
 export interface AirflowInstanceDetail {
   instance: AirflowInstance;
   creation_step?: null | AirflowCreationStep;
+  /**
+     * Task pods running now; null when not known.
+     * @nullable
+     */
+  running_task_pods?: number | null;
+  /**
+     * The namespace, or Egret's role in it, is gone. Only then may a delete carry
+     * `cluster_already_removed`.
+     */
+  namespace_gone: boolean;
   fix?: null | AirflowFix;
   components: AirflowComponent[];
   checks: AirflowCheck[];
