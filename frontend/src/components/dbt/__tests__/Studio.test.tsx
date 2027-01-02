@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -541,30 +541,39 @@ describe("dbt Studio", () => {
     };
     const logCalls = () => server.calls.filter((c) => c.path.endsWith("/logs")).length;
 
+    // The 2.5 s window these tests watch is the clock's, not the test's: move it instead of sleeping through it.
+    // `shouldAdvanceTime` keeps `waitFor` and user events moving meanwhile.
+    const fakeClock = () => vi.useFakeTimers({ shouldAdvanceTime: true });
+    afterEach(() => vi.useRealTimers());
+    const later = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
     it("does not retry a 404", async () => {
       renderStudio();
       server.failAlways.set("GET /session/invocations/inv1/logs", { status: 404, body: { error: "gone", code: "not_found" } });
+      fakeClock();
       await run();
       await waitFor(() => expect(logCalls()).toBe(1), LONG);
-      await new Promise((r) => setTimeout(r, 2500));
+      await later(2500);
       expect(logCalls()).toBe(1);
     });
 
     it("does not retry a 403", async () => {
       renderStudio();
       server.failAlways.set("GET /session/invocations/inv1/logs", { status: 403, body: { error: "no", code: "forbidden" } });
+      fakeClock();
       await run();
       await waitFor(() => expect(logCalls()).toBe(1), LONG);
-      await new Promise((r) => setTimeout(r, 2500));
+      await later(2500);
       expect(logCalls()).toBe(1);
     });
 
     it("backs off between retries of a server error instead of hammering it", async () => {
       renderStudio();
       server.failAlways.set("GET /session/invocations/inv1/logs", { status: 500, body: { error: "boom" } });
+      fakeClock();
       await run();
       await waitFor(() => expect(logCalls()).toBe(1), LONG);
-      await new Promise((r) => setTimeout(r, 2500));
+      await later(2500);
       // Attempts at ~0s, ~1s (+~2s next): a flat 1s loop would have made four by now.
       expect(logCalls()).toBeLessThanOrEqual(3);
       expect(logCalls()).toBeGreaterThanOrEqual(2);
