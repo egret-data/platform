@@ -880,6 +880,22 @@ async fn reads_need_the_permission_and_stay_inside_the_project() {
         };
         assert_eq!(s, want, "{rest}");
     }
+    // The permission is asked before anything is looked up: without it, what does not exist
+    // is answered like what does.
+    let mine_project = other.project;
+    other.project = Uuid::new_v4();
+    for (i, rest) in mine.iter().enumerate() {
+        let mut who = vec![&nobody];
+        if i != 1 && i != 2 {
+            who.push(&deployer);
+        }
+        for who in who {
+            let path = format!("/projects/{}{rest}", other.project);
+            let (s, b) = c.fx.send("GET", &path, Some(who), true).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{rest}: {b}");
+        }
+    }
+    other.project = mine_project;
     c.fx.set_feature(false).await;
     for rest in &mine {
         let (s, _) = c.get(rest, &c.admin).await;
