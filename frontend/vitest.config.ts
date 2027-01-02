@@ -53,7 +53,9 @@ export default defineConfig({
     // few hundred heavy ones crosses 5 s changes from run to run. Hangs still fail, 10 s later.
     // Trade-off: a hung test now reports 10 s later than with the 5 s default. No file overrides this;
     // after the `fill` helper (src/test/fill.ts) the slowest measured test under load is ~11 s.
-    testTimeout: 15_000,
+    // CI runners stall for seconds at a time, which is not a slow test: they get twice the time (and twice the
+    // testing-library wait, vitest.setup.ts). Locally the limits stay, so a slow test is still seen. No retries.
+    testTimeout: process.env.CI ? 30_000 : 15_000,
     // Playwright e2e specs live under tests/e2e and run via `npm run test:e2e`,
     // not Vitest — exclude them so `vitest run` doesn't try to execute them.
     exclude: [...configDefaults.exclude, "tests/e2e/**", "vendor/**"],
