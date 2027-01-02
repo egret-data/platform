@@ -132,6 +132,17 @@ describe("the release page", () => {
     await waitFor(() => expect(calls.some((c) => c.startsWith("POST") && c.endsWith("/tries/t1/stop"))).toBe(true), LONG);
   });
 
+  it("shows no Stop button to who may not stop the try", async () => {
+    const tryRef = { id: "t1", dag_id: "daily_sales", commit: "a", started_by: { id: "u", display_name: "Linh Tran" }, since: at(0) };
+    open({ environments: [environment({ deployment: deployment({ waits_for_try: tryRef }) })] }, undefined, undefined, () => {
+      replies.stop = false;
+    });
+    expect(await screen.findByText("Waits for Linh Tran's try of daily_sales", undefined, LONG)).toBeTruthy();
+    await waitFor(() => expect(calls.some((c) => c.endsWith("/tries/t1"))).toBe(true), LONG);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByRole("button", { name: "Stop the try" })).toBeNull();
+  });
+
   it("names the DAGs and their state in each environment with Airflow", async () => {
     const long = "d".repeat(250);
     open({
