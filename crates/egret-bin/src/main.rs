@@ -3499,6 +3499,8 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         workspaces: egret_workspace::workspaces::WorkspaceRepo::new(db.clone()),
         authz: egret_workspace::rbac::Authorizer::new(db.clone()),
         pdp: pdp.clone(),
+        store: egret_airflow::AirflowStore::new(db.clone()),
+        config: std::sync::Arc::new(config.airflow.clone()),
     });
     let control_plane = Some(egret_controlplane::CpState {
         storage: egret_catalog_engine::CatalogStore::new(db.clone()),

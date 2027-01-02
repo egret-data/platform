@@ -181,7 +181,7 @@ pub enum AirflowCreationStep {
     Starting,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AirflowComponentName {
     ApiServer,
@@ -201,7 +201,7 @@ pub struct AirflowComponent {
 }
 
 /// One wall of the instance (design §6).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AirflowCheckName {
     Namespace,
@@ -213,7 +213,7 @@ pub enum AirflowCheckName {
     TaskPods,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AirflowCheckState {
     Passed,
@@ -247,7 +247,7 @@ pub struct AirflowEvent {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AirflowKeyPurpose {
     ExecSigning,
@@ -259,7 +259,7 @@ pub enum AirflowKeyPurpose {
     AirflowApi,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AirflowKeyState {
     Next,
@@ -394,7 +394,7 @@ pub struct AirflowWorkspaceInstance {
 }
 
 /// The type of a dbt environment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AirflowDeploymentType {
     Staging,

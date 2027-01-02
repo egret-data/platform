@@ -3153,10 +3153,12 @@ dependencies = [
 name = "egret-airflow"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "axum",
  "chrono",
  "egret-audit",
  "egret-auth",
+ "egret-config",
  "egret-core",
  "egret-events",
  "egret-metastore",
@@ -3565,6 +3567,7 @@ dependencies = [
  "figment",
  "serde",
  "serde_ignored",
+ "serde_json",
  "url",
 ]
 

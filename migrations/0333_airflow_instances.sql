@@ -36,6 +36,11 @@ CREATE TABLE airflow.instances (
     next_at             timestamptz NOT NULL DEFAULT now(),
     tries               integer NOT NULL DEFAULT 0,
     created_at          timestamptz NOT NULL DEFAULT now(),
+    -- What the reconciler last saw. Null: not known.
+    running_task_pods   integer CHECK (running_task_pods >= 0),
+    namespace_gone      boolean NOT NULL DEFAULT false,
+    -- Set once, by the trigger below: the creation steps are over after it.
+    first_ran_at        timestamptz,
     CONSTRAINT instances_delete_data_only_on_delete
         CHECK (NOT delete_data OR desired = 'deleted'),
     CONSTRAINT instances_workspace_until_deleted
@@ -49,6 +54,36 @@ CREATE UNIQUE INDEX instances_namespace_live
     ON airflow.instances (namespace) WHERE phase <> 'deleted';
 CREATE UNIQUE INDEX instances_workspace_tier_live
     ON airflow.instances (workspace_id, tier) WHERE phase <> 'deleted';
+
+CREATE FUNCTION airflow.keep_first_run() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.first_ran_at := now();
+    RETURN NEW;
+END $$;
+CREATE TRIGGER instances_first_run
+    BEFORE INSERT OR UPDATE OF phase ON airflow.instances
+    FOR EACH ROW WHEN (NEW.phase = 'running' AND NEW.first_ran_at IS NULL)
+    EXECUTE FUNCTION airflow.keep_first_run();
+
+-- The parts of a running instance and the walls around it (design §6), as last seen.
+CREATE TABLE airflow.instance_components (
+    instance_id    uuid NOT NULL REFERENCES airflow.instances(id) ON DELETE CASCADE,
+    component      text NOT NULL
+                   CHECK (component IN ('api_server', 'scheduler', 'dag_processor', 'triggerer')),
+    ready          boolean NOT NULL DEFAULT false,
+    replicas       integer CHECK (replicas >= 0),
+    ready_replicas integer CHECK (ready_replicas >= 0),
+    PRIMARY KEY (instance_id, component)
+);
+
+CREATE TABLE airflow.instance_checks (
+    instance_id uuid NOT NULL REFERENCES airflow.instances(id) ON DELETE CASCADE,
+    check_name  text NOT NULL CHECK (check_name IN ('namespace', 'network', 'database', 'keys',
+                                                    'logs', 'api_access', 'task_pods')),
+    state       text NOT NULL CHECK (state IN ('passed', 'failed', 'not_checked')),
+    checked_at  timestamptz,
+    PRIMARY KEY (instance_id, check_name)
+);
 
 CREATE TABLE airflow.environment_instances (
     environment_id uuid PRIMARY KEY,

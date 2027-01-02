@@ -1,19 +1,18 @@
 //! `/api/control-plane/airflow…`, for the platform administrator.
 
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use egret_auth::principal::Auth;
 use egret_core::http::ErrorBody;
+use uuid::Uuid;
 
 use crate::{
-    AirflowCreateInstance, AirflowDeleteInstance, AirflowError, AirflowInstance,
-    AirflowInstanceDetail, AirflowInstanceList, AirflowKey, AirflowMissing, AirflowOptions,
-    AirflowState, DELETE, MANAGE, NOT_CONFIGURED, READ,
+    AirflowCreateInstance, AirflowCreationStep, AirflowDatabaseMode, AirflowDeleteInstance,
+    AirflowError, AirflowEvent, AirflowInstance, AirflowInstanceDetail, AirflowInstanceList,
+    AirflowKey, AirflowMissing, AirflowOptions, AirflowPhase, AirflowState, DELETE, MANAGE,
+    NOT_CONFIGURED, READ,
 };
-
-/// `airflow.maxTaskPods` as the chart ships it.
-const DEFAULT_MAX_TASK_PODS: i32 = 20;
 
 pub fn router() -> Router<AirflowState> {
     Router::new()
@@ -49,7 +48,7 @@ pub(crate) async fn list_instances(
 ) -> Result<Json<AirflowInstanceList>, AirflowError> {
     egret_core::authz::require(&*st.pdp, &p, READ).await?;
     Ok(Json(AirflowInstanceList {
-        instances: Vec::new(),
+        instances: st.store.list().await?,
     }))
 }
 
@@ -69,21 +68,46 @@ pub(crate) async fn options(
     Auth(p): Auth,
 ) -> Result<Json<AirflowOptions>, AirflowError> {
     egret_core::authz::require(&*st.pdp, &p, READ).await?;
-    use AirflowMissing as M;
+    let config = &st.config;
+    let missing = missing(config);
+    let used = st.store.used_namespaces().await?;
+    let mut namespaces: Vec<String> = Vec::new();
+    for namespace in &config.namespaces {
+        if !used.contains(namespace) && !namespaces.contains(namespace) {
+            namespaces.push(namespace.clone());
+        }
+    }
+    let database_mode = config.enabled.then(|| {
+        if config.database.admin_url.is_empty() {
+            AirflowDatabaseMode::Supplied
+        } else {
+            AirflowDatabaseMode::Managed
+        }
+    });
     Ok(Json(AirflowOptions {
-        configured: false,
-        missing: vec![
-            M::Enabled,
-            M::Namespaces,
-            M::Image,
-            M::DatabaseEgress,
-            M::LogsEgress,
-        ],
-        namespaces: Vec::new(),
-        max_task_pods: DEFAULT_MAX_TASK_PODS,
-        database_mode: None,
+        configured: missing.is_empty(),
+        missing,
+        namespaces,
+        max_task_pods: config.max_task_pods,
+        database_mode,
+        // Nothing states the version of the configured image before it has run.
         version: None,
     }))
+}
+
+/// The Helm values without which no instance can be created.
+fn missing(config: &egret_config::AirflowConfig) -> Vec<AirflowMissing> {
+    use AirflowMissing as M;
+    [
+        (M::Enabled, !config.enabled),
+        (M::Namespaces, config.namespaces.is_empty()),
+        (M::Image, config.image.is_empty()),
+        (M::DatabaseEgress, config.database.egress.is_empty()),
+        (M::LogsEgress, config.logs.egress.is_empty()),
+    ]
+    .into_iter()
+    .filter_map(|(value, absent)| absent.then_some(value))
+    .collect()
 }
 
 #[utoipa::path(
@@ -126,9 +150,49 @@ pub(crate) async fn create_instance(
 pub(crate) async fn get_instance(
     State(st): State<AirflowState>,
     Auth(p): Auth,
+    Path(id): Path<Uuid>,
 ) -> Result<Json<AirflowInstanceDetail>, AirflowError> {
     egret_core::authz::require(&*st.pdp, &p, READ).await?;
-    Err(egret_core::Error::NotFound("airflow instance".into()).into())
+    let record = st
+        .store
+        .get(id)
+        .await?
+        .ok_or_else(|| egret_core::Error::NotFound("airflow instance".into()))?;
+    let events = st.store.events(id).await?;
+    let creation_step = creation_step(record.has_run, record.instance.phase, &events);
+    Ok(Json(AirflowInstanceDetail {
+        creation_step,
+        running_task_pods: record.running_task_pods,
+        namespace_gone: record.namespace_gone,
+        // The commands and values come from the reconciler's checks.
+        fix: None,
+        components: st.store.components(id).await?,
+        checks: st.store.checks(id).await?,
+        environments: st.store.environments(id).await?,
+        keys: st.store.keys(id).await?,
+        events,
+        instance: record.instance,
+    }))
+}
+
+/// Before the first run: the step the instance is at, or else the last one it was at.
+fn creation_step(
+    has_run: bool,
+    phase: AirflowPhase,
+    events: &[AirflowEvent],
+) -> Option<AirflowCreationStep> {
+    let step = |phase| match phase {
+        AirflowPhase::Waiting => Some(AirflowCreationStep::Waiting),
+        AirflowPhase::Checking => Some(AirflowCreationStep::Checking),
+        AirflowPhase::Installing => Some(AirflowCreationStep::Installing),
+        AirflowPhase::Migrating => Some(AirflowCreationStep::Migrating),
+        AirflowPhase::Starting => Some(AirflowCreationStep::Starting),
+        _ => None,
+    };
+    if has_run {
+        return None;
+    }
+    step(phase).or_else(|| events.iter().find_map(|e| step(e.phase)))
 }
 
 #[utoipa::path(

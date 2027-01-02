@@ -1,12 +1,14 @@
 //! Airflow that Egret installs and runs (design
 //! `docs/en/specs/2027-01-01-airflow-a3-managed-airflow-design.md`).
 //!
-//! This is the API contract only. No instance can be created yet: the lists are empty, `options`
-//! says what is missing, and every write answers `422 airflow_not_configured` once the caller
+//! The reads answer from the store, and `options` says what the operator still has to set. No
+//! instance can be created yet: every write answers `422 airflow_not_configured` once the caller
 //! has passed the permission check, before anything is looked up by id or name.
 
+mod audit;
 mod routes_control;
 mod routes_ws;
+mod store;
 mod types;
 
 use std::sync::Arc;
@@ -20,8 +22,10 @@ use egret_core::http::ErrorBody;
 use egret_workspace::rbac::Authorizer;
 use egret_workspace::workspaces::WorkspaceRepo;
 
+pub use audit::{audit_event, AirflowActor};
 pub use routes_control::router as control_router;
 pub use routes_ws::router as workspace_router;
+pub use store::AirflowStore;
 pub use types::*;
 
 const READ: &str = "airflow:read";
@@ -34,6 +38,9 @@ pub struct AirflowState {
     pub workspaces: WorkspaceRepo,
     pub authz: Authorizer,
     pub pdp: Arc<dyn egret_core::authz::Pdp>,
+    pub store: AirflowStore,
+    /// The operator's `[airflow]` settings, from the Helm values.
+    pub config: Arc<egret_config::AirflowConfig>,
 }
 
 impl FromRef<AirflowState> for SessionService {

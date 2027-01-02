@@ -11,7 +11,7 @@ use egret_workspace::context::WsContext;
 
 use crate::{
     AirflowError, AirflowMapEnvironment, AirflowState, AirflowWorkspaceInstance,
-    AirflowWorkspaceInstanceList, NOT_CONFIGURED,
+    AirflowWorkspaceInstanceList, AirflowWorkspaceMapping, NOT_CONFIGURED,
 };
 
 pub fn router() -> Router<AirflowState> {
@@ -79,10 +79,39 @@ pub(crate) async fn list_workspace_instances(
     Member(ctx): Member,
 ) -> Result<Json<AirflowWorkspaceInstanceList>, AirflowError> {
     egret_core::authz::require(&*st.pdp, &ctx, "dbt:environment:read").await?;
+    let workspace_id = ctx.workspace_id.0;
+    // Which projects the caller may read. `dbt:read` is what lists them, for all of a workspace.
+    let environments = match egret_core::authz::require(&*st.pdp, &ctx, "dbt:read").await {
+        Ok(()) => st.store.workspace_environments(workspace_id).await?,
+        Err(Error::Forbidden) => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let instances = st
+        .store
+        .list_of_workspace(workspace_id)
+        .await?
+        .into_iter()
+        .map(|i| AirflowWorkspaceInstance {
+            environments: environments
+                .iter()
+                .filter(|e| e.instance_id == Some(i.id))
+                .map(|e| AirflowWorkspaceMapping {
+                    environment_id: e.environment_id,
+                    project_id: e.project_id,
+                })
+                .collect(),
+            id: i.id,
+            name: i.name,
+            tier: i.tier,
+            state: i.phase,
+            reason: i.reason,
+            version: i.version,
+        })
+        .collect();
     Ok(Json(AirflowWorkspaceInstanceList {
-        enabled: false,
-        instances: Vec::new(),
-        environments: Vec::new(),
+        enabled: st.config.enabled,
+        instances,
+        environments,
     }))
 }
 

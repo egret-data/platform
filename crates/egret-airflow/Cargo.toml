@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 # Egret-managed Airflow (`docs/en/specs/2027-01-01-airflow-a3-managed-airflow-design.md` §8).
-# The CONTRACT only: every route is declared and authorised; no instance can be created yet.
+# The reads answer from the store; no instance can be created yet.
 [dependencies]
 egret-core = { workspace = true, features = ["http"] }
 egret-auth.workspace = true
@@ -18,11 +18,13 @@ chrono.workspace = true
 serde.workspace = true
 tracing.workspace = true
 serde_json.workspace = true
+egret-config.workspace = true
+egret-metastore.workspace = true
+sqlx.workspace = true
+anyhow.workspace = true
 
 [dev-dependencies]
-egret-metastore.workspace = true
 egret-events.workspace = true
 egret-test-db.workspace = true
-sqlx.workspace = true
 tokio.workspace = true
 tower.workspace = true

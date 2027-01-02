@@ -1,181 +1,13 @@
 //! Who may call the routes, and what they answer while no instance can be created yet.
 //! Real database, real Cedar PDP, real sessions and the production CSRF layer.
 
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use egret_airflow::{control_router, workspace_router, AirflowState};
-use egret_auth::session::SessionService;
-use egret_auth::users::UserRepo;
-use egret_metastore::Db;
-use egret_workspace::members::MemberRepo;
-use egret_workspace::rbac::Authorizer;
-use egret_workspace::workspaces::WorkspaceRepo;
+mod common;
+
+use axum::http::StatusCode;
+use common::{role, Fixture};
 use serde_json::{json, Value};
-use std::sync::Arc;
-use tower::ServiceExt;
-use uuid::Uuid;
 
 const ID: &str = "00000000-0000-0000-0000-000000000001";
-
-struct Fixture {
-    db: Db,
-    router: axum::Router,
-    slug: String,
-    /// A workspace nobody of this fixture belongs to.
-    foreign: String,
-    ws: egret_core::WorkspaceId,
-    owner: egret_core::UserId,
-}
-
-fn sessions(db: &Db) -> SessionService {
-    SessionService::new(
-        db.clone(),
-        chrono::Duration::hours(24),
-        chrono::Duration::minutes(60),
-    )
-}
-
-fn tag() -> String {
-    Uuid::new_v4().simple().to_string()
-}
-
-/// A role of `scope` holding exactly `perms`.
-async fn role(db: &Db, scope: &str, perms: &[&str]) -> String {
-    let name = format!("air_{}", tag());
-    let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO roles (scope, name, description) VALUES ($1, $2, 'airflow test role') \
-         RETURNING id",
-    )
-    .bind(scope)
-    .bind(&name)
-    .fetch_one(&db.pool)
-    .await
-    .expect("role");
-    for p in perms {
-        sqlx::query("INSERT INTO role_permissions (role_id, permission) VALUES ($1, $2)")
-            .bind(id)
-            .bind(p)
-            .execute(&db.pool)
-            .await
-            .expect("permission");
-    }
-    name
-}
-
-impl Fixture {
-    async fn new() -> Self {
-        let url = egret_test_db::url()
-            .await
-            .expect("test database (DATABASE_URL)");
-        let db = Db::connect(&url, 5).await.expect("connect");
-        let owner = UserRepo::new(db.clone())
-            .insert_local(&format!("air-{}@egret.test", tag()), "Owner", "x")
-            .await
-            .expect("owner");
-        let repo = WorkspaceRepo::new(db.clone());
-        let slug = format!("air{}", tag());
-        let ws = repo.create(&slug, "air", owner).await.expect("ws").id;
-        let foreign = format!("air{}", tag());
-        repo.create(&foreign, "other", owner).await.expect("ws");
-        let router = Self::router_for(&db).await;
-        let f = Self {
-            db,
-            router,
-            slug,
-            foreign,
-            ws,
-            owner,
-        };
-        f.dbt(true).await;
-        f
-    }
-
-    /// The PDP is built after the roles a test needs, so that it knows them.
-    async fn router_for(db: &Db) -> axum::Router {
-        let pdp = egret_auth::pdp::CedarPdp::build(db.clone(), &egret_events::EventBus::new())
-            .await
-            .expect("build CedarPdp");
-        let state = AirflowState {
-            sessions: sessions(db),
-            workspaces: WorkspaceRepo::new(db.clone()),
-            authz: Authorizer::new(db.clone()),
-            pdp: Arc::new(pdp),
-        };
-        axum::Router::new()
-            .nest("/api/control-plane", control_router())
-            .nest("/api", workspace_router())
-            .layer(axum::middleware::from_fn(egret_auth::csrf::csrf_layer))
-            .with_state(state)
-    }
-
-    async fn dbt(&self, on: bool) {
-        sqlx::query(
-            "INSERT INTO workspace_features (workspace_id, feature, enabled) \
-             VALUES ($1, 'dbt', $2) ON CONFLICT (workspace_id, feature) \
-             DO UPDATE SET enabled = EXCLUDED.enabled",
-        )
-        .bind(self.ws.0)
-        .bind(on)
-        .execute(&self.db.pool)
-        .await
-        .expect("feature");
-    }
-
-    /// A signed-in member of the workspace with `ws_role`; returns the session token.
-    async fn member(&self, ws_role: &str) -> (Uuid, String) {
-        let id = UserRepo::new(self.db.clone())
-            .insert_local(&format!("air-u-{}@egret.test", tag()), "U", "x")
-            .await
-            .expect("user");
-        MemberRepo::new(self.db.clone())
-            .add(self.ws, "user", id.0, ws_role, self.owner)
-            .await
-            .expect("member");
-        let token = sessions(&self.db)
-            .create(id, "test", "127.0.0.1")
-            .await
-            .expect("session")
-            .token;
-        (id.0, token)
-    }
-
-    /// A user with a platform role (`platform_admin`, or one made by [`role`]).
-    async fn platform_user(&self, platform_role: &str) -> String {
-        let (id, token) = self.member("ws_admin").await;
-        sqlx::query(
-            "INSERT INTO access_grants (principal_type, principal_id, role_id, scope_type, \
-             scope_id) SELECT 'user', $1, id, 'platform', NULL FROM roles \
-             WHERE scope = 'platform' AND name = $2",
-        )
-        .bind(id)
-        .bind(platform_role)
-        .execute(&self.db.pool)
-        .await
-        .expect("platform grant");
-        token
-    }
-
-    async fn call(&self, token: Option<&str>, method: &str, uri: &str) -> (StatusCode, Value) {
-        let session = token.map_or(String::new(), |t| format!("egret_session={t}; "));
-        let req = Request::builder()
-            .method(method)
-            .uri(uri)
-            .header("Cookie", format!("{session}egret_csrf=c1"))
-            .header("x-egret-csrf", "c1")
-            .header("Content-Type", "application/json")
-            .body(Body::from(json!({}).to_string()))
-            .unwrap();
-        let resp = self.router.clone().oneshot(req).await.unwrap();
-        let status = resp.status();
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        (
-            status,
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        )
-    }
-}
 
 fn reads() -> [String; 3] {
     let cp = "/api/control-plane/airflow";
@@ -230,10 +62,7 @@ async fn a_role_without_the_permissions_gets_403_on_every_route() {
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri} {body}");
     }
     let nothing = role(&f.db, "workspace", &["query:run"]).await;
-    let f = Fixture {
-        router: Fixture::router_for(&f.db).await,
-        ..f
-    };
+    let f = f.rebuilt().await;
     let (_, token) = f.member(&nothing).await;
     for (method, uri) in ws_routes(&f.slug) {
         let (status, body) = f.call(Some(&token), method, &uri).await;
@@ -243,7 +72,9 @@ async fn a_role_without_the_permissions_gets_403_on_every_route() {
 
 #[tokio::test]
 async fn a_platform_admin_reads_an_empty_list_and_what_is_missing() {
-    let f = Fixture::new().await;
+    // A database of its own: other tests leave instances behind.
+    let own = egret_test_db::fresh().await.expect("test database");
+    let f = Fixture::on(own.url(), Default::default()).await;
     let admin = f.platform_user("platform_admin").await;
     let [list, options, one] = reads();
     let (status, body) = f.call(Some(&admin), "GET", &list).await;
@@ -281,14 +112,7 @@ async fn each_platform_permission_opens_only_its_routes() {
     let f = Fixture::new().await;
     for perm in ["airflow:read", "airflow:manage", "airflow:delete"] {
         let name = role(&f.db, "platform", &[perm]).await;
-        let f2 = Fixture {
-            router: Fixture::router_for(&f.db).await,
-            db: f.db.clone(),
-            slug: f.slug.clone(),
-            foreign: f.foreign.clone(),
-            ws: f.ws,
-            owner: f.owner,
-        };
+        let f2 = f.clone().rebuilt().await;
         let token = f2.platform_user(&name).await;
         for uri in reads() {
             let (status, _) = f2.call(Some(&token), "GET", &uri).await;
@@ -320,10 +144,7 @@ async fn the_workspace_routes_follow_the_environment_permissions() {
         &["dbt:environment:read", "dbt:environment:manage"],
     )
     .await;
-    let f = Fixture {
-        router: Fixture::router_for(&f.db).await,
-        ..f
-    };
+    let f = f.rebuilt().await;
     let [(_, list), (_, map)] = ws_routes(&f.slug);
     let (_, reader) = f.member(&reader).await;
     let (status, body) = f.call(Some(&reader), "GET", &list).await;

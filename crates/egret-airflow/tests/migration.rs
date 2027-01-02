@@ -487,3 +487,63 @@ async fn an_event_takes_codes_only() {
     assert_eq!(state(event("blocked", Some("raw error")).await), CHECK);
     assert_eq!(state(event("paused", None).await), CHECK);
 }
+
+// ── what the reconciler writes and the screens read (design §8) ─────────────
+
+async fn run(db: &Db, id: Uuid, sql: &'static str) -> String {
+    state(sqlx::query(sql).bind(id).execute(&db.pool).await)
+}
+
+#[tokio::test]
+async fn the_first_time_an_instance_ran_is_kept() {
+    let db = db().await;
+    let a = New::in_ws(workspace(&db).await)
+        .insert(&db)
+        .await
+        .expect("a");
+    let first = |db: Db| async move {
+        sqlx::query("SELECT first_ran_at::text FROM airflow.instances WHERE id = $1")
+            .bind(a)
+            .fetch_one(&db.pool)
+            .await
+            .expect("row")
+            .get::<Option<String>, _>(0)
+    };
+    set_phase(&db, a, "starting").await;
+    assert_eq!(first(db.clone()).await, None);
+    set_phase(&db, a, "running").await;
+    let ran = first(db.clone()).await;
+    assert!(ran.is_some());
+    set_phase(&db, a, "stopped").await;
+    set_phase(&db, a, "running").await;
+    assert_eq!(first(db.clone()).await, ran);
+}
+
+#[tokio::test]
+async fn components_and_checks_are_closed_lists_with_one_row_each() {
+    let db = db().await;
+    let a = New::in_ws(workspace(&db).await)
+        .insert(&db)
+        .await
+        .expect("a");
+    let component = "INSERT INTO airflow.instance_components (instance_id, component) \
+                     VALUES ($1, 'scheduler')";
+    assert_eq!(run(&db, a, component).await, "ok");
+    assert_eq!(run(&db, a, component).await, UNIQUE);
+    for bad in [
+        "INSERT INTO airflow.instance_components (instance_id, component) VALUES ($1, 'worker')",
+        "INSERT INTO airflow.instance_components (instance_id, component, replicas) \
+         VALUES ($1, 'triggerer', -1)",
+        "INSERT INTO airflow.instance_checks (instance_id, check_name, state) \
+         VALUES ($1, 'dns', 'passed')",
+        "INSERT INTO airflow.instance_checks (instance_id, check_name, state) \
+         VALUES ($1, 'network', 'connection refused')",
+        "UPDATE airflow.instances SET running_task_pods = -1 WHERE id = $1",
+    ] {
+        assert_eq!(run(&db, a, bad).await, CHECK, "{bad}");
+    }
+    let check = "INSERT INTO airflow.instance_checks (instance_id, check_name, state, checked_at) \
+                 VALUES ($1, 'network', 'passed', now())";
+    assert_eq!(run(&db, a, check).await, "ok");
+    assert_eq!(run(&db, a, check).await, UNIQUE);
+}
