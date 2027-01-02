@@ -13,6 +13,7 @@ import {
   useDbtListEnvironments,
   useDbtListReleases,
 } from "@/api/generated/dbt/dbt";
+import type { DbtRollout, DbtRolloutEnvironment } from "@/api/generated/model";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { errorText } from "@/lib/errorText";
@@ -21,8 +22,7 @@ import { DeployReleaseDialog } from "@/routes/dbt/deploy/DeployReleaseDialog";
 import { commitUrl, personName, shortUser } from "@/routes/dbt/deploy/deployStatus";
 import DeploymentCard from "./DeploymentCard";
 import RolloutDags from "./RolloutDags";
-import { useRollout } from "./rolloutApi";
-import type { DbtRollout, DbtRolloutEnvironment } from "./rolloutTypes";
+import { useLiveRollout } from "./useLiveRollout";
 
 /** The time, ticking once a second while something runs. */
 function useNow(ticking: boolean) {
@@ -41,7 +41,7 @@ export default function ReleasePage() {
   const [search] = useSearchParams();
   const wanted = search.get("deployment");
   const can = useWorkspacePermission();
-  const query = useRollout(ws, projectId, releaseId);
+  const query = useLiveRollout(ws, projectId, releaseId);
   const release = useDbtGetRelease(ws, projectId, releaseId, { query: { retry: false } });
   const envQuery = useDbtListEnvironments(ws, projectId, { query: { retry: false, enabled: can("dbt:environment:read") } });
   const relQuery = useDbtListReleases(ws, projectId, { limit: 50 }, { query: { retry: false } });
@@ -147,5 +147,5 @@ function EnvironmentCard({ asked, ...props }: CardProps) {
   const shown = asked && asked.id !== target.deployment?.id ? asked : target.deployment;
   const older = asked && newest && newest.id !== asked.id ? newest : undefined;
   const newestHref = older ? `/pipelines/${ws}/deploy/${projectId}/releases/${older.release_id}?deployment=${older.id}` : undefined;
-  return <DeploymentCard {...props} deployment={shown} newestHref={newestHref} />;
+  return <DeploymentCard {...props} deployment={shown ?? null} newestHref={newestHref} />;
 }

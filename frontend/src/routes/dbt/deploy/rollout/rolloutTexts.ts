@@ -30,6 +30,7 @@ export const T = {
   noDags: "This release has no DAGs.",
   neverChecked: "The DAG files of this release have not been checked yet.",
   dag: "DAG",
+  change: "Change",
   changeFrom: (release: string) => `Change from ${release}`,
 } as const;
 

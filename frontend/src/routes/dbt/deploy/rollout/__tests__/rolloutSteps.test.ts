@@ -55,9 +55,9 @@ describe("deploymentLines with Airflow", () => {
   });
 
   it.each([
-    ["an unknown step", step("teleporting", "running", 0), "Unknown step", undefined],
-    ["an unknown state", step("pointing", "paused", 0), "Unknown step", undefined],
-    ["an unknown code", step("pointing", "failed", 0, 1, { code: "cosmic_ray" }), "Airflow pointed at r8", "Unknown step"],
+    ["an unknown step", step("teleporting" as never, "running", 0), "Unknown step", undefined],
+    ["an unknown state", step("pointing", "paused" as never, 0), "Unknown step", undefined],
+    ["an unknown code", step("pointing", "failed", 0, 1, { code: "cosmic_ray" as never }), "Airflow pointed at r8", "Unknown step"],
   ])("shows %s as unknown", (_n, s, title, detail) => {
     const line = deploymentLines(deployment({ steps: [s] }), o).at(-1)!;
     expect([line.title, line.detail]).toEqual([title, detail]);

@@ -5,7 +5,7 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-rou
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import PipelinesRoutes from "@/routes/pipelines/PipelinesRoutes";
-import type { DbtRollout } from "../rolloutTypes";
+import type { DbtRollout } from "@/api/generated/model";
 import { deployment, environment, rollout, step, at } from "./fakeRollout";
 
 const LONG = { timeout: 6000 };
@@ -124,6 +124,36 @@ describe("the release page", () => {
     expect(within(await card("production")).getByText(`Runs ${now.label} now.`)).toBeTruthy();
   });
 
+  const wentBack = deployment({ status: "failed", steps: [step("confirming", "failed", 13, 73, { code: "not_confirmed" }), step("returning", "done", 73, 75)] });
+
+  it("says what runs after a deployment went back", async () => {
+    open({ environments: [environment({ deployment: wentBack })] });
+    expect(within(await card("production")).getByText("Runs r7 now.")).toBeTruthy();
+  });
+
+  it("says after a failed first deployment that nothing runs", async () => {
+    open({ environments: [environment({ release_now: null, deployment: wentBack })] });
+    expect(within(await card("production")).getByText("Runs no release yet.")).toBeTruthy();
+  });
+
+  it.each([
+    ["has failed and this release runs all the same", "failed" as const, { id: "rel-8", label: "r8" }],
+    ["is still deploying", "deploying" as const, { id: "rel-7", label: "r7" }],
+  ])("does not say what runs when the deployment %s", async (_n, status, now) => {
+    open({ environments: [environment({ release_now: now, deployment: deployment({ status }) })] });
+    expect(within(await card("production")).queryByText(/^Runs /)).toBeNull();
+  });
+
+  it("gives the DAG table short heads for a phone and keeps the full words for screen readers", async () => {
+    open({ environments: [environment({ environment_name: "Production" })] });
+    const table = await screen.findByRole("table", { name: "DAGs in this release" }, LONG);
+    expect(within(table).getByRole("columnheader", { name: "Production" })).toBeTruthy();
+    expect(within(table).getByRole("columnheader", { name: "Change from r7" })).toBeTruthy();
+    expect(within(table).getByText("Prod.").getAttribute("aria-hidden")).toBe("true");
+    expect(within(table).getByText("Change").getAttribute("aria-hidden")).toBe("true");
+    expect(within(table).getByText("Waiting").className).toContain("sr-only");
+  });
+
   it("offers Stop the try only to who may", async () => {
     const tryRef = { id: "t1", dag_id: "daily_sales", commit: "a", started_by: { id: "u", display_name: "Linh Tran" }, since: at(0) };
     open({ environments: [environment({ deployment: deployment({ waits_for_try: tryRef }) })] });
@@ -149,7 +179,7 @@ describe("the release page", () => {
       environments: [environment()],
       dags: [
         { dag_id: long, change: "new", environments: [{ environment_id: "env-prod", state: "waiting" }] },
-        { dag_id: "b", change: "teleported", environments: [{ environment_id: "env-prod", state: "sideways" }] },
+        { dag_id: "b", change: "teleported" as never, environments: [{ environment_id: "env-prod", state: "sideways" as never }] },
         { dag_id: "c", change: null, environments: [] },
       ],
     });

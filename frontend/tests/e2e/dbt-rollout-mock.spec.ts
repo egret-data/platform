@@ -2,12 +2,12 @@ import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { FakeDbtServer, PROJECT, WS } from "../../src/components/dbt/__tests__/fakeDbtServer";
 import { deployment, environment, rollout, step } from "../../src/routes/dbt/deploy/rollout/__tests__/fakeRollout";
-import type { DbtRollout } from "../../src/routes/dbt/deploy/rollout/rolloutTypes";
+import type { DbtRollout, DbtRolloutDag, DbtRolloutStep } from "../../src/api/generated/model";
 import { assertNoAxeViolations } from "./axe";
 import { answerRollout } from "./dbtRolloutFront";
 
 /**
- * The release page in a real browser, against an IN-MEMORY MOCK of the API (the rollout routes are not built yet).
+ * The release page in a real browser, against an IN-MEMORY MOCK of the API (the rollout routes do not answer yet).
  * It proves layout, themes, keyboard and axe; it proves nothing about the real backend.
  * Opt-in: EGRET_E2E_DBT_MOCK=1. Screenshots go to EGRET_E2E_SHOTS (default /tmp/dbt-rollout-shots).
  */
@@ -19,7 +19,7 @@ const LONG_DAG = "daily_sales_" + "x".repeat(238);
 
 /** Seconds from now, so the counting the page does in the browser matches the picture. */
 const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
-const timed = (name: string, state: string, startedAgo: number, seconds: number | null, extra = {}) => ({
+const timed = (name: DbtRolloutStep["step"], state: DbtRolloutStep["state"], startedAgo: number, seconds: number | null, extra: Partial<DbtRolloutStep> = {}) => ({
   ...step(name, state, 0, null, extra),
   started_at: ago(startedAgo),
   finished_at: seconds === null ? null : ago(startedAgo - seconds),
@@ -45,13 +45,15 @@ function seed(release = "rel-7") {
   return server;
 }
 
-const dags = (prod: string, long = false) =>
+type Cell = DbtRolloutDag["environments"][number]["state"];
+const dags = (prod: Cell, long = false): DbtRolloutDag[] =>
   [long ? LONG_DAG : "daily_sales", "hourly_events", "stock_levels", "weekly_customers"].map((dag_id, i) => ({
     dag_id,
-    change: i === 0 ? "new" : "none",
+    change: i === 0 ? ("new" as const) : ("none" as const),
     environments: [
-      { environment_id: "env-stg", state: "loaded" },
-      { environment_id: "env-prod", state: i === 0 ? prod : "loaded" },
+      { environment_id: "env-stg", state: "loaded" as const },
+      // After a deployment went back, nothing of this release is loaded there.
+      { environment_id: "env-prod", state: i === 0 ? prod : prod === "failed" ? ("not_deployed" as const) : ("loaded" as const) },
     ],
   }));
 
@@ -164,10 +166,24 @@ test.describe("release page on the mock API", () => {
         await expect(page.getByText(text).first()).toBeVisible();
         expect(await noSideScroll(page)).toBe(true);
         await assertNoAxeViolations(page, `${name} ${theme} ${width}`, "main");
+        // The app shell scrolls inside itself: grow the window so the picture has the whole page.
+        const hidden = await page.evaluate(() => Math.max(0, ...[...document.querySelectorAll("*")].filter((e) => /auto|scroll/.test(getComputedStyle(e).overflowY)).map((e) => e.scrollHeight - e.clientHeight)));
+        await page.setViewportSize({ width, height: 900 + hidden });
         await page.screenshot({ path: `${SHOTS}/${name}-${theme}-${width}.png`, fullPage: true });
       });
     }
   }
+
+  test("at 390px all four columns of the DAG table show, with icons for the environments", async ({ page }) => {
+    await open(page, seed(), waiting(), "light", 390);
+    const table = page.getByRole("table", { name: "DAGs in this release" });
+    await expect(table.getByRole("columnheader")).toHaveCount(4);
+    expect(await table.evaluate((t) => t.parentElement!.scrollWidth <= t.parentElement!.clientWidth)).toBe(true);
+    await expect(table.getByText("Prod.", { exact: true })).toBeVisible();
+    // The word is there for screen readers only.
+    const word = await table.getByText("Waiting", { exact: true }).boundingBox();
+    expect(word!.width).toBeLessThanOrEqual(1);
+  });
 
   test("a DAG id of 250 characters at 390px does not widen the page", async ({ page }) => {
     await open(page, seed(), waiting(true), "light", 390);

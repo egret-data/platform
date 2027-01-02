@@ -16,12 +16,15 @@ import {
   getDbtGetDeploymentQueryKey,
   getDbtListDeploymentsQueryKey,
   getDbtListEnvironmentsQueryKey,
+  getDbtDbtGetRolloutQueryKey,
   useDbtApproveDeployment,
   useDbtCancelDeployment,
+  useDbtDbtGetTry,
+  useDbtDbtStopTry,
   useDbtListRuns,
   useDbtRejectDeployment,
 } from "@/api/generated/dbt/dbt";
-import type { DbtEnvironmentDto, DbtReleaseDto } from "@/api/generated/model";
+import type { DbtDeploymentDetailDto, DbtEnvironmentDto, DbtReleaseDto, DbtRolloutEnvironment, DbtTryRef } from "@/api/generated/model";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { dbtErrorMessage, deploymentFailureText } from "@/components/dbt/dbtErrors";
 import DeploymentIssues from "@/routes/dbt/deploy/DeploymentIssues";
@@ -37,10 +40,8 @@ import {
   releaseLabel,
   shortUser,
 } from "@/routes/dbt/deploy/deployStatus";
-import { rolloutKey, useStopTry, useTry } from "./rolloutApi";
 import { confirmLimit, deploymentLines, failureBanner, timelineSteps } from "./rolloutSteps";
 import { CODE_TEXT, T } from "./rolloutTexts";
-import type { DbtDeploymentDetailDto, DbtRolloutEnvironment, DbtTryRef } from "./rolloutTypes";
 
 type Props = {
   ws: string;
@@ -96,20 +97,20 @@ export default function DeploymentCard(props: Props) {
 /** "Waits for Linh Tran's try of daily_sales", with the button for who may stop it. */
 function TryWait({ ws, projectId, releaseId, tryRef }: Props & { tryRef: DbtTryRef }) {
   const qc = useQueryClient();
-  const query = useTry(ws, projectId, tryRef.id);
-  const stop = useStopTry(ws, projectId);
+  const query = useDbtDbtGetTry(ws, projectId, tryRef.id, { query: { retry: false } });
+  const stop = useDbtDbtStopTry();
   const who = tryRef.started_by ? personName(tryRef.started_by) : "someone";
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm">
       <p className="min-w-0 break-words">{T.waitsForTry(who, tryRef.dag_id)}</p>
-      {query.data?.data.viewer_can?.stop ? (
+      {query.data?.status === 200 && query.data.data.viewer_can.stop ? (
         <Button
           size="sm"
           variant="outline"
           disabled={stop.isPending}
           onClick={() =>
-            stop.mutate(tryRef.id, {
-              onSuccess: () => void qc.invalidateQueries({ queryKey: rolloutKey(ws, projectId, releaseId) }),
+            stop.mutate({ workspace: ws, id: projectId, _try: tryRef.id }, {
+              onSuccess: () => void qc.invalidateQueries({ queryKey: getDbtDbtGetRolloutQueryKey(ws, projectId, releaseId) }),
               onError: (err) => toast.error(dbtErrorMessage(err, "Could not stop the try.")),
             })
           }
@@ -146,7 +147,7 @@ function Deployed(props: Props & { dep: DbtDeploymentDetailDto; uid: string }) {
 
   async function refresh() {
     await Promise.all([
-      qc.invalidateQueries({ queryKey: rolloutKey(ws, projectId, releaseId) }),
+      qc.invalidateQueries({ queryKey: getDbtDbtGetRolloutQueryKey(ws, projectId, releaseId) }),
       qc.invalidateQueries({ queryKey: getDbtGetDeploymentQueryKey(ws, projectId, dep.id) }),
       qc.invalidateQueries({ queryKey: getDbtListDeploymentsQueryKey(ws, projectId) }),
       qc.invalidateQueries({ queryKey: getDbtListEnvironmentsQueryKey(ws, projectId) }),
@@ -332,6 +333,10 @@ function Deployed(props: Props & { dep: DbtDeploymentDetailDto; uid: string }) {
           {title ? <span>{title} · </span> : null}
           <span>{move}</span> · <RelativeTime iso={dep.timeline.started_at ?? dep.timeline.requested_at} />
         </p>
+        {/* A failed deployment may leave another release running: say which, as a card without a deployment does. */}
+        {dep.status === "failed" && target.release_now?.id !== releaseId ? (
+          <p className="text-sm text-muted-foreground">{target.release_now ? T.runsNow(target.release_now.label) : T.runsNothing}</p>
+        ) : null}
         {newestHref ? (
           <p className="text-sm">
             {T.olderDeployment(release, envName)}.{" "}

@@ -2,7 +2,7 @@ import { AlertTriangle, Ban, CheckCircle2, Circle, Clock, Layers, Play, XCircle,
 import type { StepItem } from "@/components/dbt/deploy/StepList";
 import { activatesText, approvalsMissing, personName, shortUser } from "@/routes/dbt/deploy/deployStatus";
 import { CODE_TEXT, T } from "./rolloutTexts";
-import type { DbtDeploymentDetailDto, DbtRolloutStep } from "./rolloutTypes";
+import type { DbtDeploymentDetailDto, DbtRolloutStep } from "@/api/generated/model";
 
 export type TimelineStep = { icon: LucideIcon; title: string; detail?: string; at?: string };
 
@@ -87,18 +87,18 @@ function stepLine(s: DbtRolloutStep, d: DbtDeploymentDetailDto, o: Options, inde
     pointing: T.pointing(o.release),
     confirming: running
       ? T.confirmingRunning
-      : s.done != null && s.total != null
-        ? T.confirmed(s.done, s.total)
-        : T.notConfirmed(o.release),
+      : s.state === "failed" && !s.total
+        ? T.notConfirmed(o.release)
+        : T.confirmed(s.done, s.total),
     returning: T.putBack(o.before),
   };
   const title = known && Object.hasOwn(titles, s.step) ? titles[s.step]! : T.unknown;
 
   const detail: string[] = [];
   if (s.state === "failed" && s.code) detail.push(CODE_TEXT[s.code] ?? T.unknown);
-  if (s.step === "confirming" && running && s.done != null && s.total != null) {
+  if (s.step === "confirming" && running && s.total > 0) {
     detail.push(T.loadedSoFar(s.done, s.total));
-    const names = s.waiting_for ?? [];
+    const names = s.waiting_for;
     if (names.length) detail.push(T.stillWaiting(names, s.total - s.done - names.length));
   }
 
@@ -135,7 +135,7 @@ export function forwardOnly(seen: DbtRolloutStep[], next: DbtRolloutStep[]): Dbt
     const oldRank = RANK[old.state] ?? 0;
     const rank = RANK[s.state] ?? 0;
     if (oldRank > rank) return old;
-    return oldRank === rank && (old.done ?? 0) > (s.done ?? 0) ? old : s;
+    return oldRank === rank && old.done > s.done ? old : s;
   });
   return [...out, ...before.values()].sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at));
 }

@@ -1,14 +1,17 @@
-import type { DbtDeploymentDetailDto, DbtRollout, DbtRolloutEnvironment, DbtRolloutStep } from "../rolloutTypes";
+import type { DbtDeploymentDetailDto, DbtRollout, DbtRolloutEnvironment, DbtRolloutStep } from "@/api/generated/model";
 
 export const T0 = Date.parse("2027-01-02T08:00:00Z");
 export const at = (s: number) => new Date(T0 + s * 1000).toISOString();
 
-export const step = (name: string, state: string, from: number, to: number | null = null, extra: Partial<DbtRolloutStep> = {}): DbtRolloutStep => ({
+export const step = (name: DbtRolloutStep["step"], state: DbtRolloutStep["state"], from: number, to: number | null = null, extra: Partial<DbtRolloutStep> = {}): DbtRolloutStep => ({
   step: name,
   state,
   started_at: at(from),
   finished_at: to === null ? null : at(to),
   code: null,
+  done: 0,
+  total: 0,
+  waiting_for: [],
   ...extra,
 });
 
