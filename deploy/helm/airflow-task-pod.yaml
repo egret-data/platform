@@ -18,6 +18,27 @@ spec:
     runAsNonRoot: true
     runAsUser: 50000
     seccompProfile: { type: RuntimeDefault }
+  # No Airflow process starts without Egret's public keys. The admission policy allows the task
+  # pod no further volume, so they are written from the config map into the pod's /tmp.
+  initContainers:
+    - name: public-keys
+      image: "${IMAGE}"
+      command:
+        - python
+        - -c
+        - import os; open("/tmp/jwks.json", "w").write(os.environ["JWKS"])
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: { drop: [ALL] }
+        readOnlyRootFilesystem: true
+      env:
+        - name: JWKS
+          valueFrom: { configMapKeyRef: { name: "airflow-public-keys-${INSTANCE}", key: jwks.json } }
+      resources:
+        requests: { cpu: 100m, memory: 64Mi }
+        limits: { cpu: "1", memory: 256Mi }
+      volumeMounts:
+        - { name: tmp, mountPath: /tmp }
   containers:
     - name: base # the name KubernetesExecutor puts the task's command on
       image: "${IMAGE}"
@@ -25,7 +46,11 @@ spec:
         allowPrivilegeEscalation: false
         capabilities: { drop: [ALL] }
         readOnlyRootFilesystem: true
+      envFrom:
+        - configMapRef: { name: "airflow-config-${INSTANCE}" }
       env:
+        - name: EGRET_AIRFLOW_PUBLIC_KEYS
+          value: /tmp/jwks.json
         - name: AWS_SHARED_CREDENTIALS_FILE
           value: /var/run/egret/log-credential/credentials
       resources:

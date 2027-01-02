@@ -198,8 +198,9 @@ for ns in af-a af-b; do
 /serviceaccounts  list
 /services  $all
 apps/deployments  $all
-batch/jobs  create,delete,get,list,watch
+batch/jobs  create,delete,get,list,patch,watch
 networking.k8s.io/networkpolicies  list
+policy/poddisruptionbudgets  $all
 rbac.authorization.k8s.io/rolebindings  list
 EOT
 )" "egret's role in $ns"

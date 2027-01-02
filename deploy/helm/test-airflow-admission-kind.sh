@@ -40,7 +40,7 @@ echo "== Kubernetes $version, $("$HELM" version --template '{{.Version}}')"
 # render <namespaces, comma separated> <template...>
 render() { local ns=$1 t args=(); shift
   for t in "$@"; do args+=(-s "templates/airflow/$t.yaml"); done
-  "$HELM" template egret ./egret -n egret --kube-version "$version" "${args[@]}" -f - <<EOF
+  "$HELM" template egret ./egret -n egret --set deps.postgres.password=render-test --kube-version "$version" "${args[@]}" -f - <<EOF
 airflow:
   enabled: true
   iKnowThisIsNotReleased: true
@@ -352,7 +352,7 @@ done
 mutated=()
 for r in $rules; do
   case $r in
-    config-image) mutated+=("$r"$'\t'"two-images"$'\t'create$'\t'"$c.image = \"$image,$other\"") ;;
+    config-image) mutated+=("$r"$'\t'"two-images"$'\t'create$'\t'"(.spec.containers[].image, .spec.initContainers[].image) = \"$image,$other\"") ;;
     config-instance) mutated+=("$r"$'\t'"bad-instance"$'\t'create$'\t'".metadata.labels.\"egret/instance\" = \"any\"") ;;
     ephemeral) mutated+=("$r"$'\t'"debug-container"$'\t'ephemeral$'\t') ;;
     *) for line in "${cases[@]}"; do

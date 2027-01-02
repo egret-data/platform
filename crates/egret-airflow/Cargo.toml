@@ -30,6 +30,9 @@ rcgen.workspace = true
 # The same backend as the other signers of the workspace: jsonwebtoken 10 needs it named.
 jsonwebtoken = { workspace = true, features = ["aws_lc_rs"] }
 reqwest.workspace = true
+# The objects of an instance, and the Kubernetes client they go through.
+egret-provisioner.workspace = true
+serde_norway.workspace = true
 
 [dev-dependencies]
 egret-events.workspace = true
