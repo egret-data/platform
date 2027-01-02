@@ -27,6 +27,7 @@ fn spec(production: bool) -> InstanceSpec {
         max_task_pods: 20,
         production,
         default_priority_class: String::new(),
+        wait_for: ("egret.egret.svc".into(), 8080),
     }
 }
 
@@ -467,4 +468,24 @@ async fn the_migration_result_is_the_pods_status() {
         migration_job(&s)["spec"]["template"]["spec"]["restartPolicy"],
         "Never"
     );
+}
+
+#[test]
+fn author_code_starts_only_once_the_policies_hold() {
+    let spec = spec(false);
+    for object in workload_objects(&spec) {
+        if object["kind"] != "Deployment" {
+            continue;
+        }
+        let name = object["metadata"]["labels"]["egret/component"]
+            .as_str()
+            .unwrap();
+        let init = &object["spec"]["template"]["spec"]["initContainers"];
+        if matches!(name, "dag-processor" | "triggerer") {
+            assert_eq!(init[0]["image"], spec.image.as_str(), "{name}");
+            assert_eq!(init[0]["env"][0]["value"], "egret.egret.svc:8080", "{name}");
+        } else {
+            assert!(init.is_null(), "{name}");
+        }
+    }
 }

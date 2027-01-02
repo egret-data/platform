@@ -94,6 +94,11 @@ pub trait KubeClient: Send + Sync {
         name: &str,
     ) -> anyhow::Result<Option<Value>>;
 
+    /// A namespace's object, which is not namespaced itself.
+    async fn get_namespace(&self, name: &str) -> anyhow::Result<Option<Value>> {
+        self.get_object("v1", "Namespace", "", name).await
+    }
+
     /// Read only an object's metadata, as `{"metadata": {...}}`; `Ok(None)`
     /// when it does not exist. For a Secret this never transfers its data.
     async fn get_object_metadata(
@@ -852,6 +857,17 @@ impl KubeClient for LiveKube {
 
         let ar = Self::api_resource(api_version, kind);
         let api: Api<DynamicObject> = Api::namespaced_with(self.client.clone(), namespace, &ar);
+        match api.get_opt(name).await? {
+            Some(obj) => Ok(Some(serde_json::to_value(obj)?)),
+            None => Ok(None),
+        }
+    }
+
+    async fn get_namespace(&self, name: &str) -> anyhow::Result<Option<Value>> {
+        use k8s_openapi::api::core::v1::Namespace;
+        use kube::api::Api;
+
+        let api: Api<Namespace> = Api::all(self.client.clone());
         match api.get_opt(name).await? {
             Some(obj) => Ok(Some(serde_json::to_value(obj)?)),
             None => Ok(None),

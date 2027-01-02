@@ -3156,6 +3156,7 @@ dependencies = [
  "anyhow",
  "aws-sdk-s3",
  "aws-sdk-sts",
+ "async-trait",
  "axum",
  "base64 0.22.1",
  "chrono",

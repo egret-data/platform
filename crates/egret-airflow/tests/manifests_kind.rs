@@ -29,6 +29,7 @@ fn write_objects() {
         max_task_pods: 4,
         production: true,
         default_priority_class: String::new(),
+        wait_for: ("egret.egret.svc".into(), 8080),
     };
     let keys = InstanceKeys {
         exec_signing: SigningKey {

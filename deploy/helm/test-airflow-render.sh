@@ -236,7 +236,7 @@ p=egret-airflow-probe
 is "$(get "$tmp/on.out" Role $p egret-airflow | rules)" "$(sort <<EOT
 /namespaces $p get
 /pods  delete,get,list,watch
-batch/jobs  create,delete,get,list,watch
+batch/jobs  create,delete,get,list,patch,watch
 EOT
 )" "egret's role in the probe namespace"
 is "$(get "$tmp/on.out" RoleBinding $p egret-airflow | binding)" '["Role","egret-airflow",["ServiceAccount:egret/egret"]]' "probe binding"
