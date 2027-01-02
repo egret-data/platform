@@ -252,7 +252,7 @@ export default function ProjectForm() {
           {showDags ? (
             <div className="space-y-1.5 sm:col-start-2">
               <Label htmlFor="dbt-dags">DAG folder</Label>
-              <Input id="dbt-dags" value={dagsFolder} onChange={(e) => setDagsFolder(e.target.value)} aria-invalid={dagsError !== null} aria-describedby={dagsError ? "dbt-dags-error" : "dbt-dags-help"} />
+              <Input id="dbt-dags" value={dagsFolder} onChange={(e) => { setDagsFolder(e.target.value); setDagsError(null); }} aria-invalid={dagsError !== null} aria-describedby={dagsError ? "dbt-dags-error" : "dbt-dags-help"} />
               {dagsError ? (
                 <p id="dbt-dags-error" role="alert" className="break-words text-xs text-destructive">
                   {dagsError}

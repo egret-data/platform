@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { countText, fieldIssues, isTouched, jobValues, nextStartText, sentence, startState, tellToSend, zoneTime } from "../jobForm";
-import { defaultOptions, ME } from "./fakeJobs";
+import { defaultOptions, ME, nextStartsOf } from "./fakeJobs";
 
 const start = () => startState("Asia/Bangkok");
 
@@ -87,5 +87,16 @@ describe("words", () => {
     expect(by.name?.message).toBe("name");
     expect(by.cron?.message).toBe("cron");
     expect(by.other.map((i) => i.field)).toEqual(["pool"]);
+  });
+});
+
+describe("the fake's next starts", () => {
+  const first = (cron: string, zone: string) => nextStartText(nextStartsOf(cron, zone)[0], zone);
+
+  it("follow the schedule in the job's zone", () => {
+    expect(first("0 6 * * *", "Asia/Bangkok")).toBe("Next: Sunday, Jan 3, 06:00, if it is deployed by then");
+    expect(first("30 9 * * 1", "Asia/Tokyo")).toBe("Next: Monday, Jan 4, 09:30, if it is deployed by then");
+    expect(first("0 */6 * * *", "UTC")).toBe("Next: Saturday, Jan 2, 12:00, if it is deployed by then");
+    expect(nextStartsOf("0 6 * * *", "UTC")).toHaveLength(2);
   });
 });

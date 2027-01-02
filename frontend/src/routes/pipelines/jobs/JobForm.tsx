@@ -291,7 +291,7 @@ export function JobForm({ ws, projectId, options, children }: {
         </div>
       </form>
       <WrittenFile
-        path={preview.preview?.path}
+        path={preview.lastPath}
         text={preview.lastText}
         stale={preview.preview !== undefined && !preview.preview.text}
         problem={previewProblem}

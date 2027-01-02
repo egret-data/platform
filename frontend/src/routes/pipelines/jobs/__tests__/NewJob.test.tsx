@@ -159,7 +159,7 @@ describe("the fields", () => {
     await userEvent.tab();
     await sees("The manifest does not say which package is your project, so a path cannot be checked. Write a model's name or a tag.");
     expect(buildBox().getAttribute("aria-invalid")).toBe("true");
-    expect(document.getElementById(buildBox().getAttribute("aria-describedby")!)!.textContent).toContain("Write a model's name or a tag.");
+    expect(buildBox()).toHaveAccessibleDescription(/Write a model's name or a tag\./);
   });
 
   it("counts the models under What to build", async () => {
@@ -197,13 +197,22 @@ describe("the fields", () => {
     expect(buildBox().value).toBe("dim_products+");
   });
 
+  it("says under the box how to write a selection", async () => {
+    setup();
+    await nameBox();
+    expect(buildBox()).toHaveAccessibleDescription(
+      "A model's name, a folder or a tag. Add + to build what depends on it. For example: stg_orders+ or tag:daily",
+    );
+  });
+
   it("says the next run in the job's zone and moves it with the zone", async () => {
     setup((s) => { s.clockChanges = true; });
     await fill();
     await userEvent.click(screen.getByRole("button", { name: "Change time zone" }));
     await userEvent.click(screen.getByRole("combobox", { name: "Time zone" }));
     await userEvent.click(await screen.findByRole("option", { name: "Asia/Tokyo" }));
-    await sees("Next: Monday, Jan 4, 09:00, if it is deployed by then");
+    await sees("Next: Sunday, Jan 3, 06:00, if it is deployed by then");
+    await waitFor(() => expect((server.renders().at(-1)!.body as { values: { timezone: string } }).values.timezone).toBe("Asia/Tokyo"), LONG);
     expect(text()).toContain("On the night the clock changes");
     expect(text()).toContain("Runs on staging and on production");
     await waitFor(() => expect((server.renders().at(-1)!.body as { values: { cron: string } }).values.cron).toBe("0 6 * * *"), LONG);
@@ -406,6 +415,8 @@ describe("the file", () => {
     await nameBox();
     await waitFor(() => expect(card().textContent).toContain("Finish the form to see the file"), LONG);
     expect(card().querySelector("pre")).toBeNull();
+    expect(card().textContent).not.toContain("Written for you");
+    expect(card().textContent).not.toContain("job.py");
   });
 
   it("never lets an older answer replace a newer one", async () => {

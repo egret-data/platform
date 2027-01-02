@@ -10,6 +10,8 @@ export interface JobPreview {
   current: boolean;
   /** The last file the server wrote, kept while the form has issues. */
   lastText: string | null;
+  /** The path of that file. */
+  lastPath: string | undefined;
   error: unknown;
 }
 
@@ -17,7 +19,7 @@ export interface JobPreview {
 export function useJobPreview(ws: string, projectId: string, values: DbtJobValues): JobPreview {
   const key = JSON.stringify([projectId, values]);
   const [answer, setAnswer] = useState<{ key: string; preview?: DbtJobPreview; error?: unknown }>({ key: "" });
-  const [lastText, setLastText] = useState<string | null>(null);
+  const [last, setLast] = useState<{ text: string; path: string } | null>(null);
   /** The number of the newest question; an answer to an older one is dropped. */
   const asked = useRef(0);
 
@@ -29,7 +31,7 @@ export function useJobPreview(ws: string, projectId: string, values: DbtJobValue
         (r) => {
           if (mine !== asked.current) return;
           setAnswer({ key, preview: r.data });
-          if (r.data.text) setLastText(r.data.text);
+          if (r.data.text) setLast({ text: r.data.text, path: r.data.path });
         },
         (error: unknown) => {
           if (mine === asked.current) setAnswer((a) => ({ key, preview: a.preview, error }));
@@ -39,5 +41,5 @@ export function useJobPreview(ws: string, projectId: string, values: DbtJobValue
     return () => clearTimeout(timer);
   }, [ws, key]);
 
-  return { preview: answer.preview, current: answer.key === key && !answer.error, lastText, error: answer.key === key ? answer.error : undefined };
+  return { preview: answer.preview, current: answer.key === key && !answer.error, lastText: last?.text ?? null, lastPath: last?.path, error: answer.key === key ? answer.error : undefined };
 }

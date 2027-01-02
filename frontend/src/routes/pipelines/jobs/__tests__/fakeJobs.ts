@@ -109,6 +109,26 @@ export function fileText(v: DbtJobValues): string {
   ].join("\n");
 }
 
+/** The two starts after the fake's "now" (the e2e clock), for the cron forms the tests use: numbers, lists, ranges, steps. */
+export function nextStartsOf(cron: string, timeZone: string): string[] {
+  const fields = cron.trim().split(/\s+/);
+  const hit = (field: string, value: number) =>
+    field.split(",").some((part) => {
+      const [range, step = "1"] = part.split("/");
+      const [from, to] = range === "*" ? [0, 59] : range.split("-").map(Number);
+      return value >= from && value <= (to ?? from) && (value - from) % Number(step) === 0;
+    });
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", weekday: "short", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" });
+  const found: string[] = [];
+  for (let at = Date.parse("2027-01-02T08:01:00Z"), i = 0; i < 400 * 24 * 60 && found.length < 2; i++, at += 60_000) {
+    const p = Object.fromEntries(parts.formatToParts(at).map((x) => [x.type, x.value]));
+    const weekday = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(p.weekday);
+    const values = [p.minute, p.hour, p.day, p.month, weekday].map(Number);
+    if (fields.every((f, n) => hit(f, values[n]))) found.push(new Date(at).toISOString());
+  }
+  return found;
+}
+
 export class FakeJobsServer {
   options: DbtJobOptions = defaultOptions();
   /** Options of a project that differ from `options`. */
@@ -121,7 +141,8 @@ export class FakeJobsServer {
   /** The manifest does not say which package is the project, so no `path:` can be checked. */
   pathNotPlaced = false;
   models = [...MODELS];
-  nextStarts = ["2027-01-04T00:00:00Z", "2027-01-11T00:00:00Z"];
+  /** Set by a test to answer these; otherwise they follow the schedule. */
+  nextStarts: string[] | null = null;
   clockChanges = false;
   /** Replies handed out by the next create calls, before the normal 202. */
   createReplies: Reply[] = [];
@@ -186,7 +207,7 @@ export class FakeJobsServer {
         text: issues.length ? null : fileText(values),
         values: issues.length ? null : values,
         issues,
-        next_starts: issues.some((i) => i.field === "cron" || i.field === "timezone") ? [] : this.nextStarts,
+        next_starts: issues.some((i) => i.field === "cron" || i.field === "timezone") ? [] : this.nextStarts ?? nextStartsOf(values.cron, values.timezone),
         clock_changes: this.clockChanges,
       };
       return { status: 200, body: preview };

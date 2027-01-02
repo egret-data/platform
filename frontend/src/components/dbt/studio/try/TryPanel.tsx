@@ -54,12 +54,17 @@ function steps(t: DbtTry): StepItem[] {
 
 /** The newest try of the branch: its four lines, its tasks, how it ended, and the way to stop it. */
 export function TryPanel({ ws, projectId, envId, branch }: { ws: string; projectId: string; envId: string; branch: string }) {
-  const { loaded, latest, error } = useBranchTry(ws, projectId, envId, branch);
+  const { loaded, latest, error, retry } = useBranchTry(ws, projectId, envId, branch);
   if (error) {
     return (
-      <p role="alert" className="p-4 text-sm text-destructive">
-        {error}
-      </p>
+      <div className="flex flex-wrap items-center gap-3 p-4">
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+        <Button type="button" variant="outline" size="sm" onClick={retry}>
+          Try again
+        </Button>
+      </div>
     );
   }
   if (!loaded) return <p role="status" className="p-4 text-sm text-muted-foreground">Loading…</p>;

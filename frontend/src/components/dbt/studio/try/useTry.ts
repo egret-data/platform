@@ -76,5 +76,5 @@ export function useBranchTry(ws: string, projectId: string, envId: string, branc
   const items = !isFinalReadError(read.error) && read.data?.status === 200 ? read.data.data.items : null;
   // A new read without data clears `error`; `errorUpdateCount` keeps the message up meanwhile.
   const failed = items === null && read.errorUpdateCount > 0;
-  return { loaded: items !== null, latest: items && newestTry(items, branch), error: failed ? dbtErrorMessage(read.error, "The tries could not be read.") : null };
+  return { loaded: items !== null, latest: items && newestTry(items, branch), retry: () => void read.refetch(), error: failed ? dbtErrorMessage(read.error, "The tries could not be read.") : null };
 }

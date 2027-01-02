@@ -29,6 +29,20 @@ const show = async (setup: (fake: FakeTry) => void) => {
 };
 
 describe("the Try run tab", () => {
+  it("offers to read again when the first read of the tries fails", async () => {
+    let broken = true;
+    const { panel } = await show((f) => {
+      f.tries = [aTry({ branch: "feat/other" })];
+      const handle = f.handle.bind(f);
+      f.handle = ((...args: Parameters<typeof handle>) =>
+        broken && String(args[1]).includes("/tries?") ? { status: 403, body: { error: "not allowed here", code: "forbidden" } } : handle(...args)) as typeof f.handle;
+    });
+    const again = await within(panel).findByRole("button", { name: "Try again" }, LONG);
+    broken = false;
+    fireEvent.click(again);
+    await waitFor(() => expect(within(panel).queryByRole("alert")).toBeNull(), LONG);
+  });
+
   it("is not there without a try environment", async () => {
     renderStudio((f) => (f.tryEnvironment = null));
     await screen.findByRole("tab", { name: "Results" }, LONG);

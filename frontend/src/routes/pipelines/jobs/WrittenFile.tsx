@@ -41,8 +41,8 @@ export function WrittenFile({ path, text, stale, problem }: {
   );
   const head = (
     <>
-      <span className="min-w-0 break-all font-mono text-sm">{path ?? "The file"}</span>
-      <Badge variant="secondary" className="ml-auto shrink-0">Written for you</Badge>
+      <span className="min-w-0 break-all font-mono text-sm">{(text !== null && path) || "The file"}</span>
+      {text !== null && <Badge variant="secondary" className="ml-auto shrink-0">Written for you</Badge>}
     </>
   );
   return (

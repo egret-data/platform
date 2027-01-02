@@ -8,7 +8,6 @@ import { ConfirmActionDialog } from "@/components/explore/ConfirmActionDialog";
 import { dbtSelectorPreview } from "@/api/generated/dbt/dbt";
 import { ApiError } from "@/api/client";
 import { FieldIssue } from "./FieldIssue";
-import { invalidProps } from "./fieldProps";
 import { countText } from "./jobForm";
 import { TEXTS } from "./jobTexts";
 
@@ -83,7 +82,8 @@ export function BuildField({ ws, projectId, select, exclude, allModels, issue, o
             spellCheck={false}
             onChange={(e) => onSelect(e.target.value)}
             onBlur={onLeave}
-            {...invalidProps("job-select", issue)}
+            aria-invalid={issue ? true : undefined}
+            aria-describedby={issue ? "job-select-issue job-select-hint" : "job-select-hint"}
           />
           <Button type="button" variant="outline" onClick={() => void askForAll()}>
             All models
@@ -91,6 +91,11 @@ export function BuildField({ ws, projectId, select, exclude, allModels, issue, o
         </div>
       )}
       <FieldIssue id="job-select-issue" message={issue} />
+      {!allModels && (
+        <p id="job-select-hint" className="text-sm text-muted-foreground">
+          {TEXTS.buildHint}
+        </p>
+      )}
       <div aria-live="polite" className="text-sm text-muted-foreground">
         {shown && matches.data && matches.data.count > 0 && (
           <p className="flex items-start gap-1.5">
