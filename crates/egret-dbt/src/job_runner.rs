@@ -325,8 +325,8 @@ pub trait JobExecutor: Send + Sync {
     /// Pods this install has for runs, for the reaper (orphans with no live run). Only pods old
     /// enough that one still being started (no `pod_ref` recorded yet) is never among them.
     async fn pods(&self) -> Vec<String>;
-    /// Those of [`pods`](Self::pods) in which nothing runs any more (they ended, or outlived
-    /// their deadline): safe to remove whoever made them.
+    /// Those of [`pods`](Self::pods) in which nothing runs any more (they ended, outlived their
+    /// deadline, or never started within the start deadline): safe to remove whoever made them.
     async fn ended_pods(&self) -> Vec<String> {
         Vec::new()
     }
