@@ -12,6 +12,7 @@ ISSUER = "egret"
 MAX_LIFETIME = 120
 LEEWAY = 30
 MAX_LENGTH = 4096
+LATEST = 1e12  # no time claim is later; NaN and infinity fail the comparison too
 OPERATIONS = ("read", "operate")
 EXTRAS = frozenset({"xcom", "rendered", "source", "logs"})
 REQUIRED = ("iss", "aud", "sub", "workspace", "op", "jti", "iat", "nbf", "exp")
@@ -54,16 +55,16 @@ def verify(token, keys, audience, workspace):
             "verify_exp": True,
             "verify_nbf": True,
             "verify_iss": True,
-            # Checked below: the audience must be this instance alone, and iat a number.
+            # Checked below: the audience must be this instance alone, and the times numbers.
             "verify_aud": False,
             "verify_iat": False,
         },
     )
     now = time.time()
     iat = claims.get("iat")
-    exp = claims.get("exp", iat)
-    if not all(type(value) in (int, float) for value in (iat, exp)):
-        raise jwt.InvalidTokenError("iat and exp must be numbers")
+    nbf, exp = claims.get("nbf", iat), claims.get("exp", iat)
+    if not all(type(value) in (int, float) and 0 <= value < LATEST for value in (iat, nbf, exp)):
+        raise jwt.InvalidTokenError("iat, nbf and exp must be finite numbers")
     if exp - iat > MAX_LIFETIME:
         raise jwt.InvalidTokenError("token lives too long")
     if iat > now + LEEWAY:
