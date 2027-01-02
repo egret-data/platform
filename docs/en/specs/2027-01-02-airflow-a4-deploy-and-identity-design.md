@@ -1,6 +1,6 @@
 # Slice A4: Deploying DAGs, the try, and the identity of a run
 
-- **Status:** draft for the owner, 2027-01-02. Nothing in it is built.
+- **Status:** approved by the owner on 2027-01-02, with the three recommendations of section 16. Nothing in it is built.
 - **Programme:** `2026-12-25-airflow-cosmos-programme-design.md`, slice A4. **Builds on** A3
   (`2027-01-01-airflow-a3-managed-airflow-design.md`), above all its sections 6 and 11.
 - **Screens:** pictures 3a, 3b and 5 and the check "DAGs load" of picture 4, approved by the owner on 2027-01-02.
@@ -507,7 +507,7 @@ branches after the merge. Spikes leave only their findings and scripts.
 5. **Cosmos and the secrets backend** touch parts that change with versions: both are pinned in the image, and the tests of
    section 13 run on every change of it.
 
-## 16. Questions for the owner
+## 16. Questions for the owner (answered 2027-01-02: as recommended)
 
 | # | Question | Default |
 |---|---|---|
