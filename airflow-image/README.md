@@ -49,11 +49,14 @@ The image sets `PYTHONPATH=/opt/egret` and `AIRFLOW__CORE__AUTH_MANAGER`; a pod 
 - **Token.** ES256 with a `kid`; claims `iss` (`egret`), `aud`, `workspace`, `sub`, `op` (`read` or `operate`),
   `jti`, `iat`, `nbf`, `exp`; at most 120 s, 30 s of clock skew, at most 4096 characters. `read_extra` may list
   `xcom`, `rendered`, `source`, `logs`, which a token does not see otherwise.
-- **Writes** of an `operate` token: trigger, clear, pause. Marking a state and backfill are refused (`ROLE_TABLE`
-  in `egret_airflow/auth_manager.py`). Connections, variables and configuration are refused to all.
+- **Writes** of an `operate` token: trigger, clear, pause. Clearing (a run or tasks, dry run or not) also needs
+  `rendered` in `read_extra`, because the answer carries task instances with their rendered fields. Marking a state
+  and backfill are refused (`ROLE_TABLE` in `egret_airflow/auth_manager.py`). Connections, variables and
+  configuration are refused to all.
 - **Keys** are read at start: rotating them needs a restart of the API servers.
 - **`executor_config`** is not supported: a Dag that sets it does not load, and the stored value is never read.
-  The executor must be `KubernetesExecutor`.
+  The executor must be `KubernetesExecutor`. Dag authors: do not pass it through `expand_kwargs` either; such a Dag
+  loads, and the task fails when it runs.
 
 The block replaces two methods of Airflow's classes at start-up. `tests/test_package.py IMAGE` checks all of the above
 against a running instance (Docker Compose, about two minutes); run it after every Airflow upgrade.

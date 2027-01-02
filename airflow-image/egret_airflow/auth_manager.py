@@ -26,15 +26,16 @@ ALLOWED, REFUSED = True, False
 _RUNS = _DAG + r"/dagRuns"
 _RUN = _RUNS + r"/[^/]+"
 _TASKS = r"/(taskInstances(/[^/]+(/-?\d+)?)?(/dry_run)?|taskGroupInstances/[^/]+(/dry_run)?)"
-# What an "operate" token may write: (action, may it, methods, paths). A write that no row
-# allows is refused. A refused row waits for the Egret screen that uses it.
+# What an "operate" token may write: (action, may it, methods, paths, read_extra it also needs).
+# A write that no row allows is refused. A refused row waits for the Egret screen that uses it.
+# A write whose answer carries task instances needs the claim that reading them needs.
 ROLE_TABLE = (
-    ("trigger", ALLOWED, ("POST",), _RUNS),
-    ("clear a run", ALLOWED, ("POST",), _RUN + r"/clear"),
-    ("clear tasks", ALLOWED, ("POST",), _DAG + r"/clearTaskInstances"),
-    ("pause", ALLOWED, ("PATCH",), _DAG),
-    ("mark state", REFUSED, ("PATCH",), _RUNS + rf"(/[^/]+({_TASKS})?)?"),
-    ("backfill", REFUSED, ("POST", "PUT"), r"/api/v2/backfills(/.*)?"),
+    ("trigger", ALLOWED, ("POST",), _RUNS, None),
+    ("clear a run", ALLOWED, ("POST",), _RUN + r"/clear", "rendered"),
+    ("clear tasks", ALLOWED, ("POST",), _DAG + r"/clearTaskInstances", "rendered"),
+    ("pause", ALLOWED, ("PATCH",), _DAG, None),
+    ("mark state", REFUSED, ("PATCH",), _RUNS + rf"(/[^/]+({_TASKS})?)?", None),
+    ("backfill", REFUSED, ("POST", "PUT"), r"/api/v2/backfills(/.*)?", None),
 )
 # What those writes ask the auth manager for, as (part of the Dag, method).
 OPERATE = frozenset({(None, "PUT"), ("RUN", "POST"), ("RUN", "PUT"), ("TASK_INSTANCE", "PUT")})
@@ -93,18 +94,21 @@ class Gate:
         if scheme.lower() != "bearer" or not token:
             return 401, "Not authenticated"
         try:
-            _verify(token)
+            claims = _verify(token)
         except jwt.ExpiredSignatureError:
             return 401, "Token Expired"
         except jwt.InvalidTokenError:
             return 403, "Invalid JWT token"
         if not path.startswith(API) or PAGES.fullmatch(path):
             return 403, "Not served by this instance"
-        if not reading and not any(
-            may and method in methods and re.fullmatch(pattern, path) for _, may, methods, pattern in ROLE_TABLE
-        ):
-            return 403, "Not an allowed operation"
-        return None
+        if reading:
+            return None
+        for _, may, methods, pattern, claim in ROLE_TABLE:
+            if may and method in methods and re.fullmatch(pattern, path):
+                if claim and claim not in claims.get("read_extra", []):
+                    return 403, f'This operation needs "{claim}" in read_extra'
+                return None
+        return 403, "Not an allowed operation"
 
 
 def _name(value):

@@ -22,6 +22,8 @@ from pathlib import Path
 
 import jwt
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from jwt.algorithms import ECAlgorithm
 
 SOURCE = Path("/opt/egret/egret_airflow")
 INSTANCE = os.environ["EGRET_AIRFLOW_INSTANCE_ID"]
@@ -90,6 +92,7 @@ def bad_tokens():
         "issued in the future": token(iat=now + 90, exp=now + 150),
         "not valid yet": token(nbf=now + 90, exp=now + 100),
         "very long": token(jti="x" * 8000),
+        "iat is not a finite number": token(iat=float("nan"), exp=now + 86400),
     }
 
 
@@ -135,6 +138,7 @@ REMOVALS = [
     ("issued in the future", "iat > now + LEEWAY", "False"),
     ("not valid yet", '"verify_nbf": True', '"verify_nbf": False'),
     ("very long", "len(token) > MAX_LENGTH", "False"),
+    ("iat is not a finite number", "0 <= value < LATEST", "True"),
 ]
 
 
@@ -155,6 +159,13 @@ def group_tokens():
         finally:
             egret_airflow.tokens = installed
     now = int(time.time())
+    for label, changes in (("iat is text", {"iat": str(now)}), ("nbf is NaN", {"nbf": float("nan")}),
+                           ("exp is NaN", {"exp": float("nan")}), ("exp is infinite", {"exp": float("inf")}),
+                           ("iat is too large for a float", {"iat": 10**400, "exp": 10**400 + 60})):
+        try:
+            check(f"refused: {label}", not accepted(real, token(**changes)))
+        except Exception as error:
+            check(f"refused: {label}", False, repr(error))
     check("30 s of clock skew: expired 20 s ago is accepted", accepted(real, token(iat=now - 100, nbf=now - 100, exp=now - 20)))
     check("30 s of clock skew: issued 20 s ahead is accepted", accepted(real, token(iat=now + 20, nbf=now + 20, exp=now + 80)))
     check("30 s of clock skew: expired 40 s ago is refused", not accepted(real, token(iat=now - 100, nbf=now - 100, exp=now - 40)))
@@ -178,6 +189,22 @@ def keys_file(name, keys):
     return str(path)
 
 
+def private_jwk():
+    return {**json.loads(ECAlgorithm.to_jwk(private("k1"))), "kid": "k1"}
+
+
+def p384_jwk():
+    return {**json.loads(ECAlgorithm.to_jwk(ec.generate_private_key(ec.SECP384R1()).public_key())), "kid": "p384"}
+
+
+def loads(module, path):
+    try:
+        module.load_keys(path)
+        return True
+    except Exception:
+        return False
+
+
 def group_config():
     good = json.loads(Path("/keys/jwks.json").read_text())["keys"]
     check("starts with its configuration", *starts())
@@ -191,7 +218,8 @@ def group_config():
         "not json": {"EGRET_AIRFLOW_PUBLIC_KEYS": keys_file("text", "x")},
         "two keys with one kid": {"EGRET_AIRFLOW_PUBLIC_KEYS": keys_file("twice", [good[0], {**good[1], "kid": "k1"}])},
         "a key without kid": {"EGRET_AIRFLOW_PUBLIC_KEYS": keys_file("nokid", [{k: v for k, v in good[0].items() if k != "kid"}])},
-        "a private key": {"EGRET_AIRFLOW_PUBLIC_KEYS": keys_file("private", [{**good[0], "d": "AAAA"}])},
+        "a private key": {"EGRET_AIRFLOW_PUBLIC_KEYS": keys_file("private", [private_jwk()])},
+        "a key on another curve": {"EGRET_AIRFLOW_PUBLIC_KEYS": keys_file("p384", [p384_jwk()])},
         "a symmetric key": {"EGRET_AIRFLOW_PUBLIC_KEYS": keys_file("oct", [{"kty": "oct", "kid": "s", "k": "AAAA"}])},
         "unknown guard value": {"EGRET_AIRFLOW_INTERRUPT_GUARD": "yes"},
         "another auth manager": {"AIRFLOW__CORE__AUTH_MANAGER": "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager"},
@@ -206,6 +234,11 @@ def group_config():
         for (name, _, _), (closed, opened) in zip(runs, pool.map(lambda r: (starts(**r[1]), starts(**r[2])), runs)):
             check(f"does not start: {name}", not closed[0], "it started")
             check(f"removed, then starts: {name}", opened[0], opened[1])
+    for label, keys, old in (("a private key", [private_jwk()], '"d" in entry'),
+                             ("a key on another curve", [p384_jwk()], 'entry.get("crv") != "P-256"')):
+        path = keys_file("weak", keys)
+        check(f"not loaded: {label}", not loads(load("tokens"), path))
+        check(f"removed, then loaded: {label}", loads(load("tokens", old, "False"), path))
     broken = Path("/tmp/broken/egret_airflow")
     broken.mkdir(parents=True, exist_ok=True)
     (broken / "__init__.py").write_text("import a_module_that_is_not_there\n")
@@ -299,6 +332,43 @@ def group_policy():
             task.started.kill()
 
 
+# A dbt that ignores the interrupt, and has a child that does too.
+STUBBORN = """
+import signal, subprocess, sys, time
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+child = subprocess.Popen(["sleep", "60"])
+open(sys.argv[1], "w").write(str(child.pid))
+time.sleep(60)
+"""
+
+
+def running(pid):
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0] != "Z"
+    except FileNotFoundError:
+        return False
+
+
+def group_guard():
+    import airflow  # noqa: F401 -- loads the package in the order a process does
+
+    from egret_airflow import guard
+
+    note = Path("/tmp/child.pid")
+    note.unlink(missing_ok=True)
+    process = subprocess.Popen([sys.executable, "-c", STUBBORN, str(note)], start_new_session=True)
+    end = time.monotonic() + 20
+    while not (note.exists() and note.read_text()) and time.monotonic() < end:
+        time.sleep(0.05)
+    child = int(note.read_text())
+    guard._stop(process, wait=1)
+    time.sleep(0.5)
+    check("guard: a dbt that ignores the interrupt is killed, with its children",
+          process.poll() is not None and not running(child), (process.poll(), running(child)))
+    if running(child):
+        os.kill(child, 9)
+
+
 def call(method, path, value=None, body=None, base="http://localhost:8080", cookie=None):
     headers = {"Content-Type": "application/json"}
     if value:
@@ -361,7 +431,7 @@ def group_walk():
     every = routes()
     check("the walk sees the API", len(every) > 150 and any(p == "/api/v2/dags" for _, p in every), len(every))
     print(f"routes walked: {len(every)}")
-    for action, _, methods, pattern in load("auth_manager").ROLE_TABLE:
+    for action, _, methods, pattern, _ in load("auth_manager").ROLE_TABLE:
         hit = [path for method, path in every if method in methods and re.fullmatch(pattern, fill(path))]
         check(f"role table row has its routes: {action}", bool(hit))
     now = int(time.time())
@@ -392,8 +462,47 @@ def group_walk():
         check(f"refused with a good token: {path}", status == 403, status)
 
 
+def answers_with_task_instances(without_claim):
+    """From the API's own description: every route whose answer can carry a task's rendered
+    fields refuses a token without the claim, unless the role table refuses it to all."""
+    from airflow.api_fastapi.app import create_app
+
+    described = create_app().openapi()
+    schemas = described["components"]["schemas"]
+
+    def carries(node, seen):
+        if isinstance(node, list):
+            return any(carries(item, seen) for item in node)
+        if not isinstance(node, dict):
+            return False
+        name = node.get("$ref", "").rsplit("/", 1)[-1]
+        if name and name not in seen:
+            seen.add(name)
+            if carries(schemas[name], seen):
+                return True
+        return "rendered_fields" in node.get("properties", {}) or any(carries(v, seen) for v in node.values())
+
+    found = []
+    for path, operations in described["paths"].items():
+        for method, operation in operations.items():
+            if path.startswith("/api/v2/") and carries(operation.get("responses", {}), set()):
+                found.append((method.upper(), path))
+    check("the description names routes that answer with rendered fields", len(found) > 8
+          and ("POST", "/api/v2/dags/{dag_id}/clearTaskInstances") in found, found)
+    open_to = []
+    for method, path in found:
+        url = path.replace("{dag_id}", "plain").replace("{dag_run_id}", "by_operate").replace("{task_id}", "one")
+        url = re.sub(r"\{[^}]+\}", "0", url)
+        status, _ = call(method, url, without_claim, {"dry_run": True} if method != "GET" else None)
+        # 422: Airflow reads the request before it asks who may; such an answer carries nothing.
+        if status not in (403, 422):
+            open_to.append(f"{method} {path} {status}")
+    check("without the claim, none of them answers", not open_to, open_to)
+
+
 def group_roles():
     read, operate = token(op="read"), token(op="operate")
+    rendered = token(read_extra=["rendered"])
     for path in ("/api/v2/connections", "/api/v2/connections/x", "/api/v2/variables", "/api/v2/variables/x", "/api/v2/config"):
         for name, value in (("read", read), ("operate", operate)):
             status, _ = call("GET", path, value)
@@ -405,16 +514,23 @@ def group_roles():
         status, body = call(method, path, operate)
         check(f"operate is refused: {method} {path}", status == 403 and b"Not an allowed operation" in body, (status, body[:100]))
     base = "/api/v2/dags/plain/dagRuns"
+    clears = (("clear run", "POST", f"{base}/by_operate/clear"), ("clear tasks", "POST", "/api/v2/dags/plain/clearTaskInstances"))
     for name, run in (("read", read), ("operate", operate)):
         want = name == "operate"
         for what, method, path, body in (
             ("pause", "PATCH", "/api/v2/dags/plain", {"is_paused": True}),
             ("trigger", "POST", base, {"dag_run_id": f"by_{name}", "logical_date": None}),
-            ("clear run", "POST", f"{base}/by_operate/clear", {"dry_run": True}),
-            ("clear tasks", "POST", "/api/v2/dags/plain/clearTaskInstances", {"dry_run": True}),
         ):
             status, answer = call(method, path, run, body)
             check(f"{name} {what}: {'done' if want else 'refused'}", (status == 200) == want and (want or status == 403), (status, answer[:200]))
+    for what, method, path in clears:
+        status, answer = call(method, path, token(op="read", read_extra=["rendered"]), {"dry_run": True})
+        check(f"read {what}: refused", status == 403, (status, answer[:200]))
+        status, answer = call(method, path, operate, {"dry_run": True})
+        check(f"operate {what} without the claim: refused", status == 403 and b"rendered_fields" not in answer, (status, answer[:200]))
+        status, answer = call(method, path, rendered, {"dry_run": True, "only_failed": False})
+        check(f"operate {what} with the claim: done", status == 200 and b"rendered_fields" in answer, (status, answer[:200]))
+    answers_with_task_instances(operate)
     for extra, path in (("xcom", f"{base}/by_operate/taskInstances/one/xcomEntries"), ("source", "/api/v2/dagSources/plain"),
                         ("rendered", f"{base}/by_operate/taskInstances"), ("logs", f"{base}/by_operate/taskInstances/one/logs/1")):
         status, _ = call("GET", path, operate)
@@ -455,7 +571,7 @@ def group_rules():
 
     for label, method, path in (("a write that is not listed", "DELETE", "/api/v2/dags/plain"),
                                 ("marking a task", "PATCH", "/api/v2/dags/plain/dagRuns/x/taskInstances/one")):
-        rule(label, "if not reading and not any(", "if not reading and False and not any(",
+        rule(label, 'return 403, "Not an allowed operation"', "return None",
              lambda m, method=method, path=path: gate(m, method, path, good) is None)
     run = "/api/v2/dags/plain/dagRuns/x"
     refused = {
@@ -464,12 +580,19 @@ def group_rules():
                        ("PATCH", f"{run}/taskGroupInstances/g")],
         "backfill": [("POST", "/api/v2/backfills"), ("POST", "/api/v2/backfills/dry_run"), ("PUT", "/api/v2/backfills/1/cancel")],
     }
-    named = {action for action, may, _, _ in real.ROLE_TABLE if not may}
+    named = {action for action, may, _, _, _ in real.ROLE_TABLE if not may}
     check("the refused rows of the role table are the tested ones", named == set(refused), named)
     for action, requests in refused.items():
         for method, path in requests:
             rule(f"{action}: {method} {path}", f'("{action}", REFUSED', f'("{action}", ALLOWED',
                  lambda m, method=method, path=path: gate(m, method, path, good) is None)
+    for path in ("/api/v2/version/x", "/api/v2/monitor/healthz", "/api/v2/monitor/health/x"):
+        rule(f"without a token: {path}", "(reading and path in PUBLIC)", "(reading and path.startswith(tuple(PUBLIC)))",
+             lambda m, path=path: gate(m, "GET", path) is None)
+    for path in ("/api/v2/dags/plain/clearTaskInstances", f"{run}/clear"):
+        rule(f"a clear without the rendered claim: {path}", 'if claim and claim not in claims.get("read_extra", []):', "if False:",
+             lambda m, path=path: gate(m, "POST", path, good) is None)
+        check(f"a clear with the rendered claim: {path}", gate(real, "POST", path, token(read_extra=["rendered"])) is None)
     for path in ("/auth/token", "/ui/config", "/docs", "/api/v2/auth/login"):
         rule(f"not served: {path}", "if not path.startswith(API) or PAGES.fullmatch(path):", "if False:",
              lambda m, path=path: gate(m, "GET", path, good) is None)

@@ -162,7 +162,7 @@ def main():
         check("DAGs without executor_config are parsed", parsed == "2", parsed)
 
         with ThreadPoolExecutor(max_workers=4) as pool:
-            list(pool.map(instance.group, ["tokens", "config", "policy", "rules"]))
+            list(pool.map(instance.group, ["tokens", "config", "policy", "rules", "guard"]))
         instance.group("walk")
 
         errors = instance.sql("select filename || ' ' || replace(stacktrace, chr(10), ' ') from import_error")
