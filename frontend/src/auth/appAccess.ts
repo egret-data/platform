@@ -1,4 +1,5 @@
 import type { Me, WorkspaceSummary } from "@/api/hooks";
+import { AIRFLOW_RELEASED } from "@/lib/releasedFeatures";
 
 /**
  * Who may enter each top-level app, and which app a URL belongs to.
@@ -68,7 +69,8 @@ function isAdminOrHoldsAny(me: Me | null | undefined, perms: readonly string[]):
 
 /** platform_admin, or any Control Plane read permission. */
 export function canEnterControlPlane(me: Me | null | undefined): boolean {
-  return isAdminOrHoldsAny(me, CONTROL_PLANE_PERMS);
+  // Until Airflow is released, `airflow:read` alone has nothing to open there.
+  return isAdminOrHoldsAny(me, CONTROL_PLANE_PERMS.filter((p) => p !== "airflow:read" || AIRFLOW_RELEASED));
 }
 
 /** platform_admin, or any Governance read permission. */
