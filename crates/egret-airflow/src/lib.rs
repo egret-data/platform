@@ -1,9 +1,9 @@
 //! Airflow that Egret installs and runs (design
 //! `docs/en/specs/2027-01-01-airflow-a3-managed-airflow-design.md`).
 //!
-//! The reads answer from the store, and `options` says what the operator still has to set. No
-//! instance can be created yet: every write answers `422 airflow_not_configured` once the caller
-//! has passed the permission check, before anything is looked up by id or name.
+//! The reads answer from the store, and `options` says what the operator still has to set. The
+//! writes record what is wanted and audit it; nothing here touches the cluster. Rotating
+//! Egret's own key is not there yet.
 
 mod audit;
 mod client;
@@ -16,6 +16,7 @@ mod routes_control;
 mod routes_ws;
 mod store;
 mod types;
+mod writes;
 
 use std::sync::Arc;
 
@@ -57,6 +58,7 @@ pub struct AirflowState {
     pub store: AirflowStore,
     /// The operator's `[airflow]` settings, from the Helm values.
     pub config: Arc<egret_config::AirflowConfig>,
+    pub audit: egret_audit::AuditSink,
 }
 
 impl FromRef<AirflowState> for SessionService {
@@ -82,6 +84,8 @@ impl FromRef<AirflowState> for Authorizer {
 pub enum AirflowError {
     Core(egret_core::Error),
     Coded(AirflowErrorCode),
+    /// A code whose usual sentence would not say what is in the way.
+    Refused(AirflowErrorCode, &'static str),
     /// A value of the request is not valid: 400 like the product's other validation errors,
     /// with `details.field` naming it.
     Invalid {
@@ -112,20 +116,43 @@ impl IntoResponse for AirflowError {
                 )
                     .into_response()
             }
-            Self::Coded(code) => (
-                StatusCode::from(code),
-                Json(ErrorBody {
-                    error: code.message().to_string(),
-                    code: Some(code.as_str().to_string()),
-                    details: None,
-                }),
-            )
-                .into_response(),
+            Self::Coded(code) => coded(code, code.message()),
+            Self::Refused(code, message) => coded(code, message),
         }
     }
 }
 
-/// What every write answers until an instance can be created.
+fn coded(code: AirflowErrorCode, message: &str) -> Response {
+    (
+        StatusCode::from(code),
+        Json(ErrorBody {
+            error: message.to_string(),
+            code: Some(code.as_str().to_string()),
+            details: None,
+        }),
+    )
+        .into_response()
+}
+
+impl AirflowError {
+    /// What the audit log says a write to an instance was refused for: the code, or the value
+    /// that was not accepted.
+    fn refusal(&self) -> Option<&'static str> {
+        match self {
+            Self::Invalid { field, .. } => Some(field),
+            _ => self.code().map(AirflowErrorCode::as_str),
+        }
+    }
+
+    fn code(&self) -> Option<AirflowErrorCode> {
+        match self {
+            Self::Coded(code) | Self::Refused(code, _) => Some(*code),
+            Self::Core(_) | Self::Invalid { .. } => None,
+        }
+    }
+}
+
+/// What every write answers while Airflow is not enabled, and key rotation for now.
 const NOT_CONFIGURED: AirflowError = AirflowError::Coded(AirflowErrorCode::NotConfigured);
 
 #[derive(utoipa::OpenApi)]

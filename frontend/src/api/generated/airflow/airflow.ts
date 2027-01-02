@@ -1226,6 +1226,11 @@ export type airflowMapEnvironmentResponse202 = {
   status: 202
 }
 
+export type airflowMapEnvironmentResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
 export type airflowMapEnvironmentResponse401 = {
   data: ErrorBody
   status: 401
@@ -1254,7 +1259,7 @@ export type airflowMapEnvironmentResponse422 = {
 export type airflowMapEnvironmentResponseSuccess = (airflowMapEnvironmentResponse202) & {
   headers: Headers;
 };
-export type airflowMapEnvironmentResponseError = (airflowMapEnvironmentResponse401 | airflowMapEnvironmentResponse403 | airflowMapEnvironmentResponse404 | airflowMapEnvironmentResponse409 | airflowMapEnvironmentResponse422) & {
+export type airflowMapEnvironmentResponseError = (airflowMapEnvironmentResponse400 | airflowMapEnvironmentResponse401 | airflowMapEnvironmentResponse403 | airflowMapEnvironmentResponse404 | airflowMapEnvironmentResponse409 | airflowMapEnvironmentResponse422) & {
   headers: Headers;
 };
 

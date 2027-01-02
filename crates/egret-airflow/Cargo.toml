@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 # Egret-managed Airflow (`docs/en/specs/2027-01-01-airflow-a3-managed-airflow-design.md` §8).
-# The reads answer from the store; no instance can be created yet.
+# Reads answer from the store; writes only record what is wanted.
 [dependencies]
 egret-core = { workspace = true, features = ["http"] }
 egret-auth.workspace = true

@@ -1,4 +1,4 @@
-//! Who may call the routes, and what they answer while no instance can be created yet.
+//! Who may call the routes, and what they answer while Airflow is not enabled.
 //! Real database, real Cedar PDP, real sessions and the production CSRF layer.
 
 mod common;
@@ -141,7 +141,7 @@ async fn the_workspace_routes_follow_the_environment_permissions() {
     let manager = role(
         &f.db,
         "workspace",
-        &["dbt:environment:read", "dbt:environment:manage"],
+        &["dbt:read", "dbt:environment:read", "dbt:environment:manage"],
     )
     .await;
     let f = f.rebuilt().await;

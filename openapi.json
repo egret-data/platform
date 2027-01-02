@@ -2954,7 +2954,7 @@
             }
           },
           "400": {
-            "description": "Invalid `name` or `max_task_pods`; `details.field` names it",
+            "description": "An invalid value; `details.field` names it",
             "content": {
               "application/json": {
                 "schema": {
@@ -32763,6 +32763,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid `instance_id`; `details.field` names it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Not signed in",
             "content": {
@@ -32774,7 +32784,7 @@
             }
           },
           "403": {
-            "description": "Without `dbt:environment:manage`, or dbt is off",
+            "description": "Without `dbt:read` or `dbt:environment:manage`, or dbt is off",
             "content": {
               "application/json": {
                 "schema": {
@@ -32794,7 +32804,7 @@
             }
           },
           "409": {
-            "description": "`airflow_busy`: the instance is being deleted",
+            "description": "`airflow_busy`: the instance is being deleted; `airflow_environment_mapped`: another environment of the project uses it",
             "content": {
               "application/json": {
                 "schema": {
