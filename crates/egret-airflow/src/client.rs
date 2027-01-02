@@ -3,7 +3,8 @@
 //! An instance runs the code of its DAG authors, so nothing it answers is trusted: the address
 //! comes from the namespace and service name alone, no redirect or proxy is followed, every
 //! call has a time limit, the answer is cut off at a size limit while it is read and is never
-//! decompressed, and its text is shortened and stripped of control characters.
+//! decompressed, and its text is shortened and stripped of control and invisible formatting
+//! characters. No token reaches the log.
 
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
@@ -219,7 +220,9 @@ impl ApiClient {
         }
         .await;
         if !status.is_success() {
-            log_body(path, status.as_u16(), &body);
+            // The answer to a call with a token may repeat it.
+            let shown: &[u8] = if token.is_some() { &[] } else { &body };
+            log_body(path, status.as_u16(), shown);
             return Err(ApiError::Status(status.as_u16()));
         }
         read.map(|()| body)
@@ -236,21 +239,45 @@ fn failure(error: reqwest::Error) -> ApiError {
     }
 }
 
-/// An instance's text as plain text: no control characters, at most [`MAX_TEXT`] characters.
+/// An instance's text without control characters and without those that reorder or hide text
+/// (bidi controls, zero-width and other invisible formatting characters).
+fn visible(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().filter(|&c| {
+        !c.is_control()
+            && !matches!(c,
+                '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+    })
+}
+
+/// An instance's text as plain text, at most [`MAX_TEXT`] characters.
 fn plain(text: &str) -> String {
-    text.chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_TEXT)
-        .collect()
+    visible(text).take(MAX_TEXT).collect()
+}
+
+/// The start of an answer as it may be logged. Whatever looks like a token (an instance may
+/// have kept one from an earlier call) is masked before the cut, so that no part of it stays.
+fn logged(body: &[u8]) -> String {
+    let text: String = visible(&String::from_utf8_lossy(body)).collect();
+    let mut rest = text.as_str();
+    let mut masked = String::new();
+    while let Some(at) = rest.find("eyJ") {
+        masked.push_str(&rest[..at]);
+        masked.push_str("[token]");
+        rest =
+            rest[at..].trim_start_matches(|c: char| c.is_ascii_alphanumeric() || "_-.".contains(c));
+    }
+    masked.push_str(rest);
+    masked.chars().take(MAX_LOGGED).collect()
 }
 
 /// The start of an unexpected answer, for the server's log only, escaped onto one line.
 fn log_body(path: &str, status: u16, body: &[u8]) {
-    let start = &body[..body.len().min(MAX_LOGGED)];
     tracing::warn!(
         path,
         status,
-        body = ?String::from_utf8_lossy(start),
+        body = ?logged(body),
         "unexpected answer from an Airflow API"
     );
 }
@@ -415,6 +442,98 @@ mod tests {
             client("http://127.0.0.1:1".into()).version().await,
             Err(ApiError::Unreachable)
         );
+    }
+
+    #[derive(Clone, Default)]
+    struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Log {
+        fn capture(&self) -> tracing::subscriber::DefaultGuard {
+            let log = self.clone();
+            tracing::subscriber::set_default(
+                tracing_subscriber::fmt()
+                    .with_ansi(false)
+                    .with_writer(move || log.clone())
+                    .finish(),
+            )
+        }
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+        }
+    }
+
+    /// Characters that reorder or hide text on a page or in a log.
+    const HIDDEN: &str = "\u{ad}\u{61c}\u{180e}\u{200b}\u{200d}\u{200f}\u{2028}\u{202e}\u{2060}\u{2066}\u{2069}\u{feff}\u{fff9}\u{e0041}";
+
+    #[tokio::test]
+    async fn text_for_a_page_has_no_hidden_characters() {
+        let body: &'static str =
+            Box::leak(format!(r#"{{"version":"3.{HIDDEN}4 é"}}"#).into_boxed_str());
+        assert_eq!(answers(OK, body).await.unwrap().version, "3.4 é");
+    }
+
+    #[tokio::test]
+    async fn only_the_start_of_an_unexpected_answer_is_logged() {
+        let log = Log::default();
+        let _guard = log.capture();
+        let body: &'static str =
+            Box::leak(format!("start{HIDDEN}-shown {}the-end", "x".repeat(2000)).into_boxed_str());
+        assert_eq!(answers(OK, body).await, Err(ApiError::Malformed));
+        let text = log.text();
+        assert!(text.contains("start-shown xxx"), "{text}");
+        assert!(!text.contains("the-end"), "{text}");
+        assert!(text.matches('x').count() <= MAX_LOGGED, "{text}");
+        assert!(!text.contains("\\u{"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_token_an_instance_sends_back_is_not_logged() {
+        const TOKEN: &str = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ1In0.c2lnbmF0dXJl";
+        let log = Log::default();
+        let _guard = log.capture();
+        // The answer to the call that carried the token.
+        let head = "HTTP/1.1 500 No\r\nConnection: close\r\n\r\n";
+        let (base, _, _) = server(head, b"you sent opaque-value", Some(1), false).await;
+        let token = ApiToken::for_test("opaque-value");
+        assert!(client(base).accepts(&token).await.is_err());
+        assert!(log.text().contains("500"), "{}", log.text());
+        assert!(!log.text().contains("opaque-value"), "{}", log.text());
+        // A token it kept, in the answer to a later call.
+        let body: &'static str =
+            Box::leak(format!("seen before: Bearer {TOKEN}\"").into_boxed_str());
+        assert!(answers(OK, body).await.is_err());
+        // One that starts just before the cut.
+        let body: &'static str =
+            Box::leak(format!("{} {TOKEN}", "-".repeat(MAX_LOGGED - 12)).into_boxed_str());
+        assert!(answers(OK, body).await.is_err());
+        let text = log.text();
+        assert!(text.contains("seen before"), "{text}");
+        assert!(!text.contains("eyJ"), "{text}");
+    }
+
+    /// nextest gives each test its own process, so the variables reach no other test.
+    #[tokio::test]
+    async fn a_proxy_of_the_environment_is_not_used() {
+        let (proxy, _, reached) = server(OK, br#"{"version":"x"}"#, Some(1), false).await;
+        std::env::remove_var("NO_PROXY");
+        std::env::remove_var("no_proxy");
+        std::env::set_var("HTTP_PROXY", &proxy);
+        std::env::set_var("http_proxy", &proxy);
+        let answer = client("http://api.ns.svc:8080".into()).version().await;
+        std::env::remove_var("HTTP_PROXY");
+        std::env::remove_var("http_proxy");
+        assert!(answer.is_err(), "{answer:?}");
+        assert_eq!(reached.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
