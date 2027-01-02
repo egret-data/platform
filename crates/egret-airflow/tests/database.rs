@@ -133,6 +133,16 @@ async fn a_new_instance(server: &Server, managed: &ManagedDatabases) -> Uuid {
     assert_eq!(open.findings.len(), 2, "{open:?}");
     assert!(server.public_can_connect("postgres").await, "not changed");
     assert!(server.public_can_connect("template1").await, "not changed");
+    // The command for the administrator's database keeps the administrator in, also when the
+    // step before the check did not get through.
+    let proxy = Proxy::start(server, "pg_advisory_lock", Cut::Before).await;
+    let cut_off = proxy.managed().check(id, PASSWORD).await;
+    assert!(proxy.cut_happened());
+    let keeps = format!("GRANT CONNECT ON DATABASE \"postgres\" TO \"{ADMIN}\";\n");
+    assert!(
+        commands(&cut_off).iter().any(|c| c.starts_with(&keeps)),
+        "{cut_off:?}"
+    );
     for command in commands(&open) {
         server.run(&command).await;
     }
