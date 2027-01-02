@@ -3,7 +3,7 @@ import { useAirflowListWorkspaceInstances } from "@/api/generated/airflow/airflo
 import { ListSkeleton } from "@/components/explore/ListSkeleton";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { useWorkspacePermissionState } from "@/hooks/useWorkspaceFeatures";
-import { PipelinesListPage } from "@/routes/dbt/pipelines/PipelinesListPage";
+import PipelinesListPage from "@/routes/dbt/pipelines/PipelinesListPage";
 import { AirflowPipelinesPage } from "./AirflowPipelinesPage";
 
 /**

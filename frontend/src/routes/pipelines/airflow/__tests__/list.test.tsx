@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { at, NOW, serve, show } from "./harness";
 
 vi.mock("@/api/client", async (orig) => ({ ...(await orig<typeof import("@/api/client")>()), apiFetch: vi.fn() }));
-vi.mock("@/routes/dbt/pipelines/PipelinesListPage", () => ({ PipelinesListPage: () => <h1>Pipelines of today</h1> }));
+vi.mock("@/routes/dbt/pipelines/PipelinesListPage", () => ({ default: () => <h1>Pipelines of today</h1> }));
 
 let fake: ReturnType<typeof serve>;
 beforeEach(() => {
