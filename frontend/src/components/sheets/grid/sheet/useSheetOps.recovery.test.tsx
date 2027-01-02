@@ -12,6 +12,7 @@ const apiFetch = vi.fn();
 vi.mock("@/api/client", async importOriginal => ({ ...(await importOriginal<typeof import("@/api/client")>()), apiFetch: (...args: unknown[]) => apiFetch(...args) }));
 
 import { useSheetOps } from "./useSheetOps";
+import { settle as elapse } from "@/test/settle";
 
 const snap = (): SheetSnapshot => ({ rows: 100, cols: 26, cells: [], styles: [{ id: 0, num_fmt: null, b: false, i: false, u: false, h: null }], col_widths: {}, row_heights: {}, frozen: { rows: 0, columns: 0 }, merges: [], truncated: false });
 const set = (r: number, c: number, input: string): CellOp => ({ op: "set", r, c, input });
@@ -392,7 +393,7 @@ describe("a re-open waits for the request already on its way", () => {
     act(() => void hook.result.current.submit([set(0, 0, "a")]));
     await waitFor(() => expect(calls).toHaveLength(1));
     act(() => void hook.result.current.reopen());
-    await act(async () => void (await new Promise(r => setTimeout(r, 20))));
+    await elapse(20);
     expect(onReload).not.toHaveBeenCalled();
     await act(async () => calls[0]!.resolve(reply({ rev: 6 })));
     await waitFor(() => expect(onReload).toHaveBeenCalledTimes(1));

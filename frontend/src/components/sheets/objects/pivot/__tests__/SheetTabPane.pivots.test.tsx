@@ -11,6 +11,7 @@ import { SheetTabPane, type SheetTabPaneProps } from "../../../grid/sheet/SheetT
 import type { SheetCellSource } from "../../../grid/sheet/SheetCellSource";
 import type { SheetOps } from "../../../grid/sheet/useSheetOps";
 import { applied, failedView, gone, header, na, num, PENDING, PIVOT, placedCells, snap, view } from "./pivotFixtures";
+import { settle as elapse } from "@/test/settle";
 
 const api = vi.hoisted(() => ({ open: vi.fn(), read: vi.fn(), run: vi.fn(), post: vi.fn() }));
 vi.mock("@/api/generated/sheets/sheets", () => ({ sheetsOpenTab: api.open, sheetsReadCells: api.read, sheetsRunPivots: api.run }));
@@ -66,12 +67,12 @@ beforeEach(() => {
   Element.prototype.scrollTo = vi.fn() as unknown as typeof Element.prototype.scrollTo;
 });
 afterEach(async () => {
-  await act(async () => void (await new Promise(r => setTimeout(r, 20))));
+  await elapse(20);
   vi.unstubAllGlobals();
   for (const side of ["clientWidth", "clientHeight"]) Reflect.deleteProperty(HTMLElement.prototype, side);
 });
 
-const settle = (ms = 30) => act(async () => void (await new Promise(r => setTimeout(r, ms))));
+const settle = (ms = 30) => elapse(ms);
 const canvas = () => document.querySelector("canvas[data-testid='data-grid-canvas']") as HTMLElement;
 const box = (id = "p1") => document.querySelector<HTMLElement>(`[data-object-id="${id}"]`);
 const pill = () => document.querySelector<HTMLElement>("[data-name='pivot-status']");
