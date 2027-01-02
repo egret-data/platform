@@ -159,7 +159,8 @@ impl AirflowStore {
         let row = sqlx::query(
             "UPDATE airflow.instances SET \
              generation = generation + CASE WHEN desired = $2 THEN 0 ELSE 1 END, \
-             desired = COALESCE($2, desired), next_at = now(), tries = 0 \
+             desired = COALESCE($2, desired), next_at = now(), tries = 0, held = false, \
+             rerun_migration = rerun_migration OR reason IS NOT DISTINCT FROM 'migration' \
              WHERE id = $1 AND phase <> 'deleted' AND desired <> 'deleted' RETURNING *",
         )
         .bind(id)
