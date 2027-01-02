@@ -26,7 +26,7 @@ function open(over: Partial<DbtRollout> = {}, path = "deploy/p1/releases/rel-8",
     const reply = (r: Reply) => new Response(JSON.stringify(r.body), { status: r.status, headers: { "content-type": "application/json" } });
     if (url.endsWith("/rollout")) return reply(replies.rollout);
     if (/\/releases\/rel-8$/.test(url)) {
-      return reply({ status: 200, body: { id: "rel-8", label: "r8", sha: "7d20f5b".padEnd(40, "0"), created_at: at(0), changelog: [{ sha: "x", subject: "Add the daily_sales pipeline #24\n\nbody", committed_at: at(0) }] } });
+      return reply({ status: 200, body: { id: "rel-8", label: "r8", sha: "7d20f5b".padEnd(40, "0"), created_at: at(0), created_by: "u-deployer", changelog: [{ sha: "x", subject: "Add the daily_sales pipeline #24\n\nbody", committed_at: at(0) }] } });
     }
     if (/\/releases(\?|$)/.test(url)) return reply({ status: 200, body: { items: [{ id: "rel-8", label: "r8", sha: "8".repeat(40) }, { id: "rel-7", label: "r7", sha: "7".repeat(40) }], next_cursor: null } });
     if (/\/deployments\/[^/?]+\/issues/.test(url)) return reply({ status: 404, body: { error: "none", code: "not_found" } });
@@ -258,5 +258,18 @@ describe("the old address of a deployment", () => {
     open({}, "deploy/p1/deployments/nope", [], () => (replies.deployment = { status, body: { error: "forbidden", code } }));
     expect(await screen.findByText(text, undefined, LONG)).toBeTruthy();
     expect(where()).toBe("/pipelines/acme/deploy/p1/deployments/nope");
+  });
+});
+
+describe("who created the release", () => {
+  it("names the creator the rollout answer gives", async () => {
+    open({ release_created_by: { id: "u-9", display_name: "Mai Pham" } });
+    expect(await screen.findByText(/created by Mai Pham,/, undefined, LONG)).toBeTruthy();
+  });
+
+  it("leaves 'created by' out when the answer names nobody", async () => {
+    open({ release_created_by: null });
+    const line = await screen.findByText(/· created/, undefined, LONG);
+    expect(line.textContent).not.toMatch(/created by/);
   });
 });

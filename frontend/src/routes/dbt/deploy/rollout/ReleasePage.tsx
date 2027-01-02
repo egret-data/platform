@@ -19,7 +19,7 @@ import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { errorText } from "@/lib/errorText";
 import { dbtErrorKind } from "@/components/dbt/dbtErrors";
 import { DeployReleaseDialog } from "@/routes/dbt/deploy/DeployReleaseDialog";
-import { commitUrl, personName, shortUser } from "@/routes/dbt/deploy/deployStatus";
+import { commitUrl, personName } from "@/routes/dbt/deploy/deployStatus";
 import DeploymentCard from "./DeploymentCard";
 import RolloutDags from "./RolloutDags";
 import { useLiveRollout } from "./useLiveRollout";
@@ -82,10 +82,7 @@ export default function ReleasePage() {
   const subject = (detail?.changelog?.find((c) => c.sha === detail.sha) ?? detail?.changelog?.[0])?.subject.split("\n")[0];
   const repoUrl = projectQuery.data?.status === 200 ? projectQuery.data.data.repo_url : null;
   const url = detail ? commitUrl(repoUrl, detail.sha) : null;
-  // The release carries its creator's id only; a deployment of this page may know the name.
-  const creator = detail?.created_by
-    ? (rollout.environments.map((e) => e.deployment?.requested_by).find((p) => p?.id === detail.created_by) ?? null)
-    : null;
+  const creator = rollout.release_created_by;
   const label = detail?.label ?? releases.find((r) => r.id === releaseId)?.label ?? releaseId.slice(0, 8);
 
   return (
@@ -105,7 +102,7 @@ export default function ReleasePage() {
               ) : (
                 <span className="font-mono">{detail.sha.slice(0, 7)}</span>
               )}{" "}
-              · created{detail.created_by ? ` by ${creator ? personName(creator) : shortUser(detail.created_by)}` : ""}, <RelativeTime iso={detail.created_at} />
+              · created{creator ? ` by ${personName(creator)}` : ""}, <RelativeTime iso={detail.created_at} />
             </span>
           ) : null
         }
