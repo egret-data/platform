@@ -205,6 +205,8 @@ export class FakeDbtServer {
   failNext = new Map<string, Reply>();
   /** People for `GET /perm/people`; `null` leaves the route unimplemented (501). */
   people: { kind: string; key: string; label: string; detail: string | null }[] | null = null;
+  /** `enabled` of `GET /airflow`. */
+  airflowEnabled = false;
   /** Set once `DELETE /projects/{id}` was accepted. */
   projectDeleted = false;
   /** P3 deployment environments and jobs (the fake keeps them; seed them in a test through these). */
@@ -1538,6 +1540,7 @@ export class FakeDbtServer {
       const items = this.people.filter((p) => p.kind === query.get("kind") && `${p.label} ${p.detail ?? ""}`.toLowerCase().includes(q));
       return { status: 200, body: { items: items.slice(0, Number(query.get("limit") ?? 50)) } };
     }
+    if (path === `/api/ws/${WS}/airflow` && method === "GET") return { status: 200, body: { enabled: this.airflowEnabled, instances: [] } };
     if (path === `/api/ws/${WS}/databases` && method === "GET") return { status: 200, body: this.connections };
     if (path === `/api/ws/${WS}/members` && method === "GET") return { status: 200, body: this.members };
     if (path === `/api/ws/${WS}/dbt/projects` && method === "GET") return { status: 200, body: [this.project(), ...this.moreProjects] };

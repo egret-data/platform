@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/client";
 import { dbtErrorKind, dbtErrorMessage, isPreviewSwitchedOff } from "../dbtErrors";
-import { CHECK_ORDER, crActions, eventText, orderedChecks, safeHostUrl } from "@/routes/dbt/changes/crStatus";
+import { CHECK_ORDER, CHECK_TITLE, crActions, eventText, orderedChecks, safeHostUrl } from "@/routes/dbt/changes/crStatus";
 import { statusLabel } from "@/routes/dbt/deploy/deployStatus";
 
 const can = (o: Partial<Record<"edit" | "close" | "reopen" | "rerun_ci" | "preview", boolean>>) => ({ edit: false, close: false, reopen: false, rerun_ci: false, preview: false, ...o });
@@ -33,6 +33,14 @@ describe("orderedChecks", () => {
     const got = orderedChecks({ checks: [{ name: "tests", status: "passed" }, { name: "parse", status: "passed" }] });
     expect(got.map((c) => c.name)).toEqual([...CHECK_ORDER]);
     expect(got.map((c) => c.status)).toEqual(["passed", "queued", "queued", "queued", "passed"]);
+  });
+  it("puts DAGs load after impact, when the run has it", () => {
+    const got = orderedChecks({ checks: [{ name: "dags-load", status: "passed" }, { name: "custom", status: "passed" }] });
+    expect(got.map((c) => c.name)).toEqual(["parse", "lint", "impact", "dags-load", "slim-build", "tests", "custom"]);
+    expect(CHECK_TITLE["dags-load"]).toBe("DAGs load");
+  });
+  it("adds no DAGs load to a run without it", () => {
+    expect(orderedChecks({ checks: [] }).map((c) => c.name)).not.toContain("dags-load");
   });
   it("keeps a check this client does not know after the five", () => {
     expect(orderedChecks({ checks: [{ name: "custom", status: "failed" }] }).at(-1)?.name).toBe("custom");
