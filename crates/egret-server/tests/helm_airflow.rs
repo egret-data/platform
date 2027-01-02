@@ -153,7 +153,10 @@ fn the_loader_reads_exactly_what_the_chart_renders() {
     assert_eq!(a.namespaces, ["af-a", "true"]);
     assert_eq!(a.image, "registry.example/egret-airflow:1");
     assert_eq!(a.max_task_pods, 7);
-    assert_eq!((a.logs.bucket.as_str(), a.logs.prefix.as_str()), ("", "airflow/"));
+    assert_eq!(
+        (a.logs.bucket.as_str(), a.logs.prefix.as_str()),
+        ("", "airflow/")
+    );
     assert_eq!(a.database.admin_url, ADMIN_URL);
     assert_eq!(
         a.database.egress,
