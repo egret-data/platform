@@ -2,7 +2,8 @@
 
 There is no login page, no user of Airflow's own and no token route. Only /api/v2 and the
 Execution API (which checks the instance's own tokens) are served, and of the writes only
-those in WRITES. A new path or write is refused until it is listed here.
+those ROLE_TABLE
+allows. A new path or write is refused until it is listed there.
 """
 import re
 from dataclasses import dataclass
@@ -21,12 +22,19 @@ API = "/api/v2/"
 # Documentation and sign-in pages that Airflow serves inside the two APIs.
 PAGES = re.compile(r"/execution/(docs|redoc|openapi\.json)(/.*)?|/api/v2/auth/.*")
 _DAG = r"/api/v2/dags/[^/]+"
-# Trigger, clear and pause.
-WRITES = (
-    ("PATCH", re.compile(_DAG)),
-    ("POST", re.compile(_DAG + r"/dagRuns")),
-    ("POST", re.compile(_DAG + r"/dagRuns/[^/]+/clear")),
-    ("POST", re.compile(_DAG + r"/clearTaskInstances")),
+ALLOWED, REFUSED = True, False
+_RUNS = _DAG + r"/dagRuns"
+_RUN = _RUNS + r"/[^/]+"
+_TASKS = r"/(taskInstances(/[^/]+(/-?\d+)?)?(/dry_run)?|taskGroupInstances/[^/]+(/dry_run)?)"
+# What an "operate" token may write: (action, may it, methods, paths). A write that no row
+# allows is refused. A refused row waits for the Egret screen that uses it.
+ROLE_TABLE = (
+    ("trigger", ALLOWED, ("POST",), _RUNS),
+    ("clear a run", ALLOWED, ("POST",), _RUN + r"/clear"),
+    ("clear tasks", ALLOWED, ("POST",), _DAG + r"/clearTaskInstances"),
+    ("pause", ALLOWED, ("PATCH",), _DAG),
+    ("mark state", REFUSED, ("PATCH",), _RUNS + rf"(/[^/]+({_TASKS})?)?"),
+    ("backfill", REFUSED, ("POST", "PUT"), r"/api/v2/backfills(/.*)?"),
 )
 # What those writes ask the auth manager for, as (part of the Dag, method).
 OPERATE = frozenset({(None, "PUT"), ("RUN", "POST"), ("RUN", "PUT"), ("TASK_INSTANCE", "PUT")})
@@ -92,7 +100,9 @@ class Gate:
             return 403, "Invalid JWT token"
         if not path.startswith(API) or PAGES.fullmatch(path):
             return 403, "Not served by this instance"
-        if not reading and not any(method == m and p.fullmatch(path) for m, p in WRITES):
+        if not reading and not any(
+            may and method in methods and re.fullmatch(pattern, path) for _, may, methods, pattern in ROLE_TABLE
+        ):
             return 403, "Not an allowed operation"
         return None
 

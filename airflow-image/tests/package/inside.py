@@ -361,6 +361,9 @@ def group_walk():
     every = routes()
     check("the walk sees the API", len(every) > 150 and any(p == "/api/v2/dags" for _, p in every), len(every))
     print(f"routes walked: {len(every)}")
+    for action, _, methods, pattern in load("auth_manager").ROLE_TABLE:
+        hit = [path for method, path in every if method in methods and re.fullmatch(pattern, fill(path))]
+        check(f"role table row has its routes: {action}", bool(hit))
     now = int(time.time())
     names = ["expired", "another audience", "another key under a known kid", "alg none", "HS256 with the public key"]
     bad = bad_tokens()
@@ -452,8 +455,21 @@ def group_rules():
 
     for label, method, path in (("a write that is not listed", "DELETE", "/api/v2/dags/plain"),
                                 ("marking a task", "PATCH", "/api/v2/dags/plain/dagRuns/x/taskInstances/one")):
-        rule(label, "if not reading and not any(", "if False and not any(",
+        rule(label, "if not reading and not any(", "if not reading and False and not any(",
              lambda m, method=method, path=path: gate(m, method, path, good) is None)
+    run = "/api/v2/dags/plain/dagRuns/x"
+    refused = {
+        "mark state": [("PATCH", "/api/v2/dags/plain/dagRuns"), ("PATCH", run), ("PATCH", f"{run}/taskInstances"),
+                       ("PATCH", f"{run}/taskInstances/one"), ("PATCH", f"{run}/taskInstances/one/0/dry_run"),
+                       ("PATCH", f"{run}/taskGroupInstances/g")],
+        "backfill": [("POST", "/api/v2/backfills"), ("POST", "/api/v2/backfills/dry_run"), ("PUT", "/api/v2/backfills/1/cancel")],
+    }
+    named = {action for action, may, _, _ in real.ROLE_TABLE if not may}
+    check("the refused rows of the role table are the tested ones", named == set(refused), named)
+    for action, requests in refused.items():
+        for method, path in requests:
+            rule(f"{action}: {method} {path}", f'("{action}", REFUSED', f'("{action}", ALLOWED',
+                 lambda m, method=method, path=path: gate(m, method, path, good) is None)
     for path in ("/auth/token", "/ui/config", "/docs", "/api/v2/auth/login"):
         rule(f"not served: {path}", "if not path.startswith(API) or PAGES.fullmatch(path):", "if False:",
              lambda m, path=path: gate(m, "GET", path, good) is None)

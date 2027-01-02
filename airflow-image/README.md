@@ -49,7 +49,8 @@ The image sets `PYTHONPATH=/opt/egret` and `AIRFLOW__CORE__AUTH_MANAGER`; a pod 
 - **Token.** ES256 with a `kid`; claims `iss` (`egret`), `aud`, `workspace`, `sub`, `op` (`read` or `operate`),
   `jti`, `iat`, `nbf`, `exp`; at most 120 s, 30 s of clock skew, at most 4096 characters. `read_extra` may list
   `xcom`, `rendered`, `source`, `logs`, which a token does not see otherwise.
-- **Writes** of an `operate` token: trigger, clear, pause. Connections, variables and configuration are refused to all.
+- **Writes** of an `operate` token: trigger, clear, pause. Marking a state and backfill are refused (`ROLE_TABLE`
+  in `egret_airflow/auth_manager.py`). Connections, variables and configuration are refused to all.
 - **Keys** are read at start: rotating them needs a restart of the API servers.
 - **`executor_config`** is not supported: a Dag that sets it does not load, and the stored value is never read.
   The executor must be `KubernetesExecutor`.
