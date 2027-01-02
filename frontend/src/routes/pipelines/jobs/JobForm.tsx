@@ -23,6 +23,7 @@ import { newRequestId } from "./requestId";
 import { TellField } from "./TellField";
 import { useJobPreview } from "./useJobPreview";
 import { WhenField } from "./WhenField";
+import { WrittenFile } from "./WrittenFile";
 
 const RETRIES = [0, 1, 2, 3, 4, 5];
 const CONTROL: Record<JobField, string[]> = {
@@ -161,6 +162,7 @@ export function JobForm({ ws, projectId, options, children }: {
   }
 
   const unavailable = !options.available ? options.refusal?.message : undefined;
+  const previewProblem = preview.error ? errorText(preview.error, "Could not write the file.") : undefined;
 
   return (
     <div className="grid items-start gap-8 lg:grid-cols-2">
@@ -288,6 +290,12 @@ export function JobForm({ ws, projectId, options, children }: {
           </Button>
         </div>
       </form>
+      <WrittenFile
+        path={preview.preview?.path}
+        text={preview.lastText}
+        stale={preview.lastText !== null && !preview.preview?.text}
+        problem={previewProblem}
+      />
       <ConfirmActionDialog
         open={discard}
         onOpenChange={setDiscard}

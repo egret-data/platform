@@ -369,3 +369,49 @@ describe("create pull request", () => {
     expect(where).toBe(`/pipelines/${WS}`);
   });
 });
+
+describe("the file", () => {
+  const card = () => screen.getByTestId("written-file");
+
+  it("shows the server's text with its path", async () => {
+    setup();
+    await fill();
+    await waitFor(() => expect(card().textContent).toContain(`dag_id="weekly_products"`), LONG);
+    expect(card().textContent).toContain("dags/weekly_products.py");
+    expect(card().textContent).toContain("Written for you");
+    expect(text()).toContain("This file is the only copy of the job.");
+  });
+
+  it("keeps the last good text, grey, while the form has issues", async () => {
+    setup();
+    await fill();
+    await waitFor(() => expect(card().textContent).toContain(`dag_id="weekly_products"`), LONG);
+    await userEvent.type(await nameBox(), "X");
+    await waitFor(() => expect(card().textContent).toContain("Finish the form to see the file"), LONG);
+    expect(card().textContent).toContain(`dag_id="weekly_products"`);
+    expect(card().querySelector("pre")!.getAttribute("data-stale")).toBe("true");
+  });
+
+  it("never lets an older answer replace a newer one", async () => {
+    setup();
+    const plain = globalThis.fetch;
+    let release: () => void = () => {};
+    let held = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+      const response = await plain(input, init);
+      if (!held && String(init?.body).includes(`"name":"first"`)) {
+        held = true;
+        await new Promise<void>((r) => { release = r; });
+      }
+      return response;
+    }));
+    await fill("first");
+    await waitFor(() => expect(held).toBe(true), LONG);
+    await userEvent.type(await nameBox(), "_second");
+    await waitFor(() => expect(card().textContent).toContain(`dag_id="first_second"`), LONG);
+    release();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(card().textContent).toContain(`dag_id="first_second"`);
+    expect(card().textContent).not.toContain(`dag_id="first"\n`);
+  });
+});
