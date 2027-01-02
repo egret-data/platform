@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::{DbtRolloutFailure, DbtRolloutStep, DbtTryRef};
+
 use crate::planning::DbtPlanningIssueRef;
 
 // ── Releases ────────────────────────────────────────────────────────────────
@@ -316,6 +318,19 @@ pub struct DbtDeploymentDetailDto {
     #[serde(flatten)]
     pub deployment: DbtDeploymentDto,
     pub timeline: DbtDeploymentTimeline,
+    /// The steps of an Airflow deployment, in the order they started; empty without Airflow.
+    #[serde(default)]
+    pub steps: Vec<DbtRolloutStep>,
+    /// Airflow must have loaded the release by then.
+    #[serde(default)]
+    pub confirm_until: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub confirm_seconds: Option<i64>,
+    /// The try this deployment waits for.
+    #[serde(default)]
+    pub waits_for_try: Option<DbtTryRef>,
+    #[serde(default)]
+    pub failure: Option<DbtRolloutFailure>,
 }
 
 /// One page of deployments, newest first. Pass `next_cursor` as `cursor` for the next page.

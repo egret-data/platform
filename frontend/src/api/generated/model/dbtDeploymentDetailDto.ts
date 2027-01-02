@@ -7,10 +7,24 @@
  */
 import type { DbtDeploymentDto } from './dbtDeploymentDto';
 import type { DbtDeploymentTimeline } from './dbtDeploymentTimeline';
+import type { DbtRolloutFailure } from './dbtRolloutFailure';
+import type { DbtRolloutStep } from './dbtRolloutStep';
+import type { DbtTryRef } from './dbtTryRef';
 
 /**
  * A deployment with its timeline (the detail view).
  */
-export type DbtDeploymentDetailDto = DbtDeploymentDto & {
+export type DbtDeploymentDetailDto = DbtDeploymentDto & ({
   timeline: DbtDeploymentTimeline;
-};
+  /** The steps of an Airflow deployment, in the order they started; empty without Airflow. */
+  steps?: DbtRolloutStep[];
+  /**
+     * Airflow must have loaded the release by then.
+     * @nullable
+     */
+  confirm_until?: string | null;
+  /** @nullable */
+  confirm_seconds?: number | null;
+  waits_for_try?: null | DbtTryRef;
+  failure?: null | DbtRolloutFailure;
+});

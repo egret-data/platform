@@ -20,6 +20,13 @@ export interface DbtProjectDto {
   default_branch: string;
   /** Project root inside the repository; empty means the repository root. */
   subdirectory: string;
+  /** Folder of the DAG files inside the project. */
+  dags_folder?: string;
+  /**
+     * The environment of the project a try can run on: not production, and mapped to Airflow.
+     * @nullable
+     */
+  try_environment_id?: string | null;
   /**
      * Workspace secret holding the git credential (PAT or deploy key); `None` for a public repo.
      * @nullable

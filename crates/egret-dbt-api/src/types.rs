@@ -47,6 +47,12 @@ pub struct DbtProjectDto {
     pub default_branch: String,
     /// Project root inside the repository; empty means the repository root.
     pub subdirectory: String,
+    /// Folder of the DAG files inside the project.
+    #[serde(default)]
+    pub dags_folder: String,
+    /// The environment of the project a try can run on: not production, and mapped to Airflow.
+    #[serde(default)]
+    pub try_environment_id: Option<Uuid>,
     /// Workspace secret holding the git credential (PAT or deploy key); `None` for a public repo.
     pub git_secret_id: Option<Uuid>,
     /// Registered engine connection the project runs against.
@@ -124,6 +130,8 @@ pub struct DbtUpdateProjectRequest {
     pub engine_database_id: Option<Uuid>,
     pub dev_catalog: Option<String>,
     pub dbt_version: Option<String>,
+    /// Folder of the DAG files inside the project; never empty.
+    pub dags_folder: Option<String>,
 }
 
 /// Outcome of one probe of the connection test.

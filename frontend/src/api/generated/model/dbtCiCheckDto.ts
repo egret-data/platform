@@ -30,4 +30,9 @@ export interface DbtCiCheckDto {
      */
   log_url?: string | null;
   counts?: null | DbtCheckCounts;
+  /**
+     * The DAG check behind a check of the DAG files.
+     * @nullable
+     */
+  dag_check_id?: string | null;
 }

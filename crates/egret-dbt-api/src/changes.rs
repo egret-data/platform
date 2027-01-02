@@ -427,6 +427,9 @@ pub struct DbtCiCheckDto {
     /// Path of the check's log under this API; `null` when it has none.
     pub log_url: Option<String>,
     pub counts: Option<DbtCheckCounts>,
+    /// The DAG check behind a check of the DAG files.
+    #[serde(default)]
+    pub dag_check_id: Option<Uuid>,
 }
 
 /// The release a CI run deferred to.

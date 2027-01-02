@@ -304,7 +304,7 @@ fn creation_step(
         (status = 401, description = "Not signed in", body = ErrorBody),
         (status = 403, description = "Without `airflow:delete`", body = ErrorBody),
         (status = 404, description = "No such instance", body = ErrorBody),
-        (status = 409, description = "`airflow_busy`: a delete runs", body = ErrorBody),
+        (status = 409, description = "`airflow_busy`: a delete runs; `airflow_pointer_held`: a deployment or a try is using the instance", body = ErrorBody),
         (status = 422, description = "`airflow_not_configured`", body = ErrorBody),
     )
 )]
