@@ -1,6 +1,7 @@
 """Point 5: intervals missed while a DAG was paused. A 10 s schedule and a 65 s pause stand for hours."""
 
 import time
+from datetime import datetime, timezone
 
 from lib import *
 
@@ -8,6 +9,9 @@ files = {
     f"catchup_{v.lower()}": dag(f"catchup_{v.lower()}", (("a", 1),), "timedelta(seconds=10)", f", catchup={v}, max_active_runs=16")
     for v in ("True", "False")
 }
+now = datetime.now(timezone.utc)
+start = f"datetime({now.year}, {now.month}, {now.day}, {now.hour}, {now.minute}, {now.second})"
+files = {d: source.replace("datetime(2026, 1, 1)", start) for d, source in files.items()}
 deploy("m5", files)
 for d in files:
     sched(d, "active")

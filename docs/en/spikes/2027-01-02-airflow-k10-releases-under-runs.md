@@ -29,3 +29,10 @@ get the same is **open** for a cluster.
 | 4. The same for the scheduler | Restart 10.4 s. With LocalExecutor the task dies with the scheduler; task and run were still `running` more than 3 minutes later | **No for LocalExecutor** | 4.2 "Running tasks go on" needs the executor named. KubernetesExecutor (tasks are separate pods): **open**, needs a cluster |
 | 6. A release of 50 DAG files is confirmed well within 60 s | Three releases: 4.1 s, 10.7 s, 11.8 s (refresh interval 10 s, small files) | Yes | Files that are slow to import were not measured |
 | 6. An import error shows | 7.7 s after the pointer moved; the 50 good DAGs of that release were not all confirmed at that moment | Yes | Do not take the first import error as proof that the rest has loaded |
+| 4. What happens to the task the scheduler restart killed (LocalExecutor) | Marked `failed` about 5 minutes after the restart (task heartbeat timeout, default 300 s); no retries were set | New | Restarting on map/unmap costs an attempt and about 5 minutes on LocalExecutor |
+| 5. After a pause, `catchup=True` runs every missed interval | 10 s schedule, paused about 65 s: 7 runs right after unpausing | Yes | A short schedule stands for hours here; a pause of real hours was not run |
+| 5. After a pause, `catchup=False` runs the latest missed one | 2 runs in the 8 s after unpausing: the latest missed interval and the next regular one | Yes | As 7.3 says |
+
+Not run: a scheduler restart while a run of a removed DAG is stranded; draining with KubernetesExecutor; anything on a
+cluster (**open**: rows 3 and 4 with KubernetesExecutor, and the four bold rows of section 2 in pods). The scripts of
+points 5 and 6 reuse the stack of `stack.sh`; `K10_STUCK=<seconds>` makes `m4_restart.py` wait for a stuck run.
