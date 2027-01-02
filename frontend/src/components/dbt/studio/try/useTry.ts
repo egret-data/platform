@@ -2,7 +2,7 @@ import { useCallback, useState } from "react";
 import { useDbtDbtCreateDagCheck, useDbtDbtGetDagCheck, useDbtDbtGetTryOptions, useDbtDbtListTries } from "@/api/generated/dbt/dbt";
 import type { DbtDagCheckState, DbtTryRef } from "@/api/generated/model";
 import { ApiError } from "@/api/client";
-import { dbtErrorMessage } from "../../dbtErrors";
+import { dbtErrorMessage, isFinalReadError } from "../../dbtErrors";
 import { newestTry, sentence } from "./tryTexts";
 
 const CHECK_POLL_MS = 2_000;
@@ -38,9 +38,9 @@ export function useDagCheck(ws: string, projectId: string) {
     [mutateAsync, ws, projectId],
   );
   const read = useDbtDbtGetDagCheck(ws, projectId, checkId ?? "", {
-    query: { enabled: checkId !== null, retry: false, gcTime: 0, refetchInterval: (q) => (q.state.data?.status === 200 && isCheckOver(q.state.data.data.state) ? false : CHECK_POLL_MS) },
+    query: { enabled: checkId !== null, retry: false, gcTime: 0, refetchInterval: (q) => (isFinalReadError(q.state.error) || (q.state.data?.status === 200 && isCheckOver(q.state.data.data.state)) ? false : CHECK_POLL_MS) },
   });
-  const check = read.data?.status === 200 && read.data.data.id === checkId ? read.data.data : null;
+  const check = !isFinalReadError(read.error) && read.data?.status === 200 && read.data.data.id === checkId ? read.data.data : null;
   const error = startError ?? (checkId && read.error && !check ? dbtErrorMessage(read.error, "The check could not be read.") : null);
   return { start, check, error };
 }
@@ -65,11 +65,16 @@ export function useBranchTry(ws: string, projectId: string, envId: string, branc
     query: {
       retry: false,
       refetchInterval: (q) => {
+        const failed = q.state.status === "error";
+        if (failed && isFinalReadError(q.state.error)) return false;
         const t = q.state.data?.status === 200 ? newestTry(q.state.data.data.items, branch) : null;
-        return t && t.state !== "done" ? TRY_POLL_MS : false;
+        if (t) return t.state !== "done" ? TRY_POLL_MS : false;
+        return failed ? TRY_POLL_MS : false;
       },
     },
   });
-  const items = read.data?.status === 200 ? read.data.data.items : null;
-  return { loaded: items !== null, latest: items && newestTry(items, branch), error: items === null && read.error ? dbtErrorMessage(read.error, "The tries could not be read.") : null };
+  const items = !isFinalReadError(read.error) && read.data?.status === 200 ? read.data.data.items : null;
+  // A new read without data clears `error`; `errorUpdateCount` keeps the message up meanwhile.
+  const failed = items === null && read.errorUpdateCount > 0;
+  return { loaded: items !== null, latest: items && newestTry(items, branch), error: failed ? dbtErrorMessage(read.error, "The tries could not be read.") : null };
 }
