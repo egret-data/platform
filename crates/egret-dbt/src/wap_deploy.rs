@@ -52,6 +52,8 @@ pub struct DeployJob {
     pub build: Option<i64>,
     /// A rerun builds every model in that fresh schema (no `state:modified+` baseline).
     pub full: bool,
+    /// The claim of the worker that holds the deployment.
+    pub claim: String,
 }
 
 /// The path of the first file in `files` (path, content) that defines its own
@@ -170,6 +172,8 @@ pub trait WapBuilder: Send + Sync {
     async fn write(&self, job: &DeployJob, before: &dyn BeforeBuild) -> Result<BuildOut, String>;
     /// The tests of the build: every node must pass.
     async fn audit(&self, job: &DeployJob) -> Result<AuditOut, String>;
+    /// Stops a pod a worker that is gone left running (`deployments.wap.pod`).
+    async fn stop_pod(&self, _pod: &str) {}
 }
 
 pub struct DeployDeps<'a> {
@@ -250,6 +254,25 @@ pub async fn drive_due(
         .rows_affected();
         if taken == 0 {
             continue;
+        }
+        // The lease ran out and the claim is ours: the old worker's pod may run on for hours and
+        // write beside its successor. Stopped before the key goes, so a worker that dies here
+        // leaves it to the next one.
+        let pod: Option<String> =
+            sqlx::query_scalar("SELECT wap->>'pod' FROM dbt.deployments WHERE id = $1")
+                .bind(id)
+                .fetch_one(deps.pool)
+                .await?;
+        if let Some(pod) = pod {
+            deps.builder.stop_pod(&pod).await;
+            sqlx::query(
+                "UPDATE dbt.deployments SET wap = wap - 'pod' \
+                 WHERE id = $1 AND wap->>'claim' = $2",
+            )
+            .bind(id)
+            .bind(&claim)
+            .execute(deps.pool)
+            .await?;
         }
         if resumes >= MAX_RESUMES {
             let m = Machine::load(deps, id, claim).await?;
@@ -581,6 +604,7 @@ impl<'a, 'b> Machine<'a, 'b> {
             rollback: kind == "rollback",
             build: dep_wap.get("build").and_then(Value::as_i64),
             full: kind == "redeploy",
+            claim: claim.clone(),
         };
         // `<schema>__r<n>` may be what readers see: adoption moves the live tables there, and a
         // release deployed before may have built there. Such a build gets a schema of its own.
