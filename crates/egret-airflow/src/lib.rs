@@ -133,6 +133,15 @@ fn coded(code: AirflowErrorCode, message: &str) -> Response {
 }
 
 impl AirflowError {
+    /// What the audit log says a write to an instance was refused for: the code, or the value
+    /// that was not accepted.
+    fn refusal(&self) -> Option<&'static str> {
+        match self {
+            Self::Invalid { field, .. } => Some(field),
+            _ => self.code().map(AirflowErrorCode::as_str),
+        }
+    }
+
     fn code(&self) -> Option<AirflowErrorCode> {
         match self {
             Self::Coded(code) | Self::Refused(code, _) => Some(*code),

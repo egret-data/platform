@@ -6,6 +6,7 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use egret_audit::platform::action;
+use egret_audit::AuditEvent;
 use egret_auth::principal::Auth;
 use egret_core::http::ErrorBody;
 use egret_core::Principal;
@@ -43,7 +44,7 @@ async fn audited(
             Ok((StatusCode::ACCEPTED, Json(i)))
         }
         Err(e) => {
-            if let Some(code) = e.code() {
+            if let Some(reason) = e.refusal() {
                 if let Some(r) = st.store.get(id).await? {
                     let i = r.instance;
                     st.audit.emit(refused(
@@ -52,7 +53,7 @@ async fn audited(
                         i.workspace_id,
                         Some(i.id),
                         &i.name,
-                        code,
+                        reason,
                     ));
                 }
             }
@@ -221,7 +222,7 @@ pub(crate) async fn create_instance(
                     Some(workspace_id),
                     None,
                     &name,
-                    code,
+                    code.as_str(),
                 ));
             }
             Err(e)
@@ -310,9 +311,29 @@ fn creation_step(
 pub(crate) async fn delete_instance(
     State(st): State<AirflowState>,
     Auth(p): Auth,
-) -> Result<Json<AirflowInstance>, AirflowError> {
+    Path(id): Path<Uuid>,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Accepted, AirflowError> {
     egret_core::authz::require(&*st.pdp, &p, DELETE).await?;
-    Err(NOT_CONFIGURED)
+    enabled(&st)?;
+    let request = writes::delete_request(&body_of(body)?)?;
+    match st.store.remove(id, &request).await {
+        Ok(i) => {
+            let mut event = audit_event(
+                AirflowActor::Person(&p),
+                action::AIRFLOW_INSTANCE_DELETE,
+                i.workspace_id,
+                Some((i.id, &i.name)),
+            );
+            if let AuditEvent::Mutation { detail, .. } = &mut event {
+                detail["delete_data"] = request.delete_data.into();
+                detail["cluster_already_removed"] = request.cluster_already_removed.into();
+            }
+            st.audit.emit(event);
+            Ok((StatusCode::ACCEPTED, Json(i)))
+        }
+        Err(e) => audited(&st, &p, action::AIRFLOW_INSTANCE_DELETE, id, Err(e)).await,
+    }
 }
 
 #[utoipa::path(

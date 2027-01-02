@@ -283,3 +283,167 @@ async fn stop_start_and_check_of_no_instance_or_a_deleted_one() {
         assert_eq!(wanted(&f, going).await.1, 1);
     }
 }
+
+// ── delete ──────────────────────────────────────────────────────────────────
+
+async fn mappings(f: &Fixture, id: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM airflow.environment_instances WHERE instance_id = $1")
+        .bind(id)
+        .fetch_one(&f.db.pool)
+        .await
+        .expect("mappings")
+}
+
+async fn removal(f: &Fixture, id: Uuid) -> (String, bool, bool) {
+    sqlx::query_as(
+        "SELECT desired, delete_data, cluster_already_removed \
+         FROM airflow.instances WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(&f.db.pool)
+    .await
+    .expect("instance")
+}
+
+/// An instance named `doomed` with one mapped environment.
+async fn doomed(f: &Fixture) -> Uuid {
+    let id = f
+        .instance(
+            f.ws.0,
+            Row {
+                name: "doomed".into(),
+                ..Default::default()
+            },
+        )
+        .await;
+    let (project, env) = f.environment(f.ws.0, "production").await;
+    f.map(env, id, project).await;
+    id
+}
+
+#[tokio::test]
+async fn delete_wants_it_gone_and_removes_the_mappings() {
+    let (_db, f, admin) = fixture().await;
+    let id = doomed(&f).await;
+    f.exec(LATER, id).await;
+    let (status, body) = f
+        .send(Some(&admin), "DELETE", &format!("{CP}/{id}"), json!({}))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["desired"], "deleted");
+    assert_eq!(body["delete_data"], false);
+    assert_eq!(body["generation"], 2);
+    assert_eq!(wanted(&f, id).await, ("deleted".into(), 2, 0, true));
+    assert_eq!(mappings(&f, id).await, 0);
+    assert_eq!(
+        f.audited(),
+        [(
+            "airflow_instance:delete".to_string(),
+            Some(f.ws.0),
+            Some(id.to_string()),
+            json!({ "name": "doomed", "delete_data": false, "cluster_already_removed": false })
+        )]
+    );
+}
+
+#[tokio::test]
+async fn delete_checks_the_name_and_the_claim_about_the_cluster() {
+    let (_db, f, admin) = fixture().await;
+    let id = doomed(&f).await;
+    let uri = format!("{CP}/{id}");
+    for (body, field) in [
+        (json!({ "delete_data": true }), "confirm_name"),
+        (
+            json!({ "delete_data": true, "confirm_name": "Doomed" }),
+            "confirm_name",
+        ),
+        (json!({ "confirm_name": "other" }), "confirm_name"),
+        (json!({ "confirm_name": 1 }), "confirm_name"),
+        (json!({ "delete_data": "yes" }), "delete_data"),
+        (
+            json!({ "cluster_already_removed": true }),
+            "cluster_already_removed",
+        ),
+        (
+            json!({ "cluster_already_removed": 1 }),
+            "cluster_already_removed",
+        ),
+    ] {
+        let (status, answer) = f.send(Some(&admin), "DELETE", &uri, body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body} {answer}");
+        assert_eq!(answer["details"], json!({ "field": field }), "{body}");
+    }
+    assert_eq!(removal(&f, id).await, ("running".into(), false, false));
+    assert_eq!(mappings(&f, id).await, 1);
+
+    let body = json!({ "delete_data": true, "confirm_name": "doomed" });
+    let (status, answer) = f.send(Some(&admin), "DELETE", &uri, body).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{answer}");
+    assert_eq!(removal(&f, id).await, ("deleted".into(), true, false));
+}
+
+#[tokio::test]
+async fn a_second_delete_is_busy_unless_it_says_the_cluster_objects_are_gone() {
+    let (_db, f, admin) = fixture().await;
+    let id = doomed(&f).await;
+    let uri = format!("{CP}/{id}");
+    let (status, _) = f.send(Some(&admin), "DELETE", &uri, json!({})).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    f.audited();
+    let answer = f.send(Some(&admin), "DELETE", &uri, json!({})).await;
+    assert_eq!(coded(&answer), (409, "airflow_busy"));
+    assert_eq!(f.audited()[0].3["refused"], "airflow_busy");
+
+    // The reconciler finds the namespace gone while it deletes.
+    f.exec(
+        "UPDATE airflow.instances SET namespace_gone = true, phase = 'blocked', \
+         reason = 'namespace' WHERE id = $1",
+        id,
+    )
+    .await;
+    let answer = f.send(Some(&admin), "DELETE", &uri, json!({})).await;
+    assert_eq!(coded(&answer), (409, "airflow_busy"));
+    f.audited();
+    let body = json!({ "cluster_already_removed": true });
+    let (status, answer) = f.send(Some(&admin), "DELETE", &uri, body.clone()).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{answer}");
+    assert_eq!(removal(&f, id).await, ("deleted".into(), false, true));
+    assert_eq!(f.audited()[0].3["cluster_already_removed"], true);
+    // Said once; there is nothing more to say.
+    let answer = f.send(Some(&admin), "DELETE", &uri, body).await;
+    assert_eq!(coded(&answer), (409, "airflow_busy"));
+}
+
+#[tokio::test]
+async fn delete_of_no_instance_is_404() {
+    let (_db, f, admin) = fixture().await;
+    let uri = format!("{CP}/{}", Uuid::new_v4());
+    let (status, _) = f.send(Some(&admin), "DELETE", &uri, json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(f.audited(), []);
+}
+
+#[tokio::test]
+async fn of_two_deletes_at_once_one_wins() {
+    let (_db, f, admin) = fixture().await;
+    let keep = json!({});
+    let drop = json!({ "delete_data": true, "confirm_name": "doomed" });
+    for (first, second) in [(&keep, &drop), (&drop, &keep)] {
+        let id = doomed(&f).await;
+        let uri = format!("{CP}/{id}");
+        let (x, y) = common::in_turn(
+            &f,
+            id,
+            f.send(Some(&admin), "DELETE", &uri, first.clone()),
+            f.send(Some(&admin), "DELETE", &uri, second.clone()),
+        )
+        .await;
+        assert_eq!(coded(&x), (202, ""), "{}", x.1);
+        assert_eq!(coded(&y), (409, "airflow_busy"), "{}", y.1);
+        assert_eq!(removal(&f, id).await.1, first["delete_data"] == true);
+        sqlx::query("DELETE FROM airflow.instances")
+            .execute(&f.db.pool)
+            .await
+            .expect("clear");
+    }
+}

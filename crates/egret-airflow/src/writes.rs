@@ -6,8 +6,8 @@ use uuid::Uuid;
 
 use crate::store::{internal, record, to_code};
 use crate::{
-    AirflowCreateInstance, AirflowDesired, AirflowError, AirflowErrorCode, AirflowInstance,
-    AirflowStore,
+    AirflowCreateInstance, AirflowDeleteInstance, AirflowDesired, AirflowError, AirflowErrorCode,
+    AirflowInstance, AirflowStore,
 };
 
 fn invalid(field: &'static str, message: &'static str) -> AirflowError {
@@ -64,6 +64,29 @@ fn is_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && !name.starts_with('-')
         && !name.ends_with('-')
+}
+
+/// What a delete asks for, its values one by one.
+pub(crate) fn delete_request(body: &Value) -> Result<AirflowDeleteInstance, AirflowError> {
+    let flag = |field: &'static str| match body.get(field) {
+        None => Ok(false),
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| invalid(field, "must be true or false")),
+    };
+    let confirm_name = match body.get("confirm_name") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_str()
+                .ok_or_else(|| invalid("confirm_name", "must be the instance's name"))?
+                .to_string(),
+        ),
+    };
+    Ok(AirflowDeleteInstance {
+        confirm_name,
+        delete_data: flag("delete_data")?,
+        cluster_already_removed: flag("cluster_already_removed")?,
+    })
 }
 
 /// A refusal of the database as the API's answer. Of two writers at once, the second meets the
@@ -136,6 +159,67 @@ impl AirflowStore {
             }
             None => Err(no_instance()),
         }
+    }
+
+    /// Wants the instance gone and takes its mappings away, together. A delete that runs is not
+    /// asked again, except to say what only a person can: that the cluster objects are gone,
+    /// once the namespace is.
+    pub(crate) async fn remove(
+        &self,
+        id: Uuid,
+        request: &AirflowDeleteInstance,
+    ) -> Result<AirflowInstance, AirflowError> {
+        let mut tx = self.db.pool.begin().await.map_err(internal)?;
+        let (name, desired, namespace_gone, said): (String, String, bool, bool) = sqlx::query_as(
+            "SELECT name, desired, namespace_gone, cluster_already_removed \
+             FROM airflow.instances WHERE id = $1 AND phase <> 'deleted' FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?
+        .ok_or_else(no_instance)?;
+        let claim = request.cluster_already_removed;
+        if desired == "deleted" && !(claim && namespace_gone && !said) {
+            return Err(AirflowError::Coded(AirflowErrorCode::Busy));
+        }
+        if claim && !namespace_gone {
+            return Err(invalid(
+                "cluster_already_removed",
+                "the namespace is still there",
+            ));
+        }
+        match &request.confirm_name {
+            Some(typed) if *typed != name => {
+                return Err(invalid("confirm_name", "is not the instance's name"))
+            }
+            None if request.delete_data => {
+                return Err(invalid(
+                    "confirm_name",
+                    "type the instance's name to delete its data",
+                ))
+            }
+            _ => {}
+        }
+        sqlx::query("DELETE FROM airflow.environment_instances WHERE instance_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
+        let row = sqlx::query(
+            "UPDATE airflow.instances SET desired = 'deleted', delete_data = $2, \
+             cluster_already_removed = $3, generation = generation + 1, next_at = now(), \
+             tries = 0 WHERE id = $1 RETURNING *",
+        )
+        .bind(id)
+        .bind(request.delete_data)
+        .bind(claim)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(refusal)?;
+        let instance = record(&row)?.instance;
+        tx.commit().await.map_err(internal)?;
+        Ok(instance)
     }
 }
 

@@ -345,3 +345,53 @@ pub async fn workspace(f: &Fixture) -> Uuid {
         .id
         .0
 }
+
+/// Waits until `n` statements of this database wait for a lock.
+async fn waiting_for_a_lock(db: &Db, n: i64) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .expect("activity");
+        if waiting >= n {
+            return;
+        }
+        assert!(std::time::Instant::now() < until, "{waiting} of {n} wait");
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Runs two requests that both need the instance's row, so that `first` is ahead: the row is
+/// held until both wait for it. Only on a database of the test's own.
+pub async fn in_turn<A, B>(
+    f: &Fixture,
+    instance: Uuid,
+    first: A,
+    second: B,
+) -> (A::Output, B::Output)
+where
+    A: std::future::Future,
+    B: std::future::Future,
+{
+    let mut hold = f.db.pool.begin().await.expect("begin");
+    sqlx::query("SELECT 1 FROM airflow.instances WHERE id = $1 FOR UPDATE")
+        .bind(instance)
+        .execute(&mut *hold)
+        .await
+        .expect("hold");
+    let db = f.db.clone();
+    let release = async move {
+        waiting_for_a_lock(&db, 2).await;
+        hold.commit().await.expect("release");
+    };
+    let second = async {
+        waiting_for_a_lock(&f.db, 1).await;
+        second.await
+    };
+    let (a, b, ()) = tokio::join!(first, second, release);
+    (a, b)
+}

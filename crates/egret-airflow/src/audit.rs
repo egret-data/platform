@@ -6,8 +6,6 @@ use egret_core::Principal;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::AirflowErrorCode;
-
 /// Who made the change.
 #[derive(Debug, Clone, Copy)]
 pub enum AirflowActor<'a> {
@@ -50,14 +48,14 @@ pub fn audit_event(
     }
 }
 
-/// A write that was refused: the same action, with the code of the refusal in its detail.
+/// A write that was refused: the same action, with what it was refused for in its detail.
 pub(crate) fn refused(
     actor: AirflowActor<'_>,
     action: &'static str,
     workspace_id: Option<Uuid>,
     instance_id: Option<Uuid>,
     name: &str,
-    code: AirflowErrorCode,
+    reason: &str,
 ) -> AuditEvent {
     let mut event = audit_event(actor, action, workspace_id, None);
     if let AuditEvent::Mutation {
@@ -67,7 +65,7 @@ pub(crate) fn refused(
     } = &mut event
     {
         *resource_id = instance_id.map(|id| id.to_string());
-        *detail = json!({ "name": name, "refused": code.as_str() });
+        *detail = json!({ "name": name, "refused": reason });
     }
     event
 }
