@@ -7,6 +7,8 @@ import DbtHome from "@/routes/dbt/DbtHome";
 import DesignsListPage from "@/routes/pipelines/designs/DesignsListPage";
 import DesignPage from "@/routes/pipelines/designs/DesignPage";
 import ConnectionsPage from "@/routes/pipelines/ConnectionsPage";
+import AirflowRoutes from "@/routes/pipelines/airflow/AirflowRoutes";
+import PipelinesIndex from "@/routes/pipelines/airflow/PipelinesIndex";
 import IssuesPage from "@/routes/pipelines/planning/IssuesPage";
 import IssuePage from "@/routes/pipelines/planning/IssuePage";
 import BoardPage from "@/routes/pipelines/planning/BoardPage";
@@ -22,7 +24,6 @@ import DeploymentPage from "@/routes/dbt/DeploymentPage";
 import ReleasePage from "@/routes/dbt/deploy/rollout/ReleasePage";
 import ProjectSettingsEntry from "@/routes/dbt/ProjectSettingsEntry";
 import PipelineEditorPage from "@/routes/dbt/pipelines/PipelineEditorPage";
-import PipelinesListPage from "@/routes/dbt/pipelines/PipelinesListPage";
 import PipelineDetailPage from "@/routes/dbt/pipelines/PipelineDetailPage";
 import BackfillPage from "@/routes/dbt/backfills/BackfillPage";
 import RunPage from "@/routes/dbt/RunPage";
@@ -51,7 +52,8 @@ const StudioPage = lazy(() => import("@/routes/dbt/StudioPage"));
 export default function PipelinesRoutes() {
   return (
     <Routes>
-      <Route index element={<PipelinesListPage />} />
+      <Route index element={<PipelinesIndex />} />
+      <Route path="airflow/*" element={<AirflowRoutes />} />
       <Route path="home" element={<DbtHome />} />
       <Route path="projects" element={<ProjectsList />} />
       <Route path="projects/new" element={<ProjectForm />} />
