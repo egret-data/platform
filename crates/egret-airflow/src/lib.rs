@@ -7,6 +7,8 @@
 
 mod audit;
 mod internal;
+mod client;
+mod keys;
 mod routes_control;
 mod routes_ws;
 mod store;
@@ -25,6 +27,10 @@ use egret_workspace::workspaces::WorkspaceRepo;
 
 pub use audit::{audit_event, AirflowActor};
 pub use internal::{internal_router, INTERNAL_PORT};
+pub use client::{ApiClient, ApiError, ComponentHealth, Health, InstanceService, Version};
+pub use keys::{
+    ApiToken, InstanceKeys, KeyError, KeyStore, Operation, ReadExtra, SigningKey, TokenRequest,
+};
 pub use routes_control::router as control_router;
 pub use routes_ws::router as workspace_router;
 pub use store::AirflowStore;
