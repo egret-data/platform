@@ -18,7 +18,6 @@ vi.mock("@/routes/dbt/ChangeRequestPage", () => ({ default: () => <p>ChangeReque
 vi.mock("@/routes/dbt/DeploymentPage", () => ({ default: () => <p>DeploymentPage</p> }));
 vi.mock("@/routes/dbt/ProjectSettingsEntry", () => ({ default: () => <p>ProjectSettingsEntry</p> }));
 vi.mock("@/routes/dbt/pipelines/PipelineEditorPage", () => ({ default: () => <p>PipelineEditorPage</p> }));
-vi.mock("@/routes/dbt/pipelines/PipelinesListPage", () => ({ default: () => <p>PipelinesListPage</p> }));
 vi.mock("@/routes/dbt/pipelines/PipelineDetailPage", () => ({ default: () => <p>PipelineDetailPage</p> }));
 vi.mock("@/routes/dbt/backfills/BackfillPage", () => ({ default: () => <p>BackfillPage</p> }));
 vi.mock("@/routes/dbt/RunPage", () => ({ default: () => <p>RunPage</p> }));
@@ -31,11 +30,16 @@ vi.mock("@/routes/pipelines/planning/IssuesPage", () => ({ default: () => <p>Iss
 vi.mock("@/routes/pipelines/planning/IssuePage", () => ({ default: () => <p>IssuePage</p> }));
 vi.mock("@/routes/pipelines/planning/BoardPage", () => ({ default: () => <p>BoardPage</p> }));
 vi.mock("@/routes/pipelines/planning/MilestonesPage", () => ({ default: () => <p>MilestonesPage</p> }));
+vi.mock("@/routes/pipelines/airflow/PipelinesIndex", () => ({ default: () => <p>PipelinesIndex</p> }));
+vi.mock("@/routes/pipelines/airflow/AirflowRoutes", () => ({ default: () => <p>AirflowRoutes</p> }));
 vi.mock("@/routes/pipelines/ConnectionsPage", () => ({ default: () => <p>ConnectionsPage</p> }));
 vi.mock("@/routes/NotFound", () => ({ NotFound: () => <p>NotFound</p> }));
 
 const PAGES: [string, string][] = [
-  ["/pipelines/acme", "PipelinesListPage"],
+  ["/pipelines/acme", "PipelinesIndex"],
+  // The Airflow pages have a table of their own; `airflow` wins over `:projectId/:name`.
+  ["/pipelines/acme/airflow/e1/pipeline", "AirflowRoutes"],
+  ["/pipelines/acme/airflow/runs/r1", "AirflowRoutes"],
   ["/pipelines/acme/home", "DbtHome"],
   ["/pipelines/acme/projects", "ProjectsList"],
   ["/pipelines/acme/projects/new", "ProjectForm"],
