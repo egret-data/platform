@@ -1,4 +1,6 @@
 import dayjs from "dayjs";
+import type { ApiError } from "@/api/client";
+import { errorText } from "@/lib/errorText";
 import { timeAgo } from "@/lib/relativeTime";
 import type { AirflowFailure } from "./airflowRunTypes";
 
@@ -58,4 +60,22 @@ export function blockedSentence({ count, names }: AirflowFailure["did_not_run"])
         ? `${shownNames.slice(0, -1).join(", ")} and ${shownNames[shownNames.length - 1]}`
         : shownNames.join("");
   return `It blocks ${count} ${count === 1 ? "task" : "tasks"}: ${list} did not run.`;
+}
+
+export const NOT_DONE = "Airflow did not do it. Try again.";
+
+/** What a refused request carries beside its sentence: every field optional, all of it a server's word. */
+export function detailsOf(e: ApiError): {
+  run?: string | null; since?: string | null; by?: string | null; started_by?: string | null;
+  release?: { id: string; label: string } | null;
+} {
+  const body = e.body as { details?: unknown } | null | undefined;
+  return body?.details && typeof body.details === "object" ? (body.details as ReturnType<typeof detailsOf>) : {};
+}
+
+/** The server's sentence, and who holds the instance since when, so a second person sees the first. */
+export function refusalSentence(e: ApiError): string {
+  const { by, since } = detailsOf(e);
+  const sentence = errorText(e);
+  return by && since ? `${sentence} By ${by} since ${clock(since)}.` : sentence;
 }

@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
+import { useEffect } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import type { NavigateFunction } from "react-router-dom";
 import { vi } from "vitest";
@@ -28,8 +29,11 @@ export function serve() {
 export const at: { path: string; go: NavigateFunction } = { path: "", go: () => {} };
 function Where() {
   const location = useLocation();
-  at.path = location.pathname + location.search;
-  at.go = useNavigate();
+  const navigate = useNavigate();
+  useEffect(() => {
+    at.path = location.pathname + location.search;
+    at.go = navigate;
+  });
   return null;
 }
 

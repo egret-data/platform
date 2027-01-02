@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { Workflow } from "lucide-react";
 import type { AirflowWorkspaceEnvironment } from "@/api/generated/model";
@@ -18,7 +19,9 @@ import { Forbidden } from "@/routes/Forbidden";
 import { NotFound } from "@/routes/NotFound";
 import { listPath, pipelinePath } from "./airflowPaths";
 import type { AirflowPipeline } from "./airflowRunTypes";
+import { useSwitch } from "./PipelineSwitch";
 import { RecentRuns } from "./RecentRuns";
+import { RunButton, RunNowDialog } from "./RunNowDialog";
 import { runState } from "./runStates";
 import { ago, clock, dayTime, until } from "./runTexts";
 import { usePipelines, type ListFilter } from "./runsApi";
@@ -75,7 +78,34 @@ function NextRun({ p }: { p: AirflowPipeline }) {
 
 const Bars = ({ ws, p }: { ws: string; p: AirflowPipeline }) => <RecentRuns ws={ws} dag={p.dag_id} runs={p.recent} />;
 
-function PipelineTable({ ws, items }: { ws: string; items: AirflowPipeline[] }) {
+type Row = { ws: string; p: AirflowPipeline; onRun: (p: AirflowPipeline) => void };
+
+const rowKey = (p: AirflowPipeline) => `${p.environment.id}/${p.project.id}/${p.dag_id}`;
+
+function TableRow({ ws, p, onRun }: Row) {
+  const { control, note } = useSwitch(ws, p);
+  return (
+    <>
+      <tr className="border-b last:border-b-0">
+        <td className="px-3 py-2">{control}</td>
+        <td className="max-w-[16rem] px-3 py-2"><Name ws={ws} p={p} /></td>
+        <td className="px-3 py-2">{p.schedule ?? "No schedule"}</td>
+        <td className="px-3 py-2"><LastRun p={p} /></td>
+        <td className="px-3 py-2"><Bars ws={ws} p={p} /></td>
+        <td className="whitespace-nowrap px-3 py-2"><NextRun p={p} /></td>
+        <td className="px-3 py-2">{p.owner ?? "—"}</td>
+        <td className="px-3 py-2 text-right"><RunButton pipeline={p} onRun={onRun} /></td>
+      </tr>
+      {note ? (
+        <tr className="border-b last:border-b-0">
+          <td colSpan={8} className="px-3 pb-2">{note}</td>
+        </tr>
+      ) : null}
+    </>
+  );
+}
+
+function PipelineTable({ ws, items, onRun }: { ws: string; items: AirflowPipeline[]; onRun: Row["onRun"] }) {
   return (
     <ScrollX className="rounded-md border">
       {/* Hand-written (FE-PAGE-4): a row holds controls of its own and a sentence may follow it. */}
@@ -89,45 +119,33 @@ function PipelineTable({ ws, items }: { ws: string; items: AirflowPipeline[] }) 
           </tr>
         </thead>
         <tbody>
-          {items.map((p) => (
-            <tr key={`${p.environment.id}/${p.project.id}/${p.dag_id}`} className="border-b last:border-b-0">
-              <td className="px-3 py-2">{p.switch === "on" ? "On" : "Off"}</td>
-              <td className="max-w-[16rem] px-3 py-2"><Name ws={ws} p={p} /></td>
-              <td className="px-3 py-2">{p.schedule ?? "No schedule"}</td>
-              <td className="px-3 py-2"><LastRun p={p} /></td>
-              <td className="px-3 py-2"><Bars ws={ws} p={p} /></td>
-              <td className="whitespace-nowrap px-3 py-2"><NextRun p={p} /></td>
-              <td className="px-3 py-2">{p.owner ?? "—"}</td>
-              <td className="px-3 py-2" />
-            </tr>
-          ))}
+          {items.map((p) => <TableRow key={rowKey(p)} ws={ws} p={p} onRun={onRun} />)}
         </tbody>
       </table>
     </ScrollX>
   );
 }
 
-function PipelineCards({ ws, items }: { ws: string; items: AirflowPipeline[] }) {
+function Card({ ws, p, onRun }: Row) {
+  const { control, note } = useSwitch(ws, p);
   return (
-    <ul className="space-y-3">
-      {items.map((p) => (
-        <li key={`${p.environment.id}/${p.project.id}/${p.dag_id}`} className="space-y-3 rounded-md border p-3 text-sm">
-          <div className="flex items-start justify-between gap-3">
-            <Name ws={ws} p={p} />
-            <span>{p.switch === "on" ? "On" : "Off"}</span>
-          </div>
-          <p className="text-muted-foreground">{[p.schedule ?? "No schedule", p.owner].filter(Boolean).join(" · ")}</p>
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <LastRun p={p} />
-            <Bars ws={ws} p={p} />
-          </div>
-          <div className="flex items-center justify-between gap-3 border-t pt-3">
-            <span className="text-muted-foreground">Next run</span>
-            <div className="text-right"><NextRun p={p} /></div>
-          </div>
-        </li>
-      ))}
-    </ul>
+    <li className="space-y-3 rounded-md border p-3 text-sm">
+      <div className="flex items-start justify-between gap-3">
+        <Name ws={ws} p={p} />
+        <div className="shrink-0">{control}</div>
+      </div>
+      {note}
+      <p className="text-muted-foreground">{[p.schedule ?? "No schedule", p.owner].filter(Boolean).join(" · ")}</p>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <LastRun p={p} />
+        <Bars ws={ws} p={p} />
+      </div>
+      <div className="flex items-center justify-between gap-3 border-t pt-3">
+        <span className="text-muted-foreground">Next run</span>
+        <div className="text-right"><NextRun p={p} /></div>
+      </div>
+      <div className="flex justify-end"><RunButton pipeline={p} onRun={onRun} /></div>
+    </li>
   );
 }
 
@@ -140,6 +158,7 @@ export function AirflowPipelinesPage({ environments }: { environments: AirflowWo
   const phone = useIsNarrowViewport(PHONE_VIEWPORT_PX);
   const filter: ListFilter = { env_type: env, project, state: tab.value };
   const read = usePipelines(workspace, filter);
+  const [toRun, setToRun] = useState<AirflowPipeline | null>(null);
 
   const set = (key: string, value: string | null) =>
     setParams((prev) => {
@@ -168,7 +187,12 @@ export function AirflowPipelinesPage({ environments }: { environments: AirflowWo
       const title = head.source_state === "none" || !hasAirflow ? NO_AIRFLOW : head.counts.all === 0 ? NO_DAGS : tab.empty;
       return <EmptyState icon={Workflow} title={title} />;
     }
-    return phone ? <PipelineCards ws={workspace} items={items} /> : <PipelineTable ws={workspace} items={items} />;
+    if (!phone) return <PipelineTable ws={workspace} items={items} onRun={setToRun} />;
+    return (
+      <ul className="space-y-3">
+        {items.map((p) => <Card key={rowKey(p)} ws={workspace} p={p} onRun={setToRun} />)}
+      </ul>
+    );
   };
 
   return (
@@ -228,6 +252,7 @@ export function AirflowPipelinesPage({ environments }: { environments: AirflowWo
           </TabsContent>
         </Tabs>
       </div>
+      {toRun ? <RunNowDialog ws={workspace} envType={env} pipeline={toRun} onClose={() => setToRun(null)} /> : null}
     </ListPageShell>
   );
 }
