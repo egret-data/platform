@@ -15,7 +15,7 @@ STORE = "rustfs/rustfs:1.0.1"
 # Runs in the image. Two credentials stand for the old and the renewed one: each is allowed one folder
 # only, so the store itself shows which of them a process signs with.
 INSIDE = r'''
-import json, os, subprocess, sys, time, uuid
+import importlib.util, json, os, subprocess, sys, time, uuid
 from pathlib import Path
 
 ENDPOINT, CREDENTIAL = "http://store:9000", Path("/tmp/credential/credentials")
@@ -101,7 +101,11 @@ for attempt in range(60):
 for folder in ("old", "new"):
     s3.put_object(Bucket="warehouse", Key=f"{folder}/seen.log", Body=f"line of {folder}\n".encode())
 env = os.environ | {"OLD": issue("old"), "NEW": issue("new"), "EGRET_AIRFLOW_PUBLIC_KEYS": "/tmp/jwks.json"}
-failed = 0
+# Every component reads and writes logs through S3RemoteLogIO's boto3 client. The repair does not reach
+# aiobotocore's own credential classes, and the image has no aiobotocore; an image that gets it fails here.
+failed = importlib.util.find_spec("aiobotocore") is not None
+print("FAIL no-async-client: aiobotocore is installed; prove how logs are signed with it" if failed
+      else "PASS no-async-client")
 for role in ("api-server", "supervisor", "long-task"):
     run = subprocess.run([sys.executable, __file__, role], env=env, capture_output=True, text=True)
     last = (run.stderr.strip().splitlines() or [""])[-1]
