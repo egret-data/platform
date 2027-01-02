@@ -1,0 +1,30 @@
+{{- /*
+With `airflow.createNamespaces`: the instance namespaces and the probe namespace, Pod Security
+`restricted`. Kept on uninstall and when a name leaves the list: deleting a namespace would delete a
+running instance and its keys. Also the one priority class of probe and component pods; task pods get
+none (the admission rules forbid it), so they rank below. It never preempts other workloads.
+*/ -}}
+{{- if ((.Values.airflow | default dict).enabled) }}
+{{- include "egret.airflow.validate" . }}
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: { name: egret-airflow-component }
+value: 1000
+globalDefault: false
+preemptionPolicy: Never
+description: "egret Airflow component and probe pods: scheduled before task pods."
+{{- if .Values.airflow.createNamespaces }}
+{{- range $ns := append .Values.airflow.namespaces .Values.airflow.probeNamespace }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $ns }}
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+  annotations:
+    helm.sh/resource-policy: keep
+{{- end }}
+{{- end }}
+{{- end }}
