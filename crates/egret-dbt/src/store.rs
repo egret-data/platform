@@ -267,6 +267,20 @@ impl ProjectRepo {
     }
 
     /// Deleting cascades to sessions and invocations. A live session blocks it (409): stop first.
+    /// Whether an environment of the project uses an Airflow instance, which keeps the project.
+    pub async fn airflow_mapped(&self, ws: Uuid, id: Uuid) -> Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM airflow.environment_instances m \
+             JOIN dbt.projects p ON p.id = m.project_id \
+             WHERE p.workspace_id = $1 AND p.id = $2)",
+        )
+        .bind(ws)
+        .bind(id)
+        .fetch_one(&self.db.pool)
+        .await
+        .map_err(internal)
+    }
+
     pub async fn delete(&self, ws: Uuid, id: Uuid) -> Result<()> {
         let live: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM dbt.sessions s JOIN dbt.projects p ON p.id = s.project_id \

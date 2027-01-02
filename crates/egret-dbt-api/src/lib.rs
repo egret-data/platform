@@ -125,6 +125,8 @@ pub mod codes {
     pub const DBT_VERSION_UNAVAILABLE: &str = "dbt_version_unavailable";
     /// 409: deleting an environment that jobs still run in or defer to.
     pub const ENVIRONMENT_HAS_JOBS: &str = "environment_has_jobs";
+    /// 409: the environment, or one of the project's, uses an Airflow instance: unmap it first.
+    pub const AIRFLOW_ENVIRONMENT_MAPPED: &str = "airflow_environment_mapped";
     /// 409: the project already has a production environment.
     pub const PRODUCTION_ENVIRONMENT_EXISTS: &str = "production_environment_exists";
     /// 409: deleting a job that other jobs defer to.

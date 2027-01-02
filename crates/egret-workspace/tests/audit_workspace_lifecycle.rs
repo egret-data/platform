@@ -475,3 +475,42 @@ async fn ki404_unknown_member_remove_is_404_without_audit() {
     assert_eq!(ev.len(), 1, "{ev:?}");
     assert_eq!(ev[0].0, "member:remove");
 }
+
+#[tokio::test]
+async fn a_workspace_with_an_airflow_instance_is_not_archived() {
+    let Some(mut f) = Fixture::new().await else {
+        return;
+    };
+    let name = format!("a{}", &Uuid::new_v4().simple().to_string()[..12]);
+    sqlx::query(
+        "INSERT INTO airflow.instances (name, namespace, workspace_id, workspace_name, tier, \
+         max_task_pods) VALUES ($1, $1, $2, 'w', 'production', 5)",
+    )
+    .bind(name)
+    .bind(f.ws_id)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    drain(&mut f);
+    let path = format!("/admin/workspaces/{}", f.ws_id);
+
+    let r = f.request("DELETE", &path, None).await;
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    let body = f.json(r).await;
+    assert_eq!(body["code"], "airflow_instance_exists", "{body}");
+    assert!(drain(&mut f).is_empty(), "nothing changed");
+    let status: String = sqlx::query_scalar("SELECT status FROM workspaces WHERE id = $1")
+        .bind(f.ws_id)
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "active");
+
+    sqlx::query("UPDATE airflow.instances SET phase = 'deleted' WHERE workspace_id = $1")
+        .bind(f.ws_id)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let r = f.request("DELETE", &path, None).await;
+    assert_eq!(r.status(), StatusCode::OK);
+}

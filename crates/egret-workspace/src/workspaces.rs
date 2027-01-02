@@ -6,6 +6,14 @@ use uuid::Uuid;
 
 use crate::model::{is_valid_slug, Workspace};
 
+/// Why a workspace was not archived.
+#[derive(Debug)]
+pub enum ArchiveError {
+    /// An Airflow instance of the workspace is not removed yet.
+    AirflowInstanceExists,
+    Other(Error),
+}
+
 #[derive(Clone)]
 pub struct WorkspaceRepo {
     pub(crate) db: Db,
@@ -129,12 +137,20 @@ impl WorkspaceRepo {
         Ok(())
     }
 
-    pub async fn archive(&self, id: WorkspaceId) -> Result<()> {
+    pub async fn archive(&self, id: WorkspaceId) -> std::result::Result<(), ArchiveError> {
         sqlx::query("UPDATE workspaces SET status = 'archived' WHERE id = $1")
             .bind(id.0)
             .execute(&self.db.pool)
             .await
-            .map_err(db_err)?;
+            .map_err(|e| match &e {
+                // The trigger of migration 0333.
+                sqlx::Error::Database(d)
+                    if d.constraint() == Some("workspaces_airflow_instance") =>
+                {
+                    ArchiveError::AirflowInstanceExists
+                }
+                _ => ArchiveError::Other(db_err(e)),
+            })?;
         Ok(())
     }
 

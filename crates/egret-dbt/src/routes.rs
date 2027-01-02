@@ -527,6 +527,7 @@ async fn update_project(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 404, description = "Project, session or path not found", body = ErrorBody),
+        (status = 409, description = "An environment of the project uses an Airflow instance (`airflow_environment_mapped`), or the project has running sessions", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]

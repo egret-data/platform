@@ -228,7 +228,7 @@ async fn fill_viewer_can(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:environment:manage, or dbt:environment:set_run_as when `run_as` changes, or the dbt module is disabled for this workspace. While the environment has secrets attached (`secret_env`), every update needs the bind right (secret:use in this workspace, or the Platform secret:read): `code: secret_bind_forbidden` when it is missing.", body = ErrorBody),
         (status = 400, description = "Invalid field", body = ErrorBody),
-        (status = 409, description = "Name taken, or the project already has a production environment (`production_environment_exists`)", body = ErrorBody),
+        (status = 409, description = "Name taken, or the project already has a production environment (`production_environment_exists`), or the type changes while it uses an Airflow instance (`airflow_environment_mapped`)", body = ErrorBody),
         (status = 422, description = "`run_as` is not a principal egret manages for this workspace (`run_as_not_allowed`)", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
@@ -259,7 +259,7 @@ async fn update_environment(
         (status = 204, description = "Deleted"),
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:environment:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
-        (status = 409, description = "Jobs still run in or defer to the environment (`environment_has_jobs`)", body = ErrorBody),
+        (status = 409, description = "Jobs still run in or defer to the environment (`environment_has_jobs`), or it uses an Airflow instance (`airflow_environment_mapped`)", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -870,6 +870,9 @@ mod environments {
             EnvWriteError::ProductionExists => {
                 ApiError::Domain(DbtHttpError::ProductionEnvironmentExists)
             }
+            EnvWriteError::AirflowMapped => {
+                ApiError::Domain(DbtHttpError::AirflowEnvironmentMapped)
+            }
             EnvWriteError::Other(e) => e.into(),
         }
     }
@@ -1213,14 +1216,15 @@ mod environments {
         if r.jobs_using_environment(env).await? > 0 {
             return Err(ApiError::Domain(DbtHttpError::EnvironmentHasJobs));
         }
-        r.delete_environment(ws, project, env).await.map_err(|e| {
-            // A job appeared between the check and the delete.
-            if matches!(e, Error::Conflict(_)) {
-                ApiError::Domain(DbtHttpError::EnvironmentHasJobs)
-            } else {
-                e.into()
-            }
-        })?;
+        r.delete_environment(ws, project, env)
+            .await
+            .map_err(|e| match e {
+                // A job appeared between the check and the delete.
+                EnvWriteError::Other(Error::Conflict(_)) => {
+                    ApiError::Domain(DbtHttpError::EnvironmentHasJobs)
+                }
+                e => write_err(e),
+            })?;
         audit(
             st,
             ctx,

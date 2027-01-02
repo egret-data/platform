@@ -6187,6 +6187,11 @@ export type dbtDeleteProjectResponse404 = {
   status: 404
 }
 
+export type dbtDeleteProjectResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
 export type dbtDeleteProjectResponse500 = {
   data: ErrorBody
   status: 500
@@ -6195,7 +6200,7 @@ export type dbtDeleteProjectResponse500 = {
 export type dbtDeleteProjectResponseSuccess = (dbtDeleteProjectResponse204) & {
   headers: Headers;
 };
-export type dbtDeleteProjectResponseError = (dbtDeleteProjectResponse401 | dbtDeleteProjectResponse403 | dbtDeleteProjectResponse404 | dbtDeleteProjectResponse500) & {
+export type dbtDeleteProjectResponseError = (dbtDeleteProjectResponse401 | dbtDeleteProjectResponse403 | dbtDeleteProjectResponse404 | dbtDeleteProjectResponse409 | dbtDeleteProjectResponse500) & {
   headers: Headers;
 };
 
