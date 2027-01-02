@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -116,9 +117,8 @@ def tasks(dag_id, run_id):
 
 def task_release(dag_id, run_id, task, attempt=1):
     got = api("GET", f"/api/v2/dags/{dag_id}/dagRuns/{run_id}/taskInstances/{task}/logs/{attempt}")
-    text = json.dumps(got)
-    at = text.find("RELEASE=", text.find("Output:"))
-    return text[at + 8 : at + 40].split('"')[0] if at >= 0 else None
+    found = re.findall(r"RELEASE=(m\w+)", json.dumps(got))
+    return found[-1] if found else None
 
 
 def sql(query):
