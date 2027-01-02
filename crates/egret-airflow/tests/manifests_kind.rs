@@ -28,6 +28,7 @@ fn write_objects() {
         image: var("EGRET_AIRFLOW_KIND_IMAGE"),
         max_task_pods: 4,
         production: true,
+        wait_for: ("egret.egret.svc".into(), 8080),
     };
     let keys = InstanceKeys {
         exec_signing: SigningKey {
