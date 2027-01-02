@@ -16,7 +16,8 @@
 //!
 //! After a changed master key or a leaked key, [`KeyStore::replace_own_key`] brings in a key
 //! that signs at once and withdraws all others. It opens nothing. Instances refuse Egret's
-//! tokens until they have been restarted.
+//! tokens until they have been restarted. An instance's Fernet key that can no longer be
+//! opened is replaced only by [`KeyStore::replace_unreadable_fernet_key`].
 
 use std::fmt;
 
@@ -54,6 +55,8 @@ pub enum KeyError {
     NoKey,
     #[error("the {purpose} key {kid} cannot be opened with the master key")]
     Unreadable { purpose: &'static str, kid: String },
+    #[error("the key can be opened, so it is not replaced")]
+    Readable,
     #[error("this key is not the one waiting to sign")]
     NotNext,
     #[error("a key could not be made or used")]
@@ -190,7 +193,7 @@ impl KeyStore {
             }
             let value = match purpose {
                 EXEC_SIGNING => new_ed25519_pem(),
-                FERNET => URL_SAFE.encode(random::<32>()),
+                FERNET => new_fernet_key(),
                 _ => URL_SAFE_NO_PAD.encode(random::<48>()),
             };
             let kid = Uuid::new_v4().to_string();
@@ -225,6 +228,38 @@ impl KeyStore {
         sqlx::query("DELETE FROM secrets WHERE id = ANY($1)")
             .bind(secrets)
             .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Gives an instance a new Fernet key in place of one the master key cannot open, which
+    /// nothing else replaces. Call it only once the old master key is given up.
+    ///
+    /// What the instance encrypted in its database with the old key (the secrets of its
+    /// connections, its variables) cannot be read with the new one and has to be entered
+    /// again. The old key is kept, sealed, so that it is not lost should the old master key
+    /// turn up. The instance reads its keys at start: restart it afterwards.
+    ///
+    /// A key that can be opened is left as it is: [`KeyError::Readable`].
+    pub async fn replace_unreadable_fernet_key(&self, instance: Uuid) -> Result<(), KeyError> {
+        let mut tx = self.db.pool.begin().await?;
+        lock(&mut tx, Some(instance)).await?;
+        match self.open(Some(instance), FERNET).await {
+            Err(KeyError::Unreadable { .. }) => {}
+            Ok(_) => return Err(KeyError::Readable),
+            Err(e) => return Err(e),
+        }
+        sqlx::query(
+            "UPDATE airflow.instance_keys SET state = 'retired', retired_at = now() \
+             WHERE instance_id = $1 AND purpose = 'fernet' AND state = 'active'",
+        )
+        .bind(instance)
+        .execute(&mut *tx)
+        .await?;
+        let kid = Uuid::new_v4().to_string();
+        let value = new_fernet_key();
+        self.insert(&mut tx, Some(instance), FERNET, &kid, &value, "active")
             .await?;
         tx.commit().await?;
         Ok(())
@@ -269,6 +304,8 @@ impl KeyStore {
         if own_kid(&mut tx, "next").await?.as_deref() != Some(kid) {
             return Err(KeyError::NotNext);
         }
+        // The old key's private part goes with it, so the new one has to open first.
+        self.open_in(None, AIRFLOW_API, "next").await?;
         retire(&mut tx, "active").await?;
         sqlx::query(
             "UPDATE airflow.instance_keys SET state = 'active', activated_at = now() \
@@ -354,12 +391,23 @@ impl KeyStore {
         instance: Option<Uuid>,
         purpose: &'static str,
     ) -> Result<(String, String), KeyError> {
+        self.open_in(instance, purpose, "active").await
+    }
+
+    /// The key of `purpose` in `state`, opened.
+    async fn open_in(
+        &self,
+        instance: Option<Uuid>,
+        purpose: &'static str,
+        state: &'static str,
+    ) -> Result<(String, String), KeyError> {
         let (kid, secret): (String, Uuid) = sqlx::query_as(
             "SELECT kid, secret_id FROM airflow.instance_keys \
-             WHERE instance_id IS NOT DISTINCT FROM $1 AND purpose = $2 AND state = 'active'",
+             WHERE instance_id IS NOT DISTINCT FROM $1 AND purpose = $2 AND state = $3",
         )
         .bind(instance)
         .bind(purpose)
+        .bind(state)
         .fetch_optional(&self.db.pool)
         .await?
         .ok_or(KeyError::NoKey)?;
@@ -465,6 +513,10 @@ fn public_jwk(kid: &str) -> Result<serde_json::Value, KeyError> {
         "x": URL_SAFE_NO_PAD.encode(x),
         "y": URL_SAFE_NO_PAD.encode(y),
     }))
+}
+
+fn new_fernet_key() -> String {
+    URL_SAFE.encode(random::<32>())
 }
 
 fn random<const N: usize>() -> [u8; N] {
@@ -822,6 +874,71 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(kids(&s.jwks().await.unwrap()), [next]);
+    }
+
+    #[tokio::test]
+    async fn a_next_key_that_cannot_be_opened_does_not_retire_the_old_one() {
+        let (_own, db) = database().await;
+        let s = store(&db, 7);
+        let old = s.ensure_own_key().await.unwrap();
+        let next = store(&db, 8).publish_next().await.unwrap();
+        let error = s.activate_next(&next).await.unwrap_err();
+        assert!(matches!(error, KeyError::Unreadable { .. }), "{error}");
+        assert_eq!(s.ensure_own_key().await.unwrap(), old);
+        s.api_token(request(Uuid::new_v4(), Uuid::new_v4()))
+            .await
+            .expect("the old key still signs");
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_fernet_key_is_replaced_only_when_asked() {
+        let (_own, db) = database().await;
+        let (old, new) = (store(&db, 7), store(&db, 8));
+        let id = instance(&db, "lost").await;
+        assert!(matches!(
+            new.replace_unreadable_fernet_key(id).await,
+            Err(KeyError::NoKey)
+        ));
+        old.ensure_instance_keys(id).await.unwrap();
+        let first = old.instance_keys(id).await.unwrap().fernet;
+        assert!(matches!(
+            old.replace_unreadable_fernet_key(id).await,
+            Err(KeyError::Readable)
+        ));
+        assert_eq!(old.instance_keys(id).await.unwrap().fernet, first);
+
+        new.replace_unreadable_fernet_key(id).await.unwrap();
+        // The other keys of the instance are made again the usual way.
+        new.delete_instance_keys(id).await.unwrap();
+        new.ensure_instance_keys(id).await.unwrap();
+        let now = new.instance_keys(id).await.unwrap().fernet;
+        assert_ne!(now, first);
+        // The replaced key is kept, sealed: the old master key could still open it.
+        let kept: Uuid = sqlx::query_scalar(
+            "SELECT secret_id FROM airflow.instance_keys \
+             WHERE instance_id = $1 AND purpose = 'fernet' AND state = 'retired'",
+        )
+        .bind(id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(old.secrets.get(kept).await.unwrap(), first);
+    }
+
+    #[tokio::test]
+    async fn a_withdrawn_key_that_never_signed_keeps_no_private_part() {
+        let (_own, db) = database().await;
+        let s = store(&db, 7);
+        s.ensure_own_key().await.unwrap();
+        s.publish_next().await.unwrap();
+        s.replace_own_key().await.unwrap();
+        let kept = count(
+            &db,
+            "SELECT count(*) FROM airflow.instance_keys k JOIN secret_data d \
+             ON d.secret_id = k.secret_id WHERE k.state = 'retired'",
+        )
+        .await;
+        assert_eq!(kept, 0);
     }
 
     #[tokio::test]
