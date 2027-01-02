@@ -33,6 +33,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -166,8 +167,11 @@ describe("dbt Studio", () => {
   });
 
   it("waits for a provisioning session, then shows the IDE", async () => {
+    // The session is asked for again every 1.5 s until it is ready: move the clock over the two polls.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     renderStudio({ sessionStates: ["starting", "provisioning"] });
     expect(await screen.findByTestId("dbt-session-wait", undefined, LONG)).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(3500));
     expect(await screen.findByTestId("dbt-studio", undefined, { timeout: 9000 })).toBeTruthy();
   }, 15000);
 
@@ -570,13 +574,23 @@ describe("dbt Studio", () => {
     it("backs off between retries of a server error instead of hammering it", async () => {
       renderStudio();
       server.failAlways.set("GET /session/invocations/inv1/logs", { status: 500, body: { error: "boom" } });
+      const at: number[] = [];
+      const serve = globalThis.fetch;
+      vi.stubGlobal("fetch", (input: string, init?: RequestInit) => {
+        if (String(input).includes("/logs")) at.push(Date.now());
+        return serve(input, init);
+      });
       fakeClock();
       await run();
-      await waitFor(() => expect(logCalls()).toBe(1), LONG);
-      await later(2500);
-      // Attempts at ~0s, ~1s (+~2s next): a flat 1s loop would have made four by now.
-      expect(logCalls()).toBeLessThanOrEqual(3);
-      expect(logCalls()).toBeGreaterThanOrEqual(2);
+      await waitFor(() => expect(at).toHaveLength(1), LONG);
+      // 2 s, then 4 s: each pause is twice the one before.
+      await later(6500);
+      expect(at).toHaveLength(3);
+      const [first, second] = [at[1]! - at[0]!, at[2]! - at[1]!];
+      expect(first).toBeGreaterThanOrEqual(2000);
+      expect(first).toBeLessThan(3000);
+      expect(second).toBeGreaterThanOrEqual(4000);
+      expect(second).toBeLessThan(5000);
     });
 
     it("hands a 409 session_not_ready to the session (wait screen)", async () => {
