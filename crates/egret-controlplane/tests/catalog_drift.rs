@@ -74,6 +74,10 @@ const EXTRA_FILES: &[&str] = &[
     // directly. `can_invoke` is that call and is the one thing in this file; see
     // `GATE_FNS`.
     "../egret-dataapi/src/invoke.rs",
+    // `airflow:read`, `airflow:manage`, `airflow:delete` (managed Airflow), via the consts in
+    // `lib.rs`.
+    "../egret-airflow/src/lib.rs",
+    "../egret-airflow/src/routes_control.rs",
     "../egret-dbt/src/lib.rs",
     "../egret-dbt/src/routes.rs",
     // `secret:use` (#955) is gated in `require_bind` via the `SECRET_USE` const.

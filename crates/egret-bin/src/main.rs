@@ -3494,6 +3494,14 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     let opa_on = opa.is_some();
     let opa_reapply_state = engine_mgmt.clone();
     let query_log_state = engine_mgmt.clone();
+    let airflow = Some(egret_airflow::AirflowState {
+        sessions: sessions.clone(),
+        workspaces: egret_workspace::workspaces::WorkspaceRepo::new(db.clone()),
+        authz: egret_workspace::rbac::Authorizer::new(db.clone()),
+        pdp: pdp.clone(),
+        store: egret_airflow::AirflowStore::new(db.clone()),
+        config: std::sync::Arc::new(config.airflow.clone()),
+    });
     let control_plane = Some(egret_controlplane::CpState {
         storage: egret_catalog_engine::CatalogStore::new(db.clone()),
         storage_registry: egret_storage::StorageRegistry::new(db.clone()),
@@ -4243,6 +4251,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         sheets_api,
         apps_pod,
         dbt,
+        airflow,
     };
     let opa_listener_router = egret_server::opa_router(&app_state);
     let app = build_router(app_state);
@@ -4251,7 +4260,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         .await
         .with_context(|| format!("binding {addr}"))?;
     tracing::info!(%addr, "egret listening");
-    // The OPA and apps listeners drain with the API listener; `main` waits for
+    // The OPA, Airflow and apps listeners drain with the API listener; `main` waits for
     // them below, after the API drain, so their in-flight requests are not
     // killed when it returns.
     let mut side_listeners = Vec::new();
@@ -4264,6 +4273,20 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         side_listeners.push(egret_server::spawn_side_listener(
             "opa",
             opa_listener,
+            router,
+            egret_server::shutdown_signal(),
+            egret_server::DRAIN_DEADLINE,
+        ));
+    }
+    if let Some(router) = egret_server::airflow_internal_router(&config.airflow) {
+        let internal_addr = format!("{}:{}", config.server.host, egret_airflow::INTERNAL_PORT);
+        let internal_listener = tokio::net::TcpListener::bind(&internal_addr)
+            .await
+            .with_context(|| format!("binding Airflow internal listener {internal_addr}"))?;
+        tracing::info!(addr = %internal_addr, "Airflow internal listener listening");
+        side_listeners.push(egret_server::spawn_side_listener(
+            "airflow",
+            internal_listener,
             router,
             egret_server::shutdown_signal(),
             egret_server::DRAIN_DEADLINE,

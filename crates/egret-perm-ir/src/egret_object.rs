@@ -319,8 +319,9 @@ mod tests {
             // `sheet:manage` are object grants on `sheet`, `sheet:export` is typed) + the S5
             // `sheet:comment` (typed: commenting never implies read) + the two slice A10
             // planning keys (`dbt:plan:read`, `dbt:plan:write`; typed, feature permissions) - the
-            // two removed workflow keys (`workflow:read`, `workflow:manage`).
-            101,
+            // two removed workflow keys (`workflow:read`, `workflow:manage`) + the three Airflow keys
+            // (`airflow:read`, `airflow:manage`, `airflow:delete`; platform permissions, typed).
+            104,
             "rbac::PERMISSIONS changed — classify() must be reviewed"
         );
     }

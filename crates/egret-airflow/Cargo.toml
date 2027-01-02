@@ -1,0 +1,41 @@
+[package]
+name = "egret-airflow"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+# Egret-managed Airflow (`docs/en/specs/2027-01-01-airflow-a3-managed-airflow-design.md` §8).
+# The reads answer from the store; no instance can be created yet.
+[dependencies]
+egret-core = { workspace = true, features = ["http"] }
+egret-auth.workspace = true
+egret-workspace.workspace = true
+egret-audit.workspace = true
+axum.workspace = true
+utoipa.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+serde.workspace = true
+tracing.workspace = true
+serde_json.workspace = true
+egret-config.workspace = true
+egret-metastore.workspace = true
+sqlx.workspace = true
+anyhow.workspace = true
+egret-secrets.workspace = true
+thiserror.workspace = true
+base64.workspace = true
+rand.workspace = true
+rcgen.workspace = true
+# The same backend as the other signers of the workspace: jsonwebtoken 10 needs it named.
+jsonwebtoken = { workspace = true, features = ["aws_lc_rs"] }
+reqwest.workspace = true
+# The objects of an instance, and the Kubernetes client they go through.
+egret-provisioner.workspace = true
+serde_norway.workspace = true
+
+[dev-dependencies]
+egret-events.workspace = true
+egret-test-db.workspace = true
+tokio.workspace = true
+tower.workspace = true

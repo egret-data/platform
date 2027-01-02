@@ -196,6 +196,8 @@ jobs:
         run: airflow-image/build.sh egret-airflow:ci
       - name: Check the image
         run: python3 -I airflow-image/tests/test_image.py egret-airflow:ci
+      - name: Check Egret's package in a running instance
+        run: python3 -I airflow-image/tests/test_package.py egret-airflow:ci
       - name: No package outside the accepted list
         run: python3 -I airflow-image/licences.py egret-airflow:ci --check
 

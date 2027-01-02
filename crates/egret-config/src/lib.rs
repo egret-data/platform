@@ -695,6 +695,69 @@ pub struct Config {
     /// Egret Sheets server-wide knobs. Serde-defaulted: a deployment's TOML predates the section.
     #[serde(default)]
     pub sheets: SheetsConfig,
+    /// Airflow that Egret installs. Serde-defaulted: a deployment's TOML predates the section.
+    #[serde(default)]
+    pub airflow: AirflowConfig,
+}
+
+/// `[airflow]` — what the operator allows Egret to install Airflow with. Env:
+/// `EGRET_AIRFLOW__<KEY>`. Off by default.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct AirflowConfig {
+    pub enabled: bool,
+    /// The namespaces an instance may be installed in.
+    pub namespaces: Vec<String>,
+    /// The Airflow image.
+    pub image: String,
+    /// The most task pods at the same time one instance may be given.
+    pub max_task_pods: i32,
+    pub database: AirflowDatabaseConfig,
+    pub logs: AirflowLogsConfig,
+}
+
+impl Default for AirflowConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            namespaces: Vec::new(),
+            image: String::new(),
+            max_task_pods: 20,
+            database: AirflowDatabaseConfig::default(),
+            logs: AirflowLogsConfig::default(),
+        }
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct AirflowDatabaseConfig {
+    /// A role that may create databases and roles; empty when the operator creates them. It
+    /// holds a password, so `Debug` does not print it.
+    pub admin_url: String,
+    /// Where the database is: network policy egress rules.
+    pub egress: Vec<serde_json::Value>,
+}
+
+impl std::fmt::Debug for AirflowDatabaseConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let admin_url = if self.admin_url.is_empty() {
+            "unset"
+        } else {
+            "set"
+        };
+        f.debug_struct("AirflowDatabaseConfig")
+            .field("admin_url", &admin_url)
+            .field("egress", &self.egress)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct AirflowLogsConfig {
+    /// Where the log store is: network policy egress rules.
+    pub egress: Vec<serde_json::Value>,
 }
 
 /// `[sheets]` — server-wide Egret Sheets settings (S2 spec §7.4). Env: `EGRET_SHEETS__<KEY>`.
@@ -2954,6 +3017,7 @@ impl Default for Config {
             apps: default_apps(),
             dbt: DbtConfig::default(),
             sheets: SheetsConfig::default(),
+            airflow: AirflowConfig::default(),
             engines: EnginesConfig::default(),
             governance: GovernanceConfig::default(),
             audit: AuditConfig {
@@ -3606,6 +3670,35 @@ mod tests {
                 let err = s.validate().expect_err("out of range");
                 assert!(err.contains("sheets.doc_schema"), "{err}");
             }
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn airflow_is_off_by_default_and_reads_the_env() {
+        figment::Jail::expect_with(|jail| {
+            jail.clear_env();
+            let a = Config::load()?.airflow;
+            assert_eq!(a, AirflowConfig::default());
+            assert!(!a.enabled);
+            assert_eq!(a.max_task_pods, 20);
+            jail.set_env("EGRET_AIRFLOW__ENABLED", "true");
+            jail.set_env("EGRET_AIRFLOW__NAMESPACES", "[\"air-a\",\"air-b\"]");
+            jail.set_env(
+                "EGRET_AIRFLOW__DATABASE__ADMIN_URL",
+                "postgres://admin:hunter2@db:5432/postgres",
+            );
+            jail.set_env(
+                "EGRET_AIRFLOW__DATABASE__EGRESS",
+                "[{cidr=\"10.0.0.5/32\",port=5432}]",
+            );
+            let a = Config::load()?.airflow;
+            assert!(a.enabled);
+            assert_eq!(a.namespaces, ["air-a", "air-b"]);
+            assert_eq!(a.database.egress.len(), 1);
+            assert_eq!(a.database.egress[0]["port"], 5432);
+            let shown = format!("{a:?}");
+            assert!(!shown.contains("hunter2"), "{shown}");
             Ok(())
         });
     }

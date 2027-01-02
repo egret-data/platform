@@ -3,7 +3,8 @@ Who may connect to the bundled stores (by a CNI that enforces NetworkPolicy).
 
 Object store (9000, console 9001): the backend, the init and bucket Jobs, the engines in
 `engineNamespace`, workflow task pods when they run in this cluster (their code may read and write
-objects), and `deps.rustfs.networkPolicy.extraFrom`.
+objects), and `deps.rustfs.networkPolicy.extraFrom`. With Airflow enabled and a destination that is
+this store, also the instance namespaces, on 9000 only.
 Shared store (6379): the backend and `sharedStore.networkPolicy.extraFrom`.
 `kubectl port-forward` does not go through the pod network and keeps working.
 */ -}}
@@ -33,6 +34,13 @@ spec:
       ports:
         - { protocol: TCP, port: 9000 }
         - { protocol: TCP, port: 9001 }
+    {{- end }}
+    {{- if include "egret.airflow.opens" (dict "root" . "app" "rustfs" "port" 9000) }}
+    # Airflow instances: the data port only, never the console
+    - from:
+        {{- include "egret.airflow.instancePeer" . | nindent 8 }}
+      ports:
+        - { protocol: TCP, port: 9000 }
     {{- end }}
 {{- end }}
 {{- $kv := .Values.sharedStore.networkPolicy | default dict }}

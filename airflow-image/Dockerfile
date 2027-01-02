@@ -32,3 +32,9 @@ RUN --mount=type=tmpfs,target=/tmp \
     python -m venv /opt/dbt/1.12 && /opt/dbt/1.12/bin/pip install --no-cache-dir -r /mnt/requirements.txt \
     || { echo "egret-airflow: pip could not install dbt 1.12 (is PyPI reachable?)" >&2; exit 1; }
 USER 50000
+
+# Egret's package, root's and read only. PYTHONPATH puts its airflow_local_settings in front of any other.
+COPY --chown=0:0 --chmod=0755 airflow_local_settings.py /opt/egret/
+COPY --chown=0:0 --chmod=0755 egret_airflow /opt/egret/egret_airflow
+ENV PYTHONPATH=/opt/egret \
+    AIRFLOW__CORE__AUTH_MANAGER=egret_airflow.auth_manager.EgretAuthManager

@@ -5,7 +5,9 @@ Needs Docker and the standard library only. Every check runs, each prints PASS o
 and the exit code is 1 if any failed. Independent checks run side by side.
 """
 
+import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -55,8 +57,24 @@ BANNED_FILES = {
 
 # What counts as a secret, in the layers and in the final file system.
 SECRET_NAMES = (".netrc", ".pypirc", ".git-credentials", "id_rsa", "id_ed25519")
-KEY_PATTERN = rb"-----BEGIN (RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----\s+[A-Za-z0-9+/]{40}"# Debian's GnuTLS carries the published keys of its own self-tests.
-SELF_TEST_KEYS = r"^usr/lib/[^/]+/libgnutls\.so\.[\d.]+$"
+KEY_PATTERN = rb"-----BEGIN (RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----\s+[A-Za-z0-9+/]{40}"
+# Debian's GnuTLS carries the published keys of its own self-tests: these blocks, by sha256, and no other.
+SELF_TEST_FILE = r"^usr/lib/[^/]+/libgnutls\.so\.[\d.]+$"
+KEY_BLOCK = rb"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----"
+SELF_TEST_KEYS = {
+    "fed7079dd4491609e4c996e232f366ac434fa4cc9df19df363391d079d470964",
+    "5a09eb5df3674472eda0077d83cbccef72692c3d052ab393368ac57295439c58",
+    "a4d138d7ef9748464117b44fb9c0a4b5b85a1599a127d02690abaa96d03c16e6",
+    "fa0b06a72461ec0a963dcfccb8d5b61bd88a6074fc7271573bff68ab86b8c1af",
+    "ef237ea8db4f2ae9ee100e8ced96d29b5dceb0e6a948443e6b8a00b1791f9ec9",
+    "f8766749b0c6f9b5661364568226af0ba7ae8d87c0073df24e440de4417521cd",
+    "293216817f0d585f0b54f225582f59e7b2e2a795b5f8002e2d71c5e3d49ce9b0",
+    "a0b9679665e29ac220dfb0b366317e1b9dd5fe31e9def8b2e511669a041389ae",
+    "934b3e9bfd9936c5e30c7f0ed7d36a05e2044f755c0aa433e1d6bef6a68d1391",
+    "91ea1699ff6b1a34b4a1d500a9c75a808441e47b9ea68da6fb0195e01ce1dc61",
+    "7c4c63ee462e0e700cd9e29c8e0f730b3f1b484c4abdd83f1e69fcd477c061fa",
+    "d039c8119a029ab9f9c83c04d67002d887b6bc6026c4264402ab27cdf24cf138",
+}
 
 # Runs inside the image as root: what only the final file system can answer.
 SCAN = f"SECRET_NAMES = {SECRET_NAMES!r}\nKEY_PATTERN = {KEY_PATTERN!r}\n" + r'''
@@ -103,6 +121,7 @@ for top, dirs, files in os.walk("/opt/dbt"):
 print(json.dumps(sorted(set(found))))
 '''
 
+_key_file = None
 # The results of the group of checks that runs in this thread.
 group = threading.local()
 
@@ -120,8 +139,35 @@ def check(name, problems):
         group.results.append(f"PASS {name}")
 
 
+# Airflow does not start without its configuration (see README.md). The key is a public key made
+# for this test; nothing holds its private half.
+PUBLIC_KEY = (
+    '{"keys":['
+    '{"kty":"EC","crv":"P-256","x":"CnRt3bir-PW6HXabQ-SQhhXyRzAmlUWCeokKFVMg7Uc","y":"tJ83Fzzq4b3aQ0VkGEYOEcKHUXGjfrbUB5swxniZjkA","kid":"test"}'
+    ']}'
+)
+KEY_FILE = "/tmp/egret-test-keys.json"
+CONFIG = (
+    "-e", "EGRET_AIRFLOW_INSTANCE_ID=00000000-0000-4000-8000-000000000001",
+    "-e", "EGRET_AIRFLOW_WORKSPACE_ID=00000000-0000-4000-8000-000000000002",
+    "-e", f"EGRET_AIRFLOW_PUBLIC_KEYS={KEY_FILE}",
+)
+
+
+def configured():
+    """CONFIG with the key file mounted."""
+    global _key_file
+    if _key_file is None:
+        handle = tempfile.NamedTemporaryFile("w", prefix="egret-test-keys-", delete=False)
+        handle.write(PUBLIC_KEY)
+        handle.close()
+        os.chmod(handle.name, 0o644)
+        _key_file = handle.name
+    return ("-v", f"{_key_file}:{KEY_FILE}:ro", *CONFIG)
+
+
 def inside(image, program, *args, user=None, stdin=None, extra=()):
-    options = ["docker", "run", "--rm", "-i", "--network", "none", *extra]
+    options = ["docker", "run", "--rm", "-i", "--network", "none", *configured(), *extra]
     if user is not None:
         options += ["--user", user]
     return run(*options, "--entrypoint", program, image, *args, stdin=stdin)
@@ -154,7 +200,12 @@ def read_member(layer, member, key):
         if len(kept) < 1 << 24:
             kept += block
         tail = data[-4096:]
-    return found, kept.decode(errors="replace")
+    return found, kept
+
+
+def only_self_test_keys(data):
+    blocks = {m.start(): hashlib.sha256(m.group()).hexdigest() for m in re.finditer(KEY_BLOCK, data, re.S)}
+    return set(blocks.values()) <= SELF_TEST_KEYS and all(m.start() in blocks for m in re.finditer(KEY_PATTERN, data))
 
 
 def check_layers(image):
@@ -176,10 +227,10 @@ def check_layers(image):
                 if not member.isfile():
                     continue
                 holds_key, text = read_member(layer, member, key)
-                if (holds_key and not re.match(SELF_TEST_KEYS, path)) or path.rsplit("/", 1)[-1] in SECRET_NAMES:
+                if (holds_key and not (re.match(SELF_TEST_FILE, path) and only_self_test_keys(text))) or path.rsplit("/", 1)[-1] in SECRET_NAMES:
                     secrets.append(f"layer {number}: {path}")
                 if re.match(r"var/lib/dpkg/status($|\.d/[^/]+$)", path):
-                    for block in text.split("\n\n"):
+                    for block in text.decode(errors="replace").split("\n\n"):
                         name = re.search(r"^Package: (\S+)", block, re.M)
                         status = re.search(r"^Status: (.*)", block, re.M)
                         gone = status and status.group(1).endswith("not-installed")
@@ -213,7 +264,9 @@ def check_restricted(image):
         "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--tmpfs", "/tmp", "--tmpfs", "/opt/airflow/logs:mode=1777",
     )
-    result = run("docker", "run", "--rm", "--network", "none", *walls, image, "airflow", "version")
+    result = run("docker", "run", "--rm", "--network", "none", *walls, *configured(), image, "airflow", "version")
+    bare = run("docker", "run", "--rm", "--network", "none", *walls, image, "airflow", "version")
+    check("does not start without its configuration", [None if bare.returncode and "egret-airflow:" in bare.stderr else f"exit {bare.returncode}"])
     check(
         "starts read-only, no capabilities, RuntimeDefault seccomp",
         [failed(result, "airflow version"), None if "3.4.1" in result.stdout else "no 3.4.1 in the output"],
@@ -290,6 +343,11 @@ def outside_dbt_image(minor):
     return problems
 
 
+def check_package(image):
+    result = inside(image, "sh", "-c", "find /opt/egret -writable; find /opt/egret ! -user root")
+    check("Egret's package is root's and the runtime user cannot write it", [failed(result, "find"), *result.stdout.split()])
+
+
 def check_files(image):
     result = inside(image, AIRFLOW_PYTHON, "-", user="0", stdin=SCAN)
     error = failed(result, "scan")
@@ -312,13 +370,15 @@ def main():
         function(image, *args)
         return group.results
 
-    jobs = [(check_user,), (check_restricted,), (check_layers,), (check_airflow,), (check_dbt_owner,)]
+    configured()  # the key file, before the checks run side by side
+    jobs = [(check_user,), (check_restricted,), (check_layers,), (check_airflow,), (check_dbt_owner,), (check_package,)]
     jobs += [(check_dbt, minor) for minor in MINORS] + [(check_files,)]
     failures = 0
     with ThreadPoolExecutor(max_workers=4) as pool:
         for lines in pool.map(results, jobs):
             print("\n".join(lines), flush=True)
             failures += sum(line.startswith("FAIL ") for line in lines)
+    os.unlink(_key_file)
     print(f"{failures} failed")
     sys.exit(1 if failures else 0)
 
