@@ -17,7 +17,7 @@ const cr = { number: 12, head_sha: HEAD, status: "open", ci: { run_id: "run-1" }
 const run = (dagCheckId: string | null) =>
   ({ id: "run-1", status: "passed", checks: [{ name: "dags-load", status: "passed", summary: "1 DAG file, no errors", dag_check_id: dagCheckId }] }) as unknown as DbtCiRunDto;
 
-function show(opts: { check?: DbtDagCheck | 404; tries?: DbtTry[]; dagCheckId?: string | null } = {}) {
+function show(opts: { check?: DbtDagCheck | 404; tries?: DbtTry[]; project?: { capabilities: { data_diff: boolean } }; dagCheckId?: string | null } = {}) {
   const calls: string[] = [];
   vi.stubGlobal("fetch", async (input: string) => {
     const url = String(input);
@@ -25,6 +25,7 @@ function show(opts: { check?: DbtDagCheck | 404; tries?: DbtTry[]; dagCheckId?: 
     const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
     if (url.includes("/dag-checks/")) return opts.check === 404 ? json(404, { error: "not found" }) : json(200, opts.check ?? passedCheck());
     if (url.includes("/tries")) return json(200, { items: opts.tries ?? [] });
+    if (opts.project && url.endsWith("/projects/p1")) return json(200, opts.project);
     if (url.includes("/log")) return new Response("dbt ls ok", { status: 200, headers: { "content-type": "text/plain" } });
     return json(404, { error: "not found" });
   });
@@ -103,6 +104,14 @@ describe("the last try of the head commit", () => {
     expect(line).toHaveTextContent(/^Tried on staging by Linh Tran, .+: passed/);
     expect(within(line).getByRole("link", { name: "Open Studio" })).toHaveAttribute("href", "/pipelines/acme/projects/p1/studio");
     expect(calls.find((c) => c.includes("/tries"))).toMatch(new RegExp(`commit=${HEAD}&limit=1|limit=1&commit=${HEAD}`));
+  });
+
+  it("stands directly below the table of checks, above the data diff", async () => {
+    show({ tries: [aTry({ state: "done", outcome: "passed" })], project: { capabilities: { data_diff: true } } });
+    const line = await screen.findByTestId("last-try");
+    const diff = await screen.findByTestId("data-diff");
+    expect(screen.getByTestId("ci-checks").nextElementSibling).toBe(line);
+    expect(line.nextElementSibling).toBe(diff);
   });
 
   it("says nothing without a try", async () => {

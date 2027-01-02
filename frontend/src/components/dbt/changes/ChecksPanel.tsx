@@ -94,7 +94,10 @@ export function ChecksPanel({ ws, projectId, cr, run, onPreviewRows }: { ws: str
         </Alert>
       ) : null}
       {!run ? (
-        <p className="text-sm text-muted-foreground">CI has not run on this pull request yet.{can.rerun ? " Re-run the checks to start it." : ""}</p>
+        <>
+          <p className="text-sm text-muted-foreground">CI has not run on this pull request yet.{can.rerun ? " Re-run the checks to start it." : ""}</p>
+          <LastTry ws={ws} projectId={projectId} commit={cr.head_sha} />
+        </>
       ) : (
         <>
           {run.error ? (
@@ -137,10 +140,10 @@ export function ChecksPanel({ ws, projectId, cr, run, onPreviewRows }: { ws: str
               );
             })}
           </ul>
+          <LastTry ws={ws} projectId={projectId} commit={cr.head_sha} />
           {!active ? <DataDiffPanel ws={ws} projectId={projectId} n={cr.number} run={run} onPreviewRows={onPreviewRows} /> : null}
         </>
       )}
-      <LastTry ws={ws} projectId={projectId} commit={cr.head_sha} />
     </section>
   );
 }
