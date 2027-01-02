@@ -23,7 +23,7 @@ CASES
 }
 policy_without() { # the rule of this name: the policy without it
   k get validatingadmissionpolicy egret-airflow-task-pods -o json |
-    yq -p=json -o=json "del(.spec.validations[] | select(.message | test(\"^$1:\")))" | k replace -f - >/dev/null
+    yq -p=json -o=json "del(.spec.validations[] | select(.message | test(\"^$1:\"))) | del(.metadata.annotations)" | k replace -f - >/dev/null
 }
 s1() {
   k label namespace $A pod-security.kubernetes.io/enforce- >/dev/null

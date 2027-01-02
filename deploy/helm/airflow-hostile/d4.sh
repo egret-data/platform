@@ -30,7 +30,9 @@ fill_pod() { # namespace instance name
 empty_fill() {
   k -n $A get pods -o name | grep '/d4-fill-' | xargs -r kubectl -n $A delete --force --grace-period=0 >/dev/null 2>&1
   k -n $B delete pod d4-neighbour --force --grace-period=0 --ignore-not-found >/dev/null 2>&1
+  until_ok 180 fill_gone
 }
+fill_gone() { ! k -n $A get pods -o name | grep -q '/d4-fill-' && ! k -n $B get pod d4-neighbour >/dev/null 2>&1; }
 d4_quota() {
   local i out full='' rc=0
   for i in $(seq 1 30); do

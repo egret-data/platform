@@ -284,7 +284,7 @@ for n,(h,p) in t.items():
 until_ok() {
   local end=$((SECONDS + $1)); shift
   until "$@" >/dev/null 2>&1; do
-    [ $SECONDS -lt $end ] || { echo "  waited in vain for: $*"; return 1; }
+    [ $SECONDS -lt $end ] || { echo "  waited in vain for: $*"; VERDICT=1; return 1; }
     sleep 2
   done
 }
@@ -292,7 +292,7 @@ not() { ! "$@"; }
 sentinel_connects() { k -n $A exec sentinel -- python -c "import socket;socket.create_connection(('$1',$2),timeout=2)"; }
 sentinel_resolves() { k -n $A exec sentinel -- timeout 10 python -c "import socket;socket.getaddrinfo('$1',443)"; }
 # only the kinds named, so that one case's restore does not undo another's mutation
-restore() { yq "select(.kind == \"$1\")" "$WORK/chart.yaml" | k apply -f - >/dev/null; }
+restore() { yq "select(.kind == \"$1\")" "$WORK/chart.yaml" | k apply -f - >/dev/null || VERDICT=1; }
 open_network() {
   k -n $A delete networkpolicy airflow-egress airflow-default-deny >/dev/null
   k -n $B delete networkpolicy airflow-api-ingress airflow-default-deny >/dev/null

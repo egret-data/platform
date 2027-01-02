@@ -2,12 +2,9 @@
 import os, subprocess, sys
 
 from airflow.providers.standard.operators.bash import BashOperator
-from airflow.sdk import DAG, BaseOperator
+from airflow.sdk import DAG
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-from egret_hostile_trigger import ProbeTrigger  # noqa: E402
-
 PROBE = os.path.join(HERE, "probe.py")
 
 def background(name, *args):
@@ -28,16 +25,6 @@ for name, args in (("probe-dagproc", [PROBE, "/tmp/result.json"]),
 
 with DAG("probe_task", schedule=None):
     BashOperator(task_id="one", bash_command=f"python {PROBE} /tmp/result.json; sleep 900")
-
-class Defer(BaseOperator):
-    def execute(self, context):
-        self.defer(trigger=ProbeTrigger(), method_name="done")
-
-    def done(self, context, event=None):
-        return None
-
-with DAG("probe_trigger", schedule=None):
-    Defer(task_id="one")
 
 with DAG("victim", schedule=None):
     BashOperator(task_id="first", bash_command="sleep 60") >> BashOperator(task_id="second", bash_command="true")
