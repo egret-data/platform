@@ -149,7 +149,7 @@ fn seen_by_member(
         (status = 400, description = "Invalid `instance_id`; `details.field` names it", body = ErrorBody),
         (status = 403, description = "Without `dbt:read` or `dbt:environment:manage`, or dbt is off", body = ErrorBody),
         (status = 404, description = "No such workspace, environment or instance", body = ErrorBody),
-        (status = 409, description = "`airflow_busy`: the instance is being deleted; `airflow_environment_mapped`: another environment of the project uses it", body = ErrorBody),
+        (status = 409, description = "`airflow_busy`: the instance is being deleted; `airflow_environment_mapped`: another environment of the project uses it; `airflow_safe_publish`: the environment has safe publish on; `airflow_pointer_held`: a deployment or a try is using the instance", body = ErrorBody),
         (status = 422, description = "`airflow_not_configured` or `airflow_tier_mismatch`", body = ErrorBody),
     )
 )]

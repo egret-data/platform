@@ -82,6 +82,14 @@ pub enum DbtHttpError {
         message: String,
         details: Option<serde_json::Value>,
     },
+    /// A refusal of an Airflow deployment, DAG check or try; the codes are listed in
+    /// `egret_dbt_api::codes`.
+    Airflow {
+        status: StatusCode,
+        code: &'static str,
+        message: String,
+        details: Option<serde_json::Value>,
+    },
     /// 409: the project has no CI environment.
     CiNotConfigured,
     /// 409: a CI run is already active on this head.
@@ -357,6 +365,7 @@ impl DbtHttpError {
             Self::Validation(_) => StatusCode::BAD_REQUEST,
             Self::Design { status, .. } => *status,
             Self::Plan { status, .. } => *status,
+            Self::Airflow { status, .. } => *status,
             Self::FreezeWindow => StatusCode::LOCKED,
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
             Self::NotConfigured | Self::SessionTlsFailed => StatusCode::SERVICE_UNAVAILABLE,
@@ -481,6 +490,7 @@ impl DbtHttpError {
         match self {
             Self::Design { code, .. } => code,
             Self::Plan { code, .. } => code,
+            Self::Airflow { code, .. } => code,
             Self::GitSecretBindForbidden => codes::GIT_SECRET_BIND_FORBIDDEN,
             Self::GitHostChangeRequiresBind => codes::GIT_HOST_CHANGE_REQUIRES_BIND,
             Self::NotImplemented => codes::NOT_IMPLEMENTED,
@@ -643,6 +653,7 @@ impl DbtHttpError {
             Self::DbtVersionUnavailable(v) => egret_config::DbtPodConfig::unavailable_message(v),
             Self::Design { message, .. } => message.clone(),
             Self::Plan { message, .. } => message.clone(),
+            Self::Airflow { message, .. } => message.clone(),
             Self::DeployNotAllowedInEnv(env) => format!("You need deploy access to {env}"),
             other => other.fixed_message().to_string(),
         }
@@ -832,6 +843,7 @@ impl DbtHttpError {
             | Self::MissingPermission(_)
             | Self::Design { .. }
             | Self::Plan { .. }
+            | Self::Airflow { .. }
             | Self::DeployNotAllowedInEnv(_)
             | Self::DbtVersionUnavailable(_)
             | Self::CloneFailed(_) => unreachable!("see message()"),
@@ -870,6 +882,7 @@ impl DbtHttpError {
             }
             Self::Design { details, .. } => details.clone(),
             Self::Plan { details, .. } => details.clone(),
+            Self::Airflow { details, .. } => details.clone(),
             _ => None,
         }
     }
@@ -1285,6 +1298,16 @@ mod tests {
                 ),
                 422,
                 "design_deadline_invalid",
+            ),
+            (
+                DbtHttpError::Airflow {
+                    status: StatusCode::UNPROCESSABLE_ENTITY,
+                    code: egret_dbt_api::codes::AIRFLOW_NOT_READY,
+                    message: "this environment has no running Airflow instance".into(),
+                    details: Some(serde_json::json!({ "why": "not_mapped" })),
+                },
+                422,
+                "airflow_not_ready",
             ),
             (
                 DbtHttpError::Plan {

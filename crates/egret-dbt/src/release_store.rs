@@ -1632,6 +1632,11 @@ impl ReleaseRepo {
             .remove(0);
         let phases = row.phases();
         Ok(DbtDeploymentDetailDto {
+            steps: Vec::new(),
+            confirm_until: None,
+            confirm_seconds: None,
+            waits_for_try: None,
+            failure: None,
             deployment,
             timeline: DbtDeploymentTimeline {
                 requested_at: row.requested_at,

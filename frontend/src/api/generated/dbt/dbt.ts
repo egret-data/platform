@@ -65,6 +65,7 @@ import type {
   DbtCrReviewers,
   DbtCreateBackfillRequest,
   DbtCreateChangeRequestRequest,
+  DbtCreateDagCheckRequest,
   DbtCreateDeploymentRequest,
   DbtCreateDesignCommentRequest,
   DbtCreateDesignRequest,
@@ -75,7 +76,11 @@ import type {
   DbtCreatePoolRequest,
   DbtCreateProjectRequest,
   DbtCreateReleaseRequest,
+  DbtCreateTryRequest,
+  DbtDagCheck,
   DbtDataDiff,
+  DbtDbtGetTryOptionsParams,
+  DbtDbtListTriesParams,
   DbtDeleteFileParams,
   DbtDeployGate,
   DbtDeploymentDetailDto,
@@ -241,6 +246,7 @@ import type {
   DbtReleasePage,
   DbtRerunFailedResponse,
   DbtRerunRequest,
+  DbtRollout,
   DbtRunDto,
   DbtRunJobRequest,
   DbtRunLogLine,
@@ -260,6 +266,9 @@ import type {
   DbtStepTypeList,
   DbtSubmitReviewRequest,
   DbtTestConnectionResponse,
+  DbtTry,
+  DbtTryList,
+  DbtTryOptions,
   DbtUpdateChangeRequestRequest,
   DbtUpdateDesignRequest,
   DbtUpdateEnvironmentRequest,
@@ -13898,7 +13907,275 @@ export const useDbtPutCiSettings = <TError = ErrorBody,
       > => {
       return useMutation(getDbtPutCiSettingsMutationOptions(options), queryClient);
     }
-    export type dbtListDeploymentsResponse200 = {
+    export type dbtDbtCreateDagCheckResponse202 = {
+  data: DbtDagCheck
+  status: 202
+}
+
+export type dbtDbtCreateDagCheckResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type dbtDbtCreateDagCheckResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtDbtCreateDagCheckResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtDbtCreateDagCheckResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtDbtCreateDagCheckResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
+export type dbtDbtCreateDagCheckResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtDbtCreateDagCheckResponseSuccess = (dbtDbtCreateDagCheckResponse202) & {
+  headers: Headers;
+};
+export type dbtDbtCreateDagCheckResponseError = (dbtDbtCreateDagCheckResponse400 | dbtDbtCreateDagCheckResponse401 | dbtDbtCreateDagCheckResponse403 | dbtDbtCreateDagCheckResponse404 | dbtDbtCreateDagCheckResponse422 | dbtDbtCreateDagCheckResponse500) & {
+  headers: Headers;
+};
+
+export type dbtDbtCreateDagCheckResponse = (dbtDbtCreateDagCheckResponseSuccess | dbtDbtCreateDagCheckResponseError)
+
+export const getDbtDbtCreateDagCheckUrl = (workspace: string,
+    id: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/dag-checks`
+}
+
+/**
+ * Takes the pushed tip of a branch, or a commit: exactly one.
+ * @summary Check the DAG files of a commit
+ */
+export const dbtDbtCreateDagCheck = async (workspace: string,
+    id: string,
+    dbtCreateDagCheckRequest: DbtCreateDagCheckRequest, options?: Parameters<typeof customInstance>[1]): Promise<dbtDbtCreateDagCheckResponse> => {
+
+  return customInstance<dbtDbtCreateDagCheckResponse>(getDbtDbtCreateDagCheckUrl(workspace,id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dbtCreateDagCheckRequest)
+  }
+);}
+
+
+
+
+
+export const getDbtDbtCreateDagCheckMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtDbtCreateDagCheck>>, TError,{workspace: string;id: string;data: DbtCreateDagCheckRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtDbtCreateDagCheck>>, TError,{workspace: string;id: string;data: DbtCreateDagCheckRequest}, TContext> => {
+
+const mutationKey = ['dbtDbtCreateDagCheck'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtDbtCreateDagCheck>>, {workspace: string;id: string;data: DbtCreateDagCheckRequest}> = (props) => {
+          const {workspace,id,data} = props ?? {};
+
+          return  dbtDbtCreateDagCheck(workspace,id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtDbtCreateDagCheckMutationResult = NonNullable<Awaited<ReturnType<typeof dbtDbtCreateDagCheck>>>
+    export type DbtDbtCreateDagCheckMutationBody = DbtCreateDagCheckRequest
+    export type DbtDbtCreateDagCheckMutationError = ErrorBody
+
+    /**
+ * @summary Check the DAG files of a commit
+ */
+export const useDbtDbtCreateDagCheck = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtDbtCreateDagCheck>>, TError,{workspace: string;id: string;data: DbtCreateDagCheckRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtDbtCreateDagCheck>>,
+        TError,
+        {workspace: string;id: string;data: DbtCreateDagCheckRequest},
+        TContext
+      > => {
+      return useMutation(getDbtDbtCreateDagCheckMutationOptions(options), queryClient);
+    }
+    export type dbtDbtGetDagCheckResponse200 = {
+  data: DbtDagCheck
+  status: 200
+}
+
+export type dbtDbtGetDagCheckResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtDbtGetDagCheckResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtDbtGetDagCheckResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtDbtGetDagCheckResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtDbtGetDagCheckResponseSuccess = (dbtDbtGetDagCheckResponse200) & {
+  headers: Headers;
+};
+export type dbtDbtGetDagCheckResponseError = (dbtDbtGetDagCheckResponse401 | dbtDbtGetDagCheckResponse403 | dbtDbtGetDagCheckResponse404 | dbtDbtGetDagCheckResponse500) & {
+  headers: Headers;
+};
+
+export type dbtDbtGetDagCheckResponse = (dbtDbtGetDagCheckResponseSuccess | dbtDbtGetDagCheckResponseError)
+
+export const getDbtDbtGetDagCheckUrl = (workspace: string,
+    id: string,
+    check: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/dag-checks/${encodeURIComponent(check)}`
+}
+
+/**
+ * @summary Result of a DAG check
+ */
+export const dbtDbtGetDagCheck = async (workspace: string,
+    id: string,
+    check: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtDbtGetDagCheckResponse> => {
+
+  return customInstance<dbtDbtGetDagCheckResponse>(getDbtDbtGetDagCheckUrl(workspace,id,check),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtDbtGetDagCheckQueryKey = (workspace: string,
+    id: string,
+    check: string,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/dag-checks/${encodeURIComponent(check)}`
+    ] as const;
+    }
+
+
+export const getDbtDbtGetDagCheckQueryOptions = <TData = Awaited<ReturnType<typeof dbtDbtGetDagCheck>>, TError = ErrorBody>(workspace: string,
+    id: string,
+    check: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetDagCheck>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtDbtGetDagCheckQueryKey(workspace,id,check);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtDbtGetDagCheck>>> = ({ signal }) => dbtDbtGetDagCheck(workspace,id,check, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined && check !== null && check !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetDagCheck>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtDbtGetDagCheckQueryResult = NonNullable<Awaited<ReturnType<typeof dbtDbtGetDagCheck>>>
+export type DbtDbtGetDagCheckQueryError = ErrorBody
+
+
+export function useDbtDbtGetDagCheck<TData = Awaited<ReturnType<typeof dbtDbtGetDagCheck>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    check: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetDagCheck>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtDbtGetDagCheck>>,
+          TError,
+          Awaited<ReturnType<typeof dbtDbtGetDagCheck>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtDbtGetDagCheck<TData = Awaited<ReturnType<typeof dbtDbtGetDagCheck>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    check: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetDagCheck>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtDbtGetDagCheck>>,
+          TError,
+          Awaited<ReturnType<typeof dbtDbtGetDagCheck>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtDbtGetDagCheck<TData = Awaited<ReturnType<typeof dbtDbtGetDagCheck>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    check: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetDagCheck>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Result of a DAG check
+ */
+
+export function useDbtDbtGetDagCheck<TData = Awaited<ReturnType<typeof dbtDbtGetDagCheck>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    check: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetDagCheck>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtDbtGetDagCheckQueryOptions(workspace,id,check,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtListDeploymentsResponse200 = {
   data: DbtDeploymentPage
   status: 200
 }
@@ -19312,6 +19589,301 @@ export function useDbtEnvironmentState<TData = Awaited<ReturnType<typeof dbtEnvi
 
 
 
+export type dbtDbtCreateTryResponse202 = {
+  data: DbtTry
+  status: 202
+}
+
+export type dbtDbtCreateTryResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type dbtDbtCreateTryResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtDbtCreateTryResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtDbtCreateTryResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtDbtCreateTryResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
+export type dbtDbtCreateTryResponse422 = {
+  data: ErrorBody
+  status: 422
+}
+
+export type dbtDbtCreateTryResponse423 = {
+  data: ErrorBody
+  status: 423
+}
+
+export type dbtDbtCreateTryResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtDbtCreateTryResponseSuccess = (dbtDbtCreateTryResponse202) & {
+  headers: Headers;
+};
+export type dbtDbtCreateTryResponseError = (dbtDbtCreateTryResponse400 | dbtDbtCreateTryResponse401 | dbtDbtCreateTryResponse403 | dbtDbtCreateTryResponse404 | dbtDbtCreateTryResponse409 | dbtDbtCreateTryResponse422 | dbtDbtCreateTryResponse423 | dbtDbtCreateTryResponse500) & {
+  headers: Headers;
+};
+
+export type dbtDbtCreateTryResponse = (dbtDbtCreateTryResponseSuccess | dbtDbtCreateTryResponseError)
+
+export const getDbtDbtCreateTryUrl = (workspace: string,
+    id: string,
+    env: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/environments/${encodeURIComponent(env)}/tries`
+}
+
+/**
+ * Needs `dbt:deploy` and "request" on the environment's access list. The first refusal that applies is answered, in the order: production, Airflow not ready, access, approval, freeze window, another try, an open deployment, a run of the DAG, the check, the DAG.
+ * @summary Run one DAG of a checked commit on an environment
+ */
+export const dbtDbtCreateTry = async (workspace: string,
+    id: string,
+    env: string,
+    dbtCreateTryRequest: DbtCreateTryRequest, options?: Parameters<typeof customInstance>[1]): Promise<dbtDbtCreateTryResponse> => {
+
+  return customInstance<dbtDbtCreateTryResponse>(getDbtDbtCreateTryUrl(workspace,id,env),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dbtCreateTryRequest)
+  }
+);}
+
+
+
+
+
+export const getDbtDbtCreateTryMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtDbtCreateTry>>, TError,{workspace: string;id: string;env: string;data: DbtCreateTryRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtDbtCreateTry>>, TError,{workspace: string;id: string;env: string;data: DbtCreateTryRequest}, TContext> => {
+
+const mutationKey = ['dbtDbtCreateTry'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtDbtCreateTry>>, {workspace: string;id: string;env: string;data: DbtCreateTryRequest}> = (props) => {
+          const {workspace,id,env,data} = props ?? {};
+
+          return  dbtDbtCreateTry(workspace,id,env,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtDbtCreateTryMutationResult = NonNullable<Awaited<ReturnType<typeof dbtDbtCreateTry>>>
+    export type DbtDbtCreateTryMutationBody = DbtCreateTryRequest
+    export type DbtDbtCreateTryMutationError = ErrorBody
+
+    /**
+ * @summary Run one DAG of a checked commit on an environment
+ */
+export const useDbtDbtCreateTry = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtDbtCreateTry>>, TError,{workspace: string;id: string;env: string;data: DbtCreateTryRequest}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtDbtCreateTry>>,
+        TError,
+        {workspace: string;id: string;env: string;data: DbtCreateTryRequest},
+        TContext
+      > => {
+      return useMutation(getDbtDbtCreateTryMutationOptions(options), queryClient);
+    }
+    export type dbtDbtGetTryOptionsResponse200 = {
+  data: DbtTryOptions
+  status: 200
+}
+
+export type dbtDbtGetTryOptionsResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtDbtGetTryOptionsResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtDbtGetTryOptionsResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtDbtGetTryOptionsResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtDbtGetTryOptionsResponseSuccess = (dbtDbtGetTryOptionsResponse200) & {
+  headers: Headers;
+};
+export type dbtDbtGetTryOptionsResponseError = (dbtDbtGetTryOptionsResponse401 | dbtDbtGetTryOptionsResponse403 | dbtDbtGetTryOptionsResponse404 | dbtDbtGetTryOptionsResponse500) & {
+  headers: Headers;
+};
+
+export type dbtDbtGetTryOptionsResponse = (dbtDbtGetTryOptionsResponseSuccess | dbtDbtGetTryOptionsResponseError)
+
+export const getDbtDbtGetTryOptionsUrl = (workspace: string,
+    id: string,
+    env: string,
+    params?: DbtDbtGetTryOptionsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/environments/${encodeURIComponent(env)}/try-options?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/environments/${encodeURIComponent(env)}/try-options`
+}
+
+/**
+ * @summary Whether a try can start on an environment now
+ */
+export const dbtDbtGetTryOptions = async (workspace: string,
+    id: string,
+    env: string,
+    params?: DbtDbtGetTryOptionsParams, options?: Parameters<typeof customInstance>[1]): Promise<dbtDbtGetTryOptionsResponse> => {
+
+  return customInstance<dbtDbtGetTryOptionsResponse>(getDbtDbtGetTryOptionsUrl(workspace,id,env,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtDbtGetTryOptionsQueryKey = (workspace: string,
+    id: string,
+    env: string,
+    params?: DbtDbtGetTryOptionsParams,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/environments/${encodeURIComponent(env)}/try-options`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getDbtDbtGetTryOptionsQueryOptions = <TData = Awaited<ReturnType<typeof dbtDbtGetTryOptions>>, TError = ErrorBody>(workspace: string,
+    id: string,
+    env: string,
+    params?: DbtDbtGetTryOptionsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetTryOptions>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtDbtGetTryOptionsQueryKey(workspace,id,env,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtDbtGetTryOptions>>> = ({ signal }) => dbtDbtGetTryOptions(workspace,id,env,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined && env !== null && env !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetTryOptions>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtDbtGetTryOptionsQueryResult = NonNullable<Awaited<ReturnType<typeof dbtDbtGetTryOptions>>>
+export type DbtDbtGetTryOptionsQueryError = ErrorBody
+
+
+export function useDbtDbtGetTryOptions<TData = Awaited<ReturnType<typeof dbtDbtGetTryOptions>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    env: string,
+    params: undefined |  DbtDbtGetTryOptionsParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetTryOptions>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtDbtGetTryOptions>>,
+          TError,
+          Awaited<ReturnType<typeof dbtDbtGetTryOptions>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtDbtGetTryOptions<TData = Awaited<ReturnType<typeof dbtDbtGetTryOptions>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    env: string,
+    params?: DbtDbtGetTryOptionsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetTryOptions>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtDbtGetTryOptions>>,
+          TError,
+          Awaited<ReturnType<typeof dbtDbtGetTryOptions>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtDbtGetTryOptions<TData = Awaited<ReturnType<typeof dbtDbtGetTryOptions>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    env: string,
+    params?: DbtDbtGetTryOptionsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetTryOptions>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Whether a try can start on an environment now
+ */
+
+export function useDbtDbtGetTryOptions<TData = Awaited<ReturnType<typeof dbtDbtGetTryOptions>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    env: string,
+    params?: DbtDbtGetTryOptionsParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetTryOptions>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtDbtGetTryOptionsQueryOptions(workspace,id,env,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
 export type dbtSetWapResponse200 = {
   data: DbtEnvironmentDto
   status: 200
@@ -19337,6 +19909,11 @@ export type dbtSetWapResponse404 = {
   status: 404
 }
 
+export type dbtSetWapResponse409 = {
+  data: ErrorBody
+  status: 409
+}
+
 export type dbtSetWapResponse500 = {
   data: ErrorBody
   status: 500
@@ -19345,7 +19922,7 @@ export type dbtSetWapResponse500 = {
 export type dbtSetWapResponseSuccess = (dbtSetWapResponse200) & {
   headers: Headers;
 };
-export type dbtSetWapResponseError = (dbtSetWapResponse400 | dbtSetWapResponse401 | dbtSetWapResponse403 | dbtSetWapResponse404 | dbtSetWapResponse500) & {
+export type dbtSetWapResponseError = (dbtSetWapResponse400 | dbtSetWapResponse401 | dbtSetWapResponse403 | dbtSetWapResponse404 | dbtSetWapResponse409 | dbtSetWapResponse500) & {
   headers: Headers;
 };
 
@@ -23999,7 +24576,7 @@ export const getDbtGetDeployGateUrl = (workspace: string,
 }
 
 /**
- * The deploy gate, in the requirement shape of the merge gate. `POST .../deployments` and `approve` apply the same rules (environment access, approvals needed, freeze window, open deployment). A production backfill over more than one partition always needs an approval; the server counts the partitions from `backfill_from` and `backfill_to`, and a backfill it cannot count counts as many. A range that ends before it starts is 400 `validation`.
+ * The deploy gate, in the requirement shape of the merge gate. `POST .../deployments` and `approve` apply the same rules (environment access, approvals needed, freeze window, open deployment). A production backfill over more than one partition always needs an approval; the server counts the partitions from `backfill_from` and `backfill_to`, and a backfill it cannot count counts as many. A range that ends before it starts is 400 `validation`. A mapped Airflow environment also has `airflow_ready`, `dags_load`, `dag_ids_free` and `removed_dag_running`.
  * @summary Why a release cannot go to an environment yet
  */
 export const dbtGetDeployGate = async (workspace: string,
@@ -24101,6 +24678,156 @@ export function useDbtGetDeployGate<TData = Awaited<ReturnType<typeof dbtGetDepl
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
   const queryOptions = getDbtGetDeployGateQueryOptions(workspace,id,release,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtDbtGetRolloutResponse200 = {
+  data: DbtRollout
+  status: 200
+}
+
+export type dbtDbtGetRolloutResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtDbtGetRolloutResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtDbtGetRolloutResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtDbtGetRolloutResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtDbtGetRolloutResponseSuccess = (dbtDbtGetRolloutResponse200) & {
+  headers: Headers;
+};
+export type dbtDbtGetRolloutResponseError = (dbtDbtGetRolloutResponse401 | dbtDbtGetRolloutResponse403 | dbtDbtGetRolloutResponse404 | dbtDbtGetRolloutResponse500) & {
+  headers: Headers;
+};
+
+export type dbtDbtGetRolloutResponse = (dbtDbtGetRolloutResponseSuccess | dbtDbtGetRolloutResponseError)
+
+export const getDbtDbtGetRolloutUrl = (workspace: string,
+    id: string,
+    release: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/releases/${encodeURIComponent(release)}/rollout`
+}
+
+/**
+ * @summary Where a release is, per environment, and its DAGs
+ */
+export const dbtDbtGetRollout = async (workspace: string,
+    id: string,
+    release: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtDbtGetRolloutResponse> => {
+
+  return customInstance<dbtDbtGetRolloutResponse>(getDbtDbtGetRolloutUrl(workspace,id,release),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtDbtGetRolloutQueryKey = (workspace: string,
+    id: string,
+    release: string,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/releases/${encodeURIComponent(release)}/rollout`
+    ] as const;
+    }
+
+
+export const getDbtDbtGetRolloutQueryOptions = <TData = Awaited<ReturnType<typeof dbtDbtGetRollout>>, TError = ErrorBody>(workspace: string,
+    id: string,
+    release: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetRollout>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtDbtGetRolloutQueryKey(workspace,id,release);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtDbtGetRollout>>> = ({ signal }) => dbtDbtGetRollout(workspace,id,release, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined && release !== null && release !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetRollout>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtDbtGetRolloutQueryResult = NonNullable<Awaited<ReturnType<typeof dbtDbtGetRollout>>>
+export type DbtDbtGetRolloutQueryError = ErrorBody
+
+
+export function useDbtDbtGetRollout<TData = Awaited<ReturnType<typeof dbtDbtGetRollout>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    release: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetRollout>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtDbtGetRollout>>,
+          TError,
+          Awaited<ReturnType<typeof dbtDbtGetRollout>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtDbtGetRollout<TData = Awaited<ReturnType<typeof dbtDbtGetRollout>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    release: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetRollout>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtDbtGetRollout>>,
+          TError,
+          Awaited<ReturnType<typeof dbtDbtGetRollout>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtDbtGetRollout<TData = Awaited<ReturnType<typeof dbtDbtGetRollout>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    release: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetRollout>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Where a release is, per environment, and its DAGs
+ */
+
+export function useDbtDbtGetRollout<TData = Awaited<ReturnType<typeof dbtDbtGetRollout>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    release: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetRollout>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtDbtGetRolloutQueryOptions(workspace,id,release,options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 
@@ -29288,6 +30015,428 @@ export const useDbtTestProjectConnection = <TError = ErrorBody,
         TContext
       > => {
       return useMutation(getDbtTestProjectConnectionMutationOptions(options), queryClient);
+    }
+    export type dbtDbtListTriesResponse200 = {
+  data: DbtTryList
+  status: 200
+}
+
+export type dbtDbtListTriesResponse400 = {
+  data: ErrorBody
+  status: 400
+}
+
+export type dbtDbtListTriesResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtDbtListTriesResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtDbtListTriesResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtDbtListTriesResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtDbtListTriesResponseSuccess = (dbtDbtListTriesResponse200) & {
+  headers: Headers;
+};
+export type dbtDbtListTriesResponseError = (dbtDbtListTriesResponse400 | dbtDbtListTriesResponse401 | dbtDbtListTriesResponse403 | dbtDbtListTriesResponse404 | dbtDbtListTriesResponse500) & {
+  headers: Headers;
+};
+
+export type dbtDbtListTriesResponse = (dbtDbtListTriesResponseSuccess | dbtDbtListTriesResponseError)
+
+export const getDbtDbtListTriesUrl = (workspace: string,
+    id: string,
+    params?: DbtDbtListTriesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/tries?${stringifiedParams}` : `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/tries`
+}
+
+/**
+ * At most 50.
+ * @summary Tries of a project, newest first
+ */
+export const dbtDbtListTries = async (workspace: string,
+    id: string,
+    params?: DbtDbtListTriesParams, options?: Parameters<typeof customInstance>[1]): Promise<dbtDbtListTriesResponse> => {
+
+  return customInstance<dbtDbtListTriesResponse>(getDbtDbtListTriesUrl(workspace,id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtDbtListTriesQueryKey = (workspace: string,
+    id: string,
+    params?: DbtDbtListTriesParams,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/tries`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getDbtDbtListTriesQueryOptions = <TData = Awaited<ReturnType<typeof dbtDbtListTries>>, TError = ErrorBody>(workspace: string,
+    id: string,
+    params?: DbtDbtListTriesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtListTries>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtDbtListTriesQueryKey(workspace,id,params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtDbtListTries>>> = ({ signal }) => dbtDbtListTries(workspace,id,params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtDbtListTries>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtDbtListTriesQueryResult = NonNullable<Awaited<ReturnType<typeof dbtDbtListTries>>>
+export type DbtDbtListTriesQueryError = ErrorBody
+
+
+export function useDbtDbtListTries<TData = Awaited<ReturnType<typeof dbtDbtListTries>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    params: undefined |  DbtDbtListTriesParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtListTries>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtDbtListTries>>,
+          TError,
+          Awaited<ReturnType<typeof dbtDbtListTries>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtDbtListTries<TData = Awaited<ReturnType<typeof dbtDbtListTries>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    params?: DbtDbtListTriesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtListTries>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtDbtListTries>>,
+          TError,
+          Awaited<ReturnType<typeof dbtDbtListTries>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtDbtListTries<TData = Awaited<ReturnType<typeof dbtDbtListTries>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    params?: DbtDbtListTriesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtListTries>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Tries of a project, newest first
+ */
+
+export function useDbtDbtListTries<TData = Awaited<ReturnType<typeof dbtDbtListTries>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    params?: DbtDbtListTriesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtListTries>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtDbtListTriesQueryOptions(workspace,id,params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtDbtGetTryResponse200 = {
+  data: DbtTry
+  status: 200
+}
+
+export type dbtDbtGetTryResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtDbtGetTryResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtDbtGetTryResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtDbtGetTryResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtDbtGetTryResponseSuccess = (dbtDbtGetTryResponse200) & {
+  headers: Headers;
+};
+export type dbtDbtGetTryResponseError = (dbtDbtGetTryResponse401 | dbtDbtGetTryResponse403 | dbtDbtGetTryResponse404 | dbtDbtGetTryResponse500) & {
+  headers: Headers;
+};
+
+export type dbtDbtGetTryResponse = (dbtDbtGetTryResponseSuccess | dbtDbtGetTryResponseError)
+
+export const getDbtDbtGetTryUrl = (workspace: string,
+    id: string,
+    _try: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/tries/${encodeURIComponent(_try)}`
+}
+
+/**
+ * @summary One try
+ */
+export const dbtDbtGetTry = async (workspace: string,
+    id: string,
+    _try: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtDbtGetTryResponse> => {
+
+  return customInstance<dbtDbtGetTryResponse>(getDbtDbtGetTryUrl(workspace,id,_try),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtDbtGetTryQueryKey = (workspace: string,
+    id: string,
+    _try: string,) => {
+    return [
+    `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/tries/${encodeURIComponent(_try)}`
+    ] as const;
+    }
+
+
+export const getDbtDbtGetTryQueryOptions = <TData = Awaited<ReturnType<typeof dbtDbtGetTry>>, TError = ErrorBody>(workspace: string,
+    id: string,
+    _try: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetTry>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getDbtDbtGetTryQueryKey(workspace,id,_try);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof dbtDbtGetTry>>> = ({ signal }) => dbtDbtGetTry(workspace,id,_try, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: workspace !== null && workspace !== undefined && id !== null && id !== undefined && _try !== null && _try !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetTry>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type DbtDbtGetTryQueryResult = NonNullable<Awaited<ReturnType<typeof dbtDbtGetTry>>>
+export type DbtDbtGetTryQueryError = ErrorBody
+
+
+export function useDbtDbtGetTry<TData = Awaited<ReturnType<typeof dbtDbtGetTry>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    _try: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetTry>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtDbtGetTry>>,
+          TError,
+          Awaited<ReturnType<typeof dbtDbtGetTry>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtDbtGetTry<TData = Awaited<ReturnType<typeof dbtDbtGetTry>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    _try: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetTry>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof dbtDbtGetTry>>,
+          TError,
+          Awaited<ReturnType<typeof dbtDbtGetTry>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useDbtDbtGetTry<TData = Awaited<ReturnType<typeof dbtDbtGetTry>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    _try: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetTry>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary One try
+ */
+
+export function useDbtDbtGetTry<TData = Awaited<ReturnType<typeof dbtDbtGetTry>>, TError = ErrorBody>(
+ workspace: string,
+    id: string,
+    _try: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof dbtDbtGetTry>>, TError, TData>>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getDbtDbtGetTryQueryOptions(workspace,id,_try,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+export type dbtDbtStopTryResponse202 = {
+  data: DbtTry
+  status: 202
+}
+
+export type dbtDbtStopTryResponse401 = {
+  data: ErrorBody
+  status: 401
+}
+
+export type dbtDbtStopTryResponse403 = {
+  data: ErrorBody
+  status: 403
+}
+
+export type dbtDbtStopTryResponse404 = {
+  data: ErrorBody
+  status: 404
+}
+
+export type dbtDbtStopTryResponse500 = {
+  data: ErrorBody
+  status: 500
+}
+
+export type dbtDbtStopTryResponseSuccess = (dbtDbtStopTryResponse202) & {
+  headers: Headers;
+};
+export type dbtDbtStopTryResponseError = (dbtDbtStopTryResponse401 | dbtDbtStopTryResponse403 | dbtDbtStopTryResponse404 | dbtDbtStopTryResponse500) & {
+  headers: Headers;
+};
+
+export type dbtDbtStopTryResponse = (dbtDbtStopTryResponseSuccess | dbtDbtStopTryResponseError)
+
+export const getDbtDbtStopTryUrl = (workspace: string,
+    id: string,
+    _try: string,) => {
+
+
+
+
+  return `/api/ws/${encodeURIComponent(workspace)}/dbt/projects/${encodeURIComponent(id)}/tries/${encodeURIComponent(_try)}/stop`
+}
+
+/**
+ * For the person who started it, or with `dbt:deploy` and "request" on the environment. Asking again, or after the end, answers the same.
+ * @summary Stop a try
+ */
+export const dbtDbtStopTry = async (workspace: string,
+    id: string,
+    _try: string, options?: Parameters<typeof customInstance>[1]): Promise<dbtDbtStopTryResponse> => {
+
+  return customInstance<dbtDbtStopTryResponse>(getDbtDbtStopTryUrl(workspace,id,_try),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getDbtDbtStopTryMutationOptions = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtDbtStopTry>>, TError,{workspace: string;id: string;_try: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+): UseMutationOptions<Awaited<ReturnType<typeof dbtDbtStopTry>>, TError,{workspace: string;id: string;_try: string}, TContext> => {
+
+const mutationKey = ['dbtDbtStopTry'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof dbtDbtStopTry>>, {workspace: string;id: string;_try: string}> = (props) => {
+          const {workspace,id,_try} = props ?? {};
+
+          return  dbtDbtStopTry(workspace,id,_try,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DbtDbtStopTryMutationResult = NonNullable<Awaited<ReturnType<typeof dbtDbtStopTry>>>
+
+    export type DbtDbtStopTryMutationError = ErrorBody
+
+    /**
+ * @summary Stop a try
+ */
+export const useDbtDbtStopTry = <TError = ErrorBody,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof dbtDbtStopTry>>, TError,{workspace: string;id: string;_try: string}, TContext>, request?: SecondParameter<typeof customInstance>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof dbtDbtStopTry>>,
+        TError,
+        {workspace: string;id: string;_try: string},
+        TContext
+      > => {
+      return useMutation(getDbtDbtStopTryMutationOptions(options), queryClient);
     }
     export type dbtListWorkspaceRunsResponse200 = {
   data: DbtWorkspaceRunPage

@@ -4149,6 +4149,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             allow_hosts: config.automation.webhook_allow_hosts.clone(),
         },
         resolver: std::sync::Arc::new(egret_egress::SystemResolver),
+        airflow_enabled: config.airflow.enabled,
         branches: std::sync::Arc::new(egret_dbt::GitBranchProbe),
         subdirectories: std::sync::Arc::new(egret_dbt::GitSubdirectoryProbe),
         commits: std::sync::Arc::new(egret_dbt::GitCommitInspector),

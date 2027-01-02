@@ -3176,7 +3176,7 @@
             }
           },
           "409": {
-            "description": "`airflow_busy`: a delete runs",
+            "description": "`airflow_busy`: a delete runs; `airflow_pointer_held`: a deployment or a try is using the instance",
             "content": {
               "application/json": {
                 "schema": {
@@ -32804,7 +32804,7 @@
             }
           },
           "409": {
-            "description": "`airflow_busy`: the instance is being deleted; `airflow_environment_mapped`: another environment of the project uses it",
+            "description": "`airflow_busy`: the instance is being deleted; `airflow_environment_mapped`: another environment of the project uses it; `airflow_safe_publish`: the environment has safe publish on; `airflow_pointer_held`: a deployment or a try is using the instance",
             "content": {
               "application/json": {
                 "schema": {
@@ -57781,6 +57781,245 @@
         ]
       }
     },
+    "/api/ws/{workspace}/dbt/projects/{id}/dag-checks": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Check the DAG files of a commit",
+        "description": "Takes the pushed tip of a branch, or a commit: exactly one.",
+        "operationId": "dbt_create_dag_check",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtCreateDagCheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtDagCheck"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`validation`: not exactly one of a branch and a full commit id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:develop, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`branch_not_on_remote`, `git_clone_failed` or `airflow_not_ready`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/dag-checks/{check}": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Result of a DAG check",
+        "operationId": "dbt_get_dag_check",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "check",
+            "in": "path",
+            "description": "DAG check id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtDagCheck"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or DAG check not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/ws/{workspace}/dbt/projects/{id}/deployments": {
       "get": {
         "tags": [
@@ -63147,6 +63386,284 @@
         ]
       }
     },
+    "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/tries": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Run one DAG of a checked commit on an environment",
+        "description": "Needs `dbt:deploy` and \"request\" on the environment's access list. The first refusal that applies is answered, in the order: production, Airflow not ready, access, approval, freeze window, another try, an open deployment, a run of the DAG, the check, the DAG.",
+        "operationId": "dbt_create_try",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DbtCreateTryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtTry"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`validation`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`deploy_not_allowed_in_env`, missing dbt:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or environment not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`airflow_needs_approval`, `airflow_try_running`, `airflow_deploy_open` or `airflow_dag_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`airflow_production_try`, `airflow_not_ready`, `airflow_check_not_passed` or `airflow_dag_unknown`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "423": {
+            "description": "`freeze_window`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/try-options": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Whether a try can start on an environment now",
+        "operationId": "dbt_get_try_options",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "Environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "dag_id",
+            "in": "query",
+            "description": "The DAG to be run",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtTryOptions"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or environment not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/ws/{workspace}/dbt/projects/{id}/environments/{env}/wap": {
       "put": {
         "tags": [
@@ -63247,6 +63764,16 @@
           },
           "404": {
             "description": "Project or object not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`wap_build_running`, or `airflow_environment_mapped`: the environment uses an Airflow instance",
             "content": {
               "application/json": {
                 "schema": {
@@ -67439,7 +67966,7 @@
           "dbt"
         ],
         "summary": "Why a release cannot go to an environment yet",
-        "description": "The deploy gate, in the requirement shape of the merge gate. `POST .../deployments` and `approve` apply the same rules (environment access, approvals needed, freeze window, open deployment). A production backfill over more than one partition always needs an approval; the server counts the partitions from `backfill_from` and `backfill_to`, and a backfill it cannot count counts as many. A range that ends before it starts is 400 `validation`.",
+        "description": "The deploy gate, in the requirement shape of the merge gate. `POST .../deployments` and `approve` apply the same rules (environment access, approvals needed, freeze window, open deployment). A production backfill over more than one partition always needs an approval; the server counts the partitions from `backfill_from` and `backfill_to`, and a backfill it cannot count counts as many. A range that ends before it starts is 400 `validation`. A mapped Airflow environment also has `airflow_ready`, `dags_load`, `dag_ids_free` and `removed_dag_running`.",
         "operationId": "get_deploy_gate",
         "parameters": [
           {
@@ -67589,6 +68116,114 @@
           },
           "404": {
             "description": "Project, release or environment not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/releases/{release}/rollout": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Where a release is, per environment, and its DAGs",
+        "operationId": "dbt_get_rollout",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "release",
+            "in": "path",
+            "description": "Release id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtRollout"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:release:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or release not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -72516,6 +73151,364 @@
           },
           "404": {
             "description": "Project, session or path not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/tries": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Tries of a project, newest first",
+        "description": "At most 50.",
+        "operationId": "dbt_list_tries",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "environment",
+            "in": "query",
+            "description": "Only this environment",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "commit",
+            "in": "query",
+            "description": "Only this commit",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 50 (default 50)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtTryList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:release:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/tries/{try}": {
+      "get": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "One try",
+        "operationId": "dbt_get_try",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "try",
+            "in": "path",
+            "description": "Try id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtTry"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing dbt:read or dbt:release:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or try not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/dbt/projects/{id}/tries/{try}/stop": {
+      "post": {
+        "tags": [
+          "dbt"
+        ],
+        "summary": "Stop a try",
+        "description": "For the person who started it, or with `dbt:deploy` and \"request\" on the environment. Asking again, or after the end, answers the same.",
+        "operationId": "dbt_stop_try",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Project id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "try",
+            "in": "path",
+            "description": "Try id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Stopping",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DbtTry"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`deploy_not_allowed_in_env`, missing dbt:read, or the dbt module is disabled for this workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project or try not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -78857,7 +79850,9 @@
           "airflow_busy",
           "airflow_not_configured",
           "airflow_namespace_not_listed",
-          "airflow_tier_mismatch"
+          "airflow_tier_mismatch",
+          "airflow_safe_publish",
+          "airflow_pointer_held"
         ]
       },
       "AirflowEvent": {
@@ -89298,6 +90293,14 @@
                 "$ref": "#/components/schemas/DbtCheckCounts"
               }
             ]
+          },
+          "dag_check_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The DAG check behind a check of the DAG files."
           }
         }
       },
@@ -90521,6 +91524,26 @@
           }
         }
       },
+      "DbtCreateDagCheckRequest": {
+        "type": "object",
+        "description": "Exactly one of the two.",
+        "properties": {
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its pushed tip is checked."
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A full commit id (40 hex characters)."
+          }
+        }
+      },
       "DbtCreateDeploymentRequest": {
         "type": "object",
         "description": "Body of `POST .../environments/{env}/deployments`.",
@@ -90939,6 +91962,26 @@
           }
         }
       },
+      "DbtCreateTryRequest": {
+        "type": "object",
+        "required": [
+          "dag_check_id",
+          "dag_id",
+          "branch"
+        ],
+        "properties": {
+          "dag_check_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "dag_id": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          }
+        }
+      },
       "DbtCustomCheck": {
         "type": "object",
         "description": "One custom check: a command run in the CI job after the built-in checks.",
@@ -90966,6 +92009,268 @@
             "description": "`true` hands the check a short-lived engine token (`DBT_ENV_SECRET_EGRET_ENGINE_TOKEN`),\nvalid for the check's own time limit at most. Default `false`: the script gets none."
           }
         }
+      },
+      "DbtDagCheck": {
+        "type": "object",
+        "description": "The DAG files of one commit, loaded and checked.",
+        "required": [
+          "id",
+          "commit",
+          "state",
+          "created_at",
+          "errors",
+          "warnings",
+          "dags",
+          "truncated"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DbtDagCheckState"
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtDagCheckReason"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "log_tail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `archive_failed`: the last lines of `dbt deps` or `dbt parse`."
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtDagCheckError"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtDagCheckWarning"
+            }
+          },
+          "dags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtDagCheckDag"
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "More than 500 DAGs, 5,000 tasks or 200 problems."
+          }
+        }
+      },
+      "DbtDagCheckDag": {
+        "type": "object",
+        "required": [
+          "dag_id",
+          "file",
+          "digest",
+          "tasks"
+        ],
+        "properties": {
+          "dag_id": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "schedule": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "digest": {
+            "type": "string"
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtDagCheckTask"
+            }
+          }
+        }
+      },
+      "DbtDagCheckError": {
+        "type": "object",
+        "required": [
+          "code",
+          "file",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/DbtDagCheckErrorCode"
+          },
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "dag_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "DbtDagCheckErrorCode": {
+        "type": "string",
+        "enum": [
+          "import_error",
+          "serialization_error",
+          "file_timeout",
+          "duplicate_dag_id",
+          "bad_schedule",
+          "versioning_off",
+          "rerun_on_latest",
+          "executor_config"
+        ]
+      },
+      "DbtDagCheckReason": {
+        "type": "string",
+        "description": "Why a check is `errored`.",
+        "enum": [
+          "archive_failed",
+          "archive_too_large",
+          "check_timeout",
+          "check_unavailable",
+          "result_too_large"
+        ]
+      },
+      "DbtDagCheckState": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "running",
+          "passed",
+          "failed",
+          "errored"
+        ]
+      },
+      "DbtDagCheckTask": {
+        "type": "object",
+        "required": [
+          "task_id",
+          "operator",
+          "kind"
+        ],
+        "properties": {
+          "task_id": {
+            "type": "string"
+          },
+          "operator": {
+            "type": "string"
+          },
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DbtDagTaskKind"
+          }
+        }
+      },
+      "DbtDagCheckWarning": {
+        "type": "object",
+        "required": [
+          "code",
+          "file",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/DbtDagCheckWarningCode"
+          },
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "dag_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "DbtDagCheckWarningCode": {
+        "type": "string",
+        "enum": [
+          "no_owner",
+          "needs_connection",
+          "needs_variable",
+          "deferrable_warehouse"
+        ]
+      },
+      "DbtDagTaskKind": {
+        "type": "string",
+        "enum": [
+          "dbt",
+          "sensor",
+          "mail",
+          "other"
+        ]
       },
       "DbtDataDiff": {
         "type": "object",
@@ -91497,6 +92802,49 @@
             "properties": {
               "timeline": {
                 "$ref": "#/components/schemas/DbtDeploymentTimeline"
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/DbtRolloutStep"
+                },
+                "description": "The steps of an Airflow deployment, in the order they started; empty without Airflow."
+              },
+              "confirm_until": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time",
+                "description": "Airflow must have loaded the release by then."
+              },
+              "confirm_seconds": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64"
+              },
+              "waits_for_try": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DbtTryRef",
+                    "description": "The try this deployment waits for."
+                  }
+                ]
+              },
+              "failure": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DbtRolloutFailure"
+                  }
+                ]
               }
             }
           }
@@ -99206,6 +100554,18 @@
             "type": "string",
             "description": "Project root inside the repository; empty means the repository root."
           },
+          "dags_folder": {
+            "type": "string",
+            "description": "Folder of the DAG files inside the project."
+          },
+          "try_environment_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The environment of the project a try can run on: not production, and mapped to Airflow."
+          },
           "git_secret_id": {
             "type": [
               "string",
@@ -100174,6 +101534,22 @@
           }
         }
       },
+      "DbtReleaseRef": {
+        "type": "object",
+        "required": [
+          "id",
+          "label"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "label": {
+            "type": "string"
+          }
+        }
+      },
       "DbtReleaseSource": {
         "type": "string",
         "enum": [
@@ -100357,6 +101733,308 @@
             "description": "The host login, for a review that came from the host."
           }
         }
+      },
+      "DbtRollout": {
+        "type": "object",
+        "description": "One release in every environment, and its DAGs.",
+        "required": [
+          "release_id",
+          "environments",
+          "dags"
+        ],
+        "properties": {
+          "release_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "previous_release": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtReleaseRef",
+                "description": "What `change` compares with."
+              }
+            ]
+          },
+          "dag_check": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtRolloutCheck",
+                "description": "`null` when the release was never checked."
+              }
+            ]
+          },
+          "environments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtRolloutEnvironment"
+            }
+          },
+          "dags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtRolloutDag"
+            }
+          }
+        }
+      },
+      "DbtRolloutCheck": {
+        "type": "object",
+        "required": [
+          "id",
+          "state"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DbtDagCheckState"
+          },
+          "seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "DbtRolloutDag": {
+        "type": "object",
+        "required": [
+          "dag_id",
+          "environments"
+        ],
+        "properties": {
+          "dag_id": {
+            "type": "string"
+          },
+          "change": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtRolloutDagChange",
+                "description": "Against `previous_release`; `null` when there is nothing to compare with."
+              }
+            ]
+          },
+          "environments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtRolloutDagEnvironment"
+            }
+          }
+        }
+      },
+      "DbtRolloutDagChange": {
+        "type": "string",
+        "enum": [
+          "new",
+          "changed",
+          "none",
+          "removed"
+        ]
+      },
+      "DbtRolloutDagEnvironment": {
+        "type": "object",
+        "required": [
+          "environment_id",
+          "state"
+        ],
+        "properties": {
+          "environment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DbtRolloutDagState"
+          }
+        }
+      },
+      "DbtRolloutDagState": {
+        "type": "string",
+        "enum": [
+          "not_deployed",
+          "waiting",
+          "loaded",
+          "failed",
+          "unknown"
+        ]
+      },
+      "DbtRolloutEnvironment": {
+        "type": "object",
+        "required": [
+          "environment_id",
+          "environment_name",
+          "deployment_type",
+          "airflow"
+        ],
+        "properties": {
+          "environment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "environment_name": {
+            "type": "string"
+          },
+          "deployment_type": {
+            "$ref": "#/components/schemas/DbtDeploymentType"
+          },
+          "airflow": {
+            "type": "boolean",
+            "description": "The environment uses an Airflow instance."
+          },
+          "release_now": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtReleaseRef",
+                "description": "What the environment runs; `null` when it has no release."
+              }
+            ]
+          },
+          "confirmed": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`false` while Airflow has not confirmed `release_now`; `null` without Airflow."
+          },
+          "deployment": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtDeploymentDetailDto",
+                "description": "The newest deployment of this release here; `null` when it was never deployed here."
+              }
+            ]
+          },
+          "try": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtTryRef",
+                "description": "The try that runs here now."
+              }
+            ]
+          }
+        }
+      },
+      "DbtRolloutFailure": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/DbtRolloutFailureCode"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "DbtRolloutFailureCode": {
+        "type": "string",
+        "description": "Why a deployment to an Airflow environment failed.",
+        "enum": [
+          "dags_do_not_load",
+          "dag_id_taken",
+          "archive_failed",
+          "archive_too_large",
+          "not_confirmed",
+          "airflow_unreachable"
+        ]
+      },
+      "DbtRolloutStep": {
+        "type": "object",
+        "description": "One step of an Airflow deployment. A step that has not begun is not listed.",
+        "required": [
+          "step",
+          "state",
+          "started_at",
+          "done",
+          "total",
+          "waiting_for"
+        ],
+        "properties": {
+          "step": {
+            "$ref": "#/components/schemas/DbtRolloutStepName"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DbtRolloutStepState"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "code": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtRolloutFailureCode"
+              }
+            ]
+          },
+          "done": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "waiting_for": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "At most 5 DAG ids."
+          }
+        }
+      },
+      "DbtRolloutStepName": {
+        "type": "string",
+        "enum": [
+          "checking",
+          "pointing",
+          "confirming",
+          "starting",
+          "returning"
+        ]
+      },
+      "DbtRolloutStepState": {
+        "type": "string",
+        "enum": [
+          "running",
+          "done",
+          "failed"
+        ]
       },
       "DbtRunArtifactDto": {
         "type": "object",
@@ -102049,6 +103727,432 @@
           }
         }
       },
+      "DbtTry": {
+        "type": "object",
+        "description": "One DAG of a commit run on an environment that is not production.",
+        "required": [
+          "id",
+          "environment_id",
+          "environment_name",
+          "branch",
+          "commit",
+          "dag_id",
+          "state",
+          "created_at",
+          "waiting_for_instance",
+          "lines",
+          "tasks",
+          "restored",
+          "viewer_can"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "environment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "environment_name": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "dag_id": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DbtTryState"
+          },
+          "outcome": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtTryOutcome"
+              }
+            ]
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtTryReason"
+              }
+            ]
+          },
+          "started_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtUserRef"
+              }
+            ]
+          },
+          "stopped_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtUserRef"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "release_before": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtReleaseRef",
+                "description": "What the environment goes back to; `null`: it had no release."
+              }
+            ]
+          },
+          "waiting_for_instance": {
+            "type": "boolean",
+            "description": "The way back waits for an instance that is stopped or blocked."
+          },
+          "confirm_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "run_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtTryLine"
+            }
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtTryTask"
+            }
+          },
+          "restored": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "DAGs whose state was set back, at the end."
+          },
+          "viewer_can": {
+            "$ref": "#/components/schemas/DbtTryViewerCan"
+          }
+        }
+      },
+      "DbtTryLine": {
+        "type": "object",
+        "description": "One of the four lines of a try, in the order `checking`, `loading`, `running`, `returning`.",
+        "required": [
+          "line",
+          "state",
+          "done",
+          "total"
+        ],
+        "properties": {
+          "line": {
+            "$ref": "#/components/schemas/DbtTryLineName"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DbtTryLineState"
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "done": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "code": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtRolloutFailureCode"
+              }
+            ]
+          }
+        }
+      },
+      "DbtTryLineName": {
+        "type": "string",
+        "enum": [
+          "checking",
+          "loading",
+          "running",
+          "returning"
+        ]
+      },
+      "DbtTryLineState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "running",
+          "done",
+          "failed",
+          "skipped"
+        ]
+      },
+      "DbtTryList": {
+        "type": "object",
+        "description": "Newest first, at most 50.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DbtTry"
+            }
+          }
+        }
+      },
+      "DbtTryOptions": {
+        "type": "object",
+        "required": [
+          "allowed",
+          "environment_name",
+          "scheduled_jobs",
+          "active_runs"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "refusal": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtTryRefusal"
+              }
+            ]
+          },
+          "environment_name": {
+            "type": "string"
+          },
+          "release_now": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtReleaseRef"
+              }
+            ]
+          },
+          "scheduled_jobs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Enabled dbt jobs with a schedule in this environment."
+          },
+          "active_runs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "DAGs of the project with a run in progress, at most 20."
+          }
+        }
+      },
+      "DbtTryOutcome": {
+        "type": "string",
+        "enum": [
+          "passed",
+          "run_failed",
+          "not_loaded",
+          "stopped",
+          "time_limit",
+          "error"
+        ]
+      },
+      "DbtTryReason": {
+        "type": "string",
+        "enum": [
+          "dags_do_not_load",
+          "not_confirmed",
+          "airflow_unreachable"
+        ]
+      },
+      "DbtTryRef": {
+        "type": "object",
+        "description": "A try that holds an environment.",
+        "required": [
+          "id",
+          "dag_id",
+          "commit",
+          "since"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "dag_id": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "started_by": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DbtUserRef",
+                "description": "`null` when the person no longer exists."
+              }
+            ]
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "DbtTryRefusal": {
+        "type": "object",
+        "description": "Why a try is not possible now.",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "details": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        }
+      },
+      "DbtTryState": {
+        "type": "string",
+        "enum": [
+          "loading",
+          "running",
+          "returning",
+          "done"
+        ]
+      },
+      "DbtTryTask": {
+        "type": "object",
+        "required": [
+          "task_id",
+          "state"
+        ],
+        "properties": {
+          "task_id": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DbtTryTaskState"
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "try_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "DbtTryTaskState": {
+        "type": "string",
+        "enum": [
+          "not_started",
+          "queued",
+          "running",
+          "success",
+          "failed",
+          "skipped",
+          "retrying",
+          "upstream_failed"
+        ]
+      },
+      "DbtTryViewerCan": {
+        "type": "object",
+        "required": [
+          "stop"
+        ],
+        "properties": {
+          "stop": {
+            "type": "boolean"
+          }
+        }
+      },
       "DbtUpdateChangeRequestRequest": {
         "type": "object",
         "description": "Body of `PATCH .../change-requests/{n}`; the changes go to the host too.",
@@ -102430,6 +104534,13 @@
               "string",
               "null"
             ]
+          },
+          "dags_folder": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Folder of the DAG files inside the project; never empty."
           }
         }
       },

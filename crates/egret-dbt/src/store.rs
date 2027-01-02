@@ -25,6 +25,7 @@ struct Row {
     repo_url: String,
     default_branch: String,
     subdirectory: String,
+    dags_folder: String,
     git_secret_id: Option<Uuid>,
     engine_database_id: Uuid,
     dev_catalog: String,
@@ -38,7 +39,7 @@ struct Row {
 
 macro_rules! cols {
     () => {
-        "p.id, p.name, p.repo_url, p.default_branch, p.subdirectory, p.git_secret_id, \
+        "p.id, p.name, p.repo_url, p.default_branch, p.subdirectory, p.dags_folder, p.git_secret_id, \
          p.engine_database_id, p.dev_catalog, p.dbt_version, p.created_by, p.created_at, p.updated_at"
     };
 }
@@ -83,6 +84,8 @@ impl TryFrom<Row> for DbtProjectDto {
             repo_url: r.repo_url,
             default_branch: r.default_branch,
             subdirectory: r.subdirectory,
+            dags_folder: r.dags_folder,
+            try_environment_id: None,
             git_secret_id: r.git_secret_id,
             engine_database_id: r.engine_database_id,
             engine_kind,
@@ -345,6 +348,7 @@ mod tests {
             repo_url: "https://git.example.test/shop.git".into(),
             default_branch: "main".into(),
             subdirectory: String::new(),
+            dags_folder: "dags".into(),
             git_secret_id: None,
             engine_database_id: Uuid::new_v4(),
             dev_catalog: "dbt_dev".into(),
