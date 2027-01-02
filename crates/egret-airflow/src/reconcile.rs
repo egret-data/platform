@@ -42,6 +42,7 @@ pub struct Claimed {
     namespace_gone: bool,
     alerted: bool,
     not_checked_since: Option<DateTime<Utc>>,
+    recheck_at: Option<DateTime<Utc>>,
     unready_since: Option<DateTime<Utc>>,
 }
 
@@ -243,6 +244,7 @@ fn claimed(row: &PgRow) -> Result<Claimed, Error> {
         namespace_gone: column(row, "namespace_gone")?,
         alerted: column(row, "alerted")?,
         not_checked_since: column(row, "not_checked_since")?,
+        recheck_at: column(row, "recheck_at")?,
         unready_since: column(row, "unready_since")?,
     })
 }
@@ -346,6 +348,7 @@ struct Kept {
     namespace_gone: bool,
     alerted: bool,
     not_checked_since: Option<DateTime<Utc>>,
+    recheck_at: Option<DateTime<Utc>>,
     unready_since: Option<DateTime<Utc>>,
 }
 
@@ -370,6 +373,7 @@ impl Run<'_> {
             namespace_gone: self.i.namespace_gone,
             alerted: self.i.alerted,
             not_checked_since: self.i.not_checked_since,
+            recheck_at: self.i.recheck_at,
             unready_since: self.i.unready_since,
         }
     }
@@ -413,7 +417,7 @@ impl Run<'_> {
              phase_since = CASE WHEN phase = $4 THEN phase_since ELSE $6 END, \
              next_at = $7, tries = $8, observed_generation = $9, held = $10, halted = $11, \
              rerun_migration = $12, namespace_gone = $13, alerted = $14, \
-             not_checked_since = $15, unready_since = $16 \
+             not_checked_since = $15, unready_since = $16, recheck_at = $17 \
              WHERE id = $1 AND lease_token = $2 AND generation = $3 AND lease_until > $6",
         )
         .bind(self.i.id)
@@ -432,6 +436,7 @@ impl Run<'_> {
         .bind(k.alerted)
         .bind(k.not_checked_since)
         .bind(k.unready_since)
+        .bind(k.recheck_at)
         .execute(&mut *tx)
         .await
         .map_err(internal)?;
@@ -484,7 +489,7 @@ impl Run<'_> {
         let mut k = self.kept(PARKED_SECONDS);
         k.observed = self.i.generation;
         (k.held, k.halted, k.alerted) = (false, false, false);
-        (k.not_checked_since, k.unready_since) = (None, None);
+        (k.not_checked_since, k.recheck_at, k.unready_since) = (None, None, None);
         self.write(P::Stopped, None, &k).await
     }
 
@@ -548,14 +553,15 @@ impl Run<'_> {
         k.halted = stops;
         k.alerted = false;
         k.rerun_migration = false;
-        (k.not_checked_since, k.unready_since) = (None, None);
+        (k.not_checked_since, k.recheck_at, k.unready_since) = (None, None, None);
         self.write(AirflowPhase::Blocked, Some(reason), &k).await?;
         if !held {
             return Ok(());
         }
         (self.i.held, self.i.halted, self.i.alerted) = (true, stops, false);
         (self.i.rerun_migration, self.i.tries) = (false, 0);
-        (self.i.not_checked_since, self.i.unready_since) = (None, None);
+        (self.i.not_checked_since, self.i.recheck_at) = (None, None);
+        self.i.unready_since = None;
         self.hold().await
     }
 
@@ -578,13 +584,17 @@ impl Run<'_> {
         // A running instance keeps its phase while it is looked at or changed.
         let live = matches!(self.phase, P::Running | P::Degraded);
         let stops = live || self.i.halted;
-        let watch = live && self.i.observed_generation == self.i.generation;
+        // Between two tries of a check that could not run, it is only watched.
+        let recheck = self.i.recheck_at.is_some_and(|at| at <= self.r.clock.now());
+        let watch = live && self.i.observed_generation == self.i.generation && !recheck;
         let pipeline: &[(AirflowPhase, Step)] = if watch {
             &PIPELINE[PIPELINE.len() - 1..]
         } else {
             &PIPELINE
         };
         let mut unchecked = false;
+        // Health is looked at in every pass, the other steps are not.
+        let mut again = false;
         let mut unready = false;
         let steps = self.r.steps.clone();
         for &(phase, step) in pipeline {
@@ -623,6 +633,7 @@ impl Run<'_> {
                 Verdict::NotChecked => {
                     self.not_checked().await?;
                     unchecked = true;
+                    again |= !matches!(step, Step::Health);
                     // It stops nothing that runs, and nothing starts without it.
                     if !live {
                         let k = self.kept(RECHECK_SECONDS);
@@ -640,7 +651,10 @@ impl Run<'_> {
         let mut k = self.kept(AGAIN_SECONDS);
         k.observed = self.i.generation;
         k.halted = false;
-        if !unchecked {
+        if !watch {
+            k.recheck_at = again.then(|| now + chrono::Duration::seconds(RECHECK_SECONDS));
+        }
+        if !unchecked && k.recheck_at.is_none() {
             (k.not_checked_since, k.alerted) = (None, false);
         }
         k.unready_since = unready.then(|| self.i.unready_since.unwrap_or(now));

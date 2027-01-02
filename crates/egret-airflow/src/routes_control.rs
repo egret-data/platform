@@ -326,7 +326,7 @@ pub(crate) async fn delete_instance(
                 Some((i.id, &i.name)),
             );
             if let AuditEvent::Mutation { detail, .. } = &mut event {
-                detail["delete_data"] = request.delete_data.into();
+                detail["delete_data"] = i.delete_data.into();
                 detail["cluster_already_removed"] = request.cluster_already_removed.into();
             }
             st.audit.emit(event);
