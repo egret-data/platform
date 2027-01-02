@@ -3150,6 +3150,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "egret-airflow"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "egret-audit",
+ "egret-auth",
+ "egret-config",
+ "egret-core",
+ "egret-events",
+ "egret-metastore",
+ "egret-test-db",
+ "egret-workspace",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tower",
+ "tracing",
+ "utoipa",
+ "uuid",
+]
+
+[[package]]
 name = "egret-analytics-api"
 version = "0.1.0"
 dependencies = [
@@ -3376,6 +3401,7 @@ dependencies = [
  "bytes",
  "chrono",
  "clap",
+ "egret-airflow",
  "egret-analytics-api",
  "egret-apps",
  "egret-audit",
@@ -3541,6 +3567,7 @@ dependencies = [
  "figment",
  "serde",
  "serde_ignored",
+ "serde_json",
  "url",
 ]
 
@@ -3561,6 +3588,7 @@ dependencies = [
  "egret-core",
  "egret-dataapi",
  "egret-events",
+ "egret-machine-idp",
  "egret-metastore",
  "egret-perm",
  "egret-perm-compile",
@@ -3845,6 +3873,7 @@ dependencies = [
  "chrono",
  "egret-core",
  "egret-metastore",
+ "egret-secrets",
  "egret-test-db",
  "jsonwebtoken",
  "rand 0.8.7",
@@ -4111,6 +4140,7 @@ dependencies = [
  "async-trait",
  "axum",
  "chrono",
+ "egret-airflow",
  "egret-analytics-api",
  "egret-apps",
  "egret-audit",

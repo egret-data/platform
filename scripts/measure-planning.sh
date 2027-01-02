@@ -10,6 +10,10 @@
 # before and after the build; the test asks the command again around each round, and reads the
 # load there to decide whether the round is valid.
 #
+# `docker exec` exits 1 on a missing container too, which would read as "no CI job": do not pass
+# its status on. For a runner in a container:
+#   EGRET_CI_RUNNING_CMD='o=$(docker exec <runner> sh -c "pgrep -f Runner.Worker >/dev/null && echo y || echo n") || exit 2; [ "$o" = y ]'
+#
 # It needs a Postgres superuser in DATABASE_URL (default: the local test database on port 5433).
 # Rounds are 200 requests of a release build. EGRET_SCALE_FORCE=1 ignores the load, to check
 # the harness; that is never a verdict.

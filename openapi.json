@@ -2878,6 +2878,725 @@
         ]
       }
     },
+    "/api/control-plane/airflow/instances": {
+      "get": {
+        "tags": [
+          "airflow"
+        ],
+        "summary": "List Airflow instances",
+        "operationId": "list_instances",
+        "responses": {
+          "200": {
+            "description": "Every instance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AirflowInstanceList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Without `airflow:read`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "airflow"
+        ],
+        "summary": "Create an Airflow instance",
+        "operationId": "create_instance",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AirflowCreateInstance"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AirflowInstance"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid `name` or `max_task_pods`; `details.field` names it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Without `airflow:manage`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`airflow_tier_exists`, `airflow_name_in_use` or `airflow_namespace_in_use`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`airflow_not_configured` or `airflow_namespace_not_listed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/control-plane/airflow/instances/{id}": {
+      "get": {
+        "tags": [
+          "airflow"
+        ],
+        "summary": "Read one Airflow instance",
+        "operationId": "get_instance",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Instance id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "State, checks, events and keys",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AirflowInstanceDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Without `airflow:read`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such instance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "airflow"
+        ],
+        "summary": "Delete an Airflow instance",
+        "operationId": "delete_instance",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Instance id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AirflowDeleteInstance"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AirflowInstance"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`confirm_name` missing with `delete_data` or not the name, or `cluster_already_removed` while the namespace is there; `details.field` names it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Without `airflow:delete`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such instance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`airflow_busy`: a delete runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`airflow_not_configured`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/control-plane/airflow/instances/{id}/check": {
+      "post": {
+        "tags": [
+          "airflow"
+        ],
+        "summary": "Check an Airflow instance again",
+        "operationId": "check_instance",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Instance id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AirflowInstance"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Without `airflow:manage`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such instance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`airflow_busy`: a delete runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`airflow_not_configured`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/control-plane/airflow/instances/{id}/start": {
+      "post": {
+        "tags": [
+          "airflow"
+        ],
+        "summary": "Start a stopped Airflow instance",
+        "operationId": "start_instance",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Instance id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AirflowInstance"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Without `airflow:manage`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such instance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`airflow_busy`: a delete runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`airflow_not_configured`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/control-plane/airflow/instances/{id}/stop": {
+      "post": {
+        "tags": [
+          "airflow"
+        ],
+        "summary": "Stop an Airflow instance",
+        "operationId": "stop_instance",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Instance id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AirflowInstance"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Without `airflow:manage`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such instance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`airflow_busy`: a delete runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`airflow_not_configured`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/control-plane/airflow/keys/rotate": {
+      "post": {
+        "tags": [
+          "airflow"
+        ],
+        "summary": "Rotate Egret's key for the Airflow API",
+        "operationId": "rotate_key",
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AirflowKey"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Without `airflow:manage`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`airflow_not_configured`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/control-plane/airflow/options": {
+      "get": {
+        "tags": [
+          "airflow"
+        ],
+        "summary": "What a new Airflow instance can be given",
+        "operationId": "options",
+        "responses": {
+          "200": {
+            "description": "Free namespaces, limits and what is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AirflowOptions"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Without `airflow:read`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/control-plane/audit": {
       "get": {
         "tags": [
@@ -18058,6 +18777,146 @@
         ]
       }
     },
+    "/api/control-plane/signing-keys": {
+      "get": {
+        "tags": [
+          "control-plane-signing-keys"
+        ],
+        "summary": "List token signing keys",
+        "operationId": "list",
+        "responses": {
+          "200": {
+            "description": "Every signing key, newest first, without key material",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SigningKeyList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires platform_admin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/control-plane/signing-keys/rotate": {
+      "post": {
+        "tags": [
+          "control-plane-signing-keys"
+        ],
+        "summary": "Rotate the token signing key",
+        "operationId": "rotate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateSigningKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "A new key is published; the keys after the rotation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SigningKeyList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires platform_admin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A new key is already waiting to sign",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
     "/api/control-plane/storage": {
       "get": {
         "tags": [
@@ -31764,6 +32623,188 @@
           },
           "500": {
             "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf_header": [],
+            "session_cookie": []
+          },
+          {
+            "csrf_header": [],
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/airflow": {
+      "get": {
+        "tags": [
+          "airflow"
+        ],
+        "summary": "List the workspace's Airflow instances",
+        "operationId": "list_workspace_instances",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "State and mapping of each instance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AirflowWorkspaceInstanceList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Without `dbt:environment:read`, or dbt is off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          },
+          {
+            "session_cookie_host": []
+          }
+        ]
+      }
+    },
+    "/api/ws/{workspace}/airflow/environments/{env}": {
+      "put": {
+        "tags": [
+          "airflow"
+        ],
+        "summary": "Map an environment to an Airflow instance, or unmap it",
+        "operationId": "map_environment",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "description": "Workspace slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "env",
+            "in": "path",
+            "description": "dbt environment id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AirflowMapEnvironment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "The instance whose mapping changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AirflowWorkspaceInstance"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Without `dbt:environment:manage`, or dbt is off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workspace, environment or instance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`airflow_busy`: the instance is being deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`airflow_not_configured` or `airflow_tier_mismatch`",
             "content": {
               "application/json": {
                 "schema": {
@@ -77615,6 +78656,750 @@
           }
         }
       },
+      "AirflowCheck": {
+        "type": "object",
+        "required": [
+          "check",
+          "state"
+        ],
+        "properties": {
+          "check": {
+            "$ref": "#/components/schemas/AirflowCheckName"
+          },
+          "state": {
+            "$ref": "#/components/schemas/AirflowCheckState"
+          },
+          "checked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the check last ran; null if it never did."
+          }
+        }
+      },
+      "AirflowCheckName": {
+        "type": "string",
+        "description": "One wall of the instance (design §6).",
+        "enum": [
+          "namespace",
+          "network",
+          "database",
+          "keys",
+          "logs",
+          "api_access",
+          "task_pods"
+        ]
+      },
+      "AirflowCheckState": {
+        "type": "string",
+        "enum": [
+          "passed",
+          "failed",
+          "not_checked"
+        ]
+      },
+      "AirflowComponent": {
+        "type": "object",
+        "required": [
+          "component",
+          "ready"
+        ],
+        "properties": {
+          "component": {
+            "$ref": "#/components/schemas/AirflowComponentName"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "replicas": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Pods the component should have; null when not known."
+          },
+          "ready_replicas": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Pods of it that are ready; null when not known."
+          }
+        }
+      },
+      "AirflowComponentName": {
+        "type": "string",
+        "enum": [
+          "api_server",
+          "scheduler",
+          "dag_processor",
+          "triggerer"
+        ]
+      },
+      "AirflowCreateInstance": {
+        "type": "object",
+        "required": [
+          "name",
+          "workspace_id",
+          "tier",
+          "namespace",
+          "max_task_pods"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Lower case letters, digits and inner hyphens, at most 40."
+          },
+          "workspace_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "tier": {
+            "$ref": "#/components/schemas/AirflowTier"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "max_task_pods": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "AirflowCreationStep": {
+        "type": "string",
+        "description": "How far an instance has come while being created.",
+        "enum": [
+          "waiting",
+          "checking",
+          "installing",
+          "migrating",
+          "starting"
+        ]
+      },
+      "AirflowDatabaseMode": {
+        "type": "string",
+        "enum": [
+          "managed",
+          "supplied"
+        ]
+      },
+      "AirflowDeleteInstance": {
+        "type": "object",
+        "properties": {
+          "confirm_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The instance's name, typed by the person. Required with `delete_data`, optional\nwithout, and checked whenever it is sent."
+          },
+          "delete_data": {
+            "type": "boolean",
+            "description": "Also delete the run history and logs."
+          },
+          "cluster_already_removed": {
+            "type": "boolean",
+            "description": "The person states that the cluster objects are already gone. Refused unless the\ninstance's `namespace_gone` is true."
+          }
+        }
+      },
+      "AirflowDeploymentType": {
+        "type": "string",
+        "description": "The type of a dbt environment.",
+        "enum": [
+          "staging",
+          "production"
+        ]
+      },
+      "AirflowDesired": {
+        "type": "string",
+        "description": "What was last asked for.",
+        "enum": [
+          "running",
+          "stopped",
+          "deleted"
+        ]
+      },
+      "AirflowErrorCode": {
+        "type": "string",
+        "description": "The `code` of an Airflow error body.",
+        "enum": [
+          "airflow_tier_exists",
+          "airflow_name_in_use",
+          "airflow_namespace_in_use",
+          "airflow_environment_mapped",
+          "airflow_instance_exists",
+          "airflow_busy",
+          "airflow_not_configured",
+          "airflow_namespace_not_listed",
+          "airflow_tier_mismatch"
+        ]
+      },
+      "AirflowEvent": {
+        "type": "object",
+        "required": [
+          "at",
+          "phase",
+          "message"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/AirflowPhase"
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AirflowReason"
+              }
+            ]
+          },
+          "message": {
+            "type": "string",
+            "description": "A fixed sentence for the phase and reason."
+          }
+        }
+      },
+      "AirflowFix": {
+        "type": "object",
+        "description": "What the administrator can do about a `blocked` instance. At most one of the two is set.",
+        "properties": {
+          "command": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A command to run, as it is."
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A value to set, such as a Helm value."
+          }
+        }
+      },
+      "AirflowInstance": {
+        "type": "object",
+        "description": "An instance as the platform administrator sees it.",
+        "required": [
+          "id",
+          "name",
+          "workspace_name",
+          "tier",
+          "namespace",
+          "desired",
+          "delete_data",
+          "max_task_pods",
+          "phase",
+          "phase_since",
+          "generation",
+          "observed_generation",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Null once the instance is deleted and its workspace has gone."
+          },
+          "workspace_name": {
+            "type": "string"
+          },
+          "tier": {
+            "$ref": "#/components/schemas/AirflowTier"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "desired": {
+            "$ref": "#/components/schemas/AirflowDesired"
+          },
+          "delete_data": {
+            "type": "boolean"
+          },
+          "max_task_pods": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Task pods that may run at the same time."
+          },
+          "phase": {
+            "$ref": "#/components/schemas/AirflowPhase"
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AirflowReason"
+              }
+            ]
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The fixed sentence for `reason`."
+          },
+          "phase_since": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Airflow version it runs; null before the first start."
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "observed_generation": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AirflowInstanceDetail": {
+        "type": "object",
+        "required": [
+          "instance",
+          "namespace_gone",
+          "components",
+          "checks",
+          "environments",
+          "events",
+          "keys"
+        ],
+        "properties": {
+          "instance": {
+            "$ref": "#/components/schemas/AirflowInstance"
+          },
+          "creation_step": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AirflowCreationStep",
+                "description": "The step it is at, or stopped at, before it has first run; null otherwise."
+              }
+            ]
+          },
+          "running_task_pods": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Task pods running now; null when not known."
+          },
+          "namespace_gone": {
+            "type": "boolean",
+            "description": "The namespace, or Egret's role in it, is gone. Only then may a delete carry\n`cluster_already_removed`."
+          },
+          "fix": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AirflowFix",
+                "description": "Set only while `blocked`; `instance.reason` says why."
+              }
+            ]
+          },
+          "components": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AirflowComponent"
+            }
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AirflowCheck"
+            }
+          },
+          "environments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AirflowMappedEnvironment"
+            }
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AirflowEvent"
+            },
+            "description": "Newest first, at most 200."
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AirflowKey"
+            }
+          }
+        }
+      },
+      "AirflowInstanceList": {
+        "type": "object",
+        "required": [
+          "instances"
+        ],
+        "properties": {
+          "instances": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AirflowInstance"
+            }
+          }
+        }
+      },
+      "AirflowKey": {
+        "type": "object",
+        "description": "A key without its material.",
+        "required": [
+          "purpose",
+          "kid",
+          "state",
+          "created_at"
+        ],
+        "properties": {
+          "purpose": {
+            "$ref": "#/components/schemas/AirflowKeyPurpose"
+          },
+          "kid": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/AirflowKeyState"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AirflowKeyPurpose": {
+        "type": "string",
+        "enum": [
+          "exec_signing",
+          "fernet",
+          "api_secret",
+          "db_password",
+          "log_store",
+          "airflow_api"
+        ]
+      },
+      "AirflowKeyState": {
+        "type": "string",
+        "enum": [
+          "next",
+          "active",
+          "retired"
+        ]
+      },
+      "AirflowMapEnvironment": {
+        "type": "object",
+        "properties": {
+          "instance_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The instance the environment is to use; null unmaps it."
+          }
+        }
+      },
+      "AirflowMappedEnvironment": {
+        "type": "object",
+        "description": "An environment that uses the instance.",
+        "required": [
+          "environment_id",
+          "environment_name",
+          "project_id",
+          "project_name"
+        ],
+        "properties": {
+          "environment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "environment_name": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_name": {
+            "type": "string"
+          }
+        }
+      },
+      "AirflowMissing": {
+        "type": "string",
+        "description": "Something the operator still has to set in the Helm values.",
+        "enum": [
+          "enabled",
+          "namespaces",
+          "image",
+          "database_egress",
+          "logs_egress"
+        ]
+      },
+      "AirflowOptions": {
+        "type": "object",
+        "required": [
+          "configured",
+          "missing",
+          "namespaces",
+          "max_task_pods"
+        ],
+        "properties": {
+          "configured": {
+            "type": "boolean",
+            "description": "Whether an instance can be created; if not, `missing` says why."
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AirflowMissing"
+            }
+          },
+          "namespaces": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The listed namespaces no instance uses."
+          },
+          "max_task_pods": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The most task pods at the same time an instance may be given."
+          },
+          "database_mode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AirflowDatabaseMode"
+              }
+            ]
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Airflow version a new instance gets."
+          }
+        }
+      },
+      "AirflowPhase": {
+        "type": "string",
+        "enum": [
+          "waiting",
+          "checking",
+          "installing",
+          "migrating",
+          "starting",
+          "running",
+          "degraded",
+          "stopping",
+          "stopped",
+          "blocked",
+          "deleting",
+          "deleted"
+        ]
+      },
+      "AirflowReason": {
+        "type": "string",
+        "description": "Why an instance is `blocked`.",
+        "enum": [
+          "namespace",
+          "admission_policy",
+          "network_policy",
+          "database_access",
+          "database_unreachable",
+          "keys",
+          "log_store",
+          "image",
+          "migration",
+          "quota"
+        ]
+      },
+      "AirflowTier": {
+        "type": "string",
+        "enum": [
+          "production",
+          "non_production"
+        ]
+      },
+      "AirflowWorkspaceEnvironment": {
+        "type": "object",
+        "description": "An environment of a project the caller may read, mapped or not.",
+        "required": [
+          "environment_id",
+          "environment_name",
+          "deployment_type",
+          "project_id",
+          "project_name"
+        ],
+        "properties": {
+          "environment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "environment_name": {
+            "type": "string"
+          },
+          "deployment_type": {
+            "$ref": "#/components/schemas/AirflowDeploymentType"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_name": {
+            "type": "string"
+          },
+          "instance_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The instance it uses; null when it uses none."
+          }
+        }
+      },
+      "AirflowWorkspaceInstance": {
+        "type": "object",
+        "description": "An instance as a member of its workspace sees it: nothing about the cluster.",
+        "required": [
+          "id",
+          "name",
+          "tier",
+          "state",
+          "environments"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "tier": {
+            "$ref": "#/components/schemas/AirflowTier"
+          },
+          "state": {
+            "$ref": "#/components/schemas/AirflowPhase"
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AirflowReason"
+              }
+            ]
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "environments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AirflowWorkspaceMapping"
+            }
+          }
+        }
+      },
+      "AirflowWorkspaceInstanceList": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "instances",
+          "environments"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the operator has switched Airflow on."
+          },
+          "instances": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AirflowWorkspaceInstance"
+            }
+          },
+          "environments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AirflowWorkspaceEnvironment"
+            },
+            "description": "Only those of projects the caller may read."
+          }
+        }
+      },
+      "AirflowWorkspaceMapping": {
+        "type": "object",
+        "required": [
+          "environment_id",
+          "project_id"
+        ],
+        "properties": {
+          "environment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "AllocatedUsername": {
         "type": "object",
         "description": "The user's engine username, and whether this request allocated it.",
@@ -112846,6 +114631,15 @@
           }
         }
       },
+      "RotateSigningKey": {
+        "type": "object",
+        "properties": {
+          "immediate": {
+            "type": "boolean",
+            "description": "Sign with the new key at once and retire every other key. Tokens already\nissued stop verifying, and an engine rejects new ones until it has read\nthe key set again."
+          }
+        }
+      },
       "RowFilterItemInput": {
         "type": "object",
         "properties": {
@@ -115339,6 +117133,62 @@
           "coedit": {
             "$ref": "#/components/schemas/CoeditSetting",
             "description": "`off` or `on`. `on` is refused with 400 on `coedit` while the server cannot do it yet, or\nkeeps documents at schema 1. Omit to keep; `null` is refused."
+          }
+        }
+      },
+      "SigningKeyDto": {
+        "type": "object",
+        "required": [
+          "kid",
+          "state",
+          "created_at",
+          "signs_from"
+        ],
+        "properties": {
+          "kid": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "description": "`signing`, `pending` (published, not signing yet), `published` (kept so\nthat its tokens keep verifying) or `retired`."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "signs_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "publish_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When a replaced key leaves the published key set."
+          },
+          "retired_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "SigningKeyList": {
+        "type": "object",
+        "required": [
+          "keys"
+        ],
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SigningKeyDto"
+            },
+            "description": "Newest first."
           }
         }
       },
@@ -122417,6 +124267,10 @@
       "description": "Global named secrets (platform control plane)"
     },
     {
+      "name": "control-plane-signing-keys",
+      "description": "Token signing keys (platform control plane)"
+    },
+    {
       "name": "control-plane-audit",
       "description": "Platform audit-log query (read-only, append-only store)"
     },
@@ -122471,6 +124325,10 @@
     {
       "name": "dbt",
       "description": "dbt Studio: projects, per-user sessions, files, git, preview, runs, lineage"
+    },
+    {
+      "name": "airflow",
+      "description": "Airflow instances Egret installs and runs"
     },
     {
       "name": "data-api-serving",

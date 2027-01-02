@@ -37,8 +37,8 @@ fn foreign_key() -> &'static KeyMaterial {
     &keys().1
 }
 
-/// A [`SigningKeyStore`] that publishes exactly the IdP's active key — the same
-/// thing `PgSigningKeyStore` hands the serving path in production.
+/// A [`SigningKeyStore`] whose key set holds the signing key and the one it
+/// replaced, as `PgSigningKeyStore` does during a rotation.
 struct FakeKeys;
 
 #[async_trait::async_trait]
@@ -52,8 +52,27 @@ impl SigningKeyStore for FakeKeys {
         })
     }
     async fn all_public_jwks(&self) -> Result<Vec<serde_json::Value>, IdpError> {
-        Ok(vec![active_key().public_jwk.clone()])
+        Ok(vec![
+            active_key().public_jwk.clone(),
+            previous_key().public_jwk.clone(),
+        ])
     }
+}
+
+/// A key that was replaced and is still published.
+fn previous_key() -> &'static KeyMaterial {
+    static KEY: OnceLock<KeyMaterial> = OnceLock::new();
+    KEY.get_or_init(|| generate_rsa_key("egret-previous").expect("generate previous key"))
+}
+
+#[tokio::test]
+async fn a_token_from_a_replaced_but_published_key_is_accepted() {
+    let f = fixture().await;
+    let token = sign_claims(previous_key(), &f.claims("data-api", f.ws, f.user)).expect("sign");
+    let principal = verify_serving_token(f.keys.as_ref(), &token)
+        .await
+        .expect("accepted");
+    assert_eq!(principal.user_id, f.user);
 }
 
 struct Fixture {

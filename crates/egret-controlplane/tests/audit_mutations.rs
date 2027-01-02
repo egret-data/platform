@@ -1052,3 +1052,107 @@ async fn refused_user_and_tag_mutations_emit_nothing() {
     }
     assert!(mutations(drain(&d).await).is_empty());
 }
+
+#[tokio::test]
+async fn signing_key_rotation_is_admin_only_and_audited() {
+    let Some(denied) = setup_with(std::sync::Arc::new(DenyAllPdp)).await else {
+        return;
+    };
+    let t = session_for(&denied, "sk-denied", false).await;
+    drain(&denied).await;
+    let (s, _) = call(&denied, "GET", "/signing-keys", &t, None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let body = Some(serde_json::json!({}));
+    let (s, _) = call(&denied, "POST", "/signing-keys/rotate", &t, body).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert!(mutations(drain(&denied).await).is_empty());
+
+    let Some(f) = setup().await else { return };
+    let t = session_for(&f, "sk", true).await;
+    let (s, j) = call(&f, "GET", "/signing-keys", &t, None).await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+    assert_eq!(j["keys"].as_array().unwrap().len(), 1);
+    assert_eq!(j["keys"][0]["state"], "signing");
+    drain(&f).await;
+
+    let body = Some(serde_json::json!({}));
+    let (s, j) = call(&f, "POST", "/signing-keys/rotate", &t, body.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+    assert_eq!(j["keys"][0]["state"], "pending");
+    assert_eq!(j["keys"][1]["state"], "signing");
+    assert!(
+        !j.to_string().contains("PRIVATE") && j["keys"][0].get("private_pem").is_none(),
+        "{j}"
+    );
+    let (a, rt, rid, detail) = only(drain(&f).await, "signing_key:rotate");
+    assert_eq!(
+        (a.as_str(), rt.as_str()),
+        ("signing_key:rotate", "signing_key")
+    );
+    assert_eq!(rid.as_deref(), j["keys"][0]["kid"].as_str());
+    assert_eq!(detail["immediate"], false);
+
+    let (s, j) = call(&f, "POST", "/signing-keys/rotate", &t, body).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{j}");
+    assert!(mutations(drain(&f).await).is_empty());
+
+    let body = Some(serde_json::json!({ "immediate": true }));
+    let (s, j) = call(&f, "POST", "/signing-keys/rotate", &t, body).await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+    assert_eq!(j["keys"][0]["state"], "signing");
+    assert_eq!(j["keys"][1]["state"], "retired");
+    let (_, _, _, detail) = only(drain(&f).await, "signing_key:rotate");
+    assert_eq!(detail["immediate"], true);
+}
+
+/// A signing key sealed with a master key this server does not have.
+async fn key_under_another_master_key(f: &Fixture) {
+    use egret_machine_idp::SigningKeyStore as _;
+    let crypto = egret_secrets::Crypto::new(b"another-master-key-of-32-bytes!!").expect("crypto");
+    let secrets = egret_secrets::SecretStore::new(f.db.clone(), Some(crypto));
+    egret_machine_idp::PgSigningKeyStore::new(f.db.clone(), secrets)
+        .active()
+        .await
+        .expect("first key");
+}
+
+#[tokio::test]
+async fn signing_keys_are_listed_and_replaced_after_the_master_key_changed() {
+    let Some(f) = setup().await else { return };
+    let t = session_for(&f, "sk-lost", true).await;
+    key_under_another_master_key(&f).await;
+    drain(&f).await;
+
+    let (s, j) = call(&f, "GET", "/signing-keys", &t, None).await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+    let body = Some(serde_json::json!({ "immediate": true }));
+    let (s, j) = call(&f, "POST", "/signing-keys/rotate", &t, body).await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+    assert_eq!(j["keys"][0]["state"], "signing");
+    assert_eq!(j["keys"][1]["state"], "retired");
+    only(drain(&f).await, "signing_key:rotate");
+}
+
+#[tokio::test]
+async fn a_rotation_is_audited_when_a_later_step_fails() {
+    let Some(f) = setup().await else { return };
+    let t = session_for(&f, "sk-late", true).await;
+    let (s, j) = call(&f, "GET", "/signing-keys", &t, None).await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+    // Refuse the clean-up of retired keys, which runs after the rotation commits.
+    for sql in [
+        "CREATE FUNCTION catalog.test_refuse() RETURNS trigger LANGUAGE plpgsql \
+         AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$",
+        "CREATE TRIGGER test_refuse BEFORE UPDATE OF private_pem ON catalog.oidc_signing_keys \
+         FOR EACH ROW EXECUTE FUNCTION catalog.test_refuse()",
+    ] {
+        sqlx::query(sql).execute(&f.db.pool).await.expect("trigger");
+    }
+    drain(&f).await;
+
+    let body = Some(serde_json::json!({ "immediate": true }));
+    let (s, j) = call(&f, "POST", "/signing-keys/rotate", &t, body).await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+    let (_, _, rid, _) = only(drain(&f).await, "signing_key:rotate");
+    assert_eq!(rid.as_deref(), j["keys"][0]["kid"].as_str());
+}

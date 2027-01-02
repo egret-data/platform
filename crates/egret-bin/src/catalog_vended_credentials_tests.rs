@@ -501,7 +501,10 @@ async fn env_with_lifetime(sts_token_validity_seconds: u64) -> Option<Env> {
     .expect("warehouse");
 
     let guard: Arc<dyn egret_catalog_engine::CatalogGuard> = Arc::new(EgretCatalogGuard {
-        keys: egret_machine_idp::PgSigningKeyStore::new(db.clone()),
+        keys: egret_machine_idp::PgSigningKeyStore::new(
+            db.clone(),
+            egret_secrets::SecretStore::new(db.clone(), None),
+        ),
         catalog: egret_catalog_engine::CatalogStore::new(db.clone()),
         snapshot_cache: egret_catalog_engine::unified_decide::CatalogSnapshotCache::new(),
         enforcement_cache:
@@ -511,7 +514,10 @@ async fn env_with_lifetime(sts_token_validity_seconds: u64) -> Option<Env> {
     let env = Env {
         app: mount_catalog_engine(state.clone(), Some(guard), None, Some(hook)),
         raw: mount_catalog_engine(state.clone(), None, None, None),
-        keys: egret_machine_idp::PgSigningKeyStore::new(db.clone()),
+        keys: egret_machine_idp::PgSigningKeyStore::new(
+            db.clone(),
+            egret_secrets::SecretStore::new(db.clone(), None),
+        ),
         catalog: egret_catalog_engine::CatalogStore::new(db),
         prefix,
         warehouse,

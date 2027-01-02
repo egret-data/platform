@@ -93,7 +93,10 @@ fn build_state(db: Db, pdp: Arc<dyn egret_core::authz::Pdp>) -> DataApiState {
         workspaces: egret_workspace::workspaces::WorkspaceRepo::new(db.clone()),
         authz: egret_workspace::rbac::Authorizer::new(db.clone()),
         pdp,
-        keys: Arc::new(egret_machine_idp::PgSigningKeyStore::new(db.clone())),
+        keys: Arc::new(egret_machine_idp::PgSigningKeyStore::new(
+            db.clone(),
+            egret_secrets::SecretStore::new(db.clone(), None),
+        )),
         issuer: "https://egret.test".into(),
         // Same as `issuer`: the fallback, i.e. `data_api.public_url` unset,
         // which is what every deployment produces today.

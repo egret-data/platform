@@ -761,13 +761,12 @@ impl EgretCatalogGuard {
         // authN: a valid, unexpired egret JWT is required on every catalog request.
         let token = bearer.ok_or((StatusCode::UNAUTHORIZED, "missing bearer token".into()))?;
         use egret_machine_idp::SigningKeyStore as _;
-        let jwk = self
+        let jwks = self
             .keys
-            .active()
+            .all_public_jwks()
             .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("idp key: {e}")))?
-            .public_jwk;
-        let claims = egret_machine_idp::verify_with_jwk(token, &jwk)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("idp key: {e}")))?;
+        let claims = egret_machine_idp::verify_with_jwks(token, &jwks)
             .map_err(|_| (StatusCode::UNAUTHORIZED, "invalid token".to_string()))?;
         let exp = claims.get("exp").and_then(|v| v.as_i64()).unwrap_or(0);
         if exp <= chrono::Utc::now().timestamp() {
@@ -2346,6 +2345,31 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     };
     let secrets = egret_secrets::SecretStore::new(db.clone(), secrets_crypto.clone());
 
+    // The machine-IdP's key set. Keys stored before the master key sealed them
+    // are sealed here, before anything signs or serves.
+    let key_store = egret_machine_idp::PgSigningKeyStore::new(db.clone(), secrets.clone());
+    let sealed = key_store
+        .seal_stored_keys()
+        .await
+        .context("sealing the signing keys")?;
+    if sealed > 0 {
+        tracing::info!(count = sealed, "signing keys sealed with the master key");
+    }
+    if !secrets.is_configured() {
+        tracing::warn!("secrets.master_key is not set: signing keys are stored unsealed");
+    }
+    // Say it now rather than at the first token. The server starts all the same:
+    // replacing the key goes through its API.
+    if let Err(e) = key_store.check_signing_key().await {
+        tracing::error!(
+            error = %e,
+            "the token signing key cannot be opened, so no token can be issued: check that \
+             every server has the same secrets.master_key, and restore it if it was changed; only if \
+             it is lost, replace the key with POST /api/control-plane/signing-keys/rotate \
+             {{\"immediate\": true}}"
+        );
+    }
+
     // P1b: eagerly upgrade existing storage + DB connection credential secrets from
     // Opaque to `kubernetes.io/basic-auth` (idempotent one-shot, no-op once converged).
     backfill::backfill_basic_auth_credentials(&db, &secrets)
@@ -2575,7 +2599,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // delegation) — one shared Arc.
     let engine_minter: std::sync::Arc<dyn egret_analytics_api::engine_token::EngineTokenMinter> =
         std::sync::Arc::new(egret_bin::engine_minter::MachineIdpEngineMinter::new(
-            egret_machine_idp::PgSigningKeyStore::new(db.clone()),
+            key_store.clone(),
             egret_auth::users::UserRepo::new(db.clone()),
             egret_auth::groups::GroupRepo::new(db.clone()),
             // The `iss` of every engine token — identity, not address.
@@ -2865,7 +2889,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         }));
         let guard: std::sync::Arc<dyn egret_catalog_engine::CatalogGuard> =
             std::sync::Arc::new(EgretCatalogGuard {
-                keys: egret_machine_idp::PgSigningKeyStore::new(db.clone()),
+                keys: key_store.clone(),
                 catalog: egret_catalog_engine::CatalogStore::new(db.clone()),
                 snapshot_cache: egret_catalog_engine::unified_decide::CatalogSnapshotCache::new(),
                 enforcement_cache:
@@ -2877,7 +2901,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         // (`egret_query::execution::lineage`), with a token only egret mints.
         let lineage_minter =
             std::sync::Arc::new(egret_bin::engine_minter::MachineIdpEngineMinter::new(
-                egret_machine_idp::PgSigningKeyStore::new(db.clone()),
+                key_store.clone(),
                 egret_auth::users::UserRepo::new(db.clone()),
                 egret_auth::groups::GroupRepo::new(db.clone()),
                 identity.issuer().to_string(),
@@ -3470,6 +3494,14 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     let opa_on = opa.is_some();
     let opa_reapply_state = engine_mgmt.clone();
     let query_log_state = engine_mgmt.clone();
+    let airflow = Some(egret_airflow::AirflowState {
+        sessions: sessions.clone(),
+        workspaces: egret_workspace::workspaces::WorkspaceRepo::new(db.clone()),
+        authz: egret_workspace::rbac::Authorizer::new(db.clone()),
+        pdp: pdp.clone(),
+        store: egret_airflow::AirflowStore::new(db.clone()),
+        config: std::sync::Arc::new(config.airflow.clone()),
+    });
     let control_plane = Some(egret_controlplane::CpState {
         storage: egret_catalog_engine::CatalogStore::new(db.clone()),
         storage_registry: egret_storage::StorageRegistry::new(db.clone()),
@@ -3510,7 +3542,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             trino: egret_query::execution::catalog_listing::TrinoCatalogLister::new(
                 db.pool.clone(),
                 std::sync::Arc::new(egret_bin::engine_minter::MachineIdpEngineMinter::new(
-                    egret_machine_idp::PgSigningKeyStore::new(db.clone()),
+                    key_store.clone(),
                     egret_auth::users::UserRepo::new(db.clone()),
                     egret_auth::groups::GroupRepo::new(db.clone()),
                     identity.issuer().to_string(),
@@ -3548,7 +3580,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // read `active()` and would follow a rotation forward together either way;
     // see `DataApiState::keys` for what closing that would actually take.
     let signing_keys: std::sync::Arc<dyn egret_machine_idp::SigningKeyStore> =
-        std::sync::Arc::new(egret_machine_idp::PgSigningKeyStore::new(db.clone()));
+        std::sync::Arc::new(key_store.clone());
     // Built through `EgretIdentity::idp_state` rather than as a struct literal
     // so that "the IdP's `issuer` is egret's identity" is a line a test
     // executes: it is the `iss` of every minted token AND the `issuer` of the
@@ -4009,7 +4041,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     };
     let dbt_tokens: std::sync::Arc<dyn egret_dbt::DbtEngineTokens> =
         std::sync::Arc::new(egret_bin::engine_minter::MachineIdpEngineMinter::new(
-            egret_machine_idp::PgSigningKeyStore::new(db.clone()),
+            key_store.clone(),
             egret_auth::users::UserRepo::new(db.clone()),
             egret_auth::groups::GroupRepo::new(db.clone()),
             identity.issuer().to_string(),
@@ -4219,6 +4251,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         sheets_api,
         apps_pod,
         dbt,
+        airflow,
     };
     let opa_listener_router = egret_server::opa_router(&app_state);
     let app = build_router(app_state);
@@ -4482,7 +4515,10 @@ mod catalog_guard_audience_tests {
             .expect("connect");
         db.migrate().await.expect("migrate");
         Some(EgretCatalogGuard {
-            keys: egret_machine_idp::PgSigningKeyStore::new(db.clone()),
+            keys: egret_machine_idp::PgSigningKeyStore::new(
+                db.clone(),
+                egret_secrets::SecretStore::new(db.clone(), None),
+            ),
             catalog: egret_catalog_engine::CatalogStore::new(db),
             snapshot_cache: egret_catalog_engine::unified_decide::CatalogSnapshotCache::new(),
             enforcement_cache:

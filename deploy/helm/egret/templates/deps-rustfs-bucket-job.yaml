@@ -8,6 +8,8 @@ metadata:
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 spec:
   template:
+    metadata:
+      labels: { app: egret-rustfs-bucket }
     spec:
       restartPolicy: OnFailure
       containers:
