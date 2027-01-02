@@ -32,8 +32,9 @@ verified.
 
 ## Egret's package
 
-The image carries Egret's package in `/opt/egret`: the auth manager, the cluster policy and the block on
-`executor_config`. **No Airflow process starts without its configuration**, task pods and the migration job included:
+The image carries Egret's package in `/opt/egret`: the auth manager, the cluster policy, the block on
+`executor_config` and the re-reading of a renewed log credential (`AWS_SHARED_CREDENTIALS_FILE`;
+`tests/test_log_credential.py IMAGE` checks it against the bundled store). **No Airflow process starts without its configuration**, task pods and the migration job included:
 
 | Variable | Value |
 |---|---|
