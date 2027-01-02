@@ -1050,7 +1050,7 @@
             }
           },
           "409": {
-            "description": "The default workspace cannot be archived",
+            "description": "The default workspace cannot be archived, or it has an Airflow instance that is not removed (`airflow_instance_exists`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -50650,6 +50650,16 @@
               }
             }
           },
+          "409": {
+            "description": "An environment of the project uses an Airflow instance (`airflow_environment_mapped`), or the project has running sessions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -60807,7 +60817,7 @@
             }
           },
           "409": {
-            "description": "Jobs still run in or defer to the environment (`environment_has_jobs`)",
+            "description": "Jobs still run in or defer to the environment (`environment_has_jobs`), or it uses an Airflow instance (`airflow_environment_mapped`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -60945,7 +60955,7 @@
             }
           },
           "409": {
-            "description": "Name taken, or the project already has a production environment (`production_environment_exists`)",
+            "description": "Name taken, or the project already has a production environment (`production_environment_exists`), or the type changes while it uses an Airflow instance (`airflow_environment_mapped`)",
             "content": {
               "application/json": {
                 "schema": {

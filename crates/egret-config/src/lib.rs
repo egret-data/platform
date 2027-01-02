@@ -8,6 +8,44 @@ use figment::{
 };
 use serde::{Deserialize, Serialize};
 
+/// A load error is printed at start, and a setting may hold a password (a URL pasted one level
+/// too high). Keeps which key and what was expected there, drops what was found. A message of
+/// our own checks must therefore not quote the value either.
+fn without_values(error: figment::Error) -> figment::Error {
+    use figment::error::{Actual, Kind};
+    const HIDDEN: &str = "a value that is not shown";
+    let hidden = || Actual::Other(HIDDEN.to_string());
+    let mut errors: Vec<figment::Error> = error
+        .into_iter()
+        .map(|mut e| {
+            e.kind = match e.kind {
+                Kind::InvalidType(_, expected) => Kind::InvalidType(hidden(), expected),
+                Kind::InvalidValue(_, expected) => Kind::InvalidValue(hidden(), expected),
+                Kind::Unsupported(_) => Kind::Unsupported(hidden()),
+                Kind::UnsupportedKey(_, expected) => Kind::UnsupportedKey(hidden(), expected),
+                Kind::UnknownVariant(_, expected) => {
+                    Kind::UnknownVariant(HIDDEN.to_string(), expected)
+                }
+                // A file that does not parse: the parser draws the line it stopped at.
+                Kind::Message(text) => Kind::Message(
+                    text.lines()
+                        .filter(|line| !line.contains('|'))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+                other => other,
+            };
+            e
+        })
+        .collect();
+    // Iteration goes from the head to what was before it; chain them up again in that order.
+    let mut all = errors.pop().expect("an error is at least one");
+    while let Some(next) = errors.pop() {
+        all = all.chain(next);
+    }
+    all
+}
+
 /// Whether `s` is a non-negative Kubernetes quantity: decimal number, then nothing, a decimal
 /// suffix (`m k M G T P E`), a binary one (`Ki Mi Gi Ti Pi Ei`) or an exponent (`e3`, `E-2`).
 fn is_k8s_quantity(s: &str) -> bool {
@@ -57,9 +95,9 @@ fn quantity<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> 
     if is_k8s_quantity(&text) {
         Ok(text)
     } else {
-        Err(serde::de::Error::custom(format!(
-            "invalid Kubernetes quantity {text:?} (expected e.g. 2, 0.5, 500m, 2Gi, 1e3)"
-        )))
+        Err(serde::de::Error::custom(
+            "invalid Kubernetes quantity (expected e.g. 2, 0.5, 500m, 2Gi, 1e3)",
+        ))
     }
 }
 
@@ -3050,7 +3088,7 @@ impl Config {
     /// Load and validate configuration from all layers.
     #[allow(clippy::result_large_err)]
     pub fn load() -> Result<Self, figment::Error> {
-        let mut cfg: Self = Self::figment().extract()?;
+        let mut cfg: Self = Self::figment().extract().map_err(without_values)?;
         cfg.derive_unset_urls();
         Ok(cfg)
     }
@@ -6683,5 +6721,61 @@ values = { allowed-images = [] }
             prefix: "apps".into(),
         };
         assert!(cfg.validate().is_err());
+    }
+}
+
+#[cfg(test)]
+mod load_error_tests {
+    use super::*;
+
+    const SECRET: &str = "marker-pw-7f3a";
+
+    /// The text and the debug form of the error `Config::load` gives, as `main` prints both.
+    // `Jail` fixes the closure's error type.
+    #[allow(clippy::result_large_err)]
+    fn refused(set: impl FnOnce(&mut figment::Jail)) -> String {
+        let mut shown = String::new();
+        figment::Jail::expect_with(|jail| {
+            jail.clear_env();
+            set(jail);
+            let e = Config::load().expect_err("a wrong shape");
+            shown = format!("{e}\n{e:?}");
+            Ok(())
+        });
+        shown
+    }
+
+    #[test]
+    fn a_setting_of_the_wrong_shape_names_its_key_and_not_its_value() {
+        let url = format!("postgres://admin:{SECRET}@db.test/postgres");
+        for (var, key) in [
+            ("EGRET_AIRFLOW__DATABASE", "database"),
+            ("EGRET_AIRFLOW__DATABASE__EGRESS", "egress"),
+            ("EGRET_DATABASE", "database"),
+            ("EGRET_SECURITY", "security"),
+            ("EGRET_OIDC__ENABLED", "enabled"),
+            ("EGRET_SERVER__PORT", "port"),
+        ] {
+            let shown = refused(|jail| jail.set_env(var, &url));
+            assert!(!shown.contains(SECRET), "{var}: {shown}");
+            assert!(shown.to_lowercase().contains(key), "{var}: {shown}");
+        }
+    }
+
+    #[test]
+    fn a_value_refused_by_its_own_check_is_not_repeated() {
+        let shown = refused(|jail| jail.set_env("EGRET_DBT__POD__CPU_LIMIT", SECRET));
+        assert!(!shown.contains(SECRET), "{shown}");
+        assert!(shown.to_lowercase().contains("cpu_limit"), "{shown}");
+    }
+
+    #[test]
+    fn a_broken_file_says_where_without_the_line() {
+        let shown = refused(|jail| {
+            let text = format!("[airflow.database]\nadmin_url = \"{SECRET}\n");
+            jail.create_file("egret.toml", &text).expect("file");
+        });
+        assert!(!shown.contains(SECRET), "{shown}");
+        assert!(shown.contains("line 2"), "{shown}");
     }
 }

@@ -1,6 +1,8 @@
 //! HTTP state + routers for workspace administration and membership.
 
 use axum::extract::{FromRef, Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use egret_auth::principal::{Auth, AuthError};
@@ -16,7 +18,7 @@ use crate::access_views::AccessViewsRepo;
 use crate::context::WsContext;
 use crate::members::MemberRepo;
 use crate::rbac::Authorizer;
-use crate::workspaces::WorkspaceRepo;
+use crate::workspaces::{ArchiveError, WorkspaceRepo};
 
 #[derive(Clone)]
 pub struct WorkspaceState {
@@ -464,7 +466,7 @@ async fn update_ws(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing platform permission", body = ErrorBody),
         (status = 404, description = "No such workspace", body = ErrorBody),
-        (status = 409, description = "The default workspace cannot be archived", body = ErrorBody),
+        (status = 409, description = "The default workspace cannot be archived, or it has an Airflow instance that is not removed (`airflow_instance_exists`)", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
 )]
@@ -472,7 +474,7 @@ async fn archive_ws(
     State(st): State<WorkspaceState>,
     Auth(p): Auth,
     Path(id): Path<Uuid>,
-) -> Result<Json<serde_json::Value>, AuthError> {
+) -> Result<Response, AuthError> {
     egret_core::authz::require(&*st.pdp, &p, "workspace:archive")
         .await
         .map_err(AuthError)?;
@@ -490,10 +492,18 @@ async fn archive_ws(
     // Only a real change is an event: a workspace already archived changes
     // nothing and so is not audited.
     let changes = ws.status != "archived";
-    st.workspaces
-        .archive(WorkspaceId(id))
-        .await
-        .map_err(AuthError)?;
+    match st.workspaces.archive(WorkspaceId(id)).await {
+        Ok(()) => {}
+        Err(ArchiveError::AirflowInstanceExists) => {
+            let refused = ErrorBody {
+                error: "the workspace has an Airflow instance; delete it first".into(),
+                code: Some("airflow_instance_exists".into()),
+                details: None,
+            };
+            return Ok((StatusCode::CONFLICT, Json(refused)).into_response());
+        }
+        Err(ArchiveError::Other(e)) => return Err(AuthError(e)),
+    }
     if changes {
         st.audit.emit(egret_audit::mutation_for(
             &p,
@@ -504,7 +514,7 @@ async fn archive_ws(
             serde_json::json!({}),
         ));
     }
-    Ok(Json(serde_json::json!({ "ok": true })))
+    Ok(Json(serde_json::json!({ "ok": true })).into_response())
 }
 
 #[utoipa::path(

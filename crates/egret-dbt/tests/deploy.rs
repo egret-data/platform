@@ -1298,3 +1298,93 @@ async fn run_now_without_a_job_executor_is_503_dbt_not_configured() {
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{b}");
     assert_eq!(b["code"], "dbt_not_configured", "{b}");
 }
+
+/// An instance of the fixture's workspace that `env` uses.
+async fn map_to_airflow(c: &Ctx, env: &str, tier: &str) {
+    let env: Uuid = env.parse().unwrap();
+    let name = format!("a{}", &Uuid::new_v4().simple().to_string()[..12]);
+    let instance: Uuid = sqlx::query_scalar(
+        "INSERT INTO airflow.instances (name, namespace, workspace_id, workspace_name, tier, \
+         max_task_pods) VALUES ($1, $1, $2, 'w', $3, 5) RETURNING id",
+    )
+    .bind(name)
+    .bind(c.fx.ws.0)
+    .bind(tier)
+    .fetch_one(&c.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO airflow.environment_instances (environment_id, instance_id, project_id) \
+         VALUES ($1, $2, $3)",
+    )
+    .bind(env)
+    .bind(instance)
+    .bind(c.project)
+    .execute(&c.fx.db.pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_environment_mapped_to_airflow_keeps_its_type_and_is_not_deleted() {
+    let c = setup().await;
+    let (_, e) = c.env("prod", "production").await;
+    let env = id(&e);
+    map_to_airflow(&c, &env, "production").await;
+    actions(&c.fx).await;
+    let path = format!("/environments/{env}");
+
+    let (s, b) = c
+        .call(
+            "PATCH",
+            &path,
+            &c.admin,
+            json!({"deployment_type": "staging"}),
+        )
+        .await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::CONFLICT, Some("airflow_environment_mapped")),
+        "{b}"
+    );
+    let (s, b) = c.call("DELETE", &path, &c.admin, json!({})).await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::CONFLICT, Some("airflow_environment_mapped")),
+        "{b}"
+    );
+    assert!(actions(&c.fx).await.is_empty(), "nothing changed");
+    // Everything else about it may still change, also with the same type sent again.
+    let (s, b) = c
+        .call(
+            "PATCH",
+            &path,
+            &c.admin,
+            json!({"deployment_type": "production", "target_schema": "other"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+}
+
+#[tokio::test]
+async fn a_project_with_a_mapped_environment_is_not_deleted() {
+    let c = setup().await;
+    let (_, e) = c.env("ci", "staging").await;
+    map_to_airflow(&c, &id(&e), "non_production").await;
+    actions(&c.fx).await;
+
+    let (s, b) = c.call("DELETE", "", &c.admin, json!({})).await;
+    assert_eq!(
+        (s, b["code"].as_str()),
+        (StatusCode::CONFLICT, Some("airflow_environment_mapped")),
+        "{b}"
+    );
+    assert!(actions(&c.fx).await.is_empty(), "nothing changed");
+    sqlx::query("DELETE FROM airflow.environment_instances WHERE project_id = $1")
+        .bind(c.project)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let (s, b) = c.call("DELETE", "", &c.admin, json!({})).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+}

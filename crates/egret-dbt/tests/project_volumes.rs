@@ -102,3 +102,45 @@ async fn the_reaper_keeps_working_copies_of_projects_that_exist() {
     assert_eq!(*r.launcher.volumes.lock().unwrap(), vec![(ws, r.project)]);
     assert_eq!(mgr.reap_orphan_volumes().await.unwrap(), 0, "idempotent");
 }
+
+#[tokio::test]
+async fn a_refused_delete_of_a_mapped_project_stops_nothing() {
+    let r = rig().await;
+    r.start(&r.dev).await;
+    r.settle(&r.dev).await;
+    let environment: Uuid = sqlx::query_scalar(
+        "INSERT INTO dbt.environments (project_id, name, deployment_type, target_catalog, \
+         target_schema, dbt_version, run_as_principal) \
+         VALUES ($1, 'ci', 'staging', 'c', 's', '1.10', 'svc') RETURNING id",
+    )
+    .bind(r.project)
+    .fetch_one(&r.fx.db.pool)
+    .await
+    .unwrap();
+    let instance: Uuid = sqlx::query_scalar(
+        "INSERT INTO airflow.instances (name, namespace, workspace_id, workspace_name, tier, \
+         max_task_pods) VALUES ('air', 'air', $1, 'w', 'non_production', 5) RETURNING id",
+    )
+    .bind(r.fx.ws.0)
+    .fetch_one(&r.fx.db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO airflow.environment_instances (environment_id, instance_id, project_id) \
+         VALUES ($1, $2, $3)",
+    )
+    .bind(environment)
+    .bind(instance)
+    .bind(r.project)
+    .execute(&r.fx.db.pool)
+    .await
+    .unwrap();
+
+    assert_eq!(delete_project(&r).await, StatusCode::CONFLICT);
+
+    assert!(
+        r.launcher.stops.lock().unwrap().is_empty(),
+        "no pod stopped"
+    );
+    assert!(r.launcher.volume_deletes.lock().unwrap().is_empty());
+}

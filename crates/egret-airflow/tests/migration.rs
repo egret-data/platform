@@ -350,11 +350,11 @@ async fn an_environment_has_one_instance() {
     let db = db().await;
     let ws = workspace(&db).await;
     let a = New::in_ws(ws).insert(&db).await.expect("a");
-    let mut row = New::in_ws(ws);
-    row.tier = "non_production";
-    let b = row.insert(&db).await.expect("b");
     let (project, env) = environment(&db, ws, None, "production").await;
     assert_eq!(map(&db, env, a, project).await, "ok");
+    // Another instance that the environment would fit: the first one's successor.
+    set_phase(&db, a, "deleted").await;
+    let b = New::in_ws(ws).insert(&db).await.expect("b");
     assert_eq!(map(&db, env, b, project).await, UNIQUE);
 }
 
@@ -362,12 +362,14 @@ async fn an_environment_has_one_instance() {
 async fn an_instance_has_one_environment_per_project() {
     let db = db().await;
     let ws = workspace(&db).await;
-    let a = New::in_ws(ws).insert(&db).await.expect("a");
-    let (project, prod) = environment(&db, ws, None, "production").await;
-    let (_, staging) = environment(&db, ws, Some(project), "staging").await;
-    assert_eq!(map(&db, prod, a, project).await, "ok");
-    assert_eq!(map(&db, staging, a, project).await, UNIQUE);
-    let (other_project, other) = environment(&db, ws, None, "production").await;
+    let mut row = New::in_ws(ws);
+    row.tier = "non_production";
+    let a = row.insert(&db).await.expect("a");
+    let (project, one) = environment(&db, ws, None, "staging").await;
+    let (_, two) = environment(&db, ws, Some(project), "staging").await;
+    assert_eq!(map(&db, one, a, project).await, "ok");
+    assert_eq!(map(&db, two, a, project).await, UNIQUE);
+    let (other_project, other) = environment(&db, ws, None, "staging").await;
     assert_eq!(map(&db, other, a, other_project).await, "ok");
 }
 

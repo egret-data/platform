@@ -278,6 +278,8 @@ pub enum DbtHttpError {
     DefaultBranchNotFound,
     /// 409: the environment still has jobs that run in it or defer to it.
     EnvironmentHasJobs,
+    /// 409: an environment that would change or go uses an Airflow instance.
+    AirflowEnvironmentMapped,
     /// 409: the project already has a production environment.
     ProductionEnvironmentExists,
     /// 409: other jobs defer to this job.
@@ -441,6 +443,7 @@ impl DbtHttpError {
             | Self::FileChanged
             | Self::EnvironmentHasJobs
             | Self::ProductionEnvironmentExists
+            | Self::AirflowEnvironmentMapped
             | Self::JobIsDeferredTo
             | Self::JobOverlapSkipped
             | Self::NoDeferralState
@@ -584,6 +587,7 @@ impl DbtHttpError {
             Self::DefaultBranchNotFound => codes::DEFAULT_BRANCH_NOT_FOUND,
             Self::EnvironmentHasJobs => codes::ENVIRONMENT_HAS_JOBS,
             Self::ProductionEnvironmentExists => codes::PRODUCTION_ENVIRONMENT_EXISTS,
+            Self::AirflowEnvironmentMapped => codes::AIRFLOW_ENVIRONMENT_MAPPED,
             Self::JobIsDeferredTo => codes::JOB_IS_DEFERRED_TO,
             Self::JobOverlapSkipped => codes::JOB_OVERLAP_SKIPPED,
             Self::NoDeferralState => codes::NO_DEFERRAL_STATE,
@@ -771,6 +775,9 @@ impl DbtHttpError {
                 "the environment still has jobs; delete them or move them first"
             }
             Self::ProductionEnvironmentExists => "the project already has a production environment",
+            Self::AirflowEnvironmentMapped => {
+                "the environment uses an Airflow instance; unmap it first"
+            }
             Self::JobIsDeferredTo => "other jobs defer to this job; change them first",
             Self::JobOverlapSkipped => "the job already has an active run",
             Self::NoDeferralState => "the environment has no successful run to defer to",
@@ -1163,6 +1170,11 @@ mod tests {
                 DbtHttpError::EnvironmentHasJobs,
                 409,
                 "environment_has_jobs",
+            ),
+            (
+                DbtHttpError::AirflowEnvironmentMapped,
+                409,
+                "airflow_environment_mapped",
             ),
             (
                 DbtHttpError::ProductionEnvironmentExists,

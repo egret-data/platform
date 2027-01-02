@@ -257,7 +257,7 @@ async fn the_workspace_name_is_the_one_kept_at_creation() {
     let admin = f.platform_user("platform_admin").await;
     let id = f.instance(f.ws.0, Row::default()).await;
     f.exec(
-        "UPDATE workspaces SET name = 'renamed', status = 'archived' WHERE id = $1",
+        "UPDATE workspaces SET name = 'renamed' WHERE id = $1",
         f.ws.0,
     )
     .await;
@@ -372,4 +372,64 @@ async fn the_workspace_view_shows_only_what_the_member_may_read() {
     let hidden = f.get(&reader, &uri).await;
     assert_eq!(hidden["environments"], json!([]));
     assert_eq!(hidden["instances"][0]["environments"], json!([]));
+}
+
+/// The database refuses both mappings today; the view does not show them should one be there.
+#[tokio::test]
+async fn the_workspace_view_names_no_instance_of_another_workspace_and_no_deleted_one() {
+    let f = Fixture::with(settings(&[])).await;
+    let full = role(&f.db, "workspace", &["dbt:read", "dbt:environment:read"]).await;
+    let f = f.rebuilt().await;
+    let (_, full) = f.member(&full).await;
+    let other: Uuid = sqlx::query_scalar("SELECT id FROM workspaces WHERE slug = $1")
+        .bind(&f.foreign)
+        .fetch_one(&f.db.pool)
+        .await
+        .expect("other");
+    let foreign = f.instance(other, Row::default()).await;
+    let (project, of_foreign) = f.environment(f.ws.0, "production").await;
+    // Written past the triggers, for this one transaction.
+    let mut tx = f.db.pool.begin().await.expect("begin");
+    sqlx::query("SET LOCAL session_replication_role = replica")
+        .execute(&mut *tx)
+        .await
+        .expect("replica");
+    sqlx::query(
+        "INSERT INTO airflow.environment_instances (environment_id, instance_id, project_id) \
+         VALUES ($1, $2, $3)",
+    )
+    .bind(of_foreign)
+    .bind(foreign)
+    .bind(project)
+    .execute(&mut *tx)
+    .await
+    .expect("foreign mapping");
+    tx.commit().await.expect("commit");
+    let gone = f
+        .instance(
+            f.ws.0,
+            Row {
+                tier: "non_production",
+                ..Row::default()
+            },
+        )
+        .await;
+    let (project, of_gone) = f.environment(f.ws.0, "staging").await;
+    f.map(of_gone, gone, project).await;
+    f.exec(
+        "UPDATE airflow.instances SET phase = 'deleted' WHERE id = $1",
+        gone,
+    )
+    .await;
+
+    let seen = f.get(&full, &format!("/api/ws/{}/airflow", f.slug)).await;
+    assert_eq!(seen["instances"], json!([]));
+    let envs = seen["environments"].as_array().expect("environments");
+    for env in [of_foreign, of_gone] {
+        let one = envs
+            .iter()
+            .find(|e| e["environment_id"] == json!(env))
+            .expect("environment");
+        assert_eq!(one["instance_id"], Value::Null, "{one}");
+    }
 }

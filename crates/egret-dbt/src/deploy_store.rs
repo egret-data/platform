@@ -24,6 +24,8 @@ fn internal(e: sqlx::Error) -> Error {
 pub enum EnvWriteError {
     /// The project already has a production environment.
     ProductionExists,
+    /// The environment uses an Airflow instance.
+    AirflowMapped,
     Other(Error),
 }
 
@@ -177,6 +179,13 @@ pub struct NewEnvironment {
 
 fn env_write_error(e: sqlx::Error) -> EnvWriteError {
     if let sqlx::Error::Database(d) = &e {
+        // The rules of migration 0333: the trigger on a change, the foreign key on a delete.
+        if matches!(
+            d.constraint(),
+            Some("environments_airflow_mapped" | "environment_instances_environment")
+        ) {
+            return EnvWriteError::AirflowMapped;
+        }
         if d.is_unique_violation() {
             return if d.constraint() == Some("dbt_environments_one_production") {
                 EnvWriteError::ProductionExists
@@ -396,7 +405,12 @@ impl DeployRepo {
         .map_err(internal)
     }
 
-    pub async fn delete_environment(&self, ws: Uuid, project: Uuid, env: Uuid) -> Result<()> {
+    pub async fn delete_environment(
+        &self,
+        ws: Uuid,
+        project: Uuid,
+        env: Uuid,
+    ) -> std::result::Result<(), EnvWriteError> {
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
         let found: Option<Uuid> = sqlx::query_scalar(
             "SELECT e.id FROM dbt.environments e JOIN dbt.projects p ON p.id = e.project_id \
@@ -409,7 +423,7 @@ impl DeployRepo {
         .await
         .map_err(internal)?;
         if found.is_none() {
-            return Err(Error::NotFound("dbt environment".into()));
+            return Err(Error::NotFound("dbt environment".into()).into());
         }
         // Same lock order as record_adoption: every deployment row before the environment row.
         let _locks: Vec<Uuid> = sqlx::query_scalar(
@@ -434,15 +448,20 @@ impl DeployRepo {
         .execute(&mut *tx)
         .await
         .map_err(|e| match &e {
+            sqlx::Error::Database(d)
+                if d.constraint() == Some("environment_instances_environment") =>
+            {
+                EnvWriteError::AirflowMapped
+            }
             // A job was created between the check and the delete: RESTRICT holds the line.
             sqlx::Error::Database(d) if d.is_foreign_key_violation() => {
-                Error::Conflict("the environment still has jobs".into())
+                Error::Conflict("the environment still has jobs".into()).into()
             }
-            _ => internal(e),
+            _ => EnvWriteError::Other(internal(e)),
         })?
         .rows_affected();
         if n == 0 {
-            return Err(Error::NotFound("dbt environment".into()));
+            return Err(Error::NotFound("dbt environment".into()).into());
         }
         tx.commit().await.map_err(internal)?;
         Ok(())
