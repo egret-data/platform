@@ -1,18 +1,41 @@
 //! `/api/control-plane/airflow…`, for the platform administrator.
 
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
+use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use egret_audit::platform::action;
 use egret_auth::principal::Auth;
 use egret_core::http::ErrorBody;
+use serde_json::Value;
 use uuid::Uuid;
 
+use crate::audit::refused;
+use crate::writes;
 use crate::{
-    AirflowCreateInstance, AirflowCreationStep, AirflowDatabaseMode, AirflowDeleteInstance,
-    AirflowError, AirflowEvent, AirflowInstance, AirflowInstanceDetail, AirflowInstanceList,
-    AirflowKey, AirflowMissing, AirflowOptions, AirflowPhase, AirflowState, DELETE, MANAGE,
-    NOT_CONFIGURED, READ,
+    audit_event, AirflowActor, AirflowCreateInstance, AirflowCreationStep, AirflowDatabaseMode,
+    AirflowDeleteInstance, AirflowError, AirflowErrorCode, AirflowEvent, AirflowInstance,
+    AirflowInstanceDetail, AirflowInstanceList, AirflowKey, AirflowMissing, AirflowOptions,
+    AirflowPhase, AirflowState, DELETE, MANAGE, NOT_CONFIGURED, READ,
 };
+
+type Accepted = (StatusCode, Json<AirflowInstance>);
+
+/// Checked after the permission and before anything is looked up by id or name.
+fn enabled(st: &AirflowState) -> Result<(), AirflowError> {
+    if st.config.enabled {
+        Ok(())
+    } else {
+        Err(NOT_CONFIGURED)
+    }
+}
+
+pub(crate) fn body_of(body: Result<Json<Value>, JsonRejection>) -> Result<Value, AirflowError> {
+    body.map(|Json(v)| v).map_err(|e| {
+        egret_core::Error::InvalidInput(format!("invalid request body: {}", e.body_text())).into()
+    })
+}
 
 pub fn router() -> Router<AirflowState> {
     Router::new()
@@ -129,9 +152,42 @@ fn missing(config: &egret_config::AirflowConfig) -> Vec<AirflowMissing> {
 pub(crate) async fn create_instance(
     State(st): State<AirflowState>,
     Auth(p): Auth,
-) -> Result<Json<AirflowInstance>, AirflowError> {
+    body: Result<Json<Value>, JsonRejection>,
+) -> Result<Accepted, AirflowError> {
     egret_core::authz::require(&*st.pdp, &p, MANAGE).await?;
-    Err(NOT_CONFIGURED)
+    enabled(&st)?;
+    let request = writes::create_request(&body_of(body)?, st.config.max_task_pods)?;
+    let actor = AirflowActor::Person(&p);
+    let (workspace_id, name) = (request.workspace_id, request.name.clone());
+    let made = if st.config.namespaces.contains(&request.namespace) {
+        st.store.create(&request).await
+    } else {
+        Err(AirflowError::Coded(AirflowErrorCode::NamespaceNotListed))
+    };
+    match made {
+        Ok(instance) => {
+            st.audit.emit(audit_event(
+                actor,
+                action::AIRFLOW_INSTANCE_CREATE,
+                Some(workspace_id),
+                Some((instance.id, &instance.name)),
+            ));
+            Ok((StatusCode::ACCEPTED, Json(instance)))
+        }
+        Err(e) => {
+            if let Some(code) = e.code() {
+                st.audit.emit(refused(
+                    actor,
+                    action::AIRFLOW_INSTANCE_CREATE,
+                    Some(workspace_id),
+                    None,
+                    &name,
+                    code,
+                ));
+            }
+            Err(e)
+        }
+    }
 }
 
 #[utoipa::path(

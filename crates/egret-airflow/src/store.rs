@@ -24,10 +24,10 @@ pub(crate) struct Record {
 
 #[derive(Clone)]
 pub struct AirflowStore {
-    db: Db,
+    pub(crate) db: Db,
 }
 
-fn internal(e: sqlx::Error) -> Error {
+pub(crate) fn internal(e: sqlx::Error) -> Error {
     Error::Internal(e.into())
 }
 
@@ -54,7 +54,7 @@ fn reason_column(row: &PgRow) -> Result<Option<AirflowReason>, Error> {
         .transpose()
 }
 
-fn to_code<T: Serialize>(value: T) -> Result<String, Error> {
+pub(crate) fn to_code<T: Serialize>(value: T) -> Result<String, Error> {
     match serde_json::to_value(value) {
         Ok(serde_json::Value::String(s)) => Ok(s),
         _ => Err(Error::Internal(anyhow::anyhow!("airflow: not a code"))),
@@ -82,7 +82,7 @@ fn message(phase: AirflowPhase, reason: Option<AirflowReason>) -> &'static str {
     }
 }
 
-fn record(row: &PgRow) -> Result<Record, Error> {
+pub(crate) fn record(row: &PgRow) -> Result<Record, Error> {
     let reason = reason_column(row)?;
     Ok(Record {
         instance: AirflowInstance {

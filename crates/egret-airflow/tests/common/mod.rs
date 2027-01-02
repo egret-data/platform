@@ -27,6 +27,8 @@ pub struct Fixture {
     pub foreign: String,
     pub ws: egret_core::WorkspaceId,
     pub owner: egret_core::UserId,
+    audit: egret_audit::AuditSink,
+    events: Arc<std::sync::Mutex<tokio::sync::mpsc::Receiver<egret_audit::AuditEvent>>>,
 }
 
 pub fn sessions(db: &Db) -> SessionService {
@@ -87,8 +89,11 @@ impl Fixture {
         let ws = repo.create(&slug, "air", owner).await.expect("ws").id;
         let foreign = format!("air{}", tag());
         repo.create(&foreign, "other", owner).await.expect("ws");
-        let router = Self::router_for(&db, &config).await;
+        let (audit, events) = egret_audit::AuditSink::new(1000);
+        let router = Self::router_for(&db, &config, audit.clone()).await;
         let f = Self {
+            audit,
+            events: Arc::new(std::sync::Mutex::new(events)),
             db,
             router,
             config,
@@ -103,12 +108,16 @@ impl Fixture {
 
     /// The same fixture with a router that knows the roles made since.
     pub async fn rebuilt(mut self) -> Self {
-        self.router = Self::router_for(&self.db, &self.config).await;
+        self.router = Self::router_for(&self.db, &self.config, self.audit.clone()).await;
         self
     }
 
     /// The PDP is built after the roles a test needs, so that it knows them.
-    async fn router_for(db: &Db, config: &AirflowConfig) -> axum::Router {
+    async fn router_for(
+        db: &Db,
+        config: &AirflowConfig,
+        audit: egret_audit::AuditSink,
+    ) -> axum::Router {
         let pdp = egret_auth::pdp::CedarPdp::build(db.clone(), &egret_events::EventBus::new())
             .await
             .expect("build CedarPdp");
@@ -119,6 +128,7 @@ impl Fixture {
             pdp: Arc::new(pdp),
             store: AirflowStore::new(db.clone()),
             config: Arc::new(config.clone()),
+            audit,
         };
         axum::Router::new()
             .nest("/api/control-plane", control_router())
@@ -174,7 +184,34 @@ impl Fixture {
         token
     }
 
+    /// The audit events since the last call: action, workspace, resource id and detail.
+    pub fn audited(&self) -> Vec<(String, Option<Uuid>, Option<String>, Value)> {
+        let mut events = self.events.lock().expect("events");
+        std::iter::from_fn(|| events.try_recv().ok())
+            .map(|e| match e {
+                egret_audit::AuditEvent::Mutation {
+                    action,
+                    workspace_id,
+                    resource_id,
+                    detail,
+                    ..
+                } => (action, workspace_id, resource_id, detail),
+                _ => panic!("not a mutation"),
+            })
+            .collect()
+    }
+
     pub async fn call(&self, token: Option<&str>, method: &str, uri: &str) -> (StatusCode, Value) {
+        self.send(token, method, uri, json!({})).await
+    }
+
+    pub async fn send(
+        &self,
+        token: Option<&str>,
+        method: &str,
+        uri: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
         let session = token.map_or(String::new(), |t| format!("egret_session={t}; "));
         let req = Request::builder()
             .method(method)
@@ -182,7 +219,7 @@ impl Fixture {
             .header("Cookie", format!("{session}egret_csrf=c1"))
             .header("x-egret-csrf", "c1")
             .header("Content-Type", "application/json")
-            .body(Body::from(json!({}).to_string()))
+            .body(Body::from(body.to_string()))
             .unwrap();
         let resp = self.router.clone().oneshot(req).await.unwrap();
         let status = resp.status();
@@ -297,4 +334,14 @@ impl Fixture {
         assert_eq!(status, StatusCode::OK, "{uri} {body}");
         body
     }
+}
+
+/// Another active workspace.
+pub async fn workspace(f: &Fixture) -> Uuid {
+    WorkspaceRepo::new(f.db.clone())
+        .create(&format!("air{}", tag()), "more", f.owner)
+        .await
+        .expect("ws")
+        .id
+        .0
 }

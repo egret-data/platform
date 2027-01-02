@@ -15,6 +15,7 @@ mod routes_control;
 mod routes_ws;
 mod store;
 mod types;
+mod writes;
 
 use std::sync::Arc;
 
@@ -55,6 +56,7 @@ pub struct AirflowState {
     pub store: AirflowStore,
     /// The operator's `[airflow]` settings, from the Helm values.
     pub config: Arc<egret_config::AirflowConfig>,
+    pub audit: egret_audit::AuditSink,
 }
 
 impl FromRef<AirflowState> for SessionService {
@@ -80,6 +82,8 @@ impl FromRef<AirflowState> for Authorizer {
 pub enum AirflowError {
     Core(egret_core::Error),
     Coded(AirflowErrorCode),
+    /// A code whose usual sentence would not say what is in the way.
+    Refused(AirflowErrorCode, &'static str),
     /// A value of the request is not valid: 400 like the product's other validation errors,
     /// with `details.field` naming it.
     Invalid {
@@ -110,15 +114,29 @@ impl IntoResponse for AirflowError {
                 )
                     .into_response()
             }
-            Self::Coded(code) => (
-                StatusCode::from(code),
-                Json(ErrorBody {
-                    error: code.message().to_string(),
-                    code: Some(code.as_str().to_string()),
-                    details: None,
-                }),
-            )
-                .into_response(),
+            Self::Coded(code) => coded(code, code.message()),
+            Self::Refused(code, message) => coded(code, message),
+        }
+    }
+}
+
+fn coded(code: AirflowErrorCode, message: &str) -> Response {
+    (
+        StatusCode::from(code),
+        Json(ErrorBody {
+            error: message.to_string(),
+            code: Some(code.as_str().to_string()),
+            details: None,
+        }),
+    )
+        .into_response()
+}
+
+impl AirflowError {
+    fn code(&self) -> Option<AirflowErrorCode> {
+        match self {
+            Self::Coded(code) | Self::Refused(code, _) => Some(*code),
+            Self::Core(_) | Self::Invalid { .. } => None,
         }
     }
 }
