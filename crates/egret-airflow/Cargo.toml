@@ -22,6 +22,14 @@ egret-config.workspace = true
 egret-metastore.workspace = true
 sqlx.workspace = true
 anyhow.workspace = true
+egret-secrets.workspace = true
+thiserror.workspace = true
+base64.workspace = true
+rand.workspace = true
+rcgen.workspace = true
+# The same backend as the other signers of the workspace: jsonwebtoken 10 needs it named.
+jsonwebtoken = { workspace = true, features = ["aws_lc_rs"] }
+reqwest.workspace = true
 
 [dev-dependencies]
 egret-events.workspace = true

@@ -6,6 +6,8 @@
 //! has passed the permission check, before anything is looked up by id or name.
 
 mod audit;
+mod client;
+mod keys;
 mod routes_control;
 mod routes_ws;
 mod store;
@@ -23,6 +25,10 @@ use egret_workspace::rbac::Authorizer;
 use egret_workspace::workspaces::WorkspaceRepo;
 
 pub use audit::{audit_event, AirflowActor};
+pub use client::{ApiClient, ApiError, ComponentHealth, Health, InstanceService, Version};
+pub use keys::{
+    ApiToken, InstanceKeys, KeyError, KeyStore, Operation, ReadExtra, SigningKey, TokenRequest,
+};
 pub use routes_control::router as control_router;
 pub use routes_ws::router as workspace_router;
 pub use store::AirflowStore;
