@@ -7,6 +7,7 @@
 
 mod audit;
 mod client;
+mod database;
 mod internal;
 mod keys;
 pub mod manifests;
@@ -28,6 +29,10 @@ use egret_workspace::workspaces::WorkspaceRepo;
 
 pub use audit::{audit_event, AirflowActor};
 pub use client::{ApiClient, ApiError, ComponentHealth, Health, InstanceService, Version};
+pub use database::{
+    check_database, instance_database_name, scram_verifier, supplied_keep_command, DatabaseCheck,
+    DatabaseError, DatabaseFinding, ManagedDatabases, RoleLogin, CONNECTION_LIMIT,
+};
 pub use internal::{internal_router, INTERNAL_PORT};
 pub use keys::{
     ApiToken, InstanceKeys, KeyError, KeyStore, Operation, ReadExtra, SigningKey, TokenRequest,

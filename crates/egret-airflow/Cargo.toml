@@ -33,9 +33,14 @@ reqwest.workspace = true
 # The objects of an instance, and the Kubernetes client they go through.
 egret-provisioner.workspace = true
 serde_norway.workspace = true
+# The database of an instance: time limits, and the SCRAM verifier sent instead of its password.
+tokio.workspace = true
+hmac = "0.12"
+sha2.workspace = true
 
 [dev-dependencies]
 egret-events.workspace = true
 egret-test-db.workspace = true
-tokio.workspace = true
+testcontainers.workspace = true
 tower.workspace = true
+tracing-subscriber.workspace = true
