@@ -974,9 +974,13 @@ impl ManagedDatabases {
         give_rights_back(&mut connection, &name).await
     }
 
-    /// Closes the instance's own database to others.
-    async fn close_own(&self, instance: Uuid) -> Result<(), DatabaseError> {
+    /// Closes the instance's own database to others, and answers with the administrator's
+    /// database and user as the server names them.
+    async fn close_own(&self, instance: Uuid) -> Result<(String, String), DatabaseError> {
         let mut connection = self.locked(instance).await?;
+        let admin = sqlx::query_as("SELECT current_database()::text, current_user::text")
+            .fetch_one(&mut connection)
+            .await?;
         let name = instance_database_name(instance);
         let found = find(&mut connection, instance).await?;
         if found.database.is_some() && !grantees(&mut connection, &name).await?.is_empty() {
@@ -984,13 +988,14 @@ impl ManagedDatabases {
             close_database(&mut connection, &name).await?;
             give_rights_back(&mut connection, &name).await?;
         }
-        Ok(())
+        Ok(admin)
     }
 
     /// Check I3, after taking away the grants on the instance's own database.
     pub async fn check(&self, instance: Uuid, password: &str) -> DatabaseCheck {
         // If this fails, the check finds what is still open, or cannot reach the server either.
-        if let Err(e) = within(OPERATION_TIMEOUT, self.close_own(instance)).await {
+        let closed = within(OPERATION_TIMEOUT, self.close_own(instance)).await;
+        if let Err(e) = &closed {
             tracing::warn!(%instance, error = %e, "closing the instance's database");
         }
         let mut check = check_database(
@@ -1001,16 +1006,21 @@ impl ManagedDatabases {
         )
         .await;
         // The command that closes the administrator's database to PUBLIC must not close it to
-        // the administrator. Both names come from the URL, so no server has to answer for them.
-        let user = self.admin.get_username();
-        let database = quote_ident(self.admin.get_database().unwrap_or(user));
+        // the administrator. The server's names are the right ones: a pooler may give others in
+        // the URL, which serves only when no server answered.
+        let (database, user) = closed.unwrap_or_else(|_| {
+            let user = self.admin.get_username();
+            let database = self.admin.get_database().unwrap_or(user);
+            (database.to_string(), user.to_string())
+        });
+        let database = quote_ident(&database);
         let revoke = format!("REVOKE CONNECT ON DATABASE {database} FROM PUBLIC;");
         for finding in &mut check.findings {
             if let Some(command) = &mut finding.command {
                 if command.starts_with(&revoke) {
                     *command = format!(
                         "GRANT CONNECT ON DATABASE {database} TO {};\n{command}",
-                        quote_ident(user)
+                        quote_ident(&user)
                     );
                 }
             }
