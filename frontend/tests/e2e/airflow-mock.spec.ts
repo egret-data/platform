@@ -62,7 +62,11 @@ function detail(i: (typeof INSTANCES)[number]) {
     instance: i,
     creation_step: blocked ? "installing" : null,
     fix: blocked ? { command: "GRANT CONNECT ON DATABASE airflow_finance TO airflow_finance;" } : null,
-    components: ["api_server", "scheduler", "dag_processor", "triggerer"].map((component) => ({ component, ready: !blocked, replicas: blocked ? null : 2, ready_replicas: blocked ? null : 2 })),
+    // As the design sizes them: production runs two API servers and one of each other component.
+    components: ["api_server", "scheduler", "dag_processor", "triggerer"].map((component) => {
+      const pods = blocked ? null : component === "api_server" && i.tier === "production" ? 2 : 1;
+      return { component, ready: !blocked, replicas: pods, ready_replicas: pods };
+    }),
     running_task_pods: blocked ? null : 3,
     namespace_gone: false,
     checks: checks(blocked),
@@ -217,7 +221,8 @@ test.describe("airflow screens (mock API)", () => {
         await page.goto("/control-plane/airflow/i1");
         await expect(page.getByRole("heading", { name: "sales-prod" })).toBeVisible();
         await expect(page.getByText("Tasks running now: 3 of 20")).toBeVisible();
-        await expect(page.getByText("2 of 2 ready")).toHaveCount(4);
+        await expect(page.getByText("2 of 2 ready")).toHaveCount(1);
+        await expect(page.getByText("1 of 1 ready")).toHaveCount(3);
         await check("5-running");
 
         await page.goto("/control-plane/airflow/i3");
