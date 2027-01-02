@@ -252,6 +252,25 @@ async fn stop_start_and_check_record_what_is_wanted() {
 }
 
 #[tokio::test]
+async fn a_start_of_an_instance_that_is_held_is_a_new_generation() {
+    let (_db, f, admin) = fixture().await;
+    let id = f.instance(f.ws.0, Row::default()).await;
+    f.exec(
+        "UPDATE airflow.instances SET held = true, halted = true WHERE id = $1",
+        id,
+    )
+    .await;
+    // The second one finds nothing held any more.
+    for _ in 0..2 {
+        let (status, body) = f
+            .call(Some(&admin), "POST", &format!("{CP}/{id}/start"))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body["generation"], 2);
+    }
+}
+
+#[tokio::test]
 async fn stop_start_and_check_of_no_instance_or_a_deleted_one() {
     let (_db, f, admin) = fixture().await;
     let gone = f

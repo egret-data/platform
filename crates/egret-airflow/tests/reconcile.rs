@@ -639,6 +639,31 @@ async fn a_check_that_could_not_run_on_a_running_instance_is_tried_again_every_5
 }
 
 #[tokio::test]
+async fn a_start_during_a_round_that_holds_the_instance_is_not_overwritten() {
+    let w = World::new().await;
+    let id = w.running().await;
+    let failed = Verdict::Failed(AirflowReason::NetworkPolicy);
+    w.fake.set("health", Do::Answer(failed));
+    w.pass(id).await;
+    assert_eq!(w.state(id).await.phase, "blocked");
+    w.fake.clear();
+    w.clock.advance(301);
+    w.fake.set("halt", Do::Hang);
+    let r = w.r.clone();
+    let round = tokio::spawn(async move { r.pass(Some(id)).await });
+    w.fake.entered.notified().await;
+    w.ask(id, "POST", "/start").await;
+    let ended = tokio::time::timeout(Duration::from_secs(10), round).await;
+    let ended = ended.expect("the round goes on as if nothing was asked");
+    assert_eq!(ended.unwrap().unwrap(), Pass::Lost(id));
+    w.fake.clear();
+    w.clock.advance(1);
+    assert_eq!(w.pass(id).await, Pass::Done(id));
+    assert_eq!(w.fake.calls(), CREATE);
+    assert_eq!(w.state(id).await.phase, "running");
+}
+
+#[tokio::test]
 async fn a_component_not_ready_for_2_minutes_is_degraded() {
     let w = World::new().await;
     let id = w.running().await;
