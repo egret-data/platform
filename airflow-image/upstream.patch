@@ -1,0 +1,22 @@
+--- a/Dockerfile	2027-01-02 04:47:55.649029052 +0700
++++ b/Dockerfile	2027-01-02 04:47:55.655045831 +0700
+@@ -1024,7 +1024,7 @@
+ if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
+     get_runtime_apt_deps
+     install_debian_runtime_dependencies
+-    install_docker_cli
++    # egret-airflow: no Docker CLI in the final image; upstream has no switch for it.
+     apt_clean
+ else
+     install_dev_os_dependencies
+@@ -2889,6 +2889,10 @@
+         find "${AIRFLOW_USER_HOME_DIR}/.local" ! -type l -print0 | xargs --null chmod g+rw; \
+     fi
+ 
++# egret-airflow: no uv in the final image; upstream has no switch for it. Removed here, in the build
++# stage, so that the COPY of ~/.local into the final image never carries it in any layer.
++RUN pip uninstall --yes uv
++
+ ##############################################################################################
+ # This is the actual Airflow image - much smaller than the build one. We copy
+ # installed Airflow and all its dependencies from the build image to make it smaller.
