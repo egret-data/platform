@@ -13,6 +13,7 @@ mod keys;
 mod logs;
 pub mod manifests;
 pub mod probe;
+pub mod reconcile;
 mod routes_control;
 mod routes_ws;
 mod store;

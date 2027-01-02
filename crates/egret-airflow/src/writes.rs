@@ -150,7 +150,8 @@ impl AirflowStore {
     }
 
     /// Wants `desired`, or with none only another look (**check**), and calls the reconciler.
-    /// Only a change of what is wanted, and every check, is a new generation.
+    /// Only a change of what is wanted, the release of a held instance and every check is a new
+    /// generation, which ends a round that is under way.
     pub(crate) async fn want(
         &self,
         id: Uuid,
@@ -158,8 +159,9 @@ impl AirflowStore {
     ) -> Result<AirflowInstance, AirflowError> {
         let row = sqlx::query(
             "UPDATE airflow.instances SET \
-             generation = generation + CASE WHEN desired = $2 THEN 0 ELSE 1 END, \
-             desired = COALESCE($2, desired), next_at = now(), tries = 0 \
+             generation = generation + CASE WHEN desired = $2 AND NOT held THEN 0 ELSE 1 END, \
+             desired = COALESCE($2, desired), next_at = now(), tries = 0, held = false, \
+             rerun_migration = rerun_migration OR reason IS NOT DISTINCT FROM 'migration' \
              WHERE id = $1 AND phase <> 'deleted' AND desired <> 'deleted' RETURNING *",
         )
         .bind(id)
@@ -178,7 +180,7 @@ impl AirflowStore {
 
     /// Wants the instance gone and takes its mappings away, together. A delete that runs is not
     /// asked again, except to say what only a person can: that the cluster objects are gone,
-    /// once the namespace is.
+    /// once the namespace is. That second request does not take back the removal of the data.
     pub(crate) async fn remove(
         &self,
         id: Uuid,
@@ -222,7 +224,8 @@ impl AirflowStore {
             .await
             .map_err(internal)?;
         let row = sqlx::query(
-            "UPDATE airflow.instances SET desired = 'deleted', delete_data = $2, \
+            "UPDATE airflow.instances SET desired = 'deleted', \
+             delete_data = delete_data OR $2, \
              cluster_already_removed = $3, generation = generation + 1, next_at = now(), \
              tries = 0 WHERE id = $1 RETURNING *",
         )

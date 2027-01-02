@@ -37,18 +37,21 @@ fn code<T: DeserializeOwned>(column: &'static str, value: String) -> Result<T, E
         .map_err(|_| Error::Internal(anyhow::anyhow!("airflow: unknown value in {column}")))
 }
 
-fn column<'r, T>(row: &'r PgRow, name: &'static str) -> Result<T, Error>
+pub(crate) fn column<'r, T>(row: &'r PgRow, name: &'static str) -> Result<T, Error>
 where
     T: sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
 {
     row.try_get(name).map_err(internal)
 }
 
-fn code_column<T: DeserializeOwned>(row: &PgRow, name: &'static str) -> Result<T, Error> {
+pub(crate) fn code_column<T: DeserializeOwned>(
+    row: &PgRow,
+    name: &'static str,
+) -> Result<T, Error> {
     code(name, column(row, name)?)
 }
 
-fn reason_column(row: &PgRow) -> Result<Option<AirflowReason>, Error> {
+pub(crate) fn reason_column(row: &PgRow) -> Result<Option<AirflowReason>, Error> {
     column::<Option<String>>(row, "reason")?
         .map(|v| code("reason", v))
         .transpose()
@@ -327,31 +330,42 @@ impl AirflowStore {
         reason: Option<AirflowReason>,
     ) -> Result<(), Error> {
         let mut tx = self.db.pool.begin().await.map_err(internal)?;
-        sqlx::query("SELECT 1 FROM airflow.instances WHERE id = $1 FOR NO KEY UPDATE")
-            .bind(instance_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(internal)?;
-        sqlx::query(
-            "INSERT INTO airflow.instance_events (instance_id, phase, reason) VALUES ($1, $2, $3)",
-        )
-        .bind(instance_id)
-        .bind(to_code(phase)?)
-        .bind(reason.map(to_code).transpose()?)
-        .execute(&mut *tx)
-        .await
-        .map_err(internal)?;
-        sqlx::query(
-            "DELETE FROM airflow.instance_events WHERE instance_id = $1 AND id <= \
-             (SELECT id FROM airflow.instance_events WHERE instance_id = $1 \
-              ORDER BY id DESC OFFSET 200 LIMIT 1)",
-        )
-        .bind(instance_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(internal)?;
+        add_event_in(&mut tx, instance_id, phase, reason).await?;
         tx.commit().await.map_err(internal)
     }
+}
+
+/// [`AirflowStore::add_event`] inside the caller's transaction.
+pub(crate) async fn add_event_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    instance_id: Uuid,
+    phase: AirflowPhase,
+    reason: Option<AirflowReason>,
+) -> Result<(), Error> {
+    sqlx::query("SELECT 1 FROM airflow.instances WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(instance_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(internal)?;
+    sqlx::query(
+        "INSERT INTO airflow.instance_events (instance_id, phase, reason) VALUES ($1, $2, $3)",
+    )
+    .bind(instance_id)
+    .bind(to_code(phase)?)
+    .bind(reason.map(to_code).transpose()?)
+    .execute(&mut **tx)
+    .await
+    .map_err(internal)?;
+    sqlx::query(
+        "DELETE FROM airflow.instance_events WHERE instance_id = $1 AND id <= \
+         (SELECT id FROM airflow.instance_events WHERE instance_id = $1 \
+          ORDER BY id DESC OFFSET 200 LIMIT 1)",
+    )
+    .bind(instance_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(internal)?;
+    Ok(())
 }
 
 #[cfg(test)]
