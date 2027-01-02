@@ -241,6 +241,8 @@ jobs:
           echo "${sum}  $RUNNER_TEMP/bin/yq" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/bin/yq"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Render the Managed Airflow walls
+        run: deploy/helm/test-airflow-render.sh
       - name: Check the image publishing workflow
         run: deploy/test-images-workflow.sh
       - name: Install just for the demo justfile tests

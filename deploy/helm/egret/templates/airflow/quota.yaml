@@ -1,0 +1,17 @@
+{{- /*
+How many pods an instance may run (design section 7): the task pods, the five component pods (the API
+server has two replicas in production), one surge for each of the four deployments, the migration job
+and the probe. Finished pods do not count. The bytes are bounded by the limit range: pods times `max`.
+*/ -}}
+{{- if ((.Values.airflow | default dict).enabled) }}
+{{- include "egret.airflow.validate" . }}
+{{- range $ns := .Values.airflow.namespaces }}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: { name: airflow, namespace: {{ $ns }}, annotations: { helm.sh/resource-policy: keep } }
+spec:
+  hard:
+    pods: {{ add (int $.Values.airflow.maxTaskPods) 11 | quote }}
+{{- end }}
+{{- end }}

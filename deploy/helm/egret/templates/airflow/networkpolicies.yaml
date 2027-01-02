@@ -1,0 +1,113 @@
+{{- /*
+The network walls of an instance namespace (design section 6, I2 and I6).
+
+Default deny both ways. Then ONE egress rule set for every pod of the namespace: `podSelector: {}`,
+never a label, so a pod cannot gain a destination by what it calls itself. Only the API server has an
+ingress rule; it admits the instance's own namespace and egret's pods. Whoever else receives (engines,
+the database, egret) admits by namespace.
+
+The Kubernetes API is an address and a port (network policies see the endpoint, not the Service). The
+public rule excepts every private, link-local and reserved range and the cluster's own ranges; private
+sources are opened one by one with `airflow.egress.extraRanges`. There is no IPv6 rule: IPv6 egress
+stays denied.
+
+Helm keeps these policies when a name leaves the list, so the walls stay as long as the namespace does.
+
+NOTE: kind's older kindnet does NOT enforce NetworkPolicy; the probe of an instance checks the walls.
+*/ -}}
+{{- if ((.Values.airflow | default dict).enabled) }}
+{{- include "egret.airflow.validate" . }}
+{{- $a := .Values.airflow }}
+{{- $public := list "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16" "100.64.0.0/10" "169.254.0.0/16" "0.0.0.0/8" "127.0.0.0/8" "192.0.0.0/24" "198.18.0.0/15" "224.0.0.0/4" "240.0.0.0/4" "168.63.129.16/32" }}
+{{- range $a.clusterCidrs }}{{ if not (contains ":" .) }}{{ $public = append $public . }}{{ end }}{{ end }}
+{{- range $ns := $a.namespaces }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: airflow-default-deny, namespace: {{ $ns }}, annotations: { helm.sh/resource-policy: keep } }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: airflow-egress, namespace: {{ $ns }}, annotations: { helm.sh/resource-policy: keep } }
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    # the cluster's DNS
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    # the instance's own API server
+    - to:
+        - podSelector: { matchLabels: { egret/component: api-server } }
+      ports:
+        - { protocol: TCP, port: 8080 }
+    # egret's internal listener
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $.Release.Namespace }} } }
+          podSelector: { matchLabels: { app: egret } }
+      ports:
+        - { protocol: TCP, port: {{ include "egret.airflow.internalPort" $ }} }
+    # engines egret provisions: Trino TLS and the StarRocks query port
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $.Values.engineNamespace }} } }
+      ports:
+        - { protocol: TCP, port: 8443 }
+        - { protocol: TCP, port: 9030 }
+    # the database server and the object store
+    {{- range $e := concat $a.database.egress $a.logs.egress }}
+    - to:
+        {{- if $e.cidr }}
+        - ipBlock: { cidr: {{ $e.cidr }} }
+        {{- else }}
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $e.namespace }} } }
+          podSelector: { matchLabels: {{ toJson $e.podSelector }} }
+        {{- end }}
+      ports:
+        - { protocol: TCP, port: {{ int $e.port }} }
+    {{- end }}
+    # the Kubernetes API (only the scheduler holds an account for it)
+    {{- range $e := include "egret.airflow.apiServers" $ | fromJsonArray }}
+    - to:
+        - ipBlock: { cidr: {{ $e.address }}/32 }
+      ports:
+        - { protocol: TCP, port: {{ int $e.port }} }
+    {{- end }}
+    # public addresses, https only
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: {{ toJson (uniq $public) }}
+      ports:
+        - { protocol: TCP, port: 443 }
+    {{- range $e := ($a.egress | default dict).extraRanges }}
+    # a listed private source
+    - to:
+        - ipBlock: { cidr: {{ $e.cidr }} }
+      ports:
+        {{- range $e.ports }}
+        - { protocol: TCP, port: {{ int . }} }
+        {{- end }}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: airflow-api-ingress, namespace: {{ $ns }}, annotations: { helm.sh/resource-policy: keep } }
+spec:
+  podSelector: { matchLabels: { egret/component: api-server } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $.Release.Namespace }} } }
+          podSelector: { matchLabels: { app: egret } }
+      ports:
+        - { protocol: TCP, port: 8080 }
+{{- end }}
+{{- end }}
