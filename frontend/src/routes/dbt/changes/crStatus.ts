@@ -74,6 +74,7 @@ export const CHECK_TITLE: Record<string, string> = {
   impact: "Impact",
   "slim-build": "Slim build",
   tests: "Tests",
+  "dags-load": "DAGs load",
   "data-diff": "Data diff",
 };
 
@@ -98,7 +99,10 @@ export const isCiActive = (s: DbtCiState | DbtCiRunDto["status"] | undefined) =>
 export function orderedChecks(run: Pick<DbtCiRunDto, "checks"> | undefined) {
   const byName = new Map((run?.checks ?? []).map((c) => [c.name, c]));
   const known = CHECK_ORDER.map((name) => byName.get(name) ?? { name, status: "queued" as DbtCheckStatus });
-  const extra = (run?.checks ?? []).filter((c) => !(CHECK_ORDER as readonly string[]).includes(c.name));
+  // Only a run that has it: `CHECK_ORDER` would show it as queued for every project without DAGs.
+  const dags = byName.get("dags-load");
+  if (dags) known.splice(CHECK_ORDER.indexOf("impact") + 1, 0, dags);
+  const extra = (run?.checks ?? []).filter((c) => c !== dags && !(CHECK_ORDER as readonly string[]).includes(c.name));
   return [...known, ...extra];
 }
 

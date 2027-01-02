@@ -171,6 +171,16 @@ pub fn subdirectory(raw: &str) -> Result<String, Error> {
     }
 }
 
+/// The folder of DAG files: a path as [`subdirectory`] takes it, but not the root.
+pub fn dags_folder(raw: &str) -> Result<String, Error> {
+    match subdirectory(raw) {
+        Ok(s) if !s.is_empty() => Ok(s),
+        _ => Err(bad(
+            "dags_folder must be a relative path inside the project",
+        )),
+    }
+}
+
 /// A SQL-safe identifier: it is spliced into the personal-schema grant.
 pub fn dev_catalog(raw: &str) -> Result<String, Error> {
     let c = raw.trim();

@@ -21,7 +21,9 @@ import {
   useDbtTestProjectConnection,
   useDbtUpdateProject,
 } from "@/api/generated/dbt/dbt";
+import { useAirflowListWorkspaceInstances } from "@/api/generated/airflow/airflow";
 import type { DbtTestConnectionResponse } from "@/api/generated/model";
+import { ApiError } from "@/api/client";
 import { useDatabases } from "@/api/databases";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden } from "@/routes/Forbidden";
@@ -62,12 +64,16 @@ export default function ProjectForm() {
   const project = existing.data?.status === 200 ? existing.data.data : undefined;
   const databases = useDatabases(ws);
   const secrets = useDbtListGitSecrets(ws, { query: { retry: false } });
+  const airflow = useAirflowListWorkspaceInstances(ws, { query: { enabled: editing, retry: false } });
+  const showDags = airflow.data?.status === 200 && airflow.data.data.enabled;
   const secretsForbidden = dbtErrorKind(secrets.error) === "forbidden";
 
   const [name, setName] = useState("");
   const [repoUrl, setRepoUrl] = useState("");
   const [branch, setBranch] = useState("main");
   const [subdir, setSubdir] = useState("");
+  const [dagsFolder, setDagsFolder] = useState("");
+  const [dagsError, setDagsError] = useState<string | null>(null);
   const [secretId, setSecretId] = useState(NO_SECRET);
   const [engineId, setEngineId] = useState("");
   const [devCatalog, setDevCatalog] = useState("");
@@ -81,6 +87,7 @@ export default function ProjectForm() {
     setRepoUrl(project.repo_url);
     setBranch(project.default_branch);
     setSubdir(project.subdirectory);
+    setDagsFolder(project.dags_folder ?? "");
     setSecretId(project.git_secret_id ?? NO_SECRET);
     setEngineId(project.engine_database_id);
     setDevCatalog(project.dev_catalog);
@@ -109,6 +116,7 @@ export default function ProjectForm() {
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+    setDagsError(null);
     try {
       if (editing && projectId) {
         const r = await update.mutateAsync({
@@ -119,6 +127,7 @@ export default function ProjectForm() {
             repo_url: repoUrl.trim(),
             default_branch: branch.trim() || null,
             subdirectory: subdir.trim(),
+            ...(showDags ? { dags_folder: dagsFolder.trim() } : {}),
             git_secret_id: secretId === NO_SECRET ? null : secretId,
             clear_git_secret: secretId === NO_SECRET,
             engine_database_id: engineId,
@@ -151,7 +160,10 @@ export default function ProjectForm() {
       // (or the Platform secret:read), which dbt:manage (or ws_admin) does not imply.
       // The backend names the refusal in `code`; only a 403 without one falls back to comparing hosts.
       const kind = dbtErrorKind(err);
-      if (kind === "git_host_change_requires_bind") setError(GIT_HOST_CHANGE_FORBIDDEN);
+      // The 400 names no field: the folder's rule is the one that mentions DAGs.
+      const refused = err instanceof ApiError && err.status === 400 ? dbtErrorMessage(err, "") : "";
+      if (showDags && /\bdags?(_| |\b)/i.test(refused)) setDagsError(refused);
+      else if (kind === "git_host_change_requires_bind") setError(GIT_HOST_CHANGE_FORBIDDEN);
       else if (kind === "git_secret_bind_forbidden") setError(GIT_SECRET_FORBIDDEN);
       else if (kind === "forbidden" && secretId !== NO_SECRET) {
         const hostChanged = editing && !!project?.git_secret_id && secretId === project.git_secret_id && hostOf(repoUrl) !== hostOf(project.repo_url);
@@ -237,6 +249,21 @@ export default function ProjectForm() {
             <Label htmlFor="dbt-subdir">Subdirectory</Label>
             <Input id="dbt-subdir" value={subdir} onChange={(e) => setSubdir(e.target.value)} placeholder="(repository root)" />
           </div>
+          {showDags ? (
+            <div className="space-y-1.5 sm:col-start-2">
+              <Label htmlFor="dbt-dags">DAG folder</Label>
+              <Input id="dbt-dags" value={dagsFolder} onChange={(e) => setDagsFolder(e.target.value)} aria-invalid={dagsError !== null} aria-describedby={dagsError ? "dbt-dags-error" : "dbt-dags-help"} />
+              {dagsError ? (
+                <p id="dbt-dags-error" role="alert" className="break-words text-xs text-destructive">
+                  {dagsError}
+                </p>
+              ) : (
+                <p id="dbt-dags-help" className="text-xs text-muted-foreground">
+                  The folder of the DAG files, inside the project folder.
+                </p>
+              )}
+            </div>
+          ) : null}
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="dbt-secret">Git secret</Label>

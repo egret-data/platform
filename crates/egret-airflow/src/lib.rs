@@ -88,6 +88,8 @@ pub enum AirflowError {
     Coded(AirflowErrorCode),
     /// A code whose usual sentence would not say what is in the way.
     Refused(AirflowErrorCode, &'static str),
+    /// A deployment or a try holds the pointer: 409 with `details.holder`.
+    Held(Option<String>),
     /// A value of the request is not valid: 400 like the product's other validation errors,
     /// with `details.field` naming it.
     Invalid {
@@ -120,6 +122,18 @@ impl IntoResponse for AirflowError {
             }
             Self::Coded(code) => coded(code, code.message()),
             Self::Refused(code, message) => coded(code, message),
+            Self::Held(holder) => {
+                let code = AirflowErrorCode::PointerHeld;
+                (
+                    StatusCode::from(code),
+                    Json(ErrorBody {
+                        error: code.message().to_string(),
+                        code: Some(code.as_str().to_string()),
+                        details: holder.map(|h| serde_json::json!({ "holder": h })),
+                    }),
+                )
+                    .into_response()
+            }
         }
     }
 }
@@ -149,6 +163,7 @@ impl AirflowError {
     fn code(&self) -> Option<AirflowErrorCode> {
         match self {
             Self::Coded(code) | Self::Refused(code, _) => Some(*code),
+            Self::Held(_) => Some(AirflowErrorCode::PointerHeld),
             Self::Core(_) | Self::Invalid { .. } => None,
         }
     }

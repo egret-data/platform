@@ -1,4 +1,5 @@
 import { useDbtDbtGetRollout, type dbtDbtGetRolloutResponse } from "@/api/generated/dbt/dbt";
+import { isFinalReadError } from "@/components/dbt/dbtErrors";
 import { forwardOnly } from "./rolloutSteps";
 
 /** A read that arrives late must not turn a step back. */
@@ -20,6 +21,7 @@ function keepSteps(old: unknown, next: unknown): unknown {
 }
 
 const OPEN = ["pending_approval", "approved", "deploying"];
+const AFTER_ERROR_MS = 10_000;
 
 /** The rollout of a release, read again while something in it moves. */
 export function useLiveRollout(ws: string, id: string, release: string) {
@@ -27,9 +29,9 @@ export function useLiveRollout(ws: string, id: string, release: string) {
     query: {
       retry: false,
       structuralSharing: keepSteps,
-      // Not while the tab is hidden (react-query's default), and not after an error answer such as 404.
+      // Not while the tab is hidden (react-query's default). A failed read is tried again, unless the answer is 403 or 404.
       refetchInterval: (q) => {
-        if (q.state.status === "error") return false;
+        if (q.state.status === "error") return isFinalReadError(q.state.error) ? false : AFTER_ERROR_MS;
         const envs = q.state.data?.status === 200 ? q.state.data.data.environments : [];
         return envs.some((e) => e.try || (e.deployment && OPEN.includes(e.deployment.status))) ? 3000 : 30_000;
       },

@@ -256,7 +256,7 @@ const SHAPES: &[(&str, &str, &str)] = &[
     (
         "DbtRollout",
         "release_id environments dags",
-        "previous_release dag_check",
+        "release_created_by previous_release dag_check",
     ),
     ("DbtRolloutCheck", "id state", "seconds"),
     (

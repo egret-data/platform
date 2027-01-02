@@ -107,6 +107,17 @@ export type DbtErrorKind =
   | "plan_no_git_host"
   | "plan_text_too_long"
   | "plan_too_many"
+  | "airflow_try_running"
+  | "airflow_deploy_open"
+  | "airflow_dag_busy"
+  | "airflow_needs_approval"
+  | "airflow_safe_publish"
+  | "airflow_environment_mapped"
+  | "airflow_pointer_held"
+  | "airflow_not_ready"
+  | "airflow_check_not_passed"
+  | "airflow_dag_unknown"
+  | "airflow_production_try"
   | "forbidden"
   | "not_found"
   | "other";
@@ -215,6 +226,17 @@ export function dbtErrorKind(error: unknown): DbtErrorKind {
     case "plan_no_git_host":
     case "plan_text_too_long":
     case "plan_too_many":
+    case "airflow_try_running":
+    case "airflow_deploy_open":
+    case "airflow_dag_busy":
+    case "airflow_needs_approval":
+    case "airflow_safe_publish":
+    case "airflow_environment_mapped":
+    case "airflow_pointer_held":
+    case "airflow_not_ready":
+    case "airflow_check_not_passed":
+    case "airflow_dag_unknown":
+    case "airflow_production_try":
       return error.code;
   }
   // A bad preview `limit` is a plain 400 without a code ("limit must be between 1 and 100").
@@ -588,3 +610,6 @@ export function secretNotFoundVariables(error: unknown): string[] {
   const d = (error.body as { details?: { variables?: unknown } } | undefined)?.details;
   return Array.isArray(d?.variables) ? d.variables.filter((v): v is string => typeof v === "string") : [];
 }
+
+/** A read that reading again cannot mend: the thing is gone, or may no longer be read. */
+export const isFinalReadError = (error: unknown) => error instanceof ApiError && (error.status === 403 || error.status === 404);

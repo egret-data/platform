@@ -17,9 +17,9 @@ import type { DbtRollout, DbtRolloutEnvironment } from "@/api/generated/model";
 import { useWorkspacePermission } from "@/hooks/useWorkspaceFeatures";
 import { Forbidden, isForbidden, refusalReason } from "@/routes/Forbidden";
 import { errorText } from "@/lib/errorText";
-import { dbtErrorKind } from "@/components/dbt/dbtErrors";
+import { dbtErrorKind, isFinalReadError } from "@/components/dbt/dbtErrors";
 import { DeployReleaseDialog } from "@/routes/dbt/deploy/DeployReleaseDialog";
-import { commitUrl, personName, shortUser } from "@/routes/dbt/deploy/deployStatus";
+import { commitUrl, personName } from "@/routes/dbt/deploy/deployStatus";
 import DeploymentCard from "./DeploymentCard";
 import RolloutDags from "./RolloutDags";
 import { useLiveRollout } from "./useLiveRollout";
@@ -34,6 +34,8 @@ function useNow(ticking: boolean) {
   }, [ticking]);
   return now;
 }
+
+const clockTime = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 /** One release: what it does in every environment. */
 export default function ReleasePage() {
@@ -55,24 +57,28 @@ export default function ReleasePage() {
   const releases = useMemo(() => (relQuery.data?.status === 200 ? relQuery.data.data.items : []), [relQuery.data]);
   const back = { to: `/pipelines/${ws}/deploy?project=${projectId}`, label: "Deploy" };
   const asked = named.data?.status === 200 ? named.data.data : undefined;
+  // A new read of a page that never had data clears the error; keep the last one so the page does not flicker.
+  const [lastError, setLastError] = useState<unknown>(null);
+  if (query.error && query.error !== lastError) setLastError(query.error);
 
   if (query.isError && isForbidden(query.error)) {
     return <Forbidden reason={refusalReason(query.error, "You need the dbt:release:read permission to see deployments.")} />;
   }
-  if (query.isLoading) {
+  if (query.isLoading && query.errorUpdateCount === 0) {
     return (
       <PageContainer>
         <ListSkeleton cols={3} />
       </PageContainer>
     );
   }
-  if (query.isError || !rollout) {
-    const gone = dbtErrorKind(query.error) === "not_found";
+  if (!rollout || isFinalReadError(query.error)) {
+    const error = query.error ?? lastError;
+    const gone = dbtErrorKind(error) === "not_found";
     return (
       <PageContainer>
         <DetailHeader back={back} title="Release" />
         <Alert variant="destructive">
-          <AlertDescription>{gone ? "This release does not exist." : errorText(query.error, "Could not load the release.")}</AlertDescription>
+          <AlertDescription>{gone ? "This release does not exist." : errorText(error, "Could not load the release.")}</AlertDescription>
         </Alert>
       </PageContainer>
     );
@@ -82,10 +88,7 @@ export default function ReleasePage() {
   const subject = (detail?.changelog?.find((c) => c.sha === detail.sha) ?? detail?.changelog?.[0])?.subject.split("\n")[0];
   const repoUrl = projectQuery.data?.status === 200 ? projectQuery.data.data.repo_url : null;
   const url = detail ? commitUrl(repoUrl, detail.sha) : null;
-  // The release carries its creator's id only; a deployment of this page may know the name.
-  const creator = detail?.created_by
-    ? (rollout.environments.map((e) => e.deployment?.requested_by).find((p) => p?.id === detail.created_by) ?? null)
-    : null;
+  const creator = rollout.release_created_by;
   const label = detail?.label ?? releases.find((r) => r.id === releaseId)?.label ?? releaseId.slice(0, 8);
 
   return (
@@ -105,11 +108,16 @@ export default function ReleasePage() {
               ) : (
                 <span className="font-mono">{detail.sha.slice(0, 7)}</span>
               )}{" "}
-              · created{detail.created_by ? ` by ${creator ? personName(creator) : shortUser(detail.created_by)}` : ""}, <RelativeTime iso={detail.created_at} />
+              · created{creator ? ` by ${personName(creator)}` : ""}, <RelativeTime iso={detail.created_at} />
             </span>
           ) : null
         }
       />
+      {query.isError ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          Could not update this release since {clockTime(query.dataUpdatedAt)}. Trying again.
+        </p>
+      ) : null}
       <div className={rollout.environments.length === 2 ? "grid items-start gap-4 lg:grid-cols-2" : "grid max-w-3xl gap-4"}>
         {rollout.environments.map((target) => (
           <EnvironmentCard

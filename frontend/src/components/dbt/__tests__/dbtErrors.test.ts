@@ -204,3 +204,21 @@ describe("an uncoded conflict worded for the reader", () => {
     expect(dbtErrorMessage(new ApiError(status, message, code), "Could not merge.")).toBe("Could not merge.");
   });
 });
+
+describe("the codes of releases and tries", () => {
+  it.each([
+    "airflow_try_running",
+    "airflow_deploy_open",
+    "airflow_dag_busy",
+    "airflow_needs_approval",
+    "airflow_safe_publish",
+    "airflow_environment_mapped",
+    "airflow_pointer_held",
+    "airflow_not_ready",
+    "airflow_check_not_passed",
+    "airflow_dag_unknown",
+    "airflow_production_try",
+  ])("knows %s", (code) => {
+    expect(dbtErrorKind(new ApiError(409, "no", code))).toBe(code);
+  });
+});

@@ -26,8 +26,9 @@ afterEach(() => {
 
 const meWith = (permissions: string[], platform_roles: string[] = []) => ({ user_id: "u1", email: "u1@example.com", platform_roles, permissions }) as unknown as Me;
 
-function renderSettings(opts: ConstructorParameters<typeof FakeDbtServer>[0], me: Me | null = null, path = `${PROJECT}/settings`) {
+function renderSettings(opts: ConstructorParameters<typeof FakeDbtServer>[0], me: Me | null = null, path = `${PROJECT}/settings`, setup?: (s: FakeDbtServer) => void) {
   server = new FakeDbtServer(opts);
+  setup?.(server);
   server.installFetch((name, value) => vi.stubGlobal(name, value));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   return render(
@@ -439,5 +440,43 @@ describe("new project form", () => {
     const hint = await screen.findByTestId("project-missing", undefined, LONG);
     expect(hint.textContent).toMatch(/^Fill in: .*Name/);
     expect(screen.getByRole("button", { name: /^Create/ })).toBeDisabled();
+  });
+});
+
+describe("project form DAG folder", () => {
+  const open = async (airflow: boolean) => {
+    renderSettings({ permissions: ["dbt:read", "dbt:manage", "dbt:develop"] }, null, `${PROJECT}/settings`, (s) => (s.airflowEnabled = airflow));
+    await screen.findByDisplayValue("shop", undefined, LONG);
+    await waitFor(() => expect(server.calls.some((c) => c.path.endsWith("/airflow"))).toBe(true), LONG);
+  };
+  const patch = () => server.calls.find((c) => c.method === "PATCH")?.body as Record<string, unknown>;
+
+  it("is not there with Airflow switched off, and a save leaves the folder alone", async () => {
+    await open(false);
+    expect(screen.queryByLabelText("DAG folder")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(patch()).toBeDefined(), LONG);
+    expect(patch()).not.toHaveProperty("dags_folder");
+  });
+
+  it("is saved when Airflow is on", async () => {
+    await open(true);
+    const field = await screen.findByLabelText("DAG folder", undefined, LONG);
+    await userEvent.clear(field);
+    await userEvent.type(field, "orchestration/dags");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(patch()).toHaveProperty("dags_folder", "orchestration/dags"), LONG);
+  });
+
+  it("shows the server's 400 at the field", async () => {
+    await open(true);
+    const field = await screen.findByLabelText("DAG folder", undefined, LONG);
+    const msg = "dags_folder must be a relative path inside the project";
+    server.failNext.set("PATCH ", { status: 400, body: { error: msg, code: "validation" } });
+    await userEvent.type(field, "..");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(field).toHaveAccessibleDescription(msg), LONG);
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getAllByText(msg)).toHaveLength(1);
   });
 });

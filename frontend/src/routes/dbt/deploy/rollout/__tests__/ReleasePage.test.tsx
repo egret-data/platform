@@ -26,7 +26,7 @@ function open(over: Partial<DbtRollout> = {}, path = "deploy/p1/releases/rel-8",
     const reply = (r: Reply) => new Response(JSON.stringify(r.body), { status: r.status, headers: { "content-type": "application/json" } });
     if (url.endsWith("/rollout")) return reply(replies.rollout);
     if (/\/releases\/rel-8$/.test(url)) {
-      return reply({ status: 200, body: { id: "rel-8", label: "r8", sha: "7d20f5b".padEnd(40, "0"), created_at: at(0), changelog: [{ sha: "x", subject: "Add the daily_sales pipeline #24\n\nbody", committed_at: at(0) }] } });
+      return reply({ status: 200, body: { id: "rel-8", label: "r8", sha: "7d20f5b".padEnd(40, "0"), created_at: at(0), created_by: "u-deployer", changelog: [{ sha: "x", subject: "Add the daily_sales pipeline #24\n\nbody", committed_at: at(0) }] } });
     }
     if (/\/releases(\?|$)/.test(url)) return reply({ status: 200, body: { items: [{ id: "rel-8", label: "r8", sha: "8".repeat(40) }, { id: "rel-7", label: "r7", sha: "7".repeat(40) }], next_cursor: null } });
     if (/\/deployments\/[^/?]+\/issues/.test(url)) return reply({ status: 404, body: { error: "none", code: "not_found" } });
@@ -258,5 +258,82 @@ describe("the old address of a deployment", () => {
     open({}, "deploy/p1/deployments/nope", [], () => (replies.deployment = { status, body: { error: "forbidden", code } }));
     expect(await screen.findByText(text, undefined, LONG)).toBeTruthy();
     expect(where()).toBe("/pipelines/acme/deploy/p1/deployments/nope");
+  });
+});
+
+describe("who created the release", () => {
+  it("names the creator the rollout answer gives", async () => {
+    open({ release_created_by: { id: "u-9", display_name: "Mai Pham" } });
+    expect(await screen.findByText(/created by Mai Pham,/, undefined, LONG)).toBeTruthy();
+  });
+
+  it("leaves 'created by' out when the answer names nobody", async () => {
+    open({ release_created_by: null });
+    const line = await screen.findByText(/· created/, undefined, LONG);
+    expect(line.textContent).not.toMatch(/created by/);
+  });
+});
+
+describe("the release page after a read that failed", () => {
+  const bad = { status: 502, body: { error: "bad gateway" } };
+  const reads = () => calls.filter((c) => c.endsWith("/rollout")).length;
+  const later = () => vi.advanceTimersByTimeAsync(11_000);
+  const line = () => screen.queryByText(/Could not update this release since/);
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const start = (tweak?: () => void) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    open({}, undefined, [], tweak);
+  };
+
+  it("reads again after a 502 and recovers when it never had data", async () => {
+    start(() => (replies.rollout = bad));
+    expect(await screen.findByRole("alert", undefined, LONG)).toBeTruthy();
+    replies.rollout = { status: 200, body: rollout() };
+    await later();
+    expect(await card("production")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(line()).toBeNull();
+  });
+
+  it("keeps the page while 502 goes on, says since when, and drops the line once a read works", async () => {
+    start();
+    await card("production");
+    replies.rollout = bad;
+    await later();
+    await waitFor(() => expect(line()).toBeTruthy(), LONG);
+    const before = reads();
+    await later();
+    await later();
+    expect(reads()).toBeGreaterThan(before);
+    expect(screen.getByRole("region", { name: "production" })).toBeTruthy();
+    expect(line()?.textContent).toMatch(/since \d/);
+    replies.rollout = { status: 200, body: rollout() };
+    await later();
+    await waitFor(() => expect(line()).toBeNull(), LONG);
+  });
+
+  it("takes the data away and stops on a 404 after data", async () => {
+    start();
+    await card("production");
+    replies.rollout = { status: 404, body: { error: "release not found", code: "not_found" } };
+    await later();
+    expect(await screen.findByText("This release does not exist.", undefined, LONG)).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "production" })).toBeNull();
+    const before = reads();
+    await later();
+    expect(reads()).toBe(before);
+  });
+
+  it("takes the data away and stops on a 403 after data", async () => {
+    start();
+    await card("production");
+    replies.rollout = { status: 403, body: { error: "You may no longer read releases.", code: "forbidden" } };
+    await later();
+    await waitFor(() => expect(screen.queryByRole("region", { name: "production" })).toBeNull(), LONG);
+    const before = reads();
+    await later();
+    expect(reads()).toBe(before);
   });
 });
