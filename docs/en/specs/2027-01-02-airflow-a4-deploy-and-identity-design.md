@@ -76,15 +76,17 @@ One file per release or tried commit: the project folder at that commit, its ins
 
 - **Built** in a dbt job pod, as the manifest of a release is today [C `ci.rs`, `compile_release`]: check out,
   `dbt deps`, `dbt parse`, pack. The pack step is a new mode of the pod's program; the file leaves through the same exec
-  stream as today's artifacts. It starts when the release is created, so a deployment normally finds it ready.
+  stream as today's artifacts. For a mapped project it starts when the release is
+  created, so a deployment normally finds it ready; mapping starts it for the release the environment runs.
 - **Refused** when it holds a link, a device, an absolute path or `..`, when it is over 100 MB packed or 256 MB
   unpacked, or over 20,000 files. The unpacked limit follows the 1 GB `/tmp` of a task pod, where Cosmos copies the
   project once more.
 - **Stored** in Egret's object store under `airflow/archives/<project>/<version>.tar.gz`, with its SHA-256 in the
   database. Written once, never changed or rebuilt: `dbt deps` could give something else a day later.
-- **Version** is the release id, or the id of the try. The id says nothing to a person; pages show `r8` or the commit.
+- **Version** is the release id (A3, section 11). A commit without a release, checked for a pull request or a try, gets an id
+  of its own, which later checks and tries of that commit reuse. Pages show `r8` or the commit, never the id.
 - **Kept** as long as the project is mapped and the release was deployed once, because a run on it may be cleared.
-  Archives never deployed go after 30 days, those of tries after 7 days.
+  Releases never deployed lose theirs after 30 days, commits without a release after 7 days.
 
 The manifest gives Cosmos the graph. The SQL is compiled in the task, for the environment the task runs in. So a model
 that is switched on or off by an environment variable is drawn as it was at parse time; the docs say so.
@@ -122,11 +124,11 @@ An environment mapped to an instance gets these steps between "approved" and "ac
 
 | Step | What happens | Shown as |
 |---|---|---|
-| `checking` | Archive ready? Checked with the instance's image (section 5)? Else do it now | DAG files load |
-| `pointing` | One transaction: nobody holds the pointer, every `dag_id` is free in the instance, pointer moves | Airflow pointed at r8 |
+| `checking` | Takes hold of the pointer. Archive ready? Checked with the instance's image (section 5)? Else do it now | DAG files load |
+| `pointing` | One transaction: still the holder, every `dag_id` is free in the instance, pointer moves | Airflow pointed at r8 |
 | `confirming` | Wait until Airflow reports the release | Airflow loaded 4 of 4 DAGs |
-| `starting` | One transaction: pin the release on the environment, deployment `active`. Then start the new DAGs | (within the last line) |
-| `returning` | Only after a failure: pointer back, wait for the old release, deployment `failed` | Put r7 back |
+| `starting` | One transaction: pin the release on the environment, deployment `active`. Then start the new DAGs and let go of the pointer | (within the last line) |
+| `returning` | Only when `pointing` or `confirming` failed: pointer back, wait for the old release, deployment `failed` | Put r7 back |
 
 The environment's release, which today's dbt jobs run, changes only in `starting`. Until then they run r7.
 
@@ -178,7 +180,7 @@ It runs Python that strangers wrote, so it gets nothing but the files.
 | **Files** | Egret writes the archive into the pod through exec. The pod downloads nothing |
 | **Network** | None in either direction, not even DNS. Its own label and its own policy |
 | **Rights** | No token, no Secret, no connection, no variable of Egret or of the environment; user without rights, read-only root, `restricted` |
-| **Limits** | 1 CPU, 2 GB, no retry; 30 s per file as in Airflow, 5 minutes for all; 2 checks per workspace at once. The pod is deleted afterwards, also when Egret died (the sweep of today's job pods) |
+| **Limits** | 1 CPU, 2 GB, no retry; 30 s per file as in Airflow, 5 minutes for all; 2 checks per workspace at once. The pod is deleted afterwards; if Egret died, by the next loop that finds the check's lease run out |
 | **Result** | JSON of at most 5 MB, 500 DAGs and 5,000 tasks. Treated as untrusted: fixed fields, length limits, shown as plain text |
 
 It loads each file in a process of its own with Egret's cluster policy, then serialises each DAG as Airflow does. It reports:
@@ -215,7 +217,7 @@ any doubt is a refusal:
 
 1. Signature with the cluster's published keys, issuer, audience, times. No cluster-wide right is needed [M K-4].
 2. The account is `airflow-worker`. DAG processor and triggerer may read versions, never a connection.
-3. The pod still exists with the same uid, is not being deleted, and belongs to the instance. Egret may already read
+3. The pod named in the token still exists with the same uid, is not being deleted, and belongs to the instance. Egret may already read
    pods of these namespaces [C `rbac.yaml`]. This closes the 10 minutes in which a deleted pod's token still verifies.
 4. The namespace names an instance that is running or degraded and wanted running.
 5. The project is mapped to this instance, and the environment's type fits the instance's tier. **This is the
@@ -227,7 +229,8 @@ token from the minting Egret has today, which refuses names outside `svc_dbt_` [
 
 **How long a token lasts:** the task's `execution_timeout` plus 5 minutes, at most the configured maximum (4 hours at
 most). Egret's cluster policy gives dbt tasks without a timeout the maximum minus 5 minutes, because dbt cannot renew a
-token while it runs [M K-4]. A task that asks without a timeout gets 1 hour.
+token while it runs [M K-4]. Any other task without a timeout gets 1 hour. The secrets backend
+reads the timeout from the running task [?]; if that does not work, every token gets the maximum.
 
 ### 6.2 How it reaches dbt
 
@@ -245,8 +248,9 @@ token while it runs [M K-4]. A task that asks without a timeout gets 1 hour.
 
 ### 6.3 What a DAG author can still do
 
-The instance stays one trust zone (A3, section 6). A DAG of project A can ask for the connection of project B *in the same
-tier and workspace*, can print its token, and can use it until it ends. The access page of the environment and the docs
+The instance stays one trust zone (A3, section 6). A DAG of project A can ask for the connection and the secret
+variables of project B *in the same tier and workspace*, can print them, and can use a token until it ends. Today's job pods
+keep two projects apart; this does not. The access page of the environment and the docs
 say so. Out of reach: the other tier, other workspaces, every key of Egret.
 
 ### 6.4 Audit
@@ -297,16 +301,18 @@ staging was not touched. A file with several DAGs asks which one. Changes to the
 
 ### 7.3 The steps
 
-One row in `airflow.tries`, moved on by the same loop as deployments. Every step can be repeated, and its effect is
+One row in `airflow.tries`, moved on by the same loop as deployments. The transaction that creates it also takes hold of the
+pointer, so from then on no deployment and no second try can start. The environment's release stays r7 throughout: today's dbt
+jobs run r7, and nothing is promoted onward. Every step can be repeated, and its effect is
 looked up before it is done again.
 
 | State | What the loop does | Egret is killed in it: the next loop |
 |---|---|---|
 | `draining` | Writes down the scheduling state of every DAG of the project, **then** sets the active ones to draining: active runs go on, no scheduled run starts | Has the list and sets the rest. The list is written once |
-| `pointing` | Takes the pointer, as in 4.3 | The move is one transaction: done or not |
+| `pointing` | Moves the pointer, as in 4.3 | The move is one transaction: done or not |
 | `confirming` | As in 4.3, 60 seconds. Not confirmed: → `returning` | Goes on waiting; the limit counts from the move |
-| `running` | Starts the DAG: run id `egret-try-<id>`, release = the try, `drain_dag`. Follows the run to its end, at most 2 hours | The run id is fixed, so a second start answers "exists" and is taken as started |
-| `stopping` | After **Stop**, the time limit, or for other runs the try caused (`TriggerDagRunOperator`): marks every unfinished run on the try's version failed, waits 2 minutes for its pods, then deletes them | Lists them again by version |
+| `running` | Starts the DAG: run id `egret-try-<id>`, `bundle_version` = the try's, `drain_dag`. Follows the run to its end, at most 2 hours | The run id is fixed, so a second start answers "exists" and is taken as started |
+| `stopping` | After **Stop**, the time limit, or for other runs the try caused (`TriggerDagRunOperator`): marks every unfinished run on this version that began with the try failed, waits 2 minutes for its pods, then deletes them | Lists them again by version |
 | `returning` | Pointer back to the version before, or to none; waits for the confirmation | As `pointing` and `confirming` |
 | `restoring` | Gives every DAG the state of the list; DAGs only the branch had stay paused and disappear with the release | Repeats all; each call sets a state, so twice is harmless |
 | `done` | Frees the pointer and wakes a waiting deployment | |
@@ -317,7 +323,8 @@ looked up before it is done again.
   the instance is stopped or blocked, the pointer goes back in Egret at once and the rest waits for the instance; the
   environment shows "Staging is not back yet: its Airflow is stopped".
 - **The way back does not depend on the person**: not on their session, their rights or their account.
-- **Runs that were active before the try** go on with r7 during it.
+- **Runs that were active before the try** go on with r7 during it. If the branch no longer has their DAG, they stand still and
+  go on when r7 is back [R]; the dialog names them.
 - **Missed schedules:** a DAG whose time passed during the try starts its latest missed run after `restoring`, or all of them
   with `catchup=True`, as after any pause in Airflow [?].
 - **DAGs of other projects** go on. One that waits for a table this run builds can start, on its own release, as it would
@@ -351,11 +358,11 @@ Next free migrations. `airflow.*` unless named otherwise.
 
 | Table | Columns | Rules |
 |---|---|---|
-| `archives` | `version` (key), `project_id`, `release_id` or `try_id`, `commit`, `sha256`, `bytes`, `state` (`building`, `ready`, `failed`), `reason`, claim and lease, `created_at` | Exactly one of release and try |
+| `archives` | `version` (key), `project_id`, `release_id` or null, `commit`, `sha256`, `bytes`, `state` (`building`, `ready`, `failed`), `reason`, claim and lease, `created_at` | One per release; one per project and commit without a release |
 | `dag_checks` | `id`, `project_id`, `commit`, `version`, `image`, `state` (`queued`, `running`, `passed`, `failed`, `errored`), `reason`, `seconds`, `result` (jsonb, 5 MB), claim and lease, times | Unique (`version`, `image`) |
 | `pointers` | `instance_id`, `project_id`, `environment_id`, `version` or null, `moved_at`, `confirmed_at`, `holder_kind` (`deployment`, `try`), `holder_id`, `fetched_version`, `fetched_at` | Key (`instance_id`, `project_id`); created with the mapping and removed with it |
 | `instance_dags` | `instance_id`, `dag_id`, `project_id` | Key (`instance_id`, `dag_id`): this is the lock on names. Holds old and new names until the move is confirmed |
-| `tries` | `id`, `project_id`, `environment_id`, `instance_id`, `version_before`, `branch`, `commit`, `dag_id`, `dag_check_id`, `state`, `outcome`, `reason`, `scheduling_before`, `run_id`, `tasks`, `requested_by`, `stopped_by`, `confirm_until`, `run_until`, claim and lease, times | One per environment whose state is not `done` |
+| `tries` | `id`, `project_id`, `environment_id`, `instance_id`, `version`, `version_before`, `branch`, `commit`, `dag_id`, `dag_check_id`, `state`, `outcome`, `reason`, `scheduling_before`, `run_id`, `tasks`, `requested_by`, `stopped_by`, `confirm_until`, `run_until`, claim and lease, times | One per environment whose state is not `done` |
 | `steps` | `deployment_id` or `try_id`, `step`, `state`, `started_at`, `finished_at`, `code`, `done`, `total` | What the two pages draw |
 | `dbt.deployments` | phase also `checking`, `pointing`, `confirming`, `starting`, `returning`; `waits_for_try` | |
 | `dbt.projects` | `dags_folder` | |
@@ -430,7 +437,7 @@ Light, dark, 390 px, keyboard, state also as text. The pictures are approved, so
 | A deployment is asked for while the instance is not running | `422 airflow_not_ready`; an automatic promotion is recorded as failed with that reason, not dropped | Person deploys again |
 | `dbt deps` or `dbt parse` fails | The archive is `failed` with the last lines of the log; the gate says so | Author |
 | The archive was damaged in the store | The pod refuses it by its checksum; the task log says so | Operator restores it; a new release otherwise |
-| The cluster's published keys cannot be read | The last known keys are used for an hour, then every request is refused | Operator; alert |
+| The cluster's published keys cannot be read | The last known keys are used for an hour, then every request is refused | Operator; alert. The same when the Kubernetes API cannot say whether a pod exists: refused, and the task asks again for a minute |
 | The person who started a try loses access or is deleted | The try ends and returns as usual | Nobody |
 | A DAG was paused or unpaused by someone during a try | `restoring` puts back the state from before the try | The person repeats it; the page lists what was restored |
 
