@@ -877,6 +877,38 @@ impl JobExecutor for KubernetesJobExecutor {
             Err(_) => Vec::new(),
         }
     }
+
+    async fn ended_pods(&self) -> Vec<String> {
+        // A driver gives up on a pod that has not started after `start_timeout` and deletes it;
+        // one still `Pending` well past that (nothing can schedule it) has no driver left.
+        let unstarted = self.cfg.start_timeout + ORPHAN_AFTER;
+        let now = Utc::now();
+        match self
+            .cluster
+            .list_pods(&selector(&self.cfg.instance_id))
+            .await
+        {
+            // The kubelet ends a pod at its `activeDeadlineSeconds`: `Failed`.
+            Ok(pods) => pods
+                .into_iter()
+                .filter(|p| is_job_pod(&p.metadata, &self.cfg.instance_id))
+                .filter(
+                    |p| match p.status.as_ref().and_then(|s| s.phase.as_deref()) {
+                        Some("Succeeded" | "Failed") => true,
+                        Some("Pending") => p
+                            .metadata
+                            .creation_timestamp
+                            .as_ref()
+                            .and_then(|t| (now - t.0).to_std().ok())
+                            .is_some_and(|age| age >= unstarted),
+                        _ => false,
+                    },
+                )
+                .filter_map(|p| p.metadata.name)
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    }
 }
 
 /// The `kube` implementation. Needs a cluster; not exercised by the unit tests.
@@ -1599,6 +1631,51 @@ mod tests {
         }
         assert_eq!(f.deleted(), vec![dead], "only the dead run's pod");
         assert!(!f.deleted().contains(&live));
+    }
+
+    #[tokio::test]
+    async fn only_job_pods_in_which_nothing_runs_count_as_ended() {
+        let f = Arc::new(Fake::default());
+        let with_phase = |name: &str, instance: &str, phase: &str| {
+            let mut p = old_pod(name, instance, 900, ROLE_JOB);
+            p.status = Some(k8s_openapi::api::core::v1::PodStatus {
+                phase: Some(phase.to_string()),
+                ..Default::default()
+            });
+            p
+        };
+        *f.listed.lock().unwrap() = vec![
+            with_phase(&jname(1), "egret-a", "Running"),
+            with_phase(&jname(2), "egret-a", "Failed"),
+            with_phase(&jname(3), "egret-a", "Succeeded"),
+            with_phase(&jname(5), "egret-b", "Failed"), // another install's
+            old_pod(&jname(6), "egret-a", 900, ROLE_JOB), // no status
+        ];
+        assert_eq!(exec(&f).ended_pods().await, vec![jname(2), jname(3)]);
+    }
+
+    #[tokio::test]
+    async fn a_pod_still_pending_after_its_start_deadline_counts_as_ended() {
+        let f = Arc::new(Fake::default());
+        let pending = |name: &str, instance: &str, age_s: i64| {
+            let mut p = old_pod(name, instance, age_s, ROLE_JOB);
+            p.status = Some(k8s_openapi::api::core::v1::PodStatus {
+                phase: Some("Pending".to_string()),
+                ..Default::default()
+            });
+            p
+        };
+        let mut e = exec(&f);
+        e.cfg.start_timeout = Duration::from_secs(300);
+        *f.listed.lock().unwrap() = vec![
+            // Its driver, if alive, is still waiting for it (or has just given up).
+            pending(&jname(1), "egret-a", 30),
+            pending(&jname(2), "egret-a", 330),
+            // Past the deadline and the margin: nobody waits for it any more.
+            pending(&jname(3), "egret-a", 400),
+            pending(&jname(4), "egret-b", 900),
+        ];
+        assert_eq!(e.ended_pods().await, vec![jname(3)]);
     }
 
     #[tokio::test]

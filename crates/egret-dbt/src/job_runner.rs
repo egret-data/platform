@@ -325,6 +325,11 @@ pub trait JobExecutor: Send + Sync {
     /// Pods this install has for runs, for the reaper (orphans with no live run). Only pods old
     /// enough that one still being started (no `pod_ref` recorded yet) is never among them.
     async fn pods(&self) -> Vec<String>;
+    /// Those of [`pods`](Self::pods) in which nothing runs any more (they ended, outlived their
+    /// deadline, or never started within the start deadline): safe to remove whoever made them.
+    async fn ended_pods(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 #[derive(Clone)]
@@ -1777,10 +1782,21 @@ impl JobRunner {
             tracing::warn!(error = %e, "dbt: sweeping engine runs failed");
         }
         // A pod no queued or running run of any replica names (and old enough not to be one
-        // still being started).
+        // still being started). `job_runs` speaks for the pods of job runs only: pull request
+        // checks, release manifests and write-audit-publish builds use job pods too, and theirs
+        // are left to whoever drives them until nothing runs in them.
         let owned = self.repo.owned_pods().await?;
-        for pod in orphan_pods(exec.pods().await, &owned) {
-            exec.stop(&pod).await;
+        let listed = orphan_pods(exec.pods().await, &owned);
+        if !listed.is_empty() {
+            let ids: Vec<Uuid> = listed.iter().filter_map(|p| run_of_pod(p)).collect();
+            let job_runs = self.repo.job_run_ids(&ids).await?;
+            let ended = exec.ended_pods().await;
+            for pod in listed {
+                let of_a_job_run = run_of_pod(&pod).is_none_or(|id| job_runs.contains(&id));
+                if of_a_job_run || ended.contains(&pod) {
+                    exec.stop(&pod).await;
+                }
+            }
         }
         Ok(ended.len())
     }
@@ -1790,6 +1806,14 @@ impl JobRunner {
 /// pod of a live run is in `owned` and is never returned.
 pub fn orphan_pods(listed: Vec<String>, owned: &[String]) -> Vec<String> {
     listed.into_iter().filter(|p| !owned.contains(p)).collect()
+}
+
+/// The run a pod is named after (`dbt-j-<hex>`, or the process executor's `proc-<uuid>`).
+fn run_of_pod(pod: &str) -> Option<Uuid> {
+    let id = pod
+        .strip_prefix("dbt-j-")
+        .or_else(|| pod.strip_prefix("proc-"))?;
+    Uuid::parse_str(id).ok()
 }
 
 /// `s` cut to at most `max` bytes on a character boundary.

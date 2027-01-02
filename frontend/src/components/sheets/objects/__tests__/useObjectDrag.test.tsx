@@ -11,6 +11,7 @@ import { SheetTabPane, type SheetTabPaneProps } from "../../grid/sheet/SheetTabP
 import type { CellOp } from "../../grid/sheet/types";
 import type { SheetOps } from "../../grid/sheet/useSheetOps";
 import type { SheetGridApi } from "../../shell/gridApi";
+import { settle as elapse } from "@/test/settle";
 
 /** Moving and resizing a table with the mouse and with the dialog, over the real sheet: columns are 120 wide, rows 21 high. */
 const source = { type: "table" as const, database_id: "db1", catalog: "iceberg", schema: "sales", table: "orders" };
@@ -65,7 +66,7 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => ({ x: 0, y: 0, left: 0, top: 0, right: 900, bottom: 400, width: 900, height: 400, toJSON: () => ({}) }) as DOMRect);
 });
 afterEach(async () => {
-  await act(async () => void (await new Promise(r => setTimeout(r, 20))));
+  await elapse(20);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   for (const side of ["clientWidth", "clientHeight"]) Reflect.deleteProperty(HTMLElement.prototype, side);
@@ -86,7 +87,7 @@ async function mount(objects: SheetObject[] = [ORDERS], more: Partial<SheetTabPa
   render(<MemoryRouter><Screen first={objects} more={more} /></MemoryRouter>);
   await waitFor(() => expect(box().querySelector("[data-name='table-row-count']")?.textContent).toMatch(/rows/));
 }
-const settle = (ms = 30) => act(async () => void (await new Promise(r => setTimeout(r, ms))));
+const settle = (ms = 30) => elapse(ms);
 const box = (id = "o1") => document.querySelector<HTMLElement>(`[data-object-id='${id}']`)!;
 const scroller = () => document.querySelector<HTMLElement>("[data-name='sheet-tab-grid'] .dvn-scroller")!;
 const caption = () => box().querySelector("[data-name='table-caption']")!;

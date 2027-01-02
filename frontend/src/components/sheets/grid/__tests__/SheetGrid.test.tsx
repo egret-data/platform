@@ -9,6 +9,7 @@ import { SheetGrid, useGridRows, type SheetGridHandle } from "../SheetGrid";
 import { ServerWindowSource } from "../source/ServerWindowSource";
 import { sheetTheme } from "../theme/sheetTheme";
 import { COLUMNS, FakeSheetsServer, TAB, WORKBOOK, WS } from "./fakeSheetsServer";
+import { settle as elapse } from "@/test/settle";
 
 const view: ViewColumn[] = COLUMNS.map((c, index) => ({
   id: c.id,
@@ -587,7 +588,7 @@ describe("SheetGrid: what screen readers read of the cells", () => {
     mount(server);
     const cell = () => document.querySelector('[role="gridcell"][aria-colindex="1"]')?.textContent;
     await vi.waitFor(() => expect(answer).toBeDefined());
-    await act(async () => void (await new Promise(resolve => setTimeout(resolve, 300))));
+    await elapse(300);
     expect(cell() ?? "").toBe("");
     await act(async () => answer());
     await vi.waitFor(() => expect(cell()).toMatch(/\d/));

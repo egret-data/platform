@@ -462,6 +462,7 @@ volumes_only() {
 # tests cannot pass: the build excludes them (seeds and models still run through the proxy).
 # The repository is the public DBT_REPO_URL (the gate clones over https only).
 no_job_pods() { [ -z "$(k -n egret-dbt-jobs get pods --no-headers 2>/dev/null)" ]; }
+release_has_manifest() { [ "$(psql -c "select manifest_artifact_id is not null from dbt.releases where id='$1'")" = t ]; }
 
 jobs_only() {
   local pods_arr; read -r -a pods_arr <<<"$(pods)"
@@ -488,6 +489,13 @@ jobs_only() {
   if grep -q 'SSL certificate validation is disabled' "$WORK/logs.json"; then   # show the offending lines for the CI log
     jq -r '.lines[]? | tostring' "$WORK/logs.json" | grep -n -B2 -A2 'SSL certificate validation is disabled' | head -20 || true
   fi
+  # A release compiles its manifest (`dbt parse`) in a job pod, as a pull request check does.
+  r="$(api 18081 PUT "$P/ci-settings" "$(jq -nc --arg e "$env" '{environment_id:$e,defer_environment_id:null,no_baseline:"full",vars:{},max_concurrent:2,stale_days:14}')")"
+  check "the CI settings are saved" test "$(echo "$r" | status_of)" = 200
+  r="$(api 18081 POST "$P/releases" "$(jq -nc --arg s "$(echo "$st" | jq -r .git_sha)" '{sha:$s}')")"
+  local rel; rel="$(echo "${r#* }" | jq -r .id)"
+  check "a release is created" test "$rel" != null
+  check "the release manifest is compiled in a job pod" wait_for 300 "release manifest" release_has_manifest "$rel"
   check "the job pod is gone" wait_for 60 "job pod deleted" no_job_pods
   if [ "$FAILS" -ne 0 ]; then
     k -n egret-dbt-jobs get pods -o wide || true; k -n "$NS" logs -l app=egret --tail=80 || true

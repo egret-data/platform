@@ -5,6 +5,7 @@ import type { ObjectHeader, SheetObject } from "@/api/generated/model";
 import { FakeSheetsServer, WORKBOOK, WS } from "../../grid/__tests__/fakeSheetsServer";
 import { HostObjects, type HostGeometry } from "../HostObjects";
 import { SheetTables } from "../SheetTables";
+import { settle as elapse } from "@/test/settle";
 
 const SQL = { type: "sql" as const, database_id: "db1", sql: "SELECT 1" };
 const table = (id: string, r: number, over: object = {}): SheetObject => ({ type: "table", id, name: id, anchor: { r, c: 1 }, size: { rows: 4, cols: 2 }, source: SQL, ...over });
@@ -59,7 +60,7 @@ describe("HostObjects at the viewer's zoom", () => {
 describe("SheetTables", () => {
   const show = (objects: SheetObject[], headers: ObjectHeader[] = []) => render(<MemoryRouter><SheetTables host={host(1)} ws={WS} workbookId={WORKBOOK} objects={objects} headers={headers} mode="light" canWrite selectedId={null} onSelect={() => {}} /></MemoryRouter>);
   const opened = () => server.requests.filter(r => r.path.endsWith("/open")).map(r => r.path.split("/").at(-2));
-  const settle = () => act(async () => void (await new Promise(r => setTimeout(r, 20))));
+  const settle = () => elapse(20);
 
   it("a source is opened only once its table comes near the view", async () => {
     show([table("near", 3), table("far", 600)]);

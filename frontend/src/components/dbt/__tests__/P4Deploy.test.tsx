@@ -14,11 +14,13 @@ vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> 
 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
-import { timelineSteps } from "@/routes/dbt/DeploymentPage";
+import { timelineSteps } from "@/routes/dbt/deploy/rollout/rolloutSteps";
 import { freezeProblem } from "@/routes/dbt/deploy/PromotionPolicyDialog";
 import { shaProblem } from "@/routes/dbt/deploy/CreateReleaseDialog";
 import { DEPLOYMENT_STATUSES, DEPLOYMENT_STATUS_LABEL, commitUrl, personName, policyLines, statusLabel } from "@/routes/dbt/deploy/deployStatus";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
+import PipelinesRoutes from "@/routes/pipelines/PipelinesRoutes";
+import { frontRollout } from "@/routes/dbt/deploy/rollout/__tests__/fakeRollout";
 
 const LONG = { timeout: 6000 };
 vi.setConfig({ testTimeout: 20000 });
@@ -81,13 +83,22 @@ function open(path: string, permissions: string[], seed?: (s: FakeDbtServer) => 
   server = new FakeDbtServer({ permissions });
   seed?.(server);
   server.installFetch((name, value) => vi.stubGlobal(name, value));
+  frontRollout(server, (name, value) => vi.stubGlobal(name, value));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
       <TooltipProvider>
         <Toaster />
-        <MemoryRouter initialEntries={[`/explore/${WS}/dbt/${path}`]}>
+        <MemoryRouter initialEntries={[path.includes("/deployments/") ? `/pipelines/${WS}/${path}` : `/explore/${WS}/dbt/${path}`]}>
           <Routes>
+            <Route
+              path="/pipelines/:workspace/*"
+              element={
+                <RequireFeature feature="dbt">
+                  <PipelinesRoutes />
+                </RequireFeature>
+              }
+            />
             <Route
               path="/explore/:workspace/dbt/*"
               element={
@@ -259,7 +270,8 @@ describe("Deploy page", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Deploy" }));
     await waitFor(() => expect(sent("POST", "/environments/env2/deployments")).toHaveLength(1), LONG);
     expect(sent("POST", "/environments/env2/deployments")[0].body).toMatchObject({ release_id: "rel2", kind: "promote" });
-    expect(await screen.findByText("Timeline", undefined, LONG)).toBeTruthy();
+    const card = await screen.findByRole("region", { name: "staging" }, LONG);
+    expect(await within(card).findByText("Timeline", undefined, LONG)).toBeTruthy();
   });
 
   it("shows the server's refusal in words and keeps the dialog open", async () => {
@@ -842,6 +854,7 @@ describe("an inbox link that matches no route", () => {
       s.inbox.push({ kind: "deployment_approval", title: "Deploy r2 to prod", status: "pending_approval", waiting_on: "you", updated_at: "2026-12-06T07:00:00Z", href: `/explore/${WS}/dbt/deploy/${PROJECT}/deployments/d1` });
     });
     await userEvent.click(await screen.findByRole("link", { name: "Deploy r2 to prod" }, LONG));
-    expect(await screen.findByRole("heading", { name: /Deployment to prod/ }, LONG)).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "Release r2" }, LONG)).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "prod" }, LONG)).toBeTruthy();
   });
 });

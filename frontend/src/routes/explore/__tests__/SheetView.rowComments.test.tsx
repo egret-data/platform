@@ -10,6 +10,7 @@ import { TAB, WB_URL, WORKBOOK, WS } from "@/components/sheets/grid/__tests__/fa
 import { editState } from "@/components/sheets/collab/__tests__/fixtures";
 import { RowCommentsDb, RowCommentsServer } from "@/components/sheets/collab/comments/__tests__/fakeRowComments";
 import SheetView from "../SheetView";
+import { settle as elapse } from "@/test/settle";
 
 /** S5 F6: comments on rows of a connected table, on the workbook screen: a data tab, and a table inside a sheet. */
 
@@ -396,7 +397,7 @@ describe("a table inside a sheet", () => {
     open(s, `/explore/${WS}/sheets/${WORKBOOK}?comment=${t.id}`);
     await waitFor(() => expect(held.length).toBeGreaterThan(0));
     await waitFor(() => expect(s.requests.some(r => r.path.includes("comments"))).toBe(true));
-    await act(async () => void (await new Promise(r => setTimeout(r, 300))));
+    await elapse(300);
     s.delay = null;
     await act(async () => held.forEach(go => go()));
     await waitFor(() => expect(grid().gridSelection?.current?.cell).toEqual([0, 4]));
@@ -412,7 +413,7 @@ describe("a table inside a sheet", () => {
     await ready();
     expect(await screen.findByText("linked")).toBeInTheDocument();
     await waitFor(() => expect(grid().gridSelection?.current?.cell).toEqual([0, 4]));
-    await act(async () => void (await new Promise(r => setTimeout(r, 100))));
+    await elapse(100);
     expect(grid().gridSelection?.current?.cell).toEqual([0, 4]);
   });
 

@@ -43,7 +43,8 @@ export function ListPageShell({
    */
   width?: "full" | "narrow";
   title: string;
-  description?: string;
+  /** A sentence under the title; a node when it holds a link. */
+  description?: ReactNode;
   /**
    * A way OUT, rendered above the title.
    *

@@ -416,6 +416,7 @@ pub async fn create(
             None => validate::DEFAULT_BRANCH.to_string(),
         },
         subdirectory: validate::subdirectory(req.subdirectory.as_deref().unwrap_or(""))?,
+        dags_folder: "dags".into(),
         git_secret_id: req.git_secret_id,
         engine_database_id: req.engine_database_id,
         dev_catalog: validate::dev_catalog(&req.dev_catalog)?,
@@ -479,6 +480,7 @@ pub async fn update(
         repo_url: cur.repo_url.clone(),
         default_branch: cur.default_branch.clone(),
         subdirectory: cur.subdirectory.clone(),
+        dags_folder: cur.dags_folder.clone(),
         git_secret_id: cur.git_secret_id,
         engine_database_id: cur.engine_database_id,
         dev_catalog: cur.dev_catalog.clone(),
@@ -499,6 +501,10 @@ pub async fn update(
     if let Some(v) = &req.subdirectory {
         next.subdirectory = validate::subdirectory(v)?;
         changed.push("subdirectory");
+    }
+    if let Some(v) = &req.dags_folder {
+        next.dags_folder = validate::dags_folder(v)?;
+        changed.push("dags_folder");
     }
     if let Some(v) = &req.dev_catalog {
         next.dev_catalog = validate::dev_catalog(v)?;

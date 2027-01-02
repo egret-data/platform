@@ -7,6 +7,7 @@ import type { CellOp } from "../../grid/sheet/types";
 import { FUNCTIONS } from "../../formula/fixtures";
 import { SheetTabPane } from "../../grid/sheet/SheetTabPane";
 import type { SheetGridApi } from "../../shell/gridApi";
+import { settle as elapse } from "@/test/settle";
 
 /** One thing is selected at a time: cells of the sheet, or a table over them. The toolbar and the keys act on that one. */
 const api = vi.hoisted(() => ({ open: vi.fn(), window: vi.fn(), post: vi.fn() }));
@@ -45,12 +46,12 @@ beforeEach(() => {
   Element.prototype.scrollTo = vi.fn() as unknown as typeof Element.prototype.scrollTo;
 });
 afterEach(async () => {
-  await act(async () => void (await new Promise(r => setTimeout(r, 20))));
+  await elapse(20);
   vi.unstubAllGlobals();
   for (const side of ["clientWidth", "clientHeight"]) Reflect.deleteProperty(HTMLElement.prototype, side);
 });
 
-const settle = () => act(async () => void (await new Promise(r => setTimeout(r, 40))));
+const settle = () => elapse(40);
 const table = () => document.querySelector<HTMLElement>("[data-object-id='o1'] [data-name='table-object']")!;
 const canvas = () => document.querySelector<HTMLElement>("canvas[data-testid='data-grid-canvas']")!;
 async function mount() {

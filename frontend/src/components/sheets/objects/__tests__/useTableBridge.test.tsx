@@ -8,6 +8,7 @@ import { COLUMNS, FakeSheetsServer, WORKBOOK, WS } from "../../grid/__tests__/fa
 import { SheetTabPane, type SheetTabPaneProps } from "../../grid/sheet/SheetTabPane";
 import type { CellOp } from "../../grid/sheet/types";
 import type { SheetGridApi } from "../../shell/gridApi";
+import { settle } from "@/test/settle";
 import { hostCanvas } from "../hostCanvas";
 
 /** The keys, the clipboard and a formula's references through a sheet and the table over it: the real sheet, the real grids. */
@@ -68,13 +69,12 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => ({ x: 0, y: 0, left: 0, top: 0, right: 900, bottom: 400, width: 900, height: 400, toJSON: () => ({}) }) as DOMRect);
 });
 afterEach(async () => {
-  await act(async () => void (await new Promise(r => setTimeout(r, 20))));
+  await settle(20);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   for (const side of ["clientWidth", "clientHeight"]) Reflect.deleteProperty(HTMLElement.prototype, side);
 });
 
-const settle = (ms = 30) => act(async () => void (await new Promise(r => setTimeout(r, ms))));
 const box = (id = "o1") => document.querySelector<HTMLElement>(`[data-object-id='${id}']`)!;
 const table = (id = "o1") => box(id).querySelector<HTMLElement>("[data-name='table-object']")!;
 const sheetCanvas = () => hostCanvas(document.querySelector("[data-name='sheet-tab-grid']"))!;
@@ -104,7 +104,7 @@ async function mount(at: [number, number], objects: SheetObject[] = [ORDERS], mo
   for (const o of objects) await waitFor(() => expect(box(o.id).querySelector("[data-name='table-row-count']")?.textContent).toMatch(/rows/));
   await waitFor(() => expect(h.grids.has("table")).toBe(true));
   act(() => sheetCanvas().focus());
-  await settle();
+  await settle(30);
 }
 
 describe("the keys walk through the sheet and the table", () => {
@@ -156,7 +156,7 @@ describe("the keys walk through the sheet and the table", () => {
       fireEvent.keyDown(document.activeElement!, { key: "ArrowDown", keyCode: 40 });
       fireEvent.keyDown(document.activeElement!, { key: "x", keyCode: 88 });
     });
-    await settle();
+    await settle(30);
     expect(screen.queryByRole("textbox", { name: "Formula" })).toBeNull();
     expect(notice()).toBe("Table cells are read-only.");
   });
@@ -214,7 +214,7 @@ describe("the keys walk through the sheet and the table", () => {
   it("a cell under the table named in the name box is selected; Enter then goes into the table", async () => {
     await mount([0, 0]);
     await userEvent.type(screen.getByRole("textbox", { name: "Name box" }), "{Control>}a{/Control}C6{Enter}");
-    await settle();
+    await settle(30);
     expect([inTable(), cellOf("sheet")]).toEqual([false, "5,2"]);
     await press("Enter");
     expect([inTable(), cellOf("table")]).toEqual([true, "1,1"]);
@@ -228,7 +228,7 @@ describe("the keys walk through the sheet and the table", () => {
       // What the grid does next by itself.
       g.onGridSelectionChange({ ...g.gridSelection, current: { cell: [0, 4], range: { x: 0, y: 4, width: 1, height: 1 }, rangeStack: [] } } as never);
     });
-    await settle();
+    await settle(30);
     expect(screen.getByRole("menuitem", { name: "Insert 1 row above" })).toBeInTheDocument();
     expect([inTable(), cellOf("sheet"), api!.object ?? null]).toEqual([false, "0,5", null]);
     await userEvent.click(screen.getByRole("menuitem", { name: "Insert 1 row above" }));
@@ -298,7 +298,7 @@ describe("the table's cells are not written", () => {
     await press("ArrowDown");
     await press(key);
     expect(notice()).toBe("Table cells are read-only.");
-    await settle();
+    await settle(30);
     expect(ops()).toEqual([]);
     expect(screen.queryByRole("textbox", { name: "Formula" })).toBeNull();
     // the line goes with the next step
@@ -310,7 +310,7 @@ describe("the table's cells are not written", () => {
     await mount([1, 1]);
     await press("ArrowDown");
     expect(fireEvent.keyDown(document.activeElement!, { key, ctrlKey: true })).toBe(false);
-    await settle();
+    await settle(30);
     expect(notice()).toBe("Table cells are read-only.");
     expect(ops()).toEqual([]);
   });
@@ -320,12 +320,12 @@ describe("the table's cells are not written", () => {
     await press("ArrowDown");
     const clip = () => Object.assign(new Event(kind, { bubbles: true, cancelable: true }), { clipboardData: { getData: () => "z", setData: () => {} } });
     act(() => void document.activeElement!.dispatchEvent(clip()));
-    await settle();
+    await settle(30);
     expect(notice()).toBe("Table cells are read-only.");
     expect(ops()).toEqual([]);
     await press("Escape");
     act(() => void document.activeElement!.dispatchEvent(clip()));
-    await settle();
+    await settle(30);
     expect(notice()).toBe("");
     if (kind === "paste") await waitFor(() => expect(ops()).toMatchObject([{ op: "set_range", r: 9, c: 1 }]));
   });
@@ -334,7 +334,7 @@ describe("the table's cells are not written", () => {
     const WHY = 'That would overlap the table "Orders" (B3:D9). Move the table or pick another place.';
     const named = async (address: string) => {
       await userEvent.type(screen.getByRole("textbox", { name: "Name box" }), `{Control>}a{/Control}${address}{Enter}`);
-      await settle();
+      await settle(30);
     };
     const clip = (kind: "copy" | "cut" | "paste", data: Record<string, string>) =>
       act(() => void document.activeElement!.dispatchEvent(Object.assign(new Event(kind, { bubbles: true, cancelable: true }), { clipboardData: { getData: (t: string) => data[t] ?? "", setData: (t: string, v: string) => (data[t] = v) } })));
@@ -359,7 +359,7 @@ describe("the table's cells are not written", () => {
     it("a paste beside it that runs into it; one with a gap over it goes", async () => {
       await mount([4, 0]);
       clip("paste", { "text/plain": "a\tb\tc" });
-      await settle();
+      await settle(30);
       expect(notice()).toBe(WHY);
       expect(ops()).toEqual([]);
       clip("paste", { "text/plain": "a\t\t\t\te" });
@@ -387,7 +387,7 @@ describe("the table's cells are not written", () => {
       clip("cut", data);
       await named("C6");
       clip("paste", data);
-      await settle();
+      await settle(30);
       expect(notice()).toBe(WHY);
       expect(ops()).toEqual([]);
       await named("F1");
@@ -403,7 +403,7 @@ describe("the table's cells are not written", () => {
         g.onFillPattern({ patternSource: at(1, 1), fillDestination: at(1, 5), preventDefault: () => {} });
         g.onGridSelectionChange({ ...g.gridSelection, current: { ...g.gridSelection.current, range: at(0, 2) } });
       });
-      await settle();
+      await settle(30);
       expect(notice()).toBe(WHY);
       expect(ops()).toEqual([]);
     });
@@ -415,7 +415,7 @@ describe("the table's cells are not written", () => {
       act(() => void document.activeElement!.dispatchEvent(Object.assign(new Event("paste", { bubbles: true, cancelable: true }), { clipboardData: data })));
       expect(notice()).toBe(WHY);
       fireEvent.keyDown(document.activeElement!, { key: "ArrowUp", keyCode: 38 });
-      await settle();
+      await settle(30);
       expect(cellOf("sheet")).toBe("3,0");
       expect(notice()).toBe("");
     });
@@ -438,7 +438,7 @@ describe("the table's cells are not written", () => {
     await press("ArrowDown");
     await press("Enter", { isComposing: true });
     fireEvent.keyDown(document.activeElement!, { key: "a", keyCode: 229 });
-    await settle();
+    await settle(30);
     expect([cellOf("table"), notice()]).toEqual(["0,0", ""]);
   });
 
@@ -447,11 +447,11 @@ describe("the table's cells are not written", () => {
     await mount([1, 1]);
     await userEvent.keyboard("abc{Enter}");
     await waitFor(() => expect(ops()).toHaveLength(1));
-    await settle();
+    await settle(30);
     expect(inTable()).toBe(true);
     await press("z", { ctrlKey: true });
     await waitFor(() => expect(ops()).toHaveLength(2));
-    await settle();
+    await settle(30);
     await press("y", { ctrlKey: true });
     await waitFor(() => expect(ops()).toHaveLength(3));
     expect(inTable()).toBe(true);
@@ -463,7 +463,7 @@ describe("a table that goes away, and what is heard", () => {
     await mount([1, 1]);
     await press("ArrowDown");
     act(() => show([]));
-    await settle();
+    await settle(30);
     expect(document.activeElement).toBe(sheetCanvas());
     expect(cellOf("sheet")).toBe("2,1");
   });
@@ -474,7 +474,7 @@ describe("a table that goes away, and what is heard", () => {
     const field = screen.getByRole("textbox", { name: "Name box" });
     act(() => field.focus());
     act(() => show([]));
-    await settle();
+    await settle(30);
     expect(document.activeElement).toBe(field);
   });
 
@@ -505,7 +505,7 @@ describe("a table that goes away, and what is heard", () => {
   it("the sheet can be told to go into a table by its id; one that is not here is not", async () => {
     await mount([1, 1]);
     act(() => void expect(api!.enterTable!("o1", { row: 3, col: 2 })).toBe(true));
-    await settle();
+    await settle(30);
     expect([inTable(), cellOf("table")]).toEqual([true, "3,2"]);
     expect(api!.enterTable!("gone")).toBe(false);
   });
@@ -626,7 +626,7 @@ describe("a formula points at a table", () => {
     await mount([0, 0]);
     await userEvent.keyboard("=SUM(");
     click(canvas(), 10, DATA);
-    await settle();
+    await settle(30);
     expect(editor()).toHaveValue("=SUM(");
     expect(document.activeElement).toBe(editor());
     expect(ops()).toEqual([]);
@@ -639,7 +639,7 @@ describe("a formula points at a table", () => {
     await mount([0, 0], [{ ...ORDERS, name: "Open orders" }]);
     await userEvent.keyboard("=12");
     click(canvas(), 10, HEADER);
-    await settle();
+    await settle(30);
     expect(editor()).toHaveValue("=12");
     await userEvent.keyboard("+");
     click(canvas(), 10, HEADER);
@@ -659,7 +659,7 @@ describe("a formula points at a table", () => {
   it("with nothing being typed a click is the table's own", async () => {
     await mount([0, 0]);
     click(canvas(), 10, DATA);
-    await settle();
+    await settle(30);
     expect(inTable()).toBe(true);
     expect(api!.object).toEqual({ type: "table", id: "o1", name: "Orders" });
   });

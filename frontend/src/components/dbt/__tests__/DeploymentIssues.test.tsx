@@ -10,8 +10,10 @@ vi.mock("@/components/monaco/MonacoEditor", () => import("./monacoStub"));
 vi.mock("@/components/dbt/studio/monacoDbt", () => ({ setupDbtMonaco: vi.fn() }));
 vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> }));
 
-import DbtRoutes from "@/routes/dbt/DbtRoutes";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
+import PipelinesRoutes from "@/routes/pipelines/PipelinesRoutes";
+import { frontRollout } from "@/routes/dbt/deploy/rollout/__tests__/fakeRollout";
+import { settle as elapse } from "@/test/settle";
 
 const LONG = { timeout: 6000 };
 vi.setConfig({ testTimeout: 20000 });
@@ -61,17 +63,18 @@ function open(status: string, reply?: { status: number; body: unknown }, permiss
   });
   if (reply) server.deploymentIssues.dep1 = reply;
   server.installFetch((name, value) => vi.stubGlobal(name, value));
+  frontRollout(server, (name, value) => vi.stubGlobal(name, value));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
       <TooltipProvider>
-        <MemoryRouter initialEntries={[`/explore/${WS}/dbt/deploy/${PROJECT}/deployments/dep1`]}>
+        <MemoryRouter initialEntries={[`/pipelines/${WS}/deploy/${PROJECT}/deployments/dep1`]}>
           <Routes>
             <Route
-              path="/explore/:workspace/dbt/*"
+              path="/pipelines/:workspace/*"
               element={
                 <RequireFeature feature="dbt">
-                  <DbtRoutes />
+                  <PipelinesRoutes />
                 </RequireFeature>
               }
             />
@@ -139,7 +142,7 @@ describe("issues in a deployment", () => {
   ])("has no section %s", async (_, permissions, reply, requests) => {
     open("active", reply, permissions);
     await screen.findByText("Timeline", undefined, LONG);
-    await act(() => new Promise((r) => setTimeout(r, 50)));
+    await elapse(50);
     expect(screen.queryByText(TITLE)).toBeNull();
     expect(asked()).toBe(requests);
   });

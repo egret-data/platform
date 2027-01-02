@@ -16,6 +16,8 @@ import {
 import { rawText } from "@/api/mutator";
 import type { DbtChangeRequestDto, DbtCiRunDto } from "@/api/generated/model";
 import { CiNotConfigured } from "@/components/dbt/ci/CiNotConfigured";
+import { DagCheckPanel } from "@/components/dbt/changes/DagCheckPanel";
+import { LastTry } from "@/components/dbt/changes/LastTry";
 import { DataDiffPanel } from "@/components/dbt/changes/DataDiffPanel";
 import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
 import { CHECK_STATUS_LABEL, CHECK_STATUS_TONE, CHECK_TITLE, crActions, isCiActive, orderedChecks } from "@/routes/dbt/changes/crStatus";
@@ -92,7 +94,10 @@ export function ChecksPanel({ ws, projectId, cr, run, onPreviewRows }: { ws: str
         </Alert>
       ) : null}
       {!run ? (
-        <p className="text-sm text-muted-foreground">CI has not run on this pull request yet.{can.rerun ? " Re-run the checks to start it." : ""}</p>
+        <>
+          <p className="text-sm text-muted-foreground">CI has not run on this pull request yet.{can.rerun ? " Re-run the checks to start it." : ""}</p>
+          <LastTry ws={ws} projectId={projectId} commit={cr.head_sha} />
+        </>
       ) : (
         <>
           {run.error ? (
@@ -124,13 +129,18 @@ export function ChecksPanel({ ws, projectId, cr, run, onPreviewRows }: { ws: str
                   </div>
                   {expanded ? (
                     <div id={`log-${c.name}`} className="px-3 pb-3">
-                      <CheckLog ws={ws} projectId={projectId} n={cr.number} run={run.id} check={c.name} />
+                      {c.name === "dags-load" && "dag_check_id" in c && c.dag_check_id ? (
+                        <DagCheckPanel ws={ws} projectId={projectId} checkId={c.dag_check_id} />
+                      ) : (
+                        <CheckLog ws={ws} projectId={projectId} n={cr.number} run={run.id} check={c.name} />
+                      )}
                     </div>
                   ) : null}
                 </li>
               );
             })}
           </ul>
+          <LastTry ws={ws} projectId={projectId} commit={cr.head_sha} />
           {!active ? <DataDiffPanel ws={ws} projectId={projectId} n={cr.number} run={run} onPreviewRows={onPreviewRows} /> : null}
         </>
       )}

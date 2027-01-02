@@ -1,6 +1,7 @@
 import { act, createEvent, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { chordsFor, openPlan, opsSent, perms, pressAndRecord, installKeymapScreen } from "./keymapHarness";
+import { settle as elapse } from "@/test/settle";
 
 // G6 T8 step 4 (Windows and Linux): every chord of the keyboard map pressed on the real grid, and what it did. The handlers
 // behind the chords may change; a change to this table is a change in behaviour and is named in its commit.
@@ -109,7 +110,7 @@ describe("where a shortcut must do nothing", () => {
       // A menu handles its own arrow and page navigation; the sheet must not change for any key.
       if (role === "dialog") expect(event.defaultPrevented, key.code).toBe(false);
     }
-    await act(async () => void (await new Promise(resolve => setTimeout(resolve, 30))));
+    await elapse(30);
     expect(opsSent()).toEqual([]);
     expect(selectedTab(), "the sheet behind the overlay did not change").toBe(before);
     expect(screen.getAllByRole(role)).toEqual([over]);
@@ -127,7 +128,7 @@ describe("where a shortcut must do nothing", () => {
     const popover = await screen.findByRole("dialog");
     fireEvent.keyDown(popover, { key: "b", code: "KeyB", ctrlKey: true });
     fireEvent.keyDown(popover, { key: "F", code: "KeyF", altKey: true, shiftKey: true });
-    await act(async () => void (await new Promise(resolve => setTimeout(resolve, 30))));
+    await elapse(30);
     expect(opsSent()).toEqual([]);
     expect(screen.queryByRole("menu")).toBeNull();
   });

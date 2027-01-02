@@ -10,6 +10,7 @@ import type { ApplyOpsResponse, CellOp, ExtractOp } from "../../grid/sheet/types
 import type { SheetOps } from "../../grid/sheet/useSheetOps";
 import type { SheetGridApi } from "../../shell/gridApi";
 import { applied, header, num, PENDING, PIVOT, placedCells, snap } from "../pivot/__tests__/pivotFixtures";
+import { settle as elapse } from "@/test/settle";
 
 /** A table, a pivot and a block that was extracted, on one sheet: what each of them must know of the others. */
 const api = vi.hoisted(() => ({ open: vi.fn(), read: vi.fn(), run: vi.fn(), post: vi.fn() }));
@@ -56,12 +57,12 @@ beforeEach(() => {
   Element.prototype.scrollTo = vi.fn() as unknown as typeof Element.prototype.scrollTo;
 });
 afterEach(async () => {
-  await act(async () => void (await new Promise(r => setTimeout(r, 20))));
+  await elapse(20);
   vi.unstubAllGlobals();
   for (const side of ["clientWidth", "clientHeight"]) Reflect.deleteProperty(HTMLElement.prototype, side);
 });
 
-const settle = () => act(async () => void (await new Promise(r => setTimeout(r, 40))));
+const settle = () => elapse(40);
 const box = (id: string) => document.querySelector<HTMLElement>(`[data-object-id='${id}']`)!;
 const canvas = () => document.querySelector<HTMLElement>("canvas[data-testid='data-grid-canvas']")!;
 const selected = () => grid!.object?.type ?? "cells";

@@ -25,6 +25,8 @@ struct Row {
     repo_url: String,
     default_branch: String,
     subdirectory: String,
+    dags_folder: String,
+    try_environment_id: Option<Uuid>,
     git_secret_id: Option<Uuid>,
     engine_database_id: Uuid,
     dev_catalog: String,
@@ -38,8 +40,12 @@ struct Row {
 
 macro_rules! cols {
     () => {
-        "p.id, p.name, p.repo_url, p.default_branch, p.subdirectory, p.git_secret_id, \
-         p.engine_database_id, p.dev_catalog, p.dbt_version, p.created_by, p.created_at, p.updated_at"
+        "p.id, p.name, p.repo_url, p.default_branch, p.subdirectory, p.dags_folder, p.git_secret_id, \
+         p.engine_database_id, p.dev_catalog, p.dbt_version, p.created_by, p.created_at, p.updated_at, \
+         (SELECT m.environment_id FROM airflow.environment_instances m \
+            JOIN dbt.environments en ON en.id = m.environment_id \
+           WHERE m.project_id = p.id AND en.deployment_type <> 'production' LIMIT 1) \
+             AS try_environment_id"
     };
 }
 
@@ -83,6 +89,8 @@ impl TryFrom<Row> for DbtProjectDto {
             repo_url: r.repo_url,
             default_branch: r.default_branch,
             subdirectory: r.subdirectory,
+            dags_folder: r.dags_folder,
+            try_environment_id: r.try_environment_id,
             git_secret_id: r.git_secret_id,
             engine_database_id: r.engine_database_id,
             engine_kind,
@@ -102,6 +110,8 @@ pub struct NewProject {
     pub repo_url: String,
     pub default_branch: String,
     pub subdirectory: String,
+    /// Not written by [`ProjectRepo::insert`]: a new project has the default.
+    pub dags_folder: String,
     pub git_secret_id: Option<Uuid>,
     pub engine_database_id: Uuid,
     pub dev_catalog: String,
@@ -242,7 +252,7 @@ impl ProjectRepo {
         let row: Option<Row> = sqlx::query_as(concat!(
             "UPDATE dbt.projects p SET name=$3, repo_url=$4, default_branch=$5, subdirectory=$6, \
              git_secret_id=$7, engine_database_id=$8, dev_catalog=$9, dbt_version=$10, \
-             updated_at=now() FROM query.databases d \
+             dags_folder=$11, updated_at=now() FROM query.databases d \
              WHERE p.workspace_id=$1 AND p.id=$2 AND d.id=$8 RETURNING ",
             cols!(),
             ", d.engine AS engine_kind, ",
@@ -258,6 +268,7 @@ impl ProjectRepo {
         .bind(p.engine_database_id)
         .bind(&p.dev_catalog)
         .bind(&p.dbt_version)
+        .bind(&p.dags_folder)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| conflict_or(e, "a dbt project with this name"))?;
@@ -345,6 +356,7 @@ mod tests {
             repo_url: "https://git.example.test/shop.git".into(),
             default_branch: "main".into(),
             subdirectory: String::new(),
+            dags_folder: "dags".into(),
             git_secret_id: None,
             engine_database_id: Uuid::new_v4(),
             dev_catalog: "dbt_dev".into(),
@@ -354,6 +366,7 @@ mod tests {
             updated_at: Utc::now(),
             engine_kind: "postgres".into(),
             ranger_profile: false,
+            try_environment_id: None,
         };
         let err = DbtProjectDto::try_from(row).unwrap_err();
         assert!(matches!(err, Error::Internal(_)));

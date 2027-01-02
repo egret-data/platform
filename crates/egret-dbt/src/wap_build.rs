@@ -202,6 +202,7 @@ pub struct PodWapBuilder {
 
 struct Pod<'a> {
     b: &'a PodWapBuilder,
+    deployment: Uuid,
     plan: RunPlanRow,
     pod: String,
     /// The `--state` directory, when there is a baseline to defer to.
@@ -267,6 +268,26 @@ impl PodWapBuilder {
             .flatten()
     }
 
+    /// Records `pod` on the deployment, for whoever takes it over from a worker that is gone.
+    /// Refused to a worker that no longer holds it: it must not start or keep a pod.
+    async fn record_pod(&self, j: &DeployJob, pod: &str) -> Result<(), String> {
+        let n = sqlx::query(
+            "UPDATE dbt.deployments SET wap = wap || jsonb_build_object('pod', $2::text) \
+             WHERE id = $1 AND status = 'deploying' AND wap->>'claim' = $3",
+        )
+        .bind(j.deployment)
+        .bind(pod)
+        .bind(&j.claim)
+        .execute(&self.db.pool)
+        .await
+        .map_err(|_| "egret could not record the build's pod".to_string())?
+        .rows_affected();
+        if n == 0 {
+            return Err("another worker took the deployment over".into());
+        }
+        Ok(())
+    }
+
     async fn open(&self, j: &DeployJob) -> Result<Pod<'_>, String> {
         let c = self.load(j).await?;
         let plan = RunPlanRow {
@@ -299,6 +320,10 @@ impl PodWapBuilder {
             defer_environment_id: None,
             defer_job_id: None,
         };
+        // Before the pod exists, when its name is known by then: a clone can outlast a worker.
+        if let Some(planned) = self.exec.planned_pod_ref(&plan) {
+            self.record_pod(j, &planned).await?;
+        }
         let started = match self.exec.start(&plan, &c.sha).await {
             Ok(s) => s,
             Err(e) => {
@@ -310,8 +335,14 @@ impl PodWapBuilder {
             self.exec.stop(&started.pod_ref).await;
             return Err("the pod checked out another commit than the release".into());
         }
+        // The name it got, and that the deployment is still this worker's after the start.
+        if let Err(e) = self.record_pod(j, &started.pod_ref).await {
+            self.exec.stop(&started.pod_ref).await;
+            return Err(e);
+        }
         let mut pod = Pod {
             b: self,
+            deployment: j.deployment,
             plan,
             pod: started.pod_ref,
             state: None,
@@ -339,6 +370,14 @@ impl PodWapBuilder {
 impl Pod<'_> {
     async fn close(&self) {
         self.b.exec.stop(&self.pod).await;
+        // A record that stays only makes a later take-over stop a pod that is gone.
+        let _ = sqlx::query(
+            "UPDATE dbt.deployments SET wap = wap - 'pod' WHERE id = $1 AND wap->>'pod' = $2",
+        )
+        .bind(self.deployment)
+        .bind(&self.pod)
+        .execute(&self.b.db.pool)
+        .await;
     }
 
     async fn artifact(&self, name: &str) -> Option<Vec<u8>> {
@@ -412,6 +451,12 @@ fn first_line(s: &str) -> String {
 
 #[async_trait::async_trait]
 impl WapBuilder for PodWapBuilder {
+    /// dbt is interrupted first, so that it cancels its warehouse queries.
+    async fn stop_pod(&self, pod: &str) {
+        self.exec.cancel(pod).await;
+        self.exec.stop(pod).await;
+    }
+
     async fn schemas(&self, j: &DeployJob) -> Result<Vec<String>, String> {
         // The release's compiled manifest, when there is one: a project that has its own
         // `generate_schema_name` cannot be built into one schema. One without a manifest is

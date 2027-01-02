@@ -14,6 +14,7 @@ import type { SheetOps } from "../../../grid/sheet/useSheetOps";
 import { createRunQueue } from "../../../viz/runQueue";
 import type { ChartObjectDoc } from "../chartOps";
 import type { ChartScreen } from "../useChartHost";
+import { settle as elapse } from "@/test/settle";
 
 /** Charts on a real sheet: columns are 120 wide, rows 21 high, the view is 900 × 400. */
 const h = vi.hoisted(() => ({ draws: new Map<string, number>() }));
@@ -115,7 +116,7 @@ afterEach(async () => {
   for (const side of ["clientWidth", "clientHeight"]) Reflect.deleteProperty(HTMLElement.prototype, side);
 });
 
-const settle = (ms = 30) => act(async () => void (await new Promise(r => setTimeout(r, ms))));
+const settle = (ms = 30) => elapse(ms);
 const box = (id: string) => document.querySelector<HTMLElement>(`[data-object-id='${id}']`)!;
 const frame = (id: string) => box(id).querySelector<HTMLElement>("[data-name='chart-object']")!;
 const drawing = (id: string) => box(id)?.querySelector("[data-testid='drawing']")?.textContent ?? null;

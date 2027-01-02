@@ -1348,6 +1348,7 @@ mod tests {
                     repo_url: "https://git.example.test/poison.git".into(),
                     default_branch: "main".into(),
                     subdirectory: String::new(),
+                    dags_folder: "dags".into(),
                     git_secret_id: None,
                     engine_database_id: database_id,
                     dev_catalog: "dbt_dev".into(),

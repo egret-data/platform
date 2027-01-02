@@ -1,6 +1,7 @@
 import { act, render } from "@testing-library/react";
 import { CompactSelection, DataEditor, GridCellKind } from "@glide-grid";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { settle as elapse } from "@/test/settle";
 
 // The grid layer under DataEditor: it owns the canvas and the ref whose `focus()` the late focus calls.
 const layer = vi.hoisted(() => ({ onMouseDown: undefined as undefined | ((args: unknown) => void) }));
@@ -27,7 +28,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   // The grid sets its focus state 5 ms later; let that timer fire while the environment still exists.
-  await act(async () => void (await new Promise(resolve => setTimeout(resolve, 20))));
+  await elapse(20);
   vi.restoreAllMocks();
 });
 const nextFrame = () => act(() => frames.splice(0).forEach(cb => cb(0)));

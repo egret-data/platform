@@ -998,7 +998,14 @@ impl ReleaseRepo {
         .bind(enabled)
         .execute(&mut *tx)
         .await
-        .map_err(internal)?;
+        .map_err(
+            |e| match e.as_database_error().and_then(|d| d.constraint()) {
+                Some("environments_airflow_safe_publish") => {
+                    domain(DbtHttpError::AirflowEnvironmentMapped)
+                }
+                _ => internal(e),
+            },
+        )?;
         let stopped: Vec<(Uuid, String)> = if enabled {
             let jobs: Vec<(Uuid, String, Vec<String>)> = sqlx::query_as(
                 "SELECT id, name, steps FROM dbt.jobs WHERE environment_id = $1 AND enabled \
@@ -1631,7 +1638,13 @@ impl ReleaseRepo {
             .await?
             .remove(0);
         let phases = row.phases();
+        let airflow = crate::rollout::store::extras(&self.db, id).await?;
         Ok(DbtDeploymentDetailDto {
+            steps: airflow.steps,
+            confirm_until: airflow.confirm_until,
+            confirm_seconds: airflow.confirm_seconds,
+            waits_for_try: airflow.waits_for_try,
+            failure: airflow.failure,
             deployment,
             timeline: DbtDeploymentTimeline {
                 requested_at: row.requested_at,

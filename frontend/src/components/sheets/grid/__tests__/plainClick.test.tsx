@@ -1,6 +1,7 @@
 import { DataEditor, GridCellKind } from "@glide-grid";
 import { act, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { settle as elapse } from "@/test/settle";
 
 /** A checkbox of the app's own kind, inside a form, tells React of its change with a plain `click` event: neither a mouse nor a touch one. */
 beforeEach(() => {
@@ -17,7 +18,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   // The grid sets its focus state 5 ms later; let that timer fire while the environment still exists.
-  await act(async () => void (await new Promise(resolve => setTimeout(resolve, 20))));
+  await elapse(20);
   vi.unstubAllGlobals();
   for (const side of ["clientWidth", "clientHeight"]) Reflect.deleteProperty(HTMLElement.prototype, side);
 });

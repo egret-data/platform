@@ -8,6 +8,7 @@ import { FUNCTIONS } from "../../formula/fixtures";
 import { SheetTabPane } from "./SheetTabPane";
 import type { CellOp, SheetSnapshot } from "./types";
 import type { SheetOps } from "./useSheetOps";
+import { settle as elapse } from "@/test/settle";
 
 /** A tab that is opened again (after a grant, a Reload, an expired session) while the person types: nothing typed may be lost. */
 const api = vi.hoisted(() => ({ open: vi.fn(), read: vi.fn(), post: vi.fn() }));
@@ -63,7 +64,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-const settle = () => act(async () => void (await new Promise(r => setTimeout(r, 30))));
+const settle = () => elapse(30);
 const grid = () => document.querySelector("canvas[data-testid='data-grid-canvas']") as HTMLElement;
 const editor = () => screen.queryByRole("textbox", { name: "Formula" }) as HTMLTextAreaElement | null;
 const key = (el: Element, k: string, more: object = {}) => fireEvent.keyDown(el, { key: k, keyCode: k.length === 1 ? k.toUpperCase().charCodeAt(0) : k === "Enter" ? 13 : k === "Tab" ? 9 : 0, ...more });

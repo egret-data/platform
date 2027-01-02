@@ -12,6 +12,7 @@ import { OPEN_GATE, type LeaseGate } from "../../collab/gate";
 import type { SheetGridApi } from "../../shell/gridApi";
 import type { LeaseClient } from "../../collab/client";
 import { editState } from "../../collab/__tests__/fixtures";
+import { settle as elapse } from "@/test/settle";
 
 const snapshot: SheetSnapshot = {
   rows: 100,
@@ -65,7 +66,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   // glide debounces its focus state by 5 ms; let that timer fire while the environment still exists.
-  await act(async () => void (await new Promise(resolve => setTimeout(resolve, 20))));
+  await elapse(20);
   restore?.();
   vi.unstubAllGlobals();
   delete (Element.prototype as { scrollTo?: unknown }).scrollTo;

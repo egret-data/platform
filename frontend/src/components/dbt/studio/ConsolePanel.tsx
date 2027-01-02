@@ -16,12 +16,14 @@ import { modelNameFromPath } from "../modelRef";
 import { MAX_LIMIT, type StudioRuns } from "./useStudioRuns";
 import { LogViewer } from "./LogViewer";
 import { UpstreamNotBuilt } from "./UpstreamNotBuilt";
+import { durationText } from "./durationText";
+import { TryPanel } from "./try/TryPanel";
 import type { LintState } from "./useStudioLint";
 
 /** The graph is its own chunk: xyflow and dagre load when the Lineage tab opens. */
 const LineageGraph = lazy(() => import("./LineageGraph"));
 
-export type ConsoleTab = "results" | "compiled" | "lineage" | "commands" | "problems";
+export type ConsoleTab = "results" | "compiled" | "lineage" | "commands" | "problems" | "try";
 
 const STATUS_TONE_OF: Record<DbtInvocationStatus, StatusTone> = {
   queued: "neutral",
@@ -30,14 +32,6 @@ const STATUS_TONE_OF: Record<DbtInvocationStatus, StatusTone> = {
   error: "destructive",
   cancelled: "inactive",
 };
-
-export function durationText(startIso: string, endIso?: string | null, now = Date.now()): string {
-  const start = Date.parse(startIso);
-  const end = endIso ? Date.parse(endIso) : now;
-  if (!Number.isFinite(start) || !Number.isFinite(end)) return "";
-  const s = Math.max(0, Math.round((end - start) / 1000));
-  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
-}
 
 export function ConsolePanel({
   ws,
@@ -50,6 +44,7 @@ export function ConsolePanel({
   lint,
   onGoTo,
   onOpenNode,
+  tryRun,
 }: {
   ws: string;
   projectId: string;
@@ -63,6 +58,8 @@ export function ConsolePanel({
   /** A Problems row was clicked: 1-based line and column. */
   onGoTo: (line: number, column: number) => void;
   onOpenNode: (node: DbtLineageNodeDto) => void;
+  /** The branch and the environment a try of it runs on; without it there is no tab. */
+  tryRun?: { envId: string; branch: string } | null;
 }) {
   const count = lint.status === "done" && lint.path === activePath && lint.text === activeText ? lint.diagnostics.length : 0;
   // FE-PAGE-10: an underline strip scrolls sideways with a shade on the clipped edge, so at
@@ -83,6 +80,7 @@ export function ConsolePanel({
               </span>
             ) : null}
           </TabsTrigger>
+          {tryRun ? <TabsTrigger value="try">Try run</TabsTrigger> : null}
           <TabsTrigger value="commands">
             Commands
             {runs.anyRunning ? <span className="ml-1.5 h-2 w-2 animate-pulse rounded-full bg-primary" aria-label="A command is running" /> : null}
@@ -102,6 +100,11 @@ export function ConsolePanel({
       <TabsContent value="problems" className="mt-0 min-h-0 flex-1 overflow-hidden">
         <ProblemsTab lint={lint} activePath={activePath} activeText={activeText} onGoTo={onGoTo} />
       </TabsContent>
+      {tryRun ? (
+        <TabsContent value="try" className="mt-0 min-h-0 flex-1 overflow-auto">
+          <TryPanel ws={ws} projectId={projectId} envId={tryRun.envId} branch={tryRun.branch} />
+        </TabsContent>
+      ) : null}
       <TabsContent value="commands" className="mt-0 min-h-0 flex-1 overflow-hidden">
         <CommandsTab ws={ws} projectId={projectId} runs={runs} />
       </TabsContent>

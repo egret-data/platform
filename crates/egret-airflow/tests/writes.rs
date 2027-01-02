@@ -766,3 +766,121 @@ async fn of_two_mappings_at_once_both_apply_in_turn() {
             .expect("clear");
     }
 }
+
+#[tokio::test]
+async fn an_environment_with_safe_publish_is_not_mapped() {
+    let (_db, f, _) = fixture().await;
+    let (_, token) = f.member("ws_admin").await;
+    let id = f.instance(f.ws.0, non_production()).await;
+    let (_, env) = f.environment(f.ws.0, "staging").await;
+    sqlx::query(
+        "UPDATE dbt.environments SET wap = jsonb_build_object('enabled', true) WHERE id = $1",
+    )
+    .bind(env)
+    .execute(&f.db.pool)
+    .await
+    .expect("safe publish");
+    let answer = f
+        .send(Some(&token), "PUT", &map_uri(&f.slug, env), to(id))
+        .await;
+    assert_eq!(
+        coded(&answer),
+        (409, "airflow_safe_publish"),
+        "{}",
+        answer.1
+    );
+    assert_eq!(used_by(&f, env).await, None);
+}
+
+#[tokio::test]
+async fn a_held_pointer_keeps_the_mapping_and_the_instance() {
+    let (_db, f, admin) = fixture().await;
+    let (_, token) = f.member("ws_admin").await;
+    let id = f.instance(f.ws.0, non_production()).await;
+    let (project, env) = f.environment(f.ws.0, "staging").await;
+    f.map(env, id, project).await;
+    let uri = map_uri(&f.slug, env);
+    for holder in ["deployment", "try"] {
+        sqlx::query(
+            "UPDATE airflow.pointers SET holder_kind = $2, holder_id = gen_random_uuid(), \
+             held_since = now() WHERE environment_id = $1",
+        )
+        .bind(env)
+        .bind(holder)
+        .execute(&f.db.pool)
+        .await
+        .expect("hold");
+        for answer in [
+            f.send(Some(&token), "PUT", &uri, json!({ "instance_id": null }))
+                .await,
+            f.send(Some(&admin), "DELETE", &format!("{CP}/{id}"), json!({}))
+                .await,
+        ] {
+            assert_eq!(
+                coded(&answer),
+                (409, "airflow_pointer_held"),
+                "{}",
+                answer.1
+            );
+            assert_eq!(answer.1["details"], json!({ "holder": holder }));
+        }
+        assert_eq!(used_by(&f, env).await, Some(id));
+        assert_eq!(removal(&f, id).await.0, "running");
+    }
+}
+
+/// Until somebody waits for a lock in this test's database.
+async fn somebody_waits(pool: &sqlx::PgPool) {
+    for _ in 0..500 {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(pool)
+        .await
+        .expect("activity");
+        if waiting > 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("nobody waits for a lock");
+}
+
+/// The order of all of A4 is project, then instance. A mapping that took the instance first
+/// would end in a deadlock with whoever holds the project and then wants the instance.
+#[tokio::test]
+async fn a_mapping_locks_the_project_before_the_instance() {
+    let (_db, f, _) = fixture().await;
+    let (_, token) = f.member("ws_admin").await;
+    let id = f.instance(f.ws.0, non_production()).await;
+    let (project, env) = f.environment(f.ws.0, "staging").await;
+    let uri = map_uri(&f.slug, env);
+    // Ten new mappings, each unmapped again.
+    for _ in 0..10 {
+        let mut holder = f.db.pool.begin().await.expect("begin");
+        sqlx::query("SELECT id FROM dbt.projects WHERE id = $1 FOR UPDATE")
+            .bind(project)
+            .execute(&mut *holder)
+            .await
+            .expect("project");
+        let wants_the_instance = async {
+            somebody_waits(&f.db.pool).await;
+            sqlx::query("SELECT id FROM airflow.instances WHERE id = $1 FOR SHARE")
+                .bind(id)
+                .execute(&mut *holder)
+                .await
+                .expect("the instance, without a deadlock");
+            holder.commit().await.expect("commit");
+        };
+        let (mapped, ()) = tokio::join!(
+            f.send(Some(&token), "PUT", &uri, json!({ "instance_id": id })),
+            wants_the_instance
+        );
+        assert_eq!(mapped.0, StatusCode::ACCEPTED, "{}", mapped.1);
+        let unmapped = f
+            .send(Some(&token), "PUT", &uri, json!({ "instance_id": null }))
+            .await;
+        assert_eq!(unmapped.0, StatusCode::ACCEPTED, "{}", unmapped.1);
+    }
+}

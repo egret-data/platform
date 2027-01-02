@@ -42,6 +42,9 @@ pub struct DbtState {
     /// Operator egress policy (`automation.webhook_allow_hosts`) for repository hosts.
     pub egress_policy: egret_egress::SsrfPolicy,
     pub resolver: Arc<dyn egret_egress::Resolver>,
+    /// `airflow.enabled`: while false no environment counts as mapped and every write of
+    /// Airflow deployments, DAG checks and tries answers 422 `airflow_not_ready`.
+    pub airflow_enabled: bool,
     /// Checks a project's default branch on the remote when it is saved.
     pub branches: Arc<dyn crate::git::BranchProbe>,
     /// Checks a project's subdirectory on the configured branch when it is saved.
@@ -151,6 +154,7 @@ struct FilesQuery {
 pub fn dbt_router() -> Router<DbtState> {
     crate::deploy_api::deploy_router()
         .merge(crate::release_api::release_router())
+        .merge(crate::rollout::api::rollout_router())
         .merge(crate::wap_schedule::api::schedule_router())
         .merge(crate::change_api::change_router())
         .merge(crate::review_api::review_router())
@@ -288,6 +292,13 @@ fn project_router() -> Router<DbtState> {
 
 // ── Handlers (contract only) ────────────────────────────────────────────────
 
+/// While Airflow is off, no answer shows an environment as mapped.
+fn shown(st: &DbtState, project: &mut DbtProjectDto) {
+    if !st.airflow_enabled {
+        project.try_environment_id = None;
+    }
+}
+
 #[utoipa::path(
     get,
     path = "/api/ws/{workspace}/dbt/projects",
@@ -309,7 +320,9 @@ async fn list_projects(
     WsContext(ctx): WsContext,
 ) -> DbtResult<Json<Vec<DbtProjectDto>>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_READ).await?;
-    Ok(Json(st.projects.list(ctx.workspace_id.0).await?))
+    let mut projects = st.projects.list(ctx.workspace_id.0).await?;
+    projects.iter_mut().for_each(|p| shown(&st, p));
+    Ok(Json(projects))
 }
 
 #[utoipa::path(
@@ -477,7 +490,9 @@ async fn get_project(
     Path((_ws, id)): Path<(String, Uuid)>,
 ) -> DbtResult<Json<DbtProjectDto>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_READ).await?;
-    Ok(Json(st.projects.get(ctx.workspace_id.0, id).await?))
+    let mut project = st.projects.get(ctx.workspace_id.0, id).await?;
+    shown(&st, &mut project);
+    Ok(Json(project))
 }
 
 #[utoipa::path(
@@ -509,7 +524,9 @@ async fn update_project(
 ) -> DbtResult<Json<DbtProjectDto>> {
     egret_core::authz::require(&*st.pdp, &ctx, DBT_MANAGE).await?;
     let Json(req) = body.map_err(body_error)?;
-    Ok(Json(projects::update(&st, &ctx, id, req).await?))
+    let mut project = projects::update(&st, &ctx, id, req).await?;
+    shown(&st, &mut project);
+    Ok(Json(project))
 }
 
 #[utoipa::path(
@@ -1757,5 +1774,6 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     api.merge(crate::external_asset_api::ExternalAssetApi::openapi());
     api.merge(crate::observability_api::ObservabilityApi::openapi());
     api.merge(crate::planning::api::openapi());
+    api.merge(crate::rollout::api::RolloutApi::openapi());
     api
 }

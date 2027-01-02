@@ -2,6 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { installKeymapScreen, openPlan, perms, renderScreen, server } from "./keymapHarness";
+import { settle as elapse } from "@/test/settle";
 
 vi.mock("@/hooks/useWorkspaceFeatures", () => ({
   useWorkspacePermission: () => (p: string | readonly string[] | undefined) =>
@@ -25,7 +26,7 @@ const openWith = (...replies: { code: string; message: string }[][]) => {
 };
 /** A sheet tab "Plan" after the data tab, which stays the one shown first. */
 const addPlan = () => server.workbook.doc.tabs!.push({ key: "t3", name: "Plan", kind: "sheet", content: "c-plan" });
-const settle = () => act(async () => void (await new Promise(r => setTimeout(r, 80))));
+const settle = () => elapse(80);
 /** Sorts the data tab by its first column from the header menu, and waits for the new session's open. */
 const sortFirstColumn = async (item = /Sort A/) => {
   const grid = document.querySelector<HTMLElement>("canvas[data-testid='data-grid-canvas']")!;
@@ -77,7 +78,7 @@ describe("notices about the data a tab opened with", () => {
     fireEvent.click(screen.getByRole("tab", { name: /Before/ }));
     expect(strip()).toBeEmptyDOMElement();
     await waitFor(() => expect(server.openedTabs.at(-1)).toBe("t8"));
-    await act(async () => void (await new Promise(r => setTimeout(r, 30))));
+    await elapse(30);
     expect(strip()).toBeEmptyDOMElement();
   });
 

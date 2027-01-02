@@ -13,6 +13,8 @@ vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> 
 
 import DbtRoutes from "@/routes/dbt/DbtRoutes";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
+import PipelinesRoutes from "@/routes/pipelines/PipelinesRoutes";
+import { frontRollout } from "@/routes/dbt/deploy/rollout/__tests__/fakeRollout";
 
 const LONG = { timeout: 6000 };
 vi.setConfig({ testTimeout: 20000 });
@@ -76,13 +78,22 @@ function open(path: string, permissions: string[], seed?: (s: FakeDbtServer) => 
   server = new FakeDbtServer({ permissions });
   seed?.(server);
   server.installFetch((name, value) => vi.stubGlobal(name, value));
+  frontRollout(server, (name, value) => vi.stubGlobal(name, value));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
       <TooltipProvider>
         <Toaster />
-        <MemoryRouter initialEntries={[`/explore/${WS}/dbt/${path}`]}>
+        <MemoryRouter initialEntries={[path.includes("/deployments/") ? `/pipelines/${WS}/${path}` : `/explore/${WS}/dbt/${path}`]}>
           <Routes>
+            <Route
+              path="/pipelines/:workspace/*"
+              element={
+                <RequireFeature feature="dbt">
+                  <PipelinesRoutes />
+                </RequireFeature>
+              }
+            />
             <Route
               path="/explore/:workspace/dbt/*"
               element={

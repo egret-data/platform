@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { FakeDbtServer, PROJECT, WS } from "../../src/components/dbt/__tests__/fakeDbtServer";
+import { answerRollout } from "./dbtRolloutFront";
 
 /**
  * dbt safe publish (WAP) in a real browser, against the IN-MEMORY MOCK of the API
@@ -25,6 +26,7 @@ async function mockApi(page: Page, server: FakeDbtServer) {
     }
     if (path === `/api/ws/${WS}/databases`) return json(server.connections);
     if (path.startsWith(`/api/ws/${WS}/dbt/`)) {
+      if (await answerRollout(route, server)) return;
       const raw = req.postData();
       const r = server.handle(req.method(), path + url.search, raw ? JSON.parse(raw) : undefined);
       if (r.text !== undefined) return route.fulfill({ status: r.status, contentType: path.endsWith("/log") ? "text/plain" : "text/event-stream", body: r.text });
