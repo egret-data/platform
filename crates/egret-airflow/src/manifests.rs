@@ -16,8 +16,8 @@ const TASK_POD: &str = include_str!("../../../deploy/helm/airflow-task-pod.yaml"
 
 /// Fixed by the admission policy.
 const ADMISSION_CONFIG: &str = "egret-airflow-admission";
-/// Fixed by the admission policy. Egret's loop writes it; here it is only mounted.
-const LOG_CREDENTIAL: &str = "airflow-log-credential";
+/// Fixed by the admission policy. `logs.rs` writes it; here it is only mounted.
+pub(crate) const LOG_CREDENTIAL: &str = "airflow-log-credential";
 /// Made by the chart: components are scheduled before task pods.
 const PRIORITY_CLASS: &str = "egret-airflow-component";
 
@@ -402,7 +402,7 @@ fn field<'a>(object: &'a Value, path: &str) -> &'a str {
 }
 
 /// Whether the object of this kind and name is absent, ours, or somebody else's (an error).
-async fn exists(
+pub(crate) async fn exists(
     kube: &dyn KubeClient,
     id: Uuid,
     (api_version, kind, namespace, name): (&str, &str, &str, &str),
