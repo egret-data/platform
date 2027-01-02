@@ -74,6 +74,7 @@ def .airflow.kubernetesApi '[]'
 def .airflow.egress.extraRanges '[]'
 def .airflow.clusterCidrs '[]'
 def .airflow.maxTaskPods 20
+def .airflow.defaultPriorityClass '""'
 def '.airflow | has("iKnowThisIsNotReleased")' false
 echo "values OK"
 
@@ -434,4 +435,7 @@ echo "internal listener OK"
 # 18. settings: where the administrator URL comes from
 refused 'airflow.database.adminUrl and airflow.database.existingSecret' \
   --set airflow.database.adminUrl=postgres://a@b/c --set airflow.database.existingSecret=mine
+! grep -q DEFAULT_PRIORITY_CLASS "$tmp/on.out" || fail "a default priority class without one set"
+on --set airflow.defaultPriorityClass=site-default | grep -qF '{ name: EGRET_AIRFLOW__DEFAULT_PRIORITY_CLASS, value: "site-default" }' \
+  || fail "the default priority class does not reach the backend"
 echo "settings OK"

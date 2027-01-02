@@ -179,6 +179,15 @@ fn the_admin_url_of_an_own_secret_is_read_from_it() {
 }
 
 #[test]
+fn the_default_priority_class_reaches_the_loader() {
+    let Some(docs) = render(ON, &["--set", "airflow.defaultPriorityClass=site-default"]) else {
+        return;
+    };
+    let a = load(&airflow_env(&docs, &[]));
+    assert_eq!(a.default_priority_class, "site-default");
+}
+
+#[test]
 fn without_an_admin_url_the_mode_is_supplied() {
     let Some(docs) = render(ON, &[]) else { return };
     let env = airflow_env(&docs, &[]);

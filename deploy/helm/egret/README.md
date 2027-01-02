@@ -183,7 +183,7 @@ admission policy `egret-airflow-task-pods` narrows that:
 
 - A new pod has the shape of [`airflow-task-pod.yaml`](../airflow-task-pod.yaml): the instance's image
   and id, the account `airflow-worker` without a mounted token, one container (init containers run one
-  after another), its three volumes, no Secret but `airflow-log-credential`, no priority class, node
+  after another), its three volumes, no Secret but `airflow-log-credential`, no priority class (but see below), node
   name, node selector, affinity, runtime class, other scheduler, finalizer, owner, added toleration, host
   access, privilege, probe or hook, no labels or annotations beyond Airflow's own, and at most 2 cpu
   and 4Gi per container. The policy itself asks what Pod Security `restricted` asks, so a namespace
@@ -196,7 +196,10 @@ admission policy `egret-airflow-task-pods` narrows that:
   scheduler is refused.
 
 Anything in the cluster that adds to every pod (a mutating webhook that injects a sidecar, a label or
-a volume, a default `PriorityClass`, a namespace default node selector) gets task pods refused.
+a volume, a namespace default node selector) gets task pods refused.
+A default `PriorityClass` (`globalDefault: true`) does too: the symptom is every task failing with
+`I7/priority: no priority class but the cluster's default one`. Set `airflow.defaultPriorityClass` to
+that class's name (`kubectl get priorityclass`); the policy then accepts exactly that name.
 Reading a log cannot be refused by an admission policy, so the scheduler's Role has no `pods/log`.
 `test-airflow-admission-kind.sh` shows each rule on a kind cluster.
 

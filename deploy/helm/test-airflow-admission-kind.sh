@@ -182,7 +182,7 @@ rules=$(render af-a admission-policy | yq -N 'select(.kind == "ValidatingAdmissi
 mutants=()
 for r in $rules; do mutants+=("m-$r"); done
 bad=(c-no-image c-no-instance c-two-images c-two-instances c-bad-instance c-empty)
-all=(af-a af-r af-b "${bad[@]}")
+all=(af-a af-r af-b c-priority "${bad[@]}")
 list() { local IFS=,; echo "$*"; }
 
 for ns in "${all[@]}" "${mutants[@]}" m-error m-ignore; do echo "---
@@ -199,6 +199,7 @@ config c-two-images --from-literal=image="$image,$other" --from-literal=instance
 config c-two-instances --from-literal=image=$image --from-literal=instance="$instance,$instance"
 config c-bad-instance --from-literal=image=$image --from-literal=instance=any
 config c-empty
+config c-priority --from-literal=image=$image --from-literal=instance=$instance --from-literal=priorityClass=site-default
 
 kubectl apply -f - >/dev/null <<EOF
 apiVersion: node.k8s.io/v1
@@ -407,4 +408,25 @@ request m-error create . "$tmp/mut/error"; refused "$tmp/mut/error" "$policy-m-e
 wait_for m-ignore "I7/"
 request m-ignore create . "$tmp/mut/ignore"; accepted "$tmp/mut/ignore" "the same with failurePolicy Ignore"
 echo "an error in an expression refuses (and would pass with failurePolicy Ignore)"
+# ---------------------------------------------------------------- a cluster default priority class
+# The API server writes it into a pod that names none, before the policy sees the pod. Last, as it
+# changes every pod of the cluster.
+kubectl apply -f - >/dev/null <<EOF
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: { name: site-default }
+value: 10
+globalDefault: true
+EOF
+for _ in $(seq 60); do
+  request af-a create . "$tmp/real/default-class"
+  [ "$(cat "$tmp/real/default-class.rc")" = no ] && break
+  sleep 1
+done
+refused "$tmp/real/default-class" $policy "I7/priority:" "a default class that is not in the config map"
+request c-priority create . "$tmp/real/default-class-named"
+accepted "$tmp/real/default-class-named" "the default class named in the config map"
+request c-priority create '.spec.priorityClassName = "system-cluster-critical"' "$tmp/real/other-class"
+refused "$tmp/real/other-class" $policy "I7/priority:" "another class than the named one"
+echo "default priority class OK: accepted only under the name in the config map"
 echo "admission checks OK in $((SECONDS-start)) s"
