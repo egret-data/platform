@@ -610,3 +610,6 @@ export function secretNotFoundVariables(error: unknown): string[] {
   const d = (error.body as { details?: { variables?: unknown } } | undefined)?.details;
   return Array.isArray(d?.variables) ? d.variables.filter((v): v is string => typeof v === "string") : [];
 }
+
+/** A read that reading again cannot mend: the thing is gone, or may no longer be read. */
+export const isFinalReadError = (error: unknown) => error instanceof ApiError && (error.status === 403 || error.status === 404);

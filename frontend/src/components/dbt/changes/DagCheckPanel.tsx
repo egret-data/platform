@@ -3,7 +3,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useDbtDbtGetDagCheck } from "@/api/generated/dbt/dbt";
 import type { DbtDagCheckDag, DbtDagCheckError, DbtDagCheckWarning } from "@/api/generated/model";
-import { dbtErrorKind, dbtErrorMessage } from "@/components/dbt/dbtErrors";
+import { dbtErrorKind, dbtErrorMessage, isFinalReadError } from "@/components/dbt/dbtErrors";
 import { CHECK_REASON } from "@/components/dbt/studio/try/tryTexts";
 import { isCheckOver } from "@/components/dbt/studio/try/useTry";
 
@@ -35,11 +35,18 @@ function Problems({ items, label, tone }: { items: (DbtDagCheckError | DbtDagChe
 export function DagCheckPanel({ ws, projectId, checkId }: { ws: string; projectId: string; checkId: string }) {
   const [all, setAll] = useState(false);
   const read = useDbtDbtGetDagCheck(ws, projectId, checkId, {
-    query: { retry: false, refetchInterval: (q) => (q.state.data?.status === 200 && !isCheckOver(q.state.data.data.state) ? 2_000 : false) },
+    query: {
+      retry: false,
+      refetchInterval: (q) => {
+        if (isFinalReadError(q.state.error)) return false;
+        if (q.state.data?.status === 200) return isCheckOver(q.state.data.data.state) ? false : 2_000;
+        return q.state.status === "error" ? 5_000 : false;
+      },
+    },
   });
   const note = (text: string) => <p className="text-sm text-muted-foreground">{text}</p>;
-  if (read.isLoading) return note("Loading the check…");
-  if (read.data?.status !== 200) {
+  if (read.isLoading && read.errorUpdateCount === 0) return note("Loading the check…");
+  if (read.data?.status !== 200 || isFinalReadError(read.error)) {
     return note(dbtErrorKind(read.error) === "not_found" ? "The details of this check are no longer kept." : dbtErrorMessage(read.error, "Could not load the check."));
   }
   const check = read.data.data;

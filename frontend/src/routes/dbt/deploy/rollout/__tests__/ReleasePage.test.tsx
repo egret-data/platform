@@ -273,3 +273,67 @@ describe("who created the release", () => {
     expect(line.textContent).not.toMatch(/created by/);
   });
 });
+
+describe("the release page after a read that failed", () => {
+  const bad = { status: 502, body: { error: "bad gateway" } };
+  const reads = () => calls.filter((c) => c.endsWith("/rollout")).length;
+  const later = () => vi.advanceTimersByTimeAsync(11_000);
+  const line = () => screen.queryByText(/Could not update this release since/);
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const start = (tweak?: () => void) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    open({}, undefined, [], tweak);
+  };
+
+  it("reads again after a 502 and recovers when it never had data", async () => {
+    start(() => (replies.rollout = bad));
+    expect(await screen.findByRole("alert", undefined, LONG)).toBeTruthy();
+    replies.rollout = { status: 200, body: rollout() };
+    await later();
+    expect(await card("production")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(line()).toBeNull();
+  });
+
+  it("keeps the page while 502 goes on, says since when, and drops the line once a read works", async () => {
+    start();
+    await card("production");
+    replies.rollout = bad;
+    await later();
+    await waitFor(() => expect(line()).toBeTruthy(), LONG);
+    const before = reads();
+    await later();
+    await later();
+    expect(reads()).toBeGreaterThan(before);
+    expect(screen.getByRole("region", { name: "production" })).toBeTruthy();
+    expect(line()?.textContent).toMatch(/since \d/);
+    replies.rollout = { status: 200, body: rollout() };
+    await later();
+    await waitFor(() => expect(line()).toBeNull(), LONG);
+  });
+
+  it("takes the data away and stops on a 404 after data", async () => {
+    start();
+    await card("production");
+    replies.rollout = { status: 404, body: { error: "release not found", code: "not_found" } };
+    await later();
+    expect(await screen.findByText("This release does not exist.", undefined, LONG)).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "production" })).toBeNull();
+    const before = reads();
+    await later();
+    expect(reads()).toBe(before);
+  });
+
+  it("takes the data away and stops on a 403 after data", async () => {
+    start();
+    await card("production");
+    replies.rollout = { status: 403, body: { error: "You may no longer read releases.", code: "forbidden" } };
+    await later();
+    await waitFor(() => expect(screen.queryByRole("region", { name: "production" })).toBeNull(), LONG);
+    const before = reads();
+    await later();
+    expect(reads()).toBe(before);
+  });
+});
