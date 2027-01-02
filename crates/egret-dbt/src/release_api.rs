@@ -66,7 +66,7 @@ fn bad(msg: &str) -> DbtApiError {
 }
 
 /// What the caller may do with deployments, for the `viewer_can` of every one they read.
-async fn viewer(st: &DbtState, ctx: &WorkspaceContext) -> Viewer {
+pub(crate) async fn viewer(st: &DbtState, ctx: &WorkspaceContext) -> Viewer {
     let allowed = |perm| async move {
         egret_core::authz::require(&*st.pdp, ctx, perm)
             .await
@@ -477,6 +477,7 @@ async fn update_promotion_policy(
         (status = 401, description = "Not authenticated", body = ErrorBody),
         (status = 403, description = "Missing dbt:read or dbt:policy:manage, or the dbt module is disabled for this workspace", body = ErrorBody),
         (status = 400, description = "Invalid body", body = ErrorBody),
+        (status = 409, description = "`wap_build_running`, or `airflow_environment_mapped`: the environment uses an Airflow instance", body = ErrorBody),
         (status = 404, description = "Project or object not found", body = ErrorBody),
         (status = 500, description = "Internal error", body = ErrorBody),
     ),
@@ -1096,7 +1097,7 @@ struct DeployGateQuery {
     get,
     path = "/api/ws/{workspace}/dbt/projects/{id}/releases/{release}/deploy-gate",
     summary = "Why a release cannot go to an environment yet",
-    description = "The deploy gate, in the requirement shape of the merge gate. `POST .../deployments` and `approve` apply the same rules (environment access, approvals needed, freeze window, open deployment). A production backfill over more than one partition always needs an approval; the server counts the partitions from `backfill_from` and `backfill_to`, and a backfill it cannot count counts as many. A range that ends before it starts is 400 `validation`.",
+    description = "The deploy gate, in the requirement shape of the merge gate. `POST .../deployments` and `approve` apply the same rules (environment access, approvals needed, freeze window, open deployment). A production backfill over more than one partition always needs an approval; the server counts the partitions from `backfill_from` and `backfill_to`, and a backfill it cannot count counts as many. A range that ends before it starts is 400 `validation`. A mapped Airflow environment also has `airflow_ready`, `dags_load`, `dag_ids_free` and `removed_dag_running`.",
     tag = "dbt",
     params(
         WorkspacePath,

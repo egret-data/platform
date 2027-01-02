@@ -66,11 +66,27 @@ struct Pod {
     written: HashMap<&'static str, HashMap<&'static str, Vec<u8>>>,
     last: Mutex<String>,
     fail: Vec<&'static str>,
+    /// The database and deployment, to see what is recorded when the pod is created.
+    probe: Option<(sqlx::PgPool, Uuid)>,
 }
 
 #[async_trait::async_trait]
 impl JobExecutor for Pod {
+    fn planned_pod_ref(&self, run: &RunPlanRow) -> Option<String> {
+        Some(format!("pod-{}", run.id))
+    }
     async fn start(&self, run: &RunPlanRow, git_ref: &str) -> Result<Started, String> {
+        if let Some((pool, dep)) = &self.probe {
+            let recorded: Option<String> =
+                sqlx::query_scalar("SELECT wap->>'pod' FROM dbt.deployments WHERE id = $1")
+                    .bind(dep)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+            let named = recorded.as_deref() == Some(format!("pod-{}", run.id).as_str());
+            let mut s = self.seen.lock().unwrap();
+            s.events.push(format!("recorded:{named}"));
+        }
         let mut s = self.seen.lock().unwrap();
         s.events.push(format!("start:{git_ref}"));
         s.dbt_versions.push(run.dbt_version.clone());
@@ -97,6 +113,10 @@ impl JobExecutor for Pod {
         s.schemas
             .push(engine["schema"].as_str().unwrap().to_string());
         *self.last.lock().unwrap() = command.split_whitespace().next().unwrap().to_string();
+        if let Some(why) = common::pod_refusal(command, "/state") {
+            s.events.push(format!("refused:{command}: {why}"));
+            return StepEnd::Failed("dbt exited with status 2".into());
+        }
         if self.fail.iter().any(|c| command.starts_with(c)) {
             return StepEnd::Failed("dbt exited with status 1".into());
         }
@@ -107,7 +127,13 @@ impl JobExecutor for Pod {
         self.written.get(last.as_str())?.get(name).cloned()
     }
     async fn abandon(&self, _: &RunPlanRow) {}
-    async fn cancel(&self, _: &str) {}
+    async fn cancel(&self, pod: &str) {
+        self.seen
+            .lock()
+            .unwrap()
+            .events
+            .push(format!("cancel:{pod}"));
+    }
     async fn stop(&self, _: &str) {
         self.seen.lock().unwrap().events.push("stop".into());
     }
@@ -264,6 +290,7 @@ fn pod(seen: &Arc<Mutex<Seen>>, schema: &str, test: &str) -> Pod {
         written,
         last: Mutex::default(),
         fail: vec![],
+        probe: None,
     }
 }
 
@@ -295,7 +322,29 @@ impl Ctx {
             rollback: false,
             build: None,
             full: false,
+            claim: self.claim(dep).await,
         }
+    }
+
+    /// The claim a worker takes on the deployment before it builds.
+    async fn claim(&self, dep: Uuid) -> String {
+        sqlx::query(
+            "UPDATE dbt.deployments SET status = 'deploying', phase = 'writing', \
+             wap = wap || '{\"claim\":\"me\"}' WHERE id = $1",
+        )
+        .bind(dep)
+        .execute(&self.fx.db.pool)
+        .await
+        .unwrap();
+        "me".into()
+    }
+
+    async fn recorded_pod(&self, dep: Uuid) -> Option<String> {
+        sqlx::query_scalar("SELECT wap->>'pod' FROM dbt.deployments WHERE id = $1")
+            .bind(dep)
+            .fetch_one(&self.fx.db.pool)
+            .await
+            .unwrap()
     }
 
     fn builder(&self, p: Pod) -> PodWapBuilder {
@@ -554,6 +603,7 @@ async fn write_and_record(c: &Ctx, j: &DeployJob, refuse: bool) -> (Vec<String>,
         .iter()
         .filter_map(|e| match e.as_str() {
             "before" | "stop" => Some(e.clone()),
+            r if r.starts_with("refused:") => Some(e.clone()),
             e => Some(e.strip_prefix("step:")?.split(' ').next()?.to_string()),
         })
         .collect();
@@ -605,6 +655,36 @@ async fn what_runs_before_the_build_gets_the_builds_own_manifest_and_selection()
     assert_eq!(before.told.lock().unwrap()[0].1, None);
 }
 
+/// A write-audit-publish write and audit send only commands the job pod accepts, with and without
+/// a baseline.
+#[tokio::test]
+async fn every_command_a_wap_build_sends_passes_the_job_pods_check() {
+    let c = setup().await;
+    let j = c.job().await;
+    for with_baseline in [false, true] {
+        if with_baseline {
+            run_the_release(&c, &j).await;
+        }
+        let (steps, _, ok) = write_and_record(&c, &j, false).await;
+        assert!(
+            !steps.iter().any(|s| s.starts_with("refused:")),
+            "{steps:?}"
+        );
+        assert!(ok, "{steps:?}");
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let _ = c.builder(pod(&seen, "mart__r1", "pass")).audit(&j).await;
+        let events = seen.lock().unwrap().events.clone();
+        assert!(
+            events.iter().any(|e| e.starts_with("step:test")),
+            "{events:?}"
+        );
+        assert!(
+            !events.iter().any(|e| e.starts_with("refused:")),
+            "{events:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn nothing_is_built_when_what_runs_before_the_build_fails() {
     let c = setup().await;
@@ -612,4 +692,41 @@ async fn nothing_is_built_when_what_runs_before_the_build_fails() {
     let (steps, _, ok) = write_and_record(&c, &j, true).await;
     assert!(!ok);
     assert_eq!(steps, ["parse", "before", "stop"]);
+}
+
+#[tokio::test]
+async fn the_pod_of_a_build_is_recorded_before_it_exists_and_forgotten_once_closed() {
+    let c = setup().await;
+    let j = c.job().await;
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let mut p = pod(&seen, "mart__r1", "pass");
+    p.probe = Some((c.fx.db.pool.clone(), j.deployment));
+    c.builder(p).audit(&j).await.unwrap();
+    assert_eq!(seen.lock().unwrap().events[0], "recorded:true");
+    assert_eq!(c.recorded_pod(j.deployment).await, None);
+}
+
+#[tokio::test]
+async fn a_worker_that_lost_the_deployment_starts_no_pod() {
+    let c = setup().await;
+    let mut j = c.job().await;
+    j.claim = "someone who lost it".into();
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let e = c
+        .builder(pod(&seen, "mart__r1", "pass"))
+        .audit(&j)
+        .await
+        .unwrap_err();
+    assert!(e.contains("another worker"), "{e}");
+    assert_eq!(seen.lock().unwrap().events, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_left_over_pod_is_cancelled_and_then_stopped() {
+    let c = setup().await;
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    c.builder(pod(&seen, "mart__r1", "pass"))
+        .stop_pod("pod-dead")
+        .await;
+    assert_eq!(seen.lock().unwrap().events, ["cancel:pod-dead", "stop"]);
 }

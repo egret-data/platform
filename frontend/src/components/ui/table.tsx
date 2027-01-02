@@ -8,7 +8,14 @@ import { ScrollCue, useHorizontalOverflow } from "@/components/ui/scroll-cue";
  * shade on the clipped edge says so (KI-233): at 390px a list's last columns
  * used to sit past the edge with nothing to show they were there.
  */
-function Table({ className, ...props }: React.ComponentProps<"table">) {
+function Table({
+  className,
+  scrollLabel,
+  ...props
+}: React.ComponentProps<"table"> & {
+  /** Names the scrolling region, which then takes the keyboard while there is something to scroll to. */
+  scrollLabel?: string;
+}) {
   const { setScroller, start, end } = useHorizontalOverflow<HTMLDivElement>();
   return (
     <div className="relative w-full">
@@ -16,6 +23,7 @@ function Table({ className, ...props }: React.ComponentProps<"table">) {
         ref={setScroller}
         data-slot="table-container"
         className="w-full overflow-x-auto"
+        {...(scrollLabel && (start || end) ? { tabIndex: 0, role: "region", "aria-label": scrollLabel } : {})}
       >
         <table
           data-slot="table"

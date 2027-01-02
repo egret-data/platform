@@ -60,6 +60,7 @@ struct FakeExec {
     started: Mutex<Vec<Uuid>>,
     /// The ref each run was told to check out.
     git_refs: Mutex<Vec<(Uuid, String)>>,
+    ended: Mutex<Vec<String>>,
     live: Mutex<Vec<String>>,
     stopped: Mutex<Vec<String>>,
     tokens: Mutex<Vec<String>>,
@@ -203,6 +204,9 @@ impl JobExecutor for FakeExec {
     }
     async fn pods(&self) -> Vec<String> {
         self.live.lock().unwrap().clone()
+    }
+    async fn ended_pods(&self) -> Vec<String> {
+        self.ended.lock().unwrap().clone()
     }
 }
 
@@ -1414,6 +1418,40 @@ async fn f_c_another_replicas_reaper_never_deletes_a_pod_that_is_still_starting(
         .unwrap()
         .contains(&"pod-orphan".to_string()));
     a.cancel(run).await.unwrap();
+}
+
+/// `job_runs` names only the pods of job runs. The pods of pull request checks, of a release's
+/// manifest and of write-audit-publish builds are job pods too, made by the same executor: the
+/// run reaper must leave them to whoever drives them.
+#[tokio::test]
+async fn the_run_reaper_leaves_pods_that_are_not_job_runs_alone() {
+    let c = setup().await;
+    let env = c.env("stg").await;
+    let job = c.job(&env, "j", json!(["build"]), "skip").await;
+    let finished = queue_run(&c, &job, None).await;
+    sqlx::query("UPDATE dbt.job_runs SET status = 'success' WHERE id = $1")
+        .bind(finished)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    let of_a_finished_run = format!("dbt-j-{}", finished.simple());
+    let of_a_check = format!("dbt-j-{}", uuid::Uuid::new_v4().simple());
+    c.exec
+        .live
+        .lock()
+        .unwrap()
+        .extend([of_a_finished_run.clone(), of_a_check.clone()]);
+    replica(&c, Duration::from_secs(60)).reap().await.unwrap();
+    let stopped = c.exec.stopped.lock().unwrap().clone();
+    assert!(stopped.contains(&of_a_finished_run), "{stopped:?}");
+    assert!(
+        !stopped.contains(&of_a_check),
+        "the reaper stopped a pod that belongs to no job run: {stopped:?}"
+    );
+    // Its driver died and the cluster ended it at its deadline: nothing runs there any more.
+    c.exec.ended.lock().unwrap().push(of_a_check.clone());
+    replica(&c, Duration::from_secs(60)).reap().await.unwrap();
+    assert!(c.exec.stopped.lock().unwrap().contains(&of_a_check));
 }
 
 /// R4: the clone counts against the deadline: a start that never returns ends `timed_out` and

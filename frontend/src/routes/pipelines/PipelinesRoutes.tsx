@@ -19,6 +19,7 @@ import ChangesPage from "@/routes/dbt/ChangesPage";
 import WorkspaceRunsPage from "@/routes/dbt/WorkspaceRunsPage";
 import ChangeRequestPage from "@/routes/dbt/ChangeRequestPage";
 import DeploymentPage from "@/routes/dbt/DeploymentPage";
+import ReleasePage from "@/routes/dbt/deploy/rollout/ReleasePage";
 import ProjectSettingsEntry from "@/routes/dbt/ProjectSettingsEntry";
 import PipelineEditorPage from "@/routes/dbt/pipelines/PipelineEditorPage";
 import PipelinesListPage from "@/routes/dbt/pipelines/PipelinesListPage";
@@ -69,6 +70,7 @@ export default function PipelinesRoutes() {
       <Route path="changes/:projectId/:n" element={<ChangeRequestPage />} />
       <Route path="deploy" element={<DeployPage />} />
       <Route path="deploy/:projectId/deployments/:depId" element={<DeploymentPage />} />
+      <Route path="deploy/:projectId/releases/:releaseId" element={<ReleasePage />} />
       <Route path="runs" element={<WorkspaceRunsPage />} />
       <Route path="runs/:projectId/:runId" element={<RunPage />} />
       <Route path="runs/:projectId/:runId/docs" element={<RunDocsPage />} />

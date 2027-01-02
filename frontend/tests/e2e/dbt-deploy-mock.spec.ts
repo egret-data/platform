@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { FakeDbtServer, PROJECT, WS } from "../../src/components/dbt/__tests__/fakeDbtServer";
+import { answerRollout } from "./dbtRolloutFront";
 
 /**
  * The dbt Deploy pages in a real browser, against an IN-MEMORY MOCK of the API (the backend does not
@@ -29,6 +30,7 @@ async function mockApi(page: Page, server: FakeDbtServer, platformPermissions: s
     }
     if (path === `/api/ws/${WS}/databases`) return json(server.connections);
     if (path.startsWith(`/api/ws/${WS}/dbt/`)) {
+      if (await answerRollout(route, server)) return;
       const raw = req.postData();
       const r = server.handle(req.method(), path + url.search, raw ? JSON.parse(raw) : undefined);
       if (r.text !== undefined) return route.fulfill({ status: r.status, contentType: "text/event-stream", body: r.text });
@@ -177,7 +179,7 @@ test.describe("dbt Deploy on the mock API", () => {
         expect(await section.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
         await page.addScriptTag({ path: "node_modules/axe-core/axe.min.js" });
         type Axe = { run: (at: string) => Promise<{ violations: { id: string; nodes: { html: string }[] }[] }> };
-        const found = await page.evaluate(async () => (await (window as unknown as { axe: Axe }).axe.run('[aria-labelledby="dep-issues"]')).violations.map((v) => `${v.id}: ${v.nodes[0]?.html.slice(0, 160)}`));
+        const found = await page.evaluate(async (id) => (await (window as unknown as { axe: Axe }).axe.run(`[aria-labelledby="${id}"]`)).violations.map((v) => `${v.id}: ${v.nodes[0]?.html.slice(0, 160)}`), await section.getAttribute("aria-labelledby"));
         expect(found).toEqual([]);
         await page.screenshot({ path: `${SHOTS}/deployment-issues-${theme}-${width}.png`, fullPage: true });
       });

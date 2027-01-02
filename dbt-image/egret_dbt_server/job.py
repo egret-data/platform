@@ -52,6 +52,9 @@ ARTIFACT_NAMES = ("manifest.json", "run_results.json", "catalog.json", "sources.
 # The docs step egret adds for a job with `generate_docs` (a step a person writes is refused by the
 # API and never reaches the pod). It takes no argument; `--static` makes one self-contained page.
 DOCS_STEP = "docs generate"
+# What egret sends for a manifest (pull request checks, a release, write-audit-publish). Bare only:
+# it is not part of the step vocabulary a person writes.
+PARSE_STEP = "parse"
 # `index.html` is read from dbt's `static_index.html`.
 ARTIFACT_FILES = {"index.html": "static_index.html"}
 # The step vocabulary of `deploy_validate::step`; checked again here, the pod is the last line.
@@ -187,10 +190,13 @@ def run_operation_args(toks):
 
 def build_args(command, state):
     """The dbt arguments of a step, or Refused. Only what `deploy_validate::step` allows, plus the
-    `--defer --state <state>` egret itself appends (and only with the staged directory)."""
+    `--defer --state <state>` egret itself appends (and only with the staged directory) and the
+    bare `parse` egret sends for a manifest."""
     toks = command.split()
     if command.strip() == DOCS_STEP:
         return ["docs", "generate", "--static"]
+    if command == PARSE_STEP:
+        return ["parse"]
     if toks[:1] == ["run-operation"]:
         return run_operation_args(toks)
     if toks[:2] == ["source", "freshness"]:

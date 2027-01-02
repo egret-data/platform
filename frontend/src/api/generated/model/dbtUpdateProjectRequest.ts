@@ -31,4 +31,9 @@ export interface DbtUpdateProjectRequest {
   dev_catalog?: string | null;
   /** @nullable */
   dbt_version?: string | null;
+  /**
+     * Folder of the DAG files inside the project; never empty.
+     * @nullable
+     */
+  dags_folder?: string | null;
 }

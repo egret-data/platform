@@ -45,7 +45,7 @@ fn contract() -> Vec<(&'static str, String, Vec<&'static str>, Vec<&'static str>
             "delete",
             by_id(""),
             vec!["202", "400", "401", "403", "404", "409", "422"],
-            vec!["airflow_busy", NC],
+            vec!["airflow_busy", "airflow_pointer_held", NC],
         ),
         (
             "post",
@@ -67,6 +67,8 @@ fn contract() -> Vec<(&'static str, String, Vec<&'static str>, Vec<&'static str>
                 "airflow_busy",
                 "airflow_environment_mapped",
                 "airflow_tier_mismatch",
+                "airflow_safe_publish",
+                "airflow_pointer_held",
                 NC,
             ],
         ),
@@ -142,6 +144,8 @@ fn codes_and_reasons_are_the_design_lists() {
             "airflow_not_configured",
             "airflow_namespace_not_listed",
             "airflow_tier_mismatch",
+            "airflow_safe_publish",
+            "airflow_pointer_held",
         ]
     );
     assert_eq!(

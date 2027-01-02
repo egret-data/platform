@@ -120,12 +120,35 @@ fn refusal(e: sqlx::Error) -> AirflowError {
         Some("environment_instances_environment") => {
             return egret_core::Error::NotFound("environment".into()).into()
         }
+        Some("environment_instances_safe_publish") => C::SafePublish,
+        Some("pointers_held") => return AirflowError::Held(None),
         _ => return internal(e).into(),
     };
     AirflowError::Coded(code)
 }
 
 impl AirflowStore {
+    /// [`refusal`], with who holds the pointer when that is what refused.
+    async fn refused_mapping(&self, e: sqlx::Error, column: &str, id: Uuid) -> AirflowError {
+        match refusal(e) {
+            AirflowError::Held(_) => {
+                let sql = format!(
+                    "SELECT holder_kind FROM airflow.pointers \
+                     WHERE {column} = $1 AND holder_kind IS NOT NULL LIMIT 1"
+                );
+                match sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                    .bind(id)
+                    .fetch_optional(&self.db.pool)
+                    .await
+                {
+                    Ok(holder) => AirflowError::Held(holder),
+                    Err(e) => internal(e).into(),
+                }
+            }
+            other => other,
+        }
+    }
+
     /// An instance wanted `running`, in an active workspace.
     pub(crate) async fn create(
         &self,
@@ -218,11 +241,14 @@ impl AirflowStore {
             }
             _ => {}
         }
-        sqlx::query("DELETE FROM airflow.environment_instances WHERE instance_id = $1")
-            .bind(id)
-            .execute(&mut *tx)
-            .await
-            .map_err(internal)?;
+        if let Err(e) =
+            sqlx::query("DELETE FROM airflow.environment_instances WHERE instance_id = $1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+        {
+            return Err(self.refused_mapping(e, "instance_id", id).await);
+        }
         let row = sqlx::query(
             "UPDATE airflow.instances SET desired = 'deleted', \
              delete_data = delete_data OR $2, \
@@ -263,8 +289,8 @@ pub(crate) fn mapping_request(body: &Value) -> Result<Option<Uuid>, AirflowError
 }
 
 impl AirflowStore {
-    /// Maps the environment of `workspace_id` to `target`, or unmaps it. The instances involved
-    /// are locked first, in the order a delete of one takes its locks.
+    /// Maps the environment of `workspace_id` to `target`, or unmaps it. The project is locked
+    /// first, then the instances involved: the order of Airflow deployments and tries.
     pub(crate) async fn map(
         &self,
         workspace_id: Uuid,
@@ -282,7 +308,7 @@ impl AirflowStore {
             .map_err(internal)?;
         let project_id: Uuid = sqlx::query_scalar(
             "SELECT p.id FROM dbt.environments e JOIN dbt.projects p ON p.id = e.project_id \
-             WHERE e.id = $1 AND p.workspace_id = $2",
+             WHERE e.id = $1 AND p.workspace_id = $2 FOR SHARE OF p",
         )
         .bind(environment_id)
         .bind(workspace_id)
@@ -321,23 +347,35 @@ impl AirflowStore {
             .ok_or_else(|| egret_core::Error::NotFound("airflow mapping".into()))?;
         let mut changed = Vec::new();
         if before != target {
-            match target {
-                Some(id) => sqlx::query(
+            // Deleted and inserted, not updated: the pointer refers to the instance of a
+            // mapping, which therefore cannot change in place.
+            let mut written = Ok(());
+            if before.is_some() {
+                written = sqlx::query(
+                    "DELETE FROM airflow.environment_instances WHERE environment_id = $1",
+                )
+                .bind(environment_id)
+                .execute(&mut *tx)
+                .await
+                .map(drop);
+            }
+            if let (Ok(()), Some(id)) = (&written, target) {
+                written = sqlx::query(
                     "INSERT INTO airflow.environment_instances \
-                     (environment_id, instance_id, project_id) VALUES ($1, $2, $3) \
-                     ON CONFLICT (environment_id) DO UPDATE SET instance_id = $2",
+                     (environment_id, instance_id, project_id) VALUES ($1, $2, $3)",
                 )
                 .bind(environment_id)
                 .bind(id)
-                .bind(project_id),
-                None => sqlx::query(
-                    "DELETE FROM airflow.environment_instances WHERE environment_id = $1",
-                )
-                .bind(environment_id),
+                .bind(project_id)
+                .execute(&mut *tx)
+                .await
+                .map(drop);
             }
-            .execute(&mut *tx)
-            .await
-            .map_err(refusal)?;
+            if let Err(e) = written {
+                return Err(self
+                    .refused_mapping(e, "environment_id", environment_id)
+                    .await);
+            }
             let sides = [
                 (action::AIRFLOW_INSTANCE_UNMAP, before),
                 (action::AIRFLOW_INSTANCE_MAP, target),

@@ -15,6 +15,7 @@ pub mod planning;
 pub mod ports;
 pub mod release;
 pub mod review;
+pub mod rollout;
 pub mod schedule;
 pub mod types;
 
@@ -29,11 +30,32 @@ pub use pipeline::*;
 pub use planning::*;
 pub use release::*;
 pub use review::*;
+pub use rollout::*;
 pub use schedule::*;
 pub use types::*;
 
 /// Machine-readable `ErrorBody.code` values this API returns, beside the HTTP status.
 pub mod codes {
+    /// 409: another try is running on the environment; `details.try` says which.
+    pub const AIRFLOW_TRY_RUNNING: &str = "airflow_try_running";
+    /// 409: a deployment to the environment is not finished.
+    pub const AIRFLOW_DEPLOY_OPEN: &str = "airflow_deploy_open";
+    /// 409: the DAG has a run in progress on the environment.
+    pub const AIRFLOW_DAG_BUSY: &str = "airflow_dag_busy";
+    /// 409: deployments to the environment need an approval, so a try is not possible.
+    pub const AIRFLOW_NEEDS_APPROVAL: &str = "airflow_needs_approval";
+    /// 409: an environment with safe publish cannot use Airflow.
+    pub const AIRFLOW_SAFE_PUBLISH: &str = "airflow_safe_publish";
+    /// 409: a deployment or a try is using the Airflow instance.
+    pub const AIRFLOW_POINTER_HELD: &str = "airflow_pointer_held";
+    /// 422: the environment has no running Airflow instance; `details.why` says why.
+    pub const AIRFLOW_NOT_READY: &str = "airflow_not_ready";
+    /// 422: the DAG files of the commit have not passed their check.
+    pub const AIRFLOW_CHECK_NOT_PASSED: &str = "airflow_check_not_passed";
+    /// 422: the DAG is not in the checked commit.
+    pub const AIRFLOW_DAG_UNKNOWN: &str = "airflow_dag_unknown";
+    /// 422: a try never runs on production.
+    pub const AIRFLOW_PRODUCTION_TRY: &str = "airflow_production_try";
     /// 409: the session pod is starting, or the personal-schema grant is being applied.
     pub const SESSION_NOT_READY: &str = "session_not_ready";
     /// 503: egret could not complete the TLS handshake with the session pod (wrong CA, expired

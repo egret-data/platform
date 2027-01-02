@@ -15,6 +15,7 @@ vi.mock("@/components/dbt/studio/LineageGraph", () => ({ default: () => <div /> 
 import PipelinesRoutes from "@/routes/pipelines/PipelinesRoutes";
 import { StudioChangeRequest } from "@/components/dbt/changes/StudioChangeRequest";
 import { FakeDbtServer, PROJECT, WS } from "./fakeDbtServer";
+import { frontRollout } from "@/routes/dbt/deploy/rollout/__tests__/fakeRollout";
 
 const LONG = { timeout: 6000 };
 vi.setConfig({ testTimeout: 30000 });
@@ -44,6 +45,7 @@ function renderRoutes(path: string, permissions: string[] = ALL, tweak?: (s: Fak
   server.seedChangeRequests();
   tweak?.(server);
   server.installFetch((name, value) => vi.stubGlobal(name, value));
+  frontRollout(server, (name, value) => vi.stubGlobal(name, value));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
@@ -199,6 +201,7 @@ describe("the word pull request", () => {
     server = new FakeDbtServer({ permissions: ALL });
     server.seedChangeRequests();
     server.installFetch((name, value) => vi.stubGlobal(name, value));
+    frontRollout(server, (name, value) => vi.stubGlobal(name, value));
     {
       const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
       render(
@@ -222,6 +225,7 @@ describe("the word pull request", () => {
     server.seedChangeRequests();
     server.remoteBranches.add("feature/new-thing");
     server.installFetch((name, value) => vi.stubGlobal(name, value));
+    frontRollout(server, (name, value) => vi.stubGlobal(name, value));
     {
       const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
       render(

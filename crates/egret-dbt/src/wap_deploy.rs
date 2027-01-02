@@ -52,6 +52,8 @@ pub struct DeployJob {
     pub build: Option<i64>,
     /// A rerun builds every model in that fresh schema (no `state:modified+` baseline).
     pub full: bool,
+    /// The claim of the worker that holds the deployment.
+    pub claim: String,
 }
 
 /// The path of the first file in `files` (path, content) that defines its own
@@ -170,6 +172,8 @@ pub trait WapBuilder: Send + Sync {
     async fn write(&self, job: &DeployJob, before: &dyn BeforeBuild) -> Result<BuildOut, String>;
     /// The tests of the build: every node must pass.
     async fn audit(&self, job: &DeployJob) -> Result<AuditOut, String>;
+    /// Stops a pod a worker that is gone left running (`deployments.wap.pod`).
+    async fn stop_pod(&self, _pod: &str) {}
 }
 
 pub struct DeployDeps<'a> {
@@ -200,25 +204,11 @@ SELECT p.workspace_id, d.project_id, d.environment_id, d.release_id, r.number, \
   JOIN dbt.environments e ON e.id = d.environment_id \
  WHERE d.id = $1";
 
-/// Runs the deployment from `granting` to the end, or takes up the publishing a dead worker left.
-/// A deployment that is not `deploying` with a phase, or that another worker already holds, is
-/// left alone.
-pub async fn drive(deps: &DeployDeps<'_>, deployment: Uuid) -> R<()> {
-    let claim = Uuid::new_v4().to_string();
-    let claimed: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE dbt.deployments SET wap = wap || \
-           jsonb_build_object('heartbeat', now()::text, 'claim', $2::text), updated_at = now() \
-         WHERE id = $1 AND status = 'deploying' AND phase IS NOT NULL \
-           AND NOT (wap ? 'heartbeat') RETURNING id",
-    )
-    .bind(deployment)
-    .bind(&claim)
-    .fetch_optional(deps.pool)
-    .await?;
-    if claimed.is_none() {
-        return Ok(());
-    }
-    Machine::load(deps, deployment, claim).await?.run().await
+/// The phases of write-audit-publish, as SQL. The others of `deployments.phase` are Airflow's.
+macro_rules! wap_phases {
+    () => {
+        "('granting','writing','auditing','publishing','gc')"
+    };
 }
 
 /// Drives every WAP deployment nobody holds. One whose worker stopped saying it is alive for
@@ -230,14 +220,15 @@ pub async fn drive_due(
     only_workspace: Option<Uuid>,
     lost_after: std::time::Duration,
 ) -> R<usize> {
-    let lost: Vec<(Uuid, String, String, i64, String)> = sqlx::query_as(
+    let lost: Vec<(Uuid, String, String, i64, String)> = sqlx::query_as(concat!(
         "SELECT d.id, d.phase, d.kind, COALESCE((d.wap->>'resumes')::bigint, 0), \
                 COALESCE(d.wap->>'claim', '') \
            FROM dbt.deployments d JOIN dbt.projects p ON p.id = d.project_id \
-          WHERE d.status = 'deploying' AND d.phase IS NOT NULL AND d.wap ? 'heartbeat' \
-            AND d.updated_at < now() - make_interval(secs => $1) \
-            AND ($2::uuid IS NULL OR p.workspace_id = $2) LIMIT 10",
-    )
+          WHERE d.status = 'deploying' AND d.wap ? 'heartbeat' AND d.phase IN ",
+        wap_phases!(),
+        " AND d.updated_at < now() - make_interval(secs => $1) \
+            AND ($2::uuid IS NULL OR p.workspace_id = $2) LIMIT 10"
+    ))
     .bind(lost_after.as_secs_f64())
     .bind(only_workspace)
     .fetch_all(deps.pool)
@@ -263,6 +254,25 @@ pub async fn drive_due(
         .rows_affected();
         if taken == 0 {
             continue;
+        }
+        // The lease ran out and the claim is ours: the old worker's pod may run on for hours and
+        // write beside its successor. Stopped before the key goes, so a worker that dies here
+        // leaves it to the next one.
+        let pod: Option<String> =
+            sqlx::query_scalar("SELECT wap->>'pod' FROM dbt.deployments WHERE id = $1")
+                .bind(id)
+                .fetch_one(deps.pool)
+                .await?;
+        if let Some(pod) = pod {
+            deps.builder.stop_pod(&pod).await;
+            sqlx::query(
+                "UPDATE dbt.deployments SET wap = wap - 'pod' \
+                 WHERE id = $1 AND wap->>'claim' = $2",
+            )
+            .bind(id)
+            .bind(&claim)
+            .execute(deps.pool)
+            .await?;
         }
         if resumes >= MAX_RESUMES {
             let m = Machine::load(deps, id, claim).await?;
@@ -291,11 +301,12 @@ pub async fn drive_due(
         .execute(deps.pool)
         .await?;
     }
-    let ids: Vec<Uuid> = sqlx::query_scalar(
+    let ids: Vec<Uuid> = sqlx::query_scalar(concat!(
         "SELECT d.id FROM dbt.deployments d JOIN dbt.projects p ON p.id = d.project_id \
-         WHERE d.status = 'deploying' AND d.phase IS NOT NULL AND NOT (d.wap ? 'heartbeat') \
-           AND ($1::uuid IS NULL OR p.workspace_id = $1) ORDER BY d.updated_at LIMIT 10",
-    )
+         WHERE d.status = 'deploying' AND NOT (d.wap ? 'heartbeat') AND d.phase IN ",
+        wap_phases!(),
+        " AND ($1::uuid IS NULL OR p.workspace_id = $1) ORDER BY d.updated_at LIMIT 10"
+    ))
     .bind(only_workspace)
     .fetch_all(deps.pool)
     .await?;
@@ -310,6 +321,28 @@ impl<'a, 'b> AdoptOwner for Machine<'a, 'b> {
     async fn held(&self) -> Result<bool, sqlx::Error> {
         self.owned().await
     }
+}
+
+/// Runs the deployment from `granting` to the end, or takes up the publishing a dead worker left.
+/// A deployment that is not `deploying` with a phase, or that another worker already holds, is
+/// left alone.
+pub async fn drive(deps: &DeployDeps<'_>, deployment: Uuid) -> R<()> {
+    let claim = Uuid::new_v4().to_string();
+    let claimed: Option<Uuid> = sqlx::query_scalar(concat!(
+        "UPDATE dbt.deployments SET wap = wap || \
+           jsonb_build_object('heartbeat', now()::text, 'claim', $2::text), updated_at = now() \
+         WHERE id = $1 AND status = 'deploying' AND phase IN ",
+        wap_phases!(),
+        " AND NOT (wap ? 'heartbeat') RETURNING id"
+    ))
+    .bind(deployment)
+    .bind(&claim)
+    .fetch_optional(deps.pool)
+    .await?;
+    if claimed.is_none() {
+        return Ok(());
+    }
+    Machine::load(deps, deployment, claim).await?.run().await
 }
 
 struct Machine<'a, 'b> {
@@ -571,6 +604,7 @@ impl<'a, 'b> Machine<'a, 'b> {
             rollback: kind == "rollback",
             build: dep_wap.get("build").and_then(Value::as_i64),
             full: kind == "redeploy",
+            claim: claim.clone(),
         };
         // `<schema>__r<n>` may be what readers see: adoption moves the live tables there, and a
         // release deployed before may have built there. Such a build gets a schema of its own.

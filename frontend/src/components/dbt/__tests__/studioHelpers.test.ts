@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { durationText } from "@/components/dbt/studio/ConsolePanel";
+import { durationText } from "@/components/dbt/studio/durationText";
 import { validateBranchName } from "@/components/dbt/studio/GitPanel";
 import { layoutLineage, NODE_W } from "@/components/dbt/studio/lineageLayout";
 import { clampLimit, DEFAULT_LIMIT, MAX_LIMIT } from "@/components/dbt/studio/useStudioRuns";

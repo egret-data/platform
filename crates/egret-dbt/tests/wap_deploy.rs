@@ -508,6 +508,9 @@ struct Builder {
 }
 #[async_trait::async_trait]
 impl WapBuilder for Builder {
+    async fn stop_pod(&self, pod: &str) {
+        self.log.push(format!("stop_pod:{pod}"));
+    }
     async fn schemas(&self, j: &DeployJob) -> Result<Vec<String>, String> {
         Ok(vec![j.schema.clone()])
     }
@@ -1054,6 +1057,78 @@ async fn drive_due_runs_waiting_deployments_and_fails_the_ones_whose_worker_died
     assert_eq!(d["status"], "failed", "{d}");
     assert_eq!(d["failed_phase"], "writing");
     assert_eq!(d["timeline"]["error"], "worker_lost");
+}
+
+#[tokio::test]
+async fn the_worker_of_write_audit_publish_leaves_airflow_deployments_alone() {
+    use egret_dbt::wap_deploy::drive_due;
+    let c = setup().await;
+    let (_env, _rel, dep) = c.deployment(true).await;
+    let sql = Sql {
+        faults: Faults::default(),
+        log: c.log.clone(),
+        existing: vec![],
+        fail_views: false,
+        lookups: std::sync::atomic::AtomicUsize::new(0),
+        statements: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let guard = Guard {
+        faults: Faults::default(),
+        log: c.log.clone(),
+        err: None,
+    };
+    let builder = Builder {
+        faults: Faults::default(),
+        log: c.log.clone(),
+        red: false,
+    };
+    let deps = DeployDeps {
+        pool: &c.fx.db.pool,
+        sql: &sql,
+        guard: &guard,
+        builder: &builder,
+        audit: None,
+        retry: Retry {
+            attempts: 1,
+            wait: Duration::from_millis(1),
+        },
+        beat: Duration::from_millis(10),
+    };
+    let row = || async {
+        sqlx::query_as::<_, (String, Option<String>, serde_json::Value)>(
+            "SELECT status, phase, wap FROM dbt.deployments WHERE id = $1",
+        )
+        .bind(dep)
+        .fetch_one(&c.fx.db.pool)
+        .await
+        .unwrap()
+    };
+    for phase in [
+        "checking",
+        "pointing",
+        "confirming",
+        "starting",
+        "returning",
+    ] {
+        for wap in ["{}", "{\"heartbeat\":\"x\",\"claim\":\"y\"}"] {
+            sqlx::query(
+                "UPDATE dbt.deployments SET status = 'deploying', phase = $2, \
+                 updated_at = now() - interval '2 hours', wap = $3::jsonb WHERE id = $1",
+            )
+            .bind(dep)
+            .bind(phase)
+            .bind(wap)
+            .execute(&c.fx.db.pool)
+            .await
+            .unwrap();
+            let before = row().await;
+            drive(&deps, dep).await.unwrap();
+            let n = drive_due(&deps, Some(c.fx.ws.0), Duration::from_secs(60))
+                .await
+                .unwrap();
+            assert_eq!((n, row().await), (0, before), "{phase} {wap}");
+        }
+    }
 }
 
 impl Ctx {
@@ -5843,4 +5918,107 @@ async fn a_release_schema_with_a_hidden_table_is_kept_on_a_real_trino() {
     let gone = "SELECT schema_name FROM iceberg.information_schema.schemata \
                 WHERE schema_name = 'wap_drop__r1'";
     assert!(trino.query(&t, gone, 1).await.unwrap().rows.is_empty());
+}
+
+// ---- the pod of a dead worker's build ----------------------------------------------------------
+
+impl Ctx {
+    /// What `PodWapBuilder` records before it creates its pod.
+    async fn record_pod(&self, dep: Uuid, pod: &str) {
+        sqlx::query("UPDATE dbt.deployments SET wap = wap || jsonb_build_object('pod', $2::text) WHERE id = $1")
+            .bind(dep)
+            .bind(pod)
+            .execute(&self.fx.db.pool)
+            .await
+            .unwrap();
+    }
+
+    async fn recorded_pod(&self, dep: Uuid) -> Option<String> {
+        sqlx::query_scalar("SELECT wap->>'pod' FROM dbt.deployments WHERE id = $1")
+            .bind(dep)
+            .fetch_one(&self.fx.db.pool)
+            .await
+            .unwrap()
+    }
+
+    fn pod_stops(&self) -> Vec<String> {
+        let mut log = self.log.all();
+        log.retain(|l| l.starts_with("stop_pod:"));
+        log
+    }
+}
+
+/// A worker that died in the middle of its build, with its pod still running.
+async fn dead_in_the_build() -> (Ctx, Uuid) {
+    let c = setup().await;
+    let (_env, _rel, dep) = c.deployment(true).await;
+    let hung = Arc::new(tokio::sync::Notify::new());
+    let faults = Faults {
+        hang: Some("write"),
+        hung: Some(hung.clone()),
+        ..Faults::default()
+    };
+    c.drive_dead(dep, &faults, hung).await;
+    c.record_pod(dep, "pod-dead").await;
+    (c, dep)
+}
+
+#[tokio::test]
+async fn the_worker_that_takes_a_deployment_over_stops_the_dead_ones_pod_first() {
+    let (c, dep) = dead_in_the_build().await;
+    // The lease still runs: nobody may touch the pod.
+    c.due(Duration::from_secs(1800)).await;
+    assert_eq!(c.pod_stops(), Vec::<String>::new());
+    assert_eq!(c.recorded_pod(dep).await.as_deref(), Some("pod-dead"));
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let before = c.log.all().len();
+    c.due(Duration::from_millis(50)).await;
+    let after = c.log.all().split_off(before);
+    assert_eq!(c.pod_stops(), ["stop_pod:pod-dead"]);
+    let stopped = after.iter().position(|l| l == "stop_pod:pod-dead");
+    let written = after.iter().position(|l| l.starts_with("write:"));
+    assert!(written.is_some() && stopped < written, "{after:?}");
+    assert_eq!(c.recorded_pod(dep).await, None);
+    assert_eq!(c.dep(dep).await["status"], "active");
+}
+
+#[tokio::test]
+async fn a_deployment_that_is_given_up_stops_its_pod_too() {
+    let (c, dep) = dead_in_the_build().await;
+    sqlx::query("UPDATE dbt.deployments SET wap = wap || '{\"resumes\":2}' WHERE id = $1")
+        .bind(dep)
+        .execute(&c.fx.db.pool)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    c.due(Duration::from_millis(50)).await;
+    assert_eq!(c.dep(dep).await["status"], "failed");
+    assert_eq!(c.pod_stops(), ["stop_pod:pod-dead"]);
+}
+
+#[tokio::test]
+async fn a_slow_worker_that_is_alive_keeps_its_pod() {
+    let c = setup().await;
+    let (_env, _rel, dep) = c.deployment(true).await;
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let faults = Faults {
+        write_started: Some(started.clone()),
+        write_release: Some(release.clone()),
+        ..Faults::default()
+    };
+    let second = async {
+        started.notified().await;
+        c.record_pod(dep, "pod-slow").await;
+        // Longer than the lease: only the heartbeat keeps the deployment.
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        c.due(Duration::from_millis(1500)).await;
+        assert_eq!(c.pod_stops(), Vec::<String>::new());
+        assert_eq!(c.recorded_pod(dep).await.as_deref(), Some("pod-slow"));
+        release.notify_one();
+    };
+    tokio::join!(c.drive_with(dep, &faults), second);
+    assert_eq!(c.dep(dep).await["status"], "active");
+    assert_eq!(c.pod_stops(), Vec::<String>::new());
 }
