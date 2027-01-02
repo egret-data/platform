@@ -16,6 +16,7 @@ import { FileExplorer } from "./FileExplorer";
 import { GitPanel } from "./GitPanel";
 import { SessionWarning } from "./SessionWarning";
 import { StatusBar } from "./StatusBar";
+import { TryButton } from "./try/TryButton";
 import { Toolbar } from "./Toolbar";
 import { useManifestIndex } from "./useManifestIndex";
 import { useStudioFiles } from "./useStudioFiles";
@@ -273,7 +274,12 @@ function StudioShellBody({
               onLint={() => void doLint()}
               onFix={() => void doFix()}
               onFormat={() => void doFormat()}
-              extra={<DeferControl ws={ws} projectId={projectId} session={session} />}
+              extra={
+                <>
+                  <DeferControl ws={ws} projectId={projectId} session={session} />
+                  <TryButton ws={ws} projectId={projectId} project={project} branch={branch} files={files} git={git} onStarted={() => {}} />
+                </>
+              }
               onLintOnSave={(on) => {
                 setLintOnSave(on);
                 saveLintOnSave(user, on);
