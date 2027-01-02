@@ -116,8 +116,10 @@ def tasks(dag_id, run_id):
 
 
 def task_release(dag_id, run_id, task, attempt=1):
-    got = api("GET", f"/api/v2/dags/{dag_id}/dagRuns/{run_id}/taskInstances/{task}/logs/{attempt}")
-    found = re.findall(r"RELEASE=(m\w+)", json.dumps(got))
+    """The release a task ran from, out of its log file (LocalExecutor keeps it beside the scheduler)."""
+    path = f"/opt/airflow/logs/dag_id={dag_id}/run_id={run_id}/task_id={task}/attempt={attempt}.log"
+    got = subprocess.run(["docker", "exec", "k10-sched", "cat", path], capture_output=True, text=True)
+    found = re.findall(r"RELEASE=(m\w+)", got.stdout)
     return found[-1] if found else None
 
 

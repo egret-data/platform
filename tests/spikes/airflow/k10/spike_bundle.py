@@ -13,6 +13,12 @@ class FolderReleaseBundle(BaseDagBundle):
     def _current(self):
         return (ROOT / "current").read_text().strip()
 
+    def initialize(self):
+        if self.version:  # a task, not the DAG processor
+            with open(ROOT / "seen.log", "a") as out:
+                out.write(f"{self.version} {self.version_data}\n")
+        super().initialize()
+
     @property
     def path(self):
         return ROOT / (self.version or self._current())
