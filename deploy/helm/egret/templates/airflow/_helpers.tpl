@@ -11,6 +11,10 @@ wrong value stops the render with one sentence whichever template Helm renders f
 {{- if ne (toString $a.iKnowThisIsNotReleased) "true" -}}
 {{- fail "airflow.enabled=true is refused: Managed Airflow is not released yet. Leave airflow.enabled=false." -}}
 {{- end -}}
+{{- /* Without egret's ingress policy every pod of the cluster would reach the internal listener. */ -}}
+{{- if not (.Values.engineNetworkPolicy | default dict).enabled -}}
+{{- fail "airflow.enabled=true needs Egret's network policies: set engineNetworkPolicy.enabled=true, or airflow.enabled=false" -}}
+{{- end -}}
 {{- $missing := list -}}
 {{- if not $a.namespaces -}}{{- $missing = append $missing "airflow.namespaces" -}}{{- end -}}
 {{- if not $a.probeNamespace -}}{{- $missing = append $missing "airflow.probeNamespace" -}}{{- end -}}

@@ -153,9 +153,9 @@ key `admin-url`. Set one, not both; with neither, databases are supplied by you.
 
 **Internal listener.** egret also listens on port 8084 (`GET /healthz` only), with none of the public
 API's routes or sessions. It holds at most 256 connections at
-once, gives each 10 seconds to send its request headers and closes it after one answer. With `engineNetworkPolicy.enabled` (the default) `egret-ingress` admits the
-instance namespaces to it and no one else. With it set to `false` there is no such policy, and any pod
-can reach the health answer. `opa.port` cannot be 8084.
+once, gives each 10 seconds to send its request headers and closes it after one answer. `egret-ingress` admits the
+instance namespaces to it and no one else, so Airflow needs `engineNetworkPolicy.enabled` (the
+default): the render refuses `false`. `opa.port` cannot be 8084.
 
 **Bundled stores.** A `database.egress` or `logs.egress` entry `{namespace: <release namespace>,
 podSelector: {app: postgres}, port: 5432}` or `{..., podSelector: {app: rustfs}, port: 9000}` also opens

@@ -427,6 +427,8 @@ is "$(port_of "$tmp/on.out" Service '[.spec.ports[] | select(.port == 8084) | [.
 is "$(port_of "$tmp/on.out" Deployment '[.spec.template.spec.containers[0].ports[] | select(.containerPort == 8084)] | length')" 1 "container port"
 ! grep -q 8084 "$tmp/def.yaml" || fail "8084 with Airflow off"
 refused 'opa.port' --set opa.port=8084 --set ranger.enabled=true
+refused 'set engineNetworkPolicy.enabled=true' --set engineNetworkPolicy.enabled=false
+tpl --set engineNetworkPolicy.enabled=false >/dev/null || fail "with Airflow off, engineNetworkPolicy.enabled=false is refused"
 echo "internal listener OK"
 
 # 18. settings: where the administrator URL comes from
