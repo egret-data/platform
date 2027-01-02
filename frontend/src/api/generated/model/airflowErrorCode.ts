@@ -22,4 +22,6 @@ export const AirflowErrorCode = {
   airflow_not_configured: 'airflow_not_configured',
   airflow_namespace_not_listed: 'airflow_namespace_not_listed',
   airflow_tier_mismatch: 'airflow_tier_mismatch',
+  airflow_safe_publish: 'airflow_safe_publish',
+  airflow_pointer_held: 'airflow_pointer_held',
 } as const;

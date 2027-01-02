@@ -175,6 +175,7 @@ pub fn run_dto(ws_prefix: &str, r: RunRow, checks: Vec<CheckRow>) -> DbtCiRunDto
         checks: checks
             .into_iter()
             .map(|c| DbtCiCheckDto {
+                dag_check_id: None,
                 log_url: c.has_log.then(|| {
                     format!(
                         "{ws_prefix}/dbt/projects/{}/change-requests/{}/ci-runs/{}/checks/{}/log",

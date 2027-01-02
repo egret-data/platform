@@ -28,6 +28,10 @@ pub enum AirflowErrorCode {
     NamespaceNotListed,
     #[serde(rename = "airflow_tier_mismatch")]
     TierMismatch,
+    #[serde(rename = "airflow_safe_publish")]
+    SafePublish,
+    #[serde(rename = "airflow_pointer_held")]
+    PointerHeld,
 }
 
 impl AirflowErrorCode {
@@ -42,6 +46,8 @@ impl AirflowErrorCode {
             Self::NotConfigured => "airflow_not_configured",
             Self::NamespaceNotListed => "airflow_namespace_not_listed",
             Self::TierMismatch => "airflow_tier_mismatch",
+            Self::SafePublish => "airflow_safe_publish",
+            Self::PointerHeld => "airflow_pointer_held",
         }
     }
 
@@ -56,6 +62,8 @@ impl AirflowErrorCode {
             Self::NotConfigured => "Airflow is not configured",
             Self::NamespaceNotListed => "the namespace is not one Airflow may use",
             Self::TierMismatch => "the environment's type does not match the instance's tier",
+            Self::SafePublish => "an environment with safe publish cannot use Airflow",
+            Self::PointerHeld => "a deployment or a try is using this Airflow instance",
         }
     }
 }

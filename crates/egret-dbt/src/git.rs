@@ -397,6 +397,33 @@ pub async fn branch_exists(
     Ok(info.branch_found.unwrap_or(false))
 }
 
+/// The commit `branch` points at, with the same vetting and pinning as [`branch_exists`].
+pub async fn branch_tip(
+    url: &str,
+    branch: &str,
+    cred: Option<&GitCredential>,
+    policy: &SsrfPolicy,
+    resolver: &dyn Resolver,
+) -> Result<Option<String>, String> {
+    let pin = vet_remote(url, policy, resolver)
+        .await
+        .map_err(|e| match e {
+            VetError::Blocked => "the repository host is not allowed".to_string(),
+            VetError::Unresolvable => "the repository host does not resolve".to_string(),
+        })?;
+    let want = format!("refs/heads/{branch}");
+    let args: Vec<String> = ["ls-remote", "--", url, want.as_str()]
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
+    let stdout = run_net(&args, None, cred, "https:ssh", Some(&pin), PROBE_TIMEOUT).await?;
+    Ok(stdout.lines().find_map(|l| {
+        l.split_once('\t')
+            .filter(|(_, name)| *name == want)
+            .map(|(sha, _)| sha.to_string())
+    }))
+}
+
 /// Asks a remote whether a branch exists; a seam so a test needs no network.
 #[async_trait::async_trait]
 pub trait BranchProbe: Send + Sync {
@@ -409,6 +436,16 @@ pub trait BranchProbe: Send + Sync {
         policy: &SsrfPolicy,
         resolver: &dyn Resolver,
     ) -> Result<bool, String>;
+
+    /// The commit a branch points at on the remote; `Ok(None)`: it has no such branch.
+    async fn tip(
+        &self,
+        url: &str,
+        branch: &str,
+        cred: Option<&GitCredential>,
+        policy: &SsrfPolicy,
+        resolver: &dyn Resolver,
+    ) -> Result<Option<String>, String>;
 }
 
 /// The real probe: `git ls-remote` through the egress guard.
@@ -425,6 +462,17 @@ impl BranchProbe for GitBranchProbe {
         resolver: &dyn Resolver,
     ) -> Result<bool, String> {
         branch_exists(url, branch, cred, policy, resolver).await
+    }
+
+    async fn tip(
+        &self,
+        url: &str,
+        branch: &str,
+        cred: Option<&GitCredential>,
+        policy: &SsrfPolicy,
+        resolver: &dyn Resolver,
+    ) -> Result<Option<String>, String> {
+        branch_tip(url, branch, cred, policy, resolver).await
     }
 }
 

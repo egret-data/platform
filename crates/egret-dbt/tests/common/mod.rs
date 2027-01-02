@@ -55,6 +55,21 @@ impl egret_dbt::BranchProbe for FakeBranches {
             _ => Ok(true),
         }
     }
+
+    async fn tip(
+        &self,
+        _url: &str,
+        branch: &str,
+        _cred: Option<&egret_dbt::GitCredential>,
+        _policy: &egret_egress::SsrfPolicy,
+        _resolver: &dyn egret_egress::Resolver,
+    ) -> Result<Option<String>, String> {
+        match branch {
+            "no-such-branch" => Ok(None),
+            "unreachable" => Err("cannot reach the remote".into()),
+            _ => Ok(Some("a".repeat(40))),
+        }
+    }
 }
 
 /// Subdirectory probe stand-in: `nope/...` is not on the branch, `unreachable/...` cannot be
@@ -643,6 +658,7 @@ fn mount(
             allow_hosts: vec!["git.example.test".into(), "other.example.test".into()],
         },
         resolver: Arc::new(FakeResolver),
+        airflow_enabled: true,
         branches: Arc::new(FakeBranches),
         subdirectories: Arc::new(FakeSubdirectories),
         commits: Arc::new(FakeCommits),
@@ -763,6 +779,14 @@ impl Fixture {
     #[allow(dead_code)]
     pub fn with_objects(mut self, probe: Arc<dyn egret_dbt::pipeline_wait::ObjectProbe>) -> Self {
         self.state.objects = Some(probe);
+        self.router = router_of(&self.state);
+        self
+    }
+
+    /// The same fixture on a server with `airflow.enabled = false`, the default.
+    #[allow(dead_code)]
+    pub fn without_airflow(mut self) -> Self {
+        self.state.airflow_enabled = false;
         self.router = router_of(&self.state);
         self
     }
