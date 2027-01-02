@@ -750,6 +750,9 @@ pub struct AirflowConfig {
     pub image: String,
     /// The most task pods at the same time one instance may be given.
     pub max_task_pods: i32,
+    /// The name of the cluster's default priority class, which the API server writes into a task
+    /// pod; empty when the cluster has none.
+    pub default_priority_class: String,
     pub database: AirflowDatabaseConfig,
     pub logs: AirflowLogsConfig,
 }
@@ -761,6 +764,7 @@ impl Default for AirflowConfig {
             namespaces: Vec::new(),
             image: String::new(),
             max_task_pods: 20,
+            default_priority_class: String::new(),
             database: AirflowDatabaseConfig::default(),
             logs: AirflowLogsConfig::default(),
         }

@@ -4189,6 +4189,8 @@ dependencies = [
  "figment",
  "hex",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "metrics",
  "metrics-exporter-prometheus",
  "serde",

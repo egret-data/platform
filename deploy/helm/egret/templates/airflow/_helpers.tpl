@@ -11,6 +11,10 @@ wrong value stops the render with one sentence whichever template Helm renders f
 {{- if ne (toString $a.iKnowThisIsNotReleased) "true" -}}
 {{- fail "airflow.enabled=true is refused: Managed Airflow is not released yet. Leave airflow.enabled=false." -}}
 {{- end -}}
+{{- /* Without egret's ingress policy every pod of the cluster would reach the internal listener. */ -}}
+{{- if not (.Values.engineNetworkPolicy | default dict).enabled -}}
+{{- fail "airflow.enabled=true needs Egret's network policies: set engineNetworkPolicy.enabled=true, or airflow.enabled=false" -}}
+{{- end -}}
 {{- $missing := list -}}
 {{- if not $a.namespaces -}}{{- $missing = append $missing "airflow.namespaces" -}}{{- end -}}
 {{- if not $a.probeNamespace -}}{{- $missing = append $missing "airflow.probeNamespace" -}}{{- end -}}
@@ -188,6 +192,9 @@ Egress entries as the backend's config loader reads them from an environment var
 - { name: EGRET_AIRFLOW__NAMESPACES, value: {{ toJson $a.namespaces | quote }} }
 - { name: EGRET_AIRFLOW__IMAGE, value: {{ $a.image | quote }} }
 - { name: EGRET_AIRFLOW__MAX_TASK_PODS, value: {{ int $a.maxTaskPods | quote }} }
+{{- if $a.defaultPriorityClass }}
+- { name: EGRET_AIRFLOW__DEFAULT_PRIORITY_CLASS, value: {{ $a.defaultPriorityClass | quote }} }
+{{- end }}
 {{- if $a.database.existingSecret }}
 - { name: EGRET_AIRFLOW__DATABASE__ADMIN_URL, valueFrom: { secretKeyRef: { name: {{ $a.database.existingSecret | quote }}, key: admin-url } } }
 {{- else if $a.database.adminUrl }}

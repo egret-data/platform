@@ -74,6 +74,7 @@ def .airflow.kubernetesApi '[]'
 def .airflow.egress.extraRanges '[]'
 def .airflow.clusterCidrs '[]'
 def .airflow.maxTaskPods 20
+def .airflow.defaultPriorityClass '""'
 def '.airflow | has("iKnowThisIsNotReleased")' false
 echo "values OK"
 
@@ -427,9 +428,14 @@ is "$(port_of "$tmp/on.out" Service '[.spec.ports[] | select(.port == 8084) | [.
 is "$(port_of "$tmp/on.out" Deployment '[.spec.template.spec.containers[0].ports[] | select(.containerPort == 8084)] | length')" 1 "container port"
 ! grep -q 8084 "$tmp/def.yaml" || fail "8084 with Airflow off"
 refused 'opa.port' --set opa.port=8084 --set ranger.enabled=true
+refused 'set engineNetworkPolicy.enabled=true' --set engineNetworkPolicy.enabled=false
+tpl --set engineNetworkPolicy.enabled=false >/dev/null || fail "with Airflow off, engineNetworkPolicy.enabled=false is refused"
 echo "internal listener OK"
 
 # 18. settings: where the administrator URL comes from
 refused 'airflow.database.adminUrl and airflow.database.existingSecret' \
   --set airflow.database.adminUrl=postgres://a@b/c --set airflow.database.existingSecret=mine
+! grep -q DEFAULT_PRIORITY_CLASS "$tmp/on.out" || fail "a default priority class without one set"
+on --set airflow.defaultPriorityClass=site-default | grep -qF '{ name: EGRET_AIRFLOW__DEFAULT_PRIORITY_CLASS, value: "site-default" }' \
+  || fail "the default priority class does not reach the backend"
 echo "settings OK"

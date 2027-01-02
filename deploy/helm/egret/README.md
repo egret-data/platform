@@ -152,9 +152,10 @@ restart the backend after changing it) or `airflow.database.existingSecret`, a S
 key `admin-url`. Set one, not both; with neither, databases are supplied by you.
 
 **Internal listener.** egret also listens on port 8084 (`GET /healthz` only), with none of the public
-API's routes or sessions. With `engineNetworkPolicy.enabled` (the default) `egret-ingress` admits the
-instance namespaces to it and no one else. With it set to `false` there is no such policy, and any pod
-can reach the health answer. `opa.port` cannot be 8084.
+API's routes or sessions. It holds at most 256 connections at
+once, gives each 10 seconds to send its request headers and closes it after one answer. `egret-ingress` admits the
+instance namespaces to it and no one else, so Airflow needs `engineNetworkPolicy.enabled` (the
+default): the render refuses `false`. `opa.port` cannot be 8084.
 
 **Bundled stores.** A `database.egress` or `logs.egress` entry `{namespace: <release namespace>,
 podSelector: {app: postgres}, port: 5432}` or `{..., podSelector: {app: rustfs}, port: 9000}` also opens
@@ -182,10 +183,12 @@ admission policy `egret-airflow-task-pods` narrows that:
 
 - A new pod has the shape of [`airflow-task-pod.yaml`](../airflow-task-pod.yaml): the instance's image
   and id, the account `airflow-worker` without a mounted token, one container (init containers run one
-  after another), its three volumes, no Secret but `airflow-log-credential`, no priority class, node
+  after another), its three volumes, no Secret but `airflow-log-credential`, no priority class (but see below), node
   name, node selector, affinity, runtime class, other scheduler, finalizer, owner, added toleration, host
   access, privilege, probe or hook, no labels or annotations beyond Airflow's own, and at most 2 cpu
-  and 4Gi per container.
+  and 4Gi per container. The policy itself asks what Pod Security `restricted` asks, so a namespace
+  without that label is no weaker: a non-root user, all capabilities dropped, the runtime's default
+  seccomp profile, no AppArmor or SELinux setting.
 - A change or a delete only of pods labelled `egret/component=task`, and a change only of the labels
   and the annotation Airflow's executor writes.
 - Egret writes the image and the instance id to the config map `egret-airflow-admission` of the
@@ -193,7 +196,10 @@ admission policy `egret-airflow-task-pods` narrows that:
   scheduler is refused.
 
 Anything in the cluster that adds to every pod (a mutating webhook that injects a sidecar, a label or
-a volume, a default `PriorityClass`, a namespace default node selector) gets task pods refused.
+a volume, a namespace default node selector) gets task pods refused.
+A default `PriorityClass` (`globalDefault: true`) does too: the symptom is every task failing with
+`I7/priority: no priority class but the cluster's default one`. Set `airflow.defaultPriorityClass` to
+that class's name (`kubectl get priorityclass`); the policy then accepts exactly that name.
 Reading a log cannot be refused by an admission policy, so the scheduler's Role has no `pods/log`.
 `test-airflow-admission-kind.sh` shows each rule on a kind cluster.
 

@@ -35,6 +35,8 @@ pub struct InstanceSpec {
     pub max_task_pods: i32,
     /// The production tier: two API servers and a disruption budget.
     pub production: bool,
+    /// The cluster's default priority class, or empty when it has none.
+    pub default_priority_class: String,
 }
 
 /// The secrets an instance is configured with, and Egret's public keys.
@@ -162,11 +164,12 @@ pub fn config_objects(
         "EGRET_AIRFLOW_INSTANCE_ID": spec.id.to_string(),
         "EGRET_AIRFLOW_WORKSPACE_ID": spec.workspace.to_string(),
     });
+    let mut admission = json!({ "image": spec.image, "instance": spec.id.to_string() });
+    if !spec.default_priority_class.is_empty() {
+        admission["priorityClass"] = spec.default_priority_class.as_str().into();
+    }
     Ok(vec![
-        map(
-            ADMISSION_CONFIG,
-            json!({ "image": spec.image, "instance": spec.id.to_string() }),
-        ),
+        map(ADMISSION_CONFIG, admission),
         map(&object_name(spec, "config"), env),
         map(
             &object_name(spec, "public-keys"),
