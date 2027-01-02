@@ -537,7 +537,6 @@ async fn delete(store: &Store, logs: &LogStore, id: Uuid, other: Uuid) {
     for key in &kept {
         assert!(keys.contains(key), "{key}: {keys:?}");
     }
-    // By the exact key: RustFS answers a listing of uploads only then.
-    assert_eq!(store.uploads(&open).await, 0);
+    assert_eq!(store.uploads(&own).await, 0);
     assert_eq!(logs.delete_prefix(id).await.expect("again"), 0);
 }
