@@ -304,6 +304,9 @@ async fn own_session(
     let database = quote_ident(&login.database);
     match log_in(login, password, &login.database).await {
         Login::Accepted(mut connection) => {
+            // The login may carry a `role` setting, which would make every read below answer for
+            // that role instead.
+            run(&mut connection, "SET ROLE NONE".into()).await?;
             run(&mut connection, "SET search_path = pg_catalog".into()).await?;
             return Ok(Some(connection));
         }

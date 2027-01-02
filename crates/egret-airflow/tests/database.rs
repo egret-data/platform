@@ -64,6 +64,44 @@ fn assert_passed(check: &DatabaseCheck) {
     assert!(check.not_checked.is_empty(), "{check:?}");
 }
 
+/// A `role` setting of the login, for all databases or for its own, does not change whose rights
+/// the check reads. `login` is in no other role when this starts.
+async fn memberships_under_a_role_setting<F, C>(
+    server: &Server,
+    login: &str,
+    database: &str,
+    check: F,
+) where
+    F: Fn() -> C,
+    C: std::future::Future<Output = DatabaseCheck>,
+{
+    server
+        .run(&format!(
+            "CREATE ROLE group_a; CREATE ROLE group_b; GRANT group_a, group_b TO {login}"
+        ))
+        .await;
+    for scope in [String::new(), format!(" IN DATABASE {database}")] {
+        server
+            .run(&format!("ALTER ROLE {login}{scope} SET role = 'group_a'"))
+            .await;
+        let found = check().await;
+        assert_eq!(found.state, AirflowCheckState::Failed, "{scope}: {found:?}");
+        assert_eq!(found.findings.len(), 2, "{scope}: {found:?}");
+        for group in ["group_a", "group_b"] {
+            let revoke = format!("REVOKE \"{group}\" FROM \"{login}\"");
+            assert!(
+                commands(&found).iter().any(|c| c.starts_with(&revoke)),
+                "{scope}: {found:?}"
+            );
+        }
+        server
+            .run(&format!("ALTER ROLE {login}{scope} RESET role"))
+            .await;
+    }
+    server.run("DROP ROLE group_a, group_b").await;
+    assert_passed(&check().await);
+}
+
 /// Exactly one finding, whose command holds `part`; running it must make the check pass.
 async fn one_finding_fixed_by(
     server: &Server,
@@ -175,6 +213,8 @@ async fn memberships(server: &Server, managed: &ManagedDatabases, id: Uuid) {
         .await;
     one_finding_fixed_by(server, managed, id, "pg_read_all_data").await;
     server.run("DROP ROLE \"mid \"\"role\"\"\", far_role").await;
+
+    memberships_under_a_role_setting(server, &name, &name, || managed.check(id, PASSWORD)).await;
 }
 
 async fn owned_elsewhere(server: &Server, managed: &ManagedDatabases, id: Uuid) {
@@ -654,6 +694,8 @@ async fn supplied_mode(server: &Server) {
     assert_eq!(found.findings.len(), 1, "{found:?}");
     server.run(&commands(&found)[0]).await;
     assert_passed(&check().await);
+
+    memberships_under_a_role_setting(server, "airflow", "airflow_db", check).await;
 
     // A neighbour whose name does not say it is one: Egret names it.
     server.run("CREATE ROLE other LOGIN").await;
