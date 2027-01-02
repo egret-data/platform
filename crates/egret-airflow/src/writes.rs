@@ -179,7 +179,7 @@ impl AirflowStore {
 
     /// Wants the instance gone and takes its mappings away, together. A delete that runs is not
     /// asked again, except to say what only a person can: that the cluster objects are gone,
-    /// once the namespace is.
+    /// once the namespace is. That second request does not take back the removal of the data.
     pub(crate) async fn remove(
         &self,
         id: Uuid,
@@ -223,7 +223,8 @@ impl AirflowStore {
             .await
             .map_err(internal)?;
         let row = sqlx::query(
-            "UPDATE airflow.instances SET desired = 'deleted', delete_data = $2, \
+            "UPDATE airflow.instances SET desired = 'deleted', \
+             delete_data = delete_data OR $2, \
              cluster_already_removed = $3, generation = generation + 1, next_at = now(), \
              tries = 0 WHERE id = $1 RETURNING *",
         )

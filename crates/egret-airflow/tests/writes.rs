@@ -415,6 +415,61 @@ async fn a_second_delete_is_busy_unless_it_says_the_cluster_objects_are_gone() {
 }
 
 #[tokio::test]
+async fn the_data_chosen_for_removal_stays_chosen_when_the_cluster_is_said_to_be_gone() {
+    let (_db, f, admin) = fixture().await;
+    let keep = json!({});
+    let drop = json!({ "delete_data": true, "confirm_name": "doomed" });
+    let gone = json!({ "cluster_already_removed": true });
+    let gone_drop = json!({ "cluster_already_removed": true, "delete_data": true,
+                            "confirm_name": "doomed" });
+    for (first, second, removed) in [
+        (&drop, &gone, true),
+        (&keep, &gone_drop, true),
+        (&drop, &gone_drop, true),
+        (&keep, &gone, false),
+    ] {
+        let id = doomed(&f).await;
+        let uri = format!("{CP}/{id}");
+        let (status, answer) = f.send(Some(&admin), "DELETE", &uri, first.clone()).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{answer}");
+        f.exec(
+            "UPDATE airflow.instances SET namespace_gone = true, phase = 'blocked', \
+             reason = 'namespace' WHERE id = $1",
+            id,
+        )
+        .await;
+        // The name is asked for as in the first request, and a refusal changes nothing.
+        for (body, field) in [
+            (
+                json!({ "cluster_already_removed": true, "delete_data": true }),
+                "confirm_name",
+            ),
+            (
+                json!({ "cluster_already_removed": true, "confirm_name": "other" }),
+                "confirm_name",
+            ),
+        ] {
+            let (status, answer) = f.send(Some(&admin), "DELETE", &uri, body).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+            assert_eq!(answer["details"], json!({ "field": field }));
+        }
+        let before = first["delete_data"] == true;
+        assert_eq!(removal(&f, id).await, ("deleted".into(), before, false));
+        f.audited();
+        let (status, answer) = f.send(Some(&admin), "DELETE", &uri, second.clone()).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{answer}");
+        assert_eq!(answer["delete_data"], removed, "{first} {second}");
+        assert_eq!(removal(&f, id).await, ("deleted".into(), removed, true));
+        // The audit log says what happens to the data, not only what this request repeated.
+        assert_eq!(f.audited()[0].3["delete_data"], removed);
+        sqlx::query("DELETE FROM airflow.instances")
+            .execute(&f.db.pool)
+            .await
+            .expect("clear");
+    }
+}
+
+#[tokio::test]
 async fn delete_of_no_instance_is_404() {
     let (_db, f, admin) = fixture().await;
     let uri = format!("{CP}/{}", Uuid::new_v4());
