@@ -17,7 +17,7 @@ use hmac::{Hmac, Mac};
 use rand::RngCore as _;
 use sha2::{Digest, Sha256};
 use sqlx::postgres::{PgConnectOptions, PgConnection};
-use sqlx::{AssertSqlSafe, Connection};
+use sqlx::{AssertSqlSafe, ConnectOptions, Connection};
 use uuid::Uuid;
 
 use crate::types::{AirflowCheckState, AirflowDatabaseMode};
@@ -859,8 +859,11 @@ async fn holds(connection: &mut PgConnection, name: &str) -> Result<Vec<String>,
 impl ManagedDatabases {
     pub fn new(admin_url: &str) -> Result<Self, DatabaseError> {
         // The parse error could quote the URL, and with it the password.
-        let admin = admin_url.parse().map_err(|_| DatabaseError::AdminUrl)?;
-        Ok(Self { admin })
+        let admin: PgConnectOptions = admin_url.parse().map_err(|_| DatabaseError::AdminUrl)?;
+        // `CREATE ROLE` and `ALTER ROLE` carry the verifier, and sqlx logs statement text.
+        Ok(Self {
+            admin: admin.disable_statement_logging(),
+        })
     }
 
     pub fn login(&self, instance: Uuid) -> RoleLogin {

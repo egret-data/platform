@@ -17,6 +17,7 @@ use egret_airflow::{
 };
 use postgres::{Cut, Proxy, Server, ADMIN, PASSWORD};
 use sqlx::Connection;
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 #[test]
@@ -62,6 +63,29 @@ fn assert_passed(check: &DatabaseCheck) {
     assert_eq!(check.state, AirflowCheckState::Passed, "{check:?}");
     assert!(check.findings.is_empty(), "{check:?}");
     assert!(check.not_checked.is_empty(), "{check:?}");
+}
+
+/// What the code under test logs.
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
+    type Writer = Captured;
+
+    fn make_writer(&'a self) -> Captured {
+        self.clone()
+    }
 }
 
 /// A `role` setting of the login, for all databases or for its own, does not change whose rights
@@ -124,7 +148,21 @@ async fn one_finding_fixed_by(
 async fn a_new_instance(server: &Server, managed: &ManagedDatabases) -> Uuid {
     let id = Uuid::new_v4();
     let name = instance_database_name(id);
-    managed.ensure(id, PASSWORD).await.expect("ensure");
+    // Making the role, and repeating it, writes no verifier to Egret's own log, at any level.
+    let log = Captured::default();
+    {
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(log.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        managed.ensure(id, PASSWORD).await.expect("ensure");
+        managed.ensure(id, PASSWORD).await.expect("ensure again");
+        tracing::trace!("the capture works");
+    }
+    let log = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
+    assert!(log.contains("the capture works"), "{log}");
+    assert!(!log.contains("SCRAM-SHA-256"), "{log}");
     // Before any check has had the chance to close it.
     assert!(!server.public_can_connect(&name).await);
 

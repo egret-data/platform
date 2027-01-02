@@ -35,3 +35,4 @@ egret-events.workspace = true
 egret-test-db.workspace = true
 testcontainers.workspace = true
 tower.workspace = true
+tracing-subscriber.workspace = true
