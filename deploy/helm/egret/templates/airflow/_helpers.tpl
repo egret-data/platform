@@ -4,6 +4,10 @@ wrong value stops the render with one sentence whichever template Helm renders f
 */ -}}
 {{- define "egret.airflow.validate" -}}
 {{- $a := .Values.airflow -}}
+{{- /* The task pods' admission policy is an API of 1.30; without it no wall stands around the scheduler. */ -}}
+{{- if semverCompare "<1.30.0-0" .Capabilities.KubeVersion.Version -}}
+{{- fail (printf "airflow.enabled=true needs Kubernetes 1.30 or newer, not %s" .Capabilities.KubeVersion.Version) -}}
+{{- end -}}
 {{- if ne (toString $a.iKnowThisIsNotReleased) "true" -}}
 {{- fail "airflow.enabled=true is refused: Managed Airflow is not released yet. Leave airflow.enabled=false." -}}
 {{- end -}}
@@ -101,6 +105,9 @@ would open everything, so an entry has exactly the keys of one form.
 {{- include "egret.airflow.port" (dict "port" $e.port "where" "airflow.kubernetesApi") -}}
 {{- end -}}
 {{- end -}}
+
+{{- /* The largest container of an instance: the limit range's `max` and the bound of a task pod. */ -}}
+{{- define "egret.airflow.containerMax" -}}{"cpu": "2", "memory": "4Gi"}{{- end -}}
 
 {{- /* egret's internal listener for instances; its server side comes with the listener. */ -}}
 {{- define "egret.airflow.internalPort" -}}8084{{- end -}}

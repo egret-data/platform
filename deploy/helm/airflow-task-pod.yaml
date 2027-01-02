@@ -1,0 +1,44 @@
+# The pod of a Managed Airflow task (Airflow's `pod_template_file`), not part of the chart: Egret
+# writes one per instance, replacing ${IMAGE} and ${INSTANCE} with the values it puts into the
+# namespace's config map `egret-airflow-admission`.
+# The admission policy (egret/templates/airflow/admission-policy.yaml) accepts exactly these volumes
+# and this Secret. Change both together; test-airflow-admission-kind.sh checks this file against it.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: task # Airflow gives every pod its own name
+  labels:
+    egret/component: task
+    egret/instance: "${INSTANCE}"
+spec:
+  serviceAccountName: airflow-worker
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 50000
+    seccompProfile: { type: RuntimeDefault }
+  containers:
+    - name: base # the name KubernetesExecutor puts the task's command on
+      image: "${IMAGE}"
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: { drop: [ALL] }
+        readOnlyRootFilesystem: true
+      env:
+        - name: AWS_SHARED_CREDENTIALS_FILE
+          value: /var/run/egret/log-credential/credentials
+      resources:
+        requests: { cpu: 100m, memory: 384Mi }
+        limits: { cpu: "1", memory: 2Gi }
+      volumeMounts:
+        - { name: logs, mountPath: /opt/airflow/logs }
+        - { name: tmp, mountPath: /tmp }
+        - { name: log-credential, mountPath: /var/run/egret/log-credential, readOnly: true }
+  volumes:
+    - name: logs
+      emptyDir: { sizeLimit: 1Gi }
+    - name: tmp
+      emptyDir: { sizeLimit: 1Gi }
+    - name: log-credential
+      secret: { secretName: airflow-log-credential }

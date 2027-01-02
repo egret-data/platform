@@ -202,7 +202,6 @@ EOT
   is "$(get "$tmp/on.out" RoleBinding $ns egret-airflow | binding)" '["Role","egret-airflow",["ServiceAccount:egret/egret"]]' "egret binding $ns"
   is "$(get "$tmp/on.out" Role $ns airflow-scheduler | rules)" "$(sort <<EOT
 /pods  create,delete,get,list,patch,watch
-/pods/log  get
 EOT
 )" "scheduler role in $ns"
   is "$(get "$tmp/on.out" RoleBinding $ns airflow-scheduler | binding)" "[\"Role\",\"airflow-scheduler\",[\"ServiceAccount:$ns/airflow-scheduler\"]]" "scheduler binding $ns"
@@ -236,7 +235,8 @@ want() {
       "ResourceQuota $ns/airflow" "LimitRange $ns/airflow"
   done
   printf '%s\n' "Role $p/egret-airflow" "RoleBinding $p/egret-airflow" "ServiceAccount $p/airflow-probe" \
-    "NetworkPolicy $p/airflow-probe" "PriorityClass -/egret-airflow-component"
+    "NetworkPolicy $p/airflow-probe" "PriorityClass -/egret-airflow-component" \
+    "ValidatingAdmissionPolicy -/egret-airflow-task-pods" "ValidatingAdmissionPolicyBinding -/egret-airflow-task-pods"
 }
 echo "rights OK"
 
@@ -341,3 +341,30 @@ is "$(kept "$tmp/on.out")" "$(for ns in af-a af-b; do
     "ResourceQuota $ns/airflow" "LimitRange $ns/airflow" "Role $ns/egret-airflow" "RoleBinding $ns/egret-airflow"
 done | sort)" "kept objects"
 echo "kept objects OK"
+
+# 14. the admission policy for task pods (what it refuses is shown on a cluster: test-airflow-admission-kind.sh)
+vap() { get "$tmp/on.out" "$1" "" egret-airflow-task-pods | yq "$2" | canon; }
+P=ValidatingAdmissionPolicy B=ValidatingAdmissionPolicyBinding
+is "$(vap $P '[.apiVersion, .spec.failurePolicy, .spec.paramKind]')" \
+  '["admissionregistration.k8s.io/v1","Fail",{"apiVersion":"v1","kind":"ConfigMap"}]' "policy head"
+is "$(vap $P '.spec.matchConstraints.resourceRules')" \
+  "$(echo '[{ apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE, DELETE], resources: [pods, pods/ephemeralcontainers, pods/resize] }]' | canon)" "what is matched"
+is "$(vap $P '.spec.matchConditions[].expression')" \
+  "\"request.userInfo.username in ['system:serviceaccount:af-a:airflow-scheduler','system:serviceaccount:af-b:airflow-scheduler']\"" "who is matched"
+listed="$(echo '{ matchExpressions: [{ key: kubernetes.io/metadata.name, operator: In, values: [af-a, af-b] }] }' | canon)"
+is "$(vap $B .spec.policyName)" '"egret-airflow-task-pods"' "binding's policy"
+is "$(vap $B .spec.validationActions)" '["Deny"]' "binding denies"
+is "$(vap $B .spec.paramRef)" "$(echo '{ name: egret-airflow-admission, parameterNotFoundAction: Deny }' | canon)" "parameters"
+is "$(vap $B .spec.matchResources.namespaceSelector)" "$listed" "listed namespaces"
+# the size is the limit range's maximum
+max=$(yq -o=json -I=0 'select(.kind == "LimitRange" and .metadata.namespace == "af-a") | .spec.limits[0].max' "$tmp/on.out")
+for r in cpu memory; do
+  grep -qF "quantity('$(yq -p=json ".$r" <<<"$max")')" "$tmp/on.out" || fail "policy does not bound $r at the limit range's max"
+done
+echo "admission policy OK"
+
+# 15. Kubernetes 1.30 is the first with this policy API
+for v in 1.29.9 1.29.0-gke.100 1.24.0; do refused 'Kubernetes 1.30' --kube-version "$v"; done
+for v in 1.30.0 1.30.0-gke.100 1.37.0; do on --kube-version "$v" >/dev/null || fail "Kubernetes $v refused"; done
+tpl --kube-version 1.29.0 >/dev/null || fail "with Airflow off, Kubernetes 1.29 is refused"
+echo "Kubernetes version OK"

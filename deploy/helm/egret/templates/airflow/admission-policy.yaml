@@ -1,0 +1,177 @@
+{{- /*
+What the scheduler's account may do to pods in the instance namespaces (design section 6, I7). RBAC
+lets it create, patch and delete pods; this policy narrows that to task pods of the shape of
+deploy/helm/airflow-task-pod.yaml. Whoever holds the account chooses the command and the environment
+of the allowed image and nothing else.
+
+Egret writes the allowed image and the instance id into the namespace's config map
+`egret-airflow-admission`. Without it, with an unusable value in it, or when an expression fails,
+the request is refused.
+
+The names and sources of the volumes, the one Secret and the labels are fixed here. The limit on cpu
+and memory is the limit range's `max`; the quota counts pods, so a pod has exactly one container.
+*/ -}}
+{{- if ((.Values.airflow | default dict).enabled) }}
+{{- include "egret.airflow.validate" . }}
+{{- $size := include "egret.airflow.containerMax" . | fromJson }}
+{{- $accounts := list }}
+{{- range $ns := .Values.airflow.namespaces }}
+{{- $accounts = append $accounts (printf "'system:serviceaccount:%s:airflow-scheduler'" $ns) }}
+{{- end }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: { name: egret-airflow-task-pods }
+spec:
+  failurePolicy: Fail
+  paramKind: { apiVersion: v1, kind: ConfigMap }
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["pods", "pods/ephemeralcontainers", "pods/resize"]
+  matchConditions:
+    - name: scheduler-account
+      expression: "request.userInfo.username in [{{ join "," $accounts }}]"
+  variables:
+    - name: create
+      expression: "request.operation == 'CREATE'"
+    - name: update
+      expression: "request.operation == 'UPDATE'"
+    # only read under `create`: there is no `object` on delete
+    - name: containers
+      expression: "object.spec.containers + object.spec.?initContainers.orValue([])"
+    - name: env
+      expression: "variables.containers.map(c, c.?env.orValue([]))"
+    - name: envFrom
+      expression: "variables.containers.map(c, c.?envFrom.orValue([]))"
+    # the labels and annotations Airflow's executor itself changes on a running task pod
+    - name: executorLabels
+      expression: "['airflow-worker', 'airflow_executor_done', 'airflow_pod_revoked']"
+    - name: executorAnnotations
+      expression: "['task_instance_id']"
+    - name: labels
+      expression: "object.metadata.?labels.orValue({})"
+    - name: annotations
+      expression: "object.metadata.?annotations.orValue({})"
+  validations:
+    # every request
+    - expression: "has(params.data) && 'image' in params.data && params.data['image'].matches('^[^\\\\s,;]+$')"
+      message: "I7/config-image: egret-airflow-admission has no single image"
+    - expression: "has(params.data) && 'instance' in params.data && params.data['instance'].matches('^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$')"
+      message: "I7/config-instance: egret-airflow-admission has no single instance id"
+    # change and removal
+    - expression: "request.?subResource.orValue('') != 'ephemeralcontainers'"
+      message: "I7/ephemeral: no ephemeral containers"
+    - expression: "request.operation == 'CREATE' || oldObject.metadata.?labels['egret/component'].orValue('') == 'task'"
+      message: "I7/task-only: only task pods may be changed or deleted"
+    - expression: "!variables.update || object.spec == oldObject.spec"
+      message: "I7/update-spec: the spec of a pod cannot be changed"
+    - expression: >-
+        !variables.update || (
+        variables.labels.all(k, k in variables.executorLabels || (k in oldObject.metadata.?labels.orValue({}) && oldObject.metadata.labels[k] == variables.labels[k]))
+        && oldObject.metadata.?labels.orValue({}).all(k, k in variables.executorLabels || k in variables.labels))
+      message: "I7/update-labels: only the executor's own labels may be changed"
+    - expression: >-
+        !variables.update || (
+        variables.annotations.all(k, k in variables.executorAnnotations || (k in oldObject.metadata.?annotations.orValue({}) && oldObject.metadata.annotations[k] == variables.annotations[k]))
+        && oldObject.metadata.?annotations.orValue({}).all(k, k in variables.executorAnnotations || k in variables.annotations))
+      message: "I7/update-annotations: annotations cannot be changed"
+    - expression: >-
+        !variables.update || (object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([])
+        && object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]))
+      message: "I7/update-owners: finalizers and owners cannot be changed"
+    # a new pod
+    - expression: "!variables.create || variables.labels[?'egret/component'].orValue('') == 'task'"
+      message: "I7/component: a new pod is labelled egret/component=task"
+    - expression: "!variables.create || variables.labels[?'egret/instance'].orValue('') == params.data['instance']"
+      message: "I7/instance: a new pod carries this instance's egret/instance"
+    - expression: >-
+        !variables.create || variables.labels.all(k, k in variables.executorLabels || k in ['egret/component', 'egret/instance',
+        'dag_id', 'task_id', 'run_id', 'try_number', 'map_index', 'logical_date', 'ti_id', 'airflow_version', 'kubernetes_executor'])
+      message: "I7/labels: no label beyond a task pod's own"
+    - expression: >-
+        !variables.create || variables.annotations.all(k, k in variables.executorAnnotations
+        || k in ['dag_id', 'task_id', 'run_id', 'try_number', 'map_index', 'logical_date'])
+      message: "I7/annotations: no annotation beyond a task pod's own"
+    - expression: "!variables.create || object.metadata.?finalizers.orValue([]).size() == 0"
+      message: "I7/finalizer: no finalizer"
+    - expression: "!variables.create || object.spec.?serviceAccountName.orValue('') == 'airflow-worker'"
+      message: "I7/account: the account is airflow-worker"
+    - expression: "!variables.create || object.spec.?automountServiceAccountToken.orValue(true) == false"
+      message: "I7/token: no mounted account token"
+    - expression: "!variables.create || (object.spec.containers.size() == 1 && object.spec.?initContainers.orValue([]).all(c, !has(c.restartPolicy)))"
+      message: "I7/containers: one container, and no init container that keeps running"
+    - expression: "!variables.create || variables.containers.all(c, c.?image.orValue('') == params.data['image'])"
+      message: "I7/image: every container runs the instance's image"
+    - expression: >-
+        !variables.create || (object.spec.?volumes.orValue([]).size() == 3 && object.spec.volumes.all(v,
+        (v.name in ['logs', 'tmp'] && has(v.emptyDir) && !has(v.emptyDir.medium) && has(v.emptyDir.sizeLimit)
+        && quantity(string(v.emptyDir.sizeLimit)).compareTo(quantity('1Gi')) == 0)
+        || (v.name == 'log-credential' && has(v.secret) && v.secret.?secretName.orValue('') == 'airflow-log-credential'
+        && !has(v.secret.items) && !has(v.secret.optional))))
+      message: "I7/volumes: the volumes are those of the task pod template"
+    - expression: >-
+        !variables.create || variables.env.all(l, l.all(e, !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef)
+        || e.valueFrom.secretKeyRef.?name.orValue('') == 'airflow-log-credential'))
+      message: "I7/env-secret: no Secret but the log credential"
+    - expression: >-
+        !variables.create || variables.envFrom.all(l, l.all(e, !has(e.secretRef)
+        || e.secretRef.?name.orValue('') == 'airflow-log-credential'))
+      message: "I7/env-from: no Secret but the log credential"
+    - expression: "!variables.create || !has(object.spec.priorityClassName) || object.spec.priorityClassName == ''"
+      message: "I7/priority: no priority class"
+    - expression: "!variables.create || !has(object.spec.nodeName) || object.spec.nodeName == ''"
+      message: "I7/node-name: no node name"
+    - expression: "!variables.create || (!has(object.spec.nodeSelector) && !has(object.spec.affinity) && !has(object.spec.topologySpreadConstraints))"
+      message: "I7/node-choice: no node selector, affinity or spread constraint"
+    - expression: "!variables.create || !has(object.spec.runtimeClassName)"
+      message: "I7/runtime-class: no runtime class"
+    - expression: "!variables.create || object.spec.?schedulerName.orValue('default-scheduler') == 'default-scheduler'"
+      message: "I7/scheduler: no other scheduler"
+    # the two that Kubernetes itself adds to every pod
+    - expression: >-
+        !variables.create || object.spec.?tolerations.orValue([]).all(t,
+        t.?key.orValue('') in ['node.kubernetes.io/not-ready', 'node.kubernetes.io/unreachable']
+        && t.?operator.orValue('') == 'Exists' && t.?effect.orValue('') == 'NoExecute')
+      message: "I7/toleration: no toleration beyond Kubernetes' defaults"
+    - expression: >-
+        !variables.create || (!object.spec.?hostNetwork.orValue(false) && !object.spec.?hostPID.orValue(false)
+        && !object.spec.?hostIPC.orValue(false)
+        && variables.containers.all(c, c.?ports.orValue([]).all(p, p.?hostPort.orValue(0) == 0)))
+      message: "I7/host: no host network, process, IPC or port"
+    # also Pod Security `restricted`, which a namespace the operator made may not carry
+    - expression: >-
+        !variables.create || (!has(object.spec.securityContext) || (!has(object.spec.securityContext.sysctls)
+        && !has(object.spec.securityContext.windowsOptions))) && variables.containers.all(c, has(c.securityContext)
+        && !c.securityContext.?privileged.orValue(false) && c.securityContext.?allowPrivilegeEscalation.orValue(true) == false
+        && c.securityContext.?capabilities.?add.orValue([]).size() == 0 && !has(c.securityContext.procMount)
+        && !has(c.securityContext.windowsOptions) && !has(c.volumeDevices))
+      message: "I7/privilege: no privilege"
+    # probes and hooks can make the node send requests, past the network policies
+    - expression: >-
+        !variables.create || variables.containers.all(c, !has(c.lifecycle) && !has(c.livenessProbe)
+        && !has(c.readinessProbe) && !has(c.startupProbe))
+      message: "I7/probes: no probes or lifecycle hooks"
+    - expression: >-
+        !variables.create || (!has(object.spec.resources) && !has(object.spec.resourceClaims)
+        && variables.containers.all(c, has(c.resources) && !has(c.resources.claims)
+        && c.resources.?requests.orValue({}).all(r, r in ['cpu', 'memory', 'ephemeral-storage'])
+        && c.resources.?limits.orValue({}).all(r, r in ['cpu', 'memory', 'ephemeral-storage'])
+        && [c.resources.?requests.orValue({}), c.resources.?limits.orValue({})].all(l, 'cpu' in l && 'memory' in l
+        && quantity(string(l['cpu'])).compareTo(quantity('{{ $size.cpu }}')) <= 0
+        && quantity(string(l['memory'])).compareTo(quantity('{{ $size.memory }}')) <= 0)))
+      message: "I7/size: requests and limits of cpu and memory within {{ $size.cpu }} cpu and {{ $size.memory }}"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: { name: egret-airflow-task-pods }
+spec:
+  policyName: egret-airflow-task-pods
+  validationActions: ["Deny"]
+  paramRef: { name: egret-airflow-admission, parameterNotFoundAction: Deny }
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - { key: kubernetes.io/metadata.name, operator: In, values: [{{ join ", " .Values.airflow.namespaces }}] }
+{{- end }}

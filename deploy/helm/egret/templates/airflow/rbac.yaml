@@ -4,7 +4,9 @@ objects and removes pods at stop. It has no write on roles, bindings, service ac
 namespaces and no `exec`, so it cannot widen its own access. Everything is a namespaced Role:
 `get` on the namespace object works from a Role in that namespace, so no ClusterRole is needed.
 
-The scheduler's account creates task pods and reads their logs, and nothing else.
+The scheduler's account creates, patches and deletes pods, which the admission policy narrows to task
+pods, and nothing else. It has no `pods/log`: admission cannot refuse a read, a component pod's log is
+not the scheduler's to see, and the scheduler itself reads no logs.
 */ -}}
 {{- if ((.Values.airflow | default dict).enabled) }}
 {{- include "egret.airflow.validate" . }}
@@ -57,9 +59,6 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get","list","watch","create","patch","delete"]
-  - apiGroups: [""]
-    resources: ["pods/log"]
-    verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
