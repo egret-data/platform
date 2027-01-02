@@ -16,7 +16,12 @@ import { afterEach, beforeEach, vi } from "vitest";
 // run can tear jsdom down first and the callback throws outside any test ("parameter 1 is not of type 'Event'").
 // Unmount here and let that callback run while jsdom is still there. Under fake timers it cannot run and is dropped
 // with the clock, so there is nothing to wait for.
+// sonner keeps its toasts outside React, so one raised by a test stays in the list for the rest of the file, and the same
+// message in a later test can then take the toast's whole 4 s to show. Drop them with the test that raised them.
+// `importActual`: a file that mocks sonner keeps its mock.
+const { toast: sonner } = await vi.importActual<typeof import("sonner")>("sonner");
 afterEach(async () => {
+  sonner.dismiss();
   cleanup();
   if (!vi.isFakeTimers()) await new Promise(resolve => setTimeout(resolve, 0));
 });
