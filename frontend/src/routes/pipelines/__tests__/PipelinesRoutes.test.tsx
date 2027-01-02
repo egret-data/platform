@@ -32,6 +32,7 @@ vi.mock("@/routes/pipelines/planning/BoardPage", () => ({ default: () => <p>Boar
 vi.mock("@/routes/pipelines/planning/MilestonesPage", () => ({ default: () => <p>MilestonesPage</p> }));
 vi.mock("@/routes/pipelines/airflow/PipelinesIndex", () => ({ default: () => <p>PipelinesIndex</p> }));
 vi.mock("@/routes/pipelines/airflow/AirflowRoutes", () => ({ default: () => <p>AirflowRoutes</p> }));
+vi.mock("@/routes/pipelines/jobs/ScheduledJobRoutes", () => ({ default: () => <p>ScheduledJobRoutes</p> }));
 vi.mock("@/routes/pipelines/ConnectionsPage", () => ({ default: () => <p>ConnectionsPage</p> }));
 vi.mock("@/routes/NotFound", () => ({ NotFound: () => <p>NotFound</p> }));
 
@@ -70,6 +71,12 @@ const PAGES: [string, string][] = [
   ["/pipelines/acme/milestones", "MilestonesPage"],
   ["/pipelines/acme/settings", "ProjectSettingsEntry"],
   ["/pipelines/acme/settings/projects", "ProjectSettingsEntry"],
+  // Scheduled jobs: `jobs` wins over `:projectId/:name`, also where a project of that name would read the same.
+  ["/pipelines/acme/jobs/new", "ScheduledJobRoutes"],
+  ["/pipelines/acme/jobs/nightly", "ScheduledJobRoutes"],
+  ["/pipelines/acme/jobs/p1/nightly_orders", "ScheduledJobRoutes"],
+  ["/pipelines/acme/jobs/changes/p1/r1", "ScheduledJobRoutes"],
+  ["/pipelines/acme/abc/jobs", "PipelineDetailPage"],
   ["/pipelines/acme/abc/nightly", "PipelineDetailPage"],
   ["/pipelines/acme/abc/nightly/edit", "PipelineEditorPage"],
   ["/pipelines/acme/abc/nightly/edit/extra", "NotFound"],

@@ -9,6 +9,7 @@ import DesignPage from "@/routes/pipelines/designs/DesignPage";
 import ConnectionsPage from "@/routes/pipelines/ConnectionsPage";
 import AirflowRoutes from "@/routes/pipelines/airflow/AirflowRoutes";
 import PipelinesIndex from "@/routes/pipelines/airflow/PipelinesIndex";
+import ScheduledJobRoutes from "@/routes/pipelines/jobs/ScheduledJobRoutes";
 import IssuesPage from "@/routes/pipelines/planning/IssuesPage";
 import IssuePage from "@/routes/pipelines/planning/IssuePage";
 import BoardPage from "@/routes/pipelines/planning/BoardPage";
@@ -54,6 +55,7 @@ export default function PipelinesRoutes() {
     <Routes>
       <Route index element={<PipelinesIndex />} />
       <Route path="airflow/*" element={<AirflowRoutes />} />
+      <Route path="jobs/*" element={<ScheduledJobRoutes />} />
       <Route path="home" element={<DbtHome />} />
       <Route path="projects" element={<ProjectsList />} />
       <Route path="projects/new" element={<ProjectForm />} />
