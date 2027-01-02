@@ -94,8 +94,8 @@ spec:
         !variables.create || variables.annotations.all(k, k in variables.executorAnnotations
         || k in ['dag_id', 'task_id', 'run_id', 'try_number', 'map_index', 'logical_date'])
       message: "I7/annotations: no annotation beyond a task pod's own"
-    - expression: "!variables.create || object.metadata.?finalizers.orValue([]).size() == 0"
-      message: "I7/finalizer: no finalizer"
+    - expression: "!variables.create || (object.metadata.?finalizers.orValue([]).size() == 0 && object.metadata.?ownerReferences.orValue([]).size() == 0)"
+      message: "I7/finalizer: no finalizer or owner"
     - expression: "!variables.create || object.spec.?serviceAccountName.orValue('') == 'airflow-worker'"
       message: "I7/account: the account is airflow-worker"
     - expression: "!variables.create || object.spec.?automountServiceAccountToken.orValue(true) == false"

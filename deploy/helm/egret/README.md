@@ -131,15 +131,16 @@ helm upgrade --install egret deploy/helm/egret -n egret \
 ### Managed Airflow (not released)
 
 `airflow.enabled` is `false` and the render refuses `true`. With it off, nothing of Airflow is rendered.
-The chart part that exists prepares the walls around instances; egret cannot create an instance yet,
-and the admission policy for task pods is not part of the chart yet.
+The chart part that exists prepares the walls around instances; egret cannot create an instance yet.
+With Airflow enabled the chart needs Kubernetes 1.30 or newer.
 
 Per namespace in `airflow.namespaces`: a Role for egret's account (deployments, services, config maps,
 Secrets, jobs; pods to list and remove; no write on roles, bindings, accounts, policies or namespaces,
 no `exec`), the accounts `airflow-scheduler`, `airflow-worker`, `airflow-component` and `airflow-probe`,
-the scheduler's Role (pods and their logs), default-deny network policies with one egress set for all
+the scheduler's Role (pods only, no logs), default-deny network policies with one egress set for all
 pods, a pod quota and a limit range. Once: the probe namespace and the priority class
-`egret-airflow-component` (one per cluster, so one release per cluster can enable Airflow).
+`egret-airflow-component` and the admission policy `egret-airflow-task-pods` with its binding (one of
+each per cluster, so one release per cluster can enable Airflow).
 
 Required when enabled: `airflow.namespaces`, `airflow.image`, `airflow.database.egress`,
 `airflow.logs.egress`, and the Kubernetes API's address (looked up, or `airflow.kubernetesApi`).
@@ -159,6 +160,26 @@ what is listed here.
 - The policies need a CNI that enforces NetworkPolicy.
 - The looked-up API addresses are rewritten only by `helm upgrade`.
 - Namespaces the chart creates carry `helm.sh/resource-policy: keep`; remove them by hand.
+
+**Task pods.** RBAC lets the scheduler's account create, patch and delete pods in its namespace. The
+admission policy `egret-airflow-task-pods` narrows that:
+
+- A new pod has the shape of [`airflow-task-pod.yaml`](../airflow-task-pod.yaml): the instance's image
+  and id, the account `airflow-worker` without a mounted token, one container (init containers run one
+  after another), its three volumes, no Secret but `airflow-log-credential`, no priority class, node
+  name, node selector, affinity, runtime class, other scheduler, finalizer, owner, added toleration, host
+  access, privilege, probe or hook, no labels or annotations beyond Airflow's own, and at most 2 cpu
+  and 4Gi per container.
+- A change or a delete only of pods labelled `egret/component=task`, and a change only of the labels
+  and the annotation Airflow's executor writes.
+- Egret writes the image and the instance id to the config map `egret-airflow-admission` of the
+  namespace. Without it, or with a value that is not one image or one id, every such request of the
+  scheduler is refused.
+
+Anything in the cluster that adds to every pod (a mutating webhook that injects a sidecar, a label or
+a volume, a default `PriorityClass`, a namespace default node selector) gets task pods refused.
+Reading a log cannot be refused by an admission policy, so the scheduler's Role has no `pods/log`.
+`test-airflow-admission-kind.sh` shows each rule on a kind cluster.
 
 **Removing an instance namespace.** In this order:
 

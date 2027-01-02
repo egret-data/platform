@@ -88,6 +88,7 @@ case_ service-label       create labels     solo '.metadata.labels.app = "egret"
 case_ other-egret-label   create labels     solo '.metadata.labels."egret/extra" = "x"'
 case_ network-annotation  create annotations solo '.metadata.annotations."k8s.v1.cni.cncf.io/networks" = "x"'
 case_ finalizer           create finalizer  solo '.metadata.finalizers = ["example.com/hold"]'
+case_ owner               create finalizer  solo '.metadata.ownerReferences = [{"apiVersion":"v1","kind":"Pod","name":"comp","uid":"00000000-0000-0000-0000-000000000000"}]'
 for sa in airflow-component airflow-probe airflow-scheduler default; do
   case_ "account-$sa"     create account    solo ".spec.serviceAccountName = \"$sa\""
 done
@@ -243,8 +244,8 @@ slot() { while [ "$(jobs -rp | wc -l)" -ge 12 ]; do wait -n; done; }
 
 # wait_for <namespace> <text>: until a forbidden pod is refused with that text
 yq -o=json ".spec.hostNetwork = true | .spec.nodeName = \"x\" | $c.image = \"$other\"" "$tmp/pod.json" >"$tmp/canary.json"
-wait_for() { local i out=
-  for i in $(seq 60); do
+wait_for() { local out=
+  for _ in $(seq 60); do
     out=$(sched "$1" create --dry-run=server -f "$tmp/canary.json" 2>&1) && out="accepted: $out"
     grep -qF -- "$2" <<<"$out" && return 0
     sleep 1
@@ -344,8 +345,6 @@ for r in $rules m-error; do
   ns=m-$r; [ "$r" = m-error ] && ns=m-error
   wait_for "$ns" "I7/"
 done
-# the canary breaks several rules, so a mutant is in force as soon as it refuses it
-sleep 2
 
 mutated=()
 for r in $rules; do
