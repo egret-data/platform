@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -292,6 +292,15 @@ describe("create pull request", () => {
     setup();
     await fill();
     await userEvent.dblClick(create());
+    await waitFor(() => expect(where).toContain("/jobs/changes/"), LONG);
+    expect(server.creates()).toHaveLength(1);
+  });
+
+  it("sends once when the form is submitted twice before it draws again", async () => {
+    setup();
+    await fill();
+    const form = create().closest("form")!;
+    act(() => { fireEvent.submit(form); fireEvent.submit(form); });
     await waitFor(() => expect(where).toContain("/jobs/changes/"), LONG);
     expect(server.creates()).toHaveLength(1);
   });
