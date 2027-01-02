@@ -38,7 +38,7 @@ function Where() {
 }
 
 export function show(entry = "/pipelines/ws", permissions = ["dbt:read", "dbt:run:read", "pipeline:manage"]) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } });
   client.setQueryDefaults(["my-workspaces"], { staleTime: Infinity });
   client.setQueryData(["my-workspaces"], [{ id: "ws-1", slug: "ws", name: "ws", permissions }]);
   return {
