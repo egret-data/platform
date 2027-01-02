@@ -128,6 +128,25 @@ case_ privileged          create privilege  solo "$c.securityContext.privileged 
 case_ escalation          create privilege  solo "del($c.securityContext.allowPrivilegeEscalation)"
 case_ capability          create privilege  solo "$c.securityContext.capabilities.add = [\"NET_ADMIN\"]"
 case_ sysctl              create privilege  solo '.spec.securityContext.sysctls = [{"name":"net.ipv4.ip_unprivileged_port_start","value":"0"}]'
+# what Pod Security `restricted` asks, required by the policy itself
+unconfined='{"type":"Unconfined"}'
+case_ root-user           create restricted solo '.spec.securityContext.runAsUser = 0'
+case_ root-container      create restricted solo "$c.securityContext.runAsUser = 0"
+case_ root-init           create restricted solo "$(init) | .spec.initContainers[0].securityContext.runAsUser = 0"
+case_ no-security-context create restricted solo 'del(.spec.securityContext)'
+case_ non-root-unset      create restricted solo 'del(.spec.securityContext.runAsNonRoot)'
+case_ non-root-off        create restricted solo '.spec.securityContext.runAsNonRoot = false'
+case_ non-root-override   create restricted solo "$c.securityContext.runAsNonRoot = false"
+case_ capabilities-kept   create restricted solo "del($c.securityContext.capabilities)"
+case_ capabilities-some   create restricted solo "$c.securityContext.capabilities.drop = [\"NET_RAW\"]"
+case_ init-capabilities   create restricted solo "$(init) | del(.spec.initContainers[0].securityContext.capabilities)"
+case_ seccomp-unset       create restricted solo 'del(.spec.securityContext.seccompProfile)'
+case_ seccomp-unconfined  create restricted solo ".spec.securityContext.seccompProfile = $unconfined"
+case_ seccomp-override    create restricted solo "$c.securityContext.seccompProfile = $unconfined"
+case_ apparmor-pod        create restricted solo ".spec.securityContext.appArmorProfile = $unconfined"
+case_ apparmor-container  create restricted solo "$c.securityContext.appArmorProfile = $unconfined"
+case_ selinux-pod         create restricted solo '.spec.securityContext.seLinuxOptions = {"type":"spc_t"}'
+case_ selinux-container   create restricted solo "$c.securityContext.seLinuxOptions = {\"type\":\"spc_t\"}"
 case_ lifecycle-hook      create probes     solo "$c.lifecycle = {\"postStart\":{\"httpGet\":{\"host\":\"169.254.169.254\",\"port\":80}}}"
 case_ probe               create probes     solo "$c.livenessProbe = {\"tcpSocket\":{\"host\":\"169.254.169.254\",\"port\":80}}"
 case_ too-much-cpu        create size       solo "$c.resources.limits.cpu = \"2001m\""

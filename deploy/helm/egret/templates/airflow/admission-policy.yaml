@@ -148,6 +148,17 @@ spec:
         && c.securityContext.?capabilities.?add.orValue([]).size() == 0 && !has(c.securityContext.procMount)
         && !has(c.securityContext.windowsOptions) && !has(c.volumeDevices))
       message: "I7/privilege: no privilege"
+    - expression: >-
+        !variables.create || (object.spec.?securityContext.?runAsNonRoot.orValue(false)
+        && object.spec.?securityContext.?runAsUser.orValue(1) != 0
+        && object.spec.?securityContext.?seccompProfile.?type.orValue('') == 'RuntimeDefault'
+        && !has(object.spec.securityContext.appArmorProfile) && !has(object.spec.securityContext.seLinuxOptions)
+        && variables.containers.all(c, c.?securityContext.?runAsNonRoot.orValue(true)
+        && c.?securityContext.?runAsUser.orValue(1) != 0
+        && 'ALL' in c.?securityContext.?capabilities.?drop.orValue([])
+        && !has(c.securityContext.seccompProfile) && !has(c.securityContext.appArmorProfile)
+        && !has(c.securityContext.seLinuxOptions)))
+      message: "I7/restricted: non-root, all capabilities dropped, the runtime's seccomp profile, no AppArmor or SELinux setting"
     # probes and hooks can make the node send requests, past the network policies
     - expression: >-
         !variables.create || variables.containers.all(c, !has(c.lifecycle) && !has(c.livenessProbe)

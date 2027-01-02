@@ -186,7 +186,9 @@ admission policy `egret-airflow-task-pods` narrows that:
   after another), its three volumes, no Secret but `airflow-log-credential`, no priority class, node
   name, node selector, affinity, runtime class, other scheduler, finalizer, owner, added toleration, host
   access, privilege, probe or hook, no labels or annotations beyond Airflow's own, and at most 2 cpu
-  and 4Gi per container.
+  and 4Gi per container. The policy itself asks what Pod Security `restricted` asks, so a namespace
+  without that label is no weaker: a non-root user, all capabilities dropped, the runtime's default
+  seccomp profile, no AppArmor or SELinux setting.
 - A change or a delete only of pods labelled `egret/component=task`, and a change only of the labels
   and the annotation Airflow's executor writes.
 - Egret writes the image and the instance id to the config map `egret-airflow-admission` of the
