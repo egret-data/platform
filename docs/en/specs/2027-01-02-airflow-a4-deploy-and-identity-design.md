@@ -193,7 +193,7 @@ deployment is allowed for the person, and that Airflow itself confirms the relea
 
 **When it runs**
 
-1. On a pull request that has files in the DAG folder: a sixth check, `dags-load`, in the list of picture 4. It is
+1. On a pull request that has files in the DAG folder: one more built-in check, `dags-load`, in the list of picture 4. It is
    required like `parse`. Without Airflow on this installation it is skipped and says so.
 2. When a release is created, and again at a deployment if the instance runs another image. Staging and production
    show the same result when nothing changed.
@@ -251,12 +251,13 @@ say so. Out of reach: the other tier, other workspaces, every key of Egret.
 
 ### 6.4 Audit
 
-- Each connection handed out is an audit event: instance, environment, account, token id and end, pod name and uid, and
+- Each connection handed out is an audit event: instance, environment, account, end of the token, pod name and uid, and
   the DAG, run, task and try **as the pod says it** (marked as such, because a DAG author can forge it). Never the token.
 - Refusals are audited with their reason, at most one per pod, reason and minute.
 - Who deployed, approved, tried, stopped or started is audited with the person; what the loop does, with `system` and the
   deployment or try it belongs to.
-- In the engine's own query log the account and the token id are visible, so a query can be led back to a pod.
+- The engine's own query log shows the account, not the task. Leading a query back to its task, and cancelling the query of
+  a lost pod, is A5's.
 
 ### 6.5 Changes to A3's walls
 
@@ -266,3 +267,153 @@ say so. Out of reach: the other tier, other workspaces, every key of Egret.
 - The auth manager allows one more write: marking a *run* failed (`PATCH …/dagRuns/{run}` with that state only). Single
   tasks, other states and the bulk route stay refused.
 - The internal listener serves `/airflow/v1/…` beside health. Everything else stays 404. Bodies are limited to 16 KB.
+
+## 7. The try
+
+"Try on staging…" in Studio, for a DAG file of a branch: Egret puts the commit on staging, runs one DAG once, and puts the
+release before back.
+
+### 7.1 Who, and when not
+
+A try puts code nobody reviewed into the non-production instance. So it needs what a deployment to staging needs:
+`dbt:deploy` and the right to request on the environment's access list. It is refused
+
+- on production, always; in an environment with write-audit-publish or without a running instance;
+- where staging asks for an approval, or in its freeze window: a try must not be a way around either;
+- while another try or an open deployment holds the environment. The dialog then says whose it is and since when;
+- while the DAG has an active run on staging, which the try's run could wait for or collide with;
+- for a commit that is not pushed. Studio first offers "Commit and sync".
+
+### 7.2 The dialog (picture 3a)
+
+Opening it starts the check of section 5 for the commit ("Checking your DAG files…"); a failed check ends here, and
+staging was not touched. A file with several DAGs asks which one. Changes to the picture:
+
+- **New line in the warning box:** "Staging tables keep what this run writes. Putting r7 back does not undo it."
+- "Every task really runs" names up to five tasks that are neither dbt nor a sensor ("send_report will send its email"
+  for the known mail operators, else name and operator), then "and 3 more".
+- When staging has scheduled dbt jobs of today: "Its scheduled dbt jobs keep running and may write the same tables."
+- "Staging now: no release" when there is none; the button later says "Stop and clear staging".
+
+### 7.3 The steps
+
+One row in `airflow.tries`, moved on by the same loop as deployments. Every step can be repeated, and its effect is
+looked up before it is done again.
+
+| State | What the loop does | Egret is killed in it: the next loop |
+|---|---|---|
+| `draining` | Writes down the scheduling state of every DAG of the project, **then** sets the active ones to draining: active runs go on, no scheduled run starts | Has the list and sets the rest. The list is written once |
+| `pointing` | Takes the pointer, as in 4.3 | The move is one transaction: done or not |
+| `confirming` | As in 4.3, 60 seconds. Not confirmed: → `returning` | Goes on waiting; the limit counts from the move |
+| `running` | Starts the DAG: run id `egret-try-<id>`, release = the try, `drain_dag`. Follows the run to its end, at most 2 hours | The run id is fixed, so a second start answers "exists" and is taken as started |
+| `stopping` | After **Stop**, the time limit, or for other runs the try caused (`TriggerDagRunOperator`): marks every unfinished run on the try's version failed, waits 2 minutes for its pods, then deletes them | Lists them again by version |
+| `returning` | Pointer back to the version before, or to none; waits for the confirmation | As `pointing` and `confirming` |
+| `restoring` | Gives every DAG the state of the list; DAGs only the branch had stay paused and disappear with the release | Repeats all; each call sets a state, so twice is harmless |
+| `done` | Frees the pointer and wakes a waiting deployment | |
+
+- **The outcome is kept apart from the state**: `passed`, `run_failed`, `not_loaded`, `stopped`, `time_limit` or `error`.
+  It is set when known; the way back is the same for all.
+- **`returning` is reached from every state after `pointing`.** It has no number of tries after which it gives up. While
+  the instance is stopped or blocked, the pointer goes back in Egret at once and the rest waits for the instance; the
+  environment shows "Staging is not back yet: its Airflow is stopped".
+- **The way back does not depend on the person**: not on their session, their rights or their account.
+- **Runs that were active before the try** go on with r7 during it.
+- **Missed schedules:** a DAG whose time passed during the try starts its latest missed run after `restoring`, or all of them
+  with `catchup=True`, as after any pause in Airflow [?].
+- **DAGs of other projects** go on. One that waits for a table this run builds can start, on its own release, as it would
+  after any staging run.
+- **Warehouse queries:** stopping a run stops dbt, which cancels its Trino query [M K-7, dbt side]. On StarRocks the query
+  ends with the connection. After a deleted pod a query can run to its end until A5 cancels it.
+
+**Stop** is for the person who started the try and for everyone who may deploy to staging.
+
+**A deployment that arrives during a try waits.** It is recorded as `approved` with "Waits for Linh Tran's try" and starts when
+the try is done; this holds for automatic promotions too, which today are skipped when something is in the way
+[C `release_store.rs`, `auto_request`]. The page offers **Stop the try** to those who may. A rollback waits the same way, a few seconds
+after a stop.
+
+**Picture 3b** shows the states as four lines: DAG files load, Airflow loaded the branch, Run the DAG once, Put release r7
+back. Draining and restoring are part of the second and the last. Task states come from Airflow through Egret every 5 s and
+are kept with the try when it ends, because the DAG may be gone then. Closing Studio does not stop a try; the environment and
+the pull request with this commit show it as well.
+
+## 8. Write-audit-publish
+
+K-8 answered: a scheduled build there writes to the published names and skips the audit; doing it right needs features the
+engine does not have. Egret cannot tell reliably whether a DAG builds models, since any script may call dbt. So in
+this version **an environment is either write-audit-publish or mapped to Airflow**: mapping answers
+`409 airflow_safe_publish`, switching write-audit-publish on for a mapped environment answers `409 airflow_environment_mapped`, and a
+database guard holds both against each other. Such an environment keeps its deployments and its own redeploy schedule.
+
+## 9. Data
+
+Next free migrations. `airflow.*` unless named otherwise.
+
+| Table | Columns | Rules |
+|---|---|---|
+| `archives` | `version` (key), `project_id`, `release_id` or `try_id`, `commit`, `sha256`, `bytes`, `state` (`building`, `ready`, `failed`), `reason`, claim and lease, `created_at` | Exactly one of release and try |
+| `dag_checks` | `id`, `project_id`, `commit`, `version`, `image`, `state` (`queued`, `running`, `passed`, `failed`, `errored`), `reason`, `seconds`, `result` (jsonb, 5 MB), claim and lease, times | Unique (`version`, `image`) |
+| `pointers` | `instance_id`, `project_id`, `environment_id`, `version` or null, `moved_at`, `confirmed_at`, `holder_kind` (`deployment`, `try`), `holder_id`, `fetched_version`, `fetched_at` | Key (`instance_id`, `project_id`); created with the mapping and removed with it |
+| `instance_dags` | `instance_id`, `dag_id`, `project_id` | Key (`instance_id`, `dag_id`): this is the lock on names. Holds old and new names until the move is confirmed |
+| `tries` | `id`, `project_id`, `environment_id`, `instance_id`, `version_before`, `branch`, `commit`, `dag_id`, `dag_check_id`, `state`, `outcome`, `reason`, `scheduling_before`, `run_id`, `tasks`, `requested_by`, `stopped_by`, `confirm_until`, `run_until`, claim and lease, times | One per environment whose state is not `done` |
+| `steps` | `deployment_id` or `try_id`, `step`, `state`, `started_at`, `finished_at`, `code`, `done`, `total` | What the two pages draw |
+| `dbt.deployments` | phase also `checking`, `pointing`, `confirming`, `starting`, `returning`; `waits_for_try` | |
+| `dbt.projects` | `dags_folder` | |
+| `dbt.ci_checks` | name also `dags-load` | |
+
+- **The loop** is a second one beside A3's reconciler: claim with a 60 s lease, renewed; token checked before every write
+  to Airflow, the cluster or the database. It handles one deployment or try per project at a time.
+- **Lock order:** project, instance, pointer, deployment or try. Same order as today's deployment code for the project.
+- A mapped environment cannot be unmapped while its pointer has a holder. Unmapping stops active runs of the project
+  first and says so. The project cannot be deleted while mapped (A3).
+- Mapping an environment that runs r7 deploys nothing. The page says "Deploy a release to start its DAGs", and deploying r7 again
+  is then allowed.
+
+## 10. API
+
+Under Egret's conventions; project routes are `/api/ws/{workspace}/dbt/projects/{id}/…`.
+
+| Method and path | Permission | Notes |
+|---|---|---|
+| `GET …/releases/{release}/rollout` | `dbt:release:read` | One page: per environment its deployment, steps, limit; the DAGs with change from the release before and state per environment |
+| `GET …/releases/{release}/deploy-gate` | as today | New requirements: `airflow_ready`, `dags_load`, `dag_ids_free`, `removed_dag_running` (a warning) |
+| `POST …/environments/{env}/deployments` | as today | Mapped: answers with the deployment in `deploying`, or `approved` with `waits_for_try` |
+| `GET …/deployments/{dep}` | as today | Adds `steps`, `confirm_until`, `waits_for_try` |
+| `POST …/dag-checks` | `dbt:develop` | `commit`; `202` with the check, the stored one when there is one |
+| `GET …/dag-checks/{check}` | `dbt:read` | State, errors, warnings, DAGs, tasks |
+| `GET …/environments/{env}/try-options` | `dbt:read` | May I, and if not why: `reason`, holder, release now, today's jobs |
+| `POST …/environments/{env}/tries` | `dbt:deploy` + request right | `dag_check_id`, `dag_id`, `branch`; `202` |
+| `GET …/tries/{try}`, `GET …/environments/{env}/tries` | `dbt:release:read` | Steps, tasks, outcome; the last 50 |
+| `POST …/tries/{try}/stop` | the starter, or `dbt:deploy` + request right | `202`; twice is fine |
+| `PATCH …/projects/{id}` | as today | `dags_folder` |
+
+Errors: `409 airflow_try_running` (who, since when), `airflow_deploy_open`, `airflow_dag_busy`, `airflow_needs_approval`,
+`airflow_safe_publish`, `airflow_environment_mapped`, `airflow_pointer_held`; `409 freeze_window` as today; `422 airflow_not_ready`
+(instance missing, stopped or blocked), `airflow_check_not_passed`, `airflow_dag_unknown`, `airflow_production_try`; `404` for
+anything of another workspace.
+Failure codes of a deployment: `dags_do_not_load`, `dag_id_taken`, `archive_failed`, `archive_too_large`, `not_confirmed`,
+`airflow_unreachable`. Each has one fixed sentence; text from a DAG file appears only in the result of its check.
+
+Internal listener, `/airflow/v1/projects/{project}/…`:
+
+| Path | Worker | DAG processor, triggerer |
+|---|---|---|
+| `GET current` | no | yes |
+| `GET versions/{version}`, `GET versions/{version}/archive` | yes | yes |
+| `GET settings`, `POST connection` | yes | no |
+
+`401` for a token that does not hold, `403` for everything it may not have, without saying whether it exists. The reason is in
+Egret's audit log only.
+
+**No new permission.** Deploying DAG code is deploying. `try` and deploy differ in their refusals, not in their power.
+
+## 11. Screens
+
+- **Release page (picture 5):** staging and production side by side, the steps with times, "6 of 60 s", the DAG table. In place
+  of today's page of a single deployment, whose address leads here. Approve, reject, cancel and roll back stay where they
+  are, in the card of their environment. An environment without Airflow shows today's steps; more than two stand below each other.
+- **Studio:** "Try on staging…" when a file of the DAG folder is open; dialog 3a with the changes of 7.2; tab "Try run" (3b).
+- **Pull request:** the check `dags-load` with one block per DAG (picture 4); a line for the last try of this commit.
+- **Environment:** "Staging runs a41c9e2 for Linh Tran's try" while it does.
+
+Light, dark, 390 px, keyboard, state also as text. The pictures are approved, so no new mock.
