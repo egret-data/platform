@@ -401,13 +401,21 @@ is "$got" "$(echo "[$(admit 9000)]" | canon)" "console closed with extraFrom"
 for e in "${pg/5432/5433}" "${s3/9000/9001}"; do
   refused 'instances are admitted on' --set-json "airflow.logs.egress=[$e]"
 done
-# not the bundled store: nothing opens and nothing is refused
-for e in "${pg/\"egret\"/\"db\"}" "${pg/postgres/mydb}" '{"namespace":"egret","podSelector":{"app":"postgres","tier":"x"},"port":6000}'; do
+# the release namespace holds Egret: nothing there is a destination except a bundled store
+into='only the bundled database'
+for e in "${pg/postgres/mydb}" "${pg/postgres/egret-backend}" '{"namespace":"egret","podSelector":{"app":"postgres","tier":"x"},"port":5432}'; do
+  for list in database logs; do refused "$into" --set-json "airflow.$list.egress=[$e]"; done
+done
+# a bundled store that is switched off is not one
+refused "$into" --set postgresql.enabled=false --set externalDatabase.host=db --set externalDatabase.existingSecret=s \
+  --set-json "airflow.database.egress=[$pg]"
+refused "$into" --set rustfs.enabled=false --set externalS3.endpoint=http://s3:9000 --set externalS3.bucket=b \
+  --set externalS3.existingSecret=s --set-json "airflow.logs.egress=[$s3]"
+# outside the release namespace the chart has no say
+for e in "${pg/\"egret\"/\"db\"}" '{"namespace":"db","podSelector":{"app":"mydb"},"port":6000}'; do
   on --set-json "airflow.database.egress=[$e]" >"$tmp/n.out" || fail "$e refused"
   untouched "$tmp/n.out" egret-postgres-ingress
 done
-on --set postgresql.enabled=false --set externalDatabase.host=db --set externalDatabase.existingSecret=s \
-  --set-json "airflow.database.egress=[${pg/5432/6000}]" >/dev/null || fail "no bundled database, yet its port is demanded"
 echo "bundled stores OK"
 
 # 17. the internal listener: port 8084 on the pod and the Service, admitted from the instance

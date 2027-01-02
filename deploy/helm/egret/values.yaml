@@ -427,6 +427,7 @@ airflow:
     # `{namespace: db, podSelector: {app: postgres}, port: 5432}` (the pod's port, not the Service's).
     # Bundled stores: the release namespace with `{app: postgres}` (5432) or `{app: rustfs}` (9000);
     # the store then admits the instance namespaces.
+    # Anything else in the release namespace is refused.
     egress: []
   logs:
     # The object store as instances reach it, entries as in database.egress. Required.

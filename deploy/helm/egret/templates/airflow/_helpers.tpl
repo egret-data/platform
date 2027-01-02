@@ -88,6 +88,15 @@ would open everything, so an entry has exactly the keys of one form.
 {{- if eq $form "cidr,port" -}}
 {{- include "egret.airflow.allowedRange" (dict "cidr" $e.cidr "where" $where "cluster" $a.clusterCidrs) -}}
 {{- else if and (eq $form "namespace,podSelector,port") $e.namespace $e.podSelector -}}
+{{- /* The release namespace is Egret's own: a rule into it opens Egret's API or a store it did not name. The port of a bundled store is checked by `egret.airflow.opens`. */ -}}
+{{- if eq (toString $e.namespace) $.Release.Namespace -}}
+{{- $bundled := list -}}
+{{- if include "egret.bundledPostgres" $ -}}{{- $bundled = append $bundled (toJson (dict "app" "postgres")) -}}{{- end -}}
+{{- if include "egret.bundledRustfs" $ -}}{{- $bundled = append $bundled (toJson (dict "app" "rustfs")) -}}{{- end -}}
+{{- if not (has (toJson $e.podSelector) $bundled) -}}
+{{- fail (printf "%s: in the release namespace %q only the bundled database ({app: postgres}, 5432) and object store ({app: rustfs}, 9000) can be a destination, not %s" $where $.Release.Namespace (toJson $e.podSelector)) -}}
+{{- end -}}
+{{- end -}}
 {{- if or (has $e.namespace $a.namespaces) (eq $e.namespace $a.probeNamespace) -}}
 {{- fail (printf "%s: namespace %q holds Airflow instances or probes; a neighbour is never a destination" $where $e.namespace) -}}
 {{- end -}}
