@@ -84,6 +84,9 @@ futures-util = "0.3"
 futures-channel = "0.3"
 bytes = "1"
 axum = "0.8"
+# the server parts axum runs on, for a listener that needs connection limits
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "service", "server-graceful"] }
 tower = { version = "0.5", features = ["util"] }
 # 0.6, not the newer 0.7: lakekeeper, kube-client, axum-prometheus and reqwest are
 # all on 0.6, so 0.7 buys a second tower-http and nothing else.

@@ -26,6 +26,7 @@ fn spec(production: bool) -> InstanceSpec {
         image: "registry.example/egret-airflow:1".into(),
         max_task_pods: 20,
         production,
+        default_priority_class: String::new(),
     }
 }
 
@@ -334,6 +335,25 @@ fn names_hold_the_instance_id_and_fit() {
             assert!(name(o).ends_with(&s.id.to_string()), "{}", name(o));
         }
     }
+}
+
+#[test]
+fn the_admission_config_map_names_the_default_priority_class_only_when_there_is_one() {
+    let admission = |spec: &InstanceSpec| {
+        all(spec, DB_URL)
+            .into_iter()
+            .find(|o| name(o) == "egret-airflow-admission")
+            .expect("admission config")["data"]
+            .clone()
+    };
+    let mut s = spec(false);
+    assert!(admission(&s).get("priorityClass").is_none());
+    s.default_priority_class = "site-default".into();
+    assert_eq!(admission(&s)["priorityClass"], "site-default");
+    // and no pod of Egret's names it
+    assert!(!task_template(&all(&s, DB_URL))
+        .to_string()
+        .contains("site-default"));
 }
 
 #[test]

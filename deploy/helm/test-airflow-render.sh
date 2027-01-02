@@ -46,6 +46,22 @@ for k in database logs egress; do
   ! grep -qF 'nil pointer' <<<"$out" || fail "airflow.$k missing: $out"
 done
 refused 'airflow.database.egress' --set airflow.database=null
+
+# the log store's bucket and prefix reach the server, and the prefix stays apart from Egret's own
+on >"$tmp/logs.out"
+grep -qF 'name: EGRET_AIRFLOW__LOGS__PREFIX, value: "airflow/"' "$tmp/logs.out" || fail "no default log prefix"
+! grep -qF 'EGRET_AIRFLOW__LOGS__BUCKET' "$tmp/logs.out" || fail "a log bucket nobody set"
+on --set airflow.logs.bucket=task-logs --set airflow.logs.prefix=apps/ >"$tmp/logs.out"
+grep -qF 'name: EGRET_AIRFLOW__LOGS__BUCKET, value: "task-logs"' "$tmp/logs.out" || fail "log bucket not passed"
+grep -qF 'name: EGRET_AIRFLOW__LOGS__PREFIX, value: "apps/"' "$tmp/logs.out" || fail "log prefix not passed"
+for p in airflow /airflow/ a//b/ a/../b/ 'a*/' 'a?/' 'a b/'; do
+  refused 'airflow.logs.prefix' --set-string "airflow.logs.prefix=$p"
+done
+refused 'airflow.logs.prefix' --set-string airflow.logs.prefix=
+for p in query-results/ apps/ workflow/ Workflow/ apps/airflow/; do
+  refused 'overlaps' --set-string "airflow.logs.prefix=$p"
+done
+refused 'overlaps' --set airflow.logs.prefix=apps/ --set airflow.logs.bucket=warehouse
 refused 'airflow.logs.egress' --set airflow.logs=null
 on --set airflow.egress=null >/dev/null || fail "no airflow.egress does not render"
 echo "off OK"
@@ -74,6 +90,7 @@ def .airflow.kubernetesApi '[]'
 def .airflow.egress.extraRanges '[]'
 def .airflow.clusterCidrs '[]'
 def .airflow.maxTaskPods 20
+def .airflow.defaultPriorityClass '""'
 def '.airflow | has("iKnowThisIsNotReleased")' false
 echo "values OK"
 
@@ -427,9 +444,14 @@ is "$(port_of "$tmp/on.out" Service '[.spec.ports[] | select(.port == 8084) | [.
 is "$(port_of "$tmp/on.out" Deployment '[.spec.template.spec.containers[0].ports[] | select(.containerPort == 8084)] | length')" 1 "container port"
 ! grep -q 8084 "$tmp/def.yaml" || fail "8084 with Airflow off"
 refused 'opa.port' --set opa.port=8084 --set ranger.enabled=true
+refused 'set engineNetworkPolicy.enabled=true' --set engineNetworkPolicy.enabled=false
+tpl --set engineNetworkPolicy.enabled=false >/dev/null || fail "with Airflow off, engineNetworkPolicy.enabled=false is refused"
 echo "internal listener OK"
 
 # 18. settings: where the administrator URL comes from
 refused 'airflow.database.adminUrl and airflow.database.existingSecret' \
   --set airflow.database.adminUrl=postgres://a@b/c --set airflow.database.existingSecret=mine
+! grep -q DEFAULT_PRIORITY_CLASS "$tmp/on.out" || fail "a default priority class without one set"
+on --set airflow.defaultPriorityClass=site-default | grep -qF '{ name: EGRET_AIRFLOW__DEFAULT_PRIORITY_CLASS, value: "site-default" }' \
+  || fail "the default priority class does not reach the backend"
 echo "settings OK"

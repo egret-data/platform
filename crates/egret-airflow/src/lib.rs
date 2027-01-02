@@ -10,6 +10,7 @@ mod client;
 mod database;
 mod internal;
 mod keys;
+mod logs;
 pub mod manifests;
 mod routes_control;
 mod routes_ws;
@@ -37,6 +38,7 @@ pub use internal::{internal_router, INTERNAL_PORT};
 pub use keys::{
     ApiToken, InstanceKeys, KeyError, KeyStore, Operation, ReadExtra, SigningKey, TokenRequest,
 };
+pub use logs::{LogCredential, LogError, LogStore, LogStoreCheck};
 pub use routes_control::router as control_router;
 pub use routes_ws::router as workspace_router;
 pub use store::AirflowStore;

@@ -15,7 +15,7 @@ use egret_airflow::{
     AirflowCheckState, AirflowDatabaseMode, DatabaseCheck, DatabaseError, ManagedDatabases,
     RoleLogin, CONNECTION_LIMIT,
 };
-use postgres::{Cut, Proxy, Server, ADMIN, PASSWORD};
+use postgres::{Cut, Pooler, Proxy, Server, ADMIN, PASSWORD};
 use sqlx::Connection;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -180,6 +180,14 @@ async fn a_new_instance(server: &Server, managed: &ManagedDatabases) -> Uuid {
     assert!(
         commands(&cut_off).iter().any(|c| c.starts_with(&keeps)),
         "{cut_off:?}"
+    );
+    // The names are the server's, not those of the URL: a pooler may give others.
+    let pooler = Pooler::start(server).await;
+    let pooled = ManagedDatabases::new(&pooler.url).expect("url");
+    let pooled = pooled.check(id, PASSWORD).await;
+    assert!(
+        commands(&pooled).iter().any(|c| c.starts_with(&keeps)),
+        "{pooled:?}"
     );
     for command in commands(&open) {
         server.run(&command).await;

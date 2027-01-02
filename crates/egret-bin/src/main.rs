@@ -4284,10 +4284,11 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             .await
             .with_context(|| format!("binding Airflow internal listener {internal_addr}"))?;
         tracing::info!(addr = %internal_addr, "Airflow internal listener listening");
-        side_listeners.push(egret_server::spawn_side_listener(
+        side_listeners.push(egret_server::spawn_limited_side_listener(
             "airflow",
             internal_listener,
             router,
+            egret_server::AIRFLOW_INTERNAL_LIMITS,
             egret_server::shutdown_signal(),
             egret_server::DRAIN_DEADLINE,
         ));

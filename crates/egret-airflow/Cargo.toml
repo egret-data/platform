@@ -37,6 +37,10 @@ serde_norway.workspace = true
 tokio.workspace = true
 hmac = "0.12"
 sha2.workspace = true
+# The log store: Egret's own S3 client, and STS for the credential of one prefix.
+egret-storage.workspace = true
+aws-sdk-s3.workspace = true
+aws-sdk-sts.workspace = true
 
 [dev-dependencies]
 egret-events.workspace = true
