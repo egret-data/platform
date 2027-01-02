@@ -181,7 +181,7 @@ fn missing(config: &egret_config::AirflowConfig) -> Vec<AirflowMissing> {
     request_body = AirflowCreateInstance,
     responses(
         (status = 202, description = "Accepted", body = AirflowInstance),
-        (status = 400, description = "Invalid `name` or `max_task_pods`; `details.field` names it", body = ErrorBody),
+        (status = 400, description = "An invalid value; `details.field` names it", body = ErrorBody),
         (status = 401, description = "Not signed in", body = ErrorBody),
         (status = 403, description = "Without `airflow:manage`", body = ErrorBody),
         (status = 404, description = "No such workspace", body = ErrorBody),

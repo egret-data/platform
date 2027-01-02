@@ -1,4 +1,4 @@
-//! Who may call the routes, and what they answer while no instance can be created yet.
+//! Who may call the routes, and what they answer while Airflow is not enabled.
 //! Real database, real Cedar PDP, real sessions and the production CSRF layer.
 
 mod common;

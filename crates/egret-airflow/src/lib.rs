@@ -1,9 +1,9 @@
 //! Airflow that Egret installs and runs (design
 //! `docs/en/specs/2027-01-01-airflow-a3-managed-airflow-design.md`).
 //!
-//! The reads answer from the store, and `options` says what the operator still has to set. No
-//! instance can be created yet: every write answers `422 airflow_not_configured` once the caller
-//! has passed the permission check, before anything is looked up by id or name.
+//! The reads answer from the store, and `options` says what the operator still has to set. The
+//! writes record what is wanted and audit it; nothing here touches the cluster. Rotating
+//! Egret's own key is not there yet.
 
 mod audit;
 mod client;
@@ -150,7 +150,7 @@ impl AirflowError {
     }
 }
 
-/// What every write answers until an instance can be created.
+/// What every write answers while Airflow is not enabled, and key rotation for now.
 const NOT_CONFIGURED: AirflowError = AirflowError::Coded(AirflowErrorCode::NotConfigured);
 
 #[derive(utoipa::OpenApi)]
