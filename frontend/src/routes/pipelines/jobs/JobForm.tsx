@@ -225,7 +225,7 @@ export function JobForm({ ws, projectId, options, children }: {
           <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
             <div className="min-w-0 flex-1 space-y-1.5">
               <Select value={String(state.retries)} onValueChange={(v) => set({ retries: Number(v) })}>
-                <SelectTrigger id="job-retries" {...invalidProps("job-retries", shown("retries"))}>
+                <SelectTrigger id="job-retries" className="w-full" {...invalidProps("job-retries", shown("retries"))}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -293,7 +293,7 @@ export function JobForm({ ws, projectId, options, children }: {
       <WrittenFile
         path={preview.preview?.path}
         text={preview.lastText}
-        stale={preview.lastText !== null && !preview.preview?.text}
+        stale={preview.preview !== undefined && !preview.preview.text}
         problem={previewProblem}
       />
       <ConfirmActionDialog

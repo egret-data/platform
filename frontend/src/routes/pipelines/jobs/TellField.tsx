@@ -39,7 +39,7 @@ export function TellField({ ws, projectId, options, choice, channelIssue, onChan
           else if (kind === "person") onChange({ kind, userId: "", name: "" });
         }}
       >
-        <SelectTrigger aria-label="Who to tell" aria-describedby={options.allowed ? undefined : "job-tell-refusal"}>
+        <SelectTrigger className="w-full" aria-label="Who to tell" aria-describedby={options.allowed ? undefined : "job-tell-refusal"}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>

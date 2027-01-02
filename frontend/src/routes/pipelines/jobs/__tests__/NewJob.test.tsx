@@ -401,6 +401,13 @@ describe("the file", () => {
     expect(card().querySelector("pre")!.getAttribute("data-stale")).toBe("true");
   });
 
+  it("says in the file's place why there is no file yet", async () => {
+    setup();
+    await nameBox();
+    await waitFor(() => expect(card().textContent).toContain("Finish the form to see the file"), LONG);
+    expect(card().querySelector("pre")).toBeNull();
+  });
+
   it("never lets an older answer replace a newer one", async () => {
     setup();
     const plain = globalThis.fetch;
